@@ -107,6 +107,7 @@ And yes, the name doesn't make much sense. That's the fun part. 😄
 - Builds you compile yourself don't update themselves, so a released version never replaces your own build.
 
 ### 🧩 Everyday details
+- **Liquid Glass look:** frosted, refractive glass panels and headings over a soft ambient backdrop. Without a working GPU, the panels fall back to clean translucent surfaces.
 - **One BeauCold at a time:** opening it again brings the running copy to the front.
 - Shows its icon in your app menu and file manager, and starts (minimized) when you sign in.
 

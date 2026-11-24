@@ -8,7 +8,6 @@ mod theme;
 use beaucold::audit::AuditLogger;
 use beaucold::cli::{parse_cli_args, version_text, CliAction, Tab};
 use beaucold::config::{AppPaths, Config};
-use iced::Application;
 use std::{process::ExitCode, time::Duration};
 
 fn main() -> ExitCode {
@@ -103,28 +102,54 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
             Config::default()
         }
     };
-    let mut settings = iced::Settings::with_flags((paths, config, initial_tab));
-    settings.window.size = iced::Size::new(980., 640.);
-    settings.window.min_size = Some(iced::Size::new(780., 520.));
-    // BeauCold draws its own macOS-style title bar.
-    settings.window.decorations = false;
-    settings
-        .fonts
-        .push(std::borrow::Cow::Borrowed(icons::FONT_BYTES));
-    settings.window.position = iced::window::Position::Centered;
-    // 128×128 RGBA, generated from assets/beaucold.png.
-    settings.window.icon = iced::window::icon::from_rgba(
-        include_bytes!("../assets/beaucold-128.rgba").to_vec(),
-        128,
-        128,
+    let window = iced::window::Settings {
+        size: iced::Size::new(980., 640.),
+        min_size: Some(iced::Size::new(780., 520.)),
+        // BeauCold draws its own macOS-style title bar.
+        decorations: false,
+        position: iced::window::Position::Centered,
+        // 128×128 RGBA, generated from assets/beaucold.png.
+        icon: iced::window::icon::from_rgba(
+            include_bytes!("../assets/beaucold-128.rgba").to_vec(),
+            128,
+            128,
+        )
+        .ok(),
+        // Lets the desktop match this window to beaucold.desktop and its icon.
+        platform_specific: iced::window::settings::PlatformSpecific {
+            application_id: "beaucold".into(),
+            ..Default::default()
+        },
+        exit_on_close_request: false,
+        ..Default::default()
+    };
+    let settings = iced::Settings {
+        fonts: vec![std::borrow::Cow::Borrowed(icons::FONT_BYTES)],
+        default_font: iced::Font::with_name(theme::choose_fonts()),
+        default_text_size: iced::Pixels(13.),
+        ..Default::default()
+    };
+    // Started once; the state moves into the app.
+    let start = std::sync::Mutex::new(Some((paths, config, initial_tab)));
+    let run = iced::application(
+        move || {
+            let flags = start
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .expect("BeauCold starts once");
+            app::App::new(flags)
+        },
+        app::App::update,
+        app::App::view,
     )
-    .ok();
-    // Lets the desktop match this window to beaucold.desktop and its icon.
-    settings.window.platform_specific.application_id = "beaucold".into();
-    settings.window.exit_on_close_request = false;
-    settings.default_font = iced::Font::with_name(theme::choose_fonts());
-    settings.default_text_size = iced::Pixels(13.);
-    match app::App::run(settings) {
+    .title(app::App::title)
+    .theme(app::App::theme)
+    .subscription(app::App::subscription)
+    .settings(settings)
+    .window(window)
+    .run();
+    match run {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");

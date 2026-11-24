@@ -298,16 +298,72 @@ pub(super) fn reguard_locked(p: &AppPaths) {
     }
 }
 
+fn unmount_once(path: &Path, lazy: bool) -> Result<()> {
+    let mut cmd = crate::tools::hardened(crate::tools::first(&["fusermount3", "fusermount"]));
+    cmd.arg("-u");
+    if lazy {
+        cmd.arg("-z");
+    }
+    run(cmd.arg("--").arg(path))
+}
+
+fn is_busy(error: &str) -> bool {
+    error.contains("Device or resource busy") || error.contains("busy")
+}
+
+/// Unmount a user-facing vault folder. Retries briefly for a program that just
+/// exited and is still releasing its final descriptors, but never lazy-unmounts
+/// a folder a user program is still actively using.
 pub(super) fn unmount(path: &Path, tag: &str) -> Result<()> {
-    if mounted(path, tag)? {
-        run(
-            crate::tools::hardened(crate::tools::first(&["fusermount3", "fusermount"]))
-                .args(["-u", "--"])
-                .arg(path),
-        )?;
-        if mounted(path, tag)? {
-            return Err("Vault is still mounted".into());
+    if !mounted(path, tag)? {
+        return Ok(());
+    }
+    let mut last_err = String::new();
+    for attempt in 0..5 {
+        match unmount_once(path, false) {
+            Ok(()) => {
+                if !mounted(path, tag)? {
+                    return Ok(());
+                }
+                last_err = "Vault is still mounted".into();
+            }
+            Err(e) if is_busy(&e) => last_err = e,
+            Err(e) => return Err(e),
         }
+        if attempt < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    Err(last_err)
+}
+
+/// Unmount BeauCold's own private staging view inside `vault_dir`. Desktop
+/// volume monitors (gvfs, tracker) briefly probe every new FUSE mount, so we
+/// retry with backoff and fall back to a lazy detach (`-z`) if a desktop
+/// daemon still holds a reference after all files were flushed.
+fn unmount_view(path: &Path, tag: &str) -> Result<()> {
+    if !mounted(path, tag)? {
+        return Ok(());
+    }
+    let mut last_err = String::new();
+    for attempt in 0..12 {
+        match unmount_once(path, false) {
+            Ok(()) => {
+                if !mounted(path, tag)? {
+                    return Ok(());
+                }
+                last_err = "Vault is still mounted".into();
+            }
+            Err(e) if is_busy(&e) => last_err = e,
+            Err(e) => return Err(e),
+        }
+        if attempt < 11 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    unmount_once(path, true).map_err(|_| last_err)?;
+    if mounted(path, tag)? {
+        return Err("Vault staging view is still mounted".into());
     }
     Ok(())
 }
@@ -435,11 +491,11 @@ fn enroll(p: &AppPaths, path: &Path, pass: &str, source: &Path, relocated: bool)
         crypt(p, &cipher, Some(&view), &tag, pass)?;
         let copied =
             sync_excluding(source, &view, false, &skip).and_then(|_| flush_filesystem(&view));
-        unmount(&view, &tag)?;
+        unmount_view(&view, &tag)?;
         copied?;
         crypt(p, &cipher, Some(&view), &tag, pass)?;
         let verified = sync_excluding(source, &view, true, &skip);
-        unmount(&view, &tag)?;
+        unmount_view(&view, &tag)?;
         verified?;
         // Flush the backing filesystem too, before publishing the registry.
         let backing = File::open(&cipher).map_err(err)?;
@@ -485,7 +541,7 @@ fn enroll(p: &AppPaths, path: &Path, pass: &str, source: &Path, relocated: bool)
         Ok(())
     })();
     if let Err(error) = staged {
-        let _ = unmount(&stage.join("view"), &tag);
+        let _ = unmount_view(&stage.join("view"), &tag);
         if removable_tree(&stage).is_ok() {
             let _ = remove_staged_tree(&stage);
         }
@@ -529,7 +585,7 @@ fn finish_import(p: &AppPaths, path: &Path, pass: &str) -> Result<()> {
         crypt(p, &root.join("cipher"), Some(&view), &tag, pass)?;
     }
     let verified = sync_excluding(path, &view, true, &excludes_for(p, path));
-    unmount(&view, &tag)?;
+    unmount_view(&view, &tag)?;
     verified?;
     if fs::read_dir(&saved).map_err(err)?.next().is_some() {
         return Err("Import placeholder is occupied.".into());
@@ -737,7 +793,7 @@ fn lock_all(
             let view = e.path().join("view");
             if view.try_exists().map_err(err)? {
                 let tag = fs::read_to_string(e.path().join("tag")).map_err(err)?;
-                unmount(&view, &tag)?;
+                unmount_view(&view, &tag)?;
             }
         }
     }
@@ -753,14 +809,14 @@ fn lock_all(
         let sources: Vec<&Path> = new_dirs.iter().map(|p| p.as_path()).collect();
         plan = backup::plan(p, &sources, allow_no_backup)?;
         // A single unlock prompt covers every folder. Authenticate the existing
-        // volumes before accepting a passphrase for an additional one.
-        for path in &all {
-            let root = store(p, path);
-            let view = root.join("view");
-            let tag = id(path);
-            unmount(&view, &tag)?;
-            crypt(p, &root.join("cipher"), Some(&view), &tag, pass)?;
-            unmount(&view, &tag)?;
+        // volumes against their key files without mounting live FUSE views
+        // (mounting `.../view` just to check a password wakes desktop volume
+        // monitors and can fail immediately with EBUSY on unmount).
+        if !all.is_empty() {
+            for path in &all {
+                unmount_view(&store(p, path).join("view"), &id(path))?;
+            }
+            face::check_password(p, &all, pass)?;
         }
     }
     for dir in dirs {
@@ -780,7 +836,7 @@ fn lock_all(
         ensure_mount_point(p, path)?;
         guard(path, false)?;
         finish_import(p, path, pass)?;
-        unmount(&store(p, path).join("view"), &id(path))?;
+        unmount_view(&store(p, path).join("view"), &id(path))?;
         // Its caches outside the profile too, the first time included.
         if let Some(browser) = crate::browsers::for_profile(&p.home_dir, path) {
             browser.clear_caches(&p.home_dir);
@@ -912,7 +968,7 @@ fn remove_encryption_inner(p: &AppPaths, selected: &Path, pass: &str) -> Result<
 
     // Require a real password check even if the normal view was already open.
     unmount(&path, &tag)?;
-    unmount(&view, &tag)?;
+    unmount_view(&view, &tag)?;
     crypt(p, &root.join("cipher"), Some(&view), &tag, pass)?;
     let stage = parent.join(format!(".screenguard-restore-{tag}"));
     let files = stage.join("files");
@@ -957,7 +1013,7 @@ fn remove_encryption_inner(p: &AppPaths, selected: &Path, pass: &str) -> Result<
         }
         copy
     })();
-    unmount(&view, &tag)?;
+    unmount_view(&view, &tag)?;
     let restored = prepared?;
     if identity(&path)? != restored {
         if identity(&path)? != mount_id

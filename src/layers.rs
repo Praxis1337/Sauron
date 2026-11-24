@@ -4,7 +4,7 @@ use iced::{
         widget::{Operation, Tree},
         Clipboard, Layout, Shell, Widget,
     },
-    event, Element, Event, Length, Rectangle, Renderer, Size, Theme,
+    Element, Event, Length, Rectangle, Renderer, Size, Theme,
 };
 
 /// A full-window dialog owns pointer, keyboard, and focus events while visible.
@@ -22,12 +22,12 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Layers<'a, M> {
     fn diff(&self, t: &mut Tree) {
         t.diff_children(&[&self.base, &self.dialog]);
     }
-    fn layout(&self, t: &mut Tree, r: &Renderer, l: &layout::Limits) -> layout::Node {
+    fn layout(&mut self, t: &mut Tree, r: &Renderer, l: &layout::Limits) -> layout::Node {
         layout::Node::with_children(
             l.max(),
             vec![
-                self.base.as_widget().layout(&mut t.children[0], r, l),
-                self.dialog.as_widget().layout(&mut t.children[1], r, l),
+                self.base.as_widget_mut().layout(&mut t.children[0], r, l),
+                self.dialog.as_widget_mut().layout(&mut t.children[1], r, l),
             ],
         )
     }
@@ -55,18 +55,19 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Layers<'a, M> {
             .as_widget()
             .draw(&t.children[1], r, th, s, kids.next().unwrap(), c, v);
     }
-    fn on_event(
+    fn update(
         &mut self,
         t: &mut Tree,
-        e: Event,
+        e: &Event,
         l: Layout,
         c: mouse::Cursor,
         r: &Renderer,
         b: &mut dyn Clipboard,
         s: &mut Shell<'_, M>,
         v: &Rectangle,
-    ) -> event::Status {
-        self.dialog.as_widget_mut().on_event(
+    ) {
+        // Only the dialog hears events; the window behind it is inert.
+        self.dialog.as_widget_mut().update(
             &mut t.children[1],
             e,
             l.children().nth(1).unwrap(),
@@ -77,9 +78,9 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Layers<'a, M> {
             v,
         )
     }
-    fn operate(&self, t: &mut Tree, l: Layout, r: &Renderer, o: &mut dyn Operation<M>) {
+    fn operate(&mut self, t: &mut Tree, l: Layout, r: &Renderer, o: &mut dyn Operation) {
         self.dialog
-            .as_widget()
+            .as_widget_mut()
             .operate(&mut t.children[1], l.children().nth(1).unwrap(), r, o)
     }
     fn mouse_interaction(

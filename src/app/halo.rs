@@ -67,8 +67,9 @@ fn glyph(frame: &mut Frame, icon: Icon, at: Point, size: f32, color: Color) {
         size: Pixels(size),
         line_height: iced::widget::text::LineHeight::Relative(1.0),
         font: icons::FONT,
-        horizontal_alignment: alignment::Horizontal::Center,
-        vertical_alignment: alignment::Vertical::Center,
+        align_x: iced::widget::text::Alignment::Center,
+        max_width: f32::INFINITY,
+        align_y: alignment::Vertical::Center,
         shaping: iced::widget::text::Shaping::Basic,
     });
 }

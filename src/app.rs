@@ -1,3 +1,4 @@
+mod glass;
 mod halo;
 mod qr;
 mod story;
@@ -12,7 +13,7 @@ use beaucold::{
     procs::{Scan, Sharer},
     vault::{self, Mode, VaultOutcome},
 };
-use iced::{executor, theme, Application, Command, Element, Point, Size, Subscription, Theme};
+use iced::{theme, Element, Point, Size, Subscription, Task, Theme};
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     path::PathBuf,
@@ -42,6 +43,21 @@ pub type LogWriter = std::sync::Arc<std::sync::Mutex<beaucold::manik::Writer>>;
 #[derive(Clone)]
 pub enum Msg {
     Tab(Tab),
+    /// Select an item in the Vault split inspector.
+    SelectVault(VaultPick),
+    /// Open the unlock sheet and start phone passkey unlock straight away.
+    QuickPhone,
+    /// Lock every open folder (or open setup if new folders need a password).
+    LockAll,
+    /// Lock a single unlocked item's folder(s) from the Vault inspector.
+    LockItem(String, Vec<PathBuf>),
+    ItemLocked(String, Result<(), String>),
+    /// Open an unlocked folder in the desktop file manager.
+    OpenFolder(PathBuf),
+    /// Add the typed `~/...` folder inside the guided protection setup.
+    GuideAddTyped,
+    /// Show this part of Settings.
+    SettingsSection(usize),
     Tick,
     Sessions(u64, Result<BTreeSet<String>, ()>),
     /// A login recorded in /var/log/wtmp, maybe already over.
@@ -294,6 +310,21 @@ enum PhoneStep {
     Done,
 }
 
+/// Selected item in the Vault split inspector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VaultPick {
+    Browser(&'static str),
+    Folder(PathBuf),
+}
+
+/// How encrypted folders were most recently unlocked during this session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnlockHow {
+    Phone,
+    Face,
+    Password,
+}
+
 /// Which password field the phone fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhoneFill {
@@ -447,6 +478,10 @@ pub struct App {
     /// Talking to the phone right now.
     phone: Option<PhoneRun>,
     phone_runs: u64,
+    /// The pictures behind the glass, light and dark, with their CPU copies.
+    backdrops: [(std::sync::Arc<glass::Backdrop>, iced::widget::image::Handle); 2],
+    /// Which part of Settings is shown.
+    settings_section: usize,
     /// The infrared camera is connected and switched on. Checked while a
     /// face sheet is open.
     camera_on: bool,
@@ -502,6 +537,11 @@ pub struct App {
     /// Installed browsers and the size of their profile (None: no profile
     /// yet), for the Vault tab; refreshed when it's opened.
     browsers: Vec<BrowserInfo>,
+    /// Selected browser or folder in the Vault split inspector.
+    vault_selected: Option<VaultPick>,
+    /// Unlock method currently running, and the last one that succeeded.
+    unlock_pending_how: Option<UnlockHow>,
+    last_opened_how: Option<UnlockHow>,
     /// Unencrypted backups still around, by folder; worked out with the
     /// vault state rather than on every redraw.
     backups: Vec<(PathBuf, PathBuf)>,
@@ -558,9 +598,9 @@ fn system_theme() -> ThemeMode {
     }
 }
 
-fn notify(notifications: Vec<String>) -> Command<Msg> {
+fn notify(notifications: Vec<String>) -> Task<Msg> {
     if notifications.is_empty() {
-        return Command::none();
+        return Task::none();
     }
     // GNOME reads notification text as markup: show names as written.
     let body = notifications
@@ -568,7 +608,7 @@ fn notify(notifications: Vec<String>) -> Command<Msg> {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
-    Command::perform(
+    Task::perform(
         off_runtime("notification", move || {
             beaucold::tools::command("notify-send")
                 .args(["--", "BeauCold", &body])
@@ -695,10 +735,10 @@ impl App {
         names
     }
     /// Look for the chosen browsers running, in the background.
-    fn guide_recheck(&self) -> Command<Msg> {
+    fn guide_recheck(&self) -> Task<Msg> {
         let home = self.p.home_dir.clone();
         let picked: Vec<_> = self.guide_browsers().collect();
-        Command::perform(
+        Task::perform(
             off_runtime("running browsers", move || running_browsers(&home, &picked)),
             |found| Msg::GuideRunning(found.unwrap_or_default()),
         )
@@ -706,15 +746,15 @@ impl App {
     /// Encrypt the chosen browsers (with any folders already set up), then
     /// open everything again with the same password, so the browsers work
     /// straight away.
-    fn guide_run(&mut self) -> Command<Msg> {
+    fn guide_run(&mut self) -> Task<Msg> {
         let first_time = !self.has_encrypted_folders();
         if self.pass.is_empty() {
             self.error = "Enter your folder password.".into();
-            return Command::none();
+            return Task::none();
         }
         if first_time && self.pass != self.again {
             self.error = "The passwords don't match.".into();
-            return Command::none();
+            return Task::none();
         }
         // Checked here, but added to the saved folder list only once they're
         // really encrypted (in GuideDone): a failed or cancelled setup leaves
@@ -731,7 +771,7 @@ impl App {
                 Ok(path) => targets.push(path),
                 Err(e) => {
                     self.error = e;
-                    return Command::none();
+                    return Task::none();
                 }
             }
         }
@@ -744,7 +784,7 @@ impl App {
             Ok(dirs) => dirs,
             Err(e) => {
                 self.error = e;
-                return Command::none();
+                return Task::none();
             }
         };
         for target in targets {
@@ -757,7 +797,7 @@ impl App {
         self.again.zeroize();
         self.busy = true;
         self.modal = Some(Modal::BrowserSetup(Guide::Working));
-        Command::perform(
+        Task::perform(
             off_runtime_result("browser setup", move || {
                 let again = Zeroizing::new(pass.to_string());
                 let mut outcome = vault::execute_with(
@@ -778,9 +818,9 @@ impl App {
     /// Which browsers are installed, and how big their profiles are.
     /// Work out the installed browsers in the background; the screen keeps
     /// showing the last result meanwhile.
-    fn refresh_browsers(&mut self) -> Command<Msg> {
+    fn refresh_browsers(&mut self) -> Task<Msg> {
         let p = self.p.clone();
-        Command::perform(
+        Task::perform(
             off_runtime("browsers", move || {
                 let home = &p.home_dir;
                 let registered = vault::registered_folders(&p)?;
@@ -810,13 +850,13 @@ impl App {
         )
     }
     /// Open the detailed log in the background.
-    fn open_log(&mut self) -> Command<Msg> {
+    fn open_log(&mut self) -> Task<Msg> {
         if self.detailed_log.is_some() || self.log_opening {
-            return Command::none();
+            return Task::none();
         }
         self.log_opening = true;
         let paths = self.p.clone();
-        Command::perform(
+        Task::perform(
             off_runtime_result("detailed log", move || {
                 beaucold::vault::log::open(&paths).map(|(writer, note)| {
                     (std::sync::Arc::new(std::sync::Mutex::new(writer)), note)
@@ -936,14 +976,14 @@ impl App {
         }
     }
     /// Show a setup step; the download step starts downloading at once.
-    fn setup_step(&mut self, step: Setup) -> Command<Msg> {
+    fn setup_step(&mut self, step: Setup) -> Task<Msg> {
         self.open(Modal::FaceSetup(step));
         if step != Setup::Download {
-            return Command::none();
+            return Task::none();
         }
         self.busy = true;
         let paths = self.p.clone();
-        Command::perform(
+        Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || vault::face::prepare_models(&paths))
                     .await
@@ -1030,7 +1070,7 @@ impl App {
     }
     /// Show an alert in front of everything, in its own window. One window at
     /// a time; later alerts wait their turn.
-    fn raise(&mut self, m: Modal) -> Command<Msg> {
+    fn raise(&mut self, m: Modal) -> Task<Msg> {
         let busy = if self.alert_window_failed {
             self.modal.is_some()
         } else {
@@ -1042,19 +1082,19 @@ impl App {
             if !repeat && self.pending.len() < 128 {
                 self.pending.push_back(m);
             }
-            return Command::none();
+            return Task::none();
         }
         if self.alert_window_failed {
             self.open(m);
-            return Command::none();
+            return Task::none();
         }
         let Some((title, detail)) = self.alert_text(&m) else {
-            return Command::none();
+            return Task::none();
         };
         let button = Self::alert_button(&m);
         self.alert = Some(m);
         let dark = Colors::new(self.appearance()).dark;
-        Command::perform(
+        Task::perform(
             off_runtime_result("alert window", move || {
                 // The running program file, even after an update or reinstall
                 // replaced it on disk (its path then no longer leads to it).
@@ -1203,12 +1243,13 @@ impl App {
                     .any(|dir| !vault::managed(&self.p, dir)))
     }
 }
-impl Application for App {
-    type Executor = executor::Default;
-    type Message = Msg;
-    type Theme = Theme;
-    type Flags = (AppPaths, Config, Tab);
-    fn new((p, mut c, tab): Self::Flags) -> (Self, Command<Msg>) {
+/// Act on BeauCold's window (its only one).
+fn on_window(f: impl Fn(iced::window::Id) -> Task<Msg> + Send + 'static) -> Task<Msg> {
+    iced::window::oldest().and_then(f)
+}
+
+impl App {
+    pub fn new((p, mut c, tab): (AppPaths, Config, Tab)) -> (Self, Task<Msg>) {
         for path in vault::removal_paths(&p).unwrap_or_default() {
             if !c.encrypt_dirs.contains(&path) {
                 c.encrypt_dirs.push(path);
@@ -1250,6 +1291,12 @@ impl Application for App {
             phone_enrolled: vault::phone::enrolled(&p),
             phone: None,
             phone_runs: 0,
+            backdrops: [false, true].map(|dark| {
+                let picture = glass::Backdrop::built_in(dark);
+                let handle = picture.handle();
+                (std::sync::Arc::new(picture), handle)
+            }),
+            settings_section: 0,
             camera_on: true,
             choosing_folder: false,
             camera_hidden: false,
@@ -1317,6 +1364,9 @@ impl Application for App {
             no_backup_asked: false,
             backup_reminded: None,
             browsers: Vec::new(),
+            vault_selected: None,
+            unlock_pending_how: None,
+            last_opened_how: None,
             backups: Vec::new(),
             close_pids: Vec::new(),
             pending_browser: None,
@@ -1337,25 +1387,25 @@ impl Application for App {
             && app.modal.is_none()
         {
             app.focused = false;
-            iced::window::minimize(iced::window::Id::MAIN, true)
+            on_window(move |id| iced::window::minimize(id, true))
         } else {
-            Command::none()
+            Task::none()
         };
-        let check = Command::perform(async {}, |_| Msg::AutoCheckUpdates);
-        let remind = Command::perform(async {}, |_| Msg::BackupReminder);
+        let check = Task::perform(async {}, |_| Msg::AutoCheckUpdates);
+        let remind = Task::perform(async {}, |_| Msg::BackupReminder);
         app.sync_launchers();
         // Started by a browser's app menu entry with nothing running yet.
         let pending = match std::env::var("BEAUCOLD_OPEN_BROWSER") {
             Ok(request) => {
                 std::env::remove_var("BEAUCOLD_OPEN_BROWSER");
                 match beaucold::instance::decode_browser(&request) {
-                    Some((id, args)) => Command::perform(async {}, move |_| {
+                    Some((id, args)) => Task::perform(async {}, move |_| {
                         Msg::OpenBrowser(id.clone(), args.clone())
                     }),
-                    None => Command::none(),
+                    None => Task::none(),
                 }
             }
-            Err(_) => Command::none(),
+            Err(_) => Task::none(),
         };
         let gocryptfs = app.check_gocryptfs();
         // Earlier versions saved the face profile unencrypted; move it into
@@ -1365,7 +1415,7 @@ impl Application for App {
         // Debug builds only: open the browser setup at a step, for recording
         // its animations (BEAUCOLD_PREVIEW=vault|browsers|choose|working|done).
         #[allow(unused_mut)]
-        let mut preview = Command::none();
+        let mut preview = Task::none();
         #[cfg(debug_assertions)]
         if let Ok(step) = std::env::var("BEAUCOLD_PREVIEW") {
             let step = match step.as_str() {
@@ -1381,37 +1431,40 @@ impl Application for App {
         }
         // Plain-text copies of the detailed log left by a crash.
         beaucold::vault::log::remove_exports();
-        let secure = Command::perform(
+        let secure = Task::perform(
             off_runtime_result("face profile", secure_job),
             Msg::ProfileSecured,
         );
+        let browsers = app.refresh_browsers();
         (
             app,
-            Command::batch([startup, check, remind, pending, gocryptfs, secure, preview]),
+            Task::batch([
+                startup, check, remind, pending, gocryptfs, secure, preview, browsers,
+            ]),
         )
     }
-    fn title(&self) -> String {
+    pub fn title(&self) -> String {
         "BeauCold".into()
     }
-    fn theme(&self) -> Theme {
+    pub fn theme(&self) -> Theme {
         let k = Colors::new(self.appearance());
         Theme::custom(
             if k.dark {
                 "BeauCold dark"
             } else {
                 "BeauCold light"
-            }
-            .into(),
+            },
             theme::Palette {
                 background: k.window,
                 text: k.text,
                 primary: k.accent,
                 success: k.success,
+                warning: k.warning,
                 danger: k.danger,
             },
         )
     }
-    fn subscription(&self) -> Subscription<Msg> {
+    pub fn subscription(&self) -> Subscription<Msg> {
         Subscription::batch([
             // The keyring was locked when the detailed log tried to open.
             if self.detailed_log.is_none()
@@ -1448,14 +1501,18 @@ impl Application for App {
             // Another launch of BeauCold asking this copy to show itself. The
             // wait never ends on its own, so it runs on its own thread: on
             // Tokio's blocking pool it would hold up quitting forever.
-            iced::subscription::unfold("other copies", (), |()| async {
-                use beaucold::instance::Request;
-                match off_runtime("other copies", beaucold::instance::wait_for_request).await {
-                    Ok(Some(Request::Show)) => (Msg::ShowWindow, ()),
-                    Ok(Some(Request::Browser(id, args))) => (Msg::OpenBrowser(id, args), ()),
-                    // Not listening: never produce anything.
-                    _ => std::future::pending().await,
-                }
+            Subscription::run(|| {
+                iced::futures::stream::unfold((), |()| async {
+                    use beaucold::instance::Request;
+                    match off_runtime("other copies", beaucold::instance::wait_for_request).await {
+                        Ok(Some(Request::Show)) => Some((Msg::ShowWindow, ())),
+                        Ok(Some(Request::Browser(id, args))) => {
+                            Some((Msg::OpenBrowser(id, args), ()))
+                        }
+                        // Not listening: never produce anything.
+                        _ => std::future::pending().await,
+                    }
+                })
             }),
             if self.c.monitoring && self.c.watch_sessions {
                 Subscription::batch([
@@ -1467,31 +1524,37 @@ impl Application for App {
                 Subscription::none()
             },
             if self.c.monitoring && self.c.watch_processes {
-                let generation = self.process_generation;
                 // A fast scan every 150 ms (about 0.2 ms each, a full one
                 // every 2 s); the app hears only about changes.
-                iced::subscription::unfold(
-                    ("screen-sharing programs", generation),
-                    (
-                        beaucold::procs::Scanner::default(),
-                        None::<Result<Scan, ()>>,
-                    ),
-                    move |(mut scanner, mut last)| async move {
-                        loop {
-                            let joined = tokio::task::spawn_blocking(move || {
-                                let result = scanner.scan();
-                                (scanner, result)
-                            })
-                            .await;
-                            let result;
-                            (scanner, result) =
-                                joined.unwrap_or_else(|_| (Default::default(), Err(())));
-                            if last.as_ref() != Some(&result) {
-                                last = Some(result.clone());
-                                return (Msg::Processes(generation, result), (scanner, last));
-                            }
-                            tokio::time::sleep(Duration::from_millis(150)).await;
-                        }
+                Subscription::run_with(
+                    ("screen-sharing programs", self.process_generation),
+                    |&(_, generation)| {
+                        iced::futures::stream::unfold(
+                            (
+                                beaucold::procs::Scanner::default(),
+                                None::<Result<Scan, ()>>,
+                            ),
+                            move |(mut scanner, mut last)| async move {
+                                loop {
+                                    let joined = tokio::task::spawn_blocking(move || {
+                                        let result = scanner.scan();
+                                        (scanner, result)
+                                    })
+                                    .await;
+                                    let result;
+                                    (scanner, result) =
+                                        joined.unwrap_or_else(|_| (Default::default(), Err(())));
+                                    if last.as_ref() != Some(&result) {
+                                        last = Some(result.clone());
+                                        return Some((
+                                            Msg::Processes(generation, result),
+                                            (scanner, last),
+                                        ));
+                                    }
+                                    tokio::time::sleep(Duration::from_millis(150)).await;
+                                }
+                            },
+                        )
                     },
                 )
             } else {
@@ -1514,24 +1577,18 @@ impl Application for App {
             },
             iced::time::every(Duration::from_millis(500)).map(|_| Msg::Tick),
             iced::time::every(Duration::from_secs(30 * 60)).map(|_| Msg::AutoCheckUpdates),
-            iced::event::listen_with(|e, _| match e {
+            iced::event::listen_with(|e, _, _| match e {
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab),
                     modifiers,
                     ..
                 }) => Some(Msg::Focus(modifiers.shift())),
-                iced::Event::Window(_, iced::window::Event::CloseRequested) => {
-                    Some(Msg::Background)
-                }
-                iced::Event::Window(_, iced::window::Event::Focused) => {
-                    Some(Msg::WindowFocus(true))
-                }
-                iced::Event::Window(_, iced::window::Event::Unfocused) => {
+                iced::Event::Window(iced::window::Event::CloseRequested) => Some(Msg::Background),
+                iced::Event::Window(iced::window::Event::Focused) => Some(Msg::WindowFocus(true)),
+                iced::Event::Window(iced::window::Event::Unfocused) => {
                     Some(Msg::WindowFocus(false))
                 }
-                iced::Event::Window(_, iced::window::Event::Resized { width, height }) => {
-                    Some(Msg::Resized(Size::new(width as f32, height as f32)))
-                }
+                iced::Event::Window(iced::window::Event::Resized(size)) => Some(Msg::Resized(size)),
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                     ..
@@ -1545,7 +1602,7 @@ impl Application for App {
                 Subscription::none()
             },
             if self.resizing {
-                iced::event::listen_with(|e, _| match e {
+                iced::event::listen_with(|e, _, _| match e {
                     iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                         Some(Msg::ResizeTo(position))
                     }
@@ -1559,14 +1616,14 @@ impl Application for App {
             },
         ])
     }
-    fn update(&mut self, msg: Msg) -> Command<Msg> {
+    pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
-            Msg::Focus(true) => return iced::widget::focus_previous(),
-            Msg::Focus(false) => return iced::widget::focus_next(),
+            Msg::Focus(true) => return iced::widget::operation::focus_previous(),
+            Msg::Focus(false) => return iced::widget::operation::focus_next(),
             Msg::Frame => (),
             Msg::CheckUpdates => {
                 if self.update_busy || self.update_checking {
-                    return Command::none();
+                    return Task::none();
                 }
                 self.update_checking = true;
                 self.update_release = None;
@@ -1584,7 +1641,7 @@ impl Application for App {
             Msg::AutoCheckUpdates => {
                 // Never interrupt a manual check or an install in progress.
                 if self.update_busy || self.update_checking {
-                    return Command::none();
+                    return Task::none();
                 }
                 self.update_checking = true;
                 return check_updates(true);
@@ -1623,12 +1680,12 @@ impl Application for App {
             }
             Msg::DownloadUpdate => {
                 if self.busy || self.installing_helper || self.update_busy || self.update_checking {
-                    return Command::none();
+                    return Task::none();
                 }
                 if let Some(release) = self.update_release.clone() {
                     self.update_busy = true;
                     self.update_status = "Downloading and checking the signature…".into();
-                    return Command::perform(
+                    return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
                                 beaucold::updates::install_and_restart(&release)
@@ -1645,7 +1702,7 @@ impl Application for App {
                 self.update_status = match result {
                     Ok(()) => {
                         beaucold::vault::log::remove_exports();
-                        return iced::window::close(iced::window::Id::MAIN);
+                        return on_window(iced::window::close);
                     }
                     Err(error) => error,
                 };
@@ -1654,12 +1711,12 @@ impl Application for App {
             Msg::RuleLabel(v) => self.rule_label = v,
             Msg::InstallGocryptfs => {
                 if self.installing_helper || self.update_busy {
-                    return Command::none();
+                    return Task::none();
                 }
                 if vault::gocryptfs_path(&self.p).is_ok() {
                     self.helper_ready = true;
                     self.directory_setup();
-                    return Command::none();
+                    return Task::none();
                 }
                 self.installing_helper = true;
                 self.helper_updating = false;
@@ -1667,7 +1724,7 @@ impl Application for App {
                 self.helper_check += 1;
                 self.helper_status = "Downloading and checking gocryptfs…".into();
                 let paths = self.p.clone();
-                return Command::perform(
+                return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || vault::install_gocryptfs(&paths))
                             .await
@@ -1678,14 +1735,14 @@ impl Application for App {
             }
             Msg::UpdateGocryptfs => {
                 if self.installing_helper || self.update_busy || self.busy {
-                    return Command::none();
+                    return Task::none();
                 }
                 self.installing_helper = true;
                 self.helper_updating = true;
                 self.helper_check += 1;
                 self.helper_status = "Updating gocryptfs…".into();
                 let paths = self.p.clone();
-                return Command::perform(
+                return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || vault::install_gocryptfs(&paths))
                             .await
@@ -1719,7 +1776,7 @@ impl Application for App {
             }
             Msg::GocryptfsChecked(check, status) => {
                 if self.installing_helper || check != self.helper_check {
-                    return Command::none();
+                    return Task::none();
                 }
                 let min = vault::MIN_GOCRYPTFS_VERSION;
                 let min_str = format!("{}.{}.{}", min.0, min.1, min.2);
@@ -1825,7 +1882,7 @@ impl Application for App {
                         self.rule_port.clear();
                         self.rule_label.clear();
                         self.save();
-                        return Command::none();
+                        return Task::none();
                     }
                 }
                 self.notice = "Enter a port from 1–65535 and a label of up to 128 bytes.".into();
@@ -1847,14 +1904,14 @@ impl Application for App {
             Msg::NotificationFailed(false) => (),
             Msg::ShowWindow => {
                 self.focused = true;
-                return Command::batch([
-                    iced::window::minimize(iced::window::Id::MAIN, false),
-                    iced::window::gain_focus(iced::window::Id::MAIN),
+                return Task::batch([
+                    on_window(move |id| iced::window::minimize(id, false)),
+                    on_window(iced::window::gain_focus),
                 ]);
             }
             Msg::Background => {
                 self.focused = false;
-                return iced::window::minimize(iced::window::Id::MAIN, true);
+                return on_window(move |id| iced::window::minimize(id, true));
             }
             Msg::Quit => {
                 if !self.update_busy && !self.busy {
@@ -1864,9 +1921,10 @@ impl Application for App {
                         "monitor_stopped",
                         "BeauCold stopped; monitoring ends until it starts again.",
                     );
-                    return iced::window::close(iced::window::Id::MAIN);
+                    return on_window(iced::window::close);
                 }
             }
+            Msg::SettingsSection(i) => self.settings_section = i,
             Msg::Tab(t) => {
                 if self.tab != t {
                     self.tab_changed = Instant::now();
@@ -1875,6 +1933,141 @@ impl Application for App {
                 self.notice.clear();
                 if t == Tab::Vault {
                     return self.refresh_browsers();
+                }
+            }
+            Msg::SelectVault(pick) => {
+                self.vault_selected = Some(pick);
+            }
+            Msg::QuickPhone => {
+                if !self.busy {
+                    if self.phone_enrolled {
+                        self.open(Modal::Pass(Mode::Decrypt));
+                        return self.update(Msg::PhoneUse(PhoneFill::Pass));
+                    }
+                    return self.update(Msg::PhoneSetup);
+                }
+            }
+            Msg::LockAll => {
+                if self.busy || self.update_busy {
+                    return Task::none();
+                }
+                self.refresh_vault();
+                if self.c.encrypt_dirs.is_empty() {
+                    self.tab = Tab::Vault;
+                    return self.update(Msg::BrowserGuide(None));
+                }
+                if self.needs_passphrase(Mode::Encrypt) {
+                    self.open(Modal::Pass(Mode::Encrypt));
+                    return Task::none();
+                }
+                if self.open_dirs.is_empty() {
+                    self.notice = "All protected items are already locked.".into();
+                    return Task::none();
+                }
+                let busy = vault::in_use(&self.p).unwrap_or_default();
+                if !busy.is_empty() {
+                    self.open(Modal::Pass(Mode::Encrypt));
+                    let names: Vec<String> = busy
+                        .iter()
+                        .map(|(folder, users)| {
+                            match beaucold::browsers::for_profile(&self.p.home_dir, folder) {
+                                Some(b) => b.name.to_string(),
+                                None => {
+                                    let mut programs: Vec<&str> =
+                                        users.iter().map(|(_, n)| n.as_str()).collect();
+                                    programs.dedup();
+                                    format!("{} (in {})", programs.join(", "), folder.display())
+                                }
+                            }
+                        })
+                        .collect();
+                    self.close_pids = busy
+                        .iter()
+                        .flat_map(|(_, users)| users.iter().map(|(pid, _)| *pid))
+                        .collect();
+                    self.error = format!(
+                        "Close {} first: it still has files open.",
+                        names.join(" and ")
+                    );
+                    return Task::none();
+                }
+                self.busy = true;
+                let p = self.p.clone();
+                let dirs = self.c.encrypt_dirs.clone();
+                let audit = self.audit.clone();
+                return Task::perform(
+                    off_runtime_result("lock all", move || {
+                        vault::execute(&p, Mode::Encrypt, &dirs, Zeroizing::default(), Some(&audit))
+                    }),
+                    Msg::Done,
+                );
+            }
+            Msg::LockItem(name, folders) => {
+                if self.busy || self.update_busy || folders.is_empty() {
+                    return Task::none();
+                }
+                self.busy = true;
+                let paths = self.p.clone();
+                return Task::perform(
+                    off_runtime_result("lock item", move || {
+                        for folder in &folders {
+                            vault::lock_folder(&paths, folder)?;
+                        }
+                        Ok(())
+                    }),
+                    move |res| Msg::ItemLocked(name.clone(), res),
+                );
+            }
+            Msg::ItemLocked(name, result) => {
+                self.busy = false;
+                self.refresh_vault();
+                let measure = self.refresh_browsers();
+                match result {
+                    Ok(()) => {
+                        let note = format!("{name} locked.");
+                        self.notice = note.clone();
+                        self.log("folder_locked", &note);
+                    }
+                    Err(e) if e == vault::STILL_OPEN => {
+                        self.notice = format!("Close {name} first: it still has files open.");
+                    }
+                    Err(e) => {
+                        self.notice = format!("Couldn't lock {name}: {e}");
+                    }
+                }
+                return measure;
+            }
+            Msg::OpenFolder(path) => {
+                return Task::perform(
+                    off_runtime_result("open folder", move || {
+                        let status = beaucold::tools::command("xdg-open")
+                            .arg(&path)
+                            .status()
+                            .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+                        if status.success() {
+                            Ok(())
+                        } else {
+                            Err(format!("Open {} in your file manager.", path.display()))
+                        }
+                    }),
+                    Msg::BackupOpened,
+                );
+            }
+            Msg::GuideAddTyped => {
+                if self.busy || self.dir.trim().is_empty() {
+                    return Task::none();
+                }
+                let mut taken = self.c.encrypt_dirs.clone();
+                taken.extend(self.guide_profiles());
+                taken.extend(self.guide_folders.iter().cloned());
+                match vault::add_path(&self.p, &self.dir, &taken) {
+                    Ok(folder) => {
+                        self.guide_folders.push(folder);
+                        self.dir.clear();
+                        self.dir_error.clear();
+                        self.error.clear();
+                    }
+                    Err(e) => self.error = e,
                 }
             }
             Msg::Toggle(key, v) => {
@@ -1896,7 +2089,7 @@ impl Application for App {
                         self.reset_watch();
                         self.pending.clear();
                         self.save();
-                        return Command::none();
+                        return Task::none();
                     }
                     Switch::Vnc => self.c.watch_vnc = v,
                     Switch::Ssh => self.c.watch_ssh = v,
@@ -1935,16 +2128,13 @@ impl Application for App {
             }
             Msg::ChooseFolder => {
                 if self.choosing_folder || self.busy {
-                    return Command::none();
+                    return Task::none();
                 }
                 self.choosing_folder = true;
                 self.dir_error.clear();
                 let home = self.p.home_dir.clone();
                 let job = move || crate::picker::choose_folder(&home);
-                return Command::perform(
-                    off_runtime_result("folder picker", job),
-                    Msg::FolderChosen,
-                );
+                return Task::perform(off_runtime_result("folder picker", job), Msg::FolderChosen);
             }
             Msg::FolderChosen(result) => {
                 self.choosing_folder = false;
@@ -1979,7 +2169,7 @@ impl Application for App {
             }
             Msg::ReviewBackup(dir) => {
                 if let Some(path) = vault::retained_backup(&self.p, &dir) {
-                    return Command::perform(
+                    return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
                                 let status = beaucold::tools::command("xdg-open")
@@ -2046,7 +2236,7 @@ impl Application for App {
                     || !self.c.monitoring
                     || !self.c.watch_sessions
                 {
-                    return Command::none();
+                    return Task::none();
                 }
                 if self.sessions_unavailable != result.is_err() {
                     self.sessions_unavailable = result.is_err();
@@ -2079,12 +2269,12 @@ impl Application for App {
                         }
                     }
                     windows.push(notify(notifications));
-                    return Command::batch(windows);
+                    return Task::batch(windows);
                 }
             }
             Msg::Foreign(activity) => {
                 if !self.c.monitoring || !self.c.watch_sessions {
-                    return Command::none();
+                    return Task::none();
                 }
                 // The log keeps the whole command; the alert a readable one.
                 self.log_split("foreign_activity", &activity.audit(), &activity.record());
@@ -2093,7 +2283,7 @@ impl Application for App {
                 let console = activity.reason == beaucold::foreign::Reason::Terminal
                     && activity.tty.starts_with("tty");
                 if console {
-                    return Command::none();
+                    return Task::none();
                 }
                 let detail = activity.summary();
                 self.alert(detail.clone(), Detector::Sessions);
@@ -2103,17 +2293,17 @@ impl Application for App {
                         commands.push(notify(vec![detail.clone()]));
                     }
                     commands.push(self.raise(Modal::Foreign(detail)));
-                    return Command::batch(commands);
+                    return Task::batch(commands);
                 }
             }
             Msg::Login(login) => {
                 if !self.c.monitoring || !self.c.watch_sessions {
-                    return Command::none();
+                    return Task::none();
                 }
                 let words = login.describe(&self.user_name);
                 self.log("remote_login", &words);
                 if self.already_reported(&words) {
-                    return Command::none();
+                    return Task::none();
                 }
                 let detail = format!(
                     "{words}. It's in the computer's login records, even if it already ended."
@@ -2125,7 +2315,7 @@ impl Application for App {
                         commands.push(notify(vec![detail.clone()]));
                     }
                     commands.push(self.raise(Modal::Session(detail)));
-                    return Command::batch(commands);
+                    return Task::batch(commands);
                 }
             }
             Msg::Processes(generation, result) => {
@@ -2133,7 +2323,7 @@ impl Application for App {
                     || !self.c.monitoring
                     || !self.c.watch_processes
                 {
-                    return Command::none();
+                    return Task::none();
                 }
                 if self.processes_unavailable != result.is_err() {
                     self.processes_unavailable = result.is_err();
@@ -2146,7 +2336,7 @@ impl Application for App {
                     self.log("monitor_status", status);
                 }
                 let Ok(scan) = result else {
-                    return Command::none();
+                    return Task::none();
                 };
                 if self.processes_hidden != scan.hidden {
                     self.processes_hidden = scan.hidden;
@@ -2187,7 +2377,7 @@ impl Application for App {
                     }
                 }
                 windows.push(notify(notifications));
-                return Command::batch(windows);
+                return Task::batch(windows);
             }
             Msg::Tick => {
                 self.ticks = self.ticks.wrapping_add(1);
@@ -2231,7 +2421,7 @@ impl Application for App {
                 vnc_events,
             } => {
                 if !self.c.monitoring || !self.tcp_enabled() {
-                    return Command::none();
+                    return Task::none();
                 }
                 self.last_check = Some(Instant::now());
                 let now = self
@@ -2287,7 +2477,7 @@ impl Application for App {
                     }
                 }
                 windows.push(notify(notifications));
-                return Command::batch(windows);
+                return Task::batch(windows);
             }
             Msg::Simulate => {
                 let peer = Peer {
@@ -2332,7 +2522,7 @@ impl Application for App {
             Msg::Screenshot(event) => {
                 use beaucold::screenshots::Event;
                 if !self.c.monitoring || !self.c.screenshot_alerts {
-                    return Command::none();
+                    return Task::none();
                 }
                 match event {
                     Event::Watching => self.screenshots_unavailable = false,
@@ -2353,7 +2543,7 @@ impl Application for App {
                         );
                         if self.c.auto_alert_modal {
                             let note = if self.focused {
-                                Command::none()
+                                Task::none()
                             } else {
                                 notify(vec![detail.clone()])
                             };
@@ -2362,7 +2552,7 @@ impl Application for App {
                             } else {
                                 Modal::Screenshot(detail)
                             };
-                            return Command::batch([note, self.raise(alert)]);
+                            return Task::batch([note, self.raise(alert)]);
                         }
                     }
                     Event::RecordingAsked(shot) => {
@@ -2371,11 +2561,11 @@ impl Application for App {
                         self.log("screen_recording", &detail);
                         if self.c.auto_alert_modal {
                             let note = if self.focused {
-                                Command::none()
+                                Task::none()
                             } else {
                                 notify(vec![detail.clone()])
                             };
-                            return Command::batch([note, self.raise(Modal::Recording(detail))]);
+                            return Task::batch([note, self.raise(Modal::Recording(detail))]);
                         }
                     }
                     Event::Unavailable(why) => {
@@ -2392,7 +2582,7 @@ impl Application for App {
                             .pid
                             .is_some_and(|pid| self.sharers.iter().any(|s| s.pid == pid))
                         {
-                            return Command::none();
+                            return Task::none();
                         }
                         let now = Instant::now();
                         self.recent_shots
@@ -2405,11 +2595,11 @@ impl Application for App {
                         self.log("screenshot", &detail);
                         if self.c.auto_alert_modal {
                             let note = if self.focused {
-                                Command::none()
+                                Task::none()
                             } else {
                                 notify(vec![detail.clone()])
                             };
-                            return Command::batch([note, self.raise(Modal::Screenshot(detail))]);
+                            return Task::batch([note, self.raise(Modal::Screenshot(detail))]);
                         }
                     }
                 }
@@ -2417,7 +2607,7 @@ impl Application for App {
             Msg::Devices(event) => {
                 use beaucold::devices::{Device, Event, User};
                 if !self.c.monitoring || !self.c.device_alerts {
-                    return Command::none();
+                    return Task::none();
                 }
                 let own = std::process::id();
                 match event {
@@ -2434,7 +2624,7 @@ impl Application for App {
                         // BeauCold's own face check is not news.
                         if device == Device::Camera && others.is_empty() && !users.is_empty() {
                             self.own_camera_use = true;
-                            return Command::none();
+                            return Task::none();
                         }
                         let what = device.name();
                         let who = match (others.is_empty(), stopped) {
@@ -2462,11 +2652,11 @@ impl Application for App {
                         self.log("device_on", &who);
                         if self.c.auto_alert_modal {
                             let note = if self.focused {
-                                Command::none()
+                                Task::none()
                             } else {
                                 notify(vec![who.clone()])
                             };
-                            return Command::batch([note, self.raise(Modal::Device(device, who))]);
+                            return Task::batch([note, self.raise(Modal::Device(device, who))]);
                         }
                     }
                     Event::Off(device) => {
@@ -2475,7 +2665,7 @@ impl Application for App {
                             Device::Microphone => self.microphone_in_use = false,
                         }
                         if device == Device::Camera && std::mem::take(&mut self.own_camera_use) {
-                            return Command::none();
+                            return Task::none();
                         }
                         let note = format!("Your {} turned off.", device.name());
                         self.entry(note.clone());
@@ -2495,8 +2685,8 @@ impl Application for App {
                             self.tab = Tab::Monitor;
                             self.tab_changed = Instant::now();
                             self.focused = true;
-                            commands.push(iced::window::minimize(iced::window::Id::MAIN, false));
-                            commands.push(iced::window::gain_focus(iced::window::Id::MAIN));
+                            commands.push(on_window(move |id| iced::window::minimize(id, false)));
+                            commands.push(on_window(iced::window::gain_focus));
                         }
                     }
                     Err(error) => {
@@ -2514,7 +2704,7 @@ impl Application for App {
                         commands.push(self.raise(m));
                     }
                 }
-                return Command::batch(commands);
+                return Task::batch(commands);
             }
             Msg::QuickFace => {
                 if !self.busy {
@@ -2532,16 +2722,16 @@ impl Application for App {
                 self.last_title_press = Some(Instant::now());
                 return if double {
                     self.last_title_press = None;
-                    iced::window::toggle_maximize(iced::window::Id::MAIN)
+                    on_window(iced::window::toggle_maximize)
                 } else {
-                    iced::window::drag(iced::window::Id::MAIN)
+                    on_window(iced::window::drag)
                 };
             }
             Msg::Minimize => {
                 self.focused = false;
-                return iced::window::minimize(iced::window::Id::MAIN, true);
+                return on_window(move |id| iced::window::minimize(id, true));
             }
-            Msg::ToggleMaximize => return iced::window::toggle_maximize(iced::window::Id::MAIN),
+            Msg::ToggleMaximize => return on_window(iced::window::toggle_maximize),
             Msg::TrafficHover(v) => self.traffic_hover = v,
             Msg::StartResize => self.resizing = true,
             Msg::EndResize => self.resizing = false,
@@ -2549,7 +2739,7 @@ impl Application for App {
                 if self.resizing {
                     // The grip sits in the bottom-right corner, so the cursor marks the new size.
                     let size = Size::new((point.x + 4.).max(780.), (point.y + 4.).max(520.));
-                    return iced::window::resize(iced::window::Id::MAIN, size);
+                    return on_window(move |id| iced::window::resize(id, size));
                 }
             }
             Msg::Resized(size) => self.window_size = size,
@@ -2618,7 +2808,7 @@ impl Application for App {
             Msg::PhoneCancel => self.phone = None,
             Msg::PhoneUse(fill) => {
                 if self.busy || self.phone.is_some() {
-                    return Command::none();
+                    return Task::none();
                 }
                 match vault::phone::request(&self.p) {
                     Ok((credential, salt)) => {
@@ -2634,7 +2824,7 @@ impl Application for App {
             }
             Msg::PhoneEvent(id, event) => {
                 let Some(run) = self.phone.as_mut().filter(|r| r.id == id) else {
-                    return Command::none();
+                    return Task::none();
                 };
                 use beaucold::phone::{Event, Stage};
                 match event {
@@ -2653,7 +2843,7 @@ impl Application for App {
                             Ok(paired) => paired,
                             Err(e) => {
                                 self.error = e;
-                                return Command::none();
+                                return Task::none();
                             }
                         };
                         // Saved with the password typed before pairing,
@@ -2661,7 +2851,7 @@ impl Application for App {
                         self.busy = true;
                         let pass = std::mem::take(&mut self.pass);
                         let paths = self.p.clone();
-                        return Command::perform(
+                        return Task::perform(
                             off_runtime_result("phone setup", move || {
                                 vault::phone::set_up(
                                     &paths,
@@ -2688,6 +2878,9 @@ impl Application for App {
                                 if matches!(self.modal, Some(Modal::Pass(Mode::Encrypt))) {
                                     self.again.zeroize();
                                     *self.again = (*password).clone();
+                                }
+                                if matches!(self.modal, Some(Modal::Pass(m)) if m.decrypting()) {
+                                    self.unlock_pending_how = Some(UnlockHow::Phone);
                                 }
                                 self.pass = password;
                                 self.log("phone_used", "Your phone gave the folder password.");
@@ -2816,7 +3009,7 @@ impl Application for App {
             Msg::ShowLog => {
                 // The red status dot is the only way in.
                 if self.busy || self.log_unread == 0 {
-                    return Command::none();
+                    return Task::none();
                 }
                 self.log_report = None;
                 self.open(Modal::DetailedLog);
@@ -2830,14 +3023,14 @@ impl Application for App {
             Msg::ClearLog => {
                 // Only from the open viewer, after the password or face check.
                 if !self.log_confirm_clear || self.log_report.is_none() || self.busy {
-                    return Command::none();
+                    return Task::none();
                 }
                 let Some(writer) = self.detailed_log.clone() else {
                     self.error = "The detailed log isn't open yet. Try again in a moment.".into();
-                    return Command::none();
+                    return Task::none();
                 };
                 self.busy = true;
-                return Command::perform(
+                return Task::perform(
                     off_runtime_result("detailed log", move || {
                         beaucold::vault::log::remove_exports();
                         writer
@@ -2867,7 +3060,7 @@ impl Application for App {
             }
             Msg::OpenBrowser(id, args) => {
                 let Some(browser) = beaucold::browsers::BROWSERS.iter().find(|b| b.id == id) else {
-                    return Command::none();
+                    return Task::none();
                 };
                 self.refresh_vault();
                 // Its data: the whole profile, or parts of it encrypted by hand.
@@ -2878,14 +3071,14 @@ impl Application for App {
                             "{} wasn't opened: your encrypted folders can't be read ({e}).",
                             browser.name
                         );
-                        return Command::none();
+                        return Task::none();
                     }
                 };
                 if folders.iter().all(|f| self.open_dirs.contains(f)) {
                     if let Err(e) = browser.launch(&self.p.home_dir, &args) {
                         self.notice = e;
                     }
-                    return Command::none();
+                    return Task::none();
                 }
                 // Locked: unlock first, then it opens by itself.
                 self.pending_browser = Some((id, args));
@@ -2894,9 +3087,9 @@ impl Application for App {
                     self.open(Modal::Pass(Mode::Decrypt));
                     self.notice = format!("Unlock to open {}.", browser.name);
                 }
-                return Command::batch([
-                    iced::window::minimize(iced::window::Id::MAIN, false),
-                    iced::window::gain_focus(iced::window::Id::MAIN),
+                return Task::batch([
+                    on_window(move |id| iced::window::minimize(id, false)),
+                    on_window(iced::window::gain_focus),
                 ]);
             }
             Msg::CloseUsers => {
@@ -2905,18 +3098,17 @@ impl Application for App {
             }
             Msg::BrowserClosed(path) => {
                 if !self.open_dirs.contains(&path) {
-                    return Command::none();
+                    return Task::none();
                 }
                 // Busy with something else: try again shortly, never drop it.
                 if self.busy {
-                    return Command::perform(
-                        tokio::time::sleep(Duration::from_secs(2)),
-                        move |_| Msg::BrowserClosed(path.clone()),
-                    );
+                    return Task::perform(tokio::time::sleep(Duration::from_secs(2)), move |_| {
+                        Msg::BrowserClosed(path.clone())
+                    });
                 }
                 let paths = self.p.clone();
                 let folder = path.clone();
-                return Command::perform(
+                return Task::perform(
                     off_runtime_result("lock browser", move || vault::lock_folder(&paths, &folder)),
                     move |result| Msg::BrowserLocked(path.clone(), result),
                 );
@@ -2957,12 +3149,12 @@ impl Application for App {
             }
             Msg::GuideChooseFolder => {
                 if self.choosing_folder || self.busy {
-                    return Command::none();
+                    return Task::none();
                 }
                 self.choosing_folder = true;
                 self.error.clear();
                 let home = self.p.home_dir.clone();
-                return Command::perform(
+                return Task::perform(
                     off_runtime_result("folder picker", move || {
                         crate::picker::choose_folder(&home)
                     }),
@@ -3036,10 +3228,10 @@ impl Application for App {
             }
             Msg::GuideNext => {
                 let Some(Modal::BrowserSetup(step)) = self.modal else {
-                    return Command::none();
+                    return Task::none();
                 };
                 if self.busy {
-                    return Command::none();
+                    return Task::none();
                 }
                 self.error.clear();
                 let next = match step {
@@ -3047,7 +3239,7 @@ impl Application for App {
                     Guide::Browsers => Guide::Choose,
                     Guide::Choose => {
                         if self.guide_picked.is_empty() && self.guide_folders.is_empty() {
-                            return Command::none();
+                            return Task::none();
                         }
                         // Sizing folders and looking through running
                         // programs takes a while: in the background.
@@ -3056,7 +3248,7 @@ impl Application for App {
                         self.modal = Some(Modal::BrowserSetup(Guide::Check));
                         let (p, targets) = (self.p.clone(), self.guide_targets());
                         let picked: Vec<_> = self.guide_browsers().collect();
-                        return Command::perform(
+                        return Task::perform(
                             off_runtime("setup check", move || {
                                 let open = running_browsers(&p.home_dir, &picked);
                                 (vault::space_plan(&p, &targets, false), open)
@@ -3073,21 +3265,21 @@ impl Application for App {
                             matches!(&self.guide_plan, Some(Err(e)) if e == vault::NO_BACKUP);
                         if no_backup && self.erase_confirm.trim() != "DELETE" {
                             self.error = "Type DELETE to go on without a backup.".into();
-                            return Command::none();
+                            return Task::none();
                         }
                         if self.guide_plan.is_none()
                             || matches!(&self.guide_plan, Some(Err(e)) if !no_backup || e.is_empty())
                         {
-                            return Command::none();
+                            return Task::none();
                         }
                         if !self.guide_open.is_empty() {
                             self.error = "Close the browsers listed above first.".into();
-                            return Command::none();
+                            return Task::none();
                         }
                         Guide::Password
                     }
                     Guide::Password => return self.guide_run(),
-                    Guide::Working | Guide::Done => return Command::none(),
+                    Guide::Working | Guide::Done => return Task::none(),
                 };
                 self.modal = Some(Modal::BrowserSetup(next));
             }
@@ -3176,7 +3368,7 @@ impl Application for App {
                     format!("Encrypted folders: {}", self.c.encrypt_dirs.len()),
                 ];
                 let paths = self.p.clone();
-                return Command::perform(
+                return Task::perform(
                     off_runtime_result("bug report", move || {
                         beaucold::report::save(&paths, &status)
                     }),
@@ -3190,7 +3382,7 @@ impl Application for App {
                         path.display()
                     );
                     // Open it in the text editor, to read and check it.
-                    return Command::perform(
+                    return Task::perform(
                         off_runtime("show bug report", move || {
                             let _ = beaucold::tools::command("xdg-open").arg(path).status();
                         }),
@@ -3201,9 +3393,9 @@ impl Application for App {
             },
             Msg::LogInEditor => {
                 let Some(report) = self.log_report.clone() else {
-                    return Command::none();
+                    return Task::none();
                 };
-                return Command::perform(
+                return Task::perform(
                     off_runtime_result("detailed log", move || {
                         let path = beaucold::vault::log::export_for_reading(&report)?;
                         let status = beaucold::tools::command("xdg-open")
@@ -3229,12 +3421,12 @@ impl Application for App {
             }
             Msg::LogFace => {
                 if self.busy || !matches!(self.modal, Some(Modal::DetailedLog)) {
-                    return Command::none();
+                    return Task::none();
                 }
                 self.camera_on = vault::face::camera_on();
                 if !self.camera_on {
                     self.error = vault::face::CAMERA_OFF.into();
-                    return Command::none();
+                    return Task::none();
                 }
                 self.busy = true;
                 self.pass.zeroize();
@@ -3242,7 +3434,7 @@ impl Application for App {
                 self.set_halo(halo::Kind::Looking, FaceCheck::Confirm);
                 let paths = self.p.clone();
                 let audit = self.audit.clone();
-                return Command::perform(
+                return Task::perform(
                     off_runtime_result("detailed log", move || {
                         beaucold::vault::log::show_with_face(&paths, Some(&audit))
                     }),
@@ -3269,7 +3461,7 @@ impl Application for App {
             Msg::ModelsReady(result) => {
                 self.busy = false;
                 if !matches!(self.modal, Some(Modal::FaceSetup(Setup::Download))) {
-                    return Command::none();
+                    return Task::none();
                 }
                 match result {
                     Ok(()) => return self.setup_step(self.setup_after(Setup::Download)),
@@ -3281,20 +3473,21 @@ impl Application for App {
                     || self.update_busy
                     || !matches!(self.modal, Some(Modal::Pass(mode)) if mode.decrypting())
                 {
-                    return Command::none();
+                    return Task::none();
                 }
                 self.camera_on = vault::face::camera_on();
                 if !self.camera_on {
                     self.error = vault::face::CAMERA_OFF.into();
-                    return Command::none();
+                    return Task::none();
                 }
                 self.busy = true;
+                self.unlock_pending_how = Some(UnlockHow::Face);
                 self.pass.zeroize();
                 self.error = self.camera_prompt("Look at your infrared camera.");
                 self.set_halo(halo::Kind::Looking, FaceCheck::Unlock);
                 let paths = self.p.clone();
                 let audit = self.audit.clone();
-                return Command::perform(
+                return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
                             vault::face::unlock(&paths, Some(&audit))
@@ -3312,19 +3505,19 @@ impl Application for App {
                         Some(Modal::FaceSettings | Modal::FaceSetup(Setup::Enroll))
                     )
                 {
-                    return Command::none();
+                    return Task::none();
                 }
                 self.camera_on = vault::face::camera_on();
                 if !self.camera_on {
                     self.error = vault::face::CAMERA_OFF.into();
-                    return Command::none();
+                    return Task::none();
                 }
                 self.busy = true;
                 self.pass.zeroize();
                 self.error = self.camera_prompt("Look straight at your infrared camera.");
                 self.set_halo(halo::Kind::Looking, FaceCheck::Enroll);
                 let paths = self.p.clone();
-                return Command::perform(
+                return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || vault::face::enroll(&paths))
                             .await
@@ -3352,12 +3545,12 @@ impl Application for App {
                             self.set_halo(halo::Kind::Failed, FaceCheck::Enroll);
                         }
                     }
-                    return Command::none();
+                    return Task::none();
                 }
                 if matches!(self.modal, Some(Modal::ForgetFace)) {
                     if let Err(error) = result {
                         self.error = error;
-                        return Command::none();
+                        return Task::none();
                     }
                 }
                 self.open(Modal::FaceSettings);
@@ -3374,20 +3567,20 @@ impl Application for App {
             }
             Msg::FaceForget => {
                 if self.busy || !matches!(self.modal, Some(Modal::FaceSettings)) {
-                    return Command::none();
+                    return Task::none();
                 }
                 // Only you may turn face unlock off: the folder password, from
                 // the field on this sheet.
                 if self.has_encrypted_folders() && self.pass.is_empty() {
                     self.error =
                         "Enter your folder password below to forget the saved password.".into();
-                    return Command::none();
+                    return Task::none();
                 }
                 self.busy = true;
                 let pass = std::mem::take(&mut self.pass);
                 self.error.clear();
                 let paths = self.p.clone();
-                return Command::perform(
+                return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || vault::face::forget(&paths, &pass))
                             .await
@@ -3477,18 +3670,18 @@ impl Application for App {
             }
             Msg::Confirm => {
                 if self.update_busy {
-                    return Command::none();
+                    return Task::none();
                 }
                 if matches!(self.modal, Some(Modal::RemoveAll)) && !self.busy {
                     if self.pass.is_empty() {
                         self.error = "Enter your folder password.".into();
-                        return Command::none();
+                        return Task::none();
                     }
                     self.busy = true;
                     self.error.clear();
                     let paths = self.p.clone();
                     let pass = std::mem::take(&mut self.pass);
-                    return Command::perform(
+                    return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || vault::remove_all(&paths, &pass))
                                 .await
@@ -3500,12 +3693,12 @@ impl Application for App {
                 if matches!(self.modal, Some(Modal::EraseVault)) && !self.busy {
                     if self.erase_confirm.trim() != "ERASE" {
                         self.error = "Type ERASE in capitals to confirm.".into();
-                        return Command::none();
+                        return Task::none();
                     }
                     self.busy = true;
                     self.error.clear();
                     let paths = self.p.clone();
-                    return Command::perform(
+                    return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || vault::erase(&paths))
                                 .await
@@ -3519,11 +3712,11 @@ impl Application for App {
                     if !self.has_encrypted_folders() {
                         self.error =
                             "Set up encrypted folders first: phone unlock opens them.".into();
-                        return Command::none();
+                        return Task::none();
                     }
                     if self.pass.is_empty() {
                         self.error = "Enter your folder password.".into();
-                        return Command::none();
+                        return Task::none();
                     }
                     match vault::phone::new_salt() {
                         Ok(salt) => {
@@ -3533,18 +3726,18 @@ impl Application for App {
                         }
                         Err(e) => self.error = e,
                     }
-                    return Command::none();
+                    return Task::none();
                 }
                 if matches!(self.modal, Some(Modal::PhoneForget)) && !self.busy {
                     if self.has_encrypted_folders() && self.pass.is_empty() {
                         self.error = "Enter your folder password to turn phone unlock off.".into();
-                        return Command::none();
+                        return Task::none();
                     }
                     self.busy = true;
                     self.error.clear();
                     let pass = std::mem::take(&mut self.pass);
                     let paths = self.p.clone();
-                    return Command::perform(
+                    return Task::perform(
                         off_runtime_result("phone forget", move || {
                             vault::phone::forget(&paths, &pass)
                         }),
@@ -3554,13 +3747,13 @@ impl Application for App {
                 if matches!(self.modal, Some(Modal::ForgetFace)) && !self.busy {
                     if self.has_encrypted_folders() && self.pass.is_empty() {
                         self.error = "Enter your folder password to forget your face.".into();
-                        return Command::none();
+                        return Task::none();
                     }
                     self.busy = true;
                     self.error.clear();
                     let pass = std::mem::take(&mut self.pass);
                     let paths = self.p.clone();
-                    return Command::perform(
+                    return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
                                 vault::face::forget_face(&paths, &pass)
@@ -3577,21 +3770,21 @@ impl Application for App {
                 ) {
                     if !self.face_enrolled {
                         self.error = "Choose Enroll face first.".into();
-                        return Command::none();
+                        return Task::none();
                     }
                     if self.busy {
-                        return Command::none();
+                        return Task::none();
                     }
                     if self.pass.is_empty() {
                         self.error = "Enter your current directory password.".into();
-                        return Command::none();
+                        return Task::none();
                     }
                     let paths = self.p.clone();
                     let pass = std::mem::take(&mut self.pass);
                     self.busy = true;
                     self.error = self.camera_prompt("Look at your infrared camera.");
                     self.set_halo(halo::Kind::Looking, FaceCheck::Enable);
-                    return Command::perform(
+                    return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || vault::face::enable(&paths, &pass))
                                 .await
@@ -3603,20 +3796,20 @@ impl Application for App {
                 }
                 if matches!(self.modal, Some(Modal::DetailedLog)) {
                     if self.busy || self.log_report.is_some() {
-                        return Command::none();
+                        return Task::none();
                     }
                     if !self.has_encrypted_folders() {
                         return self.update(Msg::LogSetUpVault);
                     }
                     if self.pass.is_empty() {
                         self.error = "Enter your folder password.".into();
-                        return Command::none();
+                        return Task::none();
                     }
                     let paths = self.p.clone();
                     let pass = std::mem::take(&mut self.pass);
                     self.busy = true;
                     self.error.clear();
-                    return Command::perform(
+                    return Task::perform(
                         off_runtime_result("detailed log", move || {
                             beaucold::vault::log::show(&paths, &pass)
                         }),
@@ -3625,18 +3818,18 @@ impl Application for App {
                 }
                 if let Some(Modal::DeleteBackup(path)) = &self.modal {
                     if self.busy {
-                        return Command::none();
+                        return Task::none();
                     }
                     if self.pass.is_empty() {
                         self.error = "Enter your current folder password.".into();
-                        return Command::none();
+                        return Task::none();
                     }
                     let path = path.clone();
                     let paths = self.p.clone();
                     let pass = std::mem::take(&mut self.pass);
                     self.busy = true;
                     self.error.clear();
-                    return Command::perform(
+                    return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
                                 vault::delete_backup(&paths, &path, &pass)
@@ -3649,18 +3842,18 @@ impl Application for App {
                 }
                 if let Some(Modal::RemoveEncryption(path)) = &self.modal {
                     if self.busy {
-                        return Command::none();
+                        return Task::none();
                     }
                     if self.pass.is_empty() {
                         self.error = "Enter your current directory password.".into();
-                        return Command::none();
+                        return Task::none();
                     }
                     let path = path.clone();
                     let paths = self.p.clone();
                     let pass = std::mem::take(&mut self.pass);
                     self.busy = true;
                     self.error.clear();
-                    return Command::perform(
+                    return Task::perform(
                         async move {
                             let selected = path.clone();
                             let result = tokio::task::spawn_blocking(move || {
@@ -3681,14 +3874,14 @@ impl Application for App {
                     {
                         self.error =
                             "Enter the current password and confirm the new password.".into();
-                        return Command::none();
+                        return Task::none();
                     }
                     self.busy = true;
                     let paths = self.p.clone();
                     let old = std::mem::take(&mut self.current_password);
                     let new = std::mem::take(&mut self.pass);
                     self.again.zeroize();
-                    return Command::perform(
+                    return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
                                 vault::change_password(&paths, &old, &new)
@@ -3701,7 +3894,7 @@ impl Application for App {
                 }
                 if let Some(Modal::Pass(mode)) = self.modal {
                     if self.busy {
-                        return Command::none();
+                        return Task::none();
                     }
                     // Programs with files open in a folder keep it from locking:
                     // say which, and offer to close them.
@@ -3735,12 +3928,12 @@ impl Application for App {
                                 "Close {} first: it still has files open.",
                                 names.join(" and ")
                             );
-                            return Command::none();
+                            return Task::none();
                         }
                     }
                     if mode == Mode::Encrypt && self.c.encrypt_dirs.is_empty() {
                         self.error = "Add a directory before confirming.".into();
-                        return Command::none();
+                        return Task::none();
                     }
                     let needs_pass = self.needs_passphrase(mode);
                     let allow_no_backup = self.no_backup_asked && mode == Mode::Encrypt;
@@ -3753,13 +3946,16 @@ impl Application for App {
                     } else {
                         self.erase_confirm.clear();
                         self.busy = true;
+                        if mode.decrypting() && self.unlock_pending_how.is_none() {
+                            self.unlock_pending_how = Some(UnlockHow::Password);
+                        }
                         self.error.clear();
                         let p = self.p.clone();
                         let dirs = self.c.encrypt_dirs.clone();
                         let pass = std::mem::take(&mut self.pass);
                         let audit = self.audit.clone();
                         self.again.zeroize();
-                        return Command::perform(
+                        return Task::perform(
                             async move {
                                 tokio::task::spawn_blocking(move || {
                                     vault::execute_with(
@@ -3781,6 +3977,7 @@ impl Application for App {
             }
             Msg::Done(result) => {
                 self.busy = false;
+                let attempted_how = self.unlock_pending_how.take();
                 self.refresh_vault();
                 self.sync_launchers();
                 let measure = self.refresh_browsers();
@@ -3788,6 +3985,7 @@ impl Application for App {
                     Ok(outcome) => {
                         let mut launch_error = None;
                         if outcome.decrypted {
+                            self.last_opened_how = attempted_how.or(Some(UnlockHow::Password));
                             if let Some((id, args)) = self.pending_browser.take() {
                                 if let Some(b) =
                                     beaucold::browsers::BROWSERS.iter().find(|b| b.id == id)
@@ -3833,9 +4031,9 @@ impl Application for App {
                 return measure;
             }
         }
-        Command::none()
+        Task::none()
     }
-    fn view(&self) -> El<'_> {
+    pub fn view(&self) -> El<'_> {
         self.render()
     }
 }
@@ -3853,35 +4051,38 @@ fn screenshot_watch(home: PathBuf) -> Subscription<Msg> {
             self.0.abort();
         }
     }
-    iced::subscription::channel("screenshot watch", 64, |mut output| async move {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let bus = tx.clone();
-        let _dbus = AbortOnDrop(tokio::spawn(screenshots::watch_dbus(move |event| {
-            let _ = bus.send(event);
-        })));
-        // GNOME's own screenshots and recordings, seen as their files appear.
-        let files = tx.clone();
-        let _saved = screenshots::watch_saved(&home, move |event| {
-            let _ = files.send(event);
-        });
-        let _watcher = match screenshots::watch(move |event| {
-            let _ = tx.send(event);
-        }) {
-            Ok(watcher) => Some(watcher),
-            Err(why) => {
-                let _ = output.send(Msg::Screenshot(Event::Unavailable(why))).await;
-                None
-            }
-        };
-        loop {
-            match rx.recv().await {
-                Some(event) => {
-                    let _ = output.send(Msg::Screenshot(event)).await;
+    Subscription::run_with(Keyed("screenshot watch", home), |keyed| {
+        let home = keyed.1.clone();
+        iced::stream::channel(64, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let bus = tx.clone();
+            let _dbus = AbortOnDrop(tokio::spawn(screenshots::watch_dbus(move |event| {
+                let _ = bus.send(event);
+            })));
+            // GNOME's own screenshots and recordings, seen as their files appear.
+            let files = tx.clone();
+            let _saved = screenshots::watch_saved(&home, move |event| {
+                let _ = files.send(event);
+            });
+            let _watcher = match screenshots::watch(move |event| {
+                let _ = tx.send(event);
+            }) {
+                Ok(watcher) => Some(watcher),
+                Err(why) => {
+                    let _ = output.send(Msg::Screenshot(Event::Unavailable(why))).await;
+                    None
                 }
-                // The watcher ended; stay subscribed without spinning.
-                None => std::future::pending::<()>().await,
+            };
+            loop {
+                match rx.recv().await {
+                    Some(event) => {
+                        let _ = output.send(Msg::Screenshot(event)).await;
+                    }
+                    // The watcher ended; stay subscribed without spinning.
+                    None => std::future::pending::<()>().await,
+                }
             }
-        }
+        })
     })
 }
 
@@ -3902,61 +4103,69 @@ fn network_watch(
         config.custom_ports.clone(),
         config.vnc_log.clone(),
     );
-    iced::subscription::unfold(("remote connections", key), (), move |()| {
-        let (watch, config) = (std::sync::Arc::clone(&watch), config.clone());
-        async move {
-            loop {
+    Subscription::run_with(
+        Keyed(("remote connections", key), (watch, config)),
+        |keyed| {
+            let (watch, config) = (std::sync::Arc::clone(&keyed.1 .0), keyed.1 .1.clone());
+            iced::futures::stream::unfold((), move |()| {
                 let (watch, config) = (std::sync::Arc::clone(&watch), config.clone());
-                let found = tokio::task::spawn_blocking(move || {
-                    let mut watch = watch.lock().unwrap_or_else(|e| e.into_inner());
-                    let previous = watch.unavailable;
-                    let peers = watch.poll(&config);
-                    let closed = std::mem::take(&mut watch.closed);
-                    let vnc_events = std::mem::take(&mut watch.vnc_events);
-                    (previous != watch.unavailable
-                        || !peers.is_empty()
-                        || !closed.is_empty()
-                        || !vnc_events.is_empty())
-                    .then_some((previous, peers, closed, vnc_events))
-                })
-                .await
-                .ok()
-                .flatten();
-                if let Some((previous, peers, closed, vnc_events)) = found {
-                    return (
-                        Msg::Network {
-                            previous,
-                            peers,
-                            closed,
-                            vnc_events,
-                        },
-                        (),
-                    );
+                async move {
+                    loop {
+                        let (watch, config) = (std::sync::Arc::clone(&watch), config.clone());
+                        let found = tokio::task::spawn_blocking(move || {
+                            let mut watch = watch.lock().unwrap_or_else(|e| e.into_inner());
+                            let previous = watch.unavailable;
+                            let peers = watch.poll(&config);
+                            let closed = std::mem::take(&mut watch.closed);
+                            let vnc_events = std::mem::take(&mut watch.vnc_events);
+                            (previous != watch.unavailable
+                                || !peers.is_empty()
+                                || !closed.is_empty()
+                                || !vnc_events.is_empty())
+                            .then_some((previous, peers, closed, vnc_events))
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        if let Some((previous, peers, closed, vnc_events)) = found {
+                            return Some((
+                                Msg::Network {
+                                    previous,
+                                    peers,
+                                    closed,
+                                    vnc_events,
+                                },
+                                (),
+                            ));
+                        }
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                    }
                 }
-                tokio::time::sleep(Duration::from_millis(150)).await;
-            }
-        }
-    })
+            })
+        },
+    )
 }
 
 /// Camera and microphone changes while subscribed, from the watcher's own
 /// thread; it stops when the subscription ends (setting or monitoring off).
 fn device_watch() -> Subscription<Msg> {
     use iced::futures::SinkExt;
-    iced::subscription::channel("camera and microphone", 64, |mut output| async move {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let _watcher = beaucold::devices::watch(move |event| {
-            let _ = tx.send(event);
-        });
-        loop {
-            match rx.recv().await {
-                Some(event) => {
-                    let _ = output.send(Msg::Devices(event)).await;
+    Subscription::run(|| {
+        iced::stream::channel(64, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let _watcher = beaucold::devices::watch(move |event| {
+                let _ = tx.send(event);
+            });
+            loop {
+                match rx.recv().await {
+                    Some(event) => {
+                        let _ = output.send(Msg::Devices(event)).await;
+                    }
+                    // The watcher couldn't start or ended; stay without spinning.
+                    None => std::future::pending::<()>().await,
                 }
-                // The watcher couldn't start or ended; stay without spinning.
-                None => std::future::pending::<()>().await,
             }
-        }
+        })
     })
 }
 
@@ -3965,27 +4174,28 @@ fn device_watch() -> Subscription<Msg> {
 /// `spawn_blocking` task to finish).
 fn session_watch(generation: u64) -> Subscription<Msg> {
     use iced::futures::SinkExt;
-    let id = ("remote sessions", generation);
-    iced::subscription::channel(id, 16, move |mut output| async move {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let _watcher = match crate::sessions::watch(move |result| {
-            let _ = tx.send(result);
-        }) {
-            Ok(watcher) => Some(watcher),
-            Err(_) => {
-                let _ = output.send(Msg::Sessions(generation, Err(()))).await;
-                None
-            }
-        };
-        loop {
-            match rx.recv().await {
-                Some(result) => {
-                    let _ = output.send(Msg::Sessions(generation, result)).await;
+    Subscription::run_with(("remote sessions", generation), |&(_, generation)| {
+        iced::stream::channel(16, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let _watcher = match crate::sessions::watch(move |result| {
+                let _ = tx.send(result);
+            }) {
+                Ok(watcher) => Some(watcher),
+                Err(_) => {
+                    let _ = output.send(Msg::Sessions(generation, Err(()))).await;
+                    None
                 }
-                // The watcher couldn't start or ended; stay without spinning.
-                None => std::future::pending::<()>().await,
+            };
+            loop {
+                match rx.recv().await {
+                    Some(result) => {
+                        let _ = output.send(Msg::Sessions(generation, result)).await;
+                    }
+                    // The watcher couldn't start or ended; stay without spinning.
+                    None => std::future::pending::<()>().await,
+                }
             }
-        }
+        })
     })
 }
 
@@ -3993,20 +4203,22 @@ fn session_watch(generation: u64) -> Subscription<Msg> {
 /// watcher's own thread.
 fn foreign_watch() -> Subscription<Msg> {
     use iced::futures::SinkExt;
-    iced::subscription::channel("other accounts", 64, move |mut output| async move {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let _watcher = beaucold::foreign::watch(move |activity| {
-            let _ = tx.send(activity);
-        })
-        .ok();
-        loop {
-            match rx.recv().await {
-                Some(activity) => {
-                    let _ = output.send(Msg::Foreign(activity)).await;
+    Subscription::run(|| {
+        iced::stream::channel(64, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let _watcher = beaucold::foreign::watch(move |activity| {
+                let _ = tx.send(activity);
+            })
+            .ok();
+            loop {
+                match rx.recv().await {
+                    Some(activity) => {
+                        let _ = output.send(Msg::Foreign(activity)).await;
+                    }
+                    None => std::future::pending::<()>().await,
                 }
-                None => std::future::pending::<()>().await,
             }
-        }
+        })
     })
 }
 
@@ -4014,16 +4226,18 @@ fn foreign_watch() -> Subscription<Msg> {
 /// come back as [`Msg::PhoneEvent`].
 fn phone_watch(id: u64, job: beaucold::phone::Job) -> Subscription<Msg> {
     use iced::futures::SinkExt;
-    iced::subscription::channel(("phone", id), 16, move |mut out| async move {
-        let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
-        beaucold::phone::start(job, move |event| {
-            let _ = send.send(event);
-        });
-        while let Some(event) = events.recv().await {
-            let _ = out.send(Msg::PhoneEvent(id, event)).await;
-        }
-        std::future::pending::<()>().await;
-        unreachable!()
+    Subscription::run_with(Keyed(("phone", id), job), |keyed| {
+        let (id, job) = (keyed.0 .1, keyed.1.clone());
+        iced::stream::channel(16, async move |mut out| {
+            let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
+            beaucold::phone::start(job, move |event| {
+                let _ = send.send(event);
+            });
+            while let Some(event) = events.recv().await {
+                let _ = out.send(Msg::PhoneEvent(id, event)).await;
+            }
+            std::future::pending::<()>().await;
+        })
     })
 }
 
@@ -4045,10 +4259,9 @@ fn running_browsers(
 
 /// Keep each profile's last observation while other profiles lock or unlock.
 fn browser_watch(profile: PathBuf) -> Subscription<Msg> {
-    iced::subscription::unfold(
-        ("open browser", profile.clone()),
-        false,
-        move |mut was_running| {
+    Subscription::run_with(("open browser", profile), |(_, profile)| {
+        let profile = profile.clone();
+        iced::futures::stream::unfold(false, move |mut was_running| {
             let profile = profile.clone();
             async move {
                 loop {
@@ -4060,35 +4273,48 @@ fn browser_watch(profile: PathBuf) -> Subscription<Msg> {
                     .await
                     {
                         if was_running && !running {
-                            return (Msg::BrowserClosed(profile), false);
+                            return Some((Msg::BrowserClosed(profile), false));
                         }
                         was_running = running;
                     }
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
             }
-        },
-    )
+        })
+    })
 }
 
 /// Logins recorded in /var/log/wtmp, the moment they're recorded.
 fn login_watch(user: String) -> Subscription<Msg> {
     use iced::futures::SinkExt;
-    iced::subscription::channel("wtmp logins", 16, move |mut output| async move {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let _watcher = beaucold::logins::watch(user, move |login| {
-            let _ = tx.send(login);
-        })
-        .ok();
-        loop {
-            match rx.recv().await {
-                Some(login) => {
-                    let _ = output.send(Msg::Login(login)).await;
+    Subscription::run_with(("wtmp logins", user), |(_, user)| {
+        let user = user.clone();
+        iced::stream::channel(16, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let _watcher = beaucold::logins::watch(user, move |login| {
+                let _ = tx.send(login);
+            })
+            .ok();
+            loop {
+                match rx.recv().await {
+                    Some(login) => {
+                        let _ = output.send(Msg::Login(login)).await;
+                    }
+                    None => std::future::pending::<()>().await,
                 }
-                None => std::future::pending::<()>().await,
             }
-        }
+        })
     })
+}
+
+/// Subscription data identified by its key alone (`0`), carrying a value
+/// (`1`) the watcher needs but that isn't part of its identity.
+struct Keyed<K, T>(K, T);
+
+impl<K: std::hash::Hash, T> std::hash::Hash for Keyed<K, T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
 }
 
 /// Run blocking work on its own thread instead of Tokio's blocking pool, so
@@ -4118,7 +4344,7 @@ async fn off_runtime_result<T: Send + 'static>(
 /// and round its top corners to match the update sheet's 12 px radius.
 fn prepare_banner(bytes: &[u8]) -> Option<iced::widget::image::Handle> {
     let rgba = render_banner_rgba(bytes)?;
-    Some(iced::widget::image::Handle::from_pixels(
+    Some(iced::widget::image::Handle::from_rgba(
         BANNER_WIDTH,
         BANNER_HEIGHT,
         rgba,
@@ -4130,7 +4356,7 @@ const BANNER_HEIGHT: u32 = 252;
 const BANNER_RADIUS: f32 = 24.;
 
 fn render_banner_rgba(bytes: &[u8]) -> Option<Vec<u8>> {
-    let reader = image::io::Reader::new(std::io::Cursor::new(bytes))
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     let (w, h) = reader.into_dimensions().ok()?;
@@ -4163,7 +4389,7 @@ fn render_banner_rgba(bytes: &[u8]) -> Option<Vec<u8>> {
 impl App {
     /// Check gocryptfs installation and version off the UI thread. Each check
     /// gets a new number, so a slower, older one can't overwrite it.
-    fn check_gocryptfs(&mut self) -> Command<Msg> {
+    fn check_gocryptfs(&mut self) -> Task<Msg> {
         self.helper_check += 1;
         let check = self.helper_check;
         let paths = self.p.clone();
@@ -4172,15 +4398,15 @@ impl App {
             can_install: false,
         };
         let job = move || vault::check_gocryptfs(&paths);
-        Command::perform(off_runtime("gocryptfs check", job), move |result| {
+        Task::perform(off_runtime("gocryptfs check", job), move |result| {
             Msg::GocryptfsChecked(check, result.unwrap_or(fallback))
         })
     }
 }
 
 /// Run an update check off the UI thread.
-fn check_updates(auto: bool) -> Command<Msg> {
-    Command::perform(
+fn check_updates(auto: bool) -> Task<Msg> {
+    Task::perform(
         off_runtime_result("update check", beaucold::updates::check),
         move |result| Msg::UpdatesChecked(auto, result),
     )
@@ -4193,15 +4419,14 @@ mod tests {
     fn other_open_profiles_preserve_the_existing_browser_subscription() {
         use std::hash::Hasher;
         let ids = |profiles: &[&str]| {
-            Subscription::batch(
+            iced::advanced::subscription::into_recipes(Subscription::batch(
                 profiles
                     .iter()
                     .map(|path| browser_watch(PathBuf::from(path))),
-            )
-            .into_recipes()
+            ))
             .into_iter()
             .map(|recipe| {
-                let mut hash = iced::advanced::Hasher::default();
+                let mut hash = iced::advanced::subscription::Hasher::default();
                 recipe.hash(&mut hash);
                 hash.finish()
             })
@@ -4829,7 +5054,7 @@ mod tests {
         image::DynamicImage::ImageRgba8(src)
             .write_to(
                 &mut std::io::Cursor::new(&mut encoded),
-                image::ImageOutputFormat::Png,
+                image::ImageFormat::Png,
             )
             .unwrap();
         let rgba = render_banner_rgba(&encoded).unwrap();
@@ -5201,6 +5426,50 @@ mod tests {
         let _ = app.update(Msg::PasswordChanged(Ok(())));
         assert!(!app.phone_enrolled && !record_path.exists());
         assert!(app.notice.contains("Phone unlock was turned off"));
+
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn vault_split_inspector_tracks_selection_unlock_method_and_quick_actions() {
+        let home = std::env::temp_dir().join(format!(
+            "sg-vault-split-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(home.join("Private")).unwrap();
+        let paths = AppPaths::from_home(home.clone());
+        let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+
+        // QuickPhone opens guided setup when no phone is paired yet.
+        let _ = app.update(Msg::QuickPhone);
+        assert!(matches!(
+            app.modal,
+            Some(Modal::PhoneSetup(PhoneStep::Security))
+        ));
+        let _ = app.update(Msg::Close);
+
+        // LockAll with nothing protected opens the browser & folder guide.
+        let _ = app.update(Msg::LockAll);
+        assert!(matches!(app.modal, Some(Modal::BrowserSetup(_))));
+        let _ = app.update(Msg::Close);
+
+        // Selecting a Vault item records it cleanly.
+        let private = home.join("Private");
+        let _ = app.update(Msg::SelectVault(VaultPick::Folder(private.clone())));
+        assert_eq!(app.vault_selected, Some(VaultPick::Folder(private)));
+
+        // Unlock method updates last_opened_how only after a successful decrypt.
+        app.unlock_pending_how = Some(UnlockHow::Phone);
+        let _ = app.update(Msg::Done(Err("wrong key".into())));
+        assert_eq!(app.last_opened_how, None);
+
+        app.unlock_pending_how = Some(UnlockHow::Phone);
+        let _ = app.update(Msg::Done(Ok(VaultOutcome {
+            decrypted: true,
+            ..Default::default()
+        })));
+        assert_eq!(app.last_opened_how, Some(UnlockHow::Phone));
 
         std::fs::remove_dir_all(home).unwrap();
     }
