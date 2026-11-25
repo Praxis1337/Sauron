@@ -23,7 +23,7 @@ fn main() -> ExitCode {
         match open_browser(&args[1..]) {
             Some(code) => return code,
             // Locked, and BeauCold isn't running: start it to unlock.
-            None => return run_gui(Tab::Monitor),
+            None => return run_gui(Tab::Home),
         }
     }
     match &args[..] {
@@ -104,11 +104,13 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
     };
     let window = iced::window::Settings {
         size: iced::Size::new(980., 640.),
-        min_size: Some(iced::Size::new(780., 520.)),
+        min_size: Some(iced::Size::new(600., 480.)),
         // BeauCold draws its own macOS-style title bar.
         decorations: false,
+        // See-through, so the window can have rounded corners like on macOS.
+        transparent: true,
         position: iced::window::Position::Centered,
-        // 128×128 RGBA, generated from assets/beaucold.png.
+        // 128×128 RGBA, rendered from assets/beaucold-icon.svg.
         icon: iced::window::icon::from_rgba(
             include_bytes!("../assets/beaucold-128.rgba").to_vec(),
             128,
@@ -145,6 +147,11 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
     )
     .title(app::App::title)
     .theme(app::App::theme)
+    // Nothing behind the backdrop, which rounds the window's corners.
+    .style(|_, theme: &iced::Theme| iced::theme::Style {
+        background_color: iced::Color::TRANSPARENT,
+        text_color: theme.palette().text,
+    })
     .subscription(app::App::subscription)
     .settings(settings)
     .window(window)

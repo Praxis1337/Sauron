@@ -639,7 +639,7 @@ fn cli_parser_and_binary_execution() {
     assert_eq!(
         parse_cli_args(Vec::<String>::new()),
         Ok(CliAction::RunGui {
-            initial_tab: Tab::Monitor
+            initial_tab: Tab::Home
         })
     );
     assert_eq!(

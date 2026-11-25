@@ -1,3 +1,4 @@
+mod appicon;
 mod glass;
 mod halo;
 mod qr;
@@ -70,7 +71,6 @@ pub enum Msg {
     Toggle(Switch, bool),
     Preset(SecurityPreset),
     Simulate,
-    Clear,
     Close,
     Open(Mode),
     Pass(String),
@@ -148,6 +148,12 @@ pub enum Msg {
     EndResize,
     Resized(Size),
     SetTheme(ThemeMode),
+    /// Show the state of an area (`None`: all of them).
+    Status(Option<usize>),
+    /// Leave the status popup for Settings → Protection.
+    StatusSettings,
+    /// Use this colour for buttons, selections and highlights.
+    SetAccent(beaucold::config::Accent),
     /// Mark current alerts as seen.
     Ack,
     /// Close an alert and show the activity feed.
@@ -369,6 +375,9 @@ enum Modal {
     DeleteBackup(PathBuf),
     /// The detailed log: asks for the folder password, then shows it.
     DetailedLog,
+    /// The state of one area of the session (remote access, suspicious
+    /// actions, camera and screen), or of all three (`None`).
+    Status(Option<usize>),
     ChangePassword,
     Threat(Peer, String),
     Session(String),
@@ -479,7 +488,7 @@ pub struct App {
     phone: Option<PhoneRun>,
     phone_runs: u64,
     /// The pictures behind the glass, light and dark, with their CPU copies.
-    backdrops: [(std::sync::Arc<glass::Backdrop>, iced::widget::image::Handle); 2],
+    backdrops: [std::sync::Arc<glass::Backdrop>; 2],
     /// Which part of Settings is shown.
     settings_section: usize,
     /// The infrared camera is connected and switched on. Checked while a
@@ -519,11 +528,26 @@ pub struct App {
     last_alert: Option<String>,
     /// Detector tile to flash, and when its alert arrived.
     flash: Option<(Detector, Instant)>,
+    /// Unseen alerts per area: remote access, suspicious actions, camera
+    /// and screen.
+    review: [u32; 3],
+    /// Alerts per area today, and when the last one was.
+    areas: [AreaStats; 3],
     last_check: Option<Instant>,
     /// Enrolled folders that are unlocked, refreshed every couple of seconds.
     open_dirs: BTreeSet<PathBuf>,
     ticks: u32,
     tab_changed: Instant,
+    /// When the Settings section last changed, for its slide-in.
+    section_changed: Instant,
+    /// The switch flipped last and when, so only it slides.
+    flipped: Option<(String, Instant)>,
+    /// The settings just before a security level changed, so the switches
+    /// it changed can slide.
+    preset_changed: Option<(Config, Instant)>,
+    /// A segmented control that just changed: its name, the option it was
+    /// on, and when.
+    segment_moved: Option<(&'static str, usize, Instant)>,
     last_title_press: Option<Instant>,
     traffic_hover: bool,
     resizing: bool,
@@ -561,13 +585,49 @@ pub struct App {
     guide_folders: Vec<PathBuf>,
 }
 
-/// One line of the activity feed.
+/// How often an area raised an alert today, and when it last did.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct AreaStats {
+    day: Option<chrono::NaiveDate>,
+    today: u32,
+    last: Option<chrono::DateTime<chrono::Local>>,
+}
+
+impl AreaStats {
+    fn count(&mut self, now: chrono::DateTime<chrono::Local>) {
+        if self.day != Some(now.date_naive()) {
+            self.day = Some(now.date_naive());
+            self.today = 0;
+        }
+        self.today += 1;
+        self.last = Some(now);
+    }
+
+    /// Alerts today (0 once the day has changed).
+    pub(crate) fn today(&self) -> u32 {
+        if self.day == Some(chrono::Local::now().date_naive()) {
+            self.today
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn last(&self) -> Option<chrono::DateTime<chrono::Local>> {
+        self.last
+    }
+}
+
+/// One line of the activity feed, kept in memory for this session. The
+/// page no longer lists it (the details belong in the detailed log), but
+/// it is kept for the tests and a future activity view.
+#[allow(dead_code)]
 pub(crate) struct FeedItem {
     time: String,
     text: String,
     alert: bool,
     born: Instant,
 }
+
 fn system_theme() -> ThemeMode {
     let setting = |key: &str| {
         beaucold::tools::command("gsettings")
@@ -884,6 +944,9 @@ impl App {
         self.unseen += 1;
         self.last_alert = Some(detail);
         self.flash = Some((detector, Instant::now()));
+        let slot = detector.review_slot();
+        self.review[slot] += 1;
+        self.areas[slot].count(chrono::Local::now());
     }
     /// What to show while the camera runs; the first time, the face models
     /// download before the camera starts.
@@ -1110,7 +1173,19 @@ impl App {
         if !self.focused {
             return false;
         }
-        let quick = self.tab_changed.elapsed() < Duration::from_millis(250)
+        let quick = self.tab_changed.elapsed() < Duration::from_millis(280)
+            || self.section_changed.elapsed() < Duration::from_millis(280)
+            || self
+                .flipped
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(260))
+            || self
+                .preset_changed
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(260))
+            || self
+                .segment_moved
+                .is_some_and(|(_, _, at)| at.elapsed() < Duration::from_millis(280))
             || (self.modal.is_some() && self.opened.elapsed() < Duration::from_millis(300))
             || self
                 .feed
@@ -1250,6 +1325,7 @@ fn on_window(f: impl Fn(iced::window::Id) -> Task<Msg> + Send + 'static) -> Task
 
 impl App {
     pub fn new((p, mut c, tab): (AppPaths, Config, Tab)) -> (Self, Task<Msg>) {
+        crate::theme::set_accent(c.accent);
         for path in vault::removal_paths(&p).unwrap_or_default() {
             if !c.encrypt_dirs.contains(&path) {
                 c.encrypt_dirs.push(path);
@@ -1291,11 +1367,8 @@ impl App {
             phone_enrolled: vault::phone::enrolled(&p),
             phone: None,
             phone_runs: 0,
-            backdrops: [false, true].map(|dark| {
-                let picture = glass::Backdrop::built_in(dark);
-                let handle = picture.handle();
-                (std::sync::Arc::new(picture), handle)
-            }),
+            backdrops: [false, true]
+                .map(|dark| std::sync::Arc::new(glass::Backdrop::built_in(dark))),
             settings_section: 0,
             camera_on: true,
             choosing_folder: false,
@@ -1352,10 +1425,16 @@ impl App {
             unseen: 0,
             last_alert: None,
             flash: None,
+            review: [0; 3],
+            areas: Default::default(),
             last_check: None,
             open_dirs,
             ticks: 0,
             tab_changed: Instant::now(),
+            section_changed: Instant::now(),
+            flipped: None,
+            preset_changed: None,
+            segment_moved: None,
             last_title_press: None,
             traffic_hover: false,
             resizing: false,
@@ -1596,8 +1675,9 @@ impl App {
                 _ => None,
             }),
             if self.animating() {
-                // About 30 frames a second, only while something moves on screen.
-                iced::time::every(Duration::from_millis(33)).map(|_| Msg::Frame)
+                // A frame each time the screen refreshes, only while something
+                // moves: in step with the display, so motion doesn't stutter.
+                iced::window::frames().map(|_| Msg::Frame)
             } else {
                 Subscription::none()
             },
@@ -1924,7 +2004,12 @@ impl App {
                     return on_window(iced::window::close);
                 }
             }
-            Msg::SettingsSection(i) => self.settings_section = i,
+            Msg::SettingsSection(i) => {
+                if self.settings_section != i {
+                    self.section_changed = Instant::now();
+                }
+                self.settings_section = i;
+            }
             Msg::Tab(t) => {
                 if self.tab != t {
                     self.tab_changed = Instant::now();
@@ -2071,6 +2156,7 @@ impl App {
                 }
             }
             Msg::Toggle(key, v) => {
+                self.flipped = Some((format!("{key:?}"), Instant::now()));
                 if matches!(key, Switch::Monitoring | Switch::Sessions) {
                     self.session_generation += 1;
                     self.sessions.clear();
@@ -2116,6 +2202,15 @@ impl App {
                 }
             }
             Msg::Preset(p) => {
+                const ORDER: [SecurityPreset; 4] = [
+                    SecurityPreset::Relaxed,
+                    SecurityPreset::Normal,
+                    SecurityPreset::Strict,
+                    SecurityPreset::Custom,
+                ];
+                let before = ORDER.iter().position(|x| *x == self.c.preset).unwrap_or(0);
+                self.segment_moved = Some(("preset", before, Instant::now()));
+                self.preset_changed = Some((self.c.clone(), Instant::now()));
                 self.c.apply_preset(p);
                 self.save();
                 if !self.c.auto_alert_modal {
@@ -2494,7 +2589,6 @@ impl App {
                     chrono::Local::now().format("%F  %T").to_string(),
                 ));
             }
-            Msg::Clear => self.feed.clear(),
             // Waiting for the phone: Close stops that first.
             Msg::Close if self.phone.is_some() => self.phone = None,
             Msg::Close => {
@@ -2513,7 +2607,10 @@ impl App {
                     }
                 }
             }
-            Msg::Ack => self.unseen = 0,
+            Msg::Ack => {
+                self.unseen = 0;
+                self.review = [0; 3];
+            }
             Msg::ShowActivity => {
                 self.tab = Tab::Monitor;
                 self.tab_changed = Instant::now();
@@ -2743,7 +2840,25 @@ impl App {
                 }
             }
             Msg::Resized(size) => self.window_size = size,
+            Msg::Status(area) => self.open(Modal::Status(area)),
+            Msg::StatusSettings => {
+                self.modal = None;
+                let task = self.update(Msg::Tab(Tab::Settings));
+                // Every area's switches are in Protection.
+                self.settings_section = 0;
+                return task;
+            }
+            Msg::SetAccent(accent) => {
+                self.c.accent = accent;
+                crate::theme::set_accent(accent);
+                self.save();
+            }
             Msg::SetTheme(mode) => {
+                let before = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark]
+                    .iter()
+                    .position(|x| *x == self.c.theme)
+                    .unwrap_or(0);
+                self.segment_moved = Some(("theme", before, Instant::now()));
                 self.c.theme = mode;
                 if mode == ThemeMode::System {
                     self.system_theme = system_theme();
@@ -3007,8 +3122,8 @@ impl App {
             }
             Msg::LogRetry => return self.open_log(),
             Msg::ShowLog => {
-                // The red status dot is the only way in.
-                if self.busy || self.log_unread == 0 {
+                // Opened from Settings → General → Help, at any time.
+                if self.busy {
                     return Task::none();
                 }
                 self.log_report = None;
@@ -3184,6 +3299,7 @@ impl App {
                 }
             }
             Msg::GuidePick(id, on) => {
+                self.flipped = Some((id.to_string(), Instant::now()));
                 if on {
                     self.guide_picked.insert(id);
                 } else {
@@ -4698,11 +4814,9 @@ mod tests {
         assert!(app.log_unread > 0);
         let _ = app.update(Msg::LogShown(Ok(beaucold::manik::Report::default())));
         assert_eq!(app.log_unread, 0);
-        // A green dot opens nothing: the red dot is the only way in.
-        let _ = app.update(Msg::ShowLog);
-        assert!(app.modal.is_none());
-        // Red again; with no encrypted folders it asks to set them up.
         app.log("camera", "cheese is using your camera again");
+        // Settings opens it any time; with no encrypted folders it asks to
+        // set them up.
         let _ = app.update(Msg::ShowLog);
         assert!(matches!(app.modal, Some(Modal::DetailedLog)));
         let _ = app.update(Msg::Confirm);

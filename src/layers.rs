@@ -51,9 +51,14 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Layers<'a, M> {
             mouse::Cursor::Unavailable,
             v,
         );
-        self.dialog
-            .as_widget()
-            .draw(&t.children[1], r, th, s, kids.next().unwrap(), c, v);
+        // Its own layer, so it's drawn after everything in the base,
+        // including the window background's shader.
+        let dialog = kids.next().unwrap();
+        iced::advanced::Renderer::with_layer(r, dialog.bounds(), |r| {
+            self.dialog
+                .as_widget()
+                .draw(&t.children[1], r, th, s, dialog, c, v);
+        });
     }
     fn update(
         &mut self,

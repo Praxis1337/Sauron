@@ -1,15 +1,9 @@
-//! Liquid Glass, drawn on the GPU.
+//! The window's background and BeauCold's card styles.
 //!
-//! BeauCold paints its own backdrop (a built-in picture, or one the person
-//! chooses), so glass never needs to read back the frame: every glass panel
-//! samples the same backdrop texture directly. When the backdrop changes it
-//! is uploaded once with a mip pyramid (each level half the size of the one
-//! before); panels sample a high level of it for the frosted blur, bend it
-//! near their edges like a lens (refraction), split the colours slightly at
-//! the rim (dispersion), and catch a specular highlight from the top left.
-//!
-//! On the CPU renderer (no usable GPU) shaders don't run: the plain
-//! translucent panel drawn beneath each glass panel shows instead.
+//! The background is drawn by a small GPU shader so the window, which has
+//! no title bar and is see-through, gets rounded corners like on macOS. On
+//! the CPU renderer the shader doesn't run and the corners stay square.
+
 use super::Msg;
 use iced::widget::shader::{self, Viewport};
 use iced::{mouse, wgpu, Color, Rectangle};
@@ -43,384 +37,22 @@ impl Backdrop {
         }
     }
 
-    /// The built-in backdrop: warm sunlit pastel mesh in light mode, and
-    /// deep midnight aurora in dark mode.
+    /// The built-in background: BeauCold's flat warm page colour.
     pub fn built_in(dark: bool) -> Self {
-        let (w, h) = (1600u32, 1000u32);
-        let base = if dark {
-            [0.06, 0.05, 0.14]
+        let c: [u8; 4] = if dark {
+            [0x26, 0x26, 0x24, 255]
         } else {
-            [0.973, 0.872, 0.792]
+            [0xf7, 0xf5, 0xee, 255]
         };
-        // (x, y, radius, colour), positions as fractions of the size.
-        let lights: [(f32, f32, f32, [f32; 3]); 5] = if dark {
-            [
-                (0.16, 0.18, 0.54, [0.30, 0.24, 0.72]),
-                (0.86, 0.24, 0.50, [0.16, 0.38, 0.66]),
-                (0.60, 0.90, 0.50, [0.12, 0.45, 0.42]),
-                (0.28, 0.80, 0.42, [0.44, 0.30, 0.20]),
-                (0.74, 0.56, 0.44, [0.26, 0.18, 0.46]),
-            ]
-        } else {
-            [
-                (0.13, 0.14, 0.62, [1.00, 0.73, 0.60]),
-                (0.87, 0.24, 0.60, [0.68, 0.86, 1.00]),
-                (0.58, 0.92, 0.56, [0.74, 0.93, 0.84]),
-                (0.27, 0.78, 0.50, [1.00, 0.92, 0.69]),
-                (0.76, 0.56, 0.48, [0.89, 0.95, 1.00]),
-            ]
-        };
-        let strength = if dark { 0.62 } else { 0.88 };
-        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h {
-            for x in 0..w {
-                let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
-                let mut c = base;
-                for (lx, ly, r, col) in lights {
-                    let dx = (fx - lx) * (w as f32 / h as f32);
-                    let dy = fy - ly;
-                    let t = (1. - (dx * dx + dy * dy).sqrt() / r).max(0.);
-                    let t = t * t * (3. - 2. * t) * strength;
-                    for i in 0..3 {
-                        c[i] += (col[i] - c[i]) * t;
-                    }
-                }
-                rgba.extend(c.iter().map(|v| (v.clamp(0., 1.) * 255.) as u8));
-                rgba.push(255);
-            }
-        }
-        Self::new(w, h, rgba)
+        Self::new(4, 4, c.repeat(16))
     }
 }
 
-/// Precomputed 4x-supersampled Euclidean signed distance field, smooth bevel
-/// normals, and contact shadow for a Liquid Glass page heading.
-pub struct TitleMask {
-    pub id: u64,
-    pub tex_w: u32,
-    pub tex_h: u32,
-    pub logical_w: f32,
-    pub logical_h: f32,
-    /// `[nx * 0.5 + 0.5, ny * 0.5 + 0.5, shadow_alpha, encoded_sd]` per texel.
-    pub rgba: Vec<u8>,
-    /// Pre-built CPU fallback handles (light, dark), shrunk slightly inside the
-    /// glyph interior so GPU `coverage == 1.0` completely replaces them.
-    pub cpu_handles: [iced::widget::image::Handle; 2],
-}
-
-impl std::fmt::Debug for TitleMask {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "TitleMask({}, {}x{})", self.id, self.tex_w, self.tex_h)
-    }
-}
-
-/// Signed distance range in logical pixels mapped into `[0, 1]` of `mask.a`.
-const TITLE_SD_RANGE: f32 = 8.0;
-
-/// Exact 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher).
-fn edt_1d(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32], n: usize) {
-    if n == 0 {
-        return;
-    }
-    let mut k = 0usize;
-    v[0] = 0;
-    z[0] = f32::NEG_INFINITY;
-    z[1] = f32::INFINITY;
-    for q in 1..n {
-        let fq = f[q] + (q * q) as f32;
-        let mut s;
-        loop {
-            let vk = v[k];
-            let fvk = f[vk] + (vk * vk) as f32;
-            s = (fq - fvk) / (2.0 * (q as f32 - vk as f32));
-            if s > z[k] || k == 0 {
-                break;
-            }
-            k -= 1;
-        }
-        if s <= z[k] {
-            v[0] = q;
-            z[1] = f32::INFINITY;
-        } else {
-            k += 1;
-            v[k] = q;
-            z[k] = s;
-            z[k + 1] = f32::INFINITY;
-        }
-    }
-    k = 0;
-    for (q, out) in d.iter_mut().enumerate().take(n) {
-        while z[k + 1] < q as f32 {
-            k += 1;
-        }
-        let dx = q as f32 - v[k] as f32;
-        *out = dx * dx + f[v[k]];
-    }
-}
-
-fn edt_2d(grid: &mut [f32], w: usize, h: usize) {
-    let max_dim = w.max(h);
-    let mut f = vec![0.0f32; max_dim];
-    let mut d = vec![0.0f32; max_dim];
-    let mut v = vec![0usize; max_dim];
-    let mut z = vec![0.0f32; max_dim + 1];
-    for x in 0..w {
-        for y in 0..h {
-            f[y] = grid[y * w + x];
-        }
-        edt_1d(&f[..h], &mut d[..h], &mut v, &mut z, h);
-        for y in 0..h {
-            grid[y * w + x] = d[y];
-        }
-    }
-    for y in 0..h {
-        let row = &mut grid[y * w..(y + 1) * w];
-        f[..w].copy_from_slice(row);
-        edt_1d(&f[..w], &mut d[..w], &mut v, &mut z, w);
-        row.copy_from_slice(&d[..w]);
-    }
-}
-
-fn box_blur(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
-    if radius == 0 || w == 0 || h == 0 {
-        return src.to_vec();
-    }
-    let mut tmp = vec![0.0f32; w * h];
-    let mut out = vec![0.0f32; w * h];
-    let r = radius as isize;
-    let norm = 1.0 / (2 * radius + 1) as f32;
-    for y in 0..h {
-        for x in 0..w {
-            let mut sum = 0.0;
-            for dx in -r..=r {
-                let sx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
-                sum += src[y * w + sx];
-            }
-            tmp[y * w + x] = sum * norm;
-        }
-    }
-    for y in 0..h {
-        for x in 0..w {
-            let mut sum = 0.0;
-            for dy in -r..=r {
-                let sy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
-                sum += tmp[sy * w + x];
-            }
-            out[y * w + x] = sum * norm;
-        }
-    }
-    out
-}
-
-impl TitleMask {
-    pub fn cached(label: &'static str) -> Arc<Self> {
-        use std::collections::HashMap;
-        use std::sync::{Mutex, OnceLock};
-        static CACHE: OnceLock<Mutex<HashMap<&'static str, Arc<TitleMask>>>> = OnceLock::new();
-        let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Some(existing) = map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(label)
-            .cloned()
-        {
-            return existing;
-        }
-        let built = Arc::new(Self::build(label));
-        map.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(label, Arc::clone(&built));
-        built
-    }
-
-    fn build(label: &'static str) -> Self {
-        use iced::advanced::graphics::text::{cosmic_text, font_system};
-        const SS: usize = 4;
-        const FONT_PX: f32 = 31.0;
-        const LINE_PX: f32 = 38.0;
-        const PAD_L: usize = 4;
-        const PAD_R: usize = 8;
-        const PAD_T: usize = 3;
-        const PAD_B: usize = 7;
-
-        let cov_w;
-        let cov_h = ((LINE_PX as usize) + PAD_T + PAD_B) * SS;
-        let mut cov;
-        {
-            let mut guard = font_system().write().unwrap_or_else(|e| e.into_inner());
-            let fs = guard.raw();
-            let mut swash = cosmic_text::SwashCache::new();
-            let metrics = cosmic_text::Metrics::new(FONT_PX * SS as f32, LINE_PX * SS as f32);
-            let mut buffer = cosmic_text::Buffer::new(fs, metrics);
-            buffer.set_size(fs, Some(2400.0), Some(cov_h as f32));
-            let attrs = cosmic_text::Attrs::new()
-                .family(cosmic_text::Family::Name(crate::theme::choose_fonts()))
-                .weight(cosmic_text::Weight::BOLD);
-            buffer.set_text(fs, label, &attrs, cosmic_text::Shaping::Advanced, None);
-            buffer.shape_until_scroll(fs, false);
-
-            let text_w = buffer
-                .layout_runs()
-                .map(|r| r.line_w.ceil() as usize)
-                .max()
-                .unwrap_or(80 * SS);
-            cov_w = text_w + (PAD_L + PAD_R) * SS;
-            cov = vec![0.0f32; cov_w * cov_h];
-            let ox = (PAD_L * SS) as i32;
-            let oy = (PAD_T * SS) as i32;
-            buffer.draw(
-                fs,
-                &mut swash,
-                cosmic_text::Color::rgba(255, 255, 255, 255),
-                |x, y, w, h, color| {
-                    let a = f32::from(color.a()) / 255.0;
-                    if a <= 0.0 {
-                        return;
-                    }
-                    for dy in 0..h as i32 {
-                        let py = y + dy + oy;
-                        if py < 0 || py >= cov_h as i32 {
-                            continue;
-                        }
-                        for dx in 0..w as i32 {
-                            let px = x + dx + ox;
-                            if px < 0 || px >= cov_w as i32 {
-                                continue;
-                            }
-                            let slot = &mut cov[py as usize * cov_w + px as usize];
-                            if a > *slot {
-                                *slot = a;
-                            }
-                        }
-                    }
-                },
-            );
-        }
-
-        // Exact subpixel signed distance field (in logical pixels: 1/SS per texel).
-        const INF: f32 = 1e12;
-        let n = cov_w * cov_h;
-        let mut outside = vec![INF; n];
-        let mut inside = vec![INF; n];
-        for (i, &a) in cov.iter().enumerate() {
-            if a >= 1.0 {
-                outside[i] = 0.0;
-            } else if a <= 0.0 {
-                inside[i] = 0.0;
-            } else {
-                let d_out = (0.5 - a).max(0.0);
-                let d_in = (a - 0.5).max(0.0);
-                outside[i] = d_out * d_out;
-                inside[i] = d_in * d_in;
-            }
-        }
-        edt_2d(&mut outside, cov_w, cov_h);
-        edt_2d(&mut inside, cov_w, cov_h);
-
-        let inv_ss = 1.0 / SS as f32;
-        let mut sd = vec![0.0f32; n];
-        for i in 0..n {
-            let d = if cov[i] > 0.5 {
-                -(inside[i].sqrt() - 0.5).max(0.0)
-            } else if cov[i] < 0.5 {
-                (outside[i].sqrt() - 0.5).max(0.0)
-            } else {
-                0.0
-            };
-            sd[i] = d * inv_ss;
-        }
-
-        // Smooth distance slightly purely for analytical surface normals so curved
-        // strokes (`S`, `e`, `g`, `o`) catch light with zero raster stair-stepping.
-        let smooth_sd = box_blur(&box_blur(&sd, cov_w, cov_h, 2), cov_w, cov_h, 2);
-
-        // Soft contact shadow offset by (0.6, 2.3) logical px, blurred ~3 logical px.
-        let sx_off = (0.6 * SS as f32).round() as isize;
-        let sy_off = (2.3 * SS as f32).round() as isize;
-        let mut shadow_seed = vec![0.0f32; n];
-        for y in 0..cov_h {
-            for x in 0..cov_w {
-                let sy = y as isize - sy_off;
-                let sx = x as isize - sx_off;
-                if sx >= 0 && sx < cov_w as isize && sy >= 0 && sy < cov_h as isize {
-                    shadow_seed[y * cov_w + x] = cov[sy as usize * cov_w + sx as usize];
-                }
-            }
-        }
-        let shadow = box_blur(
-            &box_blur(&shadow_seed, cov_w, cov_h, 3 * SS),
-            cov_w,
-            cov_h,
-            2 * SS,
-        );
-
-        let mut rgba = Vec::with_capacity(n * 4);
-        let mut cpu_light = Vec::with_capacity(n * 4);
-        let mut cpu_dark = Vec::with_capacity(n * 4);
-
-        for y in 0..cov_h {
-            for x in 0..cov_w {
-                let idx = y * cov_w + x;
-                let xm = x.saturating_sub(1);
-                let xp = (x + 1).min(cov_w - 1);
-                let ym = y.saturating_sub(1);
-                let yp = (y + 1).min(cov_h - 1);
-                let gx = smooth_sd[y * cov_w + xp] - smooth_sd[y * cov_w + xm];
-                let gy = smooth_sd[yp * cov_w + x] - smooth_sd[ym * cov_w + x];
-                let len = (gx * gx + gy * gy).sqrt().max(1e-5);
-                let (nx, ny) = if gx.abs() + gy.abs() < 1e-6 {
-                    (0.0, -1.0)
-                } else {
-                    (gx / len, gy / len)
-                };
-                let d = sd[idx];
-                let enc_sd = (0.5 - d / TITLE_SD_RANGE).clamp(0.0, 1.0);
-                rgba.push(((nx * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8);
-                rgba.push(((ny * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8);
-                rgba.push((shadow[idx].clamp(0.0, 1.0) * 255.0).round() as u8);
-                rgba.push((enc_sd * 255.0).round() as u8);
-
-                // CPU fallback: eroded by 0.6 logical px so on GPU `coverage == 1`
-                // completely covers it with zero fringe.
-                let cpu_a = ((0.0 - (d + 0.6) * 2.5).clamp(0.0, 1.0) * 235.0).round() as u8;
-                cpu_light.extend_from_slice(&[38, 32, 28, cpu_a]);
-                cpu_dark.extend_from_slice(&[245, 244, 252, cpu_a]);
-            }
-        }
-
-        Self {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            tex_w: cov_w as u32,
-            tex_h: cov_h as u32,
-            logical_w: cov_w as f32 / SS as f32,
-            logical_h: cov_h as f32 / SS as f32,
-            rgba,
-            cpu_handles: [
-                iced::widget::image::Handle::from_rgba(cov_w as u32, cov_h as u32, cpu_light),
-                iced::widget::image::Handle::from_rgba(cov_w as u32, cov_h as u32, cpu_dark),
-            ],
-        }
-    }
-}
+/// The window's corner radius, logical pixels (like macOS).
+const WINDOW_RADIUS: f32 = 12.;
 
 /// Draws the backdrop, filling the area it's given (cover-fit to the window).
 pub struct BackdropView(pub Arc<Backdrop>);
-
-/// A glass panel: fills the area it's given with frosted, lensed backdrop
-/// (the one the backdrop view uploaded this frame).
-pub struct Pane {
-    /// Corner radius, logical pixels.
-    pub radius: f32,
-    /// Colour laid over the frosted backdrop (its alpha is how much).
-    pub tint: Color,
-    pub dark: bool,
-}
-
-/// A Liquid Glass page heading (`Monitor`, `Vault`, `Settings`).
-pub struct Title {
-    pub mask: Arc<TitleMask>,
-    pub dark: bool,
-}
 
 impl shader::Program<Msg> for BackdropView {
     type State = ();
@@ -435,51 +67,9 @@ impl shader::Program<Msg> for BackdropView {
     }
 }
 
-impl shader::Program<Msg> for Pane {
-    type State = ();
-    type Primitive = Primitive;
-
-    fn draw(&self, _: &(), _: mouse::Cursor, _: Rectangle) -> Primitive {
-        Primitive {
-            backdrop: None,
-            kind: Kind::Glass {
-                radius: self.radius,
-                tint: self.tint,
-                dark: self.dark,
-            },
-            slot: AtomicU32::new(u32::MAX),
-        }
-    }
-}
-
-impl shader::Program<Msg> for Title {
-    type State = ();
-    type Primitive = Primitive;
-
-    fn draw(&self, _: &(), _: mouse::Cursor, _: Rectangle) -> Primitive {
-        Primitive {
-            backdrop: None,
-            kind: Kind::Title {
-                mask: Arc::clone(&self.mask),
-                dark: self.dark,
-            },
-            slot: AtomicU32::new(u32::MAX),
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 enum Kind {
     Backdrop,
-    Glass {
-        radius: f32,
-        tint: Color,
-        dark: bool,
-    },
-    Title {
-        mask: Arc<TitleMask>,
-        dark: bool,
-    },
 }
 
 #[derive(Debug)]
@@ -521,16 +111,11 @@ impl Uniform {
 
 pub struct Pipeline {
     backdrop: wgpu::RenderPipeline,
-    glass: wgpu::RenderPipeline,
-    title: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     dummy_mask: wgpu::TextureView,
     /// The backdrop on the GPU: its id, texture view (all levels), levels.
     texture: Option<(u64, wgpu::Texture, wgpu::TextureView, u32, u32, u32)>,
-    /// Cached GPU textures & bind groups for Liquid Glass headings, keyed by `TitleMask::id`.
-    titles:
-        std::collections::HashMap<u64, (wgpu::Texture, wgpu::TextureView, Option<wgpu::BindGroup>)>,
     uniforms: Vec<Uniform>,
     buffer: wgpu::Buffer,
     capacity: usize,
@@ -596,7 +181,7 @@ impl shader::Pipeline for Pipeline {
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
-        let make = |entry: &str| {
+        let make = |entry: &str, blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("glass"),
                 layout: Some(&pipeline_layout),
@@ -612,7 +197,7 @@ impl shader::Pipeline for Pipeline {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -669,14 +254,12 @@ impl shader::Pipeline for Pipeline {
         let stride = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(80);
         let capacity = 32;
         Self {
-            backdrop: make("fs_backdrop"),
-            glass: make("fs_glass"),
-            title: make("fs_title"),
+            // The backdrop replaces what is under it, so its corners are see-through.
+            backdrop: make("fs_backdrop", None),
             layout,
             sampler,
             dummy_mask,
             texture: None,
-            titles: std::collections::HashMap::new(),
             uniforms: Vec::new(),
             buffer: uniform_buffer(device, stride, capacity),
             capacity,
@@ -780,9 +363,6 @@ impl Pipeline {
 
     fn invalidate_binds(&mut self) {
         self.bind_group = None;
-        for entry in self.titles.values_mut() {
-            entry.2 = None;
-        }
     }
 
     fn make_bind_group(
@@ -828,60 +408,6 @@ impl Pipeline {
         };
         self.bind_group = Some(self.make_bind_group(device, view, &self.dummy_mask));
     }
-
-    fn ensure_title(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mask: &TitleMask) {
-        self.titles.entry(mask.id).or_insert_with(|| {
-            let tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("glass title"),
-                size: wgpu::Extent3d {
-                    width: mask.tex_w,
-                    height: mask.tex_h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &mask.rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * mask.tex_w),
-                    rows_per_image: Some(mask.tex_h),
-                },
-                wgpu::Extent3d {
-                    width: mask.tex_w,
-                    height: mask.tex_h,
-                    depth_or_array_layers: 1,
-                },
-            );
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            (tex, view, None)
-        });
-        let Some((_, _, backdrop_view, ..)) = &self.texture else {
-            return;
-        };
-        let needs_bg = self
-            .titles
-            .get(&mask.id)
-            .is_some_and(|(_, _, bg)| bg.is_none());
-        if needs_bg {
-            let mask_view = &self.titles[&mask.id].1;
-            let bg = self.make_bind_group(device, backdrop_view, mask_view);
-            if let Some(entry) = self.titles.get_mut(&mask.id) {
-                entry.2 = Some(bg);
-            }
-        }
-    }
 }
 
 impl shader::Primitive for Primitive {
@@ -898,7 +424,7 @@ impl shader::Primitive for Primitive {
         if let Some(backdrop) = &self.backdrop {
             pipeline.ensure_texture(device, queue, backdrop);
         }
-        let Some((levels, tw, th)) = pipeline.texture.as_ref().map(|t| (t.3, t.4, t.5)) else {
+        let Some((tw, th)) = pipeline.texture.as_ref().map(|t| (t.4, t.5)) else {
             return;
         };
         let scale = viewport.scale_factor();
@@ -918,38 +444,10 @@ impl shader::Primitive for Primitive {
             Kind::Backdrop => Uniform {
                 rect,
                 window: [ww, wh, scale, pipeline.encode],
+                params: [WINDOW_RADIUS * scale, 0., 0., 0.],
                 cover,
                 ..Default::default()
             },
-            Kind::Glass { radius, tint, dark } => {
-                // Blur about 22 logical pixels, in backdrop texels.
-                let texels = 22. * scale / fit;
-                let lod = texels.max(1.).log2().min(levels as f32 - 1.);
-                let t = tint.into_linear();
-                Uniform {
-                    rect,
-                    window: [ww, wh, scale, pipeline.encode],
-                    tint: [t[0], t[1], t[2], tint.a],
-                    params: [
-                        *radius * scale,
-                        lod,
-                        14. * scale,
-                        if *dark { 1. } else { 0. },
-                    ],
-                    cover,
-                }
-            }
-            Kind::Title { dark, .. } => {
-                let texels = 12. * scale / fit;
-                let lod = texels.max(1.).log2().min(levels as f32 - 1.);
-                Uniform {
-                    rect,
-                    window: [ww, wh, scale, pipeline.encode],
-                    tint: [TITLE_SD_RANGE, 0., 0., 0.],
-                    params: [0., lod, 3.2 * scale, if *dark { 1. } else { 0. }],
-                    cover,
-                }
-            }
         };
         let slot = pipeline.uniforms.len();
         pipeline.uniforms.push(uniform);
@@ -970,9 +468,6 @@ impl shader::Primitive for Primitive {
             );
         }
         pipeline.bind_group(device);
-        if let Kind::Title { mask, .. } = &self.kind {
-            pipeline.ensure_title(device, queue, mask);
-        }
     }
 
     fn draw(&self, pipeline: &Pipeline, pass: &mut wgpu::RenderPass<'_>) -> bool {
@@ -987,20 +482,6 @@ impl shader::Primitive for Primitive {
                     return true;
                 };
                 pass.set_pipeline(&pipeline.backdrop);
-                pass.set_bind_group(0, bg, &[offset]);
-            }
-            Kind::Glass { .. } => {
-                let Some(bg) = &pipeline.bind_group else {
-                    return true;
-                };
-                pass.set_pipeline(&pipeline.glass);
-                pass.set_bind_group(0, bg, &[offset]);
-            }
-            Kind::Title { mask, .. } => {
-                let Some((_, _, Some(bg))) = pipeline.titles.get(&mask.id) else {
-                    return true;
-                };
-                pass.set_pipeline(&pipeline.title);
                 pass.set_bind_group(0, bg, &[offset]);
             }
         }
@@ -1159,211 +640,90 @@ impl MipMaker {
 }
 
 use crate::theme::Colors;
-use iced::widget::{container, shader as shader_widget, Stack};
-use iced::{Element, Length, Shadow, Theme, Vector};
+use iced::widget::{container, shader as shader_widget};
+use iced::{Element, Length, Theme};
 
-/// The plain look under the glass: what shows when there's no GPU (the
-/// shader then draws nothing), and the panel's soft drop shadow either way.
-fn fallback(k: Colors, radius: f32, tint: Option<Color>) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
+/// The card look: white on the warm page (graphite in dark mode), a thin
+/// warm border, no shadow.
+fn card_style(k: Colors, radius: f32, tint: Option<Color>) -> container::Style {
+    container::Style {
         background: Some(
             tint.unwrap_or(if k.dark {
-                Color::from_rgba8(28, 26, 42, 0.72)
+                Color::from_rgb8(48, 48, 46)
             } else {
-                Color::from_rgba(1., 1., 1., 0.56)
+                Color::WHITE
             })
             .into(),
         ),
         border: iced::Border {
             color: if k.dark {
-                Color::from_rgba(1., 1., 1., 0.18)
+                Color::from_rgb8(58, 57, 54)
             } else {
-                Color::from_rgba(1., 1., 1., 0.78)
+                Color::from_rgb8(232, 227, 215)
             },
             width: 1.,
             radius: radius.into(),
-        },
-        shadow: Shadow {
-            color: if k.dark {
-                Color::from_rgba(0.02, 0.01, 0.08, 0.42)
-            } else {
-                Color::from_rgba(0.31, 0.16, 0.08, 0.12)
-            },
-            offset: Vector::new(0., 10.),
-            blur_radius: 28.,
         },
         ..Default::default()
     }
 }
 
-/// `content` on a glass panel with corners of `radius`. `tint` colours the
-/// glass (an alert, a selection); `None` is plain glass.
+/// `content` on a card with corners of `radius`. `tint` colours it (an
+/// alert, a selection); `None` is the plain card.
 pub fn panel<'a>(
     k: Colors,
     radius: f32,
     tint: Option<Color>,
     content: impl Into<Element<'a, Msg>>,
 ) -> Element<'a, Msg> {
-    // Frosted enough that text keeps its contrast over any picture.
-    let glass_tint = tint.unwrap_or(if k.dark {
-        Color::from_rgba8(22, 20, 38, 0.56)
-    } else {
-        Color::from_rgba(1., 1., 1., 0.52)
-    });
-    Stack::new()
-        .push(content)
-        .push_under(
-            shader_widget(Pane {
-                radius,
-                tint: glass_tint,
-                dark: k.dark,
-            })
-            .width(Length::Fill)
-            .height(Length::Fill),
-        )
-        .push_under(
-            container(iced::widget::Space::new())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(fallback(k, radius, tint)),
-        )
+    container(content)
+        .style(move |_: &Theme| card_style(k, radius, tint))
         .into()
 }
 
-/// The whole-window backdrop: the picture (drawn on the CPU too) with the
-/// GPU copy over it, which also feeds every glass panel.
-pub fn backdrop<'a>(
-    picture: &Arc<Backdrop>,
-    handle: &iced::widget::image::Handle,
-) -> Element<'a, Msg> {
-    Stack::new()
-        .push(
-            iced::widget::image(handle.clone())
-                .content_fit(iced::ContentFit::Cover)
-                .width(Length::Fill)
-                .height(Length::Fill),
-        )
-        .push(
-            shader_widget(BackdropView(Arc::clone(picture)))
-                .width(Length::Fill)
-                .height(Length::Fill),
-        )
-        .into()
-}
-
-impl Backdrop {
-    /// For the CPU renderer's copy of the picture.
-    pub fn handle(&self) -> iced::widget::image::Handle {
-        iced::widget::image::Handle::from_rgba(self.width, self.height, self.rgba.clone())
-    }
-}
-
-/// A floating glass row or tile directly over the backdrop (lighter shadow
-/// than a full sheet).
+/// The same card, for rows and tiles.
 pub fn tile<'a>(
     k: Colors,
     radius: f32,
     tint: Option<Color>,
     content: impl Into<Element<'a, Msg>>,
 ) -> Element<'a, Msg> {
-    let glass_tint = tint.unwrap_or(if k.dark {
-        Color::from_rgba8(24, 22, 40, 0.56)
-    } else {
-        Color::from_rgba(1., 1., 1., 0.58)
-    });
-    let row_fallback = move |_: &Theme| container::Style {
-        background: Some(glass_tint.into()),
-        border: iced::Border {
-            color: if k.dark {
-                Color::from_rgba(1., 1., 1., 0.14)
-            } else {
-                Color::from_rgba(1., 1., 1., 0.80)
-            },
-            width: 1.,
-            radius: radius.into(),
-        },
-        shadow: Shadow {
-            color: if k.dark {
-                Color::from_rgba(0., 0., 0., 0.24)
-            } else {
-                Color::from_rgba(0.31, 0.16, 0.08, 0.06)
-            },
-            offset: Vector::new(0., 2.),
-            blur_radius: 8.,
-        },
-        ..Default::default()
-    };
-    Stack::new()
-        .push(content)
-        .push_under(
-            shader_widget(Pane {
-                radius,
-                tint: glass_tint,
-                dark: k.dark,
-            })
-            .width(Length::Fill)
-            .height(Length::Fill),
-        )
-        .push_under(
-            container(iced::widget::Space::new())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(row_fallback),
-        )
-        .into()
+    panel(k, radius, tint, content)
 }
 
-/// A sculpted Liquid Glass page heading (`Monitor`, `Vault`, `Settings`):
-/// refracts the backdrop inside each letter stroke with specular rim highlights
-/// and a soft contact shadow, falling back to a crisp pre-rendered bitmap on CPU.
-pub fn title<'a>(k: Colors, label: &'static str) -> Element<'a, Msg> {
-    let mask = TitleMask::cached(label);
-    let (w, h) = (mask.logical_w, mask.logical_h);
-    let cpu = mask.cpu_handles[usize::from(k.dark)].clone();
-    Stack::new()
-        .push(
-            shader_widget(Title { mask, dark: k.dark })
-                .width(Length::Fixed(w))
-                .height(Length::Fixed(h)),
-        )
-        .push_under(
-            iced::widget::image(cpu)
-                .width(Length::Fixed(w))
-                .height(Length::Fixed(h)),
-        )
-        .into()
-}
-
-/// A card inside a glass sheet: a soft frosted fill with a bright hairline
-/// (glass on glass would show the backdrop, not the sheet it sits on).
+/// The card look as a container style, for groups inside a card: a touch
+/// warmer than the card so they read as a group.
 pub fn card(k: Colors, radius: f32, tint: Option<Color>) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(
-            tint.unwrap_or(if k.dark {
-                Color::from_rgba(1., 1., 1., 0.07)
-            } else {
-                Color::from_rgba(1., 1., 1., 0.60)
-            })
-            .into(),
-        ),
-        border: iced::Border {
-            color: if k.dark {
-                Color::from_rgba(1., 1., 1., 0.14)
-            } else {
-                Color::from_rgba(1., 1., 1., 0.85)
-            },
-            width: 1.,
-            radius: radius.into(),
-        },
-        shadow: Shadow {
-            color: if k.dark {
-                Color::from_rgba(0., 0., 0., 0.18)
-            } else {
-                Color::from_rgba(0.31, 0.16, 0.08, 0.05)
-            },
-            offset: Vector::new(0., 2.),
-            blur_radius: 8.,
-        },
-        ..Default::default()
+    move |_| {
+        let mut style = card_style(k, radius, tint);
+        if tint.is_none() {
+            style.background = Some(
+                if k.dark {
+                    Color::from_rgb8(42, 42, 40)
+                } else {
+                    Color::from_rgb8(251, 250, 246)
+                }
+                .into(),
+            );
+        }
+        style
     }
+}
+
+/// The whole-window background, drawn by the GPU so the window's corners
+/// are rounded.
+pub fn backdrop<'a>(picture: &Arc<Backdrop>) -> Element<'a, Msg> {
+    shader_widget(BackdropView(Arc::clone(picture)))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// A page heading (`Monitor`, `Vault`, `Settings`): a large serif.
+pub fn title<'a>(k: Colors, label: &'static str) -> Element<'a, Msg> {
+    iced::widget::text(label)
+        .size(40)
+        .color(k.text)
+        .font(crate::theme::serif_font())
+        .into()
 }

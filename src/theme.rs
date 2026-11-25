@@ -1,7 +1,7 @@
 //! macOS-inspired look: system colors, grouped lists, push buttons and switches.
 use beaucold::config::ThemeMode;
 use iced::{
-    widget::{button, container, progress_bar, scrollable, text_input, toggler},
+    widget::{button, container, progress_bar, scrollable, text_input},
     Background, Border, Color, Theme,
 };
 
@@ -24,6 +24,24 @@ pub fn choose_fonts() -> &'static str {
         }
         "DejaVu Sans"
     })
+}
+
+static SERIF_FAMILY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// The serif for page headings: the first one installed.
+pub fn serif_font() -> iced::Font {
+    iced::Font::with_name(SERIF_FAMILY.get_or_init(|| {
+        for candidate in ["Newsreader", "Source Serif 4", "Liberation Serif"] {
+            let found = beaucold::tools::command("fc-list")
+                .args(["-q", candidate])
+                .status()
+                .is_ok_and(|s| s.success());
+            if found {
+                return candidate;
+            }
+        }
+        "DejaVu Serif"
+    }))
 }
 
 pub fn ui_font(weight: iced::font::Weight) -> iced::Font {
@@ -74,26 +92,63 @@ pub struct Colors {
     pub field_edge: Color,
 }
 
+/// The chosen accent, shared by every window of this process.
+static ACCENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Use `accent` from now on.
+pub fn set_accent(accent: beaucold::config::Accent) {
+    let i = beaucold::config::Accent::ALL
+        .iter()
+        .position(|a| *a == accent)
+        .unwrap_or(0);
+    ACCENT.store(i as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn accent() -> beaucold::config::Accent {
+    let i = ACCENT.load(std::sync::atomic::Ordering::Relaxed) as usize;
+    beaucold::config::Accent::ALL
+        .get(i)
+        .copied()
+        .unwrap_or_default()
+}
+
+/// An accent's colour for dark and light mode: white text stays readable
+/// on both.
+pub fn accent_colors(accent: beaucold::config::Accent) -> (u32, u32) {
+    use beaucold::config::Accent;
+    match accent {
+        Accent::Clay => (0xd97757, 0xc96442),
+        Accent::Blue => (0x4a8cf0, 0x2f6fd6),
+        Accent::Green => (0x4fa66a, 0x3f8a57),
+        Accent::Purple => (0x9a7ff0, 0x7a5bd6),
+        Accent::Pink => (0xe0679a, 0xc2457a),
+        Accent::Graphite => (0x6b6962, 0x4a4945),
+    }
+}
+
 impl Colors {
     pub fn new(mode: ThemeMode) -> Self {
         let dark = mode == ThemeMode::Dark;
         let c = |d, l| rgb(if dark { d } else { l });
         Self {
             dark,
-            window: c(0x1a1829, 0xf6ebe2),
-            group: c(0x28263a, 0xffffff),
-            separator: c(0x3a384c, 0xe4ddd6),
-            text: c(0xf5f4fa, 0x1c1712),
-            secondary: c(0xa6a4b8, 0x574d44),
-            tertiary: c(0x706e82, 0x7e7267),
-            accent: c(0x2f7cf6, 0x1d66b5),
-            danger: c(0xff453a, 0xd93025),
-            success: c(0x30d158, 0x177245),
-            warning: c(0xff9f0a, 0xa85d00),
-            control_edge: c(0x48465a, 0xd1c8bf),
-            track: c(0x323046, 0xe6ddd5),
-            field: c(0x1c1a2b, 0xffffff),
-            field_edge: c(0x48465a, 0xd4cbc2),
+            window: c(0x262624, 0xf7f5ee),
+            group: c(0x30302e, 0xffffff),
+            separator: c(0x3a3936, 0xece7dc),
+            text: c(0xf5f4ef, 0x26241f),
+            secondary: c(0xa6a39a, 0x6a6458),
+            tertiary: c(0x7d7a72, 0x8a8475),
+            accent: {
+                let (d, l) = accent_colors(accent());
+                c(d, l)
+            },
+            danger: c(0xff7a6b, 0xb42318),
+            success: c(0x6fbf7f, 0x4f9a62),
+            warning: c(0xe0a050, 0xa85d00),
+            control_edge: c(0x4a4945, 0xddd8ca),
+            track: c(0x3a3936, 0xe6e1d5),
+            field: c(0x1f1e1d, 0xffffff),
+            field_edge: c(0x4a4945, 0xddd8ca),
         }
     }
     /// Soft tint of a status color, used behind text of that color.
@@ -149,79 +204,52 @@ pub enum Btn {
     Plain,
     /// Window control circle.
     Light(Color),
-    /// Segmented-control segment.
-    Segment(bool),
+    /// A section in the Settings list; `true` while it is shown.
+    Nav(bool),
+    /// A large status button on the Monitor page; `true` when it needs a look.
+    Tile(bool),
 }
 
-/// Capsule corners: iced clamps the radius to half the height.
-const PILL: f32 = 999.;
-
 fn button_active(k: Colors, kind: Btn) -> button::Style {
-    // Frosted white pills on glass, like the window controls of the panels.
-    let frost = if k.dark {
-        Color::from_rgba(1., 1., 1., 0.11)
-    } else {
-        Color::from_rgba(1., 1., 1., 0.68)
-    };
-    let rim = if k.dark {
-        Color::from_rgba(1., 1., 1., 0.20)
-    } else {
-        Color::from_rgba(1., 1., 1., 0.88)
-    };
+    // Warm, quiet buttons: soft fills with a thin border, rounded corners.
+    let soft = if k.dark { rgb(0x30302e) } else { rgb(0xfaf8f2) };
     let (bg, fg, edge, border_w, radius) = match kind {
-        Btn::Push => (Some(frost), k.text, rim, 1., PILL),
-        Btn::Primary => (
-            Some(if k.dark {
-                k.accent
-            } else {
-                Color::from_rgba8(16, 98, 180, 0.92)
-            }),
-            Color::WHITE,
-            alpha(Color::WHITE, if k.dark { 0.40 } else { 0.75 }),
-            1.,
-            PILL,
-        ),
-        Btn::Destructive => (
-            Some(k.danger),
-            Color::WHITE,
-            alpha(Color::WHITE, 0.35),
-            1.,
-            PILL,
-        ),
+        Btn::Push => (Some(soft), k.text, k.control_edge, 1., 10.),
+        Btn::Primary => (Some(k.accent), Color::WHITE, k.accent, 1., 10.),
+        Btn::Destructive => (Some(k.danger), Color::WHITE, k.danger, 1., 10.),
         Btn::Card(true) => (
-            None,
+            Some(if k.dark { rgb(0x3a3936) } else { Color::WHITE }),
             k.text,
-            alpha(k.accent, if k.dark { 0.80 } else { 0.60 }),
-            2.,
-            16.,
+            k.accent,
+            1.5,
+            14.,
         ),
         Btn::Card(false) => (
-            None,
+            Some(if k.dark { rgb(0x30302e) } else { Color::WHITE }),
             k.text,
-            if k.dark {
-                Color::from_rgba(1., 1., 1., 0.14)
-            } else {
-                Color::from_rgba(1., 1., 1., 0.82)
+            if k.dark { rgb(0x3a3936) } else { rgb(0xe8e3d7) },
+            1.,
+            14.,
+        ),
+        Btn::Tile(alert) => (
+            Some(match (alert, k.dark) {
+                (true, false) => mix(Color::WHITE, k.accent, 0.07),
+                (true, true) => mix(rgb(0x30302e), k.accent, 0.12),
+                (false, false) => Color::WHITE,
+                (false, true) => rgb(0x30302e),
+            }),
+            k.text,
+            match (alert, k.dark) {
+                (true, false) => mix(Color::WHITE, k.accent, 0.32),
+                (true, true) => mix(rgb(0x3a3936), k.accent, 0.4),
+                (false, false) => rgb(0xe8e3d7),
+                (false, true) => rgb(0x3a3936),
             },
             1.,
             16.,
         ),
-        Btn::AddRow => (
-            None,
-            if k.dark {
-                k.text
-            } else {
-                mix(k.text, k.secondary, 0.35)
-            },
-            if k.dark {
-                Color::from_rgba(1., 1., 1., 0.22)
-            } else {
-                alpha(k.secondary, 0.32)
-            },
-            1.,
-            16.,
-        ),
-        Btn::Plain => (None, k.secondary, Color::TRANSPARENT, 0., PILL),
+        Btn::AddRow => (None, k.secondary, k.control_edge, 1., 14.),
+        Btn::Plain => (None, k.secondary, Color::TRANSPARENT, 0., 8.),
         Btn::Light(c) => (
             Some(c),
             alpha(Color::BLACK, 0.55),
@@ -229,52 +257,17 @@ fn button_active(k: Colors, kind: Btn) -> button::Style {
             1.,
             6.,
         ),
-        Btn::Segment(true) => (
-            Some(if k.dark {
-                Color::from_rgba(1., 1., 1., 0.22)
-            } else {
-                Color::from_rgba(1., 1., 1., 0.88)
-            }),
+        Btn::Nav(true) => (
+            Some(if k.dark { rgb(0x3a3936) } else { rgb(0xe3dfd2) }),
             k.text,
-            if k.dark {
-                Color::from_rgba(1., 1., 1., 0.28)
-            } else {
-                Color::from_rgba(1., 1., 1., 0.95)
-            },
-            1.,
-            PILL,
-        ),
-        Btn::Segment(false) => (
-            None,
-            if k.dark {
-                k.secondary
-            } else {
-                mix(k.text, k.secondary, 0.4)
-            },
             Color::TRANSPARENT,
             0.,
-            PILL,
+            9.,
         ),
+        Btn::Nav(false) => (None, k.secondary, Color::TRANSPARENT, 0., 9.),
     };
-    // A soft lift under raised buttons; the main one glows in its colour.
-    let shadow = match kind {
-        Btn::Primary => iced::Shadow {
-            color: alpha(k.accent, 0.36),
-            offset: iced::Vector::new(0., 6.),
-            blur_radius: 18.,
-        },
-        Btn::Push | Btn::Segment(true) => iced::Shadow {
-            color: if k.dark {
-                Color::from_rgba(0., 0., 0., 0.28)
-            } else {
-                Color::from_rgba(0.31, 0.16, 0.08, 0.09)
-            },
-            offset: iced::Vector::new(0., 2.),
-            blur_radius: 8.,
-        },
-        Btn::Card(_) | Btn::AddRow => iced::Shadow::default(),
-        _ => iced::Shadow::default(),
-    };
+    // Flat: no shadows.
+    let shadow = iced::Shadow::default();
     button::Style {
         background: bg.map(Background::from),
         text_color: fg,
@@ -293,18 +286,15 @@ fn button_hovered(k: Colors, kind: Btn) -> button::Style {
     let shade = if k.dark { Color::WHITE } else { Color::BLACK };
     a.background = Some(
         match (kind, a.background) {
-            (Btn::Segment(false), _) => alpha(shade, 0.06),
-            (Btn::Card(false) | Btn::AddRow, _) => {
-                Color::from_rgba(1., 1., 1., if k.dark { 0.07 } else { 0.22 })
-            }
-            (Btn::Card(true), _) => Color::from_rgba(1., 1., 1., if k.dark { 0.05 } else { 0.12 }),
+            (Btn::Nav(false), _) => alpha(shade, if k.dark { 0.06 } else { 0.04 }),
+            (Btn::AddRow, _) => alpha(shade, 0.03),
             (Btn::Plain, _) => Color::TRANSPARENT,
-            (_, Some(Background::Color(c))) => mix(c, shade, 0.08),
+            (_, Some(Background::Color(c))) => mix(c, shade, if k.dark { 0.06 } else { 0.03 }),
             _ => Color::TRANSPARENT,
         }
         .into(),
     );
-    if matches!(kind, Btn::Plain | Btn::Segment(false)) {
+    if matches!(kind, Btn::Plain | Btn::Nav(false)) {
         a.text_color = k.text;
     }
     a
@@ -332,27 +322,6 @@ pub fn button_paint(
                 a.background = Some(alpha(c, c.a * 0.5).into());
             }
             a
-        }
-    }
-}
-
-pub fn switch_paint(k: Colors) -> impl Fn(&Theme, toggler::Status) -> toggler::Style + Copy {
-    move |_, status| {
-        let on = match status {
-            toggler::Status::Active { is_toggled }
-            | toggler::Status::Hovered { is_toggled }
-            | toggler::Status::Disabled { is_toggled } => is_toggled,
-        };
-        toggler::Style {
-            background: if on { k.accent } else { k.control_edge }.into(),
-            background_border_width: 0.,
-            background_border_color: Color::TRANSPARENT,
-            foreground: Color::WHITE.into(),
-            foreground_border_width: 0.5,
-            foreground_border_color: alpha(Color::BLACK, 0.12),
-            text_color: None,
-            border_radius: None,
-            padding_ratio: 0.1,
         }
     }
 }

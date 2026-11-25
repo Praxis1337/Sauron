@@ -164,6 +164,47 @@ impl ThemeMode {
     }
 }
 
+/// The colour of buttons, selections and highlights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Accent {
+    #[default]
+    Clay,
+    Blue,
+    Green,
+    Purple,
+    Pink,
+    Graphite,
+}
+
+impl Accent {
+    pub const ALL: [Accent; 6] = [
+        Accent::Clay,
+        Accent::Blue,
+        Accent::Green,
+        Accent::Purple,
+        Accent::Pink,
+        Accent::Graphite,
+    ];
+
+    pub fn as_ini_str(self) -> &'static str {
+        match self {
+            Accent::Clay => "clay",
+            Accent::Blue => "blue",
+            Accent::Green => "green",
+            Accent::Purple => "purple",
+            Accent::Pink => "pink",
+            Accent::Graphite => "graphite",
+        }
+    }
+
+    /// The accent with this name; unknown names are `None`.
+    pub fn from_name(name: &str) -> Option<Accent> {
+        Accent::ALL
+            .into_iter()
+            .find(|a| a.as_ini_str() == name.trim().to_lowercase())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SecurityPreset {
     Relaxed,
@@ -188,6 +229,7 @@ impl SecurityPreset {
 pub struct Config {
     pub preset: SecurityPreset,
     pub theme: ThemeMode,
+    pub accent: Accent,
     pub monitoring: bool,
     pub watch_sessions: bool,
     pub custom_ports: std::collections::BTreeMap<u16, String>,
@@ -221,6 +263,7 @@ impl Default for Config {
         Self {
             preset: SecurityPreset::Normal,
             theme: ThemeMode::System,
+            accent: Accent::Clay,
             monitoring: true,
             watch_sessions: true,
             custom_ports: Default::default(),
@@ -447,6 +490,7 @@ impl Config {
         let mut watch_sessions = true;
         let mut custom_ports = std::collections::BTreeMap::new();
         let mut parsed_theme: Option<ThemeMode> = None;
+        let mut parsed_accent: Option<Accent> = None;
         let mut parsed_watch_vnc: Option<bool> = None;
         let mut settings_version: u32 = 1;
         let mut parsed_watch_ssh: Option<bool> = None;
@@ -536,6 +580,12 @@ impl Config {
                             return Err(err);
                         }
                     }
+                }
+                // An unknown colour falls back to the default quietly.
+                "accent" => {
+                    parsed_accent = std::str::from_utf8(val_bytes)
+                        .ok()
+                        .and_then(Accent::from_name)
                 }
                 "theme" => match parse_theme(val_bytes, line_num) {
                     Ok(v) => parsed_theme = Some(v),
@@ -642,6 +692,9 @@ impl Config {
         if let Some(theme) = parsed_theme {
             cfg.theme = theme;
         }
+        if let Some(accent) = parsed_accent {
+            cfg.accent = accent;
+        }
         // Before version 2 the Normal and Relaxed presets left SSH and RDP
         // off, and every file saved those switches. In such a file a preset
         // other than Custom decides them, so SSH and RDP turn on.
@@ -709,6 +762,7 @@ impl Config {
         out.extend_from_slice(format!("settings_version={SETTINGS_VERSION}\n").as_bytes());
         out.extend_from_slice(format!("preset={}\n", self.preset.as_ini_str()).as_bytes());
         out.extend_from_slice(format!("theme={}\n", self.theme.as_ini_str()).as_bytes());
+        out.extend_from_slice(format!("accent={}\n", self.accent.as_ini_str()).as_bytes());
         out.extend_from_slice(format!("monitoring={}\n", self.monitoring).as_bytes());
         out.extend_from_slice(format!("watch_sessions={}\n", self.watch_sessions).as_bytes());
         for (port, label) in &self.custom_ports {
@@ -1174,6 +1228,28 @@ mod tests {
     impl Drop for UnitTempDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn unit_accent_saves_and_loads() {
+        let tmp = UnitTempDir::new("accent");
+        let paths = AppPaths::from_home(tmp.path.clone());
+        fs::create_dir_all(&paths.config_dir).unwrap();
+        // Older files have no accent: the default.
+        fs::write(&paths.settings_file, "[Settings]\ntheme=light\n").unwrap();
+        assert_eq!(Config::load(&paths).unwrap().accent, Accent::Clay);
+        // An unknown colour falls back to the default.
+        fs::write(&paths.settings_file, "[Settings]\naccent=neon\n").unwrap();
+        assert_eq!(Config::load(&paths).unwrap().accent, Accent::Clay);
+        // Every colour survives a save and a load.
+        for accent in Accent::ALL {
+            let cfg = Config {
+                accent,
+                ..Config::default()
+            };
+            fs::write(&paths.settings_file, cfg.serialize_ini_bytes().unwrap()).unwrap();
+            assert_eq!(Config::load(&paths).unwrap().accent, accent);
         }
     }
 
