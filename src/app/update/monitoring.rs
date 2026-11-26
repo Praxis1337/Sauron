@@ -1,0 +1,488 @@
+#![allow(unused_imports)]
+use super::super::{
+    check_updates, halo, notify, off_runtime, off_runtime_result, on_window, prepare_banner,
+    running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
+    PhoneStep, Setup, Switch, UnlockHow,
+};
+use beaucold::{
+    cli::Tab,
+    config::ThemeMode,
+    net_watch::Peer,
+    procs::Sharer,
+    vault::{self, Mode, VaultOutcome},
+};
+use iced::Task;
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use zeroize::{Zeroize, Zeroizing};
+
+impl App {
+    pub(super) fn handle_monitoring(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::Sessions(generation, result) => {
+                if generation != self.session_generation
+                    || !self.c.monitoring
+                    || !self.c.watch_sessions
+                {
+                    return Task::none();
+                }
+                if self.sessions_unavailable != result.is_err() {
+                    self.sessions_unavailable = result.is_err();
+                    let status = if self.sessions_unavailable {
+                        "Remote login monitoring unavailable"
+                    } else {
+                        "Remote login monitoring restored"
+                    };
+                    self.entry(status.into());
+                    self.log("monitor_status", status);
+                }
+                if let Ok(current) = result {
+                    let previous = std::mem::replace(&mut self.sessions, current);
+                    let fresh: Vec<_> = self.sessions.difference(&previous).cloned().collect();
+                    let mut notifications = Vec::new();
+                    let mut windows = Vec::new();
+                    for id in fresh {
+                        if self.already_reported(&id) {
+                            continue;
+                        }
+                        let detail =
+                            format!("Someone is signed in to this computer remotely: {id}.");
+                        self.alert(detail.clone(), Detector::Sessions);
+                        self.log("remote_session", &detail);
+                        if self.c.auto_alert_modal {
+                            if !self.focused {
+                                notifications.push(detail.clone());
+                            }
+                            windows.push(self.raise(Modal::Session(detail)));
+                        }
+                    }
+                    windows.push(notify(notifications));
+                    return Task::batch(windows);
+                }
+            }
+            Msg::Foreign(activity) => {
+                if !self.c.monitoring || !self.c.watch_sessions {
+                    return Task::none();
+                }
+                // The log keeps the whole command; the alert a readable one.
+                self.log_split("foreign_activity", &activity.audit(), &activity.record());
+                // Console (tty) activity goes to the detailed log only: the
+                // status dot turns red, with no alert or activity line.
+                let console = activity.reason == beaucold::foreign::Reason::Terminal
+                    && activity.tty.starts_with("tty");
+                if console {
+                    return Task::none();
+                }
+                let detail = activity.summary();
+                self.alert(detail.clone(), Detector::Sessions);
+                if self.c.auto_alert_modal {
+                    let mut commands = Vec::new();
+                    if !self.focused {
+                        commands.push(notify(vec![detail.clone()]));
+                    }
+                    commands.push(self.raise(Modal::Foreign(detail)));
+                    return Task::batch(commands);
+                }
+            }
+            Msg::Login(login) => {
+                if !self.c.monitoring || !self.c.watch_sessions {
+                    return Task::none();
+                }
+                let words = login.describe(&self.user_name);
+                self.log("remote_login", &words);
+                if self.already_reported(&words) {
+                    return Task::none();
+                }
+                let detail = format!(
+                    "{words}. It's in the computer's login records, even if it already ended."
+                );
+                self.alert(detail.clone(), Detector::Sessions);
+                if self.c.auto_alert_modal {
+                    let mut commands = Vec::new();
+                    if !self.focused {
+                        commands.push(notify(vec![detail.clone()]));
+                    }
+                    commands.push(self.raise(Modal::Session(detail)));
+                    return Task::batch(commands);
+                }
+            }
+            Msg::Processes(generation, result) => {
+                if generation != self.process_generation
+                    || !self.c.monitoring
+                    || !self.c.watch_processes
+                {
+                    return Task::none();
+                }
+                if self.processes_unavailable != result.is_err() {
+                    self.processes_unavailable = result.is_err();
+                    let status = if self.processes_unavailable {
+                        "Program monitoring unavailable"
+                    } else {
+                        "Program monitoring restored"
+                    };
+                    self.entry(status.into());
+                    self.log("monitor_status", status);
+                }
+                let Ok(scan) = result else {
+                    return Task::none();
+                };
+                if self.processes_hidden != scan.hidden {
+                    self.processes_hidden = scan.hidden;
+                    let status = if scan.hidden {
+                        "Other users' programs are hidden from your account (hidepid). Program monitoring only sees your own."
+                    } else {
+                        "Other users' programs are visible again"
+                    };
+                    self.entry(status.into());
+                    self.log("monitor_status", status);
+                }
+                self.last_check = Some(Instant::now());
+                let current: BTreeSet<Sharer> = scan.found.into_iter().collect();
+                let previous = std::mem::replace(&mut self.sharers, current.clone());
+                for gone in previous.difference(&current) {
+                    let detail =
+                        format!("{} stopped ({}, pid {})", gone.tool, gone.program, gone.pid);
+                    self.entry(detail.clone());
+                    let _ = self.audit.log_event("sharing_program_stopped", &detail);
+                }
+                let fresh: Vec<_> = self.sharers.difference(&previous).cloned().collect();
+                let mut notifications = Vec::new();
+                let mut windows = Vec::new();
+                for sharer in fresh {
+                    let detail = sharer.detail();
+                    self.alert(detail.clone(), Detector::Programs);
+                    self.log("sharing_program", &detail);
+                    // Its screenshot alert already put up a window.
+                    let shown = self
+                        .recent_shots
+                        .get(&sharer.pid)
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+                    if self.c.auto_alert_modal && !shown {
+                        if !self.focused {
+                            notifications.push(detail.clone());
+                        }
+                        windows.push(self.raise(Modal::Program(detail)));
+                    }
+                }
+                windows.push(notify(notifications));
+                return Task::batch(windows);
+            }
+            Msg::Tick => {
+                self.ticks = self.ticks.wrapping_add(1);
+                // A face check in progress may be waiting for a hidden camera.
+                self.camera_hidden = self.busy
+                    && Self::uses_camera(self.modal.as_ref())
+                    && vault::face::camera_hidden();
+                if let Some((halo::Kind::Looking | halo::Kind::Hidden, _, purpose)) = self.halo {
+                    if self.busy {
+                        let kind = if self.camera_hidden {
+                            halo::Kind::Hidden
+                        } else {
+                            halo::Kind::Looking
+                        };
+                        self.set_halo(kind, purpose);
+                    }
+                }
+                if self.ticks.is_multiple_of(4) {
+                    self.refresh_vault();
+                    // Notice the camera being switched on or off while a face
+                    // sheet is open (never while the camera is in use).
+                    if !self.busy && Self::uses_camera(self.modal.as_ref()) {
+                        self.camera_on = vault::face::camera_on();
+                    }
+                }
+                if self
+                    .flash
+                    .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(3))
+                {
+                    self.flash = None;
+                }
+                if self.c.monitoring && self.tcp_enabled() {
+                    // Watched continuously in the background.
+                    self.last_check = Some(Instant::now());
+                }
+            }
+            Msg::Network {
+                previous,
+                peers,
+                closed,
+                vnc_events,
+            } => {
+                if !self.c.monitoring || !self.tcp_enabled() {
+                    return Task::none();
+                }
+                self.last_check = Some(Instant::now());
+                let now = self
+                    .watch
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .unavailable;
+                for (i, family) in ["IPv4", "IPv6"].iter().enumerate() {
+                    if previous[i] != now[i] {
+                        let state = if now[i] { "unavailable" } else { "restored" };
+                        let detail = format!("{family} TCP monitoring {state}");
+                        self.entry(detail.clone());
+                        self.log("monitor_status", &detail);
+                    }
+                }
+                let mut notifications = Vec::new();
+                let mut windows = Vec::new();
+                for peer in closed {
+                    self.log("connection_closed", &format!("Closed: {}", peer.detail()));
+                }
+                for line in vnc_events {
+                    // A viewer connecting is already reported with its
+                    // connection; failed passwords and departures are new.
+                    if line.contains("Got connection from client") {
+                        self.log("x11vnc", &line);
+                        continue;
+                    }
+                    let detail = format!("x11vnc screen sharing activity: {line}");
+                    self.alert(detail.clone(), Detector::Vnc);
+                    self.log("x11vnc", &line);
+                    if !self.focused && self.c.auto_alert_modal {
+                        notifications.push(detail.clone());
+                    }
+                    if self.c.auto_alert_modal {
+                        windows.push(self.raise(Modal::Program(detail)));
+                    }
+                }
+                for peer in peers {
+                    let time = chrono::Local::now().format("%F  %T").to_string();
+                    let mut detail = peer.detail();
+                    if peer.remote != 0 && !peer.outbound {
+                        if let Some(label) = self.c.custom_ports.get(&peer.local) {
+                            detail = format!("{detail} · {label}");
+                        }
+                    }
+                    self.alert(detail.clone(), Detector::for_protocol(peer.protocol));
+                    self.log("remote_connection", &detail);
+                    if !self.focused && self.c.auto_alert_modal {
+                        notifications.push(detail);
+                    }
+                    if self.c.auto_alert_modal {
+                        windows.push(self.raise(Modal::Threat(peer, time)));
+                    }
+                }
+                windows.push(notify(notifications));
+                return Task::batch(windows);
+            }
+            Msg::Simulate => {
+                let peer = Peer {
+                    protocol: "VNC",
+                    ip: [192, 0, 2, 42].into(),
+                    remote: 51920,
+                    local_ip: [127, 0, 0, 1].into(),
+                    local: 5900,
+                    outbound: false,
+                };
+                self.alert(format!("Test alert · {}", peer.detail()), Detector::Vnc);
+                return self.raise(Modal::Threat(
+                    peer,
+                    chrono::Local::now().format("%F  %T").to_string(),
+                ));
+            }
+            Msg::Ack => {
+                self.unseen = 0;
+                self.review = [0; 3];
+            }
+            Msg::ShowActivity => {
+                self.tab = Tab::Monitor;
+                self.tab_changed = Instant::now();
+                return self.update(Msg::Close);
+            }
+            Msg::Screenshot(event) => {
+                use beaucold::screenshots::Event;
+                if !self.c.monitoring || !self.c.screenshot_alerts {
+                    return Task::none();
+                }
+                match event {
+                    Event::Watching => self.screenshots_unavailable = false,
+                    Event::Notice(note) => {
+                        self.entry(note.clone());
+                        self.log("monitor_status", &note);
+                    }
+                    Event::Saved(saved) => {
+                        let detail = saved.detail();
+                        self.alert(detail.clone(), Detector::Screenshots);
+                        self.log(
+                            if saved.recording {
+                                "screen_recording"
+                            } else {
+                                "screenshot"
+                            },
+                            &detail,
+                        );
+                        if self.c.auto_alert_modal {
+                            let note = if self.focused {
+                                Task::none()
+                            } else {
+                                notify(vec![detail.clone()])
+                            };
+                            let alert = if saved.recording {
+                                Modal::Recording(detail)
+                            } else {
+                                Modal::Screenshot(detail)
+                            };
+                            return Task::batch([note, self.raise(alert)]);
+                        }
+                    }
+                    Event::RecordingAsked(shot) => {
+                        let detail = shot.recording_detail();
+                        self.alert(detail.clone(), Detector::Screenshots);
+                        self.log("screen_recording", &detail);
+                        if self.c.auto_alert_modal {
+                            let note = if self.focused {
+                                Task::none()
+                            } else {
+                                notify(vec![detail.clone()])
+                            };
+                            return Task::batch([note, self.raise(Modal::Recording(detail))]);
+                        }
+                    }
+                    Event::Unavailable(why) => {
+                        if !self.screenshots_unavailable {
+                            self.screenshots_unavailable = true;
+                            self.entry(why.clone());
+                            self.log("monitor_status", &why);
+                        }
+                    }
+                    Event::Shot(shot) => {
+                        // A program already reported as sharing the screen
+                        // needs no second alert for the same capture.
+                        if shot
+                            .pid
+                            .is_some_and(|pid| self.sharers.iter().any(|s| s.pid == pid))
+                        {
+                            return Task::none();
+                        }
+                        let now = Instant::now();
+                        self.recent_shots
+                            .retain(|_, t| now.duration_since(*t) < Duration::from_secs(60));
+                        if let Some(pid) = shot.pid {
+                            self.recent_shots.insert(pid, now);
+                        }
+                        let detail = shot.detail();
+                        self.alert(detail.clone(), Detector::Screenshots);
+                        self.log("screenshot", &detail);
+                        if self.c.auto_alert_modal {
+                            let note = if self.focused {
+                                Task::none()
+                            } else {
+                                notify(vec![detail.clone()])
+                            };
+                            return Task::batch([note, self.raise(Modal::Screenshot(detail))]);
+                        }
+                    }
+                }
+            }
+            Msg::Devices(event) => {
+                use beaucold::devices::{Device, Event, User};
+                if !self.c.monitoring || !self.c.device_alerts {
+                    return Task::none();
+                }
+                let own = std::process::id();
+                match event {
+                    Event::On {
+                        device,
+                        users,
+                        stopped,
+                    } => {
+                        match device {
+                            Device::Camera => self.camera_in_use = !stopped,
+                            Device::Microphone => self.microphone_in_use = !stopped,
+                        }
+                        let others: Vec<&User> = users.iter().filter(|u| u.pid != own).collect();
+                        // BeauCold's own face check is not news.
+                        if device == Device::Camera && others.is_empty() && !users.is_empty() {
+                            self.own_camera_use = true;
+                            return Task::none();
+                        }
+                        let what = device.name();
+                        let who = match (others.is_empty(), stopped) {
+                            (true, true) => format!(
+                                "A program used your {what} for a moment and stopped before BeauCold could name it."
+                            ),
+                            (true, false) => format!(
+                                "A program you can't see (perhaps run as root) is using your {what}."
+                            ),
+                            (false, _) => {
+                                let names: Vec<String> = others
+                                    .iter()
+                                    .map(|u| match u.uid {
+                                        _ if u.pid == 0 => format!("{} (no process ID)", u.program),
+                                        Some(uid) => {
+                                            format!("{} (pid {}, uid {uid})", u.program, u.pid)
+                                        }
+                                        None => format!("{} (pid {})", u.program, u.pid),
+                                    })
+                                    .collect();
+                                format!("{} is using your {what}.", names.join(", "))
+                            }
+                        };
+                        self.alert(who.clone(), Detector::Devices);
+                        self.log("device_on", &who);
+                        if self.c.auto_alert_modal {
+                            let note = if self.focused {
+                                Task::none()
+                            } else {
+                                notify(vec![who.clone()])
+                            };
+                            return Task::batch([note, self.raise(Modal::Device(device, who))]);
+                        }
+                    }
+                    Event::Off(device) => {
+                        match device {
+                            Device::Camera => self.camera_in_use = false,
+                            Device::Microphone => self.microphone_in_use = false,
+                        }
+                        if device == Device::Camera && std::mem::take(&mut self.own_camera_use) {
+                            return Task::none();
+                        }
+                        let note = format!("Your {} turned off.", device.name());
+                        self.entry(note.clone());
+                        self.log("device_off", &note);
+                    }
+                }
+            }
+            Msg::AlertClosed(result) => {
+                let shown = self.alert.take();
+                let mut commands = Vec::new();
+                match result {
+                    Ok(show) => {
+                        if self.pending.is_empty() {
+                            self.unseen = 0;
+                        }
+                        if show {
+                            self.tab = Tab::Monitor;
+                            self.tab_changed = Instant::now();
+                            self.focused = true;
+                            commands.push(on_window(move |id| iced::window::minimize(id, false)));
+                            commands.push(on_window(iced::window::gain_focus));
+                        }
+                    }
+                    Err(error) => {
+                        // No separate window here (for example no display
+                        // access): show this and later alerts inside BeauCold.
+                        self.alert_window_failed = true;
+                        self.log("alert_window_failed", &error);
+                        if let Some(m) = shown {
+                            self.pending.push_front(m);
+                        }
+                    }
+                }
+                if self.c.auto_alert_modal {
+                    if let Some(m) = self.pending.pop_front() {
+                        commands.push(self.raise(m));
+                    }
+                }
+                return Task::batch(commands);
+            }
+            _ => unreachable!(),
+        }
+        Task::none()
+    }
+}

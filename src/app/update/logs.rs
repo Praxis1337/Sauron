@@ -1,0 +1,236 @@
+#![allow(unused_imports)]
+use super::super::{
+    check_updates, halo, notify, off_runtime, off_runtime_result, on_window, prepare_banner,
+    running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
+    PhoneStep, Setup, Switch, UnlockHow,
+};
+use beaucold::{
+    cli::Tab,
+    config::ThemeMode,
+    procs::Sharer,
+    vault::{self, Mode, VaultOutcome},
+};
+use iced::Task;
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use zeroize::{Zeroize, Zeroizing};
+
+impl App {
+    pub(super) fn handle_logs(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::LogOpened(result) => {
+                self.log_opening = false;
+                match result {
+                    Ok((writer, note)) => {
+                        self.detailed_log = Some(writer);
+                        self.log_status = "Recording.".into();
+                        self.record(
+                            "detailed_log",
+                            "BeauCold started; this run's entries follow.",
+                        );
+                        for (kind, detail, when) in std::mem::take(&mut self.log_queue) {
+                            self.record_at(&kind, &detail, when);
+                        }
+                        if let Some((count, first, last)) = self.log_dropped.take() {
+                            let format = "%Y-%m-%d %H:%M:%S";
+                            self.record(
+                                "detailed_log",
+                                &format!(
+                                    "{count} entries were lost while the keyring was locked, between {} and {}.",
+                                    first.format(format),
+                                    last.format(format)
+                                ),
+                            );
+                        }
+                        if let Some(note) = note {
+                            self.entry(note.clone());
+                            self.log("detailed_log", &note);
+                        }
+                    }
+                    Err(e) => {
+                        self.log_status = format!(
+                            "Waiting for the keyring ({e}). Up to 1,000 events are kept until it opens."
+                        );
+                    }
+                }
+            }
+            Msg::LogRetry => return self.open_log(),
+            Msg::ShowLog => {
+                // Opened from Settings → General → Help, at any time.
+                if self.busy {
+                    return Task::none();
+                }
+                self.log_report = None;
+                self.open(Modal::DetailedLog);
+            }
+            Msg::ClearLogAsk => {
+                if self.log_report.is_some() && matches!(self.modal, Some(Modal::DetailedLog)) {
+                    self.log_confirm_clear = true;
+                }
+            }
+            Msg::ClearLogCancel => self.log_confirm_clear = false,
+            Msg::ClearLog => {
+                // Only from the open viewer, after the password or face check.
+                if !self.log_confirm_clear || self.log_report.is_none() || self.busy {
+                    return Task::none();
+                }
+                let Some(writer) = self.detailed_log.clone() else {
+                    self.error = "The detailed log isn't open yet. Try again in a moment.".into();
+                    return Task::none();
+                };
+                self.busy = true;
+                return Task::perform(
+                    off_runtime_result("detailed log", move || {
+                        beaucold::vault::log::remove_exports();
+                        writer
+                            .lock()
+                            .map_err(|_| "The detailed log is busy.".to_string())?
+                            .clear()
+                            .map_err(|e| format!("Couldn't clear the detailed log: {e}"))
+                    }),
+                    Msg::LogCleared,
+                );
+            }
+            Msg::LogCleared(result) => {
+                self.busy = false;
+                self.log_confirm_clear = false;
+                match result {
+                    Ok(()) => {
+                        // The fresh log starts by saying so; that note alone
+                        // doesn't turn the dot red.
+                        self.record("log_cleared", "You cleared the detailed log.");
+                        self.log_unread = 0;
+                        self.log_report = None;
+                        self.next();
+                        self.notice = "Detailed log cleared.".into();
+                    }
+                    Err(e) => self.error = e,
+                }
+            }
+            Msg::LogSetUpVault => {
+                self.next();
+                self.tab = Tab::Vault;
+                self.tab_changed = Instant::now();
+            }
+            Msg::BugReport => {
+                let on = |ok: bool| if ok { "working" } else { "unavailable" };
+                let status = vec![
+                    format!(
+                        "Monitoring: {}",
+                        if self.c.monitoring { "on" } else { "off" }
+                    ),
+                    format!("Remote logins: {}", on(!self.sessions_unavailable)),
+                    format!("Programs: {}", on(!self.processes_unavailable)),
+                    format!("Connections: {}", on(!self.tcp_unavailable())),
+                    format!("Screenshots: {}", on(!self.screenshots_unavailable)),
+                    format!("gocryptfs: {}", self.helper_status),
+                    format!(
+                        "Face unlock: {}",
+                        if self.face_enrolled {
+                            "set up"
+                        } else {
+                            "not set up"
+                        }
+                    ),
+                    format!("Detailed log: {}", self.log_status),
+                    format!("Encrypted folders: {}", self.c.encrypt_dirs.len()),
+                ];
+                let paths = self.p.clone();
+                return Task::perform(
+                    off_runtime_result("bug report", move || {
+                        beaucold::report::save(&paths, &status)
+                    }),
+                    Msg::BugReportSaved,
+                );
+            }
+            Msg::BugReportSaved(result) => match result {
+                Ok(path) => {
+                    self.notice = format!(
+                        "Bug report saved to {} and opened in your text editor. Check it before sharing: it lists events from your post.",
+                        path.display()
+                    );
+                    // Open it in the text editor, to read and check it.
+                    return Task::perform(
+                        off_runtime("show bug report", move || {
+                            let _ = beaucold::tools::command("xdg-open").arg(path).status();
+                        }),
+                        |_| Msg::Frame,
+                    );
+                }
+                Err(e) => self.notice = e,
+            },
+            Msg::LogInEditor => {
+                let Some(report) = self.log_report.clone() else {
+                    return Task::none();
+                };
+                return Task::perform(
+                    off_runtime_result("detailed log", move || {
+                        let path = beaucold::vault::log::export_for_reading(&report)?;
+                        let status = beaucold::tools::command("xdg-open")
+                            .arg(&path)
+                            .status()
+                            .map_err(|e| format!("Couldn't open a text editor: {e}"))?;
+                        if status.success() {
+                            Ok(())
+                        } else {
+                            Err(format!(
+                                "Couldn't open a text editor. The log is at {}.",
+                                path.display()
+                            ))
+                        }
+                    }),
+                    Msg::LogOpenedInEditor,
+                );
+            }
+            Msg::LogOpenedInEditor(result) => {
+                if let Err(e) = result {
+                    self.error = e;
+                }
+            }
+            Msg::LogFace => {
+                if self.busy || !matches!(self.modal, Some(Modal::DetailedLog)) {
+                    return Task::none();
+                }
+                self.camera_on = vault::face::camera_on();
+                if !self.camera_on {
+                    self.error = vault::face::CAMERA_OFF.into();
+                    return Task::none();
+                }
+                self.busy = true;
+                self.pass.zeroize();
+                self.error = self.camera_prompt("Look at your infrared camera.");
+                self.set_halo(halo::Kind::Looking, FaceCheck::Confirm);
+                let paths = self.p.clone();
+                let audit = self.audit.clone();
+                return Task::perform(
+                    off_runtime_result("detailed log", move || {
+                        beaucold::vault::log::show_with_face(&paths, Some(&audit))
+                    }),
+                    Msg::LogShown,
+                );
+            }
+            Msg::LogShown(result) => {
+                self.busy = false;
+                match result {
+                    Ok(report) => {
+                        self.pass.zeroize();
+                        self.halo = None;
+                        self.error.clear();
+                        self.log_report = Some(report);
+                        // Seen: the status dot goes back to green.
+                        self.log_unread = 0;
+                    }
+                    Err(e) => {
+                        self.error = e;
+                        self.halo_failed();
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+        Task::none()
+    }
+}
