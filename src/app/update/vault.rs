@@ -204,6 +204,25 @@ impl App {
                     self.notice = "The original backup is no longer at the recorded path.".into();
                 }
             }
+            Msg::ClearFolderAsk(path) => {
+                let count = vault::occupied_entries(&path);
+                self.error.clear();
+                self.open(Modal::ClearFolder(path, count));
+            }
+            Msg::FolderCleared(path, result) => {
+                self.busy = false;
+                match result {
+                    Ok(count) => {
+                        self.notice = format!(
+                            "Deleted {count} item{} from {}. You can unlock it now.",
+                            if count == 1 { "" } else { "s" },
+                            path.display()
+                        );
+                        self.open(Modal::Pass(Mode::Decrypt));
+                    }
+                    Err(error) => self.error = error,
+                }
+            }
             Msg::BackupDeleted(result) => {
                 self.busy = false;
                 match result {
@@ -453,6 +472,29 @@ impl App {
                             beaucold::vault::log::show(&paths, &pass)
                         }),
                         Msg::LogShown,
+                    );
+                }
+                if let Some(Modal::ClearFolder(path, _)) = &self.modal {
+                    if self.busy {
+                        return Task::none();
+                    }
+                    let path = path.clone();
+                    let paths = self.p.clone();
+                    self.busy = true;
+                    self.error.clear();
+                    // Every check runs again now, just before deleting.
+                    return Task::perform(
+                        async move {
+                            let shown = path.clone();
+                            let result = tokio::task::spawn_blocking(move || {
+                                vault::clear_locked_folder(&paths, &path)
+                            })
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|r| r);
+                            (shown, result)
+                        },
+                        |(path, result)| Msg::FolderCleared(path, result),
                     );
                 }
                 if let Some(Modal::DeleteBackup(path)) = &self.modal {

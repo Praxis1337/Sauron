@@ -6,7 +6,7 @@ mod phone;
 mod updates_settings;
 mod vault;
 
-use super::{off_runtime_result, on_window, system_theme, App, Modal, Msg};
+use super::{off_runtime_result, on_window, system_theme, welcome, App, Modal, Msg};
 use beaucold::{cli::Tab, config::ThemeMode};
 use iced::{Size, Task};
 use std::time::{Duration, Instant};
@@ -16,7 +16,44 @@ impl App {
         match msg {
             Msg::Focus(true) => return iced::widget::operation::focus_previous(),
             Msg::Focus(false) => return iced::widget::operation::focus_next(),
-            Msg::Frame => (),
+            Msg::Frame => {
+                // The welcome screen is gone once it has faded out.
+                if self
+                    .welcome
+                    .as_ref()
+                    .and_then(|w| w.leaving)
+                    .is_some_and(|at| at.elapsed().as_secs_f32() > welcome::LEAVE)
+                {
+                    self.welcome = None;
+                }
+            }
+            Msg::WelcomeDone => {
+                if let Some(w) = self.welcome.as_mut() {
+                    if w.leaving.is_none() && !w.snapping {
+                        // Snapshot the window first, then blur it out.
+                        w.snapping = true;
+                        return on_window(|id| iced::window::screenshot(id).map(Msg::WelcomeShot));
+                    }
+                }
+            }
+            Msg::WelcomeShot(shot) => {
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || welcome::blurred(&shot))
+                            .await
+                            .ok()
+                            .flatten()
+                    },
+                    Msg::WelcomeBlurred,
+                );
+            }
+            Msg::WelcomeBlurred(snapshot) => {
+                if let Some(w) = self.welcome.as_mut() {
+                    // Without a snapshot it simply fades out.
+                    w.snapshot = snapshot;
+                    w.leaving.get_or_insert_with(Instant::now);
+                }
+            }
             Msg::WindowFocus(v) => {
                 self.focused = v;
                 if v && self.c.theme == ThemeMode::System {
@@ -87,6 +124,9 @@ impl App {
             }
             // Waiting for the phone: Close stops that first.
             Msg::Close if self.phone.is_some() => self.phone = None,
+            Msg::Close if self.welcome.as_ref().is_some_and(|w| w.leaving.is_none()) => {
+                return self.update(Msg::WelcomeDone);
+            }
             Msg::Close => {
                 // Not while an update installs: BeauCold restarts at its end.
                 if !self.busy && !self.update_busy {
@@ -176,6 +216,8 @@ impl App {
             | Msg::ReviewBackup(..)
             | Msg::DeleteBackup(..)
             | Msg::BackupDeleted(..)
+            | Msg::ClearFolderAsk(..)
+            | Msg::FolderCleared(..)
             | Msg::BackupOpened(..)
             | Msg::EncryptionRemoved(..)
             | Msg::Open(..)

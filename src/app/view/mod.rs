@@ -12,6 +12,7 @@ mod phone_setup;
 mod settings;
 mod updates;
 mod vault;
+mod welcome;
 mod widgets;
 
 use super::{glass, App, Msg};
@@ -23,11 +24,14 @@ use beaucold::cli::Tab;
 use iced::{
     alignment,
     widget::{column, container, mouse_area, row, scrollable, Space},
-    Element, Length,
+    Element, Length, Theme,
 };
 use widgets::{ease_in_out, ease_out, since, switch_value};
 
 pub(super) type El<'a> = Element<'a, Msg>;
+
+/// The window's corner radius.
+pub(super) const WINDOW_RADIUS: f32 = 12.;
 
 /// Width of the inspector panel on the right (narrower in small windows).
 pub(super) const INSPECTOR: f32 = 340.;
@@ -152,9 +156,21 @@ impl App {
         self.clock.elapsed().as_secs_f32()
     }
 
-    /// The backdrop for the current look.
+    /// The window's background: a plain rounded box, so the see-through
+    /// window gets rounded corners. (Not a shader: a shader here was drawn
+    /// over dialogs that iced folded into its layer.)
     pub(super) fn backdrop(&self, k: Colors) -> El<'_> {
-        glass::backdrop(&self.backdrops[usize::from(k.dark)])
+        let bg = k.window;
+        container(Space::new().width(Length::Fill).height(Length::Fill))
+            .style(move |_: &Theme| container::Style {
+                background: Some(bg.into()),
+                border: iced::Border {
+                    radius: WINDOW_RADIUS.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into()
     }
 
     pub(super) fn render(&self) -> El<'_> {
@@ -196,12 +212,26 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
-        match &self.modal {
+        let page = match &self.modal {
             Some(m) => Element::new(Layers {
                 base,
                 dialog: self.sheet(k, m),
             }),
             None => base,
+        };
+        match &self.welcome {
+            // Arriving: only the welcome screen, so the see-through window
+            // itself fades in from nothing instead of appearing at once.
+            Some(w) if w.leaving.is_none() => iced::widget::opaque(self.welcome_view(w)),
+            // Leaving: it blurs out over the app, which can't be clicked yet.
+            Some(w) => Element::new(Layers {
+                base: page,
+                dialog: iced::widget::opaque(match &w.snapshot {
+                    Some(shot) => self.welcome_blur(w, shot),
+                    None => self.welcome_view(w),
+                }),
+            }),
+            None => page,
         }
     }
 

@@ -6,8 +6,11 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
+pub use mount::{
+    clear_locked_folder, in_use, lock_folder, occupied_entries, occupied_path, unlocked_dirs,
+    OCCUPIED, STILL_OPEN,
+};
 pub(super) use mount::{guard, lock, locked_count, reguard_locked, unlock, unmount};
-pub use mount::{in_use, lock_folder, unlocked_dirs, STILL_OPEN};
 pub use password::change_password;
 pub(super) use password::{finish_password_change, rewrap_copy};
 pub(super) use sync::sync_contents;
@@ -15,6 +18,8 @@ pub use sync::{removal_paths, remove_encryption};
 
 use super::*;
 use mount::{crypt, mounted, unmount_view};
+#[cfg(test)]
+use mount::{gocryptfs_error, occupied_error};
 #[cfg(test)]
 use sync::{exchange, sync_files, SyncMode};
 use sync::{finish_import, import};

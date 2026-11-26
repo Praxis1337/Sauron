@@ -51,8 +51,7 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Layers<'a, M> {
             mouse::Cursor::Unavailable,
             v,
         );
-        // Its own layer, so it's drawn after everything in the base,
-        // including the window background's shader.
+        // Its own layer, so it's drawn after everything in the base.
         let dialog = kids.next().unwrap();
         iced::advanced::Renderer::with_layer(r, dialog.bounds(), |r| {
             self.dialog

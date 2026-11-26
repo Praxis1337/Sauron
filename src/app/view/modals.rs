@@ -61,7 +61,9 @@ impl App {
         };
         let width = if alert {
             320
-        } else if update || status {
+        } else if update {
+            460
+        } else if status {
             440
         } else if log {
             580
@@ -518,6 +520,35 @@ impl App {
                     }
                 }
             }
+            Modal::ClearFolder(path, count) => {
+                let items = format!("{count} item{}", if *count == 1 { "" } else { "s" });
+                body = body
+                    .push(title("Delete what's in this folder?"))
+                    .push(mono(tilde_path(&self.p.home_dir, path), k.text))
+                    .push(para("BeauCold checks again before deleting: the folder must be locked, and its encrypted files safe in your vault. Those are never touched."))
+                    .push(para("What's inside it now appeared while it was locked, usually written by a program started too early. It isn't encrypted and isn't part of your vault."))
+                    .push(strong(
+                        format!("{items} will be deleted for good. This can't be undone."),
+                        13,
+                        k.danger,
+                    ));
+                if !self.error.is_empty() {
+                    body = body.push(label(&self.error, 12, k.danger));
+                }
+                body = body.push(self.buttons(
+                    k,
+                    ("Cancel", Msg::Close),
+                    (
+                        if self.busy {
+                            "Deleting…"
+                        } else {
+                            "Delete them"
+                        },
+                        Btn::Destructive,
+                        Msg::Confirm,
+                    ),
+                ));
+            }
             Modal::DeleteBackup(path) => {
                 body = body
                     .push(title("Delete the original backup?"))
@@ -751,6 +782,17 @@ impl App {
                 }
                 if !self.error.is_empty() {
                     body = body.push(label(&self.error, 12, k.danger));
+                }
+                // A locked folder with files in it can't be unlocked: offer
+                // to clear it (after a warning, and only if it's locked).
+                if let Some(path) = vault::occupied_path(&self.error) {
+                    body = body.push(btn(
+                        k,
+                        Btn::Destructive,
+                        Some(Icon::Trash),
+                        "Clear folder…",
+                        (!self.busy).then_some(Msg::ClearFolderAsk(path)),
+                    ));
                 }
                 // Programs keep folders from locking: offer to close them.
                 if !self.close_pids.is_empty() && self.error.starts_with("Close ") {

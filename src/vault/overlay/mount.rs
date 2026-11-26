@@ -39,7 +39,7 @@ pub(in crate::vault) fn crypt(
     cmd.args(["-q", "-passfile", "/dev/stdin"]);
     if let Some(view) = target {
         if fs::read_dir(view).map_err(err)?.next().is_some() {
-            return Err(format!("Mount point is occupied: {}", view.display()));
+            return Err(occupied_error(view));
         }
         cmd.args(["-fsname", tag]).arg(cipher).arg(view);
     } else {
@@ -58,9 +58,10 @@ pub(in crate::vault) fn crypt(
     drop(pipe);
     let status = child.wait().map_err(err)?;
     if !status.success() {
-        return Err(format!(
-            "gocryptfs exited with {status}. Check the passphrase, FUSE access and mount point."
-        ));
+        return Err(match (status.code(), target) {
+            (Some(10), Some(view)) => occupied_error(view),
+            (code, _) => gocryptfs_error(code),
+        });
     }
     write.map_err(err)?;
     if let Some(view) = target {
@@ -70,6 +71,86 @@ pub(in crate::vault) fn crypt(
     }
     Ok(())
 }
+/// Starts the error for a locked folder that has files in it; the folder's
+/// path follows it, so the app can offer to clear it.
+pub const OCCUPIED: &str =
+    "Files appeared in this folder while it was locked, so it can't be unlocked: ";
+
+pub(in crate::vault) fn occupied_error(path: &Path) -> String {
+    format!("{OCCUPIED}{}", path.display())
+}
+
+/// The folder an [`OCCUPIED`] error is about.
+pub fn occupied_path(error: &str) -> Option<PathBuf> {
+    error
+        .find(OCCUPIED)
+        .map(|i| PathBuf::from(&error[i + OCCUPIED.len()..]))
+}
+
+/// What a gocryptfs exit code means, in words (its exit codes are fixed).
+pub(in crate::vault) fn gocryptfs_error(code: Option<i32>) -> String {
+    match code {
+        Some(12) => "Wrong password. Check it and try again.".into(),
+        Some(22) => "Enter your password.".into(),
+        Some(10) => "The folder isn't empty, so it can't be unlocked.".into(),
+        Some(6) => "The encrypted files are missing or damaged.".into(),
+        Some(8) | Some(23) => {
+            "The encrypted folder's settings (gocryptfs.conf) can't be read.".into()
+        }
+        Some(19) => {
+            "FUSE isn't available, so the folder can't be opened. Is fuse installed?".into()
+        }
+        Some(15) => "Unlocking was interrupted.".into(),
+        Some(code) => format!("gocryptfs couldn't open the folder (error {code})."),
+        None => "gocryptfs stopped unexpectedly.".into(),
+    }
+}
+
+/// How many files and folders are inside a locked folder's mount point.
+pub fn occupied_entries(path: &Path) -> usize {
+    fs::read_dir(path).map(|d| d.count()).unwrap_or(0)
+}
+
+/// Delete everything inside an encrypted folder that is locked, so it can be
+/// unlocked again. Refuses unless it is sure: the folder is one of the
+/// vault's, a real folder owned by this account, not mounted, and its
+/// encrypted copy is in place. Only the folder's contents go; the encrypted
+/// files are never touched. Returns how many entries were deleted.
+pub fn clear_locked_folder(p: &AppPaths, path: &Path) -> Result<usize> {
+    let _lock = operation_lock(p)?;
+    if !registered(p)?.iter().any(|known| known == path) {
+        return Err("This isn't one of your encrypted folders.".into());
+    }
+    let meta = fs::symlink_metadata(path).map_err(err)?;
+    if !meta.is_dir() || meta.file_type().is_symlink() || meta.uid() != unsafe { libc::geteuid() } {
+        return Err("This isn't a folder of yours, so it was left alone.".into());
+    }
+    if mounted(path, &id(path))? {
+        return Err("This folder is unlocked, so nothing was deleted.".into());
+    }
+    if !store(p, path)
+        .join("cipher")
+        .join("gocryptfs.conf")
+        .is_file()
+    {
+        return Err("The encrypted copy of this folder is missing, so nothing was deleted.".into());
+    }
+    let mut removed = 0;
+    for entry in fs::read_dir(path).map_err(err)? {
+        let entry = entry.map_err(err)?;
+        // The entry's own type: links are removed, never followed.
+        let kind = entry.file_type().map_err(err)?;
+        if kind.is_dir() {
+            fs::remove_dir_all(entry.path()).map_err(err)?;
+        } else {
+            fs::remove_file(entry.path()).map_err(err)?;
+        }
+        removed += 1;
+    }
+    guard(path, true)?;
+    Ok(removed)
+}
+
 /// While a folder is locked its empty mount point is closed to everyone
 /// (mode 000), so a program started then (a browser, say) can't fill it
 /// with new files that would later stop it from unlocking. Opened again

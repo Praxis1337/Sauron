@@ -11,6 +11,7 @@ mod tests;
 mod types;
 mod update;
 mod view;
+mod welcome;
 
 use helpers::{notify, on_window, system_theme};
 
@@ -134,8 +135,6 @@ pub struct App {
     /// Talking to the phone right now.
     phone: Option<PhoneRun>,
     phone_runs: u64,
-    /// The pictures behind the glass, light and dark, with their CPU copies.
-    backdrops: [std::sync::Arc<glass::Backdrop>; 2],
     /// Which part of Settings is shown.
     settings_section: usize,
     /// The infrared camera is connected and switched on. Checked while a
@@ -175,9 +174,13 @@ pub struct App {
     last_alert: Option<String>,
     /// Detector tile to flash, and when its alert arrived.
     flash: Option<(Detector, Instant)>,
+    /// The welcome screen while it's showing.
+    welcome: Option<welcome::Welcome>,
     /// Unseen alerts per area: remote access, suspicious actions, camera
     /// and screen.
     review: [u32; 3],
+    /// Where a running update is (`beaucold::updates::DOWNLOADING`…).
+    update_stage: std::sync::Arc<std::sync::atomic::AtomicU8>,
     /// Alerts per area today, and when the last one was.
     areas: [AreaStats; 3],
     last_check: Option<Instant>,
@@ -276,8 +279,6 @@ impl App {
             phone_enrolled: vault::phone::enrolled(&p),
             phone: None,
             phone_runs: 0,
-            backdrops: [false, true]
-                .map(|dark| std::sync::Arc::new(glass::Backdrop::built_in(dark))),
             settings_section: 0,
             camera_on: true,
             choosing_folder: false,
@@ -335,7 +336,11 @@ impl App {
             last_alert: None,
             flash: None,
             review: [0; 3],
+            // For now it shows at every start (not in tests); later, only
+            // after an update.
+            welcome: (!cfg!(test)).then(welcome::Welcome::new),
             areas: Default::default(),
+            update_stage: Default::default(),
             last_check: None,
             open_dirs,
             ticks: 0,

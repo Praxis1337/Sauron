@@ -15,6 +15,50 @@ fn enrolled_but_deleted(label: &str) -> (AppPaths, PathBuf) {
 }
 
 #[test]
+fn gocryptfs_exit_codes_become_plain_words() {
+    assert_eq!(
+        gocryptfs_error(Some(12)),
+        "Wrong password. Check it and try again."
+    );
+    assert_eq!(gocryptfs_error(Some(22)), "Enter your password.");
+    assert!(gocryptfs_error(Some(99)).contains("error 99"));
+    let error = occupied_error(Path::new("/home/me/.zen"));
+    assert_eq!(occupied_path(&error), Some(PathBuf::from("/home/me/.zen")));
+    assert_eq!(occupied_path("Wrong password."), None);
+}
+
+#[test]
+fn a_locked_folder_with_stray_files_is_cleared_but_only_when_sure() {
+    let (p, folder) = enrolled_but_deleted("clear");
+    ensure_mount_point(&p, &folder).unwrap();
+    fs::create_dir_all(folder.join("cache/deep")).unwrap();
+    fs::write(folder.join("cache/deep/file"), b"x").unwrap();
+    fs::write(folder.join("stray.txt"), b"x").unwrap();
+    // Not sure yet: the encrypted copy's settings are missing.
+    assert!(clear_locked_folder(&p, &folder).is_err());
+    assert_eq!(occupied_entries(&folder), 2, "nothing was deleted");
+    // A folder that isn't one of the vault's is refused.
+    let other = p.home_dir.join("Other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("keep.txt"), b"x").unwrap();
+    assert!(clear_locked_folder(&p, &other).is_err());
+    assert!(other.join("keep.txt").exists());
+    // With its encrypted copy in place, it's cleared and closed again.
+    let cipher = store(&p, &folder).join("cipher");
+    fs::write(cipher.join("gocryptfs.conf"), b"{}").unwrap();
+    fs::write(cipher.join("encrypted-file"), b"secret").unwrap();
+    assert_eq!(clear_locked_folder(&p, &folder).unwrap(), 2);
+    assert_eq!(occupied_entries(&folder), 0);
+    assert!(
+        cipher.join("encrypted-file").exists(),
+        "the vault is untouched"
+    );
+    assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(&p.home_dir).unwrap();
+}
+
+#[test]
 fn a_deleted_folder_stays_registered_and_is_recreated_for_its_data() {
     let (p, folder) = enrolled_but_deleted("recreate");
     assert_eq!(registered(&p).unwrap(), vec![folder.clone()]);

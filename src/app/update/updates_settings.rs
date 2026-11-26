@@ -85,10 +85,11 @@ impl App {
                 if let Some(release) = self.update_release.clone() {
                     self.update_busy = true;
                     self.update_status = "Downloading and checking the signature…".into();
+                    let stage = std::sync::Arc::clone(&self.update_stage);
                     return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
-                                beaucold::updates::install_and_restart(&release)
+                                beaucold::updates::install_and_restart_with(&release, &stage)
                             })
                             .await
                             .map_err(|e| e.to_string())?
@@ -357,7 +358,7 @@ impl App {
                 self.modal = None;
                 let task = self.update(Msg::Tab(Tab::Settings));
                 // Every area's switches are in Protection.
-                self.settings_section = 0;
+                self.settings_section = 1;
                 return task;
             }
             Msg::SetAccent(accent) => {

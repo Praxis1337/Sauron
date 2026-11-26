@@ -428,8 +428,9 @@ impl App {
                 Switch::Processes,
             ),
         ];
+        // Sections: 0 General, 1 Protection, 2 Encryption.
         let (name, groups): (&str, Vec<(&str, Vec<El>)>) = match self.settings_section {
-            1 => {
+            2 => {
                 let mut rows = encryption.into_iter();
                 let mut take = |n: usize| (&mut rows).take(n).collect::<Vec<El>>();
                 // gocryptfs, face, phone, password, remove all, erase.
@@ -450,7 +451,7 @@ impl App {
                     ],
                 )
             }
-            2 => {
+            0 => {
                 let mut rows = general.into_iter();
                 let look = (&mut rows).take(2).collect();
                 let updates = (&mut rows).take(1).collect();
@@ -561,9 +562,9 @@ impl App {
     pub(super) fn settings_split(&self, k: Colors) -> El<'_> {
         let mut nav = Column::new().spacing(2);
         for (i, (glyph, name)) in [
+            (Icon::Settings, "General"),
             (Icon::Shield, "Protection"),
             (Icon::Lock, "Encryption"),
-            (Icon::Settings, "General"),
         ]
         .into_iter()
         .enumerate()
@@ -599,7 +600,7 @@ impl App {
         if self.settings_tabs() {
             // Narrow: the sections become tabs across the top.
             let mut tabs = Row::new().spacing(2);
-            for (i, name) in ["Protection", "Encryption", "General"]
+            for (i, name) in ["General", "Protection", "Encryption"]
                 .into_iter()
                 .enumerate()
             {

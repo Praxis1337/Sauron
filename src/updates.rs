@@ -512,6 +512,22 @@ fn while_busy<T>(mut run: impl FnMut() -> std::io::Result<T>) -> std::io::Result
 }
 
 pub fn install_and_restart(release: &Release) -> Result<()> {
+    install_and_restart_with(release, &std::sync::atomic::AtomicU8::new(0))
+}
+
+/// Install stages, for showing progress.
+pub const DOWNLOADING: u8 = 0;
+pub const INSTALLING: u8 = 1;
+pub const RESTARTING: u8 = 2;
+
+/// [`install_and_restart`], keeping `stage` set to where it is: downloading
+/// and checking the signature, installing, then restarting.
+pub fn install_and_restart_with(
+    release: &Release,
+    stage: &std::sync::atomic::AtomicU8,
+) -> Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    stage.store(DOWNLOADING, Relaxed);
     released_build()?;
     let target = std::env::current_exe().map_err(|e| e.to_string())?;
     let running = fs::metadata("/proc/self/exe").map_err(|e| e.to_string())?;
@@ -522,8 +538,10 @@ pub fn install_and_restart(release: &Release) -> Result<()> {
     }
     let temp = work(parent)?;
     let archive = verified_archive(release, &temp)?;
+    stage.store(INSTALLING, Relaxed);
     let staged = temp.0.join("next");
     unpack(&archive, &staged)?;
+    stage.store(RESTARTING, Relaxed);
     replace_and_start(&target, &staged, &running)
 }
 #[cfg(test)]

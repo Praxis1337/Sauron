@@ -135,6 +135,16 @@ pub enum Msg {
     EndResize,
     Resized(Size),
     SetTheme(ThemeMode),
+    /// Leave the welcome screen.
+    WelcomeDone,
+    /// The window's snapshot, to blur the welcome screen out.
+    WelcomeShot(iced::window::Screenshot),
+    /// The snapshot, sharp and blurred (none if it couldn't be made).
+    WelcomeBlurred(Option<(iced::widget::image::Handle, iced::widget::image::Handle)>),
+    /// Ask before deleting what appeared inside this locked folder.
+    ClearFolderAsk(PathBuf),
+    /// A locked folder was cleared: how many items went.
+    FolderCleared(PathBuf, Result<usize, String>),
     /// Show the state of an area (`None`: all of them).
     Status(Option<usize>),
     /// Leave the status popup for Settings → Protection.
@@ -360,6 +370,8 @@ pub(super) enum Modal {
     RemoveEncryption(PathBuf),
     /// Deleting the unencrypted copy of a folder kept from setup.
     DeleteBackup(PathBuf),
+    /// Deleting what appeared inside a locked folder, and how many items.
+    ClearFolder(PathBuf, usize),
     /// The detailed log: asks for the folder password, then shows it.
     DetailedLog,
     /// The state of one area of the session (remote access, suspicious

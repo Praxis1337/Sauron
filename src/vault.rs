@@ -31,8 +31,9 @@ pub mod phone;
 mod reset;
 mod space;
 pub use overlay::{
-    change_password, delete_backup, heal_missing, in_use, lock_folder, managed, removal_paths,
-    remove_encryption, retained_backup, unlocked_dirs, STILL_OPEN,
+    change_password, clear_locked_folder, delete_backup, heal_missing, in_use, lock_folder,
+    managed, occupied_entries, occupied_path, removal_paths, remove_encryption, retained_backup,
+    unlocked_dirs, OCCUPIED, STILL_OPEN,
 };
 
 type Result<T> = std::result::Result<T, String>;

@@ -1,6 +1,6 @@
 [package]
 name = "beaucold"
-version = "0.6.3-alpha"
+version = "0.6.5-alpha"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
@@ -10,8 +10,8 @@ name = "beaucold"
 path = "src/main.rs"
 
 [dependencies]
-# GPU rendering (wgpu), with the tiny-skia software renderer as the fallback.
-iced = { version = "=0.14.0", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "x11", "wayland", "tokio", "advanced", "canvas", "image-without-codecs"] }
+# GPU rendering (wgpu) on X11, with the tiny-skia software renderer as the fallback.
+iced = { version = "=0.14.0", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "x11", "tokio", "advanced", "canvas", "image-without-codecs"] }
 # Decodes, center-crops, and rounds the top corners of verified release banners.
 # Already pulled in by iced's image feature, so it adds no new crates.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
