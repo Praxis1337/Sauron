@@ -1,0 +1,625 @@
+mod paths;
+mod storage;
+#[cfg(test)]
+mod tests;
+mod types;
+
+pub use paths::AppPaths;
+pub use types::{Accent, SecurityPreset, ThemeMode, DEFAULT_VNC_LOG};
+
+use std::fmt;
+use std::fs::{self, OpenOptions, Permissions};
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use storage::{
+    ensure_secure_config_dir, map_open_err, parse_bool, parse_encrypt_dirs, parse_preset,
+    parse_theme, read_ini_bytes, trim_ascii_bytes,
+};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub preset: SecurityPreset,
+    pub theme: ThemeMode,
+    pub accent: Accent,
+    pub monitoring: bool,
+    pub watch_sessions: bool,
+    pub custom_ports: std::collections::BTreeMap<u16, String>,
+    pub watch_vnc: bool,
+    pub watch_ssh: bool,
+    /// Ignore outbound SSH connections to GitHub (port 22) when pushing or pulling repos.
+    pub allow_github_ssh: bool,
+    pub watch_rdp: bool,
+    /// Classroom and remote-support tools (Veyon, Epoptes, NoMachine, TeamViewer, AnyDesk, RustDesk).
+    pub watch_tools: bool,
+    /// Look for running screen-sharing programs in /proc.
+    pub watch_processes: bool,
+    /// Warn when a program takes a picture of the screen (X11).
+    pub screenshot_alerts: bool,
+    /// Warn when the camera or microphone turns on.
+    pub device_alerts: bool,
+    /// Server log read for VNC viewer connections.
+    pub vnc_log: PathBuf,
+    pub auto_alert_modal: bool,
+    /// The browser encryption setup was finished once, so its explanation
+    /// is skipped from then on.
+    pub browser_intro_seen: bool,
+    pub encrypt_dirs: Vec<PathBuf>,
+}
+
+/// The settings file format; see `parse_ini_bytes_inner` for what changed.
+const SETTINGS_VERSION: u32 = 2;
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            preset: SecurityPreset::Normal,
+            theme: ThemeMode::System,
+            accent: Accent::Clay,
+            monitoring: true,
+            watch_sessions: true,
+            custom_ports: Default::default(),
+            watch_vnc: true,
+            watch_ssh: true,
+            allow_github_ssh: true,
+            watch_rdp: true,
+            watch_tools: true,
+            watch_processes: true,
+            screenshot_alerts: true,
+            device_alerts: true,
+            vnc_log: PathBuf::from(DEFAULT_VNC_LOG),
+            auto_alert_modal: true,
+            browser_intro_seen: false,
+            encrypt_dirs: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum ConfigError {
+    MissingHome,
+    InvalidHome(PathBuf),
+    SymlinkDetected(PathBuf),
+    NotADirectory(PathBuf),
+    NotARegularFile(PathBuf),
+    InvalidPath(String),
+    Parse { line: usize, message: String },
+    Io { path: PathBuf, source: io::Error },
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConfigError::MissingHome => write!(f, "HOME environment variable is missing or empty"),
+            ConfigError::InvalidHome(path) => {
+                write!(f, "HOME path is not absolute: {}", path.display())
+            }
+            ConfigError::SymlinkDetected(path) => {
+                write!(f, "Refusing symlink at {}", path.display())
+            }
+            ConfigError::NotADirectory(path) => {
+                write!(f, "Expected directory at {}", path.display())
+            }
+            ConfigError::NotARegularFile(path) => {
+                write!(f, "Expected regular file at {}", path.display())
+            }
+            ConfigError::InvalidPath(msg) => write!(f, "Invalid path in configuration: {msg}"),
+            ConfigError::Parse { line, message } => {
+                write!(f, "Config parse error at line {line}: {message}")
+            }
+            ConfigError::Io { path, source } => {
+                write!(f, "I/O error at {}: {source}", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ConfigError::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+impl Config {
+    pub fn apply_preset(&mut self, preset: SecurityPreset) {
+        self.preset = preset;
+        match preset {
+            // Every preset watches every connection (SSH, VNC, RDP, remote
+            // tools); they differ in how loudly BeauCold tells you.
+            SecurityPreset::Relaxed => {
+                self.watch_vnc = true;
+                self.watch_ssh = true;
+                self.watch_rdp = true;
+                self.auto_alert_modal = false;
+                self.watch_tools = true;
+                self.watch_processes = true;
+            }
+            SecurityPreset::Normal => {
+                self.watch_vnc = true;
+                self.watch_ssh = true;
+                self.watch_rdp = true;
+                self.auto_alert_modal = true;
+                self.watch_tools = true;
+                self.watch_processes = true;
+            }
+            SecurityPreset::Strict => {
+                self.watch_vnc = true;
+                self.watch_ssh = true;
+                self.watch_rdp = true;
+                self.auto_alert_modal = true;
+                self.watch_tools = true;
+                self.watch_processes = true;
+            }
+            SecurityPreset::Custom => {}
+        }
+    }
+
+    pub fn sync_preset_from_toggles(&mut self) {
+        self.preset = match (
+            self.watch_vnc,
+            self.watch_ssh,
+            self.watch_rdp,
+            self.auto_alert_modal,
+            self.watch_tools && self.watch_processes,
+        ) {
+            (true, true, true, false, true) => SecurityPreset::Relaxed,
+            // Normal and Strict watch the same things: keep whichever it was.
+            (true, true, true, true, true) if self.preset == SecurityPreset::Strict => {
+                SecurityPreset::Strict
+            }
+            (true, true, true, true, true) => SecurityPreset::Normal,
+            _ => SecurityPreset::Custom,
+        };
+    }
+
+    pub fn load(paths: &AppPaths) -> Result<Self, ConfigError> {
+        match read_ini_bytes(paths)? {
+            Some(raw) => Self::parse_ini_bytes(&raw),
+            None => Ok(Self::default()),
+        }
+    }
+
+    pub fn load_with_fallback(paths: &AppPaths) -> Result<(Self, Vec<String>), ConfigError> {
+        match read_ini_bytes(paths)? {
+            Some(raw) => Self::parse_ini_bytes_inner(&raw, true),
+            None => Ok((Self::default(), Vec::new())),
+        }
+    }
+
+    pub fn save_atomic(&self, paths: &AppPaths) -> Result<(), ConfigError> {
+        let serialized = self.serialize_ini_bytes()?;
+        let dir_file = ensure_secure_config_dir(paths)?;
+
+        match fs::symlink_metadata(&paths.settings_file) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(ConfigError::SymlinkDetected(paths.settings_file.clone()));
+                }
+                if !meta.is_file() {
+                    return Err(ConfigError::NotARegularFile(paths.settings_file.clone()));
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(ConfigError::Io {
+                    path: paths.settings_file.clone(),
+                    source: err,
+                });
+            }
+        }
+
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!("settings.ini.tmp.{}.{}", std::process::id(), seq);
+        let tmp_path = paths.config_dir.join(tmp_name);
+
+        let mut tmp_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .mode(0o600)
+            .open(&tmp_path)
+            .map_err(|err| map_open_err(&tmp_path, err))?;
+
+        let write_result = (|| -> Result<(), ConfigError> {
+            tmp_file
+                .set_permissions(Permissions::from_mode(0o600))
+                .map_err(|err| ConfigError::Io {
+                    path: tmp_path.clone(),
+                    source: err,
+                })?;
+            tmp_file
+                .write_all(&serialized)
+                .map_err(|err| ConfigError::Io {
+                    path: tmp_path.clone(),
+                    source: err,
+                })?;
+            tmp_file.sync_all().map_err(|err| ConfigError::Io {
+                path: tmp_path.clone(),
+                source: err,
+            })?;
+            Ok(())
+        })();
+
+        drop(tmp_file);
+
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+
+        if let Err(err) = fs::rename(&tmp_path, &paths.settings_file) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ConfigError::Io {
+                path: paths.settings_file.clone(),
+                source: err,
+            });
+        }
+
+        dir_file.sync_all().map_err(|err| ConfigError::Io {
+            path: paths.config_dir.clone(),
+            source: err,
+        })?;
+
+        Ok(())
+    }
+
+    fn parse_ini_bytes(raw: &[u8]) -> Result<Self, ConfigError> {
+        Self::parse_ini_bytes_inner(raw, false).map(|(cfg, _)| cfg)
+    }
+
+    fn parse_ini_bytes_inner(
+        raw: &[u8],
+        lenient: bool,
+    ) -> Result<(Self, Vec<String>), ConfigError> {
+        let content = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw);
+
+        let mut warnings = Vec::new();
+        let mut parsed_preset: Option<SecurityPreset> = None;
+        let mut monitoring = true;
+        let mut watch_sessions = true;
+        let mut custom_ports = std::collections::BTreeMap::new();
+        let mut parsed_theme: Option<ThemeMode> = None;
+        let mut parsed_accent: Option<Accent> = None;
+        let mut parsed_watch_vnc: Option<bool> = None;
+        let mut settings_version: u32 = 1;
+        let mut parsed_watch_ssh: Option<bool> = None;
+        let mut parsed_allow_github_ssh: Option<bool> = None;
+        let mut parsed_watch_rdp: Option<bool> = None;
+        let mut parsed_auto_alert_modal: Option<bool> = None;
+        let mut parsed_watch_tools: Option<bool> = None;
+        let mut parsed_watch_processes: Option<bool> = None;
+        let mut parsed_screenshot_alerts: Option<bool> = None;
+        let mut parsed_device_alerts: Option<bool> = None;
+        let mut parsed_browser_intro_seen: Option<bool> = None;
+        let mut parsed_vnc_log: Option<PathBuf> = None;
+        let mut parsed_encrypt_dirs: Option<Vec<PathBuf>> = None;
+
+        for (idx, mut line_bytes) in content.split(|&b| b == b'\n').enumerate() {
+            let line_num = idx + 1;
+            if let Some(stripped) = line_bytes.strip_suffix(b"\r") {
+                line_bytes = stripped;
+            }
+            let trimmed = trim_ascii_bytes(line_bytes);
+            if trimmed.is_empty() || trimmed.starts_with(b"#") || trimmed.starts_with(b";") {
+                continue;
+            }
+            if trimmed.starts_with(b"[") && trimmed.ends_with(b"]") {
+                continue;
+            }
+
+            let Some(eq_pos) = trimmed.iter().position(|&b| b == b'=') else {
+                let err = ConfigError::Parse {
+                    line: line_num,
+                    message: "expected key=value pair".to_string(),
+                };
+                if lenient {
+                    warnings.push(format!("{err}; skipping line"));
+                    continue;
+                }
+                return Err(err);
+            };
+
+            let key_bytes = trim_ascii_bytes(&trimmed[..eq_pos]);
+            let val_bytes = &trimmed[eq_pos + 1..];
+
+            let Ok(key_str) = std::str::from_utf8(key_bytes) else {
+                // Unknown non-UTF-8 key: ignore gracefully.
+                continue;
+            };
+            let key = key_str.to_ascii_lowercase();
+
+            match key.as_str() {
+                "settings_version" => {
+                    settings_version = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(1);
+                }
+                "preset" => match parse_preset(val_bytes, line_num) {
+                    Ok(v) => parsed_preset = Some(v),
+                    Err(err) if lenient => warnings.push(format!("{err}; using default preset")),
+                    Err(err) => return Err(err),
+                },
+                "monitoring" => match parse_bool(val_bytes, line_num) {
+                    Ok(value) => monitoring = value,
+                    Err(e) if lenient => warnings.push(e.to_string()),
+                    Err(e) => return Err(e),
+                },
+                "watch_sessions" => match parse_bool(val_bytes, line_num) {
+                    Ok(value) => watch_sessions = value,
+                    Err(e) if lenient => warnings.push(e.to_string()),
+                    Err(e) => return Err(e),
+                },
+                "port_rule" => {
+                    let rule = std::str::from_utf8(val_bytes)
+                        .ok()
+                        .and_then(|s| s.split_once(' '))
+                        .and_then(|(port, label)| Some((port.parse::<u16>().ok()?, label.trim())))
+                        .filter(|(port, label)| *port > 0 && Self::valid_port_label(label));
+                    if let Some((port, label)) = rule {
+                        custom_ports.insert(port, label.to_string());
+                    } else {
+                        let err = ConfigError::Parse {
+                            line: line_num,
+                            message: "invalid port rule".into(),
+                        };
+                        if lenient {
+                            warnings.push(err.to_string());
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                }
+                // An unknown colour falls back to the default quietly.
+                "accent" => {
+                    parsed_accent = std::str::from_utf8(val_bytes)
+                        .ok()
+                        .and_then(Accent::from_name)
+                }
+                "theme" => match parse_theme(val_bytes, line_num) {
+                    Ok(v) => parsed_theme = Some(v),
+                    Err(err) if lenient => warnings.push(format!("{err}; using default theme")),
+                    Err(err) => return Err(err),
+                },
+                "watch_vnc" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_watch_vnc = Some(v),
+                    Err(err) if lenient => warnings.push(format!("{err}; using default watch_vnc")),
+                    Err(err) => return Err(err),
+                },
+                "watch_ssh" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_watch_ssh = Some(v),
+                    Err(err) if lenient => warnings.push(format!("{err}; using default watch_ssh")),
+                    Err(err) => return Err(err),
+                },
+                "allow_github_ssh" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_allow_github_ssh = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default allow_github_ssh"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "watch_rdp" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_watch_rdp = Some(v),
+                    Err(err) if lenient => warnings.push(format!("{err}; using default watch_rdp")),
+                    Err(err) => return Err(err),
+                },
+                "watch_tools" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_watch_tools = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default watch_tools"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "browser_intro_seen" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_browser_intro_seen = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default browser_intro_seen"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "watch_processes" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_watch_processes = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default watch_processes"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "device_alerts" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_device_alerts = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default device_alerts"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "screenshot_alerts" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_screenshot_alerts = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default screenshot_alerts"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "vnc_log" => match std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                    .map_err(|_| "vnc_log must be UTF-8")
+                    .and_then(|v| Self::valid_vnc_log(v).map(|_| PathBuf::from(v)))
+                    .map_err(|message| ConfigError::Parse {
+                        line: line_num,
+                        message: message.into(),
+                    }) {
+                    Ok(v) => parsed_vnc_log = Some(v),
+                    Err(err) if lenient => warnings.push(format!("{err}; using default vnc_log")),
+                    Err(err) => return Err(err),
+                },
+                "auto_alert_modal" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_auto_alert_modal = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default auto_alert_modal"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "encrypt_dirs" => match parse_encrypt_dirs(val_bytes, line_num) {
+                    Ok(v) => parsed_encrypt_dirs = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default encrypt_dirs"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                _ => {
+                    // Legacy or unknown keys are tolerated and ignored.
+                }
+            }
+        }
+
+        let mut cfg = Self::default();
+        if let Some(preset) = parsed_preset {
+            if preset != SecurityPreset::Custom {
+                cfg.apply_preset(preset);
+            }
+        }
+        cfg.monitoring = monitoring;
+        cfg.watch_sessions = watch_sessions;
+        cfg.custom_ports = custom_ports;
+        if let Some(theme) = parsed_theme {
+            cfg.theme = theme;
+        }
+        if let Some(accent) = parsed_accent {
+            cfg.accent = accent;
+        }
+        // Before version 2 the Normal and Relaxed presets left SSH and RDP
+        // off, and every file saved those switches. In such a file a preset
+        // other than Custom decides them, so SSH and RDP turn on.
+        let preset_decides = settings_version < SETTINGS_VERSION
+            && parsed_preset.is_some_and(|p| p != SecurityPreset::Custom);
+        if let Some(v) = parsed_watch_vnc.filter(|_| !preset_decides) {
+            cfg.watch_vnc = v;
+        }
+        if let Some(v) = parsed_watch_ssh.filter(|_| !preset_decides) {
+            cfg.watch_ssh = v;
+        }
+        if let Some(v) = parsed_allow_github_ssh {
+            cfg.allow_github_ssh = v;
+        }
+        if let Some(v) = parsed_watch_rdp.filter(|_| !preset_decides) {
+            cfg.watch_rdp = v;
+        }
+        if let Some(v) = parsed_auto_alert_modal {
+            cfg.auto_alert_modal = v;
+        }
+        if let Some(v) = parsed_watch_tools.filter(|_| !preset_decides) {
+            cfg.watch_tools = v;
+        }
+        if let Some(v) = parsed_watch_processes {
+            cfg.watch_processes = v;
+        }
+        if let Some(v) = parsed_screenshot_alerts {
+            cfg.screenshot_alerts = v;
+        }
+        if let Some(v) = parsed_device_alerts {
+            cfg.device_alerts = v;
+        }
+        if let Some(v) = parsed_browser_intro_seen {
+            cfg.browser_intro_seen = v;
+        }
+        if let Some(v) = parsed_vnc_log {
+            cfg.vnc_log = v;
+        }
+        if let Some(dirs) = parsed_encrypt_dirs {
+            cfg.encrypt_dirs = dirs;
+        }
+        cfg.sync_preset_from_toggles();
+        Ok((cfg, warnings))
+    }
+
+    /// The x11vnc log must be an absolute, single-line path.
+    pub fn valid_vnc_log(path: &str) -> Result<(), &'static str> {
+        if !path.starts_with('/')
+            || path.len() > 4096
+            || path.chars().any(char::is_control)
+            || path.trim() != path
+        {
+            return Err("vnc_log must be an absolute path on one line");
+        }
+        Ok(())
+    }
+
+    pub fn valid_port_label(label: &str) -> bool {
+        !label.trim().is_empty() && label.len() <= 128 && !label.chars().any(char::is_control)
+    }
+
+    fn serialize_ini_bytes(&self) -> Result<Vec<u8>, ConfigError> {
+        let mut out = Vec::with_capacity(256);
+        out.extend_from_slice(b"[Settings]\n");
+        out.extend_from_slice(format!("settings_version={SETTINGS_VERSION}\n").as_bytes());
+        out.extend_from_slice(format!("preset={}\n", self.preset.as_ini_str()).as_bytes());
+        out.extend_from_slice(format!("theme={}\n", self.theme.as_ini_str()).as_bytes());
+        out.extend_from_slice(format!("accent={}\n", self.accent.as_ini_str()).as_bytes());
+        out.extend_from_slice(format!("monitoring={}\n", self.monitoring).as_bytes());
+        out.extend_from_slice(format!("watch_sessions={}\n", self.watch_sessions).as_bytes());
+        for (port, label) in &self.custom_ports {
+            if *port == 0 || !Self::valid_port_label(label) {
+                return Err(ConfigError::Parse {
+                    line: 0,
+                    message: "invalid custom port rule".into(),
+                });
+            }
+            out.extend_from_slice(format!("port_rule={port} {label}\n").as_bytes());
+        }
+        out.extend_from_slice(format!("watch_vnc={}\n", self.watch_vnc).as_bytes());
+        out.extend_from_slice(format!("watch_ssh={}\n", self.watch_ssh).as_bytes());
+        out.extend_from_slice(format!("allow_github_ssh={}\n", self.allow_github_ssh).as_bytes());
+        out.extend_from_slice(format!("watch_rdp={}\n", self.watch_rdp).as_bytes());
+        out.extend_from_slice(format!("watch_tools={}\n", self.watch_tools).as_bytes());
+        out.extend_from_slice(format!("watch_processes={}\n", self.watch_processes).as_bytes());
+        out.extend_from_slice(format!("screenshot_alerts={}\n", self.screenshot_alerts).as_bytes());
+        out.extend_from_slice(format!("device_alerts={}\n", self.device_alerts).as_bytes());
+        out.extend_from_slice(
+            format!("browser_intro_seen={}\n", self.browser_intro_seen).as_bytes(),
+        );
+        let log = self
+            .vnc_log
+            .to_str()
+            .filter(|v| Self::valid_vnc_log(v).is_ok())
+            .ok_or_else(|| {
+                ConfigError::InvalidPath("vnc_log must be an absolute path on one line".into())
+            })?;
+        out.extend_from_slice(format!("vnc_log={log}\n").as_bytes());
+        out.extend_from_slice(format!("auto_alert_modal={}\n", self.auto_alert_modal).as_bytes());
+        out.extend_from_slice(b"encrypt_dirs=");
+
+        let mut first = true;
+        for dir in &self.encrypt_dirs {
+            let bytes = dir.as_os_str().as_bytes();
+            if bytes.is_empty() {
+                continue;
+            }
+            if bytes
+                .iter()
+                .any(|&b| b == b'\0' || b == b'\n' || b == b'\r')
+            {
+                return Err(ConfigError::InvalidPath(
+                    "encrypt_dirs entry contains forbidden control character (\\0, \\n, or \\r)"
+                        .to_string(),
+                ));
+            }
+            if !first {
+                out.push(b';');
+            }
+            first = false;
+            for &b in bytes {
+                match b {
+                    b'\\' => out.extend_from_slice(b"\\\\"),
+                    b';' => out.extend_from_slice(b"\\;"),
+                    _ => out.push(b),
+                }
+            }
+        }
+        out.push(b'\n');
+        Ok(out)
+    }
+}

@@ -1,0 +1,209 @@
+use super::paths::{LEGACY_CONFIG, LEGACY_DATA, LEGACY_FACE};
+use super::*;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+
+#[test]
+fn unit_migrates_legacy_folders_unless_a_vault_is_mounted() {
+    let tmp = UnitTempDir::new("migrate");
+    let home = tmp.path.clone();
+    for legacy in [LEGACY_CONFIG, LEGACY_DATA, LEGACY_FACE] {
+        fs::create_dir_all(home.join(legacy)).unwrap();
+        fs::write(home.join(legacy).join("marker"), legacy).unwrap();
+    }
+    let mounted = "40 30 0:50 / /home/u/Private rw - fuse.gocryptfs sg-abc rw\n";
+    let (paths, notes) = AppPaths::from_home(home.clone()).migrate_with(Some(mounted));
+    assert_eq!(paths.config_dir, home.join(LEGACY_CONFIG));
+    assert_eq!(paths.vault_dir, home.join(LEGACY_DATA).join("vault"));
+    assert_eq!(notes.len(), 3);
+    let (unknown, _) = AppPaths::from_home(home.clone()).migrate_with(None);
+    assert_eq!(unknown.data_dir, home.join(LEGACY_DATA));
+
+    let (paths, notes) = AppPaths::from_home(home.clone()).migrate_with(Some(""));
+    assert_eq!(paths, AppPaths::from_home(home.clone()));
+    assert_eq!(notes.len(), 3);
+    assert_eq!(
+        fs::read_to_string(paths.data_dir.join("marker")).unwrap(),
+        LEGACY_DATA
+    );
+    assert_eq!(
+        fs::read_to_string(paths.face_dir.join("marker")).unwrap(),
+        LEGACY_FACE
+    );
+    assert!(!home.join(LEGACY_CONFIG).exists());
+
+    // Both present: keep the new folder and leave the old one alone.
+    fs::create_dir_all(home.join(LEGACY_CONFIG)).unwrap();
+    let (paths, notes) = AppPaths::from_home(home.clone()).migrate_with(Some(""));
+    assert_eq!(paths.config_dir, home.join(".config/beaucold"));
+    assert_eq!(notes.len(), 1);
+}
+use std::os::unix::fs::symlink;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct UnitTempDir {
+    path: PathBuf,
+}
+
+impl UnitTempDir {
+    fn new(label: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "sg_cfg_unit_{}_{}_{}_{}",
+            label,
+            std::process::id(),
+            nanos,
+            seq
+        ));
+        fs::create_dir_all(&path).expect("create unit temp dir");
+        Self { path }
+    }
+}
+
+impl Drop for UnitTempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn unit_accent_saves_and_loads() {
+    let tmp = UnitTempDir::new("accent");
+    let paths = AppPaths::from_home(tmp.path.clone());
+    fs::create_dir_all(&paths.config_dir).unwrap();
+    // Older files have no accent: the default.
+    fs::write(&paths.settings_file, "[Settings]\ntheme=light\n").unwrap();
+    assert_eq!(Config::load(&paths).unwrap().accent, Accent::Clay);
+    // An unknown colour falls back to the default.
+    fs::write(&paths.settings_file, "[Settings]\naccent=neon\n").unwrap();
+    assert_eq!(Config::load(&paths).unwrap().accent, Accent::Clay);
+    // Every colour survives a save and a load.
+    for accent in Accent::ALL {
+        let cfg = Config {
+            accent,
+            ..Config::default()
+        };
+        fs::write(&paths.settings_file, cfg.serialize_ini_bytes().unwrap()).unwrap();
+        assert_eq!(Config::load(&paths).unwrap().accent, accent);
+    }
+}
+
+#[test]
+fn unit_parse_legacy_settings_ini_compat() {
+    let tmp = UnitTempDir::new("legacy");
+    let paths = AppPaths::from_home(tmp.path.clone());
+    fs::create_dir_all(&paths.config_dir).unwrap();
+    let legacy = "\
+[Settings]
+theme=default
+show_notifications=true
+window_width=0
+window_height=0
+enable_net_watch=true
+enable_clipboard_watch=true
+preset=strict
+zenity_alerts=true
+encrypt_on_logout=true
+encrypt_dirs=/home/example/Documents/very_secret_files_pls;
+";
+    fs::write(&paths.settings_file, legacy).unwrap();
+
+    let cfg = Config::load(&paths).unwrap();
+    assert_eq!(cfg.theme, ThemeMode::Dark);
+    assert_eq!(cfg.preset, SecurityPreset::Strict);
+    assert!(cfg.watch_vnc);
+    assert!(cfg.watch_ssh);
+    assert!(cfg.watch_rdp);
+    assert!(cfg.auto_alert_modal);
+    assert_eq!(
+        cfg.encrypt_dirs,
+        vec![PathBuf::from(
+            "/home/example/Documents/very_secret_files_pls"
+        )]
+    );
+}
+
+#[test]
+fn unit_preset_plus_explicit_toggle_diverges_to_custom() {
+    let raw = b"[Settings]\nsettings_version=2\npreset=strict\nwatch_rdp=false\n";
+    let cfg = Config::parse_ini_bytes(raw).unwrap();
+    assert!(cfg.watch_vnc);
+    assert!(cfg.watch_ssh);
+    assert!(!cfg.watch_rdp);
+    assert!(cfg.auto_alert_modal);
+    assert_eq!(cfg.preset, SecurityPreset::Custom);
+}
+
+#[test]
+fn unit_older_files_get_ssh_and_rdp_from_their_preset() {
+    // Saved by an earlier version, when Normal left SSH and RDP off.
+    let old = b"[Settings]\npreset=normal\nwatch_vnc=true\nwatch_ssh=false\nwatch_rdp=false\n";
+    let cfg = Config::parse_ini_bytes(old).unwrap();
+    assert!(cfg.watch_ssh && cfg.watch_rdp);
+    assert_eq!(cfg.preset, SecurityPreset::Normal);
+    // A Custom choice is kept as it was.
+    let custom = b"[Settings]\npreset=custom\nwatch_ssh=false\n";
+    assert!(!Config::parse_ini_bytes(custom).unwrap().watch_ssh);
+    // Saved now, the switches are kept exactly.
+    let mut cfg = Config {
+        watch_ssh: false,
+        ..Config::default()
+    };
+    cfg.sync_preset_from_toggles();
+    let saved = cfg.serialize_ini_bytes().unwrap();
+    assert!(!Config::parse_ini_bytes(&saved).unwrap().watch_ssh);
+}
+
+#[test]
+fn unit_non_utf8_comment_and_path_roundtrip() {
+    let tmp = UnitTempDir::new("nonutf8");
+    let paths = AppPaths::from_home(tmp.path.clone());
+    let weird_dir = PathBuf::from(OsString::from_vec(
+        b"/tmp/dir_\xFF_with;semi\\slash#hash=eq".to_vec(),
+    ));
+    let cfg = Config {
+        encrypt_dirs: vec![weird_dir.clone()],
+        ..Config::default()
+    };
+    cfg.save_atomic(&paths).unwrap();
+
+    // Inject non-UTF-8 comment and non-UTF-8 unknown key.
+    let mut bytes = fs::read(&paths.settings_file).unwrap();
+    bytes.extend_from_slice(b"# non-utf8 comment \xFF\xFE\n");
+    bytes.extend_from_slice(b"unknown_\xFF=123\n");
+    fs::write(&paths.settings_file, bytes).unwrap();
+
+    let loaded = Config::load(&paths).unwrap();
+    assert_eq!(loaded.encrypt_dirs, vec![weird_dir]);
+}
+
+#[test]
+fn unit_load_refuses_dangling_symlink() {
+    let tmp = UnitTempDir::new("dangling");
+    let paths = AppPaths::from_home(tmp.path.clone());
+    fs::create_dir_all(&paths.config_dir).unwrap();
+    symlink(tmp.path.join("missing_target"), &paths.settings_file).unwrap();
+
+    let err = Config::load(&paths).unwrap_err();
+    assert!(matches!(err, ConfigError::SymlinkDetected(_)));
+}
+
+#[test]
+fn unit_allow_github_ssh_defaults_true_and_roundtrips() {
+    let def = Config::default();
+    assert!(def.allow_github_ssh);
+    let cfg = Config {
+        allow_github_ssh: false,
+        ..def
+    };
+    let saved = cfg.serialize_ini_bytes().unwrap();
+    let loaded = Config::parse_ini_bytes(&saved).unwrap();
+    assert!(!loaded.allow_github_ssh);
+    assert_eq!(loaded.preset, SecurityPreset::Normal);
+}
