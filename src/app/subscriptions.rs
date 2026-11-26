@@ -1,0 +1,439 @@
+use super::{off_runtime, App, Guide, Modal, Msg};
+use beaucold::{config::Config, net_watch::Watch, procs::Scan};
+use iced::Subscription;
+use std::{path::PathBuf, time::Duration};
+
+impl App {
+    pub fn subscription(&self) -> Subscription<Msg> {
+        Subscription::batch([
+            // The keyring was locked when the detailed log tried to open.
+            if self.detailed_log.is_none()
+                && !self.log_opening
+                && self.log_status.starts_with("Waiting")
+            {
+                iced::time::every(Duration::from_secs(60)).map(|_| Msg::LogRetry)
+            } else {
+                Subscription::none()
+            },
+            // A protected browser closing locks its folder.
+            Subscription::batch(
+                self.open_dirs
+                    .iter()
+                    .filter(|d| beaucold::browsers::for_profile(&self.p.home_dir, d).is_some())
+                    .cloned()
+                    .map(browser_watch),
+            ),
+            // The setup waits for chosen browsers to close.
+            if matches!(self.modal, Some(Modal::BrowserSetup(Guide::Check)))
+                && !self.guide_open.is_empty()
+            {
+                iced::time::every(Duration::from_secs(2)).map(|_| Msg::GuideRecheck)
+            } else {
+                Subscription::none()
+            },
+            // Talking to the phone, while a request is under way.
+            match &self.phone {
+                Some(run) => phone_watch(run.id, run.job.clone()),
+                None => Subscription::none(),
+            },
+            // Unencrypted backups: a reminder at most once a day.
+            iced::time::every(Duration::from_secs(3600)).map(|_| Msg::BackupReminder),
+            // Another launch of BeauCold asking this copy to show itself. The
+            // wait never ends on its own, so it runs on its own thread: on
+            // Tokio's blocking pool it would hold up quitting forever.
+            Subscription::run(|| {
+                iced::futures::stream::unfold((), |()| async {
+                    use beaucold::instance::Request;
+                    match off_runtime("other copies", beaucold::instance::wait_for_request).await {
+                        Ok(Some(Request::Show)) => Some((Msg::ShowWindow, ())),
+                        Ok(Some(Request::Browser(id, args))) => {
+                            Some((Msg::OpenBrowser(id, args), ()))
+                        }
+                        // Not listening: never produce anything.
+                        _ => std::future::pending().await,
+                    }
+                })
+            }),
+            if self.c.monitoring && self.c.watch_sessions {
+                Subscription::batch([
+                    session_watch(self.session_generation),
+                    login_watch(self.user_name.clone()),
+                    foreign_watch(),
+                ])
+            } else {
+                Subscription::none()
+            },
+            if self.c.monitoring && self.c.watch_processes {
+                // A fast scan every 150 ms (about 0.2 ms each, a full one
+                // every 2 s); the app hears only about changes.
+                Subscription::run_with(
+                    ("screen-sharing programs", self.process_generation),
+                    |&(_, generation)| {
+                        iced::futures::stream::unfold(
+                            (
+                                beaucold::procs::Scanner::default(),
+                                None::<Result<Scan, ()>>,
+                            ),
+                            move |(mut scanner, mut last)| async move {
+                                loop {
+                                    let joined = tokio::task::spawn_blocking(move || {
+                                        let result = scanner.scan();
+                                        (scanner, result)
+                                    })
+                                    .await;
+                                    let result;
+                                    (scanner, result) =
+                                        joined.unwrap_or_else(|_| (Default::default(), Err(())));
+                                    if last.as_ref() != Some(&result) {
+                                        last = Some(result.clone());
+                                        return Some((
+                                            Msg::Processes(generation, result),
+                                            (scanner, last),
+                                        ));
+                                    }
+                                    tokio::time::sleep(Duration::from_millis(150)).await;
+                                }
+                            },
+                        )
+                    },
+                )
+            } else {
+                Subscription::none()
+            },
+            if self.c.monitoring && self.c.screenshot_alerts {
+                screenshot_watch(self.p.home_dir.clone())
+            } else {
+                Subscription::none()
+            },
+            if self.c.monitoring && self.c.device_alerts {
+                device_watch()
+            } else {
+                Subscription::none()
+            },
+            if self.c.monitoring && self.tcp_enabled() {
+                network_watch(std::sync::Arc::clone(&self.watch), self.c.clone())
+            } else {
+                Subscription::none()
+            },
+            iced::time::every(Duration::from_millis(500)).map(|_| Msg::Tick),
+            iced::time::every(Duration::from_secs(30 * 60)).map(|_| Msg::AutoCheckUpdates),
+            iced::event::listen_with(|e, _, _| match e {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab),
+                    modifiers,
+                    ..
+                }) => Some(Msg::Focus(modifiers.shift())),
+                iced::Event::Window(iced::window::Event::CloseRequested) => Some(Msg::Background),
+                iced::Event::Window(iced::window::Event::Focused) => Some(Msg::WindowFocus(true)),
+                iced::Event::Window(iced::window::Event::Unfocused) => {
+                    Some(Msg::WindowFocus(false))
+                }
+                iced::Event::Window(iced::window::Event::Resized(size)) => Some(Msg::Resized(size)),
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Msg::Close),
+                _ => None,
+            }),
+            if self.animating() {
+                // A frame each time the screen refreshes, only while something
+                // moves: in step with the display, so motion doesn't stutter.
+                iced::window::frames().map(|_| Msg::Frame)
+            } else {
+                Subscription::none()
+            },
+            if self.resizing {
+                iced::event::listen_with(|e, _, _| match e {
+                    iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                        Some(Msg::ResizeTo(position))
+                    }
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(_)) => {
+                        Some(Msg::EndResize)
+                    }
+                    _ => None,
+                })
+            } else {
+                Subscription::none()
+            },
+        ])
+    }
+}
+
+/// Screenshot alerts while subscribed: the X watcher on its own thread, and
+/// the D-Bus watcher (screenshots GNOME takes for a program) as a task. Both
+/// stop when the subscription ends (setting or monitoring turned off).
+fn screenshot_watch(home: PathBuf) -> Subscription<Msg> {
+    use beaucold::screenshots::{self, Event};
+    use iced::futures::SinkExt;
+    /// Stops the D-Bus task with the subscription.
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    Subscription::run_with(Keyed("screenshot watch", home), |keyed| {
+        let home = keyed.1.clone();
+        iced::stream::channel(64, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let bus = tx.clone();
+            let _dbus = AbortOnDrop(tokio::spawn(screenshots::watch_dbus(move |event| {
+                let _ = bus.send(event);
+            })));
+            // GNOME's own screenshots and recordings, seen as their files appear.
+            let files = tx.clone();
+            let _saved = screenshots::watch_saved(&home, move |event| {
+                let _ = files.send(event);
+            });
+            let _watcher = match screenshots::watch(move |event| {
+                let _ = tx.send(event);
+            }) {
+                Ok(watcher) => Some(watcher),
+                Err(why) => {
+                    let _ = output.send(Msg::Screenshot(Event::Unavailable(why))).await;
+                    None
+                }
+            };
+            loop {
+                match rx.recv().await {
+                    Some(event) => {
+                        let _ = output.send(Msg::Screenshot(event)).await;
+                    }
+                    // The watcher ended; stay subscribed without spinning.
+                    None => std::future::pending::<()>().await,
+                }
+            }
+        })
+    })
+}
+
+/// Remote connections, checked every 150 ms in the background (reading two
+/// small kernel tables); the app hears only about new connections and the
+/// tables becoming unreadable or readable. Restarts when the watched ports
+/// or log change.
+fn network_watch(
+    watch: std::sync::Arc<std::sync::Mutex<Watch>>,
+    config: Config,
+) -> Subscription<Msg> {
+    let key = (
+        config.watch_vnc,
+        config.watch_ssh,
+        config.allow_github_ssh,
+        config.watch_rdp,
+        config.watch_tools,
+        config.custom_ports.clone(),
+        config.vnc_log.clone(),
+    );
+    Subscription::run_with(
+        Keyed(("remote connections", key), (watch, config)),
+        |keyed| {
+            let (watch, config) = (std::sync::Arc::clone(&keyed.1 .0), keyed.1 .1.clone());
+            iced::futures::stream::unfold((), move |()| {
+                let (watch, config) = (std::sync::Arc::clone(&watch), config.clone());
+                async move {
+                    loop {
+                        let (watch, config) = (std::sync::Arc::clone(&watch), config.clone());
+                        let found = tokio::task::spawn_blocking(move || {
+                            let mut watch = watch.lock().unwrap_or_else(|e| e.into_inner());
+                            let previous = watch.unavailable;
+                            let peers = watch.poll(&config);
+                            let closed = std::mem::take(&mut watch.closed);
+                            let vnc_events = std::mem::take(&mut watch.vnc_events);
+                            (previous != watch.unavailable
+                                || !peers.is_empty()
+                                || !closed.is_empty()
+                                || !vnc_events.is_empty())
+                            .then_some((previous, peers, closed, vnc_events))
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        if let Some((previous, peers, closed, vnc_events)) = found {
+                            return Some((
+                                Msg::Network {
+                                    previous,
+                                    peers,
+                                    closed,
+                                    vnc_events,
+                                },
+                                (),
+                            ));
+                        }
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                    }
+                }
+            })
+        },
+    )
+}
+
+/// Camera and microphone changes while subscribed, from the watcher's own
+/// thread; it stops when the subscription ends (setting or monitoring off).
+fn device_watch() -> Subscription<Msg> {
+    use iced::futures::SinkExt;
+    Subscription::run(|| {
+        iced::stream::channel(64, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let _watcher = beaucold::devices::watch(move |event| {
+                let _ = tx.send(event);
+            });
+            loop {
+                match rx.recv().await {
+                    Some(event) => {
+                        let _ = output.send(Msg::Devices(event)).await;
+                    }
+                    // The watcher couldn't start or ended; stay without spinning.
+                    None => std::future::pending::<()>().await,
+                }
+            }
+        })
+    })
+}
+
+/// Remote user sessions while subscribed, watched on their own thread so a
+/// long wait never stalls shutdown (dropping the Tokio runtime waits for every
+/// `spawn_blocking` task to finish).
+fn session_watch(generation: u64) -> Subscription<Msg> {
+    use iced::futures::SinkExt;
+    Subscription::run_with(("remote sessions", generation), |&(_, generation)| {
+        iced::stream::channel(16, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let _watcher = match crate::sessions::watch(move |result| {
+                let _ = tx.send(result);
+            }) {
+                Ok(watcher) => Some(watcher),
+                Err(_) => {
+                    let _ = output.send(Msg::Sessions(generation, Err(()))).await;
+                    None
+                }
+            };
+            loop {
+                match rx.recv().await {
+                    Some(result) => {
+                        let _ = output.send(Msg::Sessions(generation, result)).await;
+                    }
+                    // The watcher couldn't start or ended; stay without spinning.
+                    None => std::future::pending::<()>().await,
+                }
+            }
+        })
+    })
+}
+
+/// Other accounts on a terminal or running watching tools, from the
+/// watcher's own thread.
+fn foreign_watch() -> Subscription<Msg> {
+    use iced::futures::SinkExt;
+    Subscription::run(|| {
+        iced::stream::channel(64, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let _watcher = beaucold::foreign::watch(move |activity| {
+                let _ = tx.send(activity);
+            })
+            .ok();
+            loop {
+                match rx.recv().await {
+                    Some(activity) => {
+                        let _ = output.send(Msg::Foreign(activity)).await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            }
+        })
+    })
+}
+
+/// One request to the phone, run on its own thread: its progress and result
+/// come back as [`Msg::PhoneEvent`].
+fn phone_watch(id: u64, job: beaucold::phone::Job) -> Subscription<Msg> {
+    use iced::futures::SinkExt;
+    Subscription::run_with(Keyed(("phone", id), job), |keyed| {
+        let (id, job) = (keyed.0 .1, keyed.1.clone());
+        iced::stream::channel(16, async move |mut out| {
+            let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
+            beaucold::phone::start(job, move |event| {
+                let _ = send.send(event);
+            });
+            while let Some(event) = events.recv().await {
+                let _ = out.send(Msg::PhoneEvent(id, event)).await;
+            }
+            std::future::pending::<()>().await;
+        })
+    })
+}
+
+/// Which of `browsers` are running (have files open in their profile), with
+/// their processes.
+pub(super) fn running_browsers(
+    home: &std::path::Path,
+    browsers: &[&'static beaucold::browsers::Browser],
+) -> Vec<(&'static str, Vec<u32>)> {
+    browsers
+        .iter()
+        .filter_map(|b| {
+            let pids =
+                beaucold::browsers::users_of(std::path::Path::new("/proc"), &b.profile_dir(home));
+            (!pids.is_empty()).then_some((b.id, pids))
+        })
+        .collect()
+}
+
+/// Keep each profile's last observation while other profiles lock or unlock.
+pub(super) fn browser_watch(profile: PathBuf) -> Subscription<Msg> {
+    Subscription::run_with(("open browser", profile), |(_, profile)| {
+        let profile = profile.clone();
+        iced::futures::stream::unfold(false, move |mut was_running| {
+            let profile = profile.clone();
+            async move {
+                loop {
+                    let checked = profile.clone();
+                    if let Ok(running) = off_runtime("browser watch", move || {
+                        !beaucold::browsers::users_of(std::path::Path::new("/proc"), &checked)
+                            .is_empty()
+                    })
+                    .await
+                    {
+                        if was_running && !running {
+                            return Some((Msg::BrowserClosed(profile), false));
+                        }
+                        was_running = running;
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        })
+    })
+}
+
+/// Logins recorded in /var/log/wtmp, the moment they're recorded.
+fn login_watch(user: String) -> Subscription<Msg> {
+    use iced::futures::SinkExt;
+    Subscription::run_with(("wtmp logins", user), |(_, user)| {
+        let user = user.clone();
+        iced::stream::channel(16, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let _watcher = beaucold::logins::watch(user, move |login| {
+                let _ = tx.send(login);
+            })
+            .ok();
+            loop {
+                match rx.recv().await {
+                    Some(login) => {
+                        let _ = output.send(Msg::Login(login)).await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            }
+        })
+    })
+}
+
+/// Subscription data identified by its key alone (`0`), carrying a value
+/// (`1`) the watcher needs but that isn't part of its identity.
+struct Keyed<K, T>(K, T);
+
+impl<K: std::hash::Hash, T> std::hash::Hash for Keyed<K, T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}

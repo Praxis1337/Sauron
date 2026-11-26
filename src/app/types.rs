@@ -1,0 +1,432 @@
+use beaucold::{
+    cli::Tab,
+    config::{SecurityPreset, ThemeMode},
+    net_watch::Peer,
+    procs::Scan,
+    vault::{self, Mode, VaultOutcome},
+};
+use iced::{Element, Point, Size};
+use std::{collections::BTreeSet, path::PathBuf, time::Instant};
+
+pub(super) type El<'a> = Element<'a, Msg>;
+#[derive(Clone, Copy, Debug)]
+pub enum Switch {
+    Monitoring,
+    Sessions,
+    Vnc,
+    Ssh,
+    GitHubSsh,
+    Rdp,
+    Tools,
+    Processes,
+    Alerts,
+    Screenshots,
+    Devices,
+}
+/// The detailed log's writer, shared so messages can carry it.
+pub type LogWriter = std::sync::Arc<std::sync::Mutex<beaucold::manik::Writer>>;
+
+#[derive(Clone)]
+pub enum Msg {
+    Tab(Tab),
+    /// Select an item in the Vault split inspector.
+    SelectVault(VaultPick),
+    /// Open the unlock sheet and start phone passkey unlock straight away.
+    QuickPhone,
+    /// Lock every open folder (or open setup if new folders need a password).
+    LockAll,
+    /// Lock a single unlocked item's folder(s) from the Vault inspector.
+    LockItem(String, Vec<PathBuf>),
+    ItemLocked(String, Result<(), String>),
+    /// Open an unlocked folder in the desktop file manager.
+    OpenFolder(PathBuf),
+    /// Open an external web link in the default browser.
+    OpenUrl(&'static str),
+    /// Add the typed `~/...` folder inside the guided protection setup.
+    GuideAddTyped,
+    /// Show this part of Settings.
+    SettingsSection(usize),
+    Tick,
+    Sessions(u64, Result<BTreeSet<String>, ()>),
+    /// A login recorded in /var/log/wtmp, maybe already over.
+    Login(beaucold::logins::Login),
+    /// Another account on a terminal, or running a watching tool.
+    Foreign(beaucold::foreign::Activity),
+    Processes(u64, Result<Scan, ()>),
+    Frame,
+    Focus(bool),
+    Toggle(Switch, bool),
+    Preset(SecurityPreset),
+    Simulate,
+    Close,
+    Open(Mode),
+    Pass(String),
+    Again(String),
+    Confirm,
+    Done(Result<VaultOutcome, String>),
+    Path(String),
+    Add,
+    /// Open the desktop's folder chooser to pick a folder to protect.
+    ChooseFolder,
+    FolderChosen(Result<Option<String>, String>),
+    Remove(usize),
+    ReviewBackup(PathBuf),
+    DeleteBackup(PathBuf),
+    BackupDeleted(Result<String, String>),
+    BackupOpened(Result<(), String>),
+    EncryptionRemoved(PathBuf, Result<String, String>),
+    Background,
+    /// Another launch of BeauCold asked this copy to show its window.
+    ShowWindow,
+    WindowFocus(bool),
+    NotificationFailed(bool),
+    RulePort(String),
+    RuleLabel(String),
+    SaveRule,
+    CheckUpdates,
+    /// Open the software update pop-up.
+    ShowUpdates,
+    /// Background check: on startup and every 30 minutes. Stays quiet unless
+    /// a new release is found.
+    AutoCheckUpdates,
+    /// Result of a check; `true` when it ran in the background.
+    UpdatesChecked(bool, Result<Option<beaucold::updates::Release>, String>),
+    /// Close the update popup without installing.
+    UpdateLater,
+    DownloadUpdate,
+    UpdateDownloaded(Result<(), String>),
+    InstallGocryptfs,
+    UpdateGocryptfs,
+    /// A gocryptfs check finished; the number says which check it was.
+    GocryptfsChecked(u64, vault::GocryptfsStatus),
+    FaceSettings,
+    FaceUnlock,
+    FaceForget,
+    /// Phone unlock: guided setup, navigation, remove, use for a prompt, cancel.
+    PhoneSetup,
+    PhoneStepNext,
+    PhoneStepBack,
+    PhoneRemove,
+    PhoneUse(PhoneFill),
+    PhoneCancel,
+    /// Progress and the result from the phone, for run `u64`.
+    PhoneEvent(u64, beaucold::phone::Event),
+    /// The password saved for phone unlock (or why not).
+    PhoneSaved(Result<(), String>),
+    /// Phone unlock stopped (or why not).
+    PhoneForgotten(Result<(), String>),
+    FaceEnroll,
+    ForgetFacePrompt,
+    FaceProfileChanged(Result<(), String>),
+    FaceConfigured(Result<String, String>),
+    ChangePassword,
+    CurrentPassword(String),
+    PasswordChanged(Result<(), String>),
+    GocryptfsInstalled(Result<String, String>),
+    DropRule(u16),
+    Quit,
+    /// Press on the title bar: drag the window, or maximize on double-click.
+    TitlePress,
+    Minimize,
+    ToggleMaximize,
+    TrafficHover(bool),
+    StartResize,
+    ResizeTo(Point),
+    EndResize,
+    Resized(Size),
+    SetTheme(ThemeMode),
+    /// Show the state of an area (`None`: all of them).
+    Status(Option<usize>),
+    /// Leave the status popup for Settings → Protection.
+    StatusSettings,
+    /// Use this colour for buttons, selections and highlights.
+    SetAccent(beaucold::config::Accent),
+    /// Mark current alerts as seen.
+    Ack,
+    /// Close an alert and show the activity feed.
+    ShowActivity,
+    /// News from the screenshot watcher.
+    Screenshot(beaucold::screenshots::Event),
+    /// The camera or microphone turned on or off.
+    Devices(beaucold::devices::Event),
+    /// New remote connections, or a connection table became (un)readable;
+    /// `previous` is the tables' readability before this check.
+    Network {
+        previous: [bool; 2],
+        peers: Vec<Peer>,
+        /// Connections that ended since the last check.
+        closed: Vec<Peer>,
+        /// x11vnc log lines about viewers and passwords.
+        vnc_events: Vec<String>,
+    },
+    /// The alert window closed: whether to show the activity feed, or why it
+    /// could not open.
+    AlertClosed(Result<bool, String>),
+    /// Open the unlock sheet and start the face check straight away.
+    QuickFace,
+    /// Open the guided face unlock setup.
+    FaceSetup,
+    /// Go on to the next setup step (or retry the current one).
+    SetupNext,
+    /// Continue an unfinished face setup at the first step not yet done.
+    FinishFaceSetup,
+    /// The face models finished downloading, or failed to.
+    ModelsReady(Result<(), String>),
+    /// An unencrypted face profile from an earlier version was moved into
+    /// the keyring (true), there was none (false), or moving it failed.
+    ProfileSecured(Result<bool, String>),
+    /// The detailed log (index.dat) is ready to write, with a note to record.
+    LogOpened(Result<(LogWriter, Option<String>), String>),
+    /// Try opening the detailed log again (the keyring was locked).
+    LogRetry,
+    /// Settings: show the detailed log.
+    ShowLog,
+    /// Open the detailed log with face unlock instead of the password.
+    LogFace,
+    /// The detailed log needs encrypted folders: go and set them up.
+    LogSetUpVault,
+    /// Remind about unencrypted backups still around (at most once a day).
+    BackupReminder,
+    /// Installed browsers, sized in the background.
+    BrowsersMeasured(Vec<BrowserInfo>),
+    /// Vault tab: protect this browser's profile (by its id).
+    ProtectBrowser(&'static str),
+    /// The setup's space plan and running browsers, worked out in the background.
+    GuideChecked(
+        Result<vault::SpacePlan, String>,
+        Vec<(&'static str, Vec<u32>)>,
+    ),
+    /// Look again for the chosen browsers running (while they're open).
+    GuideRecheck,
+    GuideRunning(Vec<(&'static str, Vec<u32>)>),
+    /// Close the chosen browsers that are running.
+    GuideCloseBrowsers,
+    /// Close the programs keeping folders from locking.
+    CloseUsers,
+    /// Open a browser (by id, with its arguments), unlocking its profile first.
+    OpenBrowser(String, Vec<String>),
+    /// Start the browser protection setup, maybe with one browser chosen.
+    BrowserGuide(Option<&'static str>),
+    GuideNext,
+    GuideBack,
+    /// Choose (or not) a browser to protect.
+    GuidePick(&'static str, bool),
+    GuideDone(Result<vault::VaultOutcome, String>),
+    /// Setup: add a folder of your own choosing; it was chosen; drop it.
+    GuideChooseFolder,
+    GuideFolderChosen(Result<Option<String>, String>),
+    GuideDropFolder(usize),
+    /// A protected browser closed: lock its folder.
+    BrowserClosed(PathBuf),
+    BrowserLocked(PathBuf, Result<(), String>),
+    /// Viewer: ask before clearing the log; changed your mind; clear it.
+    ClearLogAsk,
+    ClearLogCancel,
+    ClearLog,
+    LogCleared(Result<(), String>),
+    /// Settings: save the app's logs for a bug report.
+    BugReport,
+    BugReportSaved(Result<PathBuf, String>),
+    /// Open the detailed log, in full, in the text editor.
+    LogInEditor,
+    LogOpenedInEditor(Result<(), String>),
+    LogShown(Result<beaucold::manik::Report, String>),
+    /// Ask to restore every folder and reset the vault.
+    RemoveAllPrompt,
+    /// Ask to erase all encrypted storage (forgotten password).
+    ErasePrompt,
+    EraseText(String),
+    Reset(Result<String, String>),
+}
+impl std::fmt::Debug for Msg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "BeauCold({:?})", std::mem::discriminant(self))
+    }
+}
+/// The steps of the face unlock setup sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Setup {
+    /// What face unlock is, and what it stores where.
+    Intro,
+    /// Downloading the recognition models, with progress.
+    Download,
+    /// Enrolling the face (the Halo ring).
+    Enroll,
+    /// Saving the folder password, which turns face unlock on.
+    Password,
+    Done,
+}
+
+/// An installed browser, as the Vault tab shows it. Worked out in the
+/// background (sizing a profile reads every file in it), then only read.
+#[derive(Clone, Debug)]
+pub struct BrowserInfo {
+    pub(super) browser: &'static beaucold::browsers::Browser,
+    /// Bytes in its profile; None when it has none yet.
+    pub(super) size: Option<u64>,
+    /// The encrypted folders holding its data (none: not protected).
+    pub(super) folders: Vec<PathBuf>,
+    /// They cover its whole profile, not only part of it.
+    pub(super) whole: bool,
+    /// Its own icon, if the system has one.
+    pub(super) icon: Option<PathBuf>,
+}
+
+/// The steps of the browser protection setup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Guide {
+    /// How encrypted folders work.
+    Vault,
+    /// What a browser profile holds, and how a protected browser behaves.
+    Browsers,
+    /// Which browsers to protect.
+    Choose,
+    /// Room on disk, where the originals go, and browsers to close.
+    Check,
+    /// The folder password.
+    Password,
+    /// Encrypting.
+    Working,
+    Done,
+}
+
+/// The steps of the iOS-style phone passkey setup menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PhoneStep {
+    /// Why a phone passkey keeps the password safe from the workstation.
+    Security,
+    /// How QR scanning, Bluetooth proximity and the encrypted tunnel work.
+    HowItWorks,
+    /// Confirm the current folder password before pairing.
+    Password,
+    /// Paired and ready to use.
+    Done,
+}
+
+/// Selected item in the Vault split inspector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VaultPick {
+    Browser(&'static str),
+    Folder(PathBuf),
+}
+
+/// How encrypted folders were most recently unlocked during this session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnlockHow {
+    Phone,
+    Face,
+    Password,
+}
+
+/// Which password field the phone fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhoneFill {
+    /// The usual folder password field (then submitted).
+    Pass,
+    /// "Current password" when changing it (not submitted).
+    Current,
+}
+
+/// A request to the phone under way.
+pub(super) struct PhoneRun {
+    pub(super) id: u64,
+    pub(super) job: beaucold::phone::Job,
+    /// Pairing (the password typed then is saved once it worked), or
+    /// filling a password field.
+    pub(super) fill: Option<PhoneFill>,
+    pub(super) salt: [u8; 32],
+    pub(super) qr: Option<(usize, Vec<bool>)>,
+    pub(super) stage: beaucold::phone::Stage,
+    pub(super) status: String,
+}
+
+/// What a face check is for; picks the Halo ring's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FaceCheck {
+    Unlock,
+    Enroll,
+    Enable,
+    /// Confirming it's you, to open the detailed log.
+    Confirm,
+}
+
+pub(super) enum Modal {
+    FaceSettings,
+    ForgetFace,
+    /// Guided phone passkey setup menu (steps + live QR/Bluetooth pairing).
+    PhoneSetup(PhoneStep),
+    /// Stop phone unlock.
+    PhoneForget,
+    RemoveEncryption(PathBuf),
+    /// Deleting the unencrypted copy of a folder kept from setup.
+    DeleteBackup(PathBuf),
+    /// The detailed log: asks for the folder password, then shows it.
+    DetailedLog,
+    /// The state of one area of the session (remote access, suspicious
+    /// actions, camera and screen), or of all three (`None`).
+    Status(Option<usize>),
+    ChangePassword,
+    Threat(Peer, String),
+    Session(String),
+    /// Another account on a terminal, or running a watching tool.
+    Foreign(String),
+    Program(String),
+    /// A program took a picture of the screen.
+    Screenshot(String),
+    /// The camera or microphone turned on.
+    Device(beaucold::devices::Device, String),
+    /// GNOME started recording the screen.
+    Recording(String),
+    Pass(Mode),
+    RemoveAll,
+    EraseVault,
+    /// Guided face unlock setup.
+    FaceSetup(Setup),
+    /// Guided browser protection setup.
+    BrowserSetup(Guide),
+    /// A new release is available (details in `App::update_release`).
+    Update,
+}
+
+/// How often an area raised an alert today, and when it last did.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct AreaStats {
+    day: Option<chrono::NaiveDate>,
+    today: u32,
+    last: Option<chrono::DateTime<chrono::Local>>,
+}
+
+impl AreaStats {
+    pub(super) fn count(&mut self, now: chrono::DateTime<chrono::Local>) {
+        if self.day != Some(now.date_naive()) {
+            self.day = Some(now.date_naive());
+            self.today = 0;
+        }
+        self.today += 1;
+        self.last = Some(now);
+    }
+
+    /// Alerts today (0 once the day has changed).
+    pub(crate) fn today(&self) -> u32 {
+        if self.day == Some(chrono::Local::now().date_naive()) {
+            self.today
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn last(&self) -> Option<chrono::DateTime<chrono::Local>> {
+        self.last
+    }
+}
+
+/// One line of the activity feed, kept in memory for this session. The
+/// page no longer lists it (the details belong in the detailed log), but
+/// it is kept for the tests and a future activity view.
+#[allow(dead_code)]
+pub(crate) struct FeedItem {
+    pub(super) time: String,
+    pub(super) text: String,
+    pub(super) alert: bool,
+    pub(super) born: Instant,
+}
