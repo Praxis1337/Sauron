@@ -1,0 +1,656 @@
+#![allow(unused_imports)]
+use super::super::{
+    glass, halo, qr, story, App, FaceCheck, Guide, Modal, Msg, PhoneFill, PhoneRun, PhoneStep,
+    Setup, Switch, UnlockHow, VaultPick,
+};
+use super::{
+    widgets::*, Detector, El, BAR, INSPECTOR, INSPECTOR_NARROW, MAX_CONTENT, SETTINGS_NAV, SIDEBAR,
+    SIDEBAR_COMPACT,
+};
+use crate::{
+    icons::{icon, Icon},
+    layers::Layers,
+    theme::{
+        alpha, bar_paint, boxed, button_paint, entry_paint, fill, pad, rail, rgb, ui_font, Btn,
+        Colors,
+    },
+};
+use beaucold::{
+    cli::Tab,
+    config::{SecurityPreset, ThemeMode},
+    vault::{self, Mode},
+};
+use iced::{
+    alignment,
+    font::Weight,
+    mouse,
+    widget::{
+        button, canvas, column, container, image, mouse_area, progress_bar, row, scrollable, text,
+        text_input, Column, Row, Space,
+    },
+    Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+};
+use std::{path::Path, path::PathBuf, time::Instant};
+
+impl App {
+    // --------------------------------------------------------------- Settings
+
+    pub(super) fn settings(&self, k: Colors) -> El<'_> {
+        let preset_text = match self.c.preset {
+            SecurityPreset::Relaxed => "Watches everything; activity feed only, no alert dialogs.",
+            SecurityPreset::Normal => {
+                "Alerts for SSH, VNC, RDP, remote tools, logins and other accounts."
+            }
+            SecurityPreset::Strict => "The same as Normal: every detector, with alert dialogs.",
+            SecurityPreset::Custom => "Your own mix of detectors.",
+        };
+        let stack_preset = self.stack(segmented_width(&["Relaxed", "Normal", "Strict", "Custom"]));
+        let preset = segmented(
+            k,
+            [
+                ("Relaxed", SecurityPreset::Relaxed),
+                ("Normal", SecurityPreset::Normal),
+                ("Strict", SecurityPreset::Strict),
+                ("Custom", SecurityPreset::Custom),
+            ]
+            .into_iter()
+            .map(|(n, p)| (n, Msg::Preset(p), self.c.preset == p))
+            .collect(),
+            self.slid("preset"),
+            stack_preset.then_some(self.settings_row_width()),
+        );
+        let protection: Vec<El> = vec![
+                setting_wide(
+                    k,
+                    "Security level",
+                    Some(preset_text.into()),
+                    preset,
+                    stack_preset,
+                ),
+                setting(
+                    k,
+                    "Monitoring",
+                    Some("Watch for remote access while BeauCold runs.".into()),
+                    switch(k, self.c.monitoring, 18, self.flip("Monitoring"), |v| {
+                        Msg::Toggle(Switch::Monitoring, v)
+                    }),
+                ),
+                setting(
+                    k,
+                    "Show alert dialogs",
+                    Some("Open a dialog for each new sign of being watched.".into()),
+                    switch(k, self.c.auto_alert_modal, 18, self.flip("Alerts"), |v| {
+                        Msg::Toggle(Switch::Alerts, v)
+                    }),
+                ),
+                setting(
+                    k,
+                    "Allow GitHub SSH",
+                    Some("Ignore outgoing port 22 to GitHub (git push/pull).".into()),
+                    switch(k, self.c.allow_github_ssh, 18, self.flip("GitHubSsh"), |v| {
+                        Msg::Toggle(Switch::GitHubSsh, v)
+                    }),
+                ),
+                setting(
+                    k,
+                    "Camera and microphone alerts",
+                    Some("Warn when the camera or microphone turns on, even if its light stays off. You can leave it running.".into()),
+                    switch(k, self.c.device_alerts, 18, self.flip("Devices"), |v| {
+                        Msg::Toggle(Switch::Devices, v)
+                    }),
+                ),
+                setting(
+                    k,
+                    "Screenshot alerts",
+                    Some(if self.screenshots_unavailable {
+                        "Not available on this desktop (needs X11 with RECORD).".into()
+                    } else {
+                        "Warn when a program takes a picture of your screen. X11 can't block screenshots, so BeauCold tells you instead.".into()
+                    }),
+                    switch(k, self.c.screenshot_alerts, 18, self.flip("Screenshots"), |v| {
+                        Msg::Toggle(Switch::Screenshots, v)
+                    }),
+                ),
+            ];
+
+        let mut port_rows: Vec<El> = Vec::new();
+        for (port, name) in &self.c.custom_ports {
+            port_rows.push(setting(
+                k,
+                &format!("Port {port}"),
+                Some(name.clone()),
+                btn(k, Btn::Plain, Some(Icon::X), "", Some(Msg::DropRule(*port)))
+                    .padding([2, 4])
+                    .into(),
+            ));
+        }
+        port_rows.push(
+            row![
+                field(k, "Port", &self.rule_port)
+                    .on_input(Msg::RulePort)
+                    .on_submit(Msg::SaveRule)
+                    .width(80),
+                field(k, "Label, like Lab display", &self.rule_label)
+                    .on_input(Msg::RuleLabel)
+                    .on_submit(Msg::SaveRule),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::Plus),
+                    "Add port",
+                    Some(Msg::SaveRule)
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .padding([8, 12])
+            .into(),
+        );
+
+        let any_managed = self
+            .c
+            .encrypt_dirs
+            .iter()
+            .any(|d| vault::managed(&self.p, d));
+        let helper_controls: El = if self.installing_helper {
+            let text = if self.helper_updating {
+                "Updating…"
+            } else {
+                "Installing…"
+            };
+            btn(k, Btn::Push, None, text, None).into()
+        } else if !self.helper_ready {
+            btn(k, Btn::Push, None, "Install", Some(Msg::InstallGocryptfs)).into()
+        } else if self.helper_update.is_some() {
+            let kind = if self.helper_outdated {
+                Btn::Primary
+            } else {
+                Btn::Push
+            };
+            let update_btn = btn(
+                k,
+                kind,
+                Some(Icon::Download),
+                "Update",
+                (!self.busy).then_some(Msg::UpdateGocryptfs),
+            );
+            let setup_btn = btn(
+                k,
+                Btn::Push,
+                None,
+                "Set up folders",
+                Some(Msg::InstallGocryptfs),
+            );
+            row![update_btn, setup_btn].spacing(6).into()
+        } else {
+            btn(
+                k,
+                Btn::Push,
+                None,
+                "Set up folders",
+                Some(Msg::InstallGocryptfs),
+            )
+            .into()
+        };
+        let helper_sub = if self.helper_ready
+            || self.installing_helper
+            || self.helper_refused.is_some()
+            || self.helper_status.starts_with("Installation failed")
+            || self.helper_status.starts_with("Update failed")
+        {
+            self.helper_status.clone()
+        } else {
+            "Not installed. Encrypted folders need it.".into()
+        };
+        let encryption: Vec<El> = vec![
+            setting(k, "gocryptfs", Some(helper_sub), helper_controls),
+            setting(
+                k,
+                "Face unlock",
+                Some(if self.face_enrolled {
+                    "Face enrolled".into()
+                } else {
+                    "Not set up".into()
+                }),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::FaceId),
+                    if self.face_enrolled {
+                        "Manage…"
+                    } else {
+                        "Set up…"
+                    },
+                    (!self.busy).then_some(if self.face_enrolled {
+                        Msg::FaceSettings
+                    } else {
+                        Msg::FaceSetup
+                    }),
+                )
+                .into(),
+            ),
+            setting(
+                k,
+                "Phone unlock",
+                Some(if self.phone_enrolled {
+                    "On: approve on your phone instead of typing your password".into()
+                } else {
+                    "Use your phone as a security key".into()
+                }),
+                if self.phone_enrolled {
+                    btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Key),
+                        "Turn off…",
+                        (!self.busy).then_some(Msg::PhoneRemove),
+                    )
+                } else {
+                    btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Key),
+                        "Set up…",
+                        (!self.busy).then_some(Msg::PhoneSetup),
+                    )
+                }
+                .into(),
+            ),
+            setting(
+                k,
+                "Folder password",
+                Some("Changes the password for every encrypted folder.".into()),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::Key),
+                    "Change…",
+                    (self.helper_ready && any_managed && !self.installing_helper)
+                        .then_some(Msg::ChangePassword),
+                )
+                .into(),
+            ),
+            setting(
+                k,
+                "Remove all encryption",
+                Some(
+                    "Turns every encrypted folder back into normal files. Needs your password."
+                        .into(),
+                ),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::LockOpen),
+                    "Remove all…",
+                    (any_managed && self.helper_ready && !self.busy)
+                        .then_some(Msg::RemoveAllPrompt),
+                )
+                .into(),
+            ),
+            setting(
+                k,
+                "Erase vault",
+                Some("Forgot your password? Deletes all encrypted files for good.".into()),
+                btn(
+                    k,
+                    Btn::Destructive,
+                    Some(Icon::Trash),
+                    "Erase…",
+                    ((any_managed || self.count != Ok(0)) && !self.busy)
+                        .then_some(Msg::ErasePrompt),
+                )
+                .into(),
+            ),
+        ];
+
+        let stack_theme = self.stack(segmented_width(&["Auto", "Light", "Dark"]));
+        let appearance = segmented(
+            k,
+            [
+                ("Auto", ThemeMode::System),
+                ("Light", ThemeMode::Light),
+                ("Dark", ThemeMode::Dark),
+            ]
+            .into_iter()
+            .map(|(n, m)| (n, Msg::SetTheme(m), self.c.theme == m))
+            .collect(),
+            self.slid("theme"),
+            stack_theme.then_some(self.settings_row_width()),
+        );
+        // The details (versions, notes, progress) are in the pop-up, where
+        // long version numbers have room.
+        let (update_text, update_style) = if self.update_release.is_some() {
+            ("A new version is ready", Btn::Primary)
+        } else {
+            ("Signed releases only", Btn::Push)
+        };
+        let update_buttons = btn(
+            k,
+            update_style,
+            Some(Icon::Refresh),
+            "Updates…",
+            Some(Msg::ShowUpdates),
+        );
+        let general: Vec<El> = vec![
+                setting_wide(k, "Appearance", None, appearance, stack_theme),
+                setting_wide(
+                    k,
+                    "Accent colour",
+                    None,
+                    self.accent_swatches(k),
+                    self.stack(6. * 18. + 5. * 8.),
+                ),
+                setting(
+                    k,
+                    "Software update",
+                    Some(update_text.into()),
+                    update_buttons.into(),
+                ),
+                setting(
+                    k,
+                    "Detailed log",
+                    Some("Everything BeauCold noticed, in detail. Needs your folder password.".into()),
+                    btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::List),
+                        "Open…",
+                        Some(Msg::ShowLog),
+                    )
+                    .into(),
+                ),
+                setting(
+                    k,
+                    "Test an alert",
+                    Some("Shows a sample alert, to check that alerts reach you.".into()),
+                    btn(k, Btn::Push, None, "Test", Some(Msg::Simulate)).into(),
+                ),
+                setting(
+                    k,
+                    "Logs for a bug report",
+                    Some("Saves BeauCold's version, system details and all its activity to a file in Downloads, and opens it in your text editor.".into()),
+                    btn(k, Btn::Push, Some(Icon::Download), "Save…", Some(Msg::BugReport)).into(),
+                ),
+                setting(
+                    k,
+                    "Quit BeauCold",
+                    Some("Monitoring stops until you open it again.".into()),
+                    btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Power),
+                        "Quit",
+                        (!self.busy).then_some(Msg::Quit),
+                    )
+                    .into(),
+                ),
+            ];
+        let detector = |name: &str, detail: &str, on: bool, key: Switch| {
+            setting(
+                k,
+                name,
+                Some(detail.into()),
+                switch(k, on, 18, self.flip(&format!("{key:?}")), move |v| {
+                    Msg::Toggle(key, v)
+                }),
+            )
+        };
+        let detectors = vec![
+            detector(
+                "Remote desktop (VNC)",
+                "Ports 5900–5999 and reverse 5500.",
+                self.c.watch_vnc,
+                Switch::Vnc,
+            ),
+            detector("RDP", "Port 3389.", self.c.watch_rdp, Switch::Rdp),
+            detector(
+                "SSH",
+                "Port 22, for remote shells.",
+                self.c.watch_ssh,
+                Switch::Ssh,
+            ),
+            detector(
+                "Remote tools",
+                "Classroom tools like Veyon and Epoptes.",
+                self.c.watch_tools,
+                Switch::Tools,
+            ),
+            detector(
+                "Sessions",
+                "Remote logins and other accounts on this post.",
+                self.c.watch_sessions,
+                Switch::Sessions,
+            ),
+            detector(
+                "Programs",
+                "Screen-sharing and other suspicious programs.",
+                self.c.watch_processes,
+                Switch::Processes,
+            ),
+        ];
+        let (name, groups): (&str, Vec<(&str, Vec<El>)>) = match self.settings_section {
+            1 => {
+                let mut rows = encryption.into_iter();
+                let mut take = |n: usize| (&mut rows).take(n).collect::<Vec<El>>();
+                // gocryptfs, face, phone, password, remove all, erase.
+                let engine = take(1);
+                let mut face = take(1);
+                let phone = take(1);
+                let password = take(1);
+                let danger = take(2);
+                let mut unlock = phone;
+                unlock.append(&mut face);
+                unlock.extend(password);
+                (
+                    "Encryption",
+                    vec![
+                        ("Engine", engine),
+                        ("Unlock with", unlock),
+                        ("Danger zone", danger),
+                    ],
+                )
+            }
+            2 => {
+                let mut rows = general.into_iter();
+                let look = (&mut rows).take(2).collect();
+                let updates = (&mut rows).take(1).collect();
+                let help = rows.collect();
+                let avatar: El = match solarian_avatar() {
+                    Some(handle) => container(
+                        image(handle)
+                            .width(36)
+                            .height(36)
+                            .content_fit(iced::ContentFit::Cover),
+                    )
+                    .padding(1)
+                    .style(boxed(Color::TRANSPARENT, k.control_edge, 1., 999.))
+                    .into(),
+                    None => container(icon(Icon::Users, 16).color(k.secondary))
+                        .width(38)
+                        .height(38)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill)
+                        .style(boxed(k.track, k.control_edge, 1., 999.))
+                        .into(),
+                };
+                // Always blue regardless of the active accent colour.
+                let (badge_fg, badge_bg, badge_edge) = if k.dark {
+                    (
+                        rgb(0x74b0ff),
+                        alpha(rgb(0x4a8cf0), 0.18),
+                        alpha(rgb(0x4a8cf0), 0.38),
+                    )
+                } else {
+                    (
+                        rgb(0x1f5fc4),
+                        alpha(rgb(0x2f6fd6), 0.12),
+                        alpha(rgb(0x2f6fd6), 0.30),
+                    )
+                };
+                let role_badge = container(strong("Maintainer", 11, badge_fg))
+                    .padding([2, 8])
+                    .style(boxed(badge_bg, badge_edge, 1., 999.));
+                let identity = column![
+                    row![strong("Solarian", 13, k.text), role_badge]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    label("@SolarianDuck · github.com/SolarianDuck", 11, k.secondary),
+                ]
+                .spacing(2)
+                .width(Length::Fill);
+                let profile_btn = btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::ExternalLink),
+                    "GitHub",
+                    Some(Msg::OpenUrl("https://github.com/SolarianDuck")),
+                );
+                let thanks: El = if self.stack(110.) {
+                    column![
+                        row![avatar, identity]
+                            .spacing(12)
+                            .align_y(Alignment::Center)
+                            .width(Length::Fill),
+                        container(profile_btn).padding(pad(8., 0., 0., 0.)),
+                    ]
+                    .padding([10, 12])
+                    .width(Length::Fill)
+                    .into()
+                } else {
+                    row![avatar, identity, profile_btn]
+                        .spacing(12)
+                        .align_y(Alignment::Center)
+                        .padding([10, 12])
+                        .into()
+                };
+                (
+                    "General",
+                    vec![
+                        ("Look", look),
+                        ("Updates", updates),
+                        ("Help", help),
+                        ("Thanks to", vec![thanks]),
+                    ],
+                )
+            }
+            _ => {
+                let mut rows = protection.into_iter();
+                let level = (&mut rows).take(1).collect();
+                let watching = rows.collect();
+                (
+                    "Protection",
+                    vec![
+                        ("Security level", level),
+                        ("Detectors", detectors),
+                        ("Custom TCP ports", port_rows),
+                        ("Alerts", watching),
+                    ],
+                )
+            }
+        };
+        let mut page = Column::new().push(bold(name, 20, k.text));
+        for (cap, rows) in groups {
+            page = page
+                .push(container(caption(k, cap)).padding(pad(16., 0., 6., 0.)))
+                .push(group(k, rows));
+        }
+        page.into()
+    }
+
+    /// Settings: the section list on the left, the chosen section on the right.
+    pub(super) fn settings_split(&self, k: Colors) -> El<'_> {
+        let mut nav = Column::new().spacing(2);
+        for (i, (glyph, name)) in [
+            (Icon::Shield, "Protection"),
+            (Icon::Lock, "Encryption"),
+            (Icon::Settings, "General"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let on = self.settings_section == i;
+            let fg = if on && k.dark { Color::WHITE } else { k.text };
+            let glyph_fg = match (on, k.dark) {
+                (true, true) => Color::WHITE,
+                (true, false) => k.accent,
+                _ => k.secondary,
+            };
+            nav = nav.push(
+                button(
+                    row![
+                        icon(glyph, 16).color(glyph_fg),
+                        text(name).size(13).color(fg).font(ui_font(if on {
+                            Weight::Semibold
+                        } else {
+                            Weight::Medium
+                        })),
+                    ]
+                    .spacing(11)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([10, 12])
+                .on_press(Msg::SettingsSection(i))
+                .style(button_paint(k, Btn::Nav(on))),
+            );
+        }
+        // The chosen section slides in, like a page does.
+        let slide = (1. - ease_out(since(self.section_changed, 0.22))) * 8.;
+        if self.settings_tabs() {
+            // Narrow: the sections become tabs across the top.
+            let mut tabs = Row::new().spacing(2);
+            for (i, name) in ["Protection", "Encryption", "General"]
+                .into_iter()
+                .enumerate()
+            {
+                let on = self.settings_section == i;
+                tabs = tabs.push(
+                    button(
+                        text(name)
+                            .size(12)
+                            .color(if on { k.text } else { k.secondary })
+                            .font(ui_font(if on { Weight::Semibold } else { Weight::Medium }))
+                            .width(Length::Fill)
+                            .align_x(alignment::Horizontal::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([7, 4])
+                    .on_press(Msg::SettingsSection(i))
+                    .style(button_paint(k, Btn::Nav(on))),
+                );
+            }
+            return column![
+                glass::title(k, "Settings"),
+                container(
+                    container(tabs)
+                        .padding(3)
+                        .style(fill(alpha(k.track, 0.7), 10.))
+                )
+                .padding(pad(14., 0., 12., 0.)),
+                container(self.sheet_panel(k, self.settings(k))).padding(pad(slide, 0., 0., 0.)),
+            ]
+            .height(Length::Fill)
+            .into();
+        }
+        let left = column![
+            page_intro(
+                k,
+                "Settings",
+                "How BeauCold watches your post and protects your files.",
+            ),
+            container(nav).padding(pad(14., 0., 0., 0.)),
+            Space::new().height(Length::Fill),
+            container(label(
+                format!("BeauCold {}", env!("CARGO_PKG_VERSION")),
+                11,
+                k.secondary
+            ))
+            .padding(pad(0., 0., 8., 12.)),
+        ]
+        .width(SETTINGS_NAV)
+        .height(Length::Fill);
+        let panel =
+            container(self.sheet_panel(k, self.settings(k))).padding(pad(slide, 0., 0., 0.));
+        row![left, panel].spacing(18).height(Length::Fill).into()
+    }
+}

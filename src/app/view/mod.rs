@@ -1,0 +1,252 @@
+//! The macOS-style interface: title bar, sidebar, Monitor, Vault, Settings and sheets.
+//!
+//! Animations are pure functions of time: each frame reads `App::clock` (or an
+//! event's own timestamp) and derives sizes, colors and offsets from it.
+
+mod browser_setup;
+mod chrome;
+mod face_setup;
+mod home;
+mod modals;
+mod phone_setup;
+mod settings;
+mod updates;
+mod vault;
+mod widgets;
+
+use super::{glass, App, Msg};
+use crate::{
+    layers::Layers,
+    theme::{pad, rail, Colors},
+};
+use beaucold::cli::Tab;
+use iced::{
+    alignment,
+    widget::{column, container, mouse_area, row, scrollable, Space},
+    Element, Length,
+};
+use widgets::{ease_in_out, ease_out, since, switch_value};
+
+pub(super) type El<'a> = Element<'a, Msg>;
+
+/// Width of the inspector panel on the right (narrower in small windows).
+pub(super) const INSPECTOR: f32 = 340.;
+pub(super) const INSPECTOR_NARROW: f32 = 280.;
+/// The sidebar, full and folded to icons.
+pub(super) const SIDEBAR: f32 = 208.;
+pub(super) const SIDEBAR_COMPACT: f32 = 72.;
+/// The Settings section list.
+pub(super) const SETTINGS_NAV: f32 = 200.;
+/// Pages stop growing past this, so lines stay readable when maximised.
+pub(super) const MAX_CONTENT: f32 = 1000.;
+pub(super) const BAR: f32 = 40.;
+
+/// Which tile an alert belongs to, so that tile can flash.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Detector {
+    Programs,
+    Vnc,
+    Tools,
+    Sessions,
+    Ssh,
+    Rdp,
+    Custom,
+    Screenshots,
+    Devices,
+}
+
+impl Detector {
+    /// Which Monitor button counts this detector's alerts.
+    pub fn review_slot(self) -> usize {
+        match self {
+            Detector::Programs => 1,
+            Detector::Screenshots | Detector::Devices => 2,
+            _ => 0,
+        }
+    }
+
+    pub fn for_protocol(protocol: &str) -> Self {
+        match protocol {
+            "VNC" | "Reverse VNC" => Detector::Vnc,
+            "SSH" => Detector::Ssh,
+            "RDP" => Detector::Rdp,
+            "Custom TCP" => Detector::Custom,
+            _ => Detector::Tools,
+        }
+    }
+}
+
+impl App {
+    pub(super) fn k(&self) -> Colors {
+        Colors::new(self.appearance())
+    }
+
+    // ------------------------------------------------------------ Layout
+
+    /// Narrow window: the sidebar folds to icons.
+    pub(super) fn compact(&self) -> bool {
+        self.window_size.width < 860.
+    }
+
+    pub(super) fn side_width(&self) -> f32 {
+        if self.compact() {
+            SIDEBAR_COMPACT
+        } else {
+            SIDEBAR
+        }
+    }
+
+    /// The width pages get, inside the main area's margins.
+    pub(super) fn content_width(&self) -> f32 {
+        (self.window_size.width - self.side_width() - 1. - 72.).clamp(200., MAX_CONTENT)
+    }
+
+    /// Settings sections as tabs across the top instead of a column.
+    pub(super) fn settings_tabs(&self) -> bool {
+        self.window_size.width < 920.
+    }
+
+    /// The width of a settings row's content.
+    pub(super) fn settings_row_width(&self) -> f32 {
+        let nav = if self.settings_tabs() {
+            0.
+        } else {
+            SETTINGS_NAV + 18.
+        };
+        self.content_width() - nav - 44. - 26.
+    }
+
+    /// Whether a control this wide should drop under its text.
+    pub(super) fn stack(&self, control: f32) -> bool {
+        self.settings_row_width() < control + 180.
+    }
+
+    /// How far the switch `id` has slid since it was last flipped (1 when
+    /// it isn't moving).
+    pub(super) fn flip(&self, id: &str) -> f32 {
+        if let Some((key, at)) = &self.flipped {
+            if key == id {
+                return ease_in_out(since(*at, 0.2));
+            }
+        }
+        // A security level flips several switches at once: slide each one
+        // it changed.
+        if let Some((before, at)) = &self.preset_changed {
+            if switch_value(before, id) != switch_value(&self.c, id) {
+                return ease_in_out(since(*at, 0.2));
+            }
+        }
+        1.
+    }
+
+    /// Where a segmented control's pill was before its last change, and how
+    /// far the slide has played.
+    pub(super) fn slid(&self, id: &str) -> Option<(usize, f32)> {
+        match &self.segment_moved {
+            Some((key, before, at)) if *key == id => Some((*before, since(*at, 0.22))),
+            _ => None,
+        }
+    }
+
+    pub(super) fn t(&self) -> f32 {
+        self.clock.elapsed().as_secs_f32()
+    }
+
+    /// The backdrop for the current look.
+    pub(super) fn backdrop(&self, k: Colors) -> El<'_> {
+        glass::backdrop(&self.backdrops[usize::from(k.dark)])
+    }
+
+    pub(super) fn render(&self) -> El<'_> {
+        let k = self.k();
+        let slide = (1. - ease_out(since(self.tab_changed, 0.22))) * 8.;
+        let body: El = match self.tab {
+            Tab::Home => self.home(k),
+            Tab::Monitor => self.monitor(k),
+            Tab::LogTime => self.log_time(k),
+            Tab::Vault => self.split(k, self.vault(k), self.vault_inspector(k)),
+            Tab::Share => self.share(k),
+            Tab::Settings => self.settings_split(k),
+        };
+        // The empty strip along the top moves the window, like a title bar.
+        let drag =
+            mouse_area(Space::new().width(Length::Fill).height(36)).on_press(Msg::TitlePress);
+        let main = column![
+            drag,
+            container(
+                container(body)
+                    .max_width(MAX_CONTENT)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(alignment::Horizontal::Center)
+            .padding(pad(slide, 36., 0., 36.)),
+            self.status_bar(k),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
+        let content = row![self.sidebar(k), main]
+            .width(Length::Fill)
+            .height(Length::Fill);
+        let base: El = iced::widget::Stack::new()
+            .push(self.backdrop(k))
+            .push(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        match &self.modal {
+            Some(m) => Element::new(Layers {
+                base,
+                dialog: self.sheet(k, m),
+            }),
+            None => base,
+        }
+    }
+
+    /// The page on the left (scrolling) and the inspector card on the right.
+    pub(super) fn split<'a>(&'a self, k: Colors, page: El<'a>, inspector: El<'a>) -> El<'a> {
+        let left = scrollable(
+            container(page)
+                .width(Length::Fill)
+                .padding(pad(0., 6., 12., 0.)),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(rail(k));
+        let right = container(glass::panel(
+            k,
+            16.,
+            None,
+            container(inspector)
+                .padding(20)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        ))
+        .padding(pad(0., 0., 8., 0.))
+        .width(if self.content_width() < 720. {
+            INSPECTOR_NARROW
+        } else {
+            INSPECTOR
+        })
+        .height(Length::Fill);
+        row![left, right].spacing(18).height(Length::Fill).into()
+    }
+
+    /// A page on its own card, scrolling inside it.
+    pub(super) fn sheet_panel<'a>(&'a self, k: Colors, page: El<'a>) -> El<'a> {
+        container(glass::panel(
+            k,
+            16.,
+            None,
+            scrollable(container(page).width(Length::Fill).padding(22))
+                .height(Length::Fill)
+                .style(rail(k)),
+        ))
+        .padding(pad(0., 0., 8., 0.))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+}
