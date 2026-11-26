@@ -18,19 +18,25 @@ use crate::theme::Colors;
 use banner::{check_updates, prepare_banner};
 #[cfg(test)]
 use banner::{render_banner_rgba, BANNER_HEIGHT, BANNER_WIDTH};
+#[cfg(test)]
+use beaucold::vault::VaultOutcome;
 use beaucold::{
     audit::AuditLogger,
     cli::Tab,
     config::{AppPaths, Config, ThemeMode},
     net_watch::Watch,
     procs::Sharer,
-    vault::{self, Mode, VaultOutcome},
+    vault::{self, Mode},
 };
-use iced::{theme, Size, Subscription, Task, Theme};
+#[cfg(test)]
+use iced::Subscription;
+use iced::{theme, Size, Task, Theme};
+#[cfg(test)]
+use std::time::Duration;
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     path::PathBuf,
-    time::{Duration, Instant},
+    time::Instant,
 };
 #[cfg(test)]
 use subscriptions::browser_watch;

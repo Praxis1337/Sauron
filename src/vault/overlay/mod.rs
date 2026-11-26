@@ -1,0 +1,220 @@
+// One persistent cipher directory per original path. A successful import commits
+// by atomically exchanging the original with a known empty mount-point inode.
+mod mount;
+mod password;
+mod sync;
+#[cfg(test)]
+mod tests;
+
+pub(super) use mount::{guard, lock, locked_count, reguard_locked, unlock, unmount};
+pub use mount::{in_use, lock_folder, unlocked_dirs, STILL_OPEN};
+pub use password::change_password;
+pub(super) use password::{finish_password_change, rewrap_copy};
+pub(super) use sync::sync_contents;
+pub use sync::{removal_paths, remove_encryption};
+
+use super::*;
+use mount::{crypt, mounted, unmount_view};
+#[cfg(test)]
+use sync::{exchange, sync_files, SyncMode};
+use sync::{finish_import, import};
+
+fn id(path: &Path) -> String {
+    format!("sg-{:x}", Sha256::digest(path.as_os_str().as_bytes()))
+}
+pub(super) fn store(p: &AppPaths, path: &Path) -> PathBuf {
+    p.vault_dir.join(id(path))
+}
+pub fn managed(p: &AppPaths, path: &Path) -> bool {
+    store(p, path).exists()
+}
+fn backup(path: &Path) -> PathBuf {
+    path.parent()
+        .unwrap()
+        .join(format!(".screenguard-original-{}", id(path)))
+}
+/// Where an original moved to the local disk is noted before the folder is
+/// emptied, until its encrypted copy is set up: if anything stops it half
+/// way, the copy can still be found.
+fn move_journal(p: &AppPaths, path: &Path) -> PathBuf {
+    p.vault_dir.join(format!(".move-{}", id(path)))
+}
+/// An interrupted move must use the original verified copy, including when
+/// the source was partly emptied or the user retries on another workstation.
+pub(super) fn pending_backup(p: &AppPaths, path: &Path) -> Result<Option<PathBuf>> {
+    let journal = move_journal(p, path);
+    match fs::symlink_metadata(&journal) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(err(e)),
+        Ok(m) if m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0 => {
+            backup::recorded(p, &journal).map(Some).ok_or_else(|| format!(
+                "An interrupted import of {} needs its original backup. Retry on the computer holding the backup recorded in {}.",
+                path.display(), journal.display()
+            ))
+        }
+        Ok(_) => Err(format!("Unsafe recovery directory: {}", journal.display())),
+    }
+}
+pub fn retained_backup(p: &AppPaths, path: &Path) -> Option<PathBuf> {
+    let root = store(p, path);
+    if let Some(kept) = backup::recorded(p, &root) {
+        return Some(kept);
+    }
+    if let Some(kept) = backup::recorded(p, &move_journal(p, path)) {
+        return Some(kept);
+    }
+    let source_id = fs::read_to_string(root.join("source-id")).ok()?;
+    let saved = backup(path).join("original");
+    (identity(&saved).ok()? == source_id).then_some(saved)
+}
+/// Delete the unencrypted copy of a folder kept from setup. Needs the folder
+/// password, so someone at your unlocked desk can't throw it away, and only
+/// ever removes that exact recorded copy.
+pub fn delete_backup(p: &AppPaths, selected: &Path, pass: &str) -> Result<String> {
+    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+        return Err("Enter your current folder password.".into());
+    }
+    let _lock = operation_lock(p)?;
+    let path = validate(p, selected, false)?;
+    let root = store(p, &path);
+    if fs::read(root.join("path")).map_err(err)? != path.as_os_str().as_bytes() {
+        return Err("Vault registration does not match the selected folder.".into());
+    }
+    let missing = || "The original backup is no longer at the recorded path.".to_string();
+    let saved = retained_backup(p, &path).ok_or_else(missing)?;
+    {
+        let work = Temp::new(&p.vault_dir)?;
+        rewrap_copy(p, &path, &gocryptfs_path(p)?, &work.0, pass, pass)?;
+    }
+    // A backup on the local disk is its own folder; one kept at home sits
+    // inside the hidden folder next to the encrypted one.
+    let journal = move_journal(p, &path);
+    let on_disk = backup::recorded(p, &root).is_some() || backup::recorded(p, &journal).is_some();
+    let holder = if on_disk {
+        saved.clone()
+    } else {
+        backup(&path)
+    };
+    let m = fs::symlink_metadata(&holder).map_err(err)?;
+    if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } {
+        return Err(format!("Unsafe backup directory: {}", holder.display()));
+    }
+    // The copy must still be the one recorded at setup, with nothing mounted inside.
+    if retained_backup(p, &path).as_deref() != Some(saved.as_path()) {
+        return Err(missing());
+    }
+    removable_tree(&holder)?;
+    remove_staged_tree(&holder).map_err(|e| {
+        format!(
+            "Part of the original backup could not be deleted ({e}). Retry, or delete {} yourself.",
+            holder.display()
+        )
+    })?;
+    if on_disk {
+        if root.join(backup::RECORD).try_exists().map_err(err)? {
+            fs::remove_file(root.join(backup::RECORD)).map_err(err)?;
+            sync_dir(&root)?;
+        }
+        let _ = remove_staged_tree(&journal);
+    } else {
+        sync_dir(path.parent().ok_or("Invalid folder")?)?;
+    }
+    Ok(format!(
+        "Original backup of {} deleted. Copies made before encryption may still exist in your school's server backups.",
+        path.display()
+    ))
+}
+fn mkdir(path: &Path) -> Result<()> {
+    fs::DirBuilder::new().mode(0o700).create(path).map_err(err)
+}
+fn put(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut f = private_file(path)?;
+    f.write_all(bytes).and_then(|_| f.sync_all()).map_err(err)
+}
+fn identity(path: &Path) -> Result<String> {
+    let m = fs::symlink_metadata(path).map_err(err)?;
+    if !m.is_dir() {
+        return Err(format!("Expected directory: {}", path.display()));
+    }
+    Ok(format!("{}:{}", m.dev(), m.ino()))
+}
+pub(super) fn registered(p: &AppPaths) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&p.vault_dir).map_err(err)? {
+        let e = entry.map_err(err)?;
+        if !e.file_name().to_string_lossy().starts_with("sg-") {
+            continue;
+        }
+        if !e.file_type().map_err(err)?.is_dir() {
+            return Err("Invalid vault registry".into());
+        }
+        // The folder itself may have been deleted; its encrypted data is still here.
+        let path = validate(
+            p,
+            Path::new(&fs::read_to_string(e.path().join("path")).map_err(err)?),
+            false,
+        )?;
+        if store(p, &path) != e.path() {
+            return Err("Vault path mismatch".into());
+        }
+        out.push(path);
+    }
+    Ok(out)
+}
+/// Recreate an enrolled folder that was deleted, so its encrypted data can be
+/// opened or restored there again. The folder is only ever an empty mount
+/// point, so a fresh empty directory replaces it; its identity record follows.
+fn ensure_mount_point(p: &AppPaths, path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(err(e)),
+    }
+    let root = store(p, path);
+    if root.join("restore-record").try_exists().map_err(err)? {
+        return Err(format!(
+            "{} was deleted while its encryption was being removed. Look for its restored files in the hidden .screenguard-restore- folder next to it.",
+            path.display()
+        ));
+    }
+    let parent = path.parent().ok_or("Invalid folder")?;
+    // Parents such as ~/Documents may have been deleted along with it.
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(parent)
+        .map_err(err)?;
+    mkdir(path)?;
+    let temporary = root.join(format!(".mount-id-{}", unique()));
+    put(&temporary, identity(path)?.as_bytes())?;
+    fs::rename(&temporary, root.join("mount-id")).map_err(err)?;
+    sync_dir(&root)?;
+    sync_dir(parent)
+}
+
+/// Put back every enrolled folder that was deleted while locked, so its
+/// encrypted files keep a place to open. Returns the folders it recreated.
+pub fn heal_missing(p: &AppPaths) -> Result<Vec<PathBuf>> {
+    if !p.vault_dir.try_exists().map_err(err)? {
+        return Ok(Vec::new());
+    }
+    let gone = |path: &PathBuf| {
+        matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            && !store(p, path).join("restore-record").exists()
+    };
+    let missing: Vec<PathBuf> = registered(p)?.into_iter().filter(gone).collect();
+    if missing.is_empty() {
+        return Ok(missing);
+    }
+    // Only take the vault lock when there is something to repair.
+    let _lock = operation_lock(p)?;
+    let mut healed = Vec::new();
+    for path in missing {
+        if gone(&path) {
+            ensure_mount_point(p, &path)?;
+            guard(&path, true)?;
+            healed.push(path);
+        }
+    }
+    Ok(healed)
+}
