@@ -1,0 +1,380 @@
+//! Notice the camera and microphone turning on, whatever turns them on.
+//!
+//! A webcam's light is usually wired to the camera, but some cameras let
+//! their firmware control it, and microphones have no light at all. So
+//! BeauCold watches the devices themselves:
+//!
+//! - Camera: while a USB camera streams video, its streaming interface
+//!   switches away from alternate setting 0 (no bandwidth) to one that
+//!   carries video, and back when it stops. Sysfs shows this to every
+//!   account, so it covers programs run as root, and merely checking the
+//!   camera doesn't change it. The kernel reports every open of a camera
+//!   device (inotify, again whoever opens it), and while one is open the
+//!   setting is checked every [`FAST`], far quicker than a camera can start
+//!   sending video, so even a single frame is caught. Cameras that stream
+//!   without changing the setting count as on once a visible program has held
+//!   them open for [`HELD`]. The program is found by its open `/dev/video*`
+//!   file, when this account can see it.
+//! - Microphone: the audio server (PulseAudio, or PipeWire's PulseAudio
+//!   service) announces each new recording the moment it starts, and names
+//!   the app. A program recording from the sound card directly opens its
+//!   capture device, which the kernel reports at once; it is named by the
+//!   capture stream's owner in `/proc/asound`.
+//!
+//! A program that stops before it can be named is still reported.
+
+mod audio;
+mod opens;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+use audio::sound_server;
+pub use audio::{
+    capture_owner, capture_owners, monitor_sources, recordings, stream_event, Recording,
+};
+use audio::{microphone_recordings, recording_user, Announcements};
+use opens::{direct_recorders, is_camera_node, is_capture_node, Opens};
+
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+/// How often to look while a camera or capture device is open.
+pub const FAST: Duration = Duration::from_millis(20);
+/// How often to look otherwise, in case a notification was missed.
+const SLOW: Duration = Duration::from_secs(1);
+/// How long a visible program must hold a camera open to count, for cameras
+/// that never change their alternate setting. Checking a camera holds it
+/// for a few milliseconds.
+pub const HELD: Duration = Duration::from_secs(2);
+/// How long a device must stay off before it counts as off.
+const OFF_GRACE: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Device {
+    Camera,
+    Microphone,
+}
+
+impl Device {
+    pub fn name(self) -> &'static str {
+        match self {
+            Device::Camera => "camera",
+            Device::Microphone => "microphone",
+        }
+    }
+}
+
+/// A program using a device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct User {
+    pub pid: u32,
+    pub uid: Option<u32>,
+    pub program: String,
+}
+
+pub(super) fn program(pid: u32) -> User {
+    let program = fs::read_to_string(format!("/proc/{pid}/comm"))
+        .map(|c| c.trim_end().to_owned())
+        .unwrap_or_else(|_| "A hidden program".into());
+    let uid = fs::metadata(format!("/proc/{pid}")).ok().map(|m| m.uid());
+    User { pid, uid, program }
+}
+
+/// The USB devices behind every video device.
+fn camera_devices(sys: &Path) -> Vec<std::path::PathBuf> {
+    let mut devices: Vec<_> = fs::read_dir(sys.join("class/video4linux"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|v| fs::canonicalize(v.path().join("device/..")).ok())
+        .collect();
+    devices.sort();
+    devices.dedup();
+    devices
+}
+
+/// Whether any camera's USB device is awake from power saving.
+pub fn camera_awake(sys: &Path) -> bool {
+    camera_devices(sys).iter().any(|usb| {
+        fs::read_to_string(usb.join("power/runtime_status")).is_ok_and(|s| s.trim() == "active")
+    })
+}
+
+/// Whether any camera is streaming video: one of its USB interfaces has left
+/// alternate setting 0.
+pub fn camera_streaming(sys: &Path) -> bool {
+    camera_devices(sys).iter().any(|usb| {
+        let Some(device) = usb.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            return false;
+        };
+        let prefix = format!("{device}:");
+        fs::read_dir(usb)
+            .into_iter()
+            .flatten()
+            .flatten()
+            // Interfaces are named "<device>:<config>.<interface>".
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+            .any(|e| {
+                fs::read_to_string(e.path().join("bAlternateSetting"))
+                    .is_ok_and(|v| v.trim().parse::<u32>().is_ok_and(|alt| alt != 0))
+            })
+    })
+}
+
+/// Processes this account can see with a video device open.
+pub fn camera_users(proc: &Path) -> Vec<User> {
+    let mut users = Vec::new();
+    for entry in fs::read_dir(proc).into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let holds = fs::read_dir(entry.path().join("fd"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|fd| fs::read_link(fd.path()).ok())
+            .any(|target| {
+                target
+                    .to_str()
+                    .and_then(|t| t.strip_prefix("/dev/video"))
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            });
+        if holds {
+            users.push(program(pid));
+        }
+    }
+    users
+}
+
+/// The owner of an open capture stream, from its `/proc/asound` status.
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A device turned on. `users` is empty when the program can't be seen
+    /// from this account, or stopped before it could be named; `stopped`
+    /// says it was over by the time it was noticed.
+    On {
+        device: Device,
+        users: Vec<User>,
+        stopped: bool,
+    },
+    Off(Device),
+}
+
+/// Stops [`watch`] when dropped.
+pub struct Watcher {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// One device's on/off state inside the watcher.
+#[derive(Default)]
+struct State {
+    on: bool,
+    /// When it last looked in use (for the off grace).
+    last_used: Option<Instant>,
+}
+
+/// Watch the camera and microphone until the returned [`Watcher`] is
+/// dropped. `send` gets each change, from a background thread.
+pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
+    let mut opens = Opens::new()?;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = std::sync::Arc::clone(&stop);
+    std::thread::Builder::new()
+        .name(crate::THREAD_NAME.into())
+        .spawn(move || {
+            let (sys, proc) = (Path::new("/sys"), Path::new("/proc"));
+            let mut announcements = Announcements::start();
+            let mut camera = State::default();
+            let mut microphone = State::default();
+            let mut camera_open = 0i32;
+            let mut capture_open = 0i32;
+            let mut camera_seen: Vec<User> = Vec::new();
+            let mut held_since: Option<Instant> = None;
+            let mut next_refresh = Instant::now();
+            let mut next_slow = Instant::now();
+            while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                let now = Instant::now();
+                if now >= next_refresh {
+                    opens.refresh();
+                    next_refresh = now + Duration::from_secs(2);
+                }
+                // Wait for an open, a recording announcement, or the next look.
+                let fast = camera_open > 0 || capture_open > 0 || camera.on || microphone.on;
+                let mut fds = vec![libc::pollfd {
+                    fd: opens.fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                }];
+                if let Some(fd) = announcements.as_ref().and_then(Announcements::fd) {
+                    fds.push(libc::pollfd {
+                        fd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    });
+                }
+                let wait = if fast {
+                    FAST
+                } else {
+                    SLOW.min(Duration::from_millis(250))
+                };
+                // SAFETY: valid pollfd array of the given length.
+                unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, wait.as_millis() as i32) };
+                let now = Instant::now();
+                let slow = now >= next_slow;
+                if slow {
+                    next_slow = now + SLOW;
+                }
+
+                // Opens and closes of camera and capture devices.
+                for (path, change) in opens.read() {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    let name = name.unwrap_or_default();
+                    if is_camera_node(&name) {
+                        camera_open = (camera_open + change).max(0);
+                        if change > 0 {
+                            // Name it while it's surely still running.
+                            for user in camera_users(proc) {
+                                if !camera_seen.iter().any(|u| u.pid == user.pid) {
+                                    camera_seen.push(user);
+                                }
+                            }
+                        }
+                    } else if is_capture_node(&name) {
+                        capture_open = (capture_open + change).max(0);
+                        if change > 0 {
+                            let users = direct_recorders(proc);
+                            if !users.is_empty() && !microphone.on {
+                                microphone.on = true;
+                                microphone.last_used = Some(now);
+                                send(Event::On {
+                                    device: Device::Microphone,
+                                    users,
+                                    stopped: false,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                // Camera: streaming, or held open by a visible program.
+                if camera_open > 0 || camera.on || slow {
+                    let streaming = camera_streaming(sys);
+                    let holders = if camera_open > 0 || streaming {
+                        camera_users(proc)
+                    } else {
+                        Vec::new()
+                    };
+                    for user in &holders {
+                        if !camera_seen.iter().any(|u| u.pid == user.pid) {
+                            camera_seen.push(user.clone());
+                        }
+                    }
+                    held_since = if holders.is_empty() {
+                        None
+                    } else {
+                        held_since.or(Some(now))
+                    };
+                    let held = held_since.is_some_and(|t| now.duration_since(t) >= HELD);
+                    if streaming || held {
+                        camera.last_used = Some(now);
+                        if !camera.on {
+                            camera.on = true;
+                            let users = if holders.is_empty() {
+                                camera_seen.clone()
+                            } else {
+                                holders
+                            };
+                            send(Event::On {
+                                device: Device::Camera,
+                                users,
+                                stopped: false,
+                            });
+                        }
+                    } else if camera.on
+                        && camera
+                            .last_used
+                            .is_none_or(|t| now.duration_since(t) >= OFF_GRACE)
+                    {
+                        camera.on = false;
+                        send(Event::Off(Device::Camera));
+                    }
+                    if camera_open == 0 && !streaming {
+                        camera_seen.clear();
+                    }
+                }
+
+                // Microphone: announcements, or a direct recorder.
+                let events = announcements.as_mut().map(|a| a.read()).unwrap_or_default();
+                if announcements.as_ref().is_some_and(|a| a.ended) {
+                    announcements = None;
+                }
+                if !events.is_empty() || microphone.on || capture_open > 0 || slow {
+                    let recording = microphone_recordings();
+                    let mut users: Vec<User> = Vec::new();
+                    if let Some((streams, monitors)) = &recording {
+                        for r in streams.iter().filter(|r| !monitors.contains(&r.source)) {
+                            users.push(recording_user(r));
+                        }
+                        // A new stream already gone: it stopped before it
+                        // could be named.
+                        let gone = events
+                            .iter()
+                            .any(|(new, i)| *new && !streams.iter().any(|r| r.index == *i));
+                        if gone && users.is_empty() && !microphone.on {
+                            send(Event::On {
+                                device: Device::Microphone,
+                                users: Vec::new(),
+                                stopped: true,
+                            });
+                            send(Event::Off(Device::Microphone));
+                        }
+                    }
+                    if capture_open > 0 || slow {
+                        users.extend(direct_recorders(proc));
+                    }
+                    users.sort_by_key(|u| u.pid);
+                    users.dedup_by_key(|u| u.pid);
+                    if !users.is_empty() {
+                        microphone.last_used = Some(now);
+                        if !microphone.on {
+                            microphone.on = true;
+                            send(Event::On {
+                                device: Device::Microphone,
+                                users,
+                                stopped: false,
+                            });
+                        }
+                    } else if microphone.on
+                        && microphone
+                            .last_used
+                            .is_none_or(|t| now.duration_since(t) >= OFF_GRACE)
+                    {
+                        microphone.on = false;
+                        send(Event::Off(Device::Microphone));
+                    }
+                }
+                // The audio server restarted: listen again.
+                if announcements.is_none() && slow {
+                    announcements = Announcements::start();
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(Watcher { stop })
+}
