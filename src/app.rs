@@ -55,6 +55,8 @@ pub enum Msg {
     ItemLocked(String, Result<(), String>),
     /// Open an unlocked folder in the desktop file manager.
     OpenFolder(PathBuf),
+    /// Open an external web link in the default browser.
+    OpenUrl(&'static str),
     /// Add the typed `~/...` folder inside the guided protection setup.
     GuideAddTyped,
     /// Show this part of Settings.
@@ -2133,6 +2135,22 @@ impl App {
                             Ok(())
                         } else {
                             Err(format!("Open {} in your file manager.", path.display()))
+                        }
+                    }),
+                    Msg::BackupOpened,
+                );
+            }
+            Msg::OpenUrl(url) => {
+                return Task::perform(
+                    off_runtime_result("open url", move || {
+                        let status = beaucold::tools::command("xdg-open")
+                            .arg(url)
+                            .status()
+                            .map_err(|e| format!("Could not open {url}: {e}"))?;
+                        if status.success() {
+                            Ok(())
+                        } else {
+                            Err(format!("Open {url} in your browser."))
                         }
                     }),
                     Msg::BackupOpened,

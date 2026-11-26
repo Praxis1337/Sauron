@@ -558,6 +558,34 @@ fn dot(c: Color, size: f32) -> El<'static> {
         .into()
 }
 
+/// Bundled maintainer GitHub avatar, decoded once and masked to an
+/// anti-aliased 2x HiDPI circle.
+fn solarian_avatar() -> Option<image::Handle> {
+    static CACHE: std::sync::OnceLock<Option<image::Handle>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            const SIZE: u32 = 76;
+            let img =
+                ::image::load_from_memory(include_bytes!("../../assets/solarian.jpg")).ok()?;
+            let mut rgba = img
+                .resize_to_fill(SIZE, SIZE, ::image::imageops::FilterType::Lanczos3)
+                .to_rgba8();
+            let center = SIZE as f32 * 0.5;
+            let radius = center - 0.5;
+            for y in 0..SIZE {
+                let dy = y as f32 + 0.5 - center;
+                for x in 0..SIZE {
+                    let dx = x as f32 + 0.5 - center;
+                    let cov = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.);
+                    let p = rgba.get_pixel_mut(x, y);
+                    p[3] = (f32::from(p[3]) * cov).round() as u8;
+                }
+            }
+            Some(image::Handle::from_rgba(SIZE, SIZE, rgba.into_raw()))
+        })
+        .clone()
+}
+
 /// One browser row in the Vault split view: `(browser, folders, whole, protected, size)`.
 type VaultBrowserSpec = (
     &'static beaucold::browsers::Browser,
@@ -2975,9 +3003,82 @@ impl App {
                 let look = (&mut rows).take(2).collect();
                 let updates = (&mut rows).take(1).collect();
                 let help = rows.collect();
+                let avatar: El = match solarian_avatar() {
+                    Some(handle) => container(
+                        image(handle)
+                            .width(36)
+                            .height(36)
+                            .content_fit(iced::ContentFit::Cover),
+                    )
+                    .padding(1)
+                    .style(boxed(Color::TRANSPARENT, k.control_edge, 1., 999.))
+                    .into(),
+                    None => container(icon(Icon::Users, 16).color(k.secondary))
+                        .width(38)
+                        .height(38)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill)
+                        .style(boxed(k.track, k.control_edge, 1., 999.))
+                        .into(),
+                };
+                // Always blue regardless of the active accent colour.
+                let (badge_fg, badge_bg, badge_edge) = if k.dark {
+                    (
+                        rgb(0x74b0ff),
+                        alpha(rgb(0x4a8cf0), 0.18),
+                        alpha(rgb(0x4a8cf0), 0.38),
+                    )
+                } else {
+                    (
+                        rgb(0x1f5fc4),
+                        alpha(rgb(0x2f6fd6), 0.12),
+                        alpha(rgb(0x2f6fd6), 0.30),
+                    )
+                };
+                let role_badge = container(strong("Maintainer", 11, badge_fg))
+                    .padding([2, 8])
+                    .style(boxed(badge_bg, badge_edge, 1., 999.));
+                let identity = column![
+                    row![strong("Solarian", 13, k.text), role_badge]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    label("@SolarianDuck · github.com/SolarianDuck", 11, k.secondary),
+                ]
+                .spacing(2)
+                .width(Length::Fill);
+                let profile_btn = btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::ExternalLink),
+                    "GitHub",
+                    Some(Msg::OpenUrl("https://github.com/SolarianDuck")),
+                );
+                let thanks: El = if self.stack(110.) {
+                    column![
+                        row![avatar, identity]
+                            .spacing(12)
+                            .align_y(Alignment::Center)
+                            .width(Length::Fill),
+                        container(profile_btn).padding(pad(8., 0., 0., 0.)),
+                    ]
+                    .padding([10, 12])
+                    .width(Length::Fill)
+                    .into()
+                } else {
+                    row![avatar, identity, profile_btn]
+                        .spacing(12)
+                        .align_y(Alignment::Center)
+                        .padding([10, 12])
+                        .into()
+                };
                 (
                     "General",
-                    vec![("Look", look), ("Updates", updates), ("Help", help)],
+                    vec![
+                        ("Look", look),
+                        ("Updates", updates),
+                        ("Help", help),
+                        ("Thanks to", vec![thanks]),
+                    ],
                 )
             }
             _ => {
