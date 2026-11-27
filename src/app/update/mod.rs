@@ -3,6 +3,7 @@ mod face;
 mod logs;
 mod monitoring;
 mod phone;
+pub(super) mod share;
 mod updates_settings;
 mod vault;
 
@@ -103,6 +104,8 @@ impl App {
                 }
                 self.tab = t;
                 self.notice.clear();
+                self.share
+                    .send_cmd(beaucold::share::ShareCmd::SetVisible(t == Tab::Share));
                 if t == Tab::Vault {
                     return self.refresh_browsers();
                 }
@@ -293,6 +296,41 @@ impl App {
             | Msg::LogOpenedInEditor(..)
             | Msg::LogFace
             | Msg::LogShown(..) => return self.handle_logs(msg),
+            Msg::ShareService(..)
+            | Msg::ShareEvent(..)
+            | Msg::ShareToggleReceive(..)
+            | Msg::ShareRotatePin
+            | Msg::ShareCopyPin
+            | Msg::ShareChooseFiles
+            | Msg::ShareChooseFolder
+            | Msg::ShareFilesChosen(..)
+            | Msg::ShareRemoveStaged(..)
+            | Msg::ShareClearStaged
+            | Msg::ShareFileHovered(..)
+            | Msg::ShareFileDropped(..)
+            | Msg::ShareAddHostChanged(..)
+            | Msg::ShareAddHostSubmit
+            | Msg::ShareRefreshPeers
+            | Msg::ShareAskSend(..)
+            | Msg::SharePinChanged(..)
+            | Msg::SharePinCancel
+            | Msg::ShareConfirmSend
+            | Msg::ShareAccept(..)
+            | Msg::ShareDecline(..)
+            | Msg::ShareCancel(..)
+            | Msg::ShareClearDone
+            | Msg::ShareChooseSaveDir
+            | Msg::ShareSaveDirChosen(..)
+            | Msg::ShareToggleVaultEncrypt(..)
+            | Msg::ShareVaultEnrolled(..)
+            | Msg::ShareUnlockVault
+            | Msg::ShareToggleTextMode(..)
+            | Msg::ShareTextChanged(..)
+            | Msg::ShareCopyText(..)
+            | Msg::ShareRetry(..)
+            | Msg::ShareTogglePeerSelect(..)
+            | Msg::ShareClearPeerSelection
+            | Msg::ShareSendSelected => return self.handle_share(msg),
         }
         Task::none()
     }

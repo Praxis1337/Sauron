@@ -118,8 +118,6 @@ impl Saved {
     }
 }
 
-/// `GetImage` in the core protocol.
-
 pub const QUIET: Duration = Duration::from_secs(10);
 
 #[derive(Default)]

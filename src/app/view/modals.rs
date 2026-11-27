@@ -352,6 +352,34 @@ impl App {
                     .push(self.secret(k, "Current folder password", &self.pass, Msg::Pass))
                     .push(self.buttons(k, ("Cancel", Msg::Close), (if self.busy { "Restoring…" } else { "Remove encryption" }, Btn::Destructive, Msg::Confirm)));
             }
+            Modal::ShareVaultEnroll(path) => {
+                body = body
+                    .push(
+                        row![
+                            icon(Icon::ShieldLock, 20).color(k.accent),
+                            title("Encrypt Share files with Vault"),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .push(mono(path.display(), k.text))
+                    .push(para("BeauCold will create and encrypt this folder with gocryptfs using your existing Vault password, then unlock it immediately without closing your open apps."))
+                    .push(para("When you lock your Vault, received Share files stay encrypted on disk and unreadable until unlocked."))
+                    .push(self.secret(k, "Folder password", &self.pass, Msg::Pass))
+                    .push(self.buttons(
+                        k,
+                        ("Cancel", Msg::Close),
+                        (
+                            if self.busy {
+                                "Encrypting…"
+                            } else {
+                                "Enable encryption"
+                            },
+                            Btn::Primary,
+                            Msg::Confirm,
+                        ),
+                    ));
+            }
             Modal::DetailedLog => {
                 let file = self.p.data_dir.join(beaucold::manik::FILE);
                 body = body

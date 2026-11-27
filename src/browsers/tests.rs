@@ -6,14 +6,14 @@ fn knows_profiles_and_cache_patterns() {
     let chrome = BROWSERS.iter().find(|b| b.id == "chrome").unwrap();
     assert_eq!(chrome.profile_dir(home), home.join(".config/google-chrome"));
     assert_eq!(
-        for_profile(home, &home.join(".mozilla")).unwrap().id,
+        for_profile(home, &home.join(".config/mozilla")).unwrap().id,
         "firefox"
     );
     assert!(for_profile(home, &home.join("Documents")).is_none());
     // Zen, and a part of a profile encrypted by hand, are recognised too.
     assert_eq!(for_profile(home, &home.join(".zen")).unwrap().id, "zen");
     assert_eq!(
-        for_profile(home, &home.join(".mozilla/firefox"))
+        for_profile(home, &home.join(".config/mozilla/firefox"))
             .unwrap()
             .id,
         "firefox"

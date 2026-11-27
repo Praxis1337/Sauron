@@ -643,6 +643,37 @@ pub fn space_plan(p: &AppPaths, dirs: &[PathBuf], allow_no_backup: bool) -> Resu
     backup::plan(p, &new, allow_no_backup)
 }
 
+/// Enroll a single folder (creating it inside `$HOME` if missing) into the
+/// existing gocryptfs Vault using the Vault's password and mount it immediately
+/// without disturbing any other open Vault folders or browsers.
+pub fn enroll_and_unlock_folder(
+    p: &AppPaths,
+    dir: &Path,
+    pass: Zeroizing<String>,
+    audit: Option<&AuditLogger>,
+) -> Result<VaultOutcome> {
+    let _lock = operation_lock(p)?;
+    if legacy_count(p)? > 0 {
+        return Err("Unlock the legacy vault before continuing.".into());
+    }
+    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+        return Err("Enter your folder password.".into());
+    }
+    let warnings = overlay::enroll_and_unlock(p, dir, &pass)?;
+    let mut outcome = VaultOutcome {
+        encrypted: true,
+        decrypted: true,
+        warnings,
+    };
+    audit_best_effort(
+        audit,
+        &mut outcome,
+        "VAULT_FOLDER_ENROLLED",
+        &format!("Encrypted Share folder enrolled at {}", dir.display()),
+    );
+    Ok(outcome)
+}
+
 pub fn execute(
     p: &AppPaths,
     mode: Mode,

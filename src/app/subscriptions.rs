@@ -115,6 +115,11 @@ impl App {
             } else {
                 Subscription::none()
             },
+            if !cfg!(test) {
+                share_watch()
+            } else {
+                Subscription::none()
+            },
             iced::time::every(Duration::from_millis(500)).map(|_| Msg::Tick),
             iced::time::every(Duration::from_secs(30 * 60)).map(|_| Msg::AutoCheckUpdates),
             iced::event::listen_with(|e, _, _| match e {
@@ -129,6 +134,15 @@ impl App {
                     Some(Msg::WindowFocus(false))
                 }
                 iced::Event::Window(iced::window::Event::Resized(size)) => Some(Msg::Resized(size)),
+                iced::Event::Window(iced::window::Event::FileHovered(_)) => {
+                    Some(Msg::ShareFileHovered(true))
+                }
+                iced::Event::Window(iced::window::Event::FilesHoveredLeft) => {
+                    Some(Msg::ShareFileHovered(false))
+                }
+                iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+                    Some(Msg::ShareFileDropped(path))
+                }
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                     ..
@@ -157,6 +171,24 @@ impl App {
             },
         ])
     }
+}
+
+/// Cluster LAN Share background service: UDP discovery + encrypted TCP listener.
+fn share_watch() -> Subscription<Msg> {
+    use iced::futures::SinkExt;
+    Subscription::run(|| {
+        iced::stream::channel(64, async move |mut output| {
+            let (cmd_tx, mut ev_rx) = beaucold::share::spawn_service(beaucold::share::DEFAULT_PORT);
+            let _ = output
+                .send(Msg::ShareService(std::sync::Arc::new(cmd_tx)))
+                .await;
+            while let Some(ev) = ev_rx.recv().await {
+                if output.send(Msg::ShareEvent(ev)).await.is_err() {
+                    break;
+                }
+            }
+        })
+    })
 }
 
 /// Screenshot alerts while subscribed: the X watcher on its own thread, and

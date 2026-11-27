@@ -310,8 +310,6 @@ pub(in crate::vault) fn unlock(p: &AppPaths, pass: &str) -> Result<()> {
     }
     Ok(())
 }
-/// Encrypt a new folder, putting its original where `plan` says. Returns
-/// what the person should know.
 
 pub(in crate::vault) fn lock(
     p: &AppPaths,
@@ -398,6 +396,75 @@ pub(in crate::vault) fn lock_all(
             if !warnings.contains(&note) {
                 warnings.push(note);
             }
+        }
+    }
+    Ok(warnings)
+}
+
+/// Enroll a single folder into the gocryptfs Vault using the existing Vault
+/// password and leave it unlocked (mounted) without disturbing other mounts.
+pub(in crate::vault) fn enroll_and_unlock(
+    p: &AppPaths,
+    dir: &Path,
+    pass: &str,
+) -> Result<Vec<String>> {
+    // Validate target lies inside `$HOME` and outside reserved directories before creating it.
+    let validated_pre = validate(p, dir, false)?;
+    if !validated_pre.exists() {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&validated_pre)
+            .map_err(err)?;
+    }
+    let path = validate(p, &validated_pre, true)?;
+    let tag = id(&path);
+    let all = registered(p)?;
+    let mut warnings = Vec::new();
+
+    if all.contains(&path) {
+        ensure_mount_point(p, &path)?;
+        guard(&path, false)?;
+        finish_import(p, &path, pass)?;
+        if !mounted(&path, &tag)? {
+            if let Err(e) = crypt(p, &store(p, &path).join("cipher"), Some(&path), &tag, pass) {
+                let _ = guard(&path, true);
+                return Err(e);
+            }
+        }
+        return Ok(warnings);
+    }
+
+    if all
+        .iter()
+        .any(|v| v.starts_with(&path) || path.starts_with(v))
+    {
+        return Err("This folder overlaps an existing encrypted folder.".into());
+    }
+    if !all.is_empty() {
+        for existing in &all {
+            unmount_view(&store(p, existing).join("view"), &id(existing))?;
+        }
+        face::check_password(p, &all, pass)?;
+    }
+
+    let empty = fs::read_dir(&path).map_err(err)?.next().is_none();
+    if empty {
+        sync::enroll(p, &path, pass, &path, true)?;
+    } else {
+        removable_tree(&path)?;
+        let plan = backup::plan(p, &[path.as_path()], false)?;
+        warnings.extend(import(p, &path, pass, plan)?);
+    }
+
+    ensure_mount_point(p, &path)?;
+    guard(&path, false)?;
+    finish_import(p, &path, pass)?;
+    unmount_view(&store(p, &path).join("view"), &tag)?;
+    if !mounted(&path, &tag)? {
+        if let Err(e) = crypt(p, &store(p, &path).join("cipher"), Some(&path), &tag, pass) {
+            let _ = guard(&path, true);
+            return Err(e);
         }
     }
     Ok(warnings)

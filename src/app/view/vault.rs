@@ -527,13 +527,15 @@ impl App {
             container(
                 column![
                     label(title_str, 12, k.secondary),
-                    strong(value_str, 15, k.text)
+                    strong(value_str, 14, k.text)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                 ]
                 .spacing(4),
             )
             .width(Length::FillPortion(1))
             .height(Length::Fill)
             .padding([12, 13])
+            .clip(true)
             .style(glass::card(k, 14., None))
             .into()
         };
@@ -646,14 +648,14 @@ impl App {
                 } else {
                     "Locked".into()
                 };
-                let profile_str = format!("~/{}", browser.profile);
+                let profile_str = short_meta_path(&format!("~/{}", browser.profile), 28);
                 let grid = column![
                     row![
                         meta_tile("Status", status_val),
                         meta_tile("Profile", profile_str),
                     ]
                     .spacing(12)
-                    .height(64),
+                    .height(82),
                     row![
                         meta_tile(
                             "Last opened",
@@ -770,13 +772,14 @@ impl App {
                 } else {
                     "Locked".into()
                 };
+                let folder_str = short_meta_path(&tilde_path(&self.p.home_dir, &dir), 28);
                 let grid = column![
                     row![
                         meta_tile("Status", status_val),
-                        meta_tile("Folder", tilde_path(&self.p.home_dir, &dir)),
+                        meta_tile("Folder", folder_str),
                     ]
                     .spacing(12)
-                    .height(64),
+                    .height(82),
                     row![
                         meta_tile(
                             "Last opened",
@@ -868,4 +871,17 @@ impl App {
             .into(),
         }
     }
+}
+
+/// Middle-truncate long paths so they stay within 2 lines inside Vault inspector tiles.
+fn short_meta_path(path: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= max_chars {
+        return path.to_owned();
+    }
+    let tail = (max_chars / 2).max(8);
+    let head = max_chars.saturating_sub(tail + 1);
+    let prefix: String = chars[..head].iter().collect();
+    let suffix: String = chars[chars.len() - tail..].iter().collect();
+    format!("{prefix}…{suffix}")
 }

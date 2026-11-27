@@ -51,6 +51,16 @@ pub struct Config {
     /// The startup welcome animation was shown once, so it is skipped on
     /// future launches.
     pub welcome_seen: bool,
+    /// Custom folder where received Cluster Share files are saved (`None` uses default).
+    pub share_save_dir: Option<PathBuf>,
+    /// Omit the student's login username from Cluster Share discovery beacons.
+    pub share_hide_user: bool,
+    /// Automatically accept incoming Cluster Share offers from peers already
+    /// paired in the current Receive session.
+    pub share_auto_accept: bool,
+    /// Save received Cluster Share files inside a Vault-encrypted (`gocryptfs`)
+    /// folder (only available when Vault encryption is set up).
+    pub share_encrypt_vault: bool,
     pub encrypt_dirs: Vec<PathBuf>,
 }
 
@@ -78,6 +88,10 @@ impl Default for Config {
             auto_alert_modal: true,
             browser_intro_seen: false,
             welcome_seen: false,
+            share_save_dir: None,
+            share_hide_user: false,
+            share_auto_accept: false,
+            share_encrypt_vault: false,
             encrypt_dirs: Vec::new(),
         }
     }
@@ -303,6 +317,10 @@ impl Config {
         let mut parsed_device_alerts: Option<bool> = None;
         let mut parsed_browser_intro_seen: Option<bool> = None;
         let mut parsed_welcome_seen: Option<bool> = None;
+        let mut parsed_share_save_dir: Option<PathBuf> = None;
+        let mut parsed_share_hide_user: Option<bool> = None;
+        let mut parsed_share_auto_accept: Option<bool> = None;
+        let mut parsed_share_encrypt_vault: Option<bool> = None;
         let mut parsed_vnc_log: Option<PathBuf> = None;
         let mut parsed_encrypt_dirs: Option<Vec<PathBuf>> = None;
 
@@ -436,6 +454,45 @@ impl Config {
                     }
                     Err(err) => return Err(err),
                 },
+                "share_save_dir" => {
+                    let trimmed_val = trim_ascii_bytes(val_bytes);
+                    if !trimmed_val.is_empty() {
+                        match std::str::from_utf8(trimmed_val)
+                            .map_err(|_| "share_save_dir must be UTF-8")
+                            .and_then(|v| Self::valid_abs_path(v).map(|_| PathBuf::from(v)))
+                            .map_err(|message| ConfigError::Parse {
+                                line: line_num,
+                                message: message.into(),
+                            }) {
+                            Ok(v) => parsed_share_save_dir = Some(v),
+                            Err(err) if lenient => {
+                                warnings.push(format!("{err}; using default share_save_dir"))
+                            }
+                            Err(err) => return Err(err),
+                        }
+                    }
+                }
+                "share_hide_user" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_share_hide_user = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default share_hide_user"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "share_auto_accept" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_share_auto_accept = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default share_auto_accept"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "share_encrypt_vault" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_share_encrypt_vault = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default share_encrypt_vault"))
+                    }
+                    Err(err) => return Err(err),
+                },
                 "watch_processes" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_watch_processes = Some(v),
                     Err(err) if lenient => {
@@ -541,6 +598,18 @@ impl Config {
         if let Some(v) = parsed_welcome_seen {
             cfg.welcome_seen = v;
         }
+        if let Some(v) = parsed_share_save_dir {
+            cfg.share_save_dir = Some(v);
+        }
+        if let Some(v) = parsed_share_hide_user {
+            cfg.share_hide_user = v;
+        }
+        if let Some(v) = parsed_share_auto_accept {
+            cfg.share_auto_accept = v;
+        }
+        if let Some(v) = parsed_share_encrypt_vault {
+            cfg.share_encrypt_vault = v;
+        }
         if let Some(v) = parsed_vnc_log {
             cfg.vnc_log = v;
         }
@@ -551,16 +620,21 @@ impl Config {
         Ok((cfg, warnings))
     }
 
-    /// The x11vnc log must be an absolute, single-line path.
-    pub fn valid_vnc_log(path: &str) -> Result<(), &'static str> {
+    /// Single-line absolute path validation shared by config path fields.
+    pub fn valid_abs_path(path: &str) -> Result<(), &'static str> {
         if !path.starts_with('/')
             || path.len() > 4096
             || path.chars().any(char::is_control)
             || path.trim() != path
         {
-            return Err("vnc_log must be an absolute path on one line");
+            return Err("path must be an absolute path on one line");
         }
         Ok(())
+    }
+
+    /// The x11vnc log must be an absolute, single-line path.
+    pub fn valid_vnc_log(path: &str) -> Result<(), &'static str> {
+        Self::valid_abs_path(path).map_err(|_| "vnc_log must be an absolute path on one line")
     }
 
     pub fn valid_port_label(label: &str) -> bool {
@@ -597,6 +671,22 @@ impl Config {
             format!("browser_intro_seen={}\n", self.browser_intro_seen).as_bytes(),
         );
         out.extend_from_slice(format!("welcome_seen={}\n", self.welcome_seen).as_bytes());
+        if let Some(dir) = &self.share_save_dir {
+            let s = dir
+                .to_str()
+                .filter(|v| Self::valid_abs_path(v).is_ok())
+                .ok_or_else(|| {
+                    ConfigError::InvalidPath(
+                        "share_save_dir must be an absolute path on one line".into(),
+                    )
+                })?;
+            out.extend_from_slice(format!("share_save_dir={s}\n").as_bytes());
+        }
+        out.extend_from_slice(format!("share_hide_user={}\n", self.share_hide_user).as_bytes());
+        out.extend_from_slice(format!("share_auto_accept={}\n", self.share_auto_accept).as_bytes());
+        out.extend_from_slice(
+            format!("share_encrypt_vault={}\n", self.share_encrypt_vault).as_bytes(),
+        );
         let log = self
             .vnc_log
             .to_str()

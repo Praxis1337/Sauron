@@ -55,6 +55,9 @@ impl App {
                 if tab == Tab::Monitor && self.unseen > 0 {
                     glyph_row = glyph_row.push(dot(k.accent, 6.));
                 }
+                if tab == Tab::Share && self.share.pending_offers() > 0 {
+                    glyph_row = glyph_row.push(dot(k.accent, 6.));
+                }
                 nav = nav.push(
                     button(
                         container(glyph_row)
@@ -85,7 +88,18 @@ impl App {
                         .style(fill(k.accent, 999.)),
                 );
             }
-            if matches!(tab, Tab::Share | Tab::LogTime) {
+            if tab == Tab::Share && self.share.pending_offers() > 0 {
+                item = item.push(
+                    container(strong(
+                        self.share.pending_offers().min(99),
+                        10,
+                        Color::WHITE,
+                    ))
+                    .padding([1, 6])
+                    .style(fill(k.accent, 999.)),
+                );
+            }
+            if tab == Tab::LogTime {
                 item = item.push(
                     container(strong("Soon", 10, k.accent))
                         .padding([2, 7])

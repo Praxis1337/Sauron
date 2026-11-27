@@ -52,7 +52,7 @@ pub const BROWSERS: &[Browser] = &[
     Browser {
         id: "firefox",
         name: "Firefox",
-        profile: ".mozilla",
+        profile: ".config/mozilla",
         caches: &[".cache/mozilla"],
         profile_caches: FIREFOX_CACHES,
         launchers: &["firefox.desktop"],
