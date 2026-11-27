@@ -253,14 +253,16 @@ impl App {
                 )));
             }
             Setup::Done => {
-                let ring = iced::widget::canvas(halo::Halo {
-                    kind: halo::Kind::Matched,
-                    t: self.t(),
-                    since: self.opened.elapsed().as_secs_f32(),
-                    k,
-                })
-                .width(halo::SIZE)
-                .height(halo::SIZE);
+                let ring = crate::layers::clean_canvas(
+                    iced::widget::canvas(halo::Halo {
+                        kind: halo::Kind::Matched,
+                        t: self.t(),
+                        since: self.opened.elapsed().as_secs_f32(),
+                        k,
+                    })
+                    .width(halo::SIZE)
+                    .height(halo::SIZE),
+                );
                 body = body
                     .push(container(ring).width(Length::Fill).align_x(iced::alignment::Horizontal::Center))
                     .push(

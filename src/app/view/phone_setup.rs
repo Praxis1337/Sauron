@@ -106,7 +106,7 @@ impl App {
 
     /// Framed iOS story stage for phone passkey scenes.
     pub(super) fn phone_stage<'a>(&self, k: Colors, scene: story::Scene) -> El<'a> {
-        container(
+        container(crate::layers::clean_canvas(
             iced::widget::canvas(story::Story {
                 scene,
                 t: self.t(),
@@ -114,7 +114,7 @@ impl App {
             })
             .width(Length::Fill)
             .height(story::HEIGHT),
-        )
+        ))
         .style(boxed(k.window, k.separator, 0.5, 14.))
         .into()
     }
@@ -278,7 +278,7 @@ impl App {
         };
         let stage: El<'a> = match run.stage {
             Stage::Qr => match &run.qr {
-                Some((width, modules)) => container(
+                Some((width, modules)) => container(crate::layers::clean_canvas(
                     iced::widget::canvas(qr::Qr {
                         width: *width,
                         modules: modules.clone(),
@@ -287,7 +287,7 @@ impl App {
                     })
                     .width(236)
                     .height(236),
-                )
+                ))
                 .width(Length::Fill)
                 .padding([8, 0])
                 .align_x(iced::alignment::Horizontal::Center)

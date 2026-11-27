@@ -48,6 +48,9 @@ pub struct Config {
     /// The browser encryption setup was finished once, so its explanation
     /// is skipped from then on.
     pub browser_intro_seen: bool,
+    /// The startup welcome animation was shown once, so it is skipped on
+    /// future launches.
+    pub welcome_seen: bool,
     pub encrypt_dirs: Vec<PathBuf>,
 }
 
@@ -74,6 +77,7 @@ impl Default for Config {
             vnc_log: PathBuf::from(DEFAULT_VNC_LOG),
             auto_alert_modal: true,
             browser_intro_seen: false,
+            welcome_seen: false,
             encrypt_dirs: Vec::new(),
         }
     }
@@ -298,6 +302,7 @@ impl Config {
         let mut parsed_screenshot_alerts: Option<bool> = None;
         let mut parsed_device_alerts: Option<bool> = None;
         let mut parsed_browser_intro_seen: Option<bool> = None;
+        let mut parsed_welcome_seen: Option<bool> = None;
         let mut parsed_vnc_log: Option<PathBuf> = None;
         let mut parsed_encrypt_dirs: Option<Vec<PathBuf>> = None;
 
@@ -424,6 +429,13 @@ impl Config {
                     }
                     Err(err) => return Err(err),
                 },
+                "welcome_seen" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_welcome_seen = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default welcome_seen"))
+                    }
+                    Err(err) => return Err(err),
+                },
                 "watch_processes" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_watch_processes = Some(v),
                     Err(err) if lenient => {
@@ -526,6 +538,9 @@ impl Config {
         if let Some(v) = parsed_browser_intro_seen {
             cfg.browser_intro_seen = v;
         }
+        if let Some(v) = parsed_welcome_seen {
+            cfg.welcome_seen = v;
+        }
         if let Some(v) = parsed_vnc_log {
             cfg.vnc_log = v;
         }
@@ -581,6 +596,7 @@ impl Config {
         out.extend_from_slice(
             format!("browser_intro_seen={}\n", self.browser_intro_seen).as_bytes(),
         );
+        out.extend_from_slice(format!("welcome_seen={}\n", self.welcome_seen).as_bytes());
         let log = self
             .vnc_log
             .to_str()

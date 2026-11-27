@@ -456,81 +456,110 @@ impl App {
                 let look = (&mut rows).take(2).collect();
                 let updates = (&mut rows).take(1).collect();
                 let help = rows.collect();
-                let avatar: El = match solarian_avatar() {
-                    Some(handle) => container(
-                        image(handle)
-                            .width(36)
-                            .height(36)
-                            .content_fit(iced::ContentFit::Cover),
-                    )
-                    .padding(1)
-                    .style(boxed(Color::TRANSPARENT, k.control_edge, 1., 999.))
-                    .into(),
-                    None => container(icon(Icon::Users, 16).color(k.secondary))
-                        .width(38)
-                        .height(38)
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill)
-                        .style(boxed(k.track, k.control_edge, 1., 999.))
+                let stack_thanks = self.stack(110.);
+                let maintainer = |handle: Option<image::Handle>,
+                                  name: &'static str,
+                                  subtitle: &'static str,
+                                  url: &'static str,
+                                  always_blue: bool|
+                 -> El<'_> {
+                    let avatar: El = match handle {
+                        Some(handle) => container(
+                            image(handle)
+                                .width(36)
+                                .height(36)
+                                .content_fit(iced::ContentFit::Cover),
+                        )
+                        .padding(1)
+                        .style(boxed(Color::TRANSPARENT, k.control_edge, 1., 999.))
                         .into(),
-                };
-                // Always blue regardless of the active accent colour.
-                let (badge_fg, badge_bg, badge_edge) = if k.dark {
-                    (
-                        rgb(0x74b0ff),
-                        alpha(rgb(0x4a8cf0), 0.18),
-                        alpha(rgb(0x4a8cf0), 0.38),
-                    )
-                } else {
-                    (
-                        rgb(0x1f5fc4),
-                        alpha(rgb(0x2f6fd6), 0.12),
-                        alpha(rgb(0x2f6fd6), 0.30),
-                    )
-                };
-                let role_badge = container(strong("Maintainer", 11, badge_fg))
-                    .padding([2, 8])
-                    .style(boxed(badge_bg, badge_edge, 1., 999.));
-                let identity = column![
-                    row![strong("Solarian", 13, k.text), role_badge]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                    label("@SolarianDuck · github.com/SolarianDuck", 11, k.secondary),
-                ]
-                .spacing(2)
-                .width(Length::Fill);
-                let profile_btn = btn(
-                    k,
-                    Btn::Push,
-                    Some(Icon::ExternalLink),
-                    "GitHub",
-                    Some(Msg::OpenUrl("https://github.com/SolarianDuck")),
-                );
-                let thanks: El = if self.stack(110.) {
-                    column![
-                        row![avatar, identity]
+                        None => container(icon(Icon::Users, 16).color(k.secondary))
+                            .width(38)
+                            .height(38)
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill)
+                            .style(boxed(k.track, k.control_edge, 1., 999.))
+                            .into(),
+                    };
+                    let (badge_fg, badge_bg, badge_edge) = if always_blue {
+                        if k.dark {
+                            (
+                                rgb(0x74b0ff),
+                                alpha(rgb(0x4a8cf0), 0.18),
+                                alpha(rgb(0x4a8cf0), 0.38),
+                            )
+                        } else {
+                            (
+                                rgb(0x1f5fc4),
+                                alpha(rgb(0x2f6fd6), 0.12),
+                                alpha(rgb(0x2f6fd6), 0.30),
+                            )
+                        }
+                    } else if k.dark {
+                        (k.accent, alpha(k.accent, 0.18), alpha(k.accent, 0.38))
+                    } else {
+                        (k.accent, alpha(k.accent, 0.12), alpha(k.accent, 0.30))
+                    };
+                    let role_badge = container(strong("Maintainer", 11, badge_fg))
+                        .padding([2, 8])
+                        .style(boxed(badge_bg, badge_edge, 1., 999.));
+                    let identity = column![
+                        row![strong(name, 13, k.text), role_badge]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        label(subtitle, 11, k.secondary),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill);
+                    let profile_btn = btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::ExternalLink),
+                        "GitHub",
+                        Some(Msg::OpenUrl(url)),
+                    );
+                    if stack_thanks {
+                        column![
+                            row![avatar, identity]
+                                .spacing(12)
+                                .align_y(Alignment::Center)
+                                .width(Length::Fill),
+                            container(profile_btn).padding(pad(8., 0., 0., 0.)),
+                        ]
+                        .padding([10, 12])
+                        .width(Length::Fill)
+                        .into()
+                    } else {
+                        row![avatar, identity, profile_btn]
                             .spacing(12)
                             .align_y(Alignment::Center)
-                            .width(Length::Fill),
-                        container(profile_btn).padding(pad(8., 0., 0., 0.)),
-                    ]
-                    .padding([10, 12])
-                    .width(Length::Fill)
-                    .into()
-                } else {
-                    row![avatar, identity, profile_btn]
-                        .spacing(12)
-                        .align_y(Alignment::Center)
-                        .padding([10, 12])
-                        .into()
+                            .padding([10, 12])
+                            .into()
+                    }
                 };
+                let thanks = vec![
+                    maintainer(
+                        solarian_avatar(),
+                        "Solarian",
+                        "@SolarianDuck · github.com/SolarianDuck",
+                        "https://github.com/SolarianDuck",
+                        true,
+                    ),
+                    maintainer(
+                        mouad_avatar(),
+                        "Mouad Mennioui",
+                        "@mouad-suuu · github.com/mouad-suuu",
+                        "https://github.com/mouad-suuu",
+                        false,
+                    ),
+                ];
                 (
                     "General",
                     vec![
                         ("Look", look),
                         ("Updates", updates),
                         ("Help", help),
-                        ("Thanks to", vec![thanks]),
+                        ("Thanks to", thanks),
                     ],
                 )
             }

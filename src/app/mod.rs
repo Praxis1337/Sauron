@@ -257,6 +257,7 @@ impl App {
         let helper_status = helper
             .map(|path| format!("Using {}", path.display()))
             .unwrap_or_else(|e| e);
+        let show_welcome = !cfg!(test) && !c.welcome_seen;
         let mut app = Self {
             update_status: String::new(),
             update_busy: false,
@@ -336,9 +337,9 @@ impl App {
             last_alert: None,
             flash: None,
             review: [0; 3],
-            // For now it shows at every start (not in tests); later, only
-            // after an update.
-            welcome: (!cfg!(test)).then(welcome::Welcome::new),
+            // Shown once on first launch (not in tests), then remembered in
+            // settings.ini.
+            welcome: show_welcome.then(welcome::Welcome::new),
             areas: Default::default(),
             update_stage: Default::default(),
             last_check: None,

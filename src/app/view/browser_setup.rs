@@ -85,7 +85,7 @@ impl App {
             );
         }
         let story = |scene: story::Scene| -> El {
-            container(
+            container(crate::layers::clean_canvas(
                 iced::widget::canvas(story::Story {
                     scene,
                     t: self.t(),
@@ -93,7 +93,7 @@ impl App {
                 })
                 .width(Length::Fill)
                 .height(story::HEIGHT),
-            )
+            ))
             .style(boxed(k.window, k.separator, 0.5, 10.))
             .into()
         };

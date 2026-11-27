@@ -28,6 +28,10 @@ impl App {
                 }
             }
             Msg::WelcomeDone => {
+                if !self.c.welcome_seen {
+                    self.c.welcome_seen = true;
+                    self.save();
+                }
                 if let Some(w) = self.welcome.as_mut() {
                     if w.leaving.is_none() && !w.snapping {
                         // Snapshot the window first, then blur it out.

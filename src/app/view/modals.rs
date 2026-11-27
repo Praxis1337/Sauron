@@ -100,14 +100,16 @@ impl App {
     /// face check runs or has just finished.
     pub(super) fn halo_block<'a>(&self, k: Colors) -> Option<El<'a>> {
         let (kind, since, purpose) = self.halo?;
-        let ring = iced::widget::canvas(halo::Halo {
-            kind,
-            t: self.t(),
-            since: since.elapsed().as_secs_f32(),
-            k,
-        })
-        .width(halo::SIZE)
-        .height(halo::SIZE);
+        let ring = crate::layers::clean_canvas(
+            iced::widget::canvas(halo::Halo {
+                kind,
+                t: self.t(),
+                since: since.elapsed().as_secs_f32(),
+                k,
+            })
+            .width(halo::SIZE)
+            .height(halo::SIZE),
+        );
         let downloading = self.error.starts_with("Downloading");
         let (status, title, detail): (Option<(&str, Color)>, &str, String) = match kind {
             halo::Kind::Looking => (
