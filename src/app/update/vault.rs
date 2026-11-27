@@ -1,0 +1,718 @@
+#![allow(unused_imports)]
+use super::super::{
+    check_updates, halo, notify, off_runtime, off_runtime_result, on_window, prepare_banner,
+    running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
+    PhoneStep, Setup, Switch, UnlockHow,
+};
+use beaucold::{
+    cli::Tab,
+    config::{Config, ThemeMode},
+    procs::Sharer,
+    vault::{self, Mode, VaultOutcome},
+};
+use iced::Task;
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use zeroize::{Zeroize, Zeroizing};
+
+impl App {
+    pub(super) fn handle_vault(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::LockAll => {
+                if self.busy || self.update_busy {
+                    return Task::none();
+                }
+                self.refresh_vault();
+                if self.c.encrypt_dirs.is_empty() {
+                    self.tab = Tab::Vault;
+                    return self.update(Msg::BrowserGuide(None));
+                }
+                if self.needs_passphrase(Mode::Encrypt) {
+                    self.open(Modal::Pass(Mode::Encrypt));
+                    return Task::none();
+                }
+                if self.open_dirs.is_empty() {
+                    self.notice = "All protected items are already locked.".into();
+                    return Task::none();
+                }
+                let busy = vault::in_use(&self.p).unwrap_or_default();
+                if !busy.is_empty() {
+                    self.open(Modal::Pass(Mode::Encrypt));
+                    let names: Vec<String> = busy
+                        .iter()
+                        .map(|(folder, users)| {
+                            match beaucold::browsers::for_profile(&self.p.home_dir, folder) {
+                                Some(b) => b.name.to_string(),
+                                None => {
+                                    let mut programs: Vec<&str> =
+                                        users.iter().map(|(_, n)| n.as_str()).collect();
+                                    programs.dedup();
+                                    format!("{} (in {})", programs.join(", "), folder.display())
+                                }
+                            }
+                        })
+                        .collect();
+                    self.close_pids = busy
+                        .iter()
+                        .flat_map(|(_, users)| users.iter().map(|(pid, _)| *pid))
+                        .collect();
+                    self.error = format!(
+                        "Close {} first: it still has files open.",
+                        names.join(" and ")
+                    );
+                    return Task::none();
+                }
+                self.busy = true;
+                let p = self.p.clone();
+                let dirs = self.c.encrypt_dirs.clone();
+                let audit = self.audit.clone();
+                return Task::perform(
+                    off_runtime_result("lock all", move || {
+                        vault::execute(&p, Mode::Encrypt, &dirs, Zeroizing::default(), Some(&audit))
+                    }),
+                    Msg::Done,
+                );
+            }
+            Msg::LockItem(name, folders) => {
+                if self.busy || self.update_busy || folders.is_empty() {
+                    return Task::none();
+                }
+                self.busy = true;
+                let paths = self.p.clone();
+                return Task::perform(
+                    off_runtime_result("lock item", move || {
+                        for folder in &folders {
+                            vault::lock_folder(&paths, folder)?;
+                        }
+                        Ok(())
+                    }),
+                    move |res| Msg::ItemLocked(name.clone(), res),
+                );
+            }
+            Msg::ItemLocked(name, result) => {
+                self.busy = false;
+                self.refresh_vault();
+                let measure = self.refresh_browsers();
+                match result {
+                    Ok(()) => {
+                        let note = format!("{name} locked.");
+                        self.notice = note.clone();
+                        self.log("folder_locked", &note);
+                    }
+                    Err(e) if e == vault::STILL_OPEN => {
+                        self.notice = format!("Close {name} first: it still has files open.");
+                    }
+                    Err(e) => {
+                        self.notice = format!("Couldn't lock {name}: {e}");
+                    }
+                }
+                return measure;
+            }
+            Msg::OpenFolder(path) => {
+                return Task::perform(
+                    off_runtime_result("open folder", move || {
+                        let status = beaucold::tools::command("xdg-open")
+                            .arg(&path)
+                            .status()
+                            .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+                        if status.success() {
+                            Ok(())
+                        } else {
+                            Err(format!("Open {} in your file manager.", path.display()))
+                        }
+                    }),
+                    Msg::BackupOpened,
+                );
+            }
+            Msg::Path(s) => {
+                self.dir_error.clear();
+                self.dir = s;
+            }
+            Msg::ChooseFolder => {
+                if self.choosing_folder || self.busy {
+                    return Task::none();
+                }
+                self.choosing_folder = true;
+                self.dir_error.clear();
+                let home = self.p.home_dir.clone();
+                let job = move || crate::picker::choose_folder(&home);
+                return Task::perform(off_runtime_result("folder picker", job), Msg::FolderChosen);
+            }
+            Msg::FolderChosen(result) => {
+                self.choosing_folder = false;
+                match result {
+                    // Adding checks the folder exactly as a typed path is checked.
+                    Ok(Some(path)) => {
+                        self.dir = path;
+                        return self.update(Msg::Add);
+                    }
+                    Ok(None) => (),
+                    Err(e) => self.dir_error = e,
+                }
+            }
+            Msg::Add => match vault::add_path(&self.p, &self.dir, &self.c.encrypt_dirs) {
+                Ok(p) => {
+                    self.c.encrypt_dirs.push(p);
+                    self.dir.clear();
+                    self.dir_error.clear();
+                    self.save()
+                }
+                Err(e) => self.dir_error = e,
+            },
+            Msg::Remove(i) => {
+                if let Some(path) = self.c.encrypt_dirs.get(i) {
+                    if vault::managed(&self.p, path) {
+                        self.open(Modal::RemoveEncryption(path.clone()));
+                    } else if self.count == Ok(0) {
+                        self.c.encrypt_dirs.remove(i);
+                        self.save();
+                    }
+                }
+            }
+            Msg::ReviewBackup(dir) => {
+                if let Some(path) = vault::retained_backup(&self.p, &dir) {
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let status = beaucold::tools::command("xdg-open")
+                                    .arg(&path)
+                                    .status()
+                                    .map_err(|e| {
+                                        format!("Could not open {}: {e}", path.display())
+                                    })?;
+                                if status.success() {
+                                    Ok(())
+                                } else {
+                                    Err(format!("Open {} in your file manager.", path.display()))
+                                }
+                            })
+                            .await
+                            .map_err(|e| e.to_string())?
+                        },
+                        Msg::BackupOpened,
+                    );
+                }
+                self.notice = "The original backup is no longer at the recorded path.".into();
+            }
+            Msg::DeleteBackup(dir) => {
+                if vault::retained_backup(&self.p, &dir).is_some() {
+                    self.open(Modal::DeleteBackup(dir));
+                } else {
+                    self.notice = "The original backup is no longer at the recorded path.".into();
+                }
+            }
+            Msg::ClearFolderAsk(path) => {
+                let count = vault::occupied_entries(&path);
+                self.error.clear();
+                self.open(Modal::ClearFolder(path, count));
+            }
+            Msg::FolderCleared(path, result) => {
+                self.busy = false;
+                match result {
+                    Ok(count) => {
+                        self.notice = format!(
+                            "Deleted {count} item{} from {}. You can unlock it now.",
+                            if count == 1 { "" } else { "s" },
+                            path.display()
+                        );
+                        self.open(Modal::Pass(Mode::Decrypt));
+                    }
+                    Err(error) => self.error = error,
+                }
+            }
+            Msg::BackupDeleted(result) => {
+                self.busy = false;
+                match result {
+                    Ok(message) => {
+                        self.notice = message;
+                        self.next();
+                    }
+                    Err(error) => self.error = error,
+                }
+            }
+            Msg::BackupOpened(result) => {
+                if let Err(error) = result {
+                    self.notice = error;
+                }
+            }
+            Msg::EncryptionRemoved(path, result) => {
+                self.busy = false;
+                self.refresh_vault();
+                self.sync_launchers();
+                let measure = self.refresh_browsers();
+                match result {
+                    Ok(message) => {
+                        self.c.encrypt_dirs.retain(|dir| dir != &path);
+                        self.notice = message;
+                        self.next();
+                    }
+                    Err(error) => {
+                        self.error = error;
+                    }
+                }
+                return measure;
+            }
+            Msg::Open(m) => self.open(Modal::Pass(m)),
+            // Wipe each previous value: assigning drops the old text unwiped.
+            Msg::Pass(s) => {
+                self.pass.zeroize();
+                *self.pass = s;
+            }
+            Msg::Again(s) => {
+                self.again.zeroize();
+                *self.again = s;
+            }
+            Msg::ChangePassword => self.open(Modal::ChangePassword),
+            Msg::CurrentPassword(value) => {
+                self.current_password.zeroize();
+                *self.current_password = value;
+            }
+            Msg::PasswordChanged(result) => {
+                self.busy = false;
+                match result {
+                    Ok(()) => {
+                        self.notice = "Directory password changed.".into();
+                        // The phone's record holds the old password: it
+                        // can't be updated without the phone, so it goes.
+                        if self.phone_enrolled
+                            && vault::phone::forget_after_password_change(&self.p).is_ok()
+                        {
+                            self.phone_enrolled = false;
+                            self.notice.push_str(
+                                " Phone unlock was turned off: set it up again in Settings.",
+                            );
+                        }
+                        self.next();
+                    }
+                    Err(e) => self.error = e,
+                }
+            }
+            Msg::RemoveAllPrompt => {
+                if !self.busy {
+                    self.open(Modal::RemoveAll);
+                }
+            }
+            Msg::ErasePrompt => {
+                if !self.busy {
+                    self.erase_confirm.clear();
+                    self.open(Modal::EraseVault);
+                }
+            }
+            Msg::EraseText(v) => self.erase_confirm = v,
+            Msg::Reset(result) => {
+                self.busy = false;
+                self.refresh_vault();
+                // Both operations rewrite the folder list on disk, even when they stop part-way.
+                if let Ok(saved) = Config::load(&self.p) {
+                    self.c.encrypt_dirs = saved.encrypt_dirs;
+                }
+                // Browsers that were protected open as installed again.
+                self.sync_launchers();
+                let measure = self.refresh_browsers();
+                match result {
+                    Ok(message) => {
+                        self.log("vault_reset", &message);
+                        self.notice = message;
+                        self.erase_confirm.clear();
+                        self.next();
+                    }
+                    Err(error) => {
+                        self.log("vault_error", &error);
+                        self.error = error;
+                    }
+                }
+                return measure;
+            }
+            Msg::Confirm => {
+                if self.update_busy {
+                    return Task::none();
+                }
+                if matches!(self.modal, Some(Modal::RemoveAll)) && !self.busy {
+                    if self.pass.is_empty() {
+                        self.error = "Enter your folder password.".into();
+                        return Task::none();
+                    }
+                    self.busy = true;
+                    self.error.clear();
+                    let paths = self.p.clone();
+                    let pass = std::mem::take(&mut self.pass);
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || vault::remove_all(&paths, &pass))
+                                .await
+                                .map_err(|e| e.to_string())?
+                        },
+                        Msg::Reset,
+                    );
+                }
+                if matches!(self.modal, Some(Modal::EraseVault)) && !self.busy {
+                    if self.erase_confirm.trim() != "ERASE" {
+                        self.error = "Type ERASE in capitals to confirm.".into();
+                        return Task::none();
+                    }
+                    self.busy = true;
+                    self.error.clear();
+                    let paths = self.p.clone();
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || vault::erase(&paths))
+                                .await
+                                .map_err(|e| e.to_string())?
+                        },
+                        Msg::Reset,
+                    );
+                }
+                if matches!(self.modal, Some(Modal::PhoneSetup(PhoneStep::Password))) && !self.busy
+                {
+                    if !self.has_encrypted_folders() {
+                        self.error =
+                            "Set up encrypted folders first: phone unlock opens them.".into();
+                        return Task::none();
+                    }
+                    if self.pass.is_empty() {
+                        self.error = "Enter your folder password.".into();
+                        return Task::none();
+                    }
+                    match vault::phone::new_salt() {
+                        Ok(salt) => {
+                            self.error.clear();
+                            let user = self.user_name.clone();
+                            self.start_phone(beaucold::phone::Job::Pair { salt, user }, None, salt);
+                        }
+                        Err(e) => self.error = e,
+                    }
+                    return Task::none();
+                }
+                if matches!(self.modal, Some(Modal::PhoneForget)) && !self.busy {
+                    if self.has_encrypted_folders() && self.pass.is_empty() {
+                        self.error = "Enter your folder password to turn phone unlock off.".into();
+                        return Task::none();
+                    }
+                    self.busy = true;
+                    self.error.clear();
+                    let pass = std::mem::take(&mut self.pass);
+                    let paths = self.p.clone();
+                    return Task::perform(
+                        off_runtime_result("phone forget", move || {
+                            vault::phone::forget(&paths, &pass)
+                        }),
+                        Msg::PhoneForgotten,
+                    );
+                }
+                if matches!(self.modal, Some(Modal::ForgetFace)) && !self.busy {
+                    if self.has_encrypted_folders() && self.pass.is_empty() {
+                        self.error = "Enter your folder password to forget your face.".into();
+                        return Task::none();
+                    }
+                    self.busy = true;
+                    self.error.clear();
+                    let pass = std::mem::take(&mut self.pass);
+                    let paths = self.p.clone();
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                vault::face::forget_face(&paths, &pass)
+                            })
+                            .await
+                            .map_err(|e| e.to_string())?
+                        },
+                        Msg::FaceProfileChanged,
+                    );
+                }
+                if matches!(
+                    self.modal,
+                    Some(Modal::FaceSettings | Modal::FaceSetup(Setup::Password))
+                ) {
+                    if !self.face_enrolled {
+                        self.error = "Choose Enroll face first.".into();
+                        return Task::none();
+                    }
+                    if self.busy {
+                        return Task::none();
+                    }
+                    if self.pass.is_empty() {
+                        self.error = "Enter your current directory password.".into();
+                        return Task::none();
+                    }
+                    let paths = self.p.clone();
+                    let pass = std::mem::take(&mut self.pass);
+                    self.busy = true;
+                    self.error = self.camera_prompt("Look at your infrared camera.");
+                    self.set_halo(halo::Kind::Looking, FaceCheck::Enable);
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || vault::face::enable(&paths, &pass))
+                                .await
+                                .map_err(|e| e.to_string())?
+                                .map(|_| "Face unlock enabled.".into())
+                        },
+                        Msg::FaceConfigured,
+                    );
+                }
+                if matches!(self.modal, Some(Modal::DetailedLog)) {
+                    if self.busy || self.log_report.is_some() {
+                        return Task::none();
+                    }
+                    if !self.has_encrypted_folders() {
+                        return self.update(Msg::LogSetUpVault);
+                    }
+                    if self.pass.is_empty() {
+                        self.error = "Enter your folder password.".into();
+                        return Task::none();
+                    }
+                    let paths = self.p.clone();
+                    let pass = std::mem::take(&mut self.pass);
+                    self.busy = true;
+                    self.error.clear();
+                    return Task::perform(
+                        off_runtime_result("detailed log", move || {
+                            beaucold::vault::log::show(&paths, &pass)
+                        }),
+                        Msg::LogShown,
+                    );
+                }
+                if let Some(Modal::ClearFolder(path, _)) = &self.modal {
+                    if self.busy {
+                        return Task::none();
+                    }
+                    let path = path.clone();
+                    let paths = self.p.clone();
+                    self.busy = true;
+                    self.error.clear();
+                    // Every check runs again now, just before deleting.
+                    return Task::perform(
+                        async move {
+                            let shown = path.clone();
+                            let result = tokio::task::spawn_blocking(move || {
+                                vault::clear_locked_folder(&paths, &path)
+                            })
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|r| r);
+                            (shown, result)
+                        },
+                        |(path, result)| Msg::FolderCleared(path, result),
+                    );
+                }
+                if let Some(Modal::DeleteBackup(path)) = &self.modal {
+                    if self.busy {
+                        return Task::none();
+                    }
+                    if self.pass.is_empty() {
+                        self.error = "Enter your current folder password.".into();
+                        return Task::none();
+                    }
+                    let path = path.clone();
+                    let paths = self.p.clone();
+                    let pass = std::mem::take(&mut self.pass);
+                    self.busy = true;
+                    self.error.clear();
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                vault::delete_backup(&paths, &path, &pass)
+                            })
+                            .await
+                            .map_err(|e| e.to_string())?
+                        },
+                        Msg::BackupDeleted,
+                    );
+                }
+                if let Some(Modal::RemoveEncryption(path)) = &self.modal {
+                    if self.busy {
+                        return Task::none();
+                    }
+                    if self.pass.is_empty() {
+                        self.error = "Enter your current directory password.".into();
+                        return Task::none();
+                    }
+                    let path = path.clone();
+                    let paths = self.p.clone();
+                    let pass = std::mem::take(&mut self.pass);
+                    self.busy = true;
+                    self.error.clear();
+                    return Task::perform(
+                        async move {
+                            let selected = path.clone();
+                            let result = tokio::task::spawn_blocking(move || {
+                                vault::remove_encryption(&paths, &selected, &pass)
+                            })
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|r| r);
+                            (path, result)
+                        },
+                        |(path, result)| Msg::EncryptionRemoved(path, result),
+                    );
+                }
+                if matches!(self.modal, Some(Modal::ChangePassword)) && !self.busy {
+                    if self.current_password.is_empty()
+                        || self.pass.is_empty()
+                        || self.pass != self.again
+                    {
+                        self.error =
+                            "Enter the current password and confirm the new password.".into();
+                        return Task::none();
+                    }
+                    self.busy = true;
+                    let paths = self.p.clone();
+                    let old = std::mem::take(&mut self.current_password);
+                    let new = std::mem::take(&mut self.pass);
+                    self.again.zeroize();
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                vault::change_password(&paths, &old, &new)
+                            })
+                            .await
+                            .map_err(|e| e.to_string())?
+                        },
+                        Msg::PasswordChanged,
+                    );
+                }
+                if let Some(Modal::Pass(mode)) = self.modal {
+                    if self.busy {
+                        return Task::none();
+                    }
+                    // Programs with files open in a folder keep it from locking:
+                    // say which, and offer to close them.
+                    if mode == Mode::Encrypt && !self.open_dirs.is_empty() {
+                        let busy = vault::in_use(&self.p).unwrap_or_default();
+                        if !busy.is_empty() {
+                            let names: Vec<String> = busy
+                                .iter()
+                                .map(|(folder, users)| {
+                                    match beaucold::browsers::for_profile(&self.p.home_dir, folder)
+                                    {
+                                        Some(b) => b.name.to_string(),
+                                        None => {
+                                            let mut programs: Vec<&str> =
+                                                users.iter().map(|(_, n)| n.as_str()).collect();
+                                            programs.dedup();
+                                            format!(
+                                                "{} (in {})",
+                                                programs.join(", "),
+                                                folder.display()
+                                            )
+                                        }
+                                    }
+                                })
+                                .collect();
+                            self.close_pids = busy
+                                .iter()
+                                .flat_map(|(_, users)| users.iter().map(|(pid, _)| *pid))
+                                .collect();
+                            self.error = format!(
+                                "Close {} first: it still has files open.",
+                                names.join(" and ")
+                            );
+                            return Task::none();
+                        }
+                    }
+                    if mode == Mode::Encrypt && self.c.encrypt_dirs.is_empty() {
+                        self.error = "Add a directory before confirming.".into();
+                        return Task::none();
+                    }
+                    let needs_pass = self.needs_passphrase(mode);
+                    let allow_no_backup = self.no_backup_asked && mode == Mode::Encrypt;
+                    if needs_pass && self.pass.is_empty() {
+                        self.error = "Enter a passphrase.".into()
+                    } else if needs_pass && !mode.decrypting() && self.pass != self.again {
+                        self.error = "The passphrases do not match.".into()
+                    } else if allow_no_backup && self.erase_confirm.trim() != "DELETE" {
+                        self.error = "Type DELETE to encrypt without a backup.".into()
+                    } else {
+                        self.erase_confirm.clear();
+                        self.busy = true;
+                        if mode.decrypting() && self.unlock_pending_how.is_none() {
+                            self.unlock_pending_how = Some(UnlockHow::Password);
+                        }
+                        self.error.clear();
+                        let p = self.p.clone();
+                        let dirs = self.c.encrypt_dirs.clone();
+                        let pass = std::mem::take(&mut self.pass);
+                        let audit = self.audit.clone();
+                        self.again.zeroize();
+                        return Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    vault::execute_with(
+                                        &p,
+                                        mode,
+                                        &dirs,
+                                        pass,
+                                        Some(&audit),
+                                        allow_no_backup,
+                                    )
+                                })
+                                .await
+                                .map_err(|e| e.to_string())?
+                            },
+                            Msg::Done,
+                        );
+                    }
+                }
+            }
+            Msg::Done(result) => {
+                self.busy = false;
+                let attempted_how = self.unlock_pending_how.take();
+                self.refresh_vault();
+                self.sync_launchers();
+                let measure = self.refresh_browsers();
+                match result {
+                    Ok(outcome) => {
+                        let mut launch_error = None;
+                        if outcome.decrypted {
+                            self.last_opened_how = attempted_how.or(Some(UnlockHow::Password));
+                            if let Some((id, args)) = self.pending_browser.take() {
+                                if let Some(b) =
+                                    beaucold::browsers::BROWSERS.iter().find(|b| b.id == id)
+                                {
+                                    launch_error = b.launch(&self.p.home_dir, &args).err();
+                                }
+                            }
+                        }
+                        if outcome.encrypted && !outcome.warnings.is_empty() {
+                            self.tab = Tab::Vault;
+                        }
+                        self.notice = if outcome.warnings.is_empty() {
+                            "Directory operation completed.".into()
+                        } else {
+                            outcome.warnings.join(" | ")
+                        };
+                        // Shown rather than covered by the line above.
+                        if let Some(e) = launch_error {
+                            self.notice = e;
+                        }
+                        self.next();
+                        // A browser asked for while something else was
+                        // running: ask for the password for it now.
+                        if !outcome.decrypted && self.modal.is_none() {
+                            if let Some((id, _)) = &self.pending_browser {
+                                let name = beaucold::browsers::BROWSERS
+                                    .iter()
+                                    .find(|b| b.id == *id)
+                                    .map_or("the browser", |b| b.name);
+                                self.notice = format!("Unlock to open {name}.");
+                                self.open(Modal::Pass(Mode::Decrypt));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.log("vault_error", &e);
+                        // Ask for a typed DELETE before going on without a backup.
+                        self.no_backup_asked = e == vault::NO_BACKUP;
+                        self.error = e;
+                        self.halo_failed();
+                    }
+                }
+                return measure;
+            }
+            _ => unreachable!(),
+        }
+        Task::none()
+    }
+}

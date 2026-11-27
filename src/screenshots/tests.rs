@@ -1,0 +1,276 @@
+use super::*;
+use std::{fs, path::Path};
+
+/// A request as a client sends it; `swapped` for a client whose byte
+/// order is the opposite of this machine's.
+fn sent(opcode: u8, minor: u8, drawable: u32, w: u16, h: u16, swapped: bool) -> Vec<u8> {
+    let s16 = |v: u16| if swapped { v.swap_bytes() } else { v }.to_ne_bytes();
+    let s32 = |v: u32| if swapped { v.swap_bytes() } else { v }.to_ne_bytes();
+    let mut r = vec![opcode, minor];
+    r.extend_from_slice(&s16(5)); // 5 units = 20 bytes
+    r.extend_from_slice(&s32(drawable));
+    r.extend_from_slice(&[0; 4]); // x, y
+    r.extend_from_slice(&s16(w));
+    r.extend_from_slice(&s16(h));
+    r.extend_from_slice(&s32(u32::MAX));
+    r
+}
+
+fn request(opcode: u8, minor: u8, drawable: u32, w: u16, h: u16) -> Vec<u8> {
+    sent(opcode, minor, drawable, w, h, false)
+}
+
+#[test]
+fn finds_core_and_shm_screen_reads() {
+    let mut data = request(GET_IMAGE, 2, 0x1e5, 1920, 1080);
+    data.extend(request(130, SHM_GET_IMAGE, 0x1e5, 800, 600));
+    data.extend(request(130, 3, 0x1e5, 10, 10)); // ShmPutImage: not a read
+    let shm = Majors {
+        shm: Some(130),
+        ..Majors::default()
+    };
+    assert_eq!(
+        image_reads(&data, false, shm),
+        [
+            Read {
+                drawable: 0x1e5,
+                width: 1920,
+                height: 1080
+            },
+            Read {
+                drawable: 0x1e5,
+                width: 800,
+                height: 600
+            },
+        ]
+    );
+    // Without MIT-SHM only the core request counts.
+    assert_eq!(image_reads(&data, false, Majors::default()).len(), 1);
+    // Truncated or nonsense data is ignored rather than misread.
+    assert!(image_reads(&data[..10], false, shm).is_empty());
+    assert!(image_reads(&[GET_IMAGE, 0, 0, 0], false, Majors::default()).is_empty());
+}
+
+/// A request with 32-bit `words` after its 4-byte header.
+fn raw(opcode: u8, minor: u8, words: &[u32]) -> Vec<u8> {
+    let mut r = vec![opcode, minor];
+    r.extend_from_slice(&(1 + words.len() as u16).to_ne_bytes());
+    for w in words {
+        r.extend_from_slice(&w.to_ne_bytes());
+    }
+    r
+}
+
+#[test]
+fn finds_copies_and_window_captures() {
+    let majors = Majors {
+        shm: Some(130),
+        composite: Some(142),
+        render: Some(139),
+    };
+    // CopyArea src=0x600001 dst=0x400002 gc, src x/y, dst x/y, 640x480.
+    let copy = raw(
+        COPY_AREA,
+        0,
+        &[
+            0x600001,
+            0x400002,
+            0x400003,
+            0,
+            0,
+            u32::from_ne_bytes({
+                let mut b = [0; 4];
+                b[..2].copy_from_slice(&640u16.to_ne_bytes());
+                b[2..].copy_from_slice(&480u16.to_ne_bytes());
+                b
+            }),
+        ],
+    );
+    let mut data = copy.clone();
+    data.extend(raw(
+        COPY_PLANE,
+        0,
+        &[0x600001, 0x400002, 0x400003, 0, 0, 0, 1],
+    ));
+    data.extend(raw(142, NAME_WINDOW_PIXMAP, &[0x600001, 0x400004]));
+    data.extend(raw(142, 7, &[0x600001])); // another Composite request
+    data.extend(raw(139, CREATE_PICTURE, &[0x400005, 0x600001, 0x21, 0]));
+    data.extend(raw(139, 8, &[0, 0, 0, 0])); // a RENDER drawing request
+    let reads = image_reads(&data, false, majors);
+    assert_eq!(reads.len(), 4, "{reads:?}");
+    assert!(reads.iter().all(|r| r.drawable == 0x600001), "{reads:?}");
+    assert_eq!((reads[0].width, reads[0].height), (640, 480));
+    // Without the extensions only the core copies count.
+    assert_eq!(image_reads(&data, false, Majors::default()).len(), 2);
+}
+
+#[test]
+fn only_other_programs_pixels_count() {
+    let mask = 0x001f_ffff;
+    let reader = 0x0060_0000;
+    // Its own windows and pixmaps are its own business.
+    assert!(!foreign(0x0060_0001, reader, mask));
+    assert!(!foreign(0x0060_1234, reader, mask));
+    // The root window (made by the server) and another program's window aren't.
+    assert!(foreign(0x0000_03d6, reader, mask));
+    assert!(foreign(0x0480_000b, reader, mask));
+}
+
+#[test]
+fn reads_byte_swapped_clients() {
+    let r = sent(GET_IMAGE, 2, 0x1e5, 1920, 1080, true);
+    assert_eq!(
+        image_reads(&r, true, Majors::default()),
+        [Read {
+            drawable: 0x1e5,
+            width: 1920,
+            height: 1080
+        }]
+    );
+}
+
+#[test]
+fn one_alert_per_capture_not_per_frame() {
+    let t = Instant::now();
+    let mut throttle = Throttle::default();
+    assert!(throttle.fresh(7, t));
+    // A VNC server or screen share reading every frame stays one alert.
+    for i in 1..100 {
+        assert!(!throttle.fresh(7, t + Duration::from_millis(33 * i)));
+    }
+    // Another program is its own capture.
+    assert!(throttle.fresh(8, t + Duration::from_secs(1)));
+    // After a quiet spell, a new screenshot alerts again.
+    assert!(throttle.fresh(7, t + Duration::from_secs(20)));
+    // A program that quits hands its id to the next one: that's new too.
+    throttle.forget(7);
+    assert!(throttle.fresh(7, t + Duration::from_secs(21)));
+}
+
+/// Take screenshots while this runs to check detection on real hardware:
+/// `cargo test --lib live_screenshot_watch -- --ignored --nocapture`
+#[test]
+#[ignore = "watches this machine's X display"]
+fn live_screenshot_watch() {
+    let watcher = watch(|event| println!("{event:?}")).unwrap();
+    std::thread::sleep(Duration::from_secs(
+        std::env::var("BC_WATCH_SECS").map_or(20, |s| s.parse().unwrap()),
+    ));
+    drop(watcher);
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn the_portal_relay_is_not_a_second_screenshot() {
+    let shell = Some("org.gnome.Shell.Screenshot");
+    let portal = Path::new("/usr/libexec/xdg-desktop-portal-gnome");
+    assert!(!reportable_caller(Some(portal), shell));
+    // A program that renamed itself is still a different program file.
+    assert!(reportable_caller(
+        Some(Path::new("/tmp/xdg-desktop-portal-gnome")),
+        shell
+    ));
+    assert!(reportable_caller(
+        Some(Path::new("/usr/bin/python3")),
+        shell
+    ));
+    assert!(reportable_caller(None, shell));
+    // Only its relay to GNOME Shell is skipped, not portal calls it makes.
+    assert!(reportable_caller(
+        Some(portal),
+        Some("org.freedesktop.portal.Screenshot")
+    ));
+    for rule in SCREENSHOT_CALLS {
+        assert!(zbus::MatchRule::try_from(rule).is_ok(), "{rule}");
+    }
+}
+
+/// Ask GNOME for screenshots while this runs:
+/// `cargo test --lib live_dbus_watch -- --ignored --nocapture`
+#[test]
+#[ignore = "watches this machine's session bus"]
+fn live_dbus_watch() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let secs = std::env::var("BC_WATCH_SECS").map_or(20, |s| s.parse().unwrap());
+    runtime.block_on(async {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(secs),
+            watch_dbus(|event| println!("{event:?}")),
+        )
+        .await;
+    });
+}
+
+/// Take a screenshot with PrintScreen while this runs:
+/// `cargo test --lib live_saved_watch -- --ignored --nocapture`
+#[test]
+#[ignore = "watches this account's Pictures and Videos folders"]
+fn live_saved_watch() {
+    let secs: u64 = std::env::var("BC_WATCH_SECS").map_or(30, |s| s.parse().unwrap());
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let start = Instant::now();
+    let watcher = watch_saved(&home, move |event| {
+        println!("{:5.2}s {event:?}", start.elapsed().as_secs_f32())
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_secs(secs));
+    drop(watcher);
+}
+
+#[test]
+fn recognises_gnomes_screenshots_and_recordings() {
+    assert_eq!(
+        gnome_capture("Screenshot from 2026-11-21 20-10-03.png"),
+        Some(false)
+    );
+    assert_eq!(gnome_capture("Screenshot_20261121_201003.png"), Some(false));
+    assert_eq!(
+        gnome_capture("Screencast from 2026-11-21 20-10-03.webm"),
+        Some(true)
+    );
+    assert_eq!(gnome_capture("holiday.jpg"), None);
+    assert_eq!(gnome_capture(".Screenshot-tmp"), None);
+    let home = std::env::temp_dir().join(format!("bc-dirs-{}", std::process::id()));
+    fs::create_dir_all(home.join(".config")).unwrap();
+    fs::write(
+        home.join(".config/user-dirs.dirs"),
+        "XDG_PICTURES_DIR=\"$HOME/Bilder\"\n",
+    )
+    .unwrap();
+    let folders = capture_folders(&home);
+    assert_eq!(folders[0], home.join("Bilder/Screenshots"));
+    assert_eq!(folders[2], home.join("Videos/Screencasts"), "fallback");
+    fs::remove_dir_all(&home).unwrap();
+    let saved = Saved {
+        path: "/h/Pictures/Screenshots/Screenshot from x.png".into(),
+        recording: false,
+    };
+    assert!(saved
+        .detail()
+        .contains("saved as Screenshot from x.png. That is the PrintScreen key"));
+    let recording = Saved {
+        path: "/h/Videos/Screencasts/Screencast from x.webm".into(),
+        recording: true,
+    };
+    assert!(recording
+        .detail()
+        .contains("screen recorder (Ctrl+Shift+Alt+R)"));
+}
+
+#[test]
+fn describes_the_program() {
+    let shot = Shot {
+        pid: Some(42),
+        uid: Some(1000),
+        program: "xwd".into(),
+        width: 1920,
+        height: 1080,
+    };
+    assert_eq!(
+        shot.detail(),
+        "xwd took a picture of your screen (pid 42, uid 1000)"
+    );
+}

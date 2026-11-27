@@ -1,0 +1,327 @@
+#![allow(unused_imports)]
+use super::super::{
+    check_updates, halo, notify, off_runtime, off_runtime_result, on_window, prepare_banner,
+    running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
+    PhoneStep, Setup, Switch, UnlockHow,
+};
+use beaucold::{
+    cli::Tab,
+    config::ThemeMode,
+    procs::Sharer,
+    vault::{self, Mode, VaultOutcome},
+};
+use iced::Task;
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use zeroize::{Zeroize, Zeroizing};
+
+impl App {
+    pub(super) fn handle_browsers(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::GuideAddTyped => {
+                if self.busy || self.dir.trim().is_empty() {
+                    return Task::none();
+                }
+                let mut taken = self.c.encrypt_dirs.clone();
+                taken.extend(self.guide_profiles());
+                taken.extend(self.guide_folders.iter().cloned());
+                match vault::add_path(&self.p, &self.dir, &taken) {
+                    Ok(folder) => {
+                        self.guide_folders.push(folder);
+                        self.dir.clear();
+                        self.dir_error.clear();
+                        self.error.clear();
+                    }
+                    Err(e) => self.error = e,
+                }
+            }
+            Msg::OpenBrowser(id, args) => {
+                let Some(browser) = beaucold::browsers::BROWSERS.iter().find(|b| b.id == id) else {
+                    return Task::none();
+                };
+                self.refresh_vault();
+                // Its data: the whole profile, or parts of it encrypted by hand.
+                let folders = match vault::browser_folders(&self.p, browser) {
+                    Ok(folders) => folders,
+                    Err(e) => {
+                        self.notice = format!(
+                            "{} wasn't opened: your encrypted folders can't be read ({e}).",
+                            browser.name
+                        );
+                        return Task::none();
+                    }
+                };
+                if folders.iter().all(|f| self.open_dirs.contains(f)) {
+                    if let Err(e) = browser.launch(&self.p.home_dir, &args) {
+                        self.notice = e;
+                    }
+                    return Task::none();
+                }
+                // Locked: unlock first, then it opens by itself.
+                self.pending_browser = Some((id, args));
+                self.focused = true;
+                if !self.busy {
+                    self.open(Modal::Pass(Mode::Decrypt));
+                    self.notice = format!("Unlock to open {}.", browser.name);
+                }
+                return Task::batch([
+                    on_window(move |id| iced::window::minimize(id, false)),
+                    on_window(iced::window::gain_focus),
+                ]);
+            }
+            Msg::CloseUsers => {
+                beaucold::browsers::close(&std::mem::take(&mut self.close_pids));
+                self.error = "Closing them… Press Lock again in a moment.".into();
+            }
+            Msg::BrowserClosed(path) => {
+                if !self.open_dirs.contains(&path) {
+                    return Task::none();
+                }
+                // Busy with something else: try again shortly, never drop it.
+                if self.busy {
+                    return Task::perform(tokio::time::sleep(Duration::from_secs(2)), move |_| {
+                        Msg::BrowserClosed(path.clone())
+                    });
+                }
+                let paths = self.p.clone();
+                let folder = path.clone();
+                return Task::perform(
+                    off_runtime_result("lock browser", move || vault::lock_folder(&paths, &folder)),
+                    move |result| Msg::BrowserLocked(path.clone(), result),
+                );
+            }
+            // Opened again before it was locked: it stays open, and is
+            // locked when it closes next.
+            Msg::BrowserLocked(_, Err(e)) if e == vault::STILL_OPEN => self.refresh_vault(),
+            Msg::BrowserLocked(path, result) => {
+                self.refresh_vault();
+                let name = beaucold::browsers::for_profile(&self.p.home_dir, &path)
+                    .map_or("The browser", |b| b.name);
+                let note = match result {
+                    Ok(()) => {
+                        format!("{name} closed, so its data is locked again and its cache cleared.")
+                    }
+                    Err(e) => format!("{name} closed, but its data couldn't be locked: {e}"),
+                };
+                self.entry(note.clone());
+                self.log("browser_locked", &note);
+            }
+            Msg::ProtectBrowser(id) => return self.update(Msg::BrowserGuide(Some(id))),
+            Msg::BrowsersMeasured(found) => self.browsers = found,
+            Msg::BrowserGuide(picked) => {
+                let measure = self.refresh_browsers();
+                self.refresh_vault();
+                self.guide_picked = picked.into_iter().collect();
+                self.guide_folders.clear();
+                self.guide_plan = None;
+                self.guide_notes.clear();
+                // The explanation the first time; once the setup was finished,
+                // straight to choosing.
+                self.open(Modal::BrowserSetup(if self.c.browser_intro_seen {
+                    Guide::Choose
+                } else {
+                    Guide::Vault
+                }));
+                return measure;
+            }
+            Msg::GuideChooseFolder => {
+                if self.choosing_folder || self.busy {
+                    return Task::none();
+                }
+                self.choosing_folder = true;
+                self.error.clear();
+                let home = self.p.home_dir.clone();
+                return Task::perform(
+                    off_runtime_result("folder picker", move || {
+                        crate::picker::choose_folder(&home)
+                    }),
+                    Msg::GuideFolderChosen,
+                );
+            }
+            Msg::GuideFolderChosen(result) => {
+                self.choosing_folder = false;
+                match result {
+                    // Checked as any added folder is, against everything chosen so far.
+                    Ok(Some(path)) => {
+                        let mut taken = self.c.encrypt_dirs.clone();
+                        taken.extend(self.guide_profiles());
+                        taken.extend(self.guide_folders.iter().cloned());
+                        match vault::add_path(&self.p, &path, &taken) {
+                            Ok(folder) => self.guide_folders.push(folder),
+                            Err(e) => self.error = e,
+                        }
+                    }
+                    Ok(None) => (),
+                    Err(e) => self.error = e,
+                }
+            }
+            Msg::GuideDropFolder(i) => {
+                if i < self.guide_folders.len() {
+                    self.guide_folders.remove(i);
+                }
+            }
+            Msg::GuidePick(id, on) => {
+                self.flipped = Some((id.to_string(), Instant::now()));
+                if on {
+                    self.guide_picked.insert(id);
+                } else {
+                    self.guide_picked.remove(id);
+                }
+            }
+            Msg::GuideChecked(plan, open) => {
+                if matches!(self.modal, Some(Modal::BrowserSetup(Guide::Check))) {
+                    self.guide_plan = Some(plan);
+                    self.guide_open = open;
+                }
+            }
+            Msg::GuideRecheck => return self.guide_recheck(),
+            Msg::GuideRunning(open) => {
+                self.guide_open = open;
+                if self.guide_open.is_empty() && self.error.starts_with("Clos") {
+                    self.error.clear();
+                }
+            }
+            Msg::GuideCloseBrowsers => {
+                // Looked up again now, so only the browsers running at this
+                // moment are asked to close.
+                let picked: Vec<_> = self.guide_browsers().collect();
+                for (_, pids) in running_browsers(&self.p.home_dir, &picked) {
+                    beaucold::browsers::close(&pids);
+                }
+                self.error = "Closing them…".into();
+                return self.guide_recheck();
+            }
+            Msg::GuideBack => {
+                if let Some(Modal::BrowserSetup(step)) = self.modal {
+                    let back = match step {
+                        Guide::Browsers => Guide::Vault,
+                        Guide::Choose => Guide::Browsers,
+                        Guide::Check => Guide::Choose,
+                        Guide::Password => Guide::Check,
+                        other => other,
+                    };
+                    self.error.clear();
+                    self.modal = Some(Modal::BrowserSetup(back));
+                }
+            }
+            Msg::GuideNext => {
+                let Some(Modal::BrowserSetup(step)) = self.modal else {
+                    return Task::none();
+                };
+                if self.busy {
+                    return Task::none();
+                }
+                self.error.clear();
+                let next = match step {
+                    Guide::Vault => Guide::Browsers,
+                    Guide::Browsers => Guide::Choose,
+                    Guide::Choose => {
+                        if self.guide_picked.is_empty() && self.guide_folders.is_empty() {
+                            return Task::none();
+                        }
+                        // Sizing folders and looking through running
+                        // programs takes a while: in the background.
+                        self.guide_plan = None;
+                        self.guide_open.clear();
+                        self.modal = Some(Modal::BrowserSetup(Guide::Check));
+                        let (p, targets) = (self.p.clone(), self.guide_targets());
+                        let picked: Vec<_> = self.guide_browsers().collect();
+                        return Task::perform(
+                            off_runtime("setup check", move || {
+                                let open = running_browsers(&p.home_dir, &picked);
+                                (vault::space_plan(&p, &targets, false), open)
+                            }),
+                            |checked| match checked {
+                                Ok((plan, open)) => Msg::GuideChecked(plan, open),
+                                Err(e) => Msg::GuideChecked(Err(e), Vec::new()),
+                            },
+                        );
+                    }
+                    Guide::Check => {
+                        // No backup possible: only a typed DELETE goes on.
+                        let no_backup =
+                            matches!(&self.guide_plan, Some(Err(e)) if e == vault::NO_BACKUP);
+                        if no_backup && self.erase_confirm.trim() != "DELETE" {
+                            self.error = "Type DELETE to go on without a backup.".into();
+                            return Task::none();
+                        }
+                        if self.guide_plan.is_none()
+                            || matches!(&self.guide_plan, Some(Err(e)) if !no_backup || e.is_empty())
+                        {
+                            return Task::none();
+                        }
+                        if !self.guide_open.is_empty() {
+                            self.error = "Close the browsers listed above first.".into();
+                            return Task::none();
+                        }
+                        Guide::Password
+                    }
+                    Guide::Password => return self.guide_run(),
+                    Guide::Working | Guide::Done => return Task::none(),
+                };
+                self.modal = Some(Modal::BrowserSetup(next));
+            }
+            Msg::GuideDone(result) => {
+                self.busy = false;
+                // Whatever got encrypted, even part way, is in the list now.
+                let mut added = false;
+                for folder in vault::registered_folders(&self.p).unwrap_or_default() {
+                    if !self.c.encrypt_dirs.contains(&folder) {
+                        self.c.encrypt_dirs.push(folder);
+                        added = true;
+                    }
+                }
+                if added {
+                    self.save();
+                }
+                self.refresh_vault();
+                self.sync_launchers();
+                let measure = self.refresh_browsers();
+                match result {
+                    Ok(outcome) => {
+                        self.guide_notes = outcome.warnings;
+                        let names = self.guide_names().join(" and ");
+                        self.log("browsers_protected", &format!("Protected {names}."));
+                        if !self.c.browser_intro_seen {
+                            self.c.browser_intro_seen = true;
+                            self.save();
+                        }
+                        self.modal = Some(Modal::BrowserSetup(Guide::Done));
+                    }
+                    Err(e) => {
+                        self.log("vault_error", &e);
+                        self.error = e;
+                        self.modal = Some(Modal::BrowserSetup(Guide::Password));
+                    }
+                }
+                return measure;
+            }
+            Msg::BackupReminder => {
+                let due = self
+                    .backup_reminded
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(24 * 3600));
+                let notes: Vec<String> = self
+                    .c
+                    .encrypt_dirs
+                    .iter()
+                    .filter_map(|dir| {
+                        vault::retained_backup(&self.p, dir)
+                            .map(|b| vault::backup_reminder(dir, &b))
+                    })
+                    .collect();
+                if due && !notes.is_empty() {
+                    self.backup_reminded = Some(Instant::now());
+                    for note in &notes {
+                        self.entry(note.clone());
+                    }
+                    return notify(notes);
+                }
+            }
+            _ => unreachable!(),
+        }
+        Task::none()
+    }
+}

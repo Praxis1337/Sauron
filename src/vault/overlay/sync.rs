@@ -1,0 +1,516 @@
+use super::*;
+
+pub(in crate::vault) fn sync_contents(from: &Path, to: &Path, verify: bool) -> Result<()> {
+    let mode = if verify {
+        SyncMode::Verify
+    } else {
+        SyncMode::CopyPlain
+    };
+    sync_files(from, to, &[], mode)
+}
+
+/// What a browser profile leaves out when encrypted: its cache folders,
+/// which the browser rebuilds by itself.
+pub(in crate::vault) fn excludes_for(p: &AppPaths, path: &Path) -> Vec<String> {
+    crate::browsers::for_profile(&p.home_dir, path)
+        .map(|b| b.excludes())
+        .unwrap_or_default()
+}
+
+/// [`sync_contents`], leaving out what matches `excludes` (rsync patterns)
+/// on both sides.
+pub(in crate::vault) fn sync_excluding(
+    from: &Path,
+    to: &Path,
+    verify: bool,
+    excludes: &[String],
+) -> Result<()> {
+    let mode = if verify {
+        SyncMode::Verify
+    } else {
+        SyncMode::CopyEncrypted
+    };
+    sync_files(from, to, excludes, mode)
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::vault) enum SyncMode {
+    CopyPlain,
+    CopyEncrypted,
+    Verify,
+    VerifyRemaining,
+}
+
+pub(in crate::vault) fn sync_files(
+    from: &Path,
+    to: &Path,
+    excludes: &[String],
+    mode: SyncMode,
+) -> Result<()> {
+    let mut cmd = crate::tools::command("rsync");
+    for pattern in excludes {
+        cmd.arg(format!("--exclude={pattern}"));
+    }
+    cmd.arg("-aHAX").arg("--numeric-ids");
+    let verify = matches!(mode, SyncMode::Verify | SyncMode::VerifyRemaining);
+    if matches!(mode, SyncMode::CopyPlain) {
+        cmd.arg("--sparse");
+    }
+    if verify {
+        cmd.args(["--dry-run", "--checksum", "--itemize-changes"]);
+        if matches!(mode, SyncMode::VerifyRemaining) {
+            // Deleting some entries changes directory timestamps. Every
+            // surviving file must still match its counterpart in the backup.
+            cmd.arg("--omit-dir-times");
+        } else {
+            cmd.arg("--delete");
+        }
+    }
+    let out = cmd
+        .arg("--")
+        .arg(from.join(""))
+        .arg(to.join(""))
+        .output()
+        .map_err(err)?;
+    if !out.status.success() {
+        return Err(format!(
+            "rsync failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    if verify && !out.stdout.is_empty() {
+        return Err("Imported files differ from the originals. Close writers and retry.".into());
+    }
+    Ok(())
+}
+pub(in crate::vault) fn exchange(a: &Path, b: &Path) -> Result<()> {
+    let a = CString::new(a.as_os_str().as_bytes()).map_err(err)?;
+    let b = CString::new(b.as_os_str().as_bytes()).map_err(err)?;
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    } != 0
+    {
+        return Err(err(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+/// Encrypt `path` into a new store. The files come from `source`: `path`
+/// itself, or (`relocated`) a copy elsewhere, `path` then being empty.
+pub(in crate::vault) fn enroll(
+    p: &AppPaths,
+    path: &Path,
+    pass: &str,
+    source: &Path,
+    relocated: bool,
+) -> Result<()> {
+    removable_tree(source)?;
+    gocryptfs_path(p)?;
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/fuse")
+        .map_err(|e| format!("FUSE access is required: {e}"))?;
+    let tag = id(path);
+    let root = store(p, path);
+    let original = backup(path);
+    let saved = original.join("original");
+    let skip = excludes_for(p, path);
+    let stage = p.vault_dir.join(format!(".import-{}", unique()));
+    mkdir(&stage)?;
+    // Until the registry is published, a failure removes the private staging
+    // copy so it does not keep a full encrypted duplicate on disk.
+    let staged = (|| -> Result<()> {
+        put(&stage.join("tag"), tag.as_bytes())?;
+        let cipher = stage.join("cipher");
+        let view = stage.join("view");
+        mkdir(&cipher)?;
+        mkdir(&view)?;
+        crypt(p, &cipher, None, &tag, pass)?;
+        crypt(p, &cipher, Some(&view), &tag, pass)?;
+        let copied =
+            sync_excluding(source, &view, false, &skip).and_then(|_| flush_filesystem(&view));
+        unmount_view(&view, &tag)?;
+        copied?;
+        crypt(p, &cipher, Some(&view), &tag, pass)?;
+        let verified = sync_excluding(source, &view, true, &skip);
+        unmount_view(&view, &tag)?;
+        verified?;
+        // Flush the backing filesystem too, before publishing the registry.
+        let backing = File::open(&cipher).map_err(err)?;
+        if unsafe { libc::syncfs(backing.as_raw_fd()) } != 0 {
+            return Err(err(io::Error::last_os_error()));
+        }
+        let source_id = identity(path)?;
+        if relocated {
+            // `path` is already the empty mount point: nothing to swap.
+            if fs::read_dir(path).map_err(err)?.next().is_some() {
+                return Err(format!(
+                    "{} changed while it was being encrypted.",
+                    path.display()
+                ));
+            }
+            put(&stage.join("mount-id"), source_id.as_bytes())?;
+            put(&stage.join("source-id"), source_id.as_bytes())?;
+            put(&stage.join("path"), path.as_os_str().as_bytes())?;
+            return sync_dir(&stage);
+        }
+        // Recover an empty, private placeholder from a pre-commit interruption.
+        if original.try_exists().map_err(err)? {
+            let m = fs::symlink_metadata(&original).map_err(err)?;
+            if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
+                return Err(format!("Unsafe backup directory: {}", original.display()));
+            }
+        } else {
+            mkdir(&original)?;
+        }
+        if saved.try_exists().map_err(err)? {
+            identity(&saved)?;
+            if fs::read_dir(&saved).map_err(err)?.next().is_some() {
+                return Err(format!("Backup already contains data: {}", saved.display()));
+            }
+        } else {
+            mkdir(&saved)?;
+        }
+        put(&stage.join("mount-id"), identity(&saved)?.as_bytes())?;
+        put(&stage.join("source-id"), source_id.as_bytes())?;
+        put(&stage.join("path"), path.as_os_str().as_bytes())?;
+        sync_dir(&original)?;
+        sync_dir(&stage)?;
+        Ok(())
+    })();
+    if let Err(error) = staged {
+        let _ = unmount_view(&stage.join("view"), &tag);
+        if removable_tree(&stage).is_ok() {
+            let _ = remove_staged_tree(&stage);
+        }
+        return Err(error);
+    }
+    move_new(&stage, &root)?;
+    sync_dir(&p.vault_dir)?;
+    finish_import(p, path, pass)
+}
+// A crash after publishing the registry but before exchange can be resumed.
+// Never rotate a plaintext directory that has changed since verification.
+pub(in crate::vault) fn finish_import(p: &AppPaths, path: &Path, pass: &str) -> Result<()> {
+    let root = store(p, path);
+    let tag = id(path);
+    if root.join("restore-record").try_exists().map_err(err)? {
+        return Err(format!(
+            "Finish removing encryption from {} in Encrypted Directories.",
+            path.display()
+        ));
+    }
+    let expected = fs::read_to_string(root.join("mount-id")).map_err(err)?;
+    let done = root.join(IMPORTED);
+    if mounted(path, &tag)? || done.try_exists().map_err(err)? || identity(path)? == expected {
+        return mark_imported(&root);
+    }
+    let backup_dir = backup(path);
+    let saved = backup_dir.join("original");
+    // The empty placeholder exists until the swap, so without it the import
+    // finished (on another disk the folder's numbers differ: a home copied
+    // or restored elsewhere).
+    if !saved.try_exists().map_err(err)? {
+        return mark_imported(&root);
+    }
+    if identity(&saved)? != expected
+        || identity(path)? != fs::read_to_string(root.join("source-id")).map_err(err)?
+    {
+        return Err("Mount point identity changed. Original and encrypted data retained.".into());
+    }
+    let view = root.join("view");
+    if !mounted(&view, &tag)? {
+        crypt(p, &root.join("cipher"), Some(&view), &tag, pass)?;
+    }
+    let verified = sync_excluding(path, &view, true, &excludes_for(p, path));
+    unmount_view(&view, &tag)?;
+    verified?;
+    if fs::read_dir(&saved).map_err(err)?.next().is_some() {
+        return Err("Import placeholder is occupied.".into());
+    }
+    exchange(path, &saved)?;
+    sync_dir(&backup_dir)?;
+    sync_dir(path.parent().unwrap())?;
+    mark_imported(&root)
+}
+/// Noted in a folder's store once its import is complete.
+pub(in crate::vault) const IMPORTED: &str = "imported";
+pub(in crate::vault) fn mark_imported(root: &Path) -> Result<()> {
+    let done = root.join(IMPORTED);
+    if done.try_exists().map_err(err)? {
+        return Ok(());
+    }
+    put(&done, b"1\n")?;
+    sync_dir(root)
+}
+/// Enrolled folders whose plaintext view is mounted right now.
+
+pub(in crate::vault) fn import(
+    p: &AppPaths,
+    path: &Path,
+    pass: &str,
+    plan: backup::Plan,
+) -> Result<Vec<String>> {
+    let pending = pending_backup(p, path)?;
+    let plan = if pending.is_some() {
+        backup::Plan::MoveFirst
+    } else {
+        plan
+    };
+    match plan {
+        backup::Plan::MoveFirst => {
+            // Not enough room at home for both: the original moves to the
+            // local disk first (checked), and is encrypted from there.
+            if !crate::browsers::users_of(Path::new("/proc"), path).is_empty() {
+                return Err(format!(
+                    "Close the programs using {} first: its files are moved while it's encrypted.",
+                    path.display()
+                ));
+            }
+            let journal = move_journal(p, path);
+            let kept = if let Some(kept) = pending {
+                removable_tree(&kept)?;
+                sync_files(path, &kept, &[], SyncMode::VerifyRemaining).map_err(|e| format!(
+                    "Recovery paused. Compare {} with its original backup at {} before retrying. {e}",
+                    path.display(), kept.display()
+                ))?;
+                kept
+            } else {
+                let kept = backup::to_local_disk(p, path, path)?;
+                let noted = (|| -> Result<()> {
+                    sync_contents(path, &kept, true)?;
+                    let stage = Temp::new(&p.vault_dir)?;
+                    backup::record(&stage.0, &kept)?;
+                    move_new(&stage.0, &journal)
+                })();
+                if let Err(e) = noted {
+                    let _ = remove_staged_tree(&kept);
+                    return Err(e);
+                }
+                kept
+            };
+            sync_dir(&p.vault_dir)?;
+            backup::empty(path)?;
+            if let Err(e) = enroll(p, path, pass, &kept, true) {
+                // A published registration is resumed by finish_import. Keep
+                // newer files written into the mount point during the import.
+                if store(p, path).try_exists().map_err(err)?
+                    || fs::read_dir(path).map_err(err)?.next().is_some()
+                {
+                    return Err(format!(
+                        "{e} Your original backup is at {}.",
+                        kept.display()
+                    ));
+                }
+                let restored = backup::copy_checked(&kept, path);
+                return Err(match restored {
+                    Ok(()) => format!(
+                        "{e} Your files are back in {}. The backup at {} is retained for retry.",
+                        path.display(),
+                        kept.display()
+                    ),
+                    Err(r) => format!(
+                        "{e} Putting the files back failed too ({r}); they are safe in {}.",
+                        kept.display()
+                    ),
+                });
+            }
+            backup::record(&store(p, path), &kept)?;
+            let _ = remove_staged_tree(&journal);
+            Ok(vec![backup::reminder(path, &kept)])
+        }
+        backup::Plan::BackupAfter => {
+            enroll(p, path, pass, path, false)?;
+            finish_import(p, path, pass)?;
+            let holder = backup(path);
+            let saved = holder.join("original");
+            match backup::to_local_disk(p, &saved, path) {
+                Ok(kept) => {
+                    backup::record(&store(p, path), &kept)?;
+                    remove_staged_tree(&holder).map_err(err)?;
+                    sync_dir(path.parent().ok_or("Invalid folder")?)?;
+                    Ok(vec![backup::reminder(path, &kept)])
+                }
+                // It stays next to the folder, as before.
+                Err(e) => Ok(vec![format!(
+                    "The original couldn't be moved to the local disk ({e}); it's still at {}.",
+                    saved.display()
+                )]),
+            }
+        }
+        backup::Plan::NoBackup => {
+            enroll(p, path, pass, path, false)?;
+            finish_import(p, path, pass)?;
+            remove_staged_tree(&backup(path)).map_err(err)?;
+            sync_dir(path.parent().ok_or("Invalid folder")?)?;
+            Ok(vec![format!(
+                "{} is encrypted. As you chose, its original was deleted: there's no backup.",
+                path.display()
+            )])
+        }
+    }
+}
+
+pub fn removal_paths(p: &AppPaths) -> Result<Vec<PathBuf>> {
+    if !p.vault_dir.try_exists().map_err(err)? {
+        return Ok(Vec::new());
+    }
+    Ok(registered(p)?
+        .into_iter()
+        .filter(|path| store(p, path).join("restore-record").is_file())
+        .collect())
+}
+
+pub(in crate::vault) fn flush_filesystem(path: &Path) -> Result<()> {
+    let file = File::open(path).map_err(err)?;
+    if unsafe { libc::syncfs(file.as_raw_fd()) } != 0 {
+        return Err(err(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+pub fn remove_encryption(p: &AppPaths, selected: &Path, pass: &str) -> Result<String> {
+    let removed = remove_encryption_inner(p, selected, pass);
+    if removed.is_err() {
+        reguard_locked(p);
+    }
+    removed
+}
+
+pub(in crate::vault) fn remove_encryption_inner(
+    p: &AppPaths,
+    selected: &Path,
+    pass: &str,
+) -> Result<String> {
+    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+        return Err("Enter your current directory password.".into());
+    }
+    let _lock = operation_lock(p)?;
+    let path = validate(p, selected, false)?;
+    let root = store(p, &path);
+    if fs::read(root.join("path")).map_err(err)? != path.as_os_str().as_bytes() {
+        return Err("Vault registration does not match the selected folder.".into());
+    }
+    let tag = id(&path);
+    let parent = path.parent().unwrap();
+    let view = root.join("view");
+    let record = root.join("restore-record");
+    let resuming = record.try_exists().map_err(err)?;
+    if !resuming {
+        ensure_mount_point(p, &path)?;
+    }
+    guard(&path, false)?;
+    let mount_id = fs::read_to_string(root.join("mount-id")).map_err(err)?;
+    if !resuming {
+        finish_import(p, &path, pass)?;
+    }
+
+    // Require a real password check even if the normal view was already open.
+    unmount(&path, &tag)?;
+    unmount_view(&view, &tag)?;
+    crypt(p, &root.join("cipher"), Some(&view), &tag, pass)?;
+    let stage = parent.join(format!(".screenguard-restore-{tag}"));
+    let files = stage.join("files");
+    let prepared = (|| {
+        let current = identity(&path)?;
+        if resuming {
+            let restored = fs::read_to_string(&record).map_err(err)?;
+            if current == restored {
+                return Ok(restored);
+            }
+            if current != mount_id || identity(&files)? != restored {
+                return Err(
+                    "Restore directory identity changed. The encrypted data has been kept.".into(),
+                );
+            }
+            sync_contents(&view, &files, true)?;
+            return Ok(restored);
+        }
+        if current != mount_id || fs::read_dir(&path).map_err(err)?.next().is_some() {
+            return Err(format!(
+                "The original mount point must be empty and unchanged: {}",
+                path.display()
+            ));
+        }
+        space::check_copy(std::iter::once(view.as_path()), parent)?;
+        mkdir(&stage).map_err(|e| format!("Cannot create private restore folder {}: {e}. If it is left over from an interrupted copy, move it somewhere private and retry", stage.display()))?;
+        let copy = (|| {
+            mkdir(&files)?;
+            sync_contents(&view, &files, false)?;
+            sync_contents(&view, &files, true)?;
+            flush_filesystem(&files)?;
+            let restored = identity(&files)?;
+            let temporary = root.join(format!(".restore-record-{}", unique()));
+            put(&temporary, restored.as_bytes())?;
+            move_new(&temporary, &record)?;
+            sync_dir(&root)?;
+            Ok(restored)
+        })();
+        if copy.is_err() && !record.try_exists().map_err(err)? {
+            removable_tree(&stage)?;
+            remove_staged_tree(&stage).map_err(err)?;
+        }
+        copy
+    })();
+    unmount_view(&view, &tag)?;
+    let restored = prepared?;
+    if identity(&path)? != restored {
+        if identity(&path)? != mount_id
+            || identity(&files)? != restored
+            || fs::read_dir(&path).map_err(err)?.next().is_some()
+        {
+            return Err(
+                "The mount point changed during restoration. Both copies have been kept.".into(),
+            );
+        }
+        exchange(&path, &files)?;
+    }
+    sync_dir(parent)?;
+    if stage.try_exists().map_err(err)? {
+        sync_dir(&stage)?;
+        if files.try_exists().map_err(err)? {
+            if identity(&files)? != mount_id {
+                return Err("Unexpected restore placeholder.".into());
+            }
+            fs::remove_dir(&files).map_err(err)?;
+        }
+        fs::remove_dir(&stage).map_err(err)?;
+        sync_dir(parent)?;
+    }
+    // Settings must reach disk before detaching the registry. A restart between
+    // these operations exposes the pending record through removal_paths().
+    let mut config = crate::config::Config::load(p).map_err(err)?;
+    config.encrypt_dirs.retain(|dir| dir != &path);
+    config.save_atomic(p).map_err(err)?;
+    let backup = retained_backup(p, &path);
+    removable_tree(&root)?;
+    let retired = p.vault_dir.join(format!(".removed-{tag}-{}", unique()));
+    move_new(&root, &retired)?;
+    let mut message = format!(
+        "Encryption removed. Your current files are in {}.",
+        path.display()
+    );
+    if let Err(error) =
+        sync_dir(&p.vault_dir).and_then(|_| remove_staged_tree(&retired).map_err(err))
+    {
+        message.push_str(&format!(
+            " Encrypted storage cleanup at {} needs attention: {error}.",
+            retired.display()
+        ));
+    }
+    if let Some(backup) = backup {
+        message.push_str(&format!(
+            " The separate, unencrypted setup backup is still at {}.",
+            backup.display()
+        ));
+    }
+    Ok(message)
+}
+
+// Once the staged set is published, finish it before any further vault operation.

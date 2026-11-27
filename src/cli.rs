@@ -1,7 +1,13 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
+    /// The start page: greeting, log time and the tools.
+    Home,
     Monitor,
     Vault,
+    /// Time the session was in use (planned).
+    LogTime,
+    /// Sharing files over the cluster's network (planned).
+    Share,
     Settings,
 }
 
@@ -71,7 +77,7 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliActi
     let initial_tab = if has_settings {
         Tab::Settings
     } else {
-        Tab::Monitor
+        Tab::Home
     };
     Ok(CliAction::RunGui { initial_tab })
 }
@@ -106,12 +112,12 @@ mod tests {
 
     #[test]
     fn cli_no_args_defaults_to_monitor() {
-        assert_eq!(parse(&[]), gui(Tab::Monitor));
+        assert_eq!(parse(&[]), gui(Tab::Home));
     }
 
     #[test]
     fn cli_gui_flag_selects_monitor() {
-        assert_eq!(parse(&["--gui"]), gui(Tab::Monitor));
+        assert_eq!(parse(&["--gui"]), gui(Tab::Home));
     }
 
     #[test]

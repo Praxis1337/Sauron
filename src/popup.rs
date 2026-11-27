@@ -8,23 +8,20 @@
 //! activity feed, and with 0 when they dismiss the alert.
 use crate::{
     icons::{icon, Icon},
-    theme::{self, boxed, ui_font, Btn, ButtonPaint, Colors},
+    theme::{self, button_paint, ui_font, Btn, Colors},
 };
 use beaucold::config::ThemeMode;
 use iced::{
-    alignment, executor,
+    alignment,
     font::Weight,
-    mouse,
-    widget::{button, canvas, column, container, mouse_area, text, Column, Row, Space},
-    window, Alignment, Application, Command, Element, Length, Pixels, Rectangle, Renderer, Size,
-    Subscription, Theme,
+    widget::{button, column, container, mouse_area, row, text, Column, Row, Space},
+    window, Alignment, Element, Length, Size, Subscription, Task, Theme,
 };
 use std::{
     io::{Read, Write},
     path::Path,
     process::{Command as Process, ExitCode, Stdio},
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
 };
 
 /// Exit status meaning "show the activity feed".
@@ -39,7 +36,6 @@ pub enum Msg {
     Dismiss,
     Activity,
     Drag,
-    Frame,
 }
 
 struct Popup {
@@ -48,76 +44,29 @@ struct Popup {
     detail: String,
     /// The main button's text ("OK", or "Leave it running").
     button: String,
-    opened: Instant,
 }
 
-/// Size of the warning badge, including room for its pulse.
-const BADGE: f32 = 84.;
-
-/// The warning badge: a tinted circle with the warning sign, and a red ring
-/// that keeps pulsing outward from it.
-struct Badge {
-    k: Colors,
-    t: f32,
+/// Act on the alert window (its only one).
+fn on_window(f: impl Fn(window::Id) -> Task<Msg> + Send + 'static) -> Task<Msg> {
+    window::oldest().and_then(f)
 }
 
-impl canvas::Program<Msg> for Badge {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &(),
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let (k, c) = (self.k, frame.center());
-        let core = 28.;
-        let p = (self.t / 1.8).fract();
-        frame.stroke(
-            &canvas::Path::circle(c, core + (BADGE / 2. - core - 2.) * p),
-            canvas::Stroke::default()
-                .with_color(theme::alpha(k.danger, 0.8 * (1. - p)))
-                .with_width(2.),
-        );
-        frame.fill(&canvas::Path::circle(c, core), theme::alpha(k.danger, 0.16));
-        frame.fill_text(canvas::Text {
-            content: Icon::AlertTriangle.glyph().to_string(),
-            position: c,
-            color: k.danger,
-            size: Pixels(30.),
-            line_height: text::LineHeight::Relative(1.0),
-            font: crate::icons::FONT,
-            horizontal_alignment: alignment::Horizontal::Center,
-            vertical_alignment: alignment::Vertical::Center,
-            shaping: text::Shaping::Basic,
-        });
-        vec![frame.into_geometry()]
-    }
-}
-
-impl Application for Popup {
-    type Executor = executor::Default;
-    type Message = Msg;
-    type Theme = Theme;
-    type Flags = (ThemeMode, String, String, String);
-
-    fn new((mode, title, detail, button): Self::Flags) -> (Self, Command<Msg>) {
+impl Popup {
+    fn new(
+        (mode, title, detail, button): (ThemeMode, String, String, String),
+    ) -> (Self, Task<Msg>) {
         let popup = Self {
             k: Colors::new(mode),
             title,
             detail,
             button,
-            opened: Instant::now(),
         };
         // The level given at creation is lost on some window managers (GNOME
         // on X11), so set it again on the open window. Focus may still be
         // refused, but the window stays above the others either way.
-        let front = Command::batch([
-            window::change_level(window::Id::MAIN, window::Level::AlwaysOnTop),
-            window::gain_focus(window::Id::MAIN),
+        let front = Task::batch([
+            on_window(|id| window::set_level(id, window::Level::AlwaysOnTop)),
+            on_window(window::gain_focus),
         ]);
         (popup, front)
     }
@@ -129,45 +78,40 @@ impl Application for Popup {
     fn theme(&self) -> Theme {
         let k = self.k;
         Theme::custom(
-            "BeauCold alert".into(),
+            "BeauCold alert",
             iced::theme::Palette {
                 background: k.group,
                 text: k.text,
                 primary: k.accent,
                 success: k.success,
+                warning: k.warning,
                 danger: k.danger,
             },
         )
     }
 
-    fn update(&mut self, msg: Msg) -> Command<Msg> {
+    fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
-            Msg::Drag => window::drag(window::Id::MAIN),
+            Msg::Drag => on_window(window::drag),
             Msg::Activity => {
                 ACTIVITY.store(true, Ordering::Relaxed);
-                window::close(window::Id::MAIN)
+                on_window(window::close)
             }
-            Msg::Dismiss => window::close(window::Id::MAIN),
-            // Redraw for the pulse.
-            Msg::Frame => Command::none(),
+            Msg::Dismiss => on_window(window::close),
         }
     }
 
     fn subscription(&self) -> Subscription<Msg> {
-        Subscription::batch([
-            iced::event::listen_with(|e, _| match e {
-                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                    key:
-                        iced::keyboard::Key::Named(
-                            iced::keyboard::key::Named::Escape | iced::keyboard::key::Named::Enter,
-                        ),
-                    ..
-                }) => Some(Msg::Dismiss),
-                _ => None,
-            }),
-            // About 30 frames a second while the alert is open.
-            iced::time::every(Duration::from_millis(33)).map(|_| Msg::Frame),
-        ])
+        iced::event::listen_with(|e, _, _| match e {
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key:
+                    iced::keyboard::Key::Named(
+                        iced::keyboard::key::Named::Escape | iced::keyboard::key::Named::Enter,
+                    ),
+                ..
+            }) => Some(Msg::Dismiss),
+            _ => None,
+        })
     }
 
     fn view(&self) -> Element<'_, Msg> {
@@ -178,67 +122,112 @@ impl Application for Popup {
             } else {
                 k.text
             };
-            let mut content = Row::new().spacing(5).align_items(Alignment::Center);
+            let mut content = Row::new().spacing(6).align_y(Alignment::Center);
             if let Some(g) = glyph {
-                content = content.push(icon(g, 13).style(fg));
+                content = content.push(icon(g, 13).color(fg));
             }
-            let content = content.push(text(label.to_owned()).size(13));
-            button(container(content).width(Length::Fill).center_x())
+            button(content.push(text(label.to_owned()).size(13)))
                 .on_press(msg)
-                .padding([5, 12])
-                .width(Length::Fill)
-                .style(iced::theme::Button::Custom(Box::new(ButtonPaint(k, kind))))
+                .padding([9, 16])
+                .style(button_paint(k, kind))
         };
-        // Centred text needs the full width, or it is laid out past the left
-        // edge; iced only centres single lines, so the text is wrapped here.
-        let centred = |line: String, size: u16, color: iced::Color, bold: bool| {
-            let t = text(line)
-                .size(size)
-                .style(color)
-                .width(Length::Fill)
-                .horizontal_alignment(alignment::Horizontal::Center);
-            if bold {
-                t.font(ui_font(Weight::Semibold))
-            } else {
-                t
-            }
-        };
-        let mut lines = Column::new().spacing(2).push(Space::with_height(2));
-        for line in wrap(&self.title, 38) {
-            lines = lines.push(centred(line, 15, k.text, true));
-        }
-        lines = lines.push(Space::with_height(4));
-        for line in wrap(&self.detail, 50) {
-            lines = lines.push(centred(line, 12, k.secondary, false));
-        }
-        let badge = canvas(Badge {
-            k,
-            t: self.opened.elapsed().as_secs_f32(),
-        })
-        .width(BADGE)
-        .height(BADGE);
-        let body = column![
-            badge,
-            lines,
-            Space::with_height(4),
-            action(Btn::Primary, None, &self.button, Msg::Dismiss),
-            action(Btn::Push, Some(Icon::List), "Show activity", Msg::Activity),
+        // The same look as the status popup: an accent icon square, the
+        // name, then what happened in large serif.
+        let glyph = container(icon(Icon::AlertTriangle, 18).color(k.accent))
+            .width(40)
+            .height(40)
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Center)
+            .style(theme::fill(theme::alpha(k.accent, 0.16), 12.));
+        let header = row![
+            glyph,
+            column![
+                text("BeauCold")
+                    .size(15)
+                    .color(k.text)
+                    .font(ui_font(Weight::Semibold)),
+                text("Something needs a look").size(12).color(k.secondary),
+            ]
+            .spacing(2),
         ]
-        .spacing(8)
-        .align_items(Alignment::Center);
+        .spacing(12)
+        .align_y(Alignment::Center);
+        let mut title = Column::new();
+        for line in wrap(&self.title, TITLE_WIDTH) {
+            title = title.push(text(line).size(22).color(k.text).font(theme::serif_font()));
+        }
+        let mut detail = Column::new().spacing(1);
+        for line in wrap(&self.detail, DETAIL_WIDTH) {
+            detail = detail.push(text(line).size(13).color(k.secondary));
+        }
+        let body = column![
+            header,
+            Space::new().height(16),
+            title,
+            Space::new().height(6),
+            detail,
+            Space::new().height(Length::Fill),
+            row![
+                action(Btn::Primary, None, &self.button, Msg::Dismiss),
+                action(Btn::Push, Some(Icon::List), "Show activity", Msg::Activity),
+            ]
+            .spacing(8),
+        ];
+        // A strip of the accent colour along the top marks it as an alert.
+        // The accent shows as a band along the top that follows the
+        // rounded corners: an accent card with the white card set 4 px
+        // lower inside it. (A separate 4 px bar can't take the card's
+        // corner radius, so it stuck out at the corners.)
+        let (accent, group, edge) = (k.accent, k.group, k.separator);
+        let inner = container(body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([20, 22])
+            .style(move |_: &Theme| container::Style {
+                background: Some(group.into()),
+                border: iced::Border {
+                    color: edge,
+                    width: 1.,
+                    radius: iced::border::Radius {
+                        top_left: RADIUS - 2.,
+                        top_right: RADIUS - 2.,
+                        bottom_right: RADIUS,
+                        bottom_left: RADIUS,
+                    },
+                },
+                ..Default::default()
+            });
         // Dragging anywhere outside the buttons moves the window.
         mouse_area(
-            container(body)
+            container(inner)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .center_y()
-                .padding([18, 22])
-                .style(boxed(k.group, theme::alpha(k.danger, 0.7), 1.5, 0.)),
+                .padding(iced::Padding {
+                    top: 4.,
+                    right: 0.,
+                    bottom: 0.,
+                    left: 0.,
+                })
+                .style(move |_: &Theme| container::Style {
+                    background: Some(accent.into()),
+                    border: iced::Border {
+                        radius: RADIUS.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
         )
         .on_press(Msg::Drag)
         .into()
     }
 }
+
+/// The card's corner radius.
+const RADIUS: f32 = 18.;
+
+/// Characters per line of the title (large serif) and of the detail.
+const TITLE_WIDTH: usize = 30;
+const DETAIL_WIDTH: usize = 50;
 
 /// Break text into lines of at most `width` characters at spaces, keeping
 /// the line breaks it already has. A word longer than a line is cut.
@@ -278,8 +267,8 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
 
 /// Window height for this much text.
 fn height(title: &str, detail: &str) -> f32 {
-    let text = wrap(title, 38).len() * 22 + wrap(detail, 50).len() * 17;
-    (240 + text).min(600) as f32
+    let text = wrap(title, TITLE_WIDTH).len() * 29 + wrap(detail, DETAIL_WIDTH).len() * 18;
+    (170 + text).min(600) as f32
 }
 
 /// Entry point for `beaucold --alert <dark|light>`.
@@ -289,6 +278,12 @@ pub fn run(mode: &str, button: &str) -> ExitCode {
     } else {
         ThemeMode::Light
     };
+    if let Some(accent) = std::env::var("BEAUCOLD_ACCENT")
+        .ok()
+        .and_then(|v| beaucold::config::Accent::from_name(&v))
+    {
+        crate::theme::set_accent(accent);
+    }
     let mut bytes = Vec::new();
     if std::io::stdin()
         .take(MAX_INPUT)
@@ -309,25 +304,57 @@ pub fn run(mode: &str, button: &str) -> ExitCode {
         .filter(|c| !c.is_control())
         .take(40)
         .collect();
-    let mut settings = iced::Settings::with_flags((mode, title.clone(), detail.clone(), button));
-    settings.window.size = Size::new(380., height(&title, &detail));
-    settings.window.resizable = false;
-    settings.window.decorations = false;
-    settings.window.level = window::Level::AlwaysOnTop;
-    settings.window.position = window::Position::Centered;
-    settings.window.icon = window::icon::from_rgba(
-        include_bytes!("../assets/beaucold-128.rgba").to_vec(),
-        128,
-        128,
+    let size = Size::new(380., height(&title, &detail));
+    let window = window::Settings {
+        size,
+        resizable: false,
+        decorations: false,
+        // See-through: only the rounded card is drawn.
+        transparent: true,
+        level: window::Level::AlwaysOnTop,
+        position: window::Position::Centered,
+        icon: window::icon::from_rgba(
+            include_bytes!("../assets/beaucold-128.rgba").to_vec(),
+            128,
+            128,
+        )
+        .ok(),
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: "beaucold".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let settings = iced::Settings {
+        fonts: vec![std::borrow::Cow::Borrowed(crate::icons::FONT_BYTES)],
+        default_font: iced::Font::with_name(theme::choose_fonts()),
+        default_text_size: iced::Pixels(13.),
+        ..Default::default()
+    };
+    let start = std::sync::Mutex::new(Some((mode, title, detail, button)));
+    let run = iced::application(
+        move || {
+            let flags = start
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .expect("the alert starts once");
+            Popup::new(flags)
+        },
+        Popup::update,
+        Popup::view,
     )
-    .ok();
-    settings.window.platform_specific.application_id = "beaucold".into();
-    settings
-        .fonts
-        .push(std::borrow::Cow::Borrowed(crate::icons::FONT_BYTES));
-    settings.default_font = iced::Font::with_name(theme::choose_fonts());
-    settings.default_text_size = iced::Pixels(13.);
-    match Popup::run(settings) {
+    .title(Popup::title)
+    .theme(Popup::theme)
+    .style(|_, theme: &Theme| iced::theme::Style {
+        background_color: iced::Color::TRANSPARENT,
+        text_color: theme.palette().text,
+    })
+    .subscription(Popup::subscription)
+    .settings(settings)
+    .window(window)
+    .run();
+    match run {
         Ok(()) if ACTIVITY.load(Ordering::Relaxed) => ExitCode::from(SHOW_ACTIVITY as u8),
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -349,6 +376,7 @@ pub fn show(
     let mut child = Process::new(program)
         .args(["--alert", if dark { "dark" } else { "light" }, button])
         .env_remove("SCREENGUARD_LOGIN")
+        .env("BEAUCOLD_ACCENT", crate::theme::accent().as_ini_str())
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()

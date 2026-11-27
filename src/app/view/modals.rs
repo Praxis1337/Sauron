@@ -1,0 +1,941 @@
+#![allow(unused_imports)]
+use super::super::{
+    glass, halo, qr, story, App, FaceCheck, Guide, Modal, Msg, PhoneFill, PhoneRun, PhoneStep,
+    Setup, Switch, UnlockHow, VaultPick,
+};
+use super::{
+    widgets::*, Detector, El, BAR, INSPECTOR, INSPECTOR_NARROW, MAX_CONTENT, SETTINGS_NAV, SIDEBAR,
+    SIDEBAR_COMPACT,
+};
+use crate::{
+    icons::{icon, Icon},
+    layers::Layers,
+    theme::{
+        alpha, bar_paint, boxed, button_paint, entry_paint, fill, pad, rail, rgb, ui_font, Btn,
+        Colors,
+    },
+};
+use beaucold::{
+    cli::Tab,
+    config::{SecurityPreset, ThemeMode},
+    vault::{self, Mode},
+};
+use iced::{
+    alignment,
+    font::Weight,
+    mouse,
+    widget::{
+        button, canvas, column, container, image, mouse_area, progress_bar, row, scrollable, text,
+        text_input, Column, Row, Space,
+    },
+    Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+};
+use std::{path::Path, path::PathBuf, time::Instant};
+
+impl App {
+    // ----------------------------------------------------------------- Sheets
+
+    pub(super) fn sheet(&self, k: Colors, m: &Modal) -> El<'_> {
+        let alert = Self::is_alert(Some(m));
+        let update = matches!(m, Modal::Update);
+        let status = matches!(m, Modal::Status(_));
+        let log = matches!(m, Modal::DetailedLog | Modal::BrowserSetup(_));
+        let phone_sheet = matches!(m, Modal::PhoneSetup(_));
+        let body = match (&self.phone, m) {
+            (Some(run), _) => self.phone_panel(k, run),
+            (None, m) => match m {
+                Modal::Threat(..)
+                | Modal::Session(_)
+                | Modal::Foreign(_)
+                | Modal::Program(_)
+                | Modal::Screenshot(_)
+                | Modal::Device(..)
+                | Modal::Recording(_) => {
+                    let (title, detail) = self.alert_text(m).unwrap_or_default();
+                    self.alert_body(k, &title, detail, Self::alert_button(m))
+                }
+                Modal::Update => self.update_sheet(k),
+                Modal::Status(area) => self.status_sheet(k, *area),
+                _ => self.form(k, m),
+            },
+        };
+        let width = if alert {
+            320
+        } else if update {
+            460
+        } else if status {
+            440
+        } else if log {
+            580
+        } else if phone_sheet {
+            500
+        } else {
+            460
+        };
+        let pad = if alert {
+            20
+        } else if update {
+            0
+        } else {
+            22
+        };
+        let panel = container(glass::panel(
+            k,
+            18.,
+            alert.then_some(alpha(k.danger, 0.18)),
+            container(scrollable(body).style(rail(k))).padding(pad),
+        ))
+        .max_width(width);
+        let e = ease_out(since(self.opened, 0.22));
+        container(panel)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .padding(crate::theme::pad(BAR + 24. + (1. - e) * 24., 20., 20., 20.))
+            .style(fill(alpha(Color::BLACK, 0.35 * e), 0.))
+            .into()
+    }
+
+    /// The Halo ring with its status line, title and explanation, while a
+    /// face check runs or has just finished.
+    pub(super) fn halo_block<'a>(&self, k: Colors) -> Option<El<'a>> {
+        let (kind, since, purpose) = self.halo?;
+        let ring = crate::layers::clean_canvas(
+            iced::widget::canvas(halo::Halo {
+                kind,
+                t: self.t(),
+                since: since.elapsed().as_secs_f32(),
+                k,
+            })
+            .width(halo::SIZE)
+            .height(halo::SIZE),
+        );
+        let downloading = self.error.starts_with("Downloading");
+        let (status, title, detail): (Option<(&str, Color)>, &str, String) = match kind {
+            halo::Kind::Looking => (
+                None,
+                "Look at the camera",
+                if downloading {
+                    self.error.clone()
+                } else {
+                    match purpose {
+                        FaceCheck::Unlock => "Keep your face in view and hold still.",
+                        FaceCheck::Enroll => {
+                            "Look straight at the camera and hold still while BeauCold learns your face."
+                        }
+                        FaceCheck::Enable | FaceCheck::Confirm => {
+                            "One quick look to confirm it's you."
+                        }
+                    }
+                    .into()
+                },
+            ),
+            halo::Kind::Hidden => (
+                Some(("Waiting for your camera", k.warning)),
+                "Your camera is hidden",
+                "Pop it up or open its cover. BeauCold carries on by itself.".into(),
+            ),
+            halo::Kind::Matched => (
+                Some(("Face enrolled", k.success)),
+                "Your face is saved",
+                "Next, turn on face unlock with your folder password.".into(),
+            ),
+            halo::Kind::Failed => (
+                Some(("Stopped", k.danger)),
+                match purpose {
+                    FaceCheck::Unlock => "Face unlock didn't work",
+                    FaceCheck::Enroll => "Couldn't enroll your face",
+                    FaceCheck::Enable => "Face unlock wasn't turned on",
+                    FaceCheck::Confirm => "Couldn't confirm it's you",
+                },
+                self.error.clone(),
+            ),
+        };
+        let mut block = Column::new()
+            .spacing(6)
+            .align_x(Alignment::Center)
+            .width(Length::Fill)
+            .push(ring);
+        if let Some((text, color)) = status {
+            block = block.push(strong(text, 12, color));
+        }
+        // iced only centres single lines, so longer text is wrapped here.
+        for line in crate::popup::wrap(title, 40) {
+            block = block.push(
+                strong(line, 16, k.text)
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Center),
+            );
+        }
+        for line in crate::popup::wrap(&detail, 58) {
+            block = block.push(
+                label(line, 12, k.secondary)
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Center),
+            );
+        }
+        Some(container(block).padding(pad(4., 0., 8., 0.)).into())
+    }
+
+    /// Shown in face sheets while the infrared camera is switched off.
+    pub(super) fn camera_warning<'a>(&self, k: Colors) -> El<'a> {
+        let message = if self.camera_hidden {
+            vault::face::CAMERA_HIDDEN
+        } else {
+            "Your camera is turned off. Turn it on with your camera key or privacy switch to use face unlock."
+        };
+        container(
+            row![
+                icon(Icon::AlertTriangle, 16).color(k.warning),
+                label(message, 12, k.text).width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(boxed(k.tint(k.warning), alpha(k.warning, 0.35), 0.5, 8.))
+        .into()
+    }
+
+    pub(super) fn alert_body<'a>(
+        &self,
+        k: Colors,
+        title: &str,
+        detail: String,
+        button: &str,
+    ) -> El<'a> {
+        // Centred text needs the full width, or it is laid out past the left
+        // edge; iced only centres single lines, so the text is wrapped here.
+        let mut lines = Column::new().spacing(2);
+        for line in crate::popup::wrap(title, 34) {
+            lines = lines.push(
+                strong(line, 14, k.text)
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Center),
+            );
+        }
+        lines = lines.push(Space::new().height(4));
+        for line in crate::popup::wrap(&detail, 42) {
+            lines = lines.push(
+                label(line, 12, k.secondary)
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Center),
+            );
+        }
+        column![
+            icon(Icon::AlertTriangle, 34).color(k.danger),
+            lines,
+            Space::new().height(4),
+            btn(k, Btn::Primary, None, button, Some(Msg::Close)).width(Length::Fill),
+            btn(
+                k,
+                Btn::Push,
+                Some(Icon::List),
+                "Show activity",
+                Some(Msg::ShowActivity)
+            )
+            .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_x(Alignment::Center)
+        .into()
+    }
+
+    pub(super) fn secret<'a>(
+        &self,
+        k: Colors,
+        placeholder: &str,
+        value: &str,
+        msg: fn(String) -> Msg,
+    ) -> El<'a> {
+        let input = field(k, placeholder, value).secure(true).padding([7, 9]);
+        let input: El<'a> = if self.busy {
+            input
+        } else {
+            input.on_input(msg).on_submit(Msg::Confirm)
+        }
+        .into();
+        // Fields asking for the password you already have can be filled by
+        // the phone (never a new or confirmed one, nor while pairing).
+        let fill = match placeholder {
+            "Folder password" | "Current folder password" | "Password" => Some(PhoneFill::Pass),
+            "Current password" => Some(PhoneFill::Current),
+            _ => None,
+        };
+        let pairing = matches!(self.modal, Some(Modal::PhoneSetup(_)));
+        match fill {
+            Some(fill) if self.phone_enrolled && self.has_encrypted_folders() && !pairing => row![
+                container(input).width(Length::Fill),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::Key),
+                    "Use phone",
+                    (!self.busy).then_some(Msg::PhoneUse(fill)),
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+            _ => input,
+        }
+    }
+
+    pub(super) fn buttons<'a>(
+        &self,
+        k: Colors,
+        cancel: (&str, Msg),
+        confirm: (&str, Btn, Msg),
+    ) -> El<'a> {
+        row![
+            fill_w(),
+            btn(
+                k,
+                Btn::Push,
+                None,
+                cancel.0,
+                (!self.busy).then_some(cancel.1)
+            ),
+            btn(
+                k,
+                confirm.1,
+                None,
+                confirm.0,
+                (!self.busy).then_some(confirm.2)
+            ),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    pub(super) fn form(&self, k: Colors, m: &Modal) -> El<'_> {
+        let mut body = Column::new().spacing(12);
+        let title = |s: &str| strong(s, 17, k.text);
+        let para = |s: &str| label(s, 12, k.secondary);
+        match m {
+            Modal::PhoneSetup(step) => return self.phone_setup(k, *step),
+            Modal::PhoneForget => {
+                body = body
+                    .push(title("Turn phone unlock off?"))
+                    .push(para("BeauCold forgets the password your phone unlocks. Afterwards, delete the BeauCold passkey from your phone's passwords too."));
+                if self.has_encrypted_folders() {
+                    body = body
+                        .push(para("Enter your folder password to confirm it's you."))
+                        .push(self.secret(k, "Folder password", &self.pass, Msg::Pass));
+                }
+                if !self.error.is_empty() {
+                    body = body.push(label(&self.error, 12, k.danger));
+                }
+                return body
+                    .push(self.buttons(
+                        k,
+                        ("Cancel", Msg::Close),
+                        (
+                            if self.busy {
+                                "Turning off…"
+                            } else {
+                                "Turn off"
+                            },
+                            Btn::Destructive,
+                            Msg::Confirm,
+                        ),
+                    ))
+                    .into();
+            }
+            Modal::RemoveEncryption(path) => {
+                body = body
+                    .push(title("Remove encryption?"))
+                    .push(mono(path.display(), k.text))
+                    .push(para("Close apps using this folder. BeauCold checks free space, restores your latest files here as ordinary unencrypted files, verifies the copy, then deletes this folder's encrypted storage."))
+                    .push(para("Any original backup from setup stays in its own folder."))
+                    .push(self.secret(k, "Current folder password", &self.pass, Msg::Pass))
+                    .push(self.buttons(k, ("Cancel", Msg::Close), (if self.busy { "Restoring…" } else { "Remove encryption" }, Btn::Destructive, Msg::Confirm)));
+            }
+            Modal::DetailedLog => {
+                let file = self.p.data_dir.join(beaucold::manik::FILE);
+                body = body
+                    .push(
+                        row![icon(Icon::Lock, 22).color(k.accent), title("Detailed log")]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                    )
+                    .push(mono(file.display(), k.secondary));
+                match &self.log_report {
+                    None => {
+                        body = body.push(para("Everything BeauCold noticed on your post, in detail: what happened, when, and which program, account or address was involved."));
+                        if self.has_encrypted_folders() {
+                            if self.face_enrolled {
+                                if let Some(ring) = self.halo_block(k) {
+                                    body = body.push(ring);
+                                } else if !self.camera_on {
+                                    body = body.push(self.camera_warning(k));
+                                }
+                                if !self.busy || self.halo.is_none() {
+                                    let again = matches!(self.halo, Some((halo::Kind::Failed, ..)));
+                                    body = body.push(btn(
+                                        k,
+                                        Btn::Push,
+                                        Some(Icon::FaceId),
+                                        if again {
+                                            "Try again"
+                                        } else {
+                                            "Use face unlock"
+                                        },
+                                        (!self.busy && self.camera_on).then_some(Msg::LogFace),
+                                    ));
+                                }
+                                body = body.push(para("Or enter your folder password:"));
+                            }
+                            body =
+                                body.push(self.secret(k, "Folder password", &self.pass, Msg::Pass));
+                        }
+                        // While the camera looks, the ring shows what's happening.
+                        if !self.error.is_empty() && self.halo.is_none() {
+                            body = body.push(label(&self.error, 12, k.danger));
+                        }
+                        let (confirm, style) = if !self.has_encrypted_folders() {
+                            body = body.push(para(beaucold::vault::log::NEEDS_VAULT));
+                            ("Set up encrypted folders", Btn::Primary)
+                        } else if self.busy {
+                            ("Opening…", Btn::Primary)
+                        } else {
+                            ("Show log", Btn::Primary)
+                        };
+                        body = body.push(self.buttons(
+                            k,
+                            ("Cancel", Msg::Close),
+                            (confirm, style, Msg::Confirm),
+                        ));
+                    }
+                    Some(report) => {
+                        let status: El = if report.problems.is_empty() {
+                            container(
+                                row![
+                                    icon(Icon::ShieldLock, 16).color(k.success),
+                                    label(
+                                        if report.starts_at > 0 {
+                                            format!(
+                                                "Intact: {} entries, none removed or changed. Entries before #{} were cleared to save space.",
+                                                report.entries.len(),
+                                                report.starts_at
+                                            )
+                                        } else {
+                                            format!(
+                                                "Intact: {} entries, none removed or changed.",
+                                                report.entries.len()
+                                            )
+                                        },
+                                        12,
+                                        k.text
+                                    ),
+                                ]
+                                .spacing(8)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([8, 12])
+                            .width(Length::Fill)
+                            .style(fill(k.tint(k.success), 8.))
+                            .into()
+                        } else {
+                            let mut list = Column::new().spacing(4).push(strong(
+                                "Someone changed this log",
+                                13,
+                                k.danger,
+                            ));
+                            for problem in report.problems.iter().take(12) {
+                                list = list.push(label(format!("• {problem}"), 12, k.text));
+                            }
+                            if report.problems.len() > 12 {
+                                list = list.push(label(
+                                    format!("…and {} more.", report.problems.len() - 12),
+                                    12,
+                                    k.secondary,
+                                ));
+                            }
+                            container(list)
+                                .padding([8, 12])
+                                .width(Length::Fill)
+                                .style(fill(k.tint(k.danger), 8.))
+                                .into()
+                        };
+                        let mut entries = Column::new().spacing(8);
+                        if report.entries.is_empty() {
+                            entries = entries.push(label("No entries yet.", 12, k.secondary));
+                        }
+                        // Newest first; the most recent 400.
+                        for e in report.entries.iter().rev().take(400) {
+                            entries = entries.push(
+                                column![
+                                    row![
+                                        strong(&e.kind, 11, k.text),
+                                        fill_w(),
+                                        mono(format!("#{} · {}", e.seq, e.time), k.tertiary)
+                                            .size(10),
+                                    ]
+                                    .align_y(Alignment::Center),
+                                    label(&e.detail, 12, k.secondary),
+                                ]
+                                .spacing(2),
+                            );
+                        }
+                        let list = container(
+                            scrollable(container(entries).padding([10, 12])).style(rail(k)),
+                        )
+                        .height(300)
+                        .style(boxed(k.window, k.separator, 0.5, 8.));
+                        body = body.push(status).push(list);
+                        if !self.error.is_empty() {
+                            body = body.push(label(&self.error, 12, k.danger));
+                        }
+                        if self.log_confirm_clear {
+                            body = body
+                                .push(strong("Clear the detailed log?", 13, k.danger))
+                                .push(para(
+                                    "Every entry is deleted for good and a new, empty log starts.",
+                                ))
+                                .push(self.buttons(
+                                    k,
+                                    ("Keep it", Msg::ClearLogCancel),
+                                    (
+                                        if self.busy {
+                                            "Clearing…"
+                                        } else {
+                                            "Clear log"
+                                        },
+                                        Btn::Destructive,
+                                        Msg::ClearLog,
+                                    ),
+                                ));
+                            return body.into();
+                        }
+                        body = body.push(para("Open in text editor shows every entry in full. That copy is deleted when BeauCold quits.")).push(
+                            row![
+                                fill_w(),
+                                btn(k, Btn::Destructive, Some(Icon::Trash), "Clear log…", (!self.busy).then_some(Msg::ClearLogAsk)),
+                                btn(k, Btn::Push, Some(Icon::ExternalLink), "Open in text editor", Some(Msg::LogInEditor)),
+                                btn(k, Btn::Primary, None, "Close", Some(Msg::Close)),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        );
+                    }
+                }
+            }
+            Modal::ClearFolder(path, count) => {
+                let items = format!("{count} item{}", if *count == 1 { "" } else { "s" });
+                body = body
+                    .push(title("Delete what's in this folder?"))
+                    .push(mono(tilde_path(&self.p.home_dir, path), k.text))
+                    .push(para("BeauCold checks again before deleting: the folder must be locked, and its encrypted files safe in your vault. Those are never touched."))
+                    .push(para("What's inside it now appeared while it was locked, usually written by a program started too early. It isn't encrypted and isn't part of your vault."))
+                    .push(strong(
+                        format!("{items} will be deleted for good. This can't be undone."),
+                        13,
+                        k.danger,
+                    ));
+                if !self.error.is_empty() {
+                    body = body.push(label(&self.error, 12, k.danger));
+                }
+                body = body.push(self.buttons(
+                    k,
+                    ("Cancel", Msg::Close),
+                    (
+                        if self.busy {
+                            "Deleting…"
+                        } else {
+                            "Delete them"
+                        },
+                        Btn::Destructive,
+                        Msg::Confirm,
+                    ),
+                ));
+            }
+            Modal::DeleteBackup(path) => {
+                body = body
+                    .push(title("Delete the original backup?"))
+                    .push(mono(path.display(), k.text))
+                    .push(para("This permanently deletes the unencrypted copy BeauCold kept when you set up encryption. Your encrypted folder is not touched. Unlock it first and check your files are all there."))
+                    .push(para("Files deleted from a shared disk can sometimes still be recovered, and copies made before encryption may remain in your school's server backups."))
+                    .push(self.secret(k, "Current folder password", &self.pass, Msg::Pass));
+                if !self.error.is_empty() {
+                    body = body.push(label(&self.error, 12, k.danger));
+                }
+                body = body.push(self.buttons(
+                    k,
+                    ("Cancel", Msg::Close),
+                    (
+                        if self.busy {
+                            "Deleting…"
+                        } else {
+                            "Delete backup"
+                        },
+                        Btn::Destructive,
+                        Msg::Confirm,
+                    ),
+                ));
+            }
+            Modal::ForgetFace => {
+                body = body
+                    .push(title("Forget your enrolled face?"))
+                    .push(para("This deletes your face profile and clears the saved face-unlock password from your keyring. Use your folder password until you set face unlock up again."));
+                if self.has_encrypted_folders() {
+                    // Only you may remove your face: otherwise someone at your
+                    // unlocked desk could swap in theirs.
+                    body = body
+                        .push(para("Enter your folder password to confirm it's you."))
+                        .push(self.secret(k, "Folder password", &self.pass, Msg::Pass));
+                }
+                if !self.error.is_empty() {
+                    body = body.push(label(&self.error, 12, k.danger));
+                }
+                let confirm = if self.busy {
+                    "Forgetting…"
+                } else {
+                    "Forget face"
+                };
+                return body
+                    .push(self.buttons(
+                        k,
+                        ("Cancel", Msg::FaceSettings),
+                        (confirm, Btn::Destructive, Msg::Confirm),
+                    ))
+                    .into();
+            }
+            Modal::FaceSettings => {
+                body = body
+                    .push(
+                        row![icon(Icon::FaceId, 22).color(k.accent), title("Face unlock")]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                    )
+                    .push(para(if self.face_enrolled {
+                        "A face is enrolled on this computer."
+                    } else {
+                        "Enroll your face with the infrared camera first."
+                    }));
+                if let Some(ring) = self.halo_block(k) {
+                    body = body.push(ring);
+                } else if !self.camera_on {
+                    body = body.push(self.camera_warning(k));
+                }
+                body = body
+                    .push(row![
+                        btn(k, Btn::Push, None, "Enroll face", (!self.busy && !self.face_enrolled && self.camera_on).then_some(Msg::FaceEnroll)),
+                        btn(k, Btn::Push, None, "Forget face", (!self.busy && self.face_enrolled).then_some(Msg::ForgetFacePrompt)),
+                        btn(k, Btn::Push, None, "Forget saved password", (!self.busy).then_some(Msg::FaceForget)),
+                    ].spacing(8))
+                    .push(para("Saves your folder password in the desktop keyring so the camera can unlock your folders. Anyone using your unlocked session, and any program running as you, can read it from there: lock your screen with ft_lock whenever you step away."))
+                    .push(self.secret(k, "Current folder password", &self.pass, Msg::Pass));
+                if !self.error.is_empty() && self.halo.is_none() {
+                    body = body.push(label(&self.error, 12, k.danger));
+                }
+                return body
+                    .push(self.buttons(
+                        k,
+                        ("Close", Msg::Close),
+                        ("Enable face unlock", Btn::Primary, Msg::Confirm),
+                    ))
+                    .into();
+            }
+            Modal::ChangePassword => {
+                body = body
+                    .push(title("Change folder password"))
+                    .push(para("Uses your current password to change the password for every encrypted folder."))
+                    .push(para("Your files keep the same encryption key; only the password that opens it changes. If someone may know your old password and could have a copy of your files from before (for example a server backup), choose Remove all encryption and set the folders up again instead: that gives them a new key."))
+                    .push(self.secret(k, "Current password", &self.current_password, Msg::CurrentPassword))
+                    .push(self.secret(k, "New password", &self.pass, Msg::Pass))
+                    .push(self.secret(k, "Confirm new password", &self.again, Msg::Again));
+                if !self.error.is_empty() {
+                    body = body.push(label(&self.error, 12, k.danger));
+                }
+                return body
+                    .push(self.buttons(
+                        k,
+                        ("Cancel", Msg::Close),
+                        ("Change password", Btn::Primary, Msg::Confirm),
+                    ))
+                    .into();
+            }
+            Modal::Pass(mode) => {
+                let setup = *mode == Mode::Encrypt
+                    && (self.c.encrypt_dirs.is_empty()
+                        || self
+                            .c
+                            .encrypt_dirs
+                            .iter()
+                            .any(|d| !vault::managed(&self.p, d)));
+                let (glyph, heading, explanation) = match mode {
+                    Mode::Startup => (Icon::LockOpen, "Unlock your encrypted folders", "Opens your protected folders at their usual paths, or recovers an older archive."),
+                    Mode::Decrypt => (Icon::LockOpen, "Unlock encrypted folders", "Enter your folder password to open your folders."),
+                    Mode::Encrypt if setup => (Icon::ShieldLock, "Set up folder encryption", "Choose folders and a password. Use your current password when adding to an existing set. Close apps using these folders first. The unencrypted originals go to this computer's local disk (/goinfre) as a backup, to upload somewhere safe or delete."),
+                    Mode::Encrypt => (Icon::Lock, "Lock folders", "Close apps using these folders before they're locked."),
+                };
+                body = body
+                    .push(
+                        row![icon(glyph, 22).color(k.accent), title(heading)]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                    )
+                    .push(para(explanation));
+                if mode.decrypting() && self.face_enrolled {
+                    if let Some(ring) = self.halo_block(k) {
+                        body = body.push(ring);
+                    } else if !self.camera_on {
+                        body = body.push(self.camera_warning(k));
+                    }
+                    // While the camera looks, the ring says it all.
+                    if self.error == vault::face::PASSWORD_NOT_SAVED {
+                        // Retrying can't help; finishing setup can.
+                        body = body.push(btn(
+                            k,
+                            Btn::Primary,
+                            Some(Icon::FaceId),
+                            "Finish setup",
+                            (!self.busy).then_some(Msg::FinishFaceSetup),
+                        ));
+                    } else if !self.busy || self.halo.is_none() {
+                        let again = matches!(self.halo, Some((halo::Kind::Failed, ..)));
+                        body = body.push(btn(
+                            k,
+                            Btn::Push,
+                            Some(Icon::FaceId),
+                            if again {
+                                "Try again"
+                            } else {
+                                "Unlock with face"
+                            },
+                            (!self.busy && self.camera_on).then_some(Msg::FaceUnlock),
+                        ));
+                    }
+                }
+                if mode.decrypting() {
+                    body = body.push(
+                        btn(
+                            k,
+                            Btn::Plain,
+                            None,
+                            "Forgot your password?",
+                            (!self.busy).then_some(Msg::ErasePrompt),
+                        )
+                        .padding([0, 0]),
+                    );
+                }
+                if *mode == Mode::Encrypt
+                    && (self.c.encrypt_dirs.is_empty() || self.needs_passphrase(*mode))
+                {
+                    for dir in &self.c.encrypt_dirs {
+                        body = body.push(
+                            row![
+                                icon(Icon::Folder, 14).color(k.secondary),
+                                mono(dir.display(), k.text)
+                            ]
+                            .spacing(6),
+                        );
+                    }
+                    if !self.busy {
+                        body = body.push(
+                            row![
+                                field(k, "~/Private", &self.dir)
+                                    .on_input(Msg::Path)
+                                    .on_submit(Msg::Add),
+                                btn(
+                                    k,
+                                    Btn::Push,
+                                    Some(Icon::Folder),
+                                    "Choose…",
+                                    (!self.choosing_folder).then_some(Msg::ChooseFolder)
+                                ),
+                                btn(k, Btn::Push, Some(Icon::Plus), "Add folder", Some(Msg::Add)),
+                            ]
+                            .spacing(8),
+                        );
+                        if !self.dir_error.is_empty() {
+                            body = body.push(label(&self.dir_error, 12, k.danger));
+                        }
+                    }
+                }
+                if self.needs_passphrase(*mode)
+                    || (*mode == Mode::Encrypt && self.c.encrypt_dirs.is_empty())
+                {
+                    body = body.push(self.secret(k, "Password", &self.pass, Msg::Pass));
+                    if !mode.decrypting() {
+                        body =
+                            body.push(self.secret(k, "Confirm password", &self.again, Msg::Again));
+                    }
+                }
+                if self.busy {
+                    body = body.push(
+                        row![
+                            container(self.working_bar(k)).width(Length::Fill),
+                            label(
+                                if mode.decrypting() {
+                                    "Opening folders…"
+                                } else {
+                                    "Locking folders…"
+                                },
+                                12,
+                                k.secondary
+                            ),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                if !self.error.is_empty() {
+                    body = body.push(label(&self.error, 12, k.danger));
+                }
+                // A locked folder with files in it can't be unlocked: offer
+                // to clear it (after a warning, and only if it's locked).
+                if let Some(path) = vault::occupied_path(&self.error) {
+                    body = body.push(btn(
+                        k,
+                        Btn::Destructive,
+                        Some(Icon::Trash),
+                        "Clear folder…",
+                        (!self.busy).then_some(Msg::ClearFolderAsk(path)),
+                    ));
+                }
+                // Programs keep folders from locking: offer to close them.
+                if !self.close_pids.is_empty() && self.error.starts_with("Close ") {
+                    body = body.push(btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::X),
+                        "Close them for me",
+                        Some(Msg::CloseUsers),
+                    ));
+                }
+                // No room for a backup: only a typed DELETE goes ahead.
+                if self.no_backup_asked && *mode == Mode::Encrypt {
+                    let mut word = field(
+                        k,
+                        "Type DELETE to encrypt without a backup",
+                        &self.erase_confirm,
+                    );
+                    if !self.busy {
+                        word = word.on_input(Msg::EraseText).on_submit(Msg::Confirm);
+                    }
+                    body = body.push(word);
+                }
+                let confirm = match mode {
+                    Mode::Startup | Mode::Decrypt => "Unlock",
+                    Mode::Encrypt if setup => "Protect",
+                    Mode::Encrypt => "Lock",
+                };
+                return body
+                    .push(self.buttons(
+                        k,
+                        (
+                            if *mode == Mode::Startup {
+                                "Not now"
+                            } else {
+                                "Cancel"
+                            },
+                            Msg::Close,
+                        ),
+                        (confirm, Btn::Primary, Msg::Confirm),
+                    ))
+                    .into();
+            }
+            Modal::RemoveAll => {
+                let folders = self
+                    .c
+                    .encrypt_dirs
+                    .iter()
+                    .filter(|d| vault::managed(&self.p, d))
+                    .count();
+                body = body
+                    .push(row![icon(Icon::LockOpen, 22).color(k.accent), title("Remove all encryption?")]
+                        .spacing(8)
+                        .align_y(Alignment::Center))
+                    .push(para(&format!(
+                        "BeauCold restores {} as normal, unencrypted files at {} usual place, checks every copy, then deletes the encrypted storage and clears your folder list and saved face-unlock password.",
+                        if folders == 1 { "your encrypted folder".to_string() } else { format!("all {folders} encrypted folders") },
+                        if folders == 1 { "its" } else { "their" },
+                    )))
+                    .push(para("Close apps using these folders first. There has to be enough free space for a full copy. Original backups from setup stay where they are."))
+                    .push(self.secret(k, "Folder password", &self.pass, Msg::Pass));
+                if self.busy {
+                    body = body.push(
+                        row![
+                            container(self.working_bar(k)).width(Length::Fill),
+                            label("Restoring your files…", 12, k.secondary),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                if !self.error.is_empty() {
+                    body = body.push(label(&self.error, 12, k.danger));
+                }
+                return body
+                    .push(self.buttons(
+                        k,
+                        ("Cancel", Msg::Close),
+                        ("Remove all encryption", Btn::Destructive, Msg::Confirm),
+                    ))
+                    .into();
+            }
+            Modal::EraseVault => {
+                let mut confirm = field(k, "Type ERASE to confirm", &self.erase_confirm);
+                if !self.busy {
+                    confirm = confirm.on_input(Msg::EraseText).on_submit(Msg::Confirm);
+                }
+                body = body
+                    .push(row![icon(Icon::AlertTriangle, 22).color(k.danger), title("Erase the vault?")]
+                        .spacing(8)
+                        .align_y(Alignment::Center))
+                    .push(label("This permanently deletes every encrypted file. Nobody can get them back, not even with the password.", 13, k.danger))
+                    .push(para("Use this only if you forgot your password. Your folders stay in place but become empty, and your folder list and saved face-unlock password are cleared. Original backups from setup are kept."))
+                    .push(para("If a folder is unlocked right now, copy its files somewhere else first. BeauCold won't erase while a folder is open."))
+                    .push(confirm);
+                if !self.error.is_empty() {
+                    body = body.push(label(&self.error, 12, k.danger));
+                }
+                let ready = self.erase_confirm.trim() == "ERASE" && !self.busy;
+                return body
+                    .push(
+                        row![
+                            fill_w(),
+                            btn(
+                                k,
+                                Btn::Push,
+                                None,
+                                "Cancel",
+                                (!self.busy).then_some(Msg::Close)
+                            ),
+                            btn(
+                                k,
+                                Btn::Destructive,
+                                Some(Icon::Trash),
+                                if self.busy {
+                                    "Erasing…"
+                                } else {
+                                    "Erase vault"
+                                },
+                                ready.then_some(Msg::Confirm)
+                            ),
+                        ]
+                        .spacing(8),
+                    )
+                    .into();
+            }
+            Modal::FaceSetup(step) => return self.face_setup(k, *step),
+            Modal::BrowserSetup(step) => return self.browser_setup(k, *step),
+            Modal::Update
+            | Modal::Status(_)
+            | Modal::Threat(..)
+            | Modal::Session(_)
+            | Modal::Foreign(_)
+            | Modal::Program(_)
+            | Modal::Screenshot(_)
+            | Modal::Device(..)
+            | Modal::Recording(_) => {}
+        }
+        if !self.error.is_empty() && self.halo.is_none() {
+            body = body.push(label(&self.error, 12, k.danger));
+        }
+        body.into()
+    }
+}

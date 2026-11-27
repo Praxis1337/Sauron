@@ -33,7 +33,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libfontconfig1-dev libdbus-1-dev libudev-dev
+          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libudev-dev
       - name: Select Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy
@@ -58,7 +58,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libfontconfig1-dev libdbus-1-dev libudev-dev
+          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libudev-dev
       - name: Select Rust
         run: |
           rustup toolchain install stable --profile minimal

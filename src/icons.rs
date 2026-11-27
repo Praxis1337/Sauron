@@ -107,10 +107,10 @@ impl Icon {
     }
 }
 
-pub fn icon(i: Icon, size: u16) -> iced::widget::Text<'static> {
+pub fn icon<'a>(i: Icon, size: u16) -> iced::widget::Text<'a> {
     text(i.glyph())
         .font(FONT)
-        .size(size)
+        .size(f32::from(size))
         .line_height(1.0)
         .shaping(iced::widget::text::Shaping::Basic)
 }

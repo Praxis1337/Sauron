@@ -1,0 +1,487 @@
+mod appicon;
+mod banner;
+mod glass;
+mod halo;
+mod helpers;
+mod qr;
+mod story;
+mod subscriptions;
+#[cfg(test)]
+mod tests;
+mod types;
+mod update;
+mod view;
+mod welcome;
+
+use helpers::{notify, on_window, system_theme};
+
+use crate::theme::Colors;
+use banner::{check_updates, prepare_banner};
+#[cfg(test)]
+use banner::{render_banner_rgba, BANNER_HEIGHT, BANNER_WIDTH};
+#[cfg(test)]
+use beaucold::vault::VaultOutcome;
+use beaucold::{
+    audit::AuditLogger,
+    cli::Tab,
+    config::{AppPaths, Config, ThemeMode},
+    net_watch::Watch,
+    procs::Sharer,
+    vault::{self, Mode},
+};
+#[cfg(test)]
+use iced::Subscription;
+use iced::{theme, Size, Task, Theme};
+#[cfg(test)]
+use std::time::Duration;
+use std::{
+    collections::{BTreeSet, HashMap, VecDeque},
+    path::PathBuf,
+    time::Instant,
+};
+#[cfg(test)]
+use subscriptions::browser_watch;
+use subscriptions::running_browsers;
+pub(crate) use types::{AreaStats, FeedItem};
+pub use types::{BrowserInfo, LogWriter, Msg, PhoneFill, Switch, UnlockHow, VaultPick};
+use types::{El, FaceCheck, Guide, Modal, PhoneRun, PhoneStep, Setup};
+pub(crate) use view::Detector;
+use zeroize::Zeroizing;
+
+pub struct App {
+    p: AppPaths,
+    c: Config,
+    tab: Tab,
+    /// The connection watcher's state, shared with its background task.
+    watch: std::sync::Arc<std::sync::Mutex<Watch>>,
+    sessions: BTreeSet<String>,
+    session_generation: u64,
+    sessions_unavailable: bool,
+    /// Remote logins just alerted, by where they came from, so the session
+    /// list and the login record don't both alert for one login.
+    recent_logins: Vec<(String, Instant)>,
+    /// This account's user name, as login records show it.
+    user_name: String,
+    /// The detailed log, once its key is out of the keyring.
+    detailed_log: Option<LogWriter>,
+    /// Entries waiting for the detailed log to open (at most 1000), with
+    /// when they happened.
+    log_queue: Vec<(String, String, chrono::DateTime<chrono::Local>)>,
+    /// Entries that didn't fit in the queue: how many, first and last time.
+    log_dropped: Option<(
+        u64,
+        chrono::DateTime<chrono::Local>,
+        chrono::DateTime<chrono::Local>,
+    )>,
+    /// Opening the detailed log is under way.
+    log_opening: bool,
+    /// What Settings says about the detailed log.
+    log_status: String,
+    /// The detailed log, read back for the viewer.
+    log_report: Option<beaucold::manik::Report>,
+    /// Entries written since the detailed log was last viewed: the status
+    /// dot turns red while there are any.
+    log_unread: usize,
+    /// The viewer is asking whether to clear the log.
+    log_confirm_clear: bool,
+    sharers: BTreeSet<Sharer>,
+    process_generation: u64,
+    processes_unavailable: bool,
+    processes_hidden: bool,
+    system_theme: ThemeMode,
+    focused: bool,
+    rule_port: String,
+    rule_label: String,
+    feed: VecDeque<FeedItem>,
+    /// Alerts waiting for the alert window (or the in-app sheet).
+    pending: VecDeque<Modal>,
+    /// The alert shown in its own window right now.
+    alert: Option<Modal>,
+    /// The alert window can't open here, so alerts use the in-app sheet.
+    alert_window_failed: bool,
+    modal: Option<Modal>,
+    opened: Instant,
+    pass: Zeroizing<String>,
+    again: Zeroizing<String>,
+    installing_helper: bool,
+    helper_updating: bool,
+    helper_status: String,
+    helper_version: Option<vault::GocryptfsVersion>,
+    helper_outdated: bool,
+    helper_update: Option<vault::GocryptfsVersion>,
+    helper_can_install: bool,
+    /// Why an existing gocryptfs copy was refused (unsafe owner or permissions).
+    helper_refused: Option<String>,
+    /// The latest gocryptfs check; answers from older checks are ignored.
+    helper_check: u64,
+    update_status: String,
+    /// Installing an update: everything else waits.
+    update_busy: bool,
+    /// Checking for an update: only further checks and installs wait, so a
+    /// slow network never holds up locking, unlocking or quitting.
+    update_checking: bool,
+    update_release: Option<beaucold::updates::Release>,
+    /// Decoded hero banner image for `update_release`, cached with rounded top corners.
+    update_banner: Option<iced::widget::image::Handle>,
+    /// Show the update popup once nothing else is on screen.
+    update_prompt: bool,
+    /// Build the person chose "Later" for; background checks don't ask again.
+    update_skipped: Option<u64>,
+    helper_ready: bool,
+    setup_pending: bool,
+    face_enrolled: bool,
+    /// Phone unlock is set up.
+    phone_enrolled: bool,
+    /// Talking to the phone right now.
+    phone: Option<PhoneRun>,
+    phone_runs: u64,
+    /// Which part of Settings is shown.
+    settings_section: usize,
+    /// The infrared camera is connected and switched on. Checked while a
+    /// face sheet is open.
+    camera_on: bool,
+    /// A running face check is waiting for the camera to be shown.
+    camera_hidden: bool,
+    /// The screenshot watcher can't run here (no X11 or no RECORD).
+    screenshots_unavailable: bool,
+    /// The camera and microphone, on or off, settled over a few seconds.
+    /// The camera or microphone is in use right now (by anyone).
+    camera_in_use: bool,
+    microphone_in_use: bool,
+    /// The camera turned on only for BeauCold's own face check: no alert,
+    /// and no "turned off" either.
+    own_camera_use: bool,
+    /// Programs that just set off a screenshot alert, so the running-program
+    /// scan doesn't alert about the same capture again.
+    recent_shots: HashMap<u32, Instant>,
+    /// The Halo ring shown in a face sheet: what it shows, since when, and
+    /// what the face check is for.
+    halo: Option<(halo::Kind, Instant, FaceCheck)>,
+    /// The folder chooser is open.
+    choosing_folder: bool,
+    current_password: Zeroizing<String>,
+    busy: bool,
+    dir: String,
+    dir_error: String,
+    notice: String,
+    error: String,
+    count: Result<usize, String>,
+    audit: AuditLogger,
+    /// Epoch for all looping animations.
+    clock: Instant,
+    /// Alerts not yet seen; the status orb stays red while this is above zero.
+    unseen: usize,
+    last_alert: Option<String>,
+    /// Detector tile to flash, and when its alert arrived.
+    flash: Option<(Detector, Instant)>,
+    /// The welcome screen while it's showing.
+    welcome: Option<welcome::Welcome>,
+    /// Unseen alerts per area: remote access, suspicious actions, camera
+    /// and screen.
+    review: [u32; 3],
+    /// Where a running update is (`beaucold::updates::DOWNLOADING`…).
+    update_stage: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    /// Alerts per area today, and when the last one was.
+    areas: [AreaStats; 3],
+    last_check: Option<Instant>,
+    /// Enrolled folders that are unlocked, refreshed every couple of seconds.
+    open_dirs: BTreeSet<PathBuf>,
+    ticks: u32,
+    tab_changed: Instant,
+    /// When the Settings section last changed, for its slide-in.
+    section_changed: Instant,
+    /// The switch flipped last and when, so only it slides.
+    flipped: Option<(String, Instant)>,
+    /// The settings just before a security level changed, so the switches
+    /// it changed can slide.
+    preset_changed: Option<(Config, Instant)>,
+    /// A segmented control that just changed: its name, the option it was
+    /// on, and when.
+    segment_moved: Option<(&'static str, usize, Instant)>,
+    last_title_press: Option<Instant>,
+    traffic_hover: bool,
+    resizing: bool,
+    window_size: Size,
+    /// What the person typed to confirm erasing the vault.
+    erase_confirm: String,
+    /// There was no room for a backup: encrypting again needs a typed DELETE.
+    no_backup_asked: bool,
+    /// When the last reminder about unencrypted backups was shown.
+    backup_reminded: Option<Instant>,
+    /// Installed browsers and the size of their profile (None: no profile
+    /// yet), for the Vault tab; refreshed when it's opened.
+    browsers: Vec<BrowserInfo>,
+    /// Selected browser or folder in the Vault split inspector.
+    vault_selected: Option<VaultPick>,
+    /// Unlock method currently running, and the last one that succeeded.
+    unlock_pending_how: Option<UnlockHow>,
+    last_opened_how: Option<UnlockHow>,
+    /// Unencrypted backups still around, by folder; worked out with the
+    /// vault state rather than on every redraw.
+    backups: Vec<(PathBuf, PathBuf)>,
+    /// Programs found keeping folders from locking, to close on request.
+    close_pids: Vec<u32>,
+    /// A browser to open once its profile is unlocked.
+    pending_browser: Option<(String, Vec<String>)>,
+    /// Browser setup: the chosen browsers, what encrypting them would do
+    /// with the originals, and what to tell the person at the end.
+    guide_picked: BTreeSet<&'static str>,
+    guide_plan: Option<Result<vault::SpacePlan, String>>,
+    /// The chosen browsers running now (id, processes), checked in the
+    /// background while the setup shows its check step.
+    guide_open: Vec<(&'static str, Vec<u32>)>,
+    guide_notes: Vec<String>,
+    /// Folders chosen by hand in the setup, protected with the browsers.
+    guide_folders: Vec<PathBuf>,
+}
+
+impl App {
+    pub fn new((p, mut c, tab): (AppPaths, Config, Tab)) -> (Self, Task<Msg>) {
+        crate::theme::set_accent(c.accent);
+        for path in vault::removal_paths(&p).unwrap_or_default() {
+            if !c.encrypt_dirs.contains(&path) {
+                c.encrypt_dirs.push(path);
+            }
+        }
+        let count = vault::count(&p);
+        let modal = if count != Ok(0) {
+            Some(Modal::Pass(Mode::Startup))
+        } else {
+            None
+        };
+        let audit = AuditLogger::new(p.audit_log.clone());
+        let open_dirs = vault::unlocked_dirs(&p).unwrap_or_default();
+        let face_enrolled = vault::face::enrolled(&p);
+        let helper = vault::gocryptfs_path(&p);
+        let helper_ready = helper.is_ok();
+        let helper_status = helper
+            .map(|path| format!("Using {}", path.display()))
+            .unwrap_or_else(|e| e);
+        let show_welcome = !cfg!(test) && !c.welcome_seen;
+        let mut app = Self {
+            update_status: String::new(),
+            update_busy: false,
+            update_checking: false,
+            update_release: None,
+            update_banner: None,
+            update_prompt: false,
+            update_skipped: None,
+            helper_status,
+            helper_ready,
+            helper_updating: false,
+            helper_version: None,
+            helper_outdated: false,
+            helper_update: None,
+            helper_can_install: false,
+            helper_refused: None,
+            helper_check: 0,
+            setup_pending: false,
+            face_enrolled,
+            phone_enrolled: vault::phone::enrolled(&p),
+            phone: None,
+            phone_runs: 0,
+            settings_section: 0,
+            camera_on: true,
+            choosing_folder: false,
+            camera_hidden: false,
+            screenshots_unavailable: false,
+            camera_in_use: false,
+            microphone_in_use: false,
+            own_camera_use: false,
+            recent_shots: HashMap::new(),
+            halo: None,
+            current_password: Zeroizing::default(),
+            installing_helper: false,
+            p,
+            c,
+            tab,
+            modal,
+            count,
+            audit,
+            watch: Default::default(),
+            sessions: BTreeSet::new(),
+            session_generation: 0,
+            sessions_unavailable: false,
+            recent_logins: Vec::new(),
+            user_name: beaucold::logins::own_user(),
+            detailed_log: None,
+            log_queue: Vec::new(),
+            log_dropped: None,
+            log_opening: false,
+            log_status: "Opening…".into(),
+            log_report: None,
+            log_unread: 0,
+            log_confirm_clear: false,
+            sharers: BTreeSet::new(),
+            process_generation: 0,
+            processes_unavailable: false,
+            processes_hidden: false,
+            system_theme: system_theme(),
+            focused: true,
+            rule_port: String::new(),
+            rule_label: String::new(),
+            feed: VecDeque::new(),
+            pending: VecDeque::new(),
+            alert: None,
+            alert_window_failed: false,
+            opened: Instant::now(),
+            pass: Zeroizing::default(),
+            again: Zeroizing::default(),
+            busy: false,
+            dir: String::new(),
+            dir_error: String::new(),
+            notice: String::new(),
+            error: String::new(),
+            clock: Instant::now(),
+            unseen: 0,
+            last_alert: None,
+            flash: None,
+            review: [0; 3],
+            // Shown once on first launch (not in tests), then remembered in
+            // settings.ini.
+            welcome: show_welcome.then(welcome::Welcome::new),
+            areas: Default::default(),
+            update_stage: Default::default(),
+            last_check: None,
+            open_dirs,
+            ticks: 0,
+            tab_changed: Instant::now(),
+            section_changed: Instant::now(),
+            flipped: None,
+            preset_changed: None,
+            segment_moved: None,
+            last_title_press: None,
+            traffic_hover: false,
+            resizing: false,
+            window_size: Size::new(980., 640.),
+            erase_confirm: String::new(),
+            no_backup_asked: false,
+            backup_reminded: None,
+            browsers: Vec::new(),
+            vault_selected: None,
+            unlock_pending_how: None,
+            last_opened_how: None,
+            backups: Vec::new(),
+            close_pids: Vec::new(),
+            pending_browser: None,
+            guide_picked: BTreeSet::new(),
+            guide_plan: None,
+            guide_open: Vec::new(),
+            guide_notes: Vec::new(),
+            guide_folders: Vec::new(),
+        };
+        // Repair deleted folders before anything shows the vault state.
+        app.refresh_vault();
+        if let Err(e) = &app.count {
+            app.error = e.clone();
+            app.notice = e.clone();
+        }
+        let startup = if std::env::var_os("SCREENGUARD_LOGIN").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+            && app.modal.is_none()
+        {
+            app.focused = false;
+            on_window(move |id| iced::window::minimize(id, true))
+        } else {
+            Task::none()
+        };
+        let check = Task::perform(async {}, |_| Msg::AutoCheckUpdates);
+        let remind = Task::perform(async {}, |_| Msg::BackupReminder);
+        app.sync_launchers();
+        // Started by a browser's app menu entry with nothing running yet.
+        let pending = match std::env::var("BEAUCOLD_OPEN_BROWSER") {
+            Ok(request) => {
+                std::env::remove_var("BEAUCOLD_OPEN_BROWSER");
+                match beaucold::instance::decode_browser(&request) {
+                    Some((id, args)) => Task::perform(async {}, move |_| {
+                        Msg::OpenBrowser(id.clone(), args.clone())
+                    }),
+                    None => Task::none(),
+                }
+            }
+            Err(_) => Task::none(),
+        };
+        let gocryptfs = app.check_gocryptfs();
+        // Earlier versions saved the face profile unencrypted; move it into
+        // the keyring and wipe the file.
+        let paths = app.p.clone();
+        let secure_job = move || vault::face::secure_legacy_profile(&paths);
+        // Debug builds only: open the browser setup at a step, for recording
+        // its animations (BEAUCOLD_PREVIEW=vault|browsers|choose|working|done).
+        #[allow(unused_mut)]
+        let mut preview = Task::none();
+        #[cfg(debug_assertions)]
+        if let Ok(step) = std::env::var("BEAUCOLD_PREVIEW") {
+            let step = match step.as_str() {
+                "browsers" => Guide::Browsers,
+                "choose" => Guide::Choose,
+                "working" => Guide::Working,
+                "done" => Guide::Done,
+                _ => Guide::Vault,
+            };
+            preview = app.refresh_browsers();
+            app.guide_picked = ["firefox", "chrome"].into_iter().collect();
+            app.modal = Some(Modal::BrowserSetup(step));
+        }
+        // Plain-text copies of the detailed log left by a crash.
+        beaucold::vault::log::remove_exports();
+        let secure = Task::perform(
+            off_runtime_result("face profile", secure_job),
+            Msg::ProfileSecured,
+        );
+        let browsers = app.refresh_browsers();
+        (
+            app,
+            Task::batch([
+                startup, check, remind, pending, gocryptfs, secure, preview, browsers,
+            ]),
+        )
+    }
+    pub fn title(&self) -> String {
+        "BeauCold".into()
+    }
+    pub fn theme(&self) -> Theme {
+        let k = Colors::new(self.appearance());
+        Theme::custom(
+            if k.dark {
+                "BeauCold dark"
+            } else {
+                "BeauCold light"
+            },
+            theme::Palette {
+                background: k.window,
+                text: k.text,
+                primary: k.accent,
+                success: k.success,
+                warning: k.warning,
+                danger: k.danger,
+            },
+        )
+    }
+    pub fn view(&self) -> El<'_> {
+        self.render()
+    }
+}
+
+/// Run blocking work on its own thread instead of Tokio's blocking pool, so
+/// dropping the Tokio runtime on quit never waits for it.
+async fn off_runtime<T: Send + 'static>(
+    _purpose: &'static str,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name(beaucold::THREAD_NAME.into())
+        .spawn(move || {
+            let _ = tx.send(f());
+        })
+        .map_err(|e| e.to_string())?;
+    rx.await.map_err(|e| e.to_string())
+}
+
+async fn off_runtime_result<T: Send + 'static>(
+    name: &'static str,
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    off_runtime(name, f).await?
+}

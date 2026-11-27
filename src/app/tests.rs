@@ -1,0 +1,1055 @@
+use super::*;
+#[test]
+fn other_open_profiles_preserve_the_existing_browser_subscription() {
+    use std::hash::Hasher;
+    let ids = |profiles: &[&str]| {
+        iced::advanced::subscription::into_recipes(Subscription::batch(
+            profiles
+                .iter()
+                .map(|path| browser_watch(PathBuf::from(path))),
+        ))
+        .into_iter()
+        .map(|recipe| {
+            let mut hash = iced::advanced::subscription::Hasher::default();
+            recipe.hash(&mut hash);
+            hash.finish()
+        })
+        .collect::<Vec<_>>()
+    };
+    let single = ids(&["firefox"]);
+    let both = ids(&["chromium", "firefox"]);
+    assert_eq!(single[0], both[1]);
+    assert_ne!(both[0], both[1]);
+}
+
+#[test]
+fn setup_prompts_after_install_and_skips_an_existing_install() {
+    let home = std::env::temp_dir().join(format!("sg-setup-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Settings));
+    let _ = app.update(Msg::GocryptfsInstalled(Ok("Installed".into())));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Encrypt))));
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy && !app.error.is_empty());
+    let _ = app.update(Msg::Close);
+    let bin = app.p.data_dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy("/bin/true", bin.join("gocryptfs")).unwrap();
+    let _ = app.update(Msg::InstallGocryptfs);
+    assert!(!app.installing_helper);
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Encrypt))));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn camera_and_microphone_alerts_can_be_left_running() {
+    use beaucold::devices::{Device, Event, User};
+    let home = std::env::temp_dir().join(format!("sg-devices-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    let user = |pid, program: &str| User {
+        pid,
+        uid: Some(1000),
+        program: program.into(),
+    };
+    let on = |device, users, stopped| {
+        Msg::Devices(Event::On {
+            device,
+            users,
+            stopped,
+        })
+    };
+    // BeauCold's own face check is not news, on or off.
+    let _ = app.update(on(
+        Device::Camera,
+        vec![user(std::process::id(), "beaucold")],
+        false,
+    ));
+    assert!(app.alert.is_none() && app.camera_in_use);
+    let _ = app.update(Msg::Devices(Event::Off(Device::Camera)));
+    assert!(app.feed.is_empty() && !app.camera_in_use);
+    // A recorder turning the microphone on raises an alert.
+    let _ = app.update(on(Device::Microphone, vec![user(42, "parec")], false));
+    let Some(alert) = &app.alert else {
+        panic!("no alert")
+    };
+    assert_eq!(App::alert_button(alert), "Leave it running");
+    let (title, detail) = app.alert_text(alert).unwrap();
+    assert_eq!(title, "Your microphone turned on");
+    assert!(detail.contains("parec (pid 42, uid 1000) is using your microphone"));
+    assert!(detail.contains("You can leave it running"));
+    assert!(app.microphone_in_use);
+    let _ = app.update(Msg::Devices(Event::Off(Device::Microphone)));
+    assert!(app.feed[0].text.contains("microphone turned off"));
+    // Nobody visible, and a use too short to name: both still reported.
+    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(on(Device::Camera, vec![], false));
+    assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.contains("can't see")));
+    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(on(Device::Microphone, vec![], true));
+    assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.contains("for a moment")));
+    // Switched off: no more alerts, and the choice is saved.
+    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::Toggle(Switch::Devices, false));
+    let _ = app.update(on(Device::Microphone, vec![user(43, "arecord")], false));
+    assert!(app.alert.is_none());
+    assert!(!Config::load(&app.p).unwrap().device_alerts);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn face_setup_walks_through_its_steps() {
+    let home = std::env::temp_dir().join(format!("sg-face-setup-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Settings));
+    let _ = app.update(Msg::FaceSetup);
+    assert!(matches!(app.modal, Some(Modal::FaceSetup(Setup::Intro))));
+    // No models yet: the next step downloads them straight away.
+    let _ = app.update(Msg::SetupNext);
+    assert!(matches!(app.modal, Some(Modal::FaceSetup(Setup::Download))));
+    assert!(app.busy);
+    // A failed download stays on the step and can be retried.
+    let _ = app.update(Msg::ModelsReady(Err("offline".into())));
+    assert!(!app.busy && app.error == "offline");
+    let _ = app.update(Msg::SetupNext);
+    assert!(matches!(app.modal, Some(Modal::FaceSetup(Setup::Download))) && app.busy);
+    let _ = app.update(Msg::ModelsReady(Ok(())));
+    assert!(matches!(app.modal, Some(Modal::FaceSetup(Setup::Enroll))));
+    // Enrolling keeps the setup open and shows the result in the ring.
+    app.busy = true;
+    app.halo = Some((halo::Kind::Looking, Instant::now(), FaceCheck::Enroll));
+    let _ = app.update(Msg::FaceProfileChanged(Err("No clear face".into())));
+    assert!(matches!(app.modal, Some(Modal::FaceSetup(Setup::Enroll))));
+    assert!(matches!(app.halo, Some((halo::Kind::Failed, ..))));
+    app.halo = Some((halo::Kind::Looking, Instant::now(), FaceCheck::Enroll));
+    let _ = app.update(Msg::FaceProfileChanged(Ok(())));
+    assert!(matches!(app.halo, Some((halo::Kind::Matched, ..))));
+    let _ = app.update(Msg::SetupNext);
+    assert!(matches!(app.modal, Some(Modal::FaceSetup(Setup::Password))));
+    // Turning it on finishes the setup.
+    let _ = app.update(Msg::FaceConfigured(Ok("Face unlock enabled.".into())));
+    assert!(matches!(app.modal, Some(Modal::FaceSetup(Setup::Done))));
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn screenshots_alert_once_and_respect_the_setting() {
+    use beaucold::screenshots::{Event, Shot};
+    let home = std::env::temp_dir().join(format!("sg-shots-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    let shot = |pid| {
+        Msg::Screenshot(Event::Shot(Shot {
+            pid: Some(pid),
+            uid: Some(1000),
+            program: "xwd".into(),
+            width: 1920,
+            height: 1080,
+        }))
+    };
+    let _ = app.update(shot(41));
+    assert!(matches!(&app.alert, Some(Modal::Screenshot(d)) if d.contains("xwd")));
+    assert_eq!(app.unseen, 1);
+    // The running-program scan finding the same program adds no window.
+    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let sharer = Sharer {
+        pid: 41,
+        uid: 1000,
+        program: "xwd".into(),
+        tool: "Screen capture",
+    };
+    let _ = app.update(Msg::Processes(
+        app.process_generation,
+        Ok(beaucold::procs::Scan {
+            found: vec![sharer],
+            hidden: false,
+        }),
+    ));
+    assert!(app.alert.is_none() && app.pending.is_empty());
+    // ...and a screenshot by a program already reported adds none either.
+    let _ = app.update(shot(41));
+    assert!(app.alert.is_none());
+    // Unavailable is reported once and counts as limited coverage.
+    let _ = app.update(Msg::Screenshot(Event::Unavailable("no X11".into())));
+    assert!(app.limited_coverage());
+    // Switched off: nothing alerts, and the choice is saved.
+    let _ = app.update(Msg::Toggle(Switch::Screenshots, false));
+    let _ = app.update(shot(99));
+    assert!(app.alert.is_none());
+    assert!(!Config::load(&app.p).unwrap().screenshot_alerts);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_chosen_folder_is_added_like_a_typed_one() {
+    let home = std::env::temp_dir().join(format!("sg-choose-{}", std::process::id()));
+    std::fs::create_dir_all(home.join("Private")).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    let before = app.c.encrypt_dirs.len();
+    let _ = app.update(Msg::FolderChosen(Ok(None)));
+    assert_eq!(app.c.encrypt_dirs.len(), before);
+    let _ = app.update(Msg::FolderChosen(Err("No folder chooser".into())));
+    assert_eq!(app.dir_error, "No folder chooser");
+    let chosen = home.join("Private").display().to_string();
+    let _ = app.update(Msg::FolderChosen(Ok(Some(chosen))));
+    assert!(app.dir_error.is_empty(), "{}", app.dir_error);
+    assert_eq!(app.c.encrypt_dirs.last(), Some(&home.join("Private")));
+    // Folders outside the home folder are refused, as when typed.
+    let _ = app.update(Msg::FolderChosen(Ok(Some("/etc".into()))));
+    assert!(!app.dir_error.is_empty());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn alerts_open_one_window_at_a_time_and_fall_back_to_the_sheet() {
+    let home = std::env::temp_dir().join(format!("sg-alerts-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    let _ = app.update(Msg::Simulate);
+    let _ = app.update(Msg::Sessions(0, Ok(BTreeSet::from(["c1".into()]))));
+    // The first alert has the window; the second waits, and the app stays usable.
+    assert!(matches!(app.alert, Some(Modal::Threat(..))));
+    assert_eq!(app.pending.len(), 1);
+    assert!(app.modal.is_none());
+    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    assert!(matches!(app.alert, Some(Modal::Session(_))));
+    assert!(app.pending.is_empty() && app.unseen > 0);
+    // Show activity switches to the Monitor tab and marks alerts seen.
+    app.tab = Tab::Settings;
+    let _ = app.update(Msg::AlertClosed(Ok(true)));
+    assert!(app.alert.is_none() && app.tab == Tab::Monitor && app.unseen == 0);
+    // If the window can't open, the alert appears inside BeauCold instead.
+    let _ = app.update(Msg::Simulate);
+    let _ = app.update(Msg::AlertClosed(Err("no display".into())));
+    assert!(app.alert_window_failed && matches!(app.modal, Some(Modal::Threat(..))));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// Quitting drops the async runtime, which waits for every task on its
+/// blocking pool. Waits that never end (like listening for another copy
+/// of BeauCold) must run on their own threads, or quitting hangs.
+#[test]
+fn quitting_never_waits_for_endless_background_waits() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.spawn(async {
+        let _ = off_runtime("endless wait", || {
+            std::thread::sleep(Duration::from_secs(3600))
+        })
+        .await;
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    drop(runtime);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn every_event_reaches_the_detailed_log_even_before_it_opens() {
+    let home = std::env::temp_dir().join(format!("sg-manik-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = false;
+    // Before the keyring answers: kept in memory.
+    app.log(
+        "screenshot",
+        "xwd took a picture of your screen (pid 4, uid 5)",
+    );
+    app.alert("Someone is signed in remotely.".into(), Detector::Sessions);
+    assert_eq!(app.log_queue.len(), 2);
+    let dir = home.join("log");
+    std::fs::create_dir(&dir).unwrap();
+    let key = [5u8; 32];
+    let writer = beaucold::manik::Writer::open(&dir, &key).unwrap();
+    let _ = app.update(Msg::LogOpened(Ok((
+        std::sync::Arc::new(std::sync::Mutex::new(writer)),
+        None,
+    ))));
+    assert!(app.log_queue.is_empty());
+    app.log("camera", "cheese is using your camera");
+    // New entries turn the status dot red until the log is viewed.
+    assert!(app.log_unread > 0);
+    let _ = app.update(Msg::LogShown(Ok(beaucold::manik::Report::default())));
+    assert_eq!(app.log_unread, 0);
+    app.log("camera", "cheese is using your camera again");
+    // Settings opens it any time; with no encrypted folders it asks to
+    // set them up.
+    let _ = app.update(Msg::ShowLog);
+    assert!(matches!(app.modal, Some(Modal::DetailedLog)));
+    let _ = app.update(Msg::Confirm);
+    assert!(app.modal.is_none() && app.tab == Tab::Vault);
+    // Clearing happens only from the open viewer, after confirming.
+    app.log_report = Some(beaucold::manik::Report::default());
+    app.modal = Some(Modal::DetailedLog);
+    let _ = app.update(Msg::ClearLog);
+    assert!(!app.busy, "not without the confirmation");
+    let _ = app.update(Msg::ClearLogAsk);
+    assert!(app.log_confirm_clear);
+    let before = beaucold::manik::read(&dir, &key);
+    let kinds: Vec<&str> = before.entries.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["detailed_log", "screenshot", "alert", "camera", "camera"]
+    );
+    let _ = app.update(Msg::ClearLog);
+    assert!(app.busy);
+    // What the background job does, then its result.
+    app.detailed_log
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .clear()
+        .unwrap();
+    let _ = app.update(Msg::LogCleared(Ok(())));
+    assert!(!app.busy && app.modal.is_none() && app.log_unread == 0);
+    let after = beaucold::manik::read(&dir, &key);
+    assert!(after.problems.is_empty(), "{:?}", after.problems);
+    let kinds: Vec<&str> = after.entries.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(kinds, ["log_cleared"]);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn another_accounts_shell_alerts_and_the_log_keeps_the_whole_command() {
+    let home = std::env::temp_dir().join(format!("sg-foreign-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = false;
+    let hash = "f".repeat(64);
+    let activity = beaucold::foreign::Activity {
+        user: "bocal".into(),
+        uid: 1500,
+        pid: 4242,
+        tty: "pts/0".into(),
+        command: format!("bash -c curl {hash}"),
+        reason: beaucold::foreign::Reason::Terminal,
+        maybe_normal: None,
+    };
+    let before = app.unseen;
+    let _ = app.update(Msg::Foreign(activity));
+    assert_eq!(app.unseen, before + 1);
+    let alert = app.last_alert.clone().unwrap();
+    assert!(alert.contains("bocal is active on terminal pts/0"));
+    assert!(!alert.contains(&hash), "the alert stays readable");
+    let queued = app
+        .log_queue
+        .iter()
+        .find(|(kind, _, _)| kind == "foreign_activity")
+        .unwrap();
+    assert!(queued.1.contains(&hash), "the log keeps everything");
+    let plain = std::fs::read_to_string(&app.p.audit_log).unwrap_or_default();
+    assert!(plain.contains("bocal"), "{plain}");
+    assert!(
+        !plain.contains("curl"),
+        "the command stays out of the plain audit log"
+    );
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn the_browser_setup_walks_through_its_steps() {
+    let home = std::env::temp_dir().join(format!("sg-guide-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    let _ = app.update(Msg::BrowserGuide(None));
+    assert!(matches!(app.modal, Some(Modal::BrowserSetup(Guide::Vault))));
+    let _ = app.update(Msg::GuideNext);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::BrowserSetup(Guide::Browsers))
+    ));
+    let _ = app.update(Msg::GuideNext);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::BrowserSetup(Guide::Choose))
+    ));
+    // Nothing chosen: no going on.
+    let _ = app.update(Msg::GuideNext);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::BrowserSetup(Guide::Choose))
+    ));
+    // Until the setup was finished once, a browser's card starts with
+    // the explanation too.
+    let _ = app.update(Msg::Close);
+    let _ = app.update(Msg::BrowserGuide(Some("firefox")));
+    assert!(matches!(app.modal, Some(Modal::BrowserSetup(Guide::Vault))));
+    // After that it starts at choosing, already picked.
+    let _ = app.update(Msg::Close);
+    app.c.browser_intro_seen = true;
+    let _ = app.update(Msg::BrowserGuide(Some("firefox")));
+    assert!(matches!(
+        app.modal,
+        Some(Modal::BrowserSetup(Guide::Choose))
+    ));
+    assert!(app.guide_picked.contains("firefox"));
+    let _ = app.update(Msg::GuidePick("firefox", false));
+    assert!(app.guide_picked.is_empty());
+    let _ = app.update(Msg::GuideBack);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::BrowserSetup(Guide::Browsers))
+    ));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn console_activity_only_reaches_the_detailed_log() {
+    let home = std::env::temp_dir().join(format!("sg-console-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    let (unseen, feed, unread) = (app.unseen, app.feed.len(), app.log_unread);
+    let xorg = beaucold::foreign::Activity {
+        user: "root".into(),
+        uid: 0,
+        pid: 3049762,
+        tty: "tty7".into(),
+        command: "/usr/lib/xorg/Xorg -core :0 vt7".into(),
+        reason: beaucold::foreign::Reason::Terminal,
+        maybe_normal: Some("the desktop's display server"),
+    };
+    let _ = app.update(Msg::Foreign(xorg));
+    assert_eq!(
+        (app.unseen, app.feed.len()),
+        (unseen, feed),
+        "no alert, no feed line"
+    );
+    assert!(app.alert.is_none() && app.modal.is_none());
+    assert_eq!(app.log_unread, unread + 1, "the dot turns red");
+    assert!(app
+        .log_queue
+        .iter()
+        .any(|(kind, text, _)| kind == "foreign_activity" && text.contains("tty=tty7")));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_login_already_over_still_alerts_once() {
+    let home = std::env::temp_dir().join(format!("sg-wtmp-login-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = false;
+    app.user_name = "me".into();
+    let login = beaucold::logins::Login {
+        user: "bocal".into(),
+        line: "pts/0".into(),
+        host: "10.23.1.3".into(),
+        time: 1_795_000_000,
+    };
+    let before = app.unseen;
+    let _ = app.update(Msg::Login(login.clone()));
+    assert_eq!(app.unseen, before + 1);
+    // logind saw the same login: one alert, not two.
+    let _ = app.update(Msg::Sessions(
+        0,
+        Ok(BTreeSet::from([
+            "bocal (uid 1500) from 10.23.1.3, session 7".into(),
+        ])),
+    ));
+    assert_eq!(app.unseen, before + 1);
+    // A login from somewhere else is its own alert.
+    let other = beaucold::logins::Login {
+        host: "10.23.1.9".into(),
+        ..login
+    };
+    let _ = app.update(Msg::Login(other));
+    assert_eq!(app.unseen, before + 2);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_background_update_check_never_blocks_locking_or_quitting() {
+    let home = std::env::temp_dir().join(format!("sg-update-check-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    let _ = app.update(Msg::AutoCheckUpdates);
+    assert!(app.update_checking && !app.update_busy);
+    // The unlock sheet still answers (here: asking for the passphrase).
+    app.modal = Some(Modal::Pass(Mode::Decrypt));
+    let _ = app.update(Msg::Confirm);
+    assert_eq!(app.error, "Enter a passphrase.");
+    // A second check waits for the first; its result ends the check.
+    let _ = app.update(Msg::CheckUpdates);
+    assert!(app.update_status.is_empty() || !app.update_status.starts_with("Checking"));
+    let _ = app.update(Msg::UpdatesChecked(true, Ok(None)));
+    assert!(!app.update_checking);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn login_warning_survives_outage_without_repeating_or_acting_on_stale_results() {
+    let home = std::env::temp_dir().join(format!("sg-sessions-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    let sample = Msg::Sessions(0, Ok(BTreeSet::from(["c42".into()])));
+    let _ = app.update(sample.clone());
+    assert!(matches!(app.alert, Some(Modal::Session(_))));
+    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::Sessions(0, Err(())));
+    assert!(app.limited_coverage());
+    let _ = app.update(sample.clone());
+    assert!(!app.limited_coverage());
+    assert!(app.alert.is_none() && app.modal.is_none());
+    let _ = app.update(Msg::Toggle(Switch::Sessions, false));
+    app.save();
+    assert!(!Config::load(&app.p).unwrap().watch_sessions);
+    let _ = app.update(Msg::Toggle(Switch::Sessions, true));
+    let _ = app.update(sample);
+    assert!(app.alert.is_none() && app.modal.is_none());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn erase_waits_for_typed_confirmation_and_remove_all_needs_a_password() {
+    let home = std::env::temp_dir().join(format!(
+        "sg-reset-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Settings));
+    let _ = app.update(Msg::ErasePrompt);
+    assert!(matches!(app.modal, Some(Modal::EraseVault)));
+    let _ = app.update(Msg::EraseText("erase".into()));
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy && app.error.contains("ERASE"));
+    let _ = app.update(Msg::EraseText("ERASE".into()));
+    let _ = app.update(Msg::Confirm);
+    assert!(app.busy, "typing ERASE starts the erase");
+    let _ = app.update(Msg::Reset(Ok("Vault erased.".into())));
+    assert!(!app.busy && app.modal.is_none() && app.erase_confirm.is_empty());
+
+    let _ = app.update(Msg::RemoveAllPrompt);
+    assert!(matches!(app.modal, Some(Modal::RemoveAll)));
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy && !app.error.is_empty(), "a password is required");
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn startup_puts_back_a_deleted_protected_folder() {
+    let home = std::env::temp_dir().join(format!(
+        "sg-heal-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    let paths = AppPaths::from_home(home.clone());
+    let folder = home.join("Documents/very_secret_files_pls");
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(folder.as_os_str().as_encoded_bytes());
+    let store = paths.vault_dir.join(format!("sg-{digest:x}"));
+    std::fs::create_dir_all(store.join("cipher")).unwrap();
+    std::fs::set_permissions(
+        &paths.vault_dir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    std::fs::write(store.join("path"), folder.as_os_str().as_encoded_bytes()).unwrap();
+    std::fs::write(store.join("mount-id"), "1:1").unwrap();
+
+    let (app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    assert!(folder.is_dir(), "the deleted folder is back");
+    assert!(app.feed.iter().any(|f| f.text.contains("put it back")));
+    assert_eq!(app.count, Ok(1));
+    // Still locked, so the recreated folder is closed until unlocked.
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn master_switch_keeps_selected_detectors_and_vault_preferences() {
+    let home = std::env::temp_dir().join(format!(
+        "sg-switch-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    let _ = app.update(Msg::Toggle(Switch::Monitoring, false));
+    assert!(!app.active());
+    assert!(app.c.watch_vnc && app.c.auto_alert_modal);
+    let _ = app.update(Msg::Background);
+    assert!(!app.focused);
+    let _ = app.update(Msg::Toggle(Switch::Monitoring, true));
+    assert!(app.active());
+    assert!(Config::load(&app.p).unwrap().monitoring);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn shutdown_does_not_wait_for_session_watch_or_off_runtime_tasks() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    rt.spawn(async move {
+        let _ = off_runtime("slow test", move || {
+            let _ = started_tx.send(());
+            std::thread::sleep(Duration::from_secs(30));
+        })
+        .await;
+    });
+    let (sess_tx, sess_rx) = std::sync::mpsc::channel();
+    rt.spawn(async move {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _watcher = crate::sessions::watch(move |result| {
+            let _ = tx.send(result);
+        })
+        .unwrap();
+        let _ = rx.recv().await;
+        let _ = sess_tx.send(());
+        std::future::pending::<()>().await;
+    });
+    started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    sess_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let start = Instant::now();
+    drop(rt);
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn banner_decoding_crops_rounds_top_corners_and_rejects_garbage() {
+    assert!(render_banner_rgba(b"not a png").is_none());
+    let src = image::RgbaImage::from_pixel(64, 32, image::Rgba([10, 132, 255, 255]));
+    let mut encoded = Vec::new();
+    image::DynamicImage::ImageRgba8(src)
+        .write_to(
+            &mut std::io::Cursor::new(&mut encoded),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let rgba = render_banner_rgba(&encoded).unwrap();
+    assert_eq!(rgba.len(), (BANNER_WIDTH * BANNER_HEIGHT * 4) as usize);
+    let alpha_at = |x: u32, y: u32| rgba[((y * BANNER_WIDTH + x) * 4 + 3) as usize];
+    // Top corners are masked transparent; center and bottom corners stay opaque.
+    assert_eq!(alpha_at(0, 0), 0);
+    assert_eq!(alpha_at(BANNER_WIDTH - 1, 0), 0);
+    assert_eq!(alpha_at(BANNER_WIDTH / 2, BANNER_HEIGHT / 2), 255);
+    assert_eq!(alpha_at(0, BANNER_HEIGHT - 1), 255);
+    assert_eq!(alpha_at(BANNER_WIDTH - 1, BANNER_HEIGHT - 1), 255);
+}
+
+#[test]
+fn forget_face_asks_for_password_when_folders_are_unlocked_and_stays_on_error() {
+    let home = std::env::temp_dir().join(format!(
+        "sg-forget-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Settings));
+    // Simulate an unlocked encrypted folder: 0 locked, 1 unlocked.
+    app.count = Ok(0);
+    app.open_dirs.insert(home.join("Private"));
+    assert!(app.has_encrypted_folders());
+    app.open(Modal::ForgetFace);
+    // Empty password stays on ForgetFace with an error instead of calling forget_face.
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy && matches!(app.modal, Some(Modal::ForgetFace)));
+    assert!(!app.error.is_empty());
+    // A wrong-password error also stays on ForgetFace so the user can retry.
+    app.busy = true;
+    let _ = app.update(Msg::FaceProfileChanged(Err("Wrong password".into())));
+    assert!(!app.busy && matches!(app.modal, Some(Modal::ForgetFace)));
+    assert_eq!(app.error, "Wrong password");
+    // Success returns cleanly to FaceSettings.
+    app.busy = true;
+    let _ = app.update(Msg::FaceProfileChanged(Ok(())));
+    assert!(!app.busy && matches!(app.modal, Some(Modal::FaceSettings)));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn gocryptfs_status_tracks_missing_outdated_and_available_updates() {
+    let home = std::env::temp_dir().join(format!(
+        "sg-gcfs-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Settings));
+    let old = vault::GocryptfsVersion {
+        major: 1,
+        minor: 7,
+        patch: 1,
+    };
+    let current = vault::GocryptfsVersion {
+        major: 1,
+        minor: 8,
+        patch: 0,
+    };
+    let newer = vault::GocryptfsVersion {
+        major: 2,
+        minor: 4,
+        patch: 0,
+    };
+    let _ = app.update(Msg::GocryptfsChecked(
+        app.helper_check,
+        vault::GocryptfsStatus::Missing {
+            reason: "Not found".into(),
+            can_install: true,
+        },
+    ));
+    assert!(!app.helper_ready && !app.helper_outdated && app.helper_can_install);
+    let _ = app.update(Msg::GocryptfsChecked(
+        app.helper_check,
+        vault::GocryptfsStatus::Outdated {
+            path: PathBuf::from("/usr/bin/gocryptfs"),
+            version: old,
+            update_available: Some(newer),
+        },
+    ));
+    assert!(app.helper_ready && app.helper_outdated && app.helper_update == Some(newer));
+    assert!(app.helper_status.contains("1.7.1") && app.helper_status.contains("2.4.0"));
+    let _ = app.update(Msg::GocryptfsChecked(
+        app.helper_check,
+        vault::GocryptfsStatus::Ready {
+            path: PathBuf::from("/usr/bin/gocryptfs"),
+            version: Some(current),
+            update_available: None,
+        },
+    ));
+    assert!(app.helper_ready && !app.helper_outdated && app.helper_update.is_none());
+    assert!(app.helper_status.contains("1.8.0"));
+    // An answer from an older check is ignored.
+    let stale = app.helper_check.wrapping_sub(1);
+    let _ = app.update(Msg::GocryptfsChecked(
+        stale,
+        vault::GocryptfsStatus::Missing {
+            reason: "old".into(),
+            can_install: true,
+        },
+    ));
+    assert!(app.helper_ready && app.helper_status.contains("1.8.0"));
+    // A refused copy keeps its reason; an unreadable one isn't called fine.
+    let _ = app.update(Msg::GocryptfsChecked(
+        app.helper_check,
+        vault::GocryptfsStatus::Refused {
+            reason: "Unsafe vault executable: /x/gocryptfs".into(),
+            can_install: true,
+        },
+    ));
+    assert!(
+        !app.helper_ready
+            && app
+                .helper_refused
+                .as_deref()
+                .is_some_and(|r| r.contains("Unsafe"))
+    );
+    let _ = app.update(Msg::GocryptfsChecked(
+        app.helper_check,
+        vault::GocryptfsStatus::Unreadable {
+            path: PathBuf::from("/usr/bin/gocryptfs"),
+            error: "it exited with exit status: 1".into(),
+            update_available: Some(newer),
+        },
+    ));
+    assert!(app.helper_ready && app.helper_refused.is_none() && app.helper_update == Some(newer));
+    assert!(app
+        .helper_status
+        .contains("Couldn't read the gocryptfs version"));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords() {
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    use beaucold::phone::Event;
+    use sha2::{Digest, Sha256};
+
+    let home = std::env::temp_dir().join(format!(
+        "sg-phone-flow-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Settings));
+
+    // PhoneUse without setup shows an error and starts nothing.
+    let _ = app.update(Msg::Open(Mode::Decrypt));
+    let _ = app.update(Msg::PhoneUse(PhoneFill::Pass));
+    assert!(app.phone.is_none());
+    assert_eq!(app.error, vault::phone::NOT_SET_UP);
+
+    // PhoneSetup walks through the guided iOS steps: Security -> HowItWorks -> Password.
+    let _ = app.update(Msg::PhoneSetup);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::PhoneSetup(PhoneStep::Security))
+    ));
+    let _ = app.update(Msg::PhoneStepNext);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::PhoneSetup(PhoneStep::HowItWorks))
+    ));
+    let _ = app.update(Msg::PhoneStepNext);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::PhoneSetup(PhoneStep::Password))
+    ));
+    let _ = app.update(Msg::PhoneStepBack);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::PhoneSetup(PhoneStep::HowItWorks))
+    ));
+    let _ = app.update(Msg::PhoneStepNext);
+    // Password step requires encrypted folders first.
+    let _ = app.update(Msg::Confirm);
+    assert!(app.phone.is_none() && app.error.contains("encrypted folders first"));
+
+    // Register an encrypted folder fixture.
+    let folder = home.join("Private");
+    std::fs::create_dir_all(&folder).unwrap();
+    let digest = Sha256::digest(folder.as_os_str().as_encoded_bytes());
+    let store = app.p.vault_dir.join(format!("sg-{digest:x}"));
+    std::fs::create_dir_all(store.join("cipher")).unwrap();
+    std::fs::set_permissions(
+        &app.p.vault_dir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    std::fs::write(store.join("path"), folder.as_os_str().as_encoded_bytes()).unwrap();
+    std::fs::write(store.join("mount-id"), "1:1").unwrap();
+    std::fs::write(store.join("cipher/gocryptfs.conf"), b"conf-v1").unwrap();
+    app.refresh_vault();
+    assert!(app.has_encrypted_folders() && !app.phone_enrolled);
+
+    // Empty password refuses; entering one starts pairing.
+    let _ = app.update(Msg::Confirm);
+    assert!(app.phone.is_none() && app.error == "Enter your folder password.");
+    let _ = app.update(Msg::Pass("correct horse".into()));
+    let _ = app.update(Msg::Confirm);
+    let run_id = app.phone.as_ref().expect("phone pairing started").id;
+    assert_eq!(
+        app.phone.as_ref().unwrap().stage,
+        beaucold::phone::Stage::Preparing
+    );
+    assert!(app.error.is_empty());
+
+    // Events for a stale or wrong run id are ignored.
+    let _ = app.update(Msg::PhoneEvent(
+        run_id + 99,
+        Event::Status("wrong run".into()),
+    ));
+    let _ = app.update(Msg::PhoneEvent(
+        run_id + 99,
+        Event::Paired(Err("stale failure".into())),
+    ));
+    assert_eq!(app.phone.as_ref().unwrap().status, "Getting ready…");
+    assert!(app.error.is_empty());
+
+    // Progress events for the active run update QR, stage and status.
+    let _ = app.update(Msg::PhoneEvent(
+        run_id,
+        Event::Qr("FIDO:/1234567890".into()),
+    ));
+    assert_eq!(
+        app.phone.as_ref().unwrap().stage,
+        beaucold::phone::Stage::Qr
+    );
+    let _ = app.update(Msg::PhoneEvent(
+        run_id,
+        Event::Stage(beaucold::phone::Stage::Connecting),
+    ));
+    let _ = app.update(Msg::PhoneEvent(
+        run_id,
+        Event::Status("Connecting to your phone…".into()),
+    ));
+    assert!(app.phone.as_ref().unwrap().qr.is_some());
+    assert_eq!(
+        app.phone.as_ref().unwrap().stage,
+        beaucold::phone::Stage::Connecting
+    );
+    assert_eq!(
+        app.phone.as_ref().unwrap().status,
+        "Connecting to your phone…"
+    );
+
+    // Close cancels the running phone request first without closing the modal.
+    let _ = app.update(Msg::Close);
+    assert!(app.phone.is_none());
+    assert!(matches!(
+        app.modal,
+        Some(Modal::PhoneSetup(PhoneStep::Password))
+    ));
+    assert_eq!(&*app.pass, "correct horse");
+    // Late event from the cancelled run is ignored.
+    let _ = app.update(Msg::PhoneEvent(
+        run_id,
+        Event::Paired(Err("late error".into())),
+    ));
+    assert!(app.error.is_empty());
+    // Finishing setup transitions cleanly to the Ready celebration step.
+    app.busy = true;
+    let _ = app.update(Msg::PhoneSaved(Ok(())));
+    assert!(
+        !app.busy
+            && app.pass.is_empty()
+            && matches!(app.modal, Some(Modal::PhoneSetup(PhoneStep::Done)))
+    );
+    // Close on Done closes the sheet.
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
+
+    // Write a valid phone-key bound to conf-v1 so PhoneUse can run offline.
+    let cred = b"cred-1";
+    let salt = [3u8; 32];
+    let secret = [7u8; 32];
+    let nonce = [9u8; 12];
+    let mut bind_hash = Sha256::new();
+    bind_hash.update(Sha256::digest(b"conf-v1"));
+    let binding = format!("{:x}", bind_hash.finalize());
+    let mut aad = b"beaucold-phone 1".to_vec();
+    for part in [cred.as_slice(), salt.as_slice(), binding.as_bytes()] {
+        aad.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        aad.extend_from_slice(part);
+    }
+    let mut key = [0u8; 32];
+    hkdf::Hkdf::<Sha256>::new(Some(&salt), &secret)
+        .expand(b"beaucold phone unlock v1", &mut key)
+        .unwrap();
+    let sealed = Aes256Gcm::new_from_slice(&key)
+        .unwrap()
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: b"correct horse",
+                aad: &aad,
+            },
+        )
+        .unwrap();
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let record = format!(
+        "beaucold-phone 1\ncredential {}\nsalt {}\nbinding {}\nnonce {}\npassword {}\n",
+        hex(cred),
+        hex(&salt),
+        binding,
+        hex(&nonce),
+        hex(&sealed),
+    );
+    let record_path = app.p.vault_dir.join("phone-key");
+    std::fs::write(&record_path, record).unwrap();
+    app.refresh_vault();
+    assert!(app.phone_enrolled);
+
+    // Current-password fill populates current_password without submitting.
+    app.open(Modal::ChangePassword);
+    let _ = app.update(Msg::PhoneUse(PhoneFill::Current));
+    let cur_id = app.phone.as_ref().unwrap().id;
+    // Switching to another modal cancels an in-flight phone request.
+    app.open(Modal::ChangePassword);
+    assert!(app.phone.is_none());
+    let _ = app.update(Msg::PhoneEvent(
+        cur_id,
+        Event::Secret(Ok(Zeroizing::new(secret))),
+    ));
+    assert!(app.current_password.is_empty());
+
+    let _ = app.update(Msg::PhoneUse(PhoneFill::Current));
+    let cur_id = app.phone.as_ref().unwrap().id;
+    let _ = app.update(Msg::PhoneEvent(
+        cur_id,
+        Event::Secret(Ok(Zeroizing::new(secret))),
+    ));
+    assert_eq!(&*app.current_password, "correct horse");
+    assert!(!app.busy && matches!(app.modal, Some(Modal::ChangePassword)));
+
+    // Folder-password fill submits the active prompt and records phone_used.
+    let _ = app.update(Msg::Open(Mode::Decrypt));
+    let _ = app.update(Msg::PhoneUse(PhoneFill::Pass));
+    let dec_id = app.phone.as_ref().unwrap().id;
+    let _ = app.update(Msg::PhoneEvent(
+        dec_id,
+        Event::Secret(Ok(Zeroizing::new([8u8; 32]))),
+    ));
+    assert!(!app.busy && !app.error.is_empty());
+    let _ = app.update(Msg::PhoneUse(PhoneFill::Pass));
+    let dec_id = app.phone.as_ref().unwrap().id;
+    let _ = app.update(Msg::PhoneEvent(
+        dec_id,
+        Event::Secret(Ok(Zeroizing::new(secret))),
+    ));
+    assert!(app.busy, "the decrypted password submitted Unlock");
+    assert!(app
+        .log_queue
+        .iter()
+        .any(|(kind, _, _)| kind == "phone_used"));
+    app.busy = false;
+
+    // After a password change, phone unlock is turned off and its record removed.
+    app.open(Modal::ChangePassword);
+    let _ = app.update(Msg::PasswordChanged(Ok(())));
+    assert!(!app.phone_enrolled && !record_path.exists());
+    assert!(app.notice.contains("Phone unlock was turned off"));
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn vault_split_inspector_tracks_selection_unlock_method_and_quick_actions() {
+    let home = std::env::temp_dir().join(format!(
+        "sg-vault-split-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(home.join("Private")).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+
+    // QuickPhone opens guided setup when no phone is paired yet.
+    let _ = app.update(Msg::QuickPhone);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::PhoneSetup(PhoneStep::Security))
+    ));
+    let _ = app.update(Msg::Close);
+
+    // LockAll with nothing protected opens the browser & folder guide.
+    let _ = app.update(Msg::LockAll);
+    assert!(matches!(app.modal, Some(Modal::BrowserSetup(_))));
+    let _ = app.update(Msg::Close);
+
+    // Selecting a Vault item records it cleanly.
+    let private = home.join("Private");
+    let _ = app.update(Msg::SelectVault(VaultPick::Folder(private.clone())));
+    assert_eq!(app.vault_selected, Some(VaultPick::Folder(private)));
+
+    // Unlock method updates last_opened_how only after a successful decrypt.
+    app.unlock_pending_how = Some(UnlockHow::Phone);
+    let _ = app.update(Msg::Done(Err("wrong key".into())));
+    assert_eq!(app.last_opened_how, None);
+
+    app.unlock_pending_how = Some(UnlockHow::Phone);
+    let _ = app.update(Msg::Done(Ok(VaultOutcome {
+        decrypted: true,
+        ..Default::default()
+    })));
+    assert_eq!(app.last_opened_how, Some(UnlockHow::Phone));
+
+    std::fs::remove_dir_all(home).unwrap();
+}

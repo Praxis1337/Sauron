@@ -1,0 +1,556 @@
+#![allow(unused_imports, dead_code)]
+use super::super::{glass, App, Msg};
+use super::{
+    El, BAR, INSPECTOR, INSPECTOR_NARROW, MAX_CONTENT, SETTINGS_NAV, SIDEBAR, SIDEBAR_COMPACT,
+};
+use crate::{
+    icons::{icon, Icon},
+    theme::{alpha, boxed, button_paint, entry_paint, fill, pad, rail, rgb, ui_font, Btn, Colors},
+};
+use iced::{
+    alignment,
+    font::Weight,
+    mouse,
+    widget::{
+        button, canvas, column, container, image, mouse_area, progress_bar, row, scrollable, text,
+        text_input, Column, Row, Space,
+    },
+    Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+};
+use std::{path::Path, path::PathBuf, time::Instant};
+
+pub(super) fn ease_out(x: f32) -> f32 {
+    1. - (1. - x.clamp(0., 1.)).powi(3)
+}
+
+/// Starts and ends gently (smootherstep): for things that move across,
+/// like a switch's knob.
+pub(super) fn ease_in_out(x: f32) -> f32 {
+    let x = x.clamp(0., 1.);
+    x * x * x * (x * (x * 6. - 15.) + 10.)
+}
+
+pub(super) fn since(t: Instant, span: f32) -> f32 {
+    (t.elapsed().as_secs_f32() / span).min(1.)
+}
+
+pub(super) fn label<'a>(s: impl ToString, size: u16, color: Color) -> iced::widget::Text<'a> {
+    text(s.to_string()).size(f32::from(size)).color(color)
+}
+
+pub(super) fn strong<'a>(s: impl ToString, size: u16, color: Color) -> iced::widget::Text<'a> {
+    label(s, size, color).font(ui_font(Weight::Semibold))
+}
+
+pub(super) fn bold<'a>(s: impl ToString, size: u16, color: Color) -> iced::widget::Text<'a> {
+    label(s, size, color).font(ui_font(Weight::Bold))
+}
+
+/// Crisp vector glyphs drawn directly on canvas (smartphone & Zen rings).
+#[derive(Clone, Copy)]
+pub(super) enum MiniKind {
+    Phone,
+    ZenRing,
+}
+
+pub(super) struct MiniGlyph {
+    kind: MiniKind,
+    color: Color,
+}
+
+impl canvas::Program<Msg> for MiniGlyph {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        use canvas::{stroke::LineCap, Frame, Path, Stroke};
+        let mut frame = Frame::new(renderer, bounds.size());
+        let s = bounds.width.min(bounds.height);
+        let cx = bounds.width * 0.5;
+        let cy = bounds.height * 0.5;
+        let stroke = |w: f32| {
+            Stroke::default()
+                .with_color(self.color)
+                .with_width(w)
+                .with_line_cap(LineCap::Round)
+        };
+        match self.kind {
+            MiniKind::Phone => {
+                let w = s * 0.44;
+                let h = s * 0.80;
+                let x = cx - w * 0.5;
+                let y = cy - h * 0.5;
+                let r = (s * 0.11).min(w * 0.4);
+                let body = Path::new(|b| {
+                    b.move_to(Point::new(x + r, y));
+                    b.line_to(Point::new(x + w - r, y));
+                    b.arc_to(Point::new(x + w, y), Point::new(x + w, y + r), r);
+                    b.line_to(Point::new(x + w, y + h - r));
+                    b.arc_to(Point::new(x + w, y + h), Point::new(x + w - r, y + h), r);
+                    b.line_to(Point::new(x + r, y + h));
+                    b.arc_to(Point::new(x, y + h), Point::new(x, y + h - r), r);
+                    b.line_to(Point::new(x, y + r));
+                    b.arc_to(Point::new(x, y), Point::new(x + r, y), r);
+                    b.close();
+                });
+                frame.stroke(&body, stroke((s * 0.10).max(1.5)));
+                let bar_y = y + h - s * 0.15;
+                let bar = Path::line(
+                    Point::new(cx - w * 0.16, bar_y),
+                    Point::new(cx + w * 0.16, bar_y),
+                );
+                frame.stroke(&bar, stroke((s * 0.09).max(1.4)));
+            }
+            MiniKind::ZenRing => {
+                let sw = (s * 0.085).max(1.6);
+                let outer = Path::circle(Point::new(cx, cy), s * 0.37);
+                let inner = Path::circle(Point::new(cx, cy), s * 0.13);
+                frame.stroke(&outer, stroke(sw));
+                frame.stroke(&inner, stroke(sw));
+            }
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+pub(super) fn mini_glyph<'a>(kind: MiniKind, size: f32, color: Color) -> El<'a> {
+    crate::layers::clean_canvas(canvas(MiniGlyph { kind, color }).width(size).height(size))
+}
+
+/// Page heading (serif) and its subtitle.
+pub(super) fn page_intro<'a>(k: Colors, title: &'static str, sub: &str) -> El<'a> {
+    column![
+        glass::title(k, title),
+        container(label(sub, 14, k.secondary)).padding(pad(2., 4., 0., 1.)),
+    ]
+    .spacing(0)
+    .into()
+}
+
+pub(super) fn mono<'a>(s: impl ToString, color: Color) -> iced::widget::Text<'a> {
+    text(s.to_string())
+        .size(12)
+        .color(color)
+        .font(iced::Font::with_name("DejaVu Sans Mono"))
+}
+
+pub(super) fn fill_w() -> Space {
+    Space::new().width(Length::Fill)
+}
+
+pub(super) fn hline(k: Colors) -> El<'static> {
+    container(Space::new().width(Length::Fill).height(1))
+        .style(fill(k.separator, 0.))
+        .into()
+}
+
+pub(super) fn btn<'a>(
+    k: Colors,
+    kind: Btn,
+    glyph: Option<Icon>,
+    s: &str,
+    msg: Option<Msg>,
+) -> iced::widget::Button<'a, Msg> {
+    let fg = match kind {
+        Btn::Primary | Btn::Destructive => Color::WHITE,
+        _ => k.text,
+    };
+    let mut content = Row::new().spacing(5).align_y(Alignment::Center);
+    if let Some(g) = glyph {
+        content = content.push(icon(g, 13).color(fg));
+    }
+    if !s.is_empty() {
+        content = content.push(text(s.to_owned()).size(13));
+    }
+    button(content)
+        .on_press_maybe(msg)
+        .padding([6, 16])
+        .style(button_paint(k, kind))
+}
+
+/// An on/off switch whose knob slides and whose colour blends to the
+/// accent. `t` is how far the last flip has played (0 just flipped, 1 done).
+pub(super) fn switch<'a>(
+    k: Colors,
+    on: bool,
+    size: u16,
+    t: f32,
+    f: impl Fn(bool) -> Msg + 'a,
+) -> El<'a> {
+    let h = f32::from(size) + 4.;
+    let w = h * 1.75;
+    let knob = h - 4.;
+    // 0 is off, 1 is on.
+    let pos = if on { t } else { 1. - t };
+    let track = crate::theme::mix(k.track, k.accent, pos);
+    let knob_view =
+        container(Space::new().width(knob).height(knob)).style(|_: &Theme| container::Style {
+            background: Some(Color::WHITE.into()),
+            border: iced::Border {
+                radius: 999.into(),
+                ..Default::default()
+            },
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0., 0., 0., 0.25),
+                offset: iced::Vector::new(0., 1.),
+                blur_radius: 3.,
+            },
+            ..Default::default()
+        });
+    let inner = row![Space::new().width((w - h) * pos), knob_view];
+    button(
+        container(inner)
+            .width(w)
+            .height(h)
+            .padding(2)
+            .style(fill(track, h / 2.)),
+    )
+    .padding(0)
+    .on_press(f(!on))
+    .style(|_: &Theme, _| button::Style::default())
+    .into()
+}
+
+pub(super) fn field<'a>(
+    k: Colors,
+    placeholder: &str,
+    value: &str,
+) -> text_input::TextInput<'a, Msg> {
+    text_input(placeholder, value)
+        .size(13)
+        .padding([5, 8])
+        .style(entry_paint(k))
+}
+
+/// A segmented control whose highlighted pill slides to the chosen option.
+/// `from` is where the pill was before the last change and how far the
+/// slide has played (0 just changed, 1 done).
+pub(super) fn segmented<'a>(
+    k: Colors,
+    options: Vec<(&'static str, Msg, bool)>,
+    from: Option<(usize, f32)>,
+    width: Option<f32>,
+) -> El<'a> {
+    // Equal widths, so the pill's place is just a multiple of one. Given a
+    // width, the options share it.
+    let names: Vec<&str> = options.iter().map(|o| o.0).collect();
+    let n = options.len().max(1) as f32;
+    let seg = match width {
+        Some(w) => ((w - 6.) / n).max(40.),
+        None => (segmented_width(&names) - 6.) / n,
+    };
+    let chosen = options.iter().position(|o| o.2).unwrap_or(0) as f32;
+    let at = match from {
+        Some((before, t)) => {
+            let e = ease_in_out(t);
+            before as f32 + (chosen - before as f32) * e
+        }
+        None => chosen,
+    };
+    let pill_bg = if k.dark { rgb(0x4a4945) } else { Color::WHITE };
+    let pill = container(Space::new().width(seg).height(Length::Fill)).style(move |_: &Theme| {
+        container::Style {
+            background: Some(pill_bg.into()),
+            border: iced::Border {
+                radius: 8.into(),
+                ..Default::default()
+            },
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0., 0., 0., if k.dark { 0.3 } else { 0.08 }),
+                offset: iced::Vector::new(0., 1.),
+                blur_radius: 3.,
+            },
+            ..Default::default()
+        }
+    });
+    let under = row![Space::new().width(at * seg), pill].height(Length::Fill);
+    let mut labels = Row::new();
+    for (name, msg, on) in options {
+        labels = labels.push(
+            button(
+                text(name)
+                    .size(12)
+                    .color(if on { k.text } else { k.secondary })
+                    .font(ui_font(if on { Weight::Semibold } else { Weight::Medium }))
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Center),
+            )
+            .width(seg)
+            .padding([5, 0])
+            .on_press(msg)
+            .style(|_: &Theme, _| button::Style::default()),
+        );
+    }
+    // The labels set the size; the pill slides underneath them. (A stack
+    // takes its size from its first layer, and the pill has none of its own.)
+    container(iced::widget::Stack::new().push(labels).push_under(under))
+        .padding(3)
+        .style(fill(alpha(k.track, 0.7), 10.))
+        .into()
+}
+
+/// Section caption above a grouped list (uppercase, Apple inspector style).
+pub(super) fn caption<'a>(k: Colors, s: &str) -> El<'a> {
+    container(strong(s.to_uppercase(), 11, k.secondary))
+        .padding(pad(0., 2., 0., 2.))
+        .into()
+}
+
+/// A selectable card row, outlined in the accent colour while selected.
+pub(super) fn glass_card_button<'a>(
+    k: Colors,
+    selected: bool,
+    pad_xy: [u16; 2],
+    content: impl Into<El<'a>>,
+    msg: Option<Msg>,
+) -> El<'a> {
+    button(content)
+        .width(Length::Fill)
+        .padding(pad_xy)
+        .on_press_maybe(msg)
+        .style(button_paint(k, Btn::Card(selected)))
+        .into()
+}
+
+/// The setting behind the switch named `id` (a `Switch`'s name).
+pub(super) fn switch_value(c: &beaucold::config::Config, id: &str) -> Option<bool> {
+    Some(match id {
+        "Monitoring" => c.monitoring,
+        "Sessions" => c.watch_sessions,
+        "Vnc" => c.watch_vnc,
+        "Ssh" => c.watch_ssh,
+        "GitHubSsh" => c.allow_github_ssh,
+        "Rdp" => c.watch_rdp,
+        "Tools" => c.watch_tools,
+        "Processes" => c.watch_processes,
+        "Alerts" => c.auto_alert_modal,
+        "Screenshots" => c.screenshot_alerts,
+        "Devices" => c.device_alerts,
+        _ => return None,
+    })
+}
+
+/// Shorten a path inside `home` to `~/...`.
+pub(super) fn tilde_path(home: &Path, path: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rel) if !rel.as_os_str().is_empty() => format!("~/{}", rel.display()),
+        _ => path.display().to_string(),
+    }
+}
+
+/// Clean short name for Vault browser cards (`Zen Browser` -> `Zen`).
+pub(super) fn browser_title(b: &beaucold::browsers::Browser) -> &'static str {
+    match b.id {
+        "zen" => "Zen",
+        _ => b.name,
+    }
+}
+
+/// Pastel icon badge background & glyph colour for a browser.
+pub(super) fn browser_palette(id: &str, dark: bool) -> (Color, Color) {
+    match id {
+        "firefox" | "brave" | "opera" | "vivaldi" => {
+            if dark {
+                (Color::from_rgba8(251, 146, 60, 0.22), rgb(0xfdba74))
+            } else {
+                (rgb(0xffe2cc), rgb(0xc2410c))
+            }
+        }
+        "librewolf" | "floorp" => {
+            if dark {
+                (Color::from_rgba8(167, 139, 250, 0.22), rgb(0xc4b5fd))
+            } else {
+                (rgb(0xe9defc), rgb(0x6d28d9))
+            }
+        }
+        _ => {
+            if dark {
+                (Color::from_rgba8(96, 165, 250, 0.22), rgb(0x93c5fd))
+            } else {
+                (rgb(0xdde8ff), rgb(0x1d4ed8))
+            }
+        }
+    }
+}
+
+pub(super) fn folder_palette(k: Colors) -> (Color, Color) {
+    if k.dark {
+        (Color::from_rgba(1., 1., 1., 0.10), k.secondary)
+    } else {
+        (rgb(0xefe6dc), rgb(0x5c5249))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum BadgeState {
+    Locked,
+    Unlocked,
+    Neutral,
+}
+
+pub(super) fn vault_badge<'a>(k: Colors, state: BadgeState, label_str: &str) -> El<'a> {
+    let (fg, bg) = match state {
+        BadgeState::Locked => {
+            if k.dark {
+                (rgb(0xffd479), Color::from_rgba8(255, 185, 70, 0.22))
+            } else {
+                (rgb(0x8a4b00), Color::from_rgba8(255, 200, 120, 0.48))
+            }
+        }
+        BadgeState::Unlocked => {
+            if k.dark {
+                (rgb(0x6ee7b7), Color::from_rgba8(74, 222, 128, 0.22))
+            } else {
+                (rgb(0x0f5b33), Color::from_rgba8(120, 220, 160, 0.48))
+            }
+        }
+        BadgeState::Neutral => (k.secondary, alpha(k.secondary, 0.14)),
+    };
+    container(strong(label_str, 11, fg))
+        .padding([3, 9])
+        .style(fill(bg, 999.))
+        .into()
+}
+
+/// A rounded grouped list, with hairlines between rows.
+pub(super) fn group<'a>(k: Colors, rows: Vec<El<'a>>) -> El<'a> {
+    let mut col = Column::new();
+    let n = rows.len();
+    for (i, r) in rows.into_iter().enumerate() {
+        col = col.push(r);
+        if i + 1 < n {
+            col = col.push(container(hline(k)).padding(pad(0., 0., 0., 12.)));
+        }
+    }
+    container(col)
+        .width(Length::Fill)
+        .style(glass::card(k, 12., None))
+        .into()
+}
+
+pub(super) fn setting<'a>(
+    k: Colors,
+    name: &str,
+    detail: Option<String>,
+    control: El<'a>,
+) -> El<'a> {
+    let mut left = Column::new().spacing(2).push(label(name, 13, k.text));
+    if let Some(d) = detail {
+        left = left.push(label(d, 11, k.secondary));
+    }
+    row![left.width(Length::Fill), control]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .padding([8, 12])
+        .into()
+}
+
+/// A setting with a wide control: beside its text when there's room,
+/// below it (full width) when there isn't.
+pub(super) fn setting_wide<'a>(
+    k: Colors,
+    name: &str,
+    detail: Option<String>,
+    control: El<'a>,
+    stacked: bool,
+) -> El<'a> {
+    if !stacked {
+        return setting(k, name, detail, control);
+    }
+    let mut col = Column::new().spacing(2).push(label(name, 13, k.text));
+    if let Some(d) = detail {
+        col = col.push(label(d, 11, k.secondary));
+    }
+    col.push(container(control).padding(pad(8., 0., 0., 0.)))
+        .padding([10, 12])
+        .width(Length::Fill)
+        .into()
+}
+
+/// Lay `items` out `per_row` to a row, rows filled with equal widths.
+pub(super) fn grid_of<'a>(items: Vec<El<'a>>, per_row: usize) -> El<'a> {
+    let per_row = per_row.max(1);
+    let mut grid = Column::new().spacing(12);
+    let mut line = Row::new().spacing(12);
+    let mut in_line = 0;
+    for item in items {
+        line = line.push(container(item).width(Length::FillPortion(1)));
+        in_line += 1;
+        if in_line == per_row {
+            grid = grid.push(line);
+            line = Row::new().spacing(12);
+            in_line = 0;
+        }
+    }
+    if in_line > 0 {
+        for _ in in_line..per_row {
+            line = line.push(Space::new().width(Length::FillPortion(1)));
+        }
+        grid = grid.push(line);
+    }
+    grid.into()
+}
+
+/// The width a segmented control with these options takes.
+pub(super) fn segmented_width(names: &[&str]) -> f32 {
+    let longest = names.iter().map(|n| n.chars().count()).max().unwrap_or(4);
+    (longest as f32 * 7. + 30.) * names.len() as f32 + 6.
+}
+
+pub(super) fn dot(c: Color, size: f32) -> El<'static> {
+    container(Space::new().width(size).height(size))
+        .style(fill(c, size / 2.))
+        .into()
+}
+
+/// Decode a bundled JPEG/PNG avatar and mask it to an anti-aliased 2x HiDPI circle.
+fn circular_avatar(bytes: &'static [u8]) -> Option<image::Handle> {
+    const SIZE: u32 = 76;
+    let img = ::image::load_from_memory(bytes).ok()?;
+    let mut rgba = img
+        .resize_to_fill(SIZE, SIZE, ::image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    let center = SIZE as f32 * 0.5;
+    let radius = center - 0.5;
+    for y in 0..SIZE {
+        let dy = y as f32 + 0.5 - center;
+        for x in 0..SIZE {
+            let dx = x as f32 + 0.5 - center;
+            let cov = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.);
+            let p = rgba.get_pixel_mut(x, y);
+            p[3] = (f32::from(p[3]) * cov).round() as u8;
+        }
+    }
+    Some(image::Handle::from_rgba(SIZE, SIZE, rgba.into_raw()))
+}
+
+/// Bundled maintainer GitHub avatar (Solarian), decoded once.
+pub(super) fn solarian_avatar() -> Option<image::Handle> {
+    static CACHE: std::sync::OnceLock<Option<image::Handle>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| circular_avatar(include_bytes!("../../../assets/solarian.jpg")))
+        .clone()
+}
+
+/// Bundled maintainer GitHub avatar (Mouad), decoded once.
+pub(super) fn mouad_avatar() -> Option<image::Handle> {
+    static CACHE: std::sync::OnceLock<Option<image::Handle>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| circular_avatar(include_bytes!("../../../assets/mouad.jpg")))
+        .clone()
+}
+
+/// One browser row in the Vault split view: `(browser, folders, whole, protected, size)`.
+pub(super) type VaultBrowserSpec = (
+    &'static beaucold::browsers::Browser,
+    Vec<PathBuf>,
+    bool,
+    bool,
+    Option<u64>,
+);

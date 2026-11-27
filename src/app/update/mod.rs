@@ -1,0 +1,299 @@
+mod browsers;
+mod face;
+mod logs;
+mod monitoring;
+mod phone;
+mod updates_settings;
+mod vault;
+
+use super::{off_runtime_result, on_window, system_theme, welcome, App, Modal, Msg};
+use beaucold::{cli::Tab, config::ThemeMode};
+use iced::{Size, Task};
+use std::time::{Duration, Instant};
+
+impl App {
+    pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::Focus(true) => return iced::widget::operation::focus_previous(),
+            Msg::Focus(false) => return iced::widget::operation::focus_next(),
+            Msg::Frame => {
+                // The welcome screen is gone once it has faded out.
+                if self
+                    .welcome
+                    .as_ref()
+                    .and_then(|w| w.leaving)
+                    .is_some_and(|at| at.elapsed().as_secs_f32() > welcome::LEAVE)
+                {
+                    self.welcome = None;
+                }
+            }
+            Msg::WelcomeDone => {
+                if !self.c.welcome_seen {
+                    self.c.welcome_seen = true;
+                    self.save();
+                }
+                if let Some(w) = self.welcome.as_mut() {
+                    if w.leaving.is_none() && !w.snapping {
+                        // Snapshot the window first, then blur it out.
+                        w.snapping = true;
+                        return on_window(|id| iced::window::screenshot(id).map(Msg::WelcomeShot));
+                    }
+                }
+            }
+            Msg::WelcomeShot(shot) => {
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || welcome::blurred(&shot))
+                            .await
+                            .ok()
+                            .flatten()
+                    },
+                    Msg::WelcomeBlurred,
+                );
+            }
+            Msg::WelcomeBlurred(snapshot) => {
+                if let Some(w) = self.welcome.as_mut() {
+                    // Without a snapshot it simply fades out.
+                    w.snapshot = snapshot;
+                    w.leaving.get_or_insert_with(Instant::now);
+                }
+            }
+            Msg::WindowFocus(v) => {
+                self.focused = v;
+                if v && self.c.theme == ThemeMode::System {
+                    self.system_theme = system_theme();
+                }
+            }
+            Msg::NotificationFailed(true) => {
+                self.notice =
+                    "Desktop notification delivery failed. Check the connection feed.".into()
+            }
+            Msg::NotificationFailed(false) => (),
+            Msg::ShowWindow => {
+                self.focused = true;
+                return Task::batch([
+                    on_window(move |id| iced::window::minimize(id, false)),
+                    on_window(iced::window::gain_focus),
+                ]);
+            }
+            Msg::Background => {
+                self.focused = false;
+                return on_window(move |id| iced::window::minimize(id, true));
+            }
+            Msg::Quit => {
+                if !self.update_busy && !self.busy {
+                    // Plain-text copies of the detailed log don't outlive BeauCold.
+                    beaucold::vault::log::remove_exports();
+                    self.log(
+                        "monitor_stopped",
+                        "BeauCold stopped; monitoring ends until it starts again.",
+                    );
+                    return on_window(iced::window::close);
+                }
+            }
+            Msg::SettingsSection(i) => {
+                if self.settings_section != i {
+                    self.section_changed = Instant::now();
+                }
+                self.settings_section = i;
+            }
+            Msg::Tab(t) => {
+                if self.tab != t {
+                    self.tab_changed = Instant::now();
+                }
+                self.tab = t;
+                self.notice.clear();
+                if t == Tab::Vault {
+                    return self.refresh_browsers();
+                }
+            }
+            Msg::SelectVault(pick) => {
+                self.vault_selected = Some(pick);
+            }
+            Msg::OpenUrl(url) => {
+                return Task::perform(
+                    off_runtime_result("open url", move || {
+                        let status = beaucold::tools::command("xdg-open")
+                            .arg(url)
+                            .status()
+                            .map_err(|e| format!("Could not open {url}: {e}"))?;
+                        if status.success() {
+                            Ok(())
+                        } else {
+                            Err(format!("Open {url} in your browser."))
+                        }
+                    }),
+                    Msg::BackupOpened,
+                );
+            }
+            // Waiting for the phone: Close stops that first.
+            Msg::Close if self.phone.is_some() => self.phone = None,
+            Msg::Close if self.welcome.as_ref().is_some_and(|w| w.leaving.is_none()) => {
+                return self.update(Msg::WelcomeDone);
+            }
+            Msg::Close => {
+                // Not while an update installs: BeauCold restarts at its end.
+                if !self.busy && !self.update_busy {
+                    // Plain-text copies of the detailed log made for the
+                    // text editor go with the log's sheet.
+                    if matches!(self.modal, Some(Modal::DetailedLog)) {
+                        beaucold::vault::log::remove_exports();
+                    }
+                    self.pending_browser = None;
+                    let was_alert = Self::is_alert(self.modal.as_ref());
+                    self.next();
+                    if was_alert && !Self::is_alert(self.modal.as_ref()) {
+                        self.unseen = 0;
+                    }
+                }
+            }
+            Msg::TitlePress => {
+                let double = self
+                    .last_title_press
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(400));
+                self.last_title_press = Some(Instant::now());
+                return if double {
+                    self.last_title_press = None;
+                    on_window(iced::window::toggle_maximize)
+                } else {
+                    on_window(iced::window::drag)
+                };
+            }
+            Msg::Minimize => {
+                self.focused = false;
+                return on_window(move |id| iced::window::minimize(id, true));
+            }
+            Msg::ToggleMaximize => return on_window(iced::window::toggle_maximize),
+            Msg::TrafficHover(v) => self.traffic_hover = v,
+            Msg::StartResize => self.resizing = true,
+            Msg::EndResize => self.resizing = false,
+            Msg::ResizeTo(point) => {
+                if self.resizing {
+                    // The grip sits in the bottom-right corner, so the cursor marks the new size.
+                    let size = Size::new((point.x + 4.).max(780.), (point.y + 4.).max(520.));
+                    return on_window(move |id| iced::window::resize(id, size));
+                }
+            }
+            Msg::Resized(size) => self.window_size = size,
+            Msg::Status(area) => self.open(Modal::Status(area)),
+            Msg::CheckUpdates
+            | Msg::ShowUpdates
+            | Msg::AutoCheckUpdates
+            | Msg::UpdatesChecked(..)
+            | Msg::UpdateLater
+            | Msg::DownloadUpdate
+            | Msg::UpdateDownloaded(..)
+            | Msg::RulePort(..)
+            | Msg::RuleLabel(..)
+            | Msg::InstallGocryptfs
+            | Msg::UpdateGocryptfs
+            | Msg::GocryptfsInstalled(..)
+            | Msg::GocryptfsChecked(..)
+            | Msg::SaveRule
+            | Msg::DropRule(..)
+            | Msg::Toggle(..)
+            | Msg::Preset(..)
+            | Msg::StatusSettings
+            | Msg::SetAccent(..)
+            | Msg::SetTheme(..) => return self.handle_updates_settings(msg),
+            Msg::Sessions(..)
+            | Msg::Foreign(..)
+            | Msg::Login(..)
+            | Msg::Processes(..)
+            | Msg::Tick
+            | Msg::Network { .. }
+            | Msg::Simulate
+            | Msg::Ack
+            | Msg::ShowActivity
+            | Msg::Screenshot(..)
+            | Msg::Devices(..)
+            | Msg::AlertClosed(..) => return self.handle_monitoring(msg),
+            Msg::LockAll
+            | Msg::LockItem(..)
+            | Msg::ItemLocked(..)
+            | Msg::OpenFolder(..)
+            | Msg::Path(..)
+            | Msg::ChooseFolder
+            | Msg::FolderChosen(..)
+            | Msg::Add
+            | Msg::Remove(..)
+            | Msg::ReviewBackup(..)
+            | Msg::DeleteBackup(..)
+            | Msg::BackupDeleted(..)
+            | Msg::ClearFolderAsk(..)
+            | Msg::FolderCleared(..)
+            | Msg::BackupOpened(..)
+            | Msg::EncryptionRemoved(..)
+            | Msg::Open(..)
+            | Msg::Pass(..)
+            | Msg::Again(..)
+            | Msg::ChangePassword
+            | Msg::CurrentPassword(..)
+            | Msg::PasswordChanged(..)
+            | Msg::RemoveAllPrompt
+            | Msg::ErasePrompt
+            | Msg::EraseText(..)
+            | Msg::Reset(..)
+            | Msg::Confirm
+            | Msg::Done(..) => return self.handle_vault(msg),
+            Msg::GuideAddTyped
+            | Msg::OpenBrowser(..)
+            | Msg::CloseUsers
+            | Msg::BrowserClosed(..)
+            | Msg::BrowserLocked(..)
+            | Msg::ProtectBrowser(..)
+            | Msg::BrowsersMeasured(..)
+            | Msg::BrowserGuide(..)
+            | Msg::GuideChooseFolder
+            | Msg::GuideFolderChosen(..)
+            | Msg::GuideDropFolder(..)
+            | Msg::GuidePick(..)
+            | Msg::GuideChecked(..)
+            | Msg::GuideRecheck
+            | Msg::GuideRunning(..)
+            | Msg::GuideCloseBrowsers
+            | Msg::GuideBack
+            | Msg::GuideNext
+            | Msg::GuideDone(..)
+            | Msg::BackupReminder => return self.handle_browsers(msg),
+            Msg::QuickFace
+            | Msg::FaceSettings
+            | Msg::FaceSetup
+            | Msg::FinishFaceSetup
+            | Msg::SetupNext
+            | Msg::ProfileSecured(..)
+            | Msg::ModelsReady(..)
+            | Msg::FaceUnlock
+            | Msg::FaceEnroll
+            | Msg::ForgetFacePrompt
+            | Msg::FaceProfileChanged(..)
+            | Msg::FaceForget
+            | Msg::FaceConfigured(..) => return self.handle_face(msg),
+            Msg::QuickPhone
+            | Msg::PhoneSetup
+            | Msg::PhoneStepNext
+            | Msg::PhoneStepBack
+            | Msg::PhoneRemove
+            | Msg::PhoneCancel
+            | Msg::PhoneUse(..)
+            | Msg::PhoneEvent(..)
+            | Msg::PhoneSaved(..)
+            | Msg::PhoneForgotten(..) => return self.handle_phone(msg),
+            Msg::LogOpened(..)
+            | Msg::LogRetry
+            | Msg::ShowLog
+            | Msg::ClearLogAsk
+            | Msg::ClearLogCancel
+            | Msg::ClearLog
+            | Msg::LogCleared(..)
+            | Msg::LogSetUpVault
+            | Msg::BugReport
+            | Msg::BugReportSaved(..)
+            | Msg::LogInEditor
+            | Msg::LogOpenedInEditor(..)
+            | Msg::LogFace
+            | Msg::LogShown(..) => return self.handle_logs(msg),
+        }
+        Task::none()
+    }
+}

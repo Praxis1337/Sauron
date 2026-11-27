@@ -1,6 +1,9 @@
-# User-facing "What's new" lines for BeauCold 0.6.3-alpha.
+# User-facing "What's new" lines for BeauCold 0.6.5-alpha: the UI overhaul.
 # Blank lines and "#" comments are ignored; see MAINTAINERS.md for details.
 
-- Phone unlock: your phone becomes your security key. Scan a QR code, approve on your phone, and your folders and browsers open without typing your password
-- Guided setup in Settings walks you through how phone unlock works, and it works anywhere BeauCold asks for your folder password (your password always keeps working)
-- Security and reliability fixes
+- A new look: a calm redesign with a sidebar, serif headings, rounded window and a warm light and dark theme
+- Home and Monitor: a quick view of your post, with simple status cards that open details when you need them
+- Your colour: pick an accent colour in Settings, and switches and controls now animate smoothly
+- Clearer unlocking: a wrong password says so, and a locked folder with stray files can be cleared safely
+- Updates: a new update screen shows what's new and each install step
+- A new app icon, and the window adapts when you make it small

@@ -1,6 +1,6 @@
 [package]
 name = "beaucold"
-version = "0.6.3-alpha"
+version = "0.6.5-alpha"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
@@ -10,11 +10,11 @@ name = "beaucold"
 path = "src/main.rs"
 
 [dependencies]
-# Use only the tiny-skia software renderer.
-iced = { version = "0.12.1", default-features = false, features = ["fira-sans", "tokio", "advanced", "canvas", "image"] }
+# GPU rendering (wgpu) on X11, with the tiny-skia software renderer as the fallback.
+iced = { version = "=0.14.0", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "x11", "tokio", "advanced", "canvas", "image-without-codecs"] }
 # Decodes, center-crops, and rounds the top corners of verified release banners.
 # Already pulled in by iced's image feature, so it adds no new crates.
-image = { version = "=0.24.9", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 tokio = { version = "=1.53.3", default-features = false, features = ["rt", "rt-multi-thread", "time", "sync"] }
 sha2 = "0.10.9"
 libc = "0.2"
@@ -24,7 +24,7 @@ zeroize = ">=1.7, <1.9"
 # Verifies release signatures before an update is installed.
 ed25519-dalek = { version = "=2.1.1", default-features = false, features = ["std"] }
 # Runs the YuNet face detector and SFace recognizer (pure Rust, no native libraries).
-tract-onnx = { version = "=0.21.19", default-features = false }
+tract-onnx = { version = "=0.22.6", default-features = false }
 # Stores the face-unlock password in the desktop keyring (Secret Service over D-Bus).
 secret-service = { version = "=4.0.0", default-features = false, features = ["rt-tokio-crypto-rust"] }
 # Watches the session bus for programs asking GNOME for a screenshot.

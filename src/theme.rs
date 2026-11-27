@@ -1,7 +1,7 @@
 //! macOS-inspired look: system colors, grouped lists, push buttons and switches.
 use beaucold::config::ThemeMode;
 use iced::{
-    widget::{button, container, progress_bar, scrollable, text_input, toggler},
+    widget::{button, container, progress_bar, scrollable, text_input},
     Background, Border, Color, Theme,
 };
 
@@ -17,12 +17,31 @@ pub fn choose_fonts() -> &'static str {
                 .status()
                 .is_ok_and(|s| s.success())
         };
-        if installed("SF Pro Text") {
-            "SF Pro Text"
-        } else {
-            "Fira Sans"
+        for candidate in ["SF Pro Text", "Inter", "Cantarell", "Liberation Sans"] {
+            if installed(candidate) {
+                return candidate;
+            }
         }
+        "DejaVu Sans"
     })
+}
+
+static SERIF_FAMILY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// The serif for page headings: the first one installed.
+pub fn serif_font() -> iced::Font {
+    iced::Font::with_name(SERIF_FAMILY.get_or_init(|| {
+        for candidate in ["Newsreader", "Source Serif 4", "Liberation Serif"] {
+            let found = beaucold::tools::command("fc-list")
+                .args(["-q", candidate])
+                .status()
+                .is_ok_and(|s| s.success());
+            if found {
+                return candidate;
+            }
+        }
+        "DejaVu Serif"
+    }))
 }
 
 pub fn ui_font(weight: iced::font::Weight) -> iced::Font {
@@ -56,7 +75,6 @@ pub struct Colors {
     pub dark: bool,
     /// Content area behind grouped lists.
     pub window: Color,
-    pub sidebar: Color,
     /// Rounded grouped-list background.
     pub group: Color,
     pub separator: Color,
@@ -67,14 +85,45 @@ pub struct Colors {
     pub danger: Color,
     pub success: Color,
     pub warning: Color,
-    /// Push-button face.
-    pub control: Color,
     pub control_edge: Color,
-    /// Segmented-control track and its selected segment.
+    /// Segmented-control track.
     pub track: Color,
-    pub segment: Color,
     pub field: Color,
     pub field_edge: Color,
+}
+
+/// The chosen accent, shared by every window of this process.
+static ACCENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Use `accent` from now on.
+pub fn set_accent(accent: beaucold::config::Accent) {
+    let i = beaucold::config::Accent::ALL
+        .iter()
+        .position(|a| *a == accent)
+        .unwrap_or(0);
+    ACCENT.store(i as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn accent() -> beaucold::config::Accent {
+    let i = ACCENT.load(std::sync::atomic::Ordering::Relaxed) as usize;
+    beaucold::config::Accent::ALL
+        .get(i)
+        .copied()
+        .unwrap_or_default()
+}
+
+/// An accent's colour for dark and light mode: white text stays readable
+/// on both.
+pub fn accent_colors(accent: beaucold::config::Accent) -> (u32, u32) {
+    use beaucold::config::Accent;
+    match accent {
+        Accent::Clay => (0xd97757, 0xc96442),
+        Accent::Blue => (0x4a8cf0, 0x2f6fd6),
+        Accent::Green => (0x4fa66a, 0x3f8a57),
+        Accent::Purple => (0x9a7ff0, 0x7a5bd6),
+        Accent::Pink => (0xe0679a, 0xc2457a),
+        Accent::Graphite => (0x6b6962, 0x4a4945),
+    }
 }
 
 impl Colors {
@@ -83,33 +132,49 @@ impl Colors {
         let c = |d, l| rgb(if dark { d } else { l });
         Self {
             dark,
-            window: c(0x1e1e1e, 0xf5f5f7),
-            sidebar: c(0x2a2a2c, 0xe8e8ea),
-            group: c(0x2c2c2e, 0xffffff),
-            separator: c(0x3a3a3c, 0xe2e2e5),
-            text: c(0xf5f5f7, 0x1d1d1f),
-            secondary: c(0x98989d, 0x6e6e73),
-            tertiary: c(0x636366, 0xa1a1a6),
-            accent: c(0x0a84ff, 0x007aff),
-            danger: c(0xff453a, 0xff3b30),
-            success: c(0x30d158, 0x28a745),
-            warning: c(0xff9f0a, 0xc77700),
-            control: c(0x3a3a3c, 0xffffff),
-            control_edge: c(0x48484a, 0xd1d1d6),
-            track: c(0x3a3a3c, 0xe3e3e8),
-            segment: c(0x636366, 0xffffff),
-            field: c(0x1c1c1e, 0xffffff),
-            field_edge: c(0x48484a, 0xd1d1d6),
+            window: c(0x262624, 0xf7f5ee),
+            group: c(0x30302e, 0xffffff),
+            separator: c(0x3a3936, 0xece7dc),
+            text: c(0xf5f4ef, 0x26241f),
+            secondary: c(0xa6a39a, 0x6a6458),
+            tertiary: c(0x7d7a72, 0x8a8475),
+            accent: {
+                let (d, l) = accent_colors(accent());
+                c(d, l)
+            },
+            danger: c(0xff7a6b, 0xb42318),
+            success: c(0x6fbf7f, 0x4f9a62),
+            warning: c(0xe0a050, 0xa85d00),
+            control_edge: c(0x4a4945, 0xddd8ca),
+            track: c(0x3a3936, 0xe6e1d5),
+            field: c(0x1f1e1d, 0xffffff),
+            field_edge: c(0x4a4945, 0xddd8ca),
         }
     }
     /// Soft tint of a status color, used behind text of that color.
     pub fn tint(&self, c: Color) -> Color {
-        alpha(c, if self.dark { 0.18 } else { 0.12 })
+        alpha(c, if self.dark { 0.18 } else { 0.13 })
     }
 }
 
-pub fn boxed(bg: Color, edge: Color, width: f32, radius: f32) -> container::Appearance {
-    container::Appearance {
+/// Padding with its four sides given (top, right, bottom, left).
+pub fn pad(top: f32, right: f32, bottom: f32, left: f32) -> iced::Padding {
+    iced::Padding {
+        top,
+        right,
+        bottom,
+        left,
+    }
+}
+
+/// A container style: background, edge and corner radius.
+pub fn boxed(
+    bg: Color,
+    edge: Color,
+    width: f32,
+    radius: f32,
+) -> impl Fn(&Theme) -> container::Style + Copy {
+    move |_| container::Style {
         background: Some(bg.into()),
         border: Border {
             color: edge,
@@ -120,7 +185,7 @@ pub fn boxed(bg: Color, edge: Color, width: f32, radius: f32) -> container::Appe
     }
 }
 
-pub fn fill(bg: Color, radius: f32) -> container::Appearance {
+pub fn fill(bg: Color, radius: f32) -> impl Fn(&Theme) -> container::Style + Copy {
     boxed(bg, Color::TRANSPARENT, 0., radius)
 }
 
@@ -131,181 +196,203 @@ pub enum Btn {
     /// The one blue default button on a screen.
     Primary,
     Destructive,
-    /// Sidebar source-list item.
-    Nav(bool),
+    /// Selectable frosted row card (Vault item or Settings section).
+    Card(bool),
+    /// Subtle action row card ("+ Protect a browser or folder").
+    AddRow,
     /// Text-only, for icon buttons and links.
     Plain,
     /// Window control circle.
     Light(Color),
-    /// Segmented-control segment.
-    Segment(bool),
+    /// A section in the Settings list; `true` while it is shown.
+    Nav(bool),
+    /// A large status button on the Monitor page; `true` when it needs a look.
+    Tile(bool),
 }
 
-pub struct ButtonPaint(pub Colors, pub Btn);
-
-impl button::StyleSheet for ButtonPaint {
-    type Style = Theme;
-    fn active(&self, _: &Theme) -> button::Appearance {
-        let k = self.0;
-        let (bg, fg, edge, radius) = match self.1 {
-            Btn::Push => (Some(k.control), k.text, k.control_edge, 6.),
-            Btn::Primary => (Some(k.accent), Color::WHITE, Color::TRANSPARENT, 6.),
-            Btn::Destructive => (Some(k.danger), Color::WHITE, Color::TRANSPARENT, 6.),
-            Btn::Nav(true) => (Some(k.accent), Color::WHITE, Color::TRANSPARENT, 6.),
-            Btn::Nav(false) => (None, k.text, Color::TRANSPARENT, 6.),
-            Btn::Plain => (None, k.secondary, Color::TRANSPARENT, 6.),
-            Btn::Light(c) => (
-                Some(c),
-                alpha(Color::BLACK, 0.55),
-                alpha(Color::BLACK, 0.12),
-                6.,
-            ),
-            Btn::Segment(true) => (Some(k.segment), k.text, Color::TRANSPARENT, 5.),
-            Btn::Segment(false) => (None, k.text, Color::TRANSPARENT, 5.),
-        };
-        button::Appearance {
-            background: bg.map(Background::from),
-            text_color: fg,
-            border: Border {
-                color: edge,
-                width: if edge == Color::TRANSPARENT { 0. } else { 0.5 },
-                radius: radius.into(),
+fn button_active(k: Colors, kind: Btn) -> button::Style {
+    // Warm, quiet buttons: soft fills with a thin border, rounded corners.
+    let soft = if k.dark { rgb(0x30302e) } else { rgb(0xfaf8f2) };
+    let (bg, fg, edge, border_w, radius) = match kind {
+        Btn::Push => (Some(soft), k.text, k.control_edge, 1., 10.),
+        Btn::Primary => (Some(k.accent), Color::WHITE, k.accent, 1., 10.),
+        Btn::Destructive => (Some(k.danger), Color::WHITE, k.danger, 1., 10.),
+        Btn::Card(true) => (
+            Some(if k.dark { rgb(0x3a3936) } else { Color::WHITE }),
+            k.text,
+            k.accent,
+            1.5,
+            14.,
+        ),
+        Btn::Card(false) => (
+            Some(if k.dark { rgb(0x30302e) } else { Color::WHITE }),
+            k.text,
+            if k.dark { rgb(0x3a3936) } else { rgb(0xe8e3d7) },
+            1.,
+            14.,
+        ),
+        Btn::Tile(alert) => (
+            Some(match (alert, k.dark) {
+                (true, false) => mix(Color::WHITE, k.accent, 0.07),
+                (true, true) => mix(rgb(0x30302e), k.accent, 0.12),
+                (false, false) => Color::WHITE,
+                (false, true) => rgb(0x30302e),
+            }),
+            k.text,
+            match (alert, k.dark) {
+                (true, false) => mix(Color::WHITE, k.accent, 0.32),
+                (true, true) => mix(rgb(0x3a3936), k.accent, 0.4),
+                (false, false) => rgb(0xe8e3d7),
+                (false, true) => rgb(0x3a3936),
             },
-            ..Default::default()
-        }
+            1.,
+            16.,
+        ),
+        Btn::AddRow => (None, k.secondary, k.control_edge, 1., 14.),
+        Btn::Plain => (None, k.secondary, Color::TRANSPARENT, 0., 8.),
+        Btn::Light(c) => (
+            Some(c),
+            alpha(Color::BLACK, 0.55),
+            alpha(Color::BLACK, 0.12),
+            1.,
+            6.,
+        ),
+        Btn::Nav(true) => (
+            Some(if k.dark { rgb(0x3a3936) } else { rgb(0xe3dfd2) }),
+            k.text,
+            Color::TRANSPARENT,
+            0.,
+            9.,
+        ),
+        Btn::Nav(false) => (None, k.secondary, Color::TRANSPARENT, 0., 9.),
+    };
+    // Flat: no shadows.
+    let shadow = iced::Shadow::default();
+    button::Style {
+        background: bg.map(Background::from),
+        text_color: fg,
+        border: Border {
+            color: edge,
+            width: border_w,
+            radius: radius.into(),
+        },
+        shadow,
+        ..Default::default()
     }
-    fn hovered(&self, t: &Theme) -> button::Appearance {
-        let k = self.0;
-        let mut a = self.active(t);
-        let shade = if k.dark { Color::WHITE } else { Color::BLACK };
-        a.background = Some(
-            match (self.1, a.background) {
-                (Btn::Nav(false) | Btn::Segment(false), _) => alpha(shade, 0.06),
-                (Btn::Plain, _) => Color::TRANSPARENT,
-                (_, Some(Background::Color(c))) => mix(c, shade, 0.08),
-                _ => Color::TRANSPARENT,
+}
+
+fn button_hovered(k: Colors, kind: Btn) -> button::Style {
+    let mut a = button_active(k, kind);
+    let shade = if k.dark { Color::WHITE } else { Color::BLACK };
+    a.background = Some(
+        match (kind, a.background) {
+            (Btn::Nav(false), _) => alpha(shade, if k.dark { 0.06 } else { 0.04 }),
+            (Btn::AddRow, _) => alpha(shade, 0.03),
+            (Btn::Plain, _) => Color::TRANSPARENT,
+            (_, Some(Background::Color(c))) => mix(c, shade, if k.dark { 0.06 } else { 0.03 }),
+            _ => Color::TRANSPARENT,
+        }
+        .into(),
+    );
+    if matches!(kind, Btn::Plain | Btn::Nav(false)) {
+        a.text_color = k.text;
+    }
+    a
+}
+
+/// A button style for `kind`, in every state.
+pub fn button_paint(
+    k: Colors,
+    kind: Btn,
+) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
+    move |_, status| match status {
+        button::Status::Active => button_active(k, kind),
+        button::Status::Hovered => button_hovered(k, kind),
+        button::Status::Pressed => {
+            let mut a = button_hovered(k, kind);
+            if let Some(Background::Color(c)) = a.background {
+                a.background = Some(mix(c, Color::BLACK, 0.1).into());
             }
-            .into(),
-        );
-        if matches!(self.1, Btn::Plain) {
-            a.text_color = k.text;
+            a
         }
-        a
-    }
-    fn pressed(&self, t: &Theme) -> button::Appearance {
-        let mut a = self.hovered(t);
-        if let Some(Background::Color(c)) = a.background {
-            a.background = Some(mix(c, Color::BLACK, 0.1).into());
+        button::Status::Disabled => {
+            let mut a = button_active(k, kind);
+            a.text_color = alpha(a.text_color, 0.4);
+            if let Some(Background::Color(c)) = a.background {
+                a.background = Some(alpha(c, c.a * 0.5).into());
+            }
+            a
         }
-        a
-    }
-    fn disabled(&self, t: &Theme) -> button::Appearance {
-        let mut a = self.active(t);
-        a.text_color = alpha(a.text_color, 0.4);
-        if let Some(Background::Color(c)) = a.background {
-            a.background = Some(alpha(c, c.a * 0.5).into());
-        }
-        a
     }
 }
 
-pub struct SwitchPaint(pub Colors);
-impl toggler::StyleSheet for SwitchPaint {
-    type Style = Theme;
-    fn active(&self, _: &Theme, on: bool) -> toggler::Appearance {
-        toggler::Appearance {
-            background: if on {
-                self.0.accent
-            } else {
-                self.0.control_edge
-            },
-            background_border_width: 0.,
-            background_border_color: Color::TRANSPARENT,
-            foreground: Color::WHITE,
-            foreground_border_width: 0.5,
-            foreground_border_color: alpha(Color::BLACK, 0.12),
-        }
-    }
-    fn hovered(&self, t: &Theme, on: bool) -> toggler::Appearance {
-        self.active(t, on)
-    }
-}
-
-pub struct EntryPaint(pub Colors);
-impl text_input::StyleSheet for EntryPaint {
-    type Style = Theme;
-    fn active(&self, _: &Theme) -> text_input::Appearance {
-        text_input::Appearance {
-            background: self.0.field.into(),
+pub fn entry_paint(k: Colors) -> impl Fn(&Theme, text_input::Status) -> text_input::Style + Copy {
+    move |_, status| {
+        let mut a = text_input::Style {
+            background: alpha(k.field, if k.dark { 0.55 } else { 0.8 }).into(),
             border: Border {
-                color: self.0.field_edge,
+                color: k.field_edge,
                 width: 0.5,
-                radius: 6.into(),
+                radius: 10.into(),
             },
-            icon_color: self.0.secondary,
+            icon: k.secondary,
+            placeholder: k.tertiary,
+            value: k.text,
+            selection: alpha(k.accent, 0.35),
+        };
+        if let text_input::Status::Focused { .. } = status {
+            a.border.color = alpha(k.accent, 0.8);
+            a.border.width = 2.;
         }
-    }
-    fn focused(&self, t: &Theme) -> text_input::Appearance {
-        let mut a = self.active(t);
-        a.border.color = alpha(self.0.accent, 0.8);
-        a.border.width = 2.;
         a
-    }
-    fn placeholder_color(&self, _: &Theme) -> Color {
-        self.0.tertiary
-    }
-    fn value_color(&self, _: &Theme) -> Color {
-        self.0.text
-    }
-    fn disabled_color(&self, _: &Theme) -> Color {
-        self.0.tertiary
-    }
-    fn selection_color(&self, _: &Theme) -> Color {
-        alpha(self.0.accent, 0.35)
-    }
-    fn disabled(&self, t: &Theme) -> text_input::Appearance {
-        self.active(t)
     }
 }
 
-pub struct Rail(pub Colors);
-impl scrollable::StyleSheet for Rail {
-    type Style = Theme;
-    fn active(&self, _: &Theme) -> scrollable::Appearance {
-        use scrollable::{Appearance, Scrollbar, Scroller};
-        Appearance {
-            container: Default::default(),
-            gap: None,
-            scrollbar: Scrollbar {
-                background: None,
-                border: Border::default(),
-                scroller: Scroller {
-                    color: alpha(self.0.secondary, 0.45),
-                    border: Border {
-                        radius: 4.into(),
-                        ..Border::default()
-                    },
+pub fn rail(k: Colors) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style + Copy {
+    move |theme, status| {
+        let on_rail = matches!(
+            status,
+            scrollable::Status::Hovered {
+                is_vertical_scrollbar_hovered: true,
+                ..
+            } | scrollable::Status::Dragged {
+                is_vertical_scrollbar_dragged: true,
+                ..
+            }
+        );
+        let rail = scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                background: if on_rail {
+                    k.secondary
+                } else {
+                    alpha(k.secondary, 0.45)
+                }
+                .into(),
+                border: Border {
+                    radius: 4.into(),
+                    ..Border::default()
                 },
             },
+        };
+        scrollable::Style {
+            container: Default::default(),
+            vertical_rail: rail,
+            horizontal_rail: rail,
+            gap: None,
+            auto_scroll: scrollable::default(theme, status).auto_scroll,
         }
-    }
-    fn hovered(&self, theme: &Theme, on_rail: bool) -> scrollable::Appearance {
-        let mut rail = self.active(theme);
-        if on_rail {
-            rail.scrollbar.scroller.color = self.0.secondary;
-        }
-        rail
     }
 }
 
-pub struct BarPaint(pub Color, pub Color);
-impl progress_bar::StyleSheet for BarPaint {
-    type Style = Theme;
-    fn appearance(&self, _: &Theme) -> progress_bar::Appearance {
-        progress_bar::Appearance {
-            background: self.0.into(),
-            bar: self.1.into(),
-            border_radius: 2.into(),
-        }
+pub fn bar_paint(track: Color, bar: Color) -> impl Fn(&Theme) -> progress_bar::Style + Copy {
+    move |_| progress_bar::Style {
+        background: track.into(),
+        bar: bar.into(),
+        border: Border {
+            radius: 2.into(),
+            ..Border::default()
+        },
     }
 }
