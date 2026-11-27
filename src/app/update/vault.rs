@@ -25,6 +25,12 @@ impl App {
                 if self.busy || self.update_busy {
                     return Task::none();
                 }
+                if self.share.has_active_receive() && self.share_uses_vault() {
+                    self.notice =
+                        "Wait for the active encrypted Share transfer to finish (or cancel it) before locking your Vault."
+                            .into();
+                    return Task::none();
+                }
                 self.refresh_vault();
                 if self.c.encrypt_dirs.is_empty() {
                     self.tab = Tab::Vault;
@@ -79,6 +85,15 @@ impl App {
             Msg::LockItem(name, folders) => {
                 if self.busy || self.update_busy || folders.is_empty() {
                     return Task::none();
+                }
+                if self.share.has_active_receive() && self.share_uses_vault() {
+                    let save_dir = self.share_effective_save_dir();
+                    if folders.iter().any(|f| save_dir.starts_with(f)) {
+                        self.notice =
+                            "Wait for the active Share transfer to finish (or cancel it) before locking this folder."
+                                .into();
+                        return Task::none();
+                    }
                 }
                 self.busy = true;
                 let paths = self.p.clone();
@@ -246,6 +261,14 @@ impl App {
                 match result {
                     Ok(message) => {
                         self.c.encrypt_dirs.retain(|dir| dir != &path);
+                        if self.c.share_encrypt_vault
+                            && (!self.share_vault_enabled()
+                                || self.vault_mount_for(&self.share_vault_dir()).is_none())
+                        {
+                            self.c.share_encrypt_vault = false;
+                            self.sync_share_save_dir();
+                            self.save();
+                        }
                         self.notice = message;
                         self.next();
                     }
@@ -314,6 +337,11 @@ impl App {
                 let measure = self.refresh_browsers();
                 match result {
                     Ok(message) => {
+                        if self.c.share_encrypt_vault && !self.share_vault_enabled() {
+                            self.c.share_encrypt_vault = false;
+                            self.sync_share_save_dir();
+                            self.save();
+                        }
                         self.log("vault_reset", &message);
                         self.notice = message;
                         self.erase_confirm.clear();
@@ -573,6 +601,34 @@ impl App {
                         Msg::PasswordChanged,
                     );
                 }
+                if let Some(Modal::ShareVaultEnroll(target)) = &self.modal {
+                    if self.busy {
+                        return Task::none();
+                    }
+                    if self.pass.is_empty() {
+                        self.error = "Enter your folder password.".into();
+                        return Task::none();
+                    }
+                    let target = target.clone();
+                    let paths = self.p.clone();
+                    let pass = std::mem::take(&mut self.pass);
+                    let audit = self.audit.clone();
+                    self.busy = true;
+                    self.error.clear();
+                    return Task::perform(
+                        async move {
+                            let dir = target.clone();
+                            let result = tokio::task::spawn_blocking(move || {
+                                vault::enroll_and_unlock_folder(&paths, &dir, pass, Some(&audit))
+                            })
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|r| r);
+                            (target, result)
+                        },
+                        |(path, result)| Msg::ShareVaultEnrolled(path, result),
+                    );
+                }
                 if let Some(Modal::Pass(mode)) = self.modal {
                     if self.busy {
                         return Task::none();
@@ -665,6 +721,7 @@ impl App {
                 match result {
                     Ok(outcome) => {
                         let mut launch_error = None;
+                        let mut share_accept = Task::none();
                         if outcome.decrypted {
                             self.last_opened_how = attempted_how.or(Some(UnlockHow::Password));
                             if let Some((id, args)) = self.pending_browser.take() {
@@ -672,6 +729,12 @@ impl App {
                                     beaucold::browsers::BROWSERS.iter().find(|b| b.id == id)
                                 {
                                     launch_error = b.launch(&self.p.home_dir, &args).err();
+                                }
+                            }
+                            self.sync_share_save_dir();
+                            if let Some(pending_id) = self.share.pending_vault_accept.take() {
+                                if !self.share_vault_locked() {
+                                    share_accept = self.update(Msg::ShareAccept(pending_id));
                                 }
                             }
                         }
@@ -700,6 +763,7 @@ impl App {
                                 self.open(Modal::Pass(Mode::Decrypt));
                             }
                         }
+                        return Task::batch([measure, share_accept]);
                     }
                     Err(e) => {
                         self.log("vault_error", &e);

@@ -10,7 +10,9 @@ pub use mount::{
     clear_locked_folder, in_use, lock_folder, occupied_entries, occupied_path, unlocked_dirs,
     OCCUPIED, STILL_OPEN,
 };
-pub(super) use mount::{guard, lock, locked_count, reguard_locked, unlock, unmount};
+pub(super) use mount::{
+    enroll_and_unlock, guard, lock, locked_count, reguard_locked, unlock, unmount,
+};
 pub use password::change_password;
 pub(super) use password::{finish_password_change, rewrap_copy};
 pub(super) use sync::sync_contents;

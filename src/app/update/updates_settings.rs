@@ -331,6 +331,18 @@ impl App {
                         self.microphone_in_use = false;
                         self.own_camera_use = false;
                     }
+                    Switch::ShareHideUser => {
+                        self.c.share_hide_user = v;
+                        self.share
+                            .send_cmd(beaucold::share::ShareCmd::SetHideUser(v));
+                        self.save();
+                        return Task::none();
+                    }
+                    Switch::ShareAutoAccept => {
+                        self.c.share_auto_accept = v;
+                        self.save();
+                        return Task::none();
+                    }
                 };
                 self.c.sync_preset_from_toggles();
                 self.save();

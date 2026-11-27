@@ -26,7 +26,6 @@ pub(super) const CREATE_PICTURE: u8 = 4;
 const FROM_CLIENT: u8 = 1;
 const CLIENT_DIED: u8 = 3;
 const END_OF_DATA: u8 = 5;
-/// A capture counts as new again after this long without requests.
 
 /// A request for a drawable's contents: which drawable, and how much of it
 /// (0 by 0 when the request doesn't say).

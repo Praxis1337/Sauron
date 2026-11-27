@@ -207,3 +207,37 @@ fn unit_allow_github_ssh_defaults_true_and_roundtrips() {
     assert!(!loaded.allow_github_ssh);
     assert_eq!(loaded.preset, SecurityPreset::Normal);
 }
+
+#[test]
+fn unit_share_settings_default_and_roundtrip() {
+    let def = Config::default();
+    assert_eq!(def.share_save_dir, None);
+    assert!(!def.share_hide_user);
+    assert!(!def.share_auto_accept);
+    assert!(!def.share_encrypt_vault);
+
+    let cfg = Config {
+        share_save_dir: Some(PathBuf::from("/goinfre/student/Share")),
+        share_hide_user: true,
+        share_auto_accept: true,
+        share_encrypt_vault: true,
+        ..def
+    };
+    let saved = cfg.serialize_ini_bytes().unwrap();
+    let loaded = Config::parse_ini_bytes(&saved).unwrap();
+    assert_eq!(
+        loaded.share_save_dir,
+        Some(PathBuf::from("/goinfre/student/Share"))
+    );
+    assert!(loaded.share_hide_user);
+    assert!(loaded.share_auto_accept);
+    assert!(loaded.share_encrypt_vault);
+    assert_eq!(loaded.preset, SecurityPreset::Normal);
+
+    // Invalid relative path is rejected in strict mode and falls back in lenient mode.
+    let bad = b"[Settings]\nshare_save_dir=relative/path\n";
+    assert!(Config::parse_ini_bytes(bad).is_err());
+    let (lenient_cfg, warnings) = Config::parse_ini_bytes_inner(bad, true).unwrap();
+    assert_eq!(lenient_cfg.share_save_dir, None);
+    assert!(!warnings.is_empty());
+}

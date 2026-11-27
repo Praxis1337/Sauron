@@ -46,11 +46,12 @@ pub(super) fn bold<'a>(s: impl ToString, size: u16, color: Color) -> iced::widge
     label(s, size, color).font(ui_font(Weight::Bold))
 }
 
-/// Crisp vector glyphs drawn directly on canvas (smartphone & Zen rings).
+/// Crisp vector glyphs drawn directly on canvas (smartphone, Zen rings, upload arrow).
 #[derive(Clone, Copy)]
 pub(super) enum MiniKind {
     Phone,
     ZenRing,
+    Upload,
 }
 
 pub(super) struct MiniGlyph {
@@ -113,6 +114,24 @@ impl canvas::Program<Msg> for MiniGlyph {
                 let inner = Path::circle(Point::new(cx, cy), s * 0.13);
                 frame.stroke(&outer, stroke(sw));
                 frame.stroke(&inner, stroke(sw));
+            }
+            MiniKind::Upload => {
+                let sw = (s * 0.095).max(1.6);
+                let top_y = cy - s * 0.30;
+                let stem_bot = cy + s * 0.16;
+                let arrow = Path::new(|b| {
+                    b.move_to(Point::new(cx, stem_bot));
+                    b.line_to(Point::new(cx, top_y));
+                    b.move_to(Point::new(cx - s * 0.22, top_y + s * 0.22));
+                    b.line_to(Point::new(cx, top_y));
+                    b.line_to(Point::new(cx + s * 0.22, top_y + s * 0.22));
+                });
+                let base = Path::line(
+                    Point::new(cx - s * 0.26, cy + s * 0.32),
+                    Point::new(cx + s * 0.26, cy + s * 0.32),
+                );
+                frame.stroke(&arrow, stroke(sw));
+                frame.stroke(&base, stroke(sw));
             }
         }
         vec![frame.into_geometry()]

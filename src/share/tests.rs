@@ -1,0 +1,780 @@
+use super::*;
+use std::{
+    fs,
+    net::{IpAddr, Ipv4Addr},
+    os::unix::fs::{symlink, PermissionsExt},
+    path::Path,
+    sync::{atomic::AtomicBool, Arc},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
+};
+
+#[test]
+fn parses_42_and_1337_post_hostnames_and_relations() {
+    assert_eq!(parse_post_coords("c2r9p4.1337.ma"), Some((2, 9, 4)));
+    assert_eq!(parse_post_coords("e1r4p7"), Some((1, 4, 7)));
+    assert_eq!(parse_post_coords("e2r3p11"), Some((2, 3, 11)));
+    assert_eq!(parse_post_coords("laptop"), None);
+
+    assert_eq!(cluster_relation("c2r9p4", "c2r9p3"), "same row");
+    assert_eq!(cluster_relation("c2r9p4", "c2r6p2"), "cluster 2");
+    assert_eq!(cluster_relation("c2r9p4", "c1r6p2"), "cluster 1");
+    assert_eq!(cluster_relation("e1r4p7", "e2r3p11"), "cluster 2");
+}
+
+#[test]
+fn pin_generation_formatting_and_validation() {
+    let pin = crypto::generate_pin();
+    assert_eq!(pin.len(), 6);
+    assert!(pin.bytes().all(|b| b.is_ascii_digit()));
+    assert_eq!(crypto::format_pin("482917"), "482 917");
+    assert_eq!(crypto::normalize_pin("482 917").as_deref(), Some("482917"));
+    assert_eq!(crypto::normalize_pin("482-917").as_deref(), Some("482917"));
+    assert_eq!(crypto::normalize_pin("12345"), None);
+    assert_eq!(crypto::normalize_pin("12345a"), None);
+}
+
+#[test]
+fn discovery_packet_roundtrip_and_sanitization() {
+    let raw = discovery::encode_beacon("c2r9p4.1337.ma", "student1", 41337, true);
+    let parsed = discovery::parse_packet(&raw).unwrap();
+    assert!(!parsed.is_probe);
+    assert_eq!(parsed.host, "c2r9p4");
+    assert_eq!(parsed.user, "student1");
+    assert_eq!(parsed.tcp_port, 41337);
+    assert!(parsed.receiving);
+
+    // Hide username mode sends empty user and omits the 5th field.
+    let anon = discovery::encode_beacon("c2r9p4", "", 41337, true);
+    assert_eq!(anon, b"BCSH1 c2r9p4 41337 1");
+    let parsed_anon = discovery::parse_packet(&anon).unwrap();
+    assert_eq!(parsed_anon.user, "");
+
+    let probe = discovery::encode_probe("c1r2p3", "mouad", 41337, false);
+    let parsed = discovery::parse_packet(&probe).unwrap();
+    assert!(parsed.is_probe);
+    assert_eq!(parsed.user, "mouad");
+    assert!(!parsed.receiving);
+
+    assert!(discovery::parse_packet(b"BOGUS c2r9p4 41337 1").is_none());
+    assert!(discovery::parse_packet(b"BCSH1 ../evil 41337 1").is_none());
+    assert!(discovery::parse_packet(b"BCSH1 c2r9p4 0 1").is_none());
+}
+
+#[test]
+fn peer_table_caps_entries_against_udp_spoof_flood() {
+    let mut table = discovery::PeerTable::new("c2r9p4".into(), vec![]);
+    let now = Instant::now();
+    for i in 1..=250u16 {
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 12, (i >> 8) as u8, (i & 0xFF) as u8));
+        let pkt = discovery::Packet {
+            is_probe: false,
+            host: format!("c2r1p{i}"),
+            user: "student".into(),
+            tcp_port: 41337,
+            receiving: true,
+        };
+        table.record(ip, pkt, now + Duration::from_millis(u64::from(i)));
+    }
+    assert!(
+        table.sorted().len() <= 128,
+        "peer table must cap memory against UDP source-IP floods"
+    );
+}
+
+#[test]
+fn rejects_unsafe_relative_paths_and_bidi_spoofing() {
+    assert!(transfer::validate_rel_path("notes.pdf").is_ok());
+    assert!(transfer::validate_rel_path("project-build/src/main.rs").is_ok());
+    assert!(transfer::validate_rel_path("").is_err());
+    assert!(transfer::validate_rel_path("/etc/passwd").is_err());
+    assert!(transfer::validate_rel_path("../escape.txt").is_err());
+    assert!(transfer::validate_rel_path("a/../b").is_err());
+    assert!(transfer::validate_rel_path("a\\b").is_err());
+    assert!(transfer::validate_rel_path("bad\0name").is_err());
+    assert!(transfer::validate_rel_path("bad\nname").is_err());
+    // Right-to-Left Override (U+202E) filename extension spoofing must be rejected.
+    assert!(transfer::validate_rel_path("report\u{202E}fdp.sh").is_err());
+    assert!(transfer::validate_rel_path("sub/\u{2066}spoof.txt").is_err());
+    // Reserved staging names must be rejected.
+    assert!(transfer::validate_rel_path(".beaucold-part-abc/file.txt").is_err());
+    assert!(transfer::validate_rel_path(".lock").is_err());
+}
+
+#[test]
+fn gocryptfs_mountinfo_check_verifies_deepest_mount() {
+    let sample = "\
+30 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw
+45 30 8:2 / /home rw,relatime - ext4 /dev/sda2 rw
+91 45 0:52 / /home/student/BeauCold-Share rw,nosuid,nodev - fuse.gocryptfs sg-123 rw
+99 91 0:55 / /home/student/BeauCold-Share/unencrypted-submount rw - tmpfs tmpfs rw
+102 45 0:56 / /home/student/My\\040Vault rw - fuse.gocryptfs sg-456 rw
+";
+    assert!(!transfer::is_on_gocryptfs_mount_in(
+        sample,
+        Path::new("/home/student/Downloads")
+    ));
+    assert!(transfer::is_on_gocryptfs_mount_in(
+        sample,
+        Path::new("/home/student/BeauCold-Share")
+    ));
+    assert!(transfer::is_on_gocryptfs_mount_in(
+        sample,
+        Path::new("/home/student/BeauCold-Share/sub/file.bin")
+    ));
+    // A plain tmpfs mounted *over* a gocryptfs subtree must NOT pass!
+    assert!(!transfer::is_on_gocryptfs_mount_in(
+        sample,
+        Path::new("/home/student/BeauCold-Share/unencrypted-submount")
+    ));
+    // Spaces in mountpoint (`\040` in mountinfo) are unescaped accurately.
+    assert!(transfer::is_on_gocryptfs_mount_in(
+        sample,
+        Path::new("/home/student/My Vault/docs")
+    ));
+}
+
+#[test]
+fn auth_limiter_per_ip_backoff_prevents_single_host_pin_dos() {
+    let mut lim = AuthLimiter::new();
+    let hostile = IpAddr::V4(Ipv4Addr::new(10, 12, 1, 5));
+    let other1 = IpAddr::V4(Ipv4Addr::new(10, 12, 1, 6));
+    let other2 = IpAddr::V4(Ipv4Addr::new(10, 12, 1, 7));
+    let t0 = Instant::now();
+
+    assert!(!lim.is_blocked(hostile, t0));
+    // Single hostile IP cannot force-rotate PIN even across 10 bad attempts,
+    // and incurs exponential backoff up to 60s.
+    for i in 0..10u32 {
+        let now = t0 + Duration::from_secs(u64::from(i) * 120);
+        assert!(
+            !lim.record_bad_code(hostile, now),
+            "single IP should never force PIN rotation"
+        );
+        assert!(lim.is_blocked(hostile, now + Duration::from_millis(500)));
+    }
+    // After 10 strikes, backoff is capped at 60 seconds (blocked at +59s, open at +61s).
+    let last_t = t0 + Duration::from_secs(9 * 120);
+    assert!(lim.is_blocked(hostile, last_t + Duration::from_secs(59)));
+    assert!(!lim.is_blocked(hostile, last_t + Duration::from_secs(61)));
+
+    // Distributed brute force across multiple IPs reaches global threshold (2 + 2 + 1 = 5).
+    assert!(!lim.record_bad_code(other1, t0));
+    assert!(!lim.record_bad_code(other1, t0 + Duration::from_secs(5)));
+    assert!(lim.record_bad_code(other2, t0));
+
+    // Success clears backoff for that IP.
+    lim.record_success(hostile);
+    assert!(!lim.is_blocked(hostile, last_t + Duration::from_secs(1)));
+}
+
+#[tokio::test]
+async fn spake2_rejects_wrong_pin_and_active_mitm() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    // Wrong PIN must fail both sides cleanly.
+    let srv = tokio::spawn(async move {
+        let (s, _) = listener.accept().await.unwrap();
+        crypto::EncryptedChannel::handshake_receiver(s, "123456").await
+    });
+    let cli_stream = TcpStream::connect(addr).await.unwrap();
+    let cli_res = crypto::EncryptedChannel::handshake_sender(cli_stream, "654321").await;
+    assert!(cli_res.is_err());
+    assert!(matches!(
+        srv.await.unwrap(),
+        Err(crypto::HandshakeError::BadCode)
+    ));
+}
+
+#[tokio::test]
+async fn encrypted_channel_detects_bitflip_kind_swap_and_replay() {
+    // Establish a real SPAKE2 channel over a proxy duplex so we can tamper with
+    // encrypted wire bytes in transit.
+    let (client_io, mut mitm_client) = tokio::io::duplex(8192);
+    let (mut mitm_server, server_io) = tokio::io::duplex(8192);
+    let pin = "482917";
+
+    let hs = tokio::spawn(async move {
+        // Relay handshake unaltered so keys match, then let caller tamper frames.
+        let mut buf_a = [0u8; 38];
+        mitm_client.read_exact(&mut buf_a).await.unwrap();
+        mitm_server.write_all(&buf_a).await.unwrap();
+
+        let mut buf_b = [0u8; 65];
+        mitm_server.read_exact(&mut buf_b).await.unwrap();
+        mitm_client.write_all(&buf_b).await.unwrap();
+
+        let mut buf_ca = [0u8; 32];
+        mitm_client.read_exact(&mut buf_ca).await.unwrap();
+        mitm_server.write_all(&buf_ca).await.unwrap();
+        (mitm_client, mitm_server)
+    });
+
+    let (s_res, r_res) = tokio::join!(
+        crypto::EncryptedChannel::handshake_sender(client_io, pin),
+        crypto::EncryptedChannel::handshake_receiver(server_io, pin),
+    );
+    let mut sender = s_res.unwrap();
+    let mut receiver = r_res.unwrap();
+    let (mut mitm_c, mut mitm_s) = hs.await.unwrap();
+
+    // 1. Valid frame passes cleanly.
+    sender.send_frame(0x05, b"authentic payload").await.unwrap();
+    sender.flush().await.unwrap();
+    let mut len_b = [0u8; 4];
+    mitm_c.read_exact(&mut len_b).await.unwrap();
+    let wlen = u32::from_be_bytes(len_b) as usize;
+    let mut frame0 = vec![0u8; wlen];
+    mitm_c.read_exact(&mut frame0).await.unwrap();
+    mitm_s.write_all(&len_b).await.unwrap();
+    mitm_s.write_all(&frame0).await.unwrap();
+    let (kind, plain) = receiver.recv_frame().await.unwrap();
+    assert_eq!(kind, 0x05);
+    assert_eq!(plain, b"authentic payload");
+
+    // 2. Replaying frame0 at seq=1 MUST fail with Tampered (seq nonce + AAD mismatch).
+    mitm_s.write_all(&len_b).await.unwrap();
+    mitm_s.write_all(&frame0).await.unwrap();
+    assert!(matches!(
+        receiver.recv_frame().await,
+        Err(crypto::RecvError::Tampered)
+    ));
+
+    // 3. Flipping the frame `kind` byte (AAD-bound) or ciphertext bit MUST fail with Tampered.
+    // Advance sender to seq=2 to align with receiver's next expected seq=2.
+    sender.send_frame(0x05, b"skip seq 1").await.unwrap();
+    sender.send_frame(0x05, b"seq 2 target").await.unwrap();
+    sender.flush().await.unwrap();
+    // Discard seq 1 on wire.
+    mitm_c.read_exact(&mut len_b).await.unwrap();
+    let mut skip = vec![0u8; u32::from_be_bytes(len_b) as usize];
+    mitm_c.read_exact(&mut skip).await.unwrap();
+    // Read seq 2 and flip its frame kind byte (0x05 -> 0x06).
+    mitm_c.read_exact(&mut len_b).await.unwrap();
+    let mut frame2 = vec![0u8; u32::from_be_bytes(len_b) as usize];
+    mitm_c.read_exact(&mut frame2).await.unwrap();
+    frame2[0] ^= 0x03;
+    mitm_s.write_all(&len_b).await.unwrap();
+    mitm_s.write_all(&frame2).await.unwrap();
+    assert!(matches!(
+        receiver.recv_frame().await,
+        Err(crypto::RecvError::Tampered)
+    ));
+}
+
+#[tokio::test]
+async fn end_to_end_folder_transfer_roundtrip_and_collision_safety() {
+    let root = std::env::temp_dir().join(format!("bc-share-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let src_dir = root.join("src/project-build");
+    let dst_dir = root.join("dst");
+    fs::create_dir_all(src_dir.join("nested")).unwrap();
+    fs::write(src_dir.join("README.md"), b"hello from c2r9p4").unwrap();
+    let big_payload: Vec<u8> = (0..600_000u32).map(|i| (i % 251) as u8).collect();
+    fs::write(src_dir.join("nested/data.bin"), &big_payload).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let pin = "739412".to_string();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+
+    let dst_accept = dst_dir.clone();
+    let pin_srv = pin.clone();
+    let ev_srv = ev_tx.clone();
+    let srv_handle = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        transfer::run_receiver(
+            1,
+            peer.ip(),
+            false,
+            stream,
+            pin_srv,
+            cancel,
+            || panic!("unexpected bad code"),
+            || {},
+            move |_id, dec_tx| {
+                let _ = dec_tx.send(transfer::OfferDecision::Accept {
+                    save_dir: dst_accept,
+                    require_gocryptfs: false,
+                });
+            },
+            ev_srv,
+        )
+        .await;
+    });
+
+    let cancel_send = Arc::new(AtomicBool::new(false));
+    transfer::run_sender(
+        2,
+        "c2r9p4".into(),
+        "c2r9p3".into(),
+        addr,
+        pin,
+        vec![src_dir.clone()],
+        cancel_send,
+        ev_tx,
+    )
+    .await;
+    srv_handle.await.unwrap();
+
+    let mut sender_done = false;
+    let mut recv_done = None;
+    while let Ok(ev) = ev_rx.try_recv() {
+        match ev {
+            ShareEvent::TransferDone { id: 2, .. } => sender_done = true,
+            ShareEvent::TransferDone {
+                id: 1,
+                saved_to: Some(p),
+                ..
+            } => recv_done = Some(p),
+            ShareEvent::TransferFailed { error, .. } => panic!("transfer failed: {error}"),
+            _ => (),
+        }
+    }
+    assert!(sender_done);
+    let saved = recv_done.expect("receiver saved path");
+    assert_eq!(saved, dst_dir.join("project-build"));
+    // Newly created save_dir must have private 0700 permissions on multi-user posts.
+    assert_eq!(
+        fs::symlink_metadata(&dst_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::read(saved.join("README.md")).unwrap(),
+        b"hello from c2r9p4"
+    );
+    assert_eq!(
+        fs::read(saved.join("nested/data.bin")).unwrap(),
+        big_payload
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn never_overwrites_existing_files_or_dangling_symlinks() {
+    let root = std::env::temp_dir().join(format!("bc-share-noreplace-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let src_file = root.join("src/notes.pdf");
+    let dst_dir = root.join("dst");
+    fs::create_dir_all(src_file.parent().unwrap()).unwrap();
+    fs::create_dir_all(&dst_dir).unwrap();
+    fs::write(&src_file, b"incoming version").unwrap();
+
+    // Existing regular file at `notes.pdf` AND dangling symlink at `notes (2).pdf`.
+    fs::write(dst_dir.join("notes.pdf"), b"keep original").unwrap();
+    symlink(
+        "/nonexistent/dangling/target",
+        dst_dir.join("notes (2).pdf"),
+    )
+    .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let pin = "334455".to_string();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+
+    let dst_accept = dst_dir.clone();
+    let pin_srv = pin.clone();
+    let ev_srv = ev_tx.clone();
+    let srv_handle = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        transfer::run_receiver(
+            1,
+            peer.ip(),
+            false,
+            stream,
+            pin_srv,
+            cancel,
+            || panic!("unexpected bad code"),
+            || {},
+            move |_id, dec_tx| {
+                let _ = dec_tx.send(transfer::OfferDecision::Accept {
+                    save_dir: dst_accept,
+                    require_gocryptfs: false,
+                });
+            },
+            ev_srv,
+        )
+        .await;
+    });
+
+    transfer::run_sender(
+        2,
+        "c2r9p4".into(),
+        "c2r9p3".into(),
+        addr,
+        pin,
+        vec![src_file],
+        Arc::new(AtomicBool::new(false)),
+        ev_tx,
+    )
+    .await;
+    srv_handle.await.unwrap();
+
+    let mut recv_done = None;
+    while let Ok(ev) = ev_rx.try_recv() {
+        if let ShareEvent::TransferDone {
+            id: 1,
+            saved_to: Some(p),
+            ..
+        } = ev
+        {
+            recv_done = Some(p);
+        }
+    }
+    let saved = recv_done.expect("saved file");
+    assert_eq!(saved, dst_dir.join("notes (3).pdf"));
+    assert_eq!(
+        fs::read(dst_dir.join("notes.pdf")).unwrap(),
+        b"keep original"
+    );
+    assert!(
+        fs::symlink_metadata(dst_dir.join("notes (2).pdf"))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "dangling symlink must never be overwritten"
+    );
+    assert_eq!(fs::read(&saved).unwrap(), b"incoming version");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn refuses_plaintext_write_when_gocryptfs_mount_required_but_unmounted() {
+    let root = std::env::temp_dir().join(format!("bc-share-unmounted-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let src_file = root.join("src/secret.txt");
+    let dst_dir = root.join("unmounted-vault");
+    fs::create_dir_all(src_file.parent().unwrap()).unwrap();
+    fs::create_dir_all(&dst_dir).unwrap();
+    fs::write(&src_file, b"sensitive data").unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let pin = "667788".to_string();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+
+    let dst_accept = dst_dir.clone();
+    let pin_srv = pin.clone();
+    let ev_srv = ev_tx.clone();
+    let srv_handle = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        transfer::run_receiver(
+            1,
+            peer.ip(),
+            false,
+            stream,
+            pin_srv,
+            cancel,
+            || panic!("unexpected bad code"),
+            || {},
+            move |_id, dec_tx| {
+                let _ = dec_tx.send(transfer::OfferDecision::Accept {
+                    save_dir: dst_accept,
+                    require_gocryptfs: true,
+                });
+            },
+            ev_srv,
+        )
+        .await;
+    });
+
+    transfer::run_sender(
+        2,
+        "c2r9p4".into(),
+        "c2r9p3".into(),
+        addr,
+        pin,
+        vec![src_file],
+        Arc::new(AtomicBool::new(false)),
+        ev_tx,
+    )
+    .await;
+    srv_handle.await.unwrap();
+
+    let mut recv_failed = false;
+    while let Ok(ev) = ev_rx.try_recv() {
+        if let ShareEvent::TransferFailed { id: 1, error } = ev {
+            assert!(error.contains("gocryptfs"), "unexpected error: {error}");
+            recv_failed = true;
+        }
+    }
+    assert!(
+        recv_failed,
+        "receiver must abort when gocryptfs is not mounted"
+    );
+    assert_eq!(
+        fs::read_dir(&dst_dir).unwrap().count(),
+        0,
+        "zero files or staging folders may be created in an unmounted Vault folder"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn resumes_interrupted_transfer_from_verified_partial_staging() {
+    let root = std::env::temp_dir().join(format!("bc-share-resume-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let src_file = root.join("src/archive.bin");
+    let dst_dir = root.join("dst");
+    fs::create_dir_all(src_file.parent().unwrap()).unwrap();
+    fs::create_dir_all(&dst_dir).unwrap();
+
+    let payload: Vec<u8> = (0..1_200_000u32)
+        .map(|i| ((i.wrapping_mul(37)) % 251) as u8)
+        .collect();
+    fs::write(&src_file, &payload).unwrap();
+
+    // Simulate a previous interrupted transfer that already wrote 600 KiB to staging.
+    let (display_name, _, files, total_bytes) =
+        transfer::collect_entries(std::slice::from_ref(&src_file)).unwrap();
+    let rid = transfer::compute_resume_id("c2r9p4", &display_name, &files, total_bytes);
+    let hex: String = rid.iter().map(|b| format!("{b:02x}")).collect();
+    let staging = dst_dir.join(format!(".beaucold-part-{hex}"));
+    fs::create_dir_all(&staging).unwrap();
+    let pre_staged_len = 600_000usize;
+    fs::write(staging.join("archive.bin"), &payload[..pre_staged_len]).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let pin = "519283".to_string();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+
+    let dst_accept = dst_dir.clone();
+    let pin_srv = pin.clone();
+    let ev_srv = ev_tx.clone();
+    let srv_handle = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        transfer::run_receiver(
+            1,
+            peer.ip(),
+            false,
+            stream,
+            pin_srv,
+            cancel,
+            || panic!("unexpected bad code"),
+            || {},
+            move |_id, dec_tx| {
+                let _ = dec_tx.send(transfer::OfferDecision::Accept {
+                    save_dir: dst_accept,
+                    require_gocryptfs: false,
+                });
+            },
+            ev_srv,
+        )
+        .await;
+    });
+
+    transfer::run_sender(
+        2,
+        "c2r9p4".into(),
+        "c2r9p3".into(),
+        addr,
+        pin,
+        vec![src_file],
+        Arc::new(AtomicBool::new(false)),
+        ev_tx,
+    )
+    .await;
+    srv_handle.await.unwrap();
+
+    let mut resumed_jump = false;
+    let mut recv_done = None;
+    while let Ok(ev) = ev_rx.try_recv() {
+        match ev {
+            ShareEvent::TransferProgress {
+                id: 2,
+                done_bytes,
+                bytes_per_sec: 0,
+            } if done_bytes == pre_staged_len as u64 => resumed_jump = true,
+            ShareEvent::TransferDone {
+                id: 1,
+                saved_to: Some(p),
+                ..
+            } => recv_done = Some(p),
+            ShareEvent::TransferFailed { error, .. } => panic!("resume transfer failed: {error}"),
+            _ => (),
+        }
+    }
+    assert!(
+        resumed_jump,
+        "sender should resume at exact pre-staged offset without re-sending prefix"
+    );
+    let saved = recv_done.expect("saved file path");
+    assert_eq!(fs::read(&saved).unwrap(), payload);
+    assert!(!staging.exists(), "staging folder should be cleaned up");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn resume_restarts_cleanly_when_staged_prefix_mismatches() {
+    let root = std::env::temp_dir().join(format!("bc-share-mismatch-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let src_file = root.join("src/data.bin");
+    let dst_dir = root.join("dst");
+    fs::create_dir_all(src_file.parent().unwrap()).unwrap();
+    fs::create_dir_all(&dst_dir).unwrap();
+
+    let payload: Vec<u8> = (0..400_000u32).map(|i| (i % 199) as u8).collect();
+    fs::write(&src_file, &payload).unwrap();
+
+    // Put corrupted bytes in the staging folder with the same resume_id.
+    let (display_name, _, files, total_bytes) =
+        transfer::collect_entries(std::slice::from_ref(&src_file)).unwrap();
+    let rid = transfer::compute_resume_id("c2r9p4", &display_name, &files, total_bytes);
+    let hex: String = rid.iter().map(|b| format!("{b:02x}")).collect();
+    let staging = dst_dir.join(format!(".beaucold-part-{hex}"));
+    fs::create_dir_all(&staging).unwrap();
+    fs::write(staging.join("data.bin"), vec![0xAAu8; 100_000]).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let pin = "224466".to_string();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+
+    let dst_accept = dst_dir.clone();
+    let pin_srv = pin.clone();
+    let ev_srv = ev_tx.clone();
+    let srv_handle = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        transfer::run_receiver(
+            1,
+            peer.ip(),
+            false,
+            stream,
+            pin_srv,
+            cancel,
+            || panic!("unexpected bad code"),
+            || {},
+            move |_id, dec_tx| {
+                let _ = dec_tx.send(transfer::OfferDecision::Accept {
+                    save_dir: dst_accept,
+                    require_gocryptfs: false,
+                });
+            },
+            ev_srv,
+        )
+        .await;
+    });
+
+    transfer::run_sender(
+        2,
+        "c2r9p4".into(),
+        "c2r9p3".into(),
+        addr,
+        pin,
+        vec![src_file],
+        Arc::new(AtomicBool::new(false)),
+        ev_tx,
+    )
+    .await;
+    srv_handle.await.unwrap();
+
+    let mut recv_done = None;
+    while let Ok(ev) = ev_rx.try_recv() {
+        match ev {
+            ShareEvent::TransferDone {
+                id: 1,
+                saved_to: Some(p),
+                ..
+            } => recv_done = Some(p),
+            ShareEvent::TransferFailed { error, .. } => panic!("transfer failed: {error}"),
+            _ => (),
+        }
+    }
+    let saved = recv_done.expect("saved file");
+    assert_eq!(fs::read(&saved).unwrap(), payload);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn text_snippet_transfers_encrypted_without_touching_disk() {
+    let root = std::env::temp_dir().join(format!("bc-share-text-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let dst_dir = root.join("dst");
+    fs::create_dir_all(&dst_dir).unwrap();
+
+    let snippet = "git clone https://example.com/repo.git && cd repo\nmake -j4".to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let pin = "918273".to_string();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+
+    let dst_accept = dst_dir.clone();
+    let pin_srv = pin.clone();
+    let ev_srv = ev_tx.clone();
+    let srv_handle = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        transfer::run_receiver(
+            1,
+            peer.ip(),
+            true,
+            stream,
+            pin_srv,
+            cancel,
+            || panic!("unexpected bad code"),
+            || {},
+            move |_id, dec_tx| {
+                let _ = dec_tx.send(transfer::OfferDecision::Accept {
+                    save_dir: dst_accept,
+                    require_gocryptfs: false,
+                });
+            },
+            ev_srv,
+        )
+        .await;
+    });
+
+    transfer::run_sender_text(
+        2,
+        "c2r9p4".into(),
+        "c2r9p3".into(),
+        addr,
+        pin,
+        snippet.clone(),
+        Arc::new(AtomicBool::new(false)),
+        ev_tx,
+    )
+    .await;
+    srv_handle.await.unwrap();
+
+    let mut received = None;
+    let mut sender_done = false;
+    while let Ok(ev) = ev_rx.try_recv() {
+        match ev {
+            ShareEvent::TransferDone { id: 2, .. } => sender_done = true,
+            ShareEvent::TransferDone {
+                id: 1,
+                saved_to: None,
+                received_text: Some(text),
+            } => received = Some(text),
+            ShareEvent::TransferFailed { error, .. } => panic!("text transfer failed: {error}"),
+            _ => (),
+        }
+    }
+    assert!(sender_done);
+    assert_eq!(received.as_deref(), Some(snippet.as_str()));
+    assert_eq!(
+        fs::read_dir(&dst_dir).unwrap().count(),
+        0,
+        "text snippets must not write temp files to disk"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

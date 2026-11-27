@@ -10,6 +10,7 @@ mod home;
 mod modals;
 mod phone_setup;
 mod settings;
+mod share;
 mod updates;
 mod vault;
 mod welcome;

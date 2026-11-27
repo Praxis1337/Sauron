@@ -233,6 +233,8 @@ pub struct App {
     guide_notes: Vec<String>,
     /// Folders chosen by hand in the setup, protected with the browsers.
     guide_folders: Vec<PathBuf>,
+    /// Cluster LAN Share state (discovery, PIN, staged files, transfers).
+    share: update::share::ShareState,
 }
 
 impl App {
@@ -257,6 +259,7 @@ impl App {
         let helper_status = helper
             .map(|path| format!("Using {}", path.display()))
             .unwrap_or_else(|e| e);
+        let share = update::share::ShareState::new(&p.home_dir, &c);
         let show_welcome = !cfg!(test) && !c.welcome_seen;
         let mut app = Self {
             update_status: String::new(),
@@ -369,9 +372,11 @@ impl App {
             guide_open: Vec::new(),
             guide_notes: Vec::new(),
             guide_folders: Vec::new(),
+            share,
         };
         // Repair deleted folders before anything shows the vault state.
         app.refresh_vault();
+        app.sync_share_save_dir();
         if let Err(e) = &app.count {
             app.error = e.clone();
             app.notice = e.clone();

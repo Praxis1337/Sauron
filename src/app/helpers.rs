@@ -608,6 +608,19 @@ impl App {
             || self
                 .flash
                 .is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(3))
+            || self
+                .share
+                .last_refresh
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(1300))
+            || self
+                .share
+                .pin_copied_at
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(1900))
+            || self
+                .share
+                .copied_text
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(1900))
+            || (self.tab == Tab::Home && self.share.home_animating())
             || (self.tab == Tab::Monitor && self.active())
     }
     pub(super) fn open(&mut self, m: Modal) {

@@ -102,8 +102,6 @@ fn pactl(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// News from [`watch`].
-
 /// One recording stream from the audio server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recording {
