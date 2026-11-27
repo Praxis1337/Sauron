@@ -11,3 +11,6 @@ __pycache__/
 
 # Release signing keys must never be committed
 *.pem
+
+# IDE project files
+.idea/

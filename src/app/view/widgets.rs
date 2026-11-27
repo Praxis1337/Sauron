@@ -46,6 +46,29 @@ pub(super) fn bold<'a>(s: impl ToString, size: u16, color: Color) -> iced::widge
     label(s, size, color).font(ui_font(Weight::Bold))
 }
 
+/// Tail-truncate a string to at most `max_chars` characters (`prefix…`).
+pub(super) fn truncate_tail(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars || max_chars < 2 {
+        return s.to_owned();
+    }
+    let prefix: String = s.chars().take(max_chars - 1).collect();
+    format!("{prefix}…")
+}
+
+/// Middle-truncate a filename (`4aab188a5418…bf8483.jpg`) so the extension stays visible.
+pub(super) fn truncate_middle(name: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max_chars {
+        return name.to_owned();
+    }
+    let tail = (max_chars / 3).max(6).min(max_chars.saturating_sub(2));
+    let head = max_chars.saturating_sub(tail + 1);
+    let prefix: String = chars[..head].iter().collect();
+    let suffix: String = chars[chars.len() - tail..].iter().collect();
+    format!("{prefix}…{suffix}")
+}
+
 /// Crisp vector glyphs drawn directly on canvas (smartphone, Zen rings, upload arrow).
 #[derive(Clone, Copy)]
 pub(super) enum MiniKind {

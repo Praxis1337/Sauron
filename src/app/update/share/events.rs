@@ -1,0 +1,330 @@
+//! Handlers for asynchronous `ShareEvent` notifications coming from the
+//! background Cluster Share service.
+
+use super::{RecentShareDone, SendPayload, ShareTransfer};
+use crate::app::{notify, App, Msg};
+use beaucold::share::{
+    transfer::free_space_bytes, ShareCmd, ShareEvent, TransferDirection, TransferState,
+};
+use iced::Task;
+use std::time::Instant;
+
+impl App {
+    pub(super) fn handle_share_event(&mut self, ev: ShareEvent) -> Task<Msg> {
+        match ev {
+            ShareEvent::Ready {
+                local_host,
+                local_user,
+                pin,
+                ..
+            } => {
+                self.share.local_host = local_host;
+                self.share.local_user = local_user;
+                self.share.pin = pin;
+            }
+            ShareEvent::PinChanged {
+                pin,
+                rotated_on_failed_attempts,
+            } => {
+                self.share.pin = pin;
+                if rotated_on_failed_attempts {
+                    self.share.banner = Some((
+                        "Receive code rotated automatically after repeated wrong code attempts."
+                            .into(),
+                        true,
+                    ));
+                }
+            }
+            ShareEvent::ReceiveAutoOff => {
+                self.share.receiving = false;
+                self.share.banner = Some((
+                    "Receive turned off automatically after 15 minutes of inactivity.".into(),
+                    false,
+                ));
+            }
+            ShareEvent::PeersUpdated(peers) => {
+                // Turning Receive OFF invalidates the peer's session PIN because
+                // turning Receive back ON generates a fresh code.
+                for p in &peers {
+                    if !p.receiving {
+                        self.share.verified_pins.remove(&p.host);
+                        self.share.selected_peers.remove(&p.host);
+                    }
+                }
+                self.share
+                    .selected_peers
+                    .retain(|host| peers.iter().any(|p| p.host == *host && p.receiving));
+                if let Some(target) = &self.share.pin_target {
+                    if let Some(updated) = peers.iter().find(|p| p.ip == target.ip) {
+                        if !updated.receiving {
+                            self.share.pin_target = None;
+                            self.share.pin_input.clear();
+                            self.share.pin_error = None;
+                            self.share.pending_payload = None;
+                        } else {
+                            self.share.pin_target = Some(updated.clone());
+                        }
+                    }
+                }
+                self.share.peers = peers;
+            }
+            ShareEvent::PeerLookupResult(res) => match res {
+                Ok(host) => {
+                    self.share.banner = Some((format!("Looking for BeauCold on {host}…"), false));
+                }
+                Err(e) => {
+                    self.share.banner = Some((e, true));
+                }
+            },
+            ShareEvent::TransferStarted {
+                id,
+                direction,
+                peer_host,
+                name,
+                is_dir,
+                is_text,
+                file_count,
+                total_bytes,
+            } => {
+                if let Some(existing) = self.share.transfers.iter_mut().find(|t| t.id == id) {
+                    existing.name = name;
+                    existing.is_dir = is_dir;
+                    existing.is_text = is_text;
+                    existing.file_count = file_count;
+                    existing.total_bytes = total_bytes;
+                } else {
+                    self.share.transfers.insert(
+                        0,
+                        ShareTransfer {
+                            id,
+                            direction,
+                            peer_host,
+                            name,
+                            is_dir,
+                            is_text,
+                            file_count,
+                            total_bytes,
+                            state: TransferState::Connecting,
+                        },
+                    );
+                }
+            }
+            ShareEvent::IncomingOffer {
+                id,
+                peer_host,
+                peer_ip: _,
+                name,
+                is_dir,
+                is_text,
+                file_count,
+                total_bytes,
+                paired,
+            } => {
+                let kind = if is_text {
+                    "a text snippet"
+                } else if is_dir {
+                    "a folder"
+                } else {
+                    "a file"
+                };
+                let summary = format!(
+                    "{peer_host} wants to send you {kind}: {name} ({})",
+                    beaucold::share::format_bytes(total_bytes)
+                );
+                self.share.transfers.insert(
+                    0,
+                    ShareTransfer {
+                        id,
+                        direction: TransferDirection::Receive,
+                        peer_host,
+                        name,
+                        is_dir,
+                        is_text,
+                        file_count,
+                        total_bytes,
+                        state: TransferState::PendingAccept,
+                    },
+                );
+                // Optional auto-accept for peers already accepted in this Receive session.
+                // Unattended auto-accept is bounded (<= 512 MiB and <= 500 files) so a
+                // paired post cannot silently exhaust your $HOME or /goinfre quota.
+                const MAX_AUTO_ACCEPT_BYTES: u64 = 512 * 1024 * 1024;
+                const MAX_AUTO_ACCEPT_FILES: u64 = 500;
+                if self.c.share_auto_accept && paired {
+                    if is_text {
+                        self.share.send_cmd(ShareCmd::Accept {
+                            id,
+                            save_dir: self.share_effective_save_dir(),
+                            require_gocryptfs: false,
+                        });
+                        return Task::none();
+                    }
+                    self.sync_share_save_dir();
+                    if self.share_vault_locked() {
+                        self.share.banner = Some((
+                            "Vault is locked — unlock your Vault to save incoming encrypted files."
+                                .into(),
+                            true,
+                        ));
+                    } else if total_bytes <= MAX_AUTO_ACCEPT_BYTES
+                        && file_count <= MAX_AUTO_ACCEPT_FILES
+                    {
+                        let save_dir = self.share.save_dir.clone();
+                        let require_gocryptfs = self.share_uses_vault();
+                        let headroom = if save_dir.starts_with(&self.p.home_dir) {
+                            256 * 1024 * 1024
+                        } else {
+                            32 * 1024 * 1024
+                        };
+                        let enough_space = free_space_bytes(&save_dir)
+                            .is_none_or(|avail| avail >= total_bytes.saturating_add(headroom));
+                        if enough_space {
+                            self.share.send_cmd(ShareCmd::Accept {
+                                id,
+                                save_dir,
+                                require_gocryptfs,
+                            });
+                            return Task::none();
+                        }
+                    }
+                }
+                if !self.focused {
+                    return notify(vec![summary]);
+                }
+            }
+            ShareEvent::TransferState { id, state } => {
+                if let Some(t) = self.share.transfers.iter_mut().find(|t| t.id == id) {
+                    if matches!(state, TransferState::WaitingAccept) {
+                        if let Some(pin) = self.share.pending_pins.remove(&id) {
+                            self.share.verified_pins.insert(t.peer_host.clone(), pin);
+                        }
+                        self.share.banner = Some((
+                            format!(
+                                "Code verified — waiting for {} to accept {}.",
+                                t.peer_host, t.name
+                            ),
+                            false,
+                        ));
+                    }
+                    t.state = state;
+                }
+            }
+            ShareEvent::TransferProgress {
+                id,
+                done_bytes,
+                bytes_per_sec,
+            } => {
+                if done_bytes > 0 {
+                    self.share.had_progress.insert(id);
+                }
+                if let Some(t) = self.share.transfers.iter_mut().find(|t| t.id == id) {
+                    if let Some(pin) = self.share.pending_pins.remove(&id) {
+                        self.share.verified_pins.insert(t.peer_host.clone(), pin);
+                    }
+                    if matches!(
+                        t.state,
+                        TransferState::Connecting | TransferState::WaitingAccept
+                    ) {
+                        self.share.banner = None;
+                    }
+                    t.state = TransferState::Active {
+                        done_bytes,
+                        bytes_per_sec,
+                    };
+                }
+            }
+            ShareEvent::TransferDone {
+                id,
+                saved_to,
+                received_text,
+            } => {
+                self.share.retry_specs.remove(&id);
+                self.share.had_progress.remove(&id);
+                let saved_path_in_vault = saved_to
+                    .as_deref()
+                    .is_some_and(|p| self.vault_mount_for(p).is_some());
+                let uses_vault = self.share_uses_vault();
+                if let Some(t) = self.share.transfers.iter_mut().find(|t| t.id == id) {
+                    if let Some(pin) = self.share.pending_pins.remove(&id) {
+                        self.share.verified_pins.insert(t.peer_host.clone(), pin);
+                    }
+                    self.share.last_done = Some(RecentShareDone {
+                        direction: t.direction,
+                        peer_host: t.peer_host.clone(),
+                        name: t.name.clone(),
+                        total_bytes: t.total_bytes,
+                        is_text: t.is_text,
+                        saved_in_vault: saved_path_in_vault
+                            || (t.direction == TransferDirection::Receive
+                                && !t.is_text
+                                && uses_vault),
+                        at: Instant::now(),
+                    });
+                    t.state = TransferState::Done {
+                        saved_to,
+                        received_text,
+                    };
+                    self.share.banner = None;
+                }
+            }
+            ShareEvent::TransferFailed { id, error } => {
+                let retry_spec = self.share.retry_specs.get(&id).cloned();
+                self.share.pending_pins.remove(&id);
+                let peer_host = self
+                    .share
+                    .transfers
+                    .iter_mut()
+                    .find(|t| t.id == id)
+                    .map(|t| {
+                        t.state = TransferState::Failed(error.clone());
+                        t.peer_host.clone()
+                    });
+                if let Some(peer_host) = peer_host {
+                    let wrong_code = error.contains("Wrong") || error.contains("code");
+                    if wrong_code {
+                        let was_verified = self.share.verified_pins.remove(&peer_host).is_some();
+                        if let Some((_, payload)) = retry_spec.clone() {
+                            match payload {
+                                SendPayload::Files(paths) if self.share.staged.is_empty() => {
+                                    self.share.add_paths(paths);
+                                }
+                                SendPayload::Text(text) if self.share.text_input.is_empty() => {
+                                    self.share.text_mode = true;
+                                    self.share.text_input = text;
+                                }
+                                _ => (),
+                            }
+                        }
+                        if let Some(peer) = self
+                            .share
+                            .peers
+                            .iter()
+                            .find(|p| p.host == peer_host && p.receiving)
+                            .cloned()
+                        {
+                            let prompt_msg = if was_verified {
+                                format!(
+                                    "{peer_host} changed their code — enter the new 6-digit code."
+                                )
+                            } else {
+                                error.clone()
+                            };
+                            self.share.pin_target = Some(peer);
+                            self.share.pending_payload = retry_spec.map(|(_, p)| p);
+                            self.share.pin_input.clear();
+                            self.share.pin_error = Some(prompt_msg);
+                        }
+                    }
+                }
+                self.share.banner = Some((error, true));
+            }
+            ShareEvent::TransferCancelled { id } => {
+                self.share.pending_pins.remove(&id);
+                if let Some(t) = self.share.transfers.iter_mut().find(|t| t.id == id) {
+                    t.state = TransferState::Cancelled;
+                }
+            }
+        }
+        Task::none()
+    }
+}

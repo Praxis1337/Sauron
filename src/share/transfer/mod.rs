@@ -1,0 +1,43 @@
+//! Encrypted streaming file, folder, and text snippet transfer over TCP.
+//!
+//! - [`protocol`]: encrypted frame types, offer/header/resume wire codecs, and
+//!   manifest hashing helpers.
+//! - [`fs`]: safe directory walking, path validation, `.beaucold-part-*`
+//!   staging with `flock`, `gocryptfs` mount verification, and atomic
+//!   `RENAME_NOREPLACE` finalization.
+//! - [`sender`]: pipelined blocking disk reader and TCP sender tasks.
+//! - [`receiver`]: pipelined blocking disk writer, SHA-256 verification, and
+//!   TCP receiver tasks.
+
+mod fs;
+mod protocol;
+mod receiver;
+mod sender;
+
+use std::time::Duration;
+
+pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+
+pub(super) const CHUNK_SIZE: usize = 256 * 1024;
+pub(super) const IO_QUEUE_DEPTH: usize = 8;
+pub(super) const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
+pub(super) const MAX_FILES_PER_TRANSFER: u64 = 50_000;
+pub(super) const MAX_PATH_BYTES: usize = 1024;
+pub(super) const MAX_PATH_DEPTH: usize = 32;
+/// Reserve at least 32 MiB free on the destination filesystem when accepting.
+pub(super) const FREE_SPACE_HEADROOM: u64 = 32 * 1024 * 1024;
+/// Prune leftover interrupted `.beaucold-part-*` folders older than 24 hours.
+pub(super) const STALE_PART_AGE: Duration = Duration::from_secs(24 * 3600);
+/// Maximum time an incoming/outgoing offer waits for user Accept/Decline before expiring.
+pub(super) const OFFER_DECISION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Maximum idle gap between encrypted data frames during an active transfer.
+pub(super) const FRAME_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const STAGING_LOCK_FILE: &str = ".lock";
+
+pub use fs::{
+    collect_entries, default_save_dir, free_space_bytes, is_on_gocryptfs_mount_in,
+    validate_rel_path, vault_share_dir, verify_on_gocryptfs_mount,
+};
+pub use protocol::{compute_resume_id, snippet_preview, Offer, StagedFile};
+pub use receiver::{run_receiver, OfferDecision};
+pub use sender::{run_sender, run_sender_text};
