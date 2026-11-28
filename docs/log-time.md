@@ -41,6 +41,7 @@ All storage in `~/.local/share/beaucold/logtime/` (`0700`, symlink-safe) preserv
 
 - **Midnight splitting**: Overnight sessions split cleanly across local `00:00:00` boundaries.
 - **Overlap union**: Active intervals from multiple posts are merged (`union`) so overlapping seconds during a post switch are never double-counted.
+- **Configurable week start & untracked past days**: Because weekly logtime windows vary per student (`Sun`–`Sat`, `Mon`–`Sun`, etc.), `Config::week_start` (`settings.ini` `week_start=mon..sun`) lets the user pick any weekday as the start of their week right from the `THIS WEEK` card. Past days in the current week where BeauCold had no recorded session (because the app wasn't active yet) are highlighted in a distinct amber outline (`DayStatus::Untracked`) rather than looking like future days, and are excluded from the daily average denominator.
 - **School Intra calibration**:
   - `~/.local/share/beaucold/logtime/events.log` records every `LOGIN`, `LOCK`, `UNLOCK`, and `LOGOUT` on disk with ISO-8601 local timestamps, workstation hostname (`c2r9p5`), `LogoutKind`, and `active` / `locked` / `gross` durations, keeping the UI clean while preserving full auditability.
 
@@ -50,13 +51,13 @@ All storage in `~/.local/share/beaucold/logtime/` (`0700`, symlink-safe) preserv
 
 | File | Responsibility |
 | --- | --- |
-| [`src/logtime/mod.rs`](../src/logtime/mod.rs) | Public types (`SessionRecord`, `Snapshot`, `TimelineSegment`, `SessionEvent`, `Source`, `LogoutKind`) and duration formatters |
+| [`src/logtime/mod.rs`](../src/logtime/mod.rs) | Public types (`SessionRecord`, `Snapshot`, `WeekView`, `DayStatus`, `TimelineSegment`, `SessionEvent`, `Source`, `LogoutKind`) and duration formatters |
 | [`src/logtime/seat.rs`](../src/logtime/seat.rs) | `/run/42-lock/seat0.json` parser, `loginctl` monotonic start-time probe, GNOME ScreenSaver D-Bus check, `/var/log/wtmp` reader |
 | [`src/logtime/store.rs`](../src/logtime/store.rs) | `fsync`-hardened `open/` checkpoints, monthly `sessions/YYYY-MM.tsv` archive, stale-session reconciliation, `events.log`, `calibration.tsv` |
-| [`src/logtime/calc.rs`](../src/logtime/calc.rs) | Interval subtraction, multi-post overlap union, local midnight splitting, Today/Week/Month/Timeline/Event calculation |
+| [`src/logtime/calc.rs`](../src/logtime/calc.rs) | Interval subtraction, multi-post overlap union, local midnight splitting, trailing-7-day history, Today/Week/Month/Timeline calculation |
 | [`src/logtime/watcher.rs`](../src/logtime/watcher.rs) | Background `inotify` + poll thread, 20s `fsync` heartbeats, `SIGTERM`/`SIGHUP` & `ShutdownHandle` hooks |
-| [`src/logtime/tests.rs`](../src/logtime/tests.rs) | Unit tests for `seat0.json`, lock subtraction, midnight splits, overlap union, post switches, `wtmp` recovery, and symlink hardening |
+| [`src/logtime/tests.rs`](../src/logtime/tests.rs) | Unit tests for `seat0.json`, lock subtraction, midnight splits, overlap union, post switches, `wtmp` recovery, custom week starts, and symlink hardening |
 | [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) | `logtime_watch` Iced subscription |
-| [`src/app/update/logtime.rs`](../src/app/update/logtime.rs) | `LogTimeState`, Intra hour parser, calibration report builder, and `Msg::LogTime*` handlers |
-| [`src/app/view/logtime/mod.rs`](../src/app/view/logtime/mod.rs) | Log Time tab UI (3 summary cards, `THIS WEEK` chart, `CleanCanvas` striped `TODAY` timeline, calibration & event log) |
+| [`src/app/update/logtime.rs`](../src/app/update/logtime.rs) | `LogTimeState` and `Msg::LogTime*` handlers (`LogTimeUpdated`, `LogTimeSetWeekStart`) |
+| [`src/app/view/logtime/mod.rs`](../src/app/view/logtime/mod.rs) | Log Time tab UI (3 summary cards, `THIS WEEK` chart with week-start selector & untracked-day indicator, `CleanCanvas` striped `TODAY` timeline) |
 | [`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs) | Live Today / This week quick card & mini weekly sparkline on the Home tab |

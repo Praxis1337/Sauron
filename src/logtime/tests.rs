@@ -4,7 +4,7 @@ use super::{
     seat::parse_seat42_json,
     store::{decode_session, encode_session, Store},
     watcher::sync_locks,
-    LogoutKind, SegmentKind, SessionRecord, Source,
+    DayStatus, LogoutKind, SegmentKind, SessionRecord, Source,
 };
 use chrono::{Local, NaiveDate, TimeZone};
 use std::{
@@ -311,4 +311,53 @@ fn refuses_symlink_logtime_directory() {
     symlink(&target, tmp.join("logtime")).unwrap();
     assert!(Store::open(&tmp).is_err());
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn custom_week_start_marks_untracked_past_days_without_diluting_average() {
+    // Saturday 2026-11-28: student's week starts on Sunday (`week_start = 6`).
+    // BeauCold was only installed today (Saturday), with 1h 34m logged today.
+    let sat = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+    let t_login = Local
+        .from_local_datetime(&sat.and_hms_opt(10, 0, 0).unwrap())
+        .earliest()
+        .unwrap()
+        .timestamp();
+    let t_now = t_login + (94 * 60); // 1h 34m
+
+    let today_rec = SessionRecord {
+        id: "c2r1p8-c36-1".into(),
+        host: "c2r1p8".into(),
+        session: "c36".into(),
+        tty: "tty7".into(),
+        source: Source::Campus42Lock,
+        login_at: t_login,
+        last_seen_at: t_now,
+        logout_at: None,
+        logout_kind: None,
+        locks: Vec::new(),
+    };
+
+    let snap = compute_snapshot(&[], Some(&today_rec), t_now, PathBuf::new(), None);
+    let sun_week = snap.week_for(6); // Sunday..Saturday
+    assert_eq!(sun_week.slots[0].weekday, 6); // Sun
+    assert_eq!(sun_week.slots[6].weekday, 5); // Sat (today)
+    for slot in &sun_week.slots[0..6] {
+        assert_eq!(slot.status, DayStatus::Untracked);
+        assert_eq!(slot.active_secs, 0);
+    }
+    assert_eq!(sun_week.slots[6].status, DayStatus::Today);
+    assert_eq!(sun_week.slots[6].active_secs, 94 * 60);
+    assert!(sun_week.has_untracked_past);
+    assert_eq!(sun_week.total_secs, 94 * 60);
+    // Average only divides by tracked days (1), not 7 untracked days!
+    assert_eq!(sun_week.avg_secs, 94 * 60);
+
+    // If the week starts on Saturday (`week_start = 5`), today is slot 0 and Sun..Fri are Upcoming!
+    let sat_week = snap.week_for(5);
+    assert_eq!(sat_week.slots[0].status, DayStatus::Today);
+    assert!(!sat_week.has_untracked_past);
+    for slot in &sat_week.slots[1..7] {
+        assert_eq!(slot.status, DayStatus::Upcoming);
+    }
 }

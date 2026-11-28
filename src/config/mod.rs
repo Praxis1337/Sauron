@@ -61,6 +61,8 @@ pub struct Config {
     /// Save received Cluster Share files inside a Vault-encrypted (`gocryptfs`)
     /// folder (only available when Vault encryption is set up).
     pub share_encrypt_vault: bool,
+    /// First day of the student's logtime week (`0` = Mon .. `6` = Sun).
+    pub week_start: u8,
     pub encrypt_dirs: Vec<PathBuf>,
 }
 
@@ -92,6 +94,7 @@ impl Default for Config {
             share_hide_user: false,
             share_auto_accept: false,
             share_encrypt_vault: false,
+            week_start: 0,
             encrypt_dirs: Vec::new(),
         }
     }
@@ -321,6 +324,7 @@ impl Config {
         let mut parsed_share_hide_user: Option<bool> = None;
         let mut parsed_share_auto_accept: Option<bool> = None;
         let mut parsed_share_encrypt_vault: Option<bool> = None;
+        let mut parsed_week_start: Option<u8> = None;
         let mut parsed_vnc_log: Option<PathBuf> = None;
         let mut parsed_encrypt_dirs: Option<Vec<PathBuf>> = None;
 
@@ -493,6 +497,23 @@ impl Config {
                     }
                     Err(err) => return Err(err),
                 },
+                "week_start" => {
+                    if let Some(d) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(Self::parse_weekday)
+                    {
+                        parsed_week_start = Some(d);
+                    } else if lenient {
+                        warnings.push(format!(
+                            "line {line_num}: invalid week_start; using default Monday"
+                        ));
+                    } else {
+                        return Err(ConfigError::Parse {
+                            line: line_num,
+                            message: "invalid week_start".into(),
+                        });
+                    }
+                }
                 "watch_processes" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_watch_processes = Some(v),
                     Err(err) if lenient => {
@@ -610,6 +631,9 @@ impl Config {
         if let Some(v) = parsed_share_encrypt_vault {
             cfg.share_encrypt_vault = v;
         }
+        if let Some(v) = parsed_week_start {
+            cfg.week_start = v;
+        }
         if let Some(v) = parsed_vnc_log {
             cfg.vnc_log = v;
         }
@@ -639,6 +663,32 @@ impl Config {
 
     pub fn valid_port_label(label: &str) -> bool {
         !label.trim().is_empty() && label.len() <= 128 && !label.chars().any(char::is_control)
+    }
+
+    /// Parse a weekday name or index (`0` = Mon .. `6` = Sun).
+    pub fn parse_weekday(s: &str) -> Option<u8> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "mon" | "monday" => Some(0),
+            "1" | "tue" | "tues" | "tuesday" => Some(1),
+            "2" | "wed" | "wednesday" => Some(2),
+            "3" | "thu" | "thur" | "thurs" | "thursday" => Some(3),
+            "4" | "fri" | "friday" => Some(4),
+            "5" | "sat" | "saturday" => Some(5),
+            "6" | "sun" | "sunday" => Some(6),
+            _ => None,
+        }
+    }
+
+    pub fn weekday_ini_str(day: u8) -> &'static str {
+        match day % 7 {
+            0 => "mon",
+            1 => "tue",
+            2 => "wed",
+            3 => "thu",
+            4 => "fri",
+            5 => "sat",
+            _ => "sun",
+        }
     }
 
     fn serialize_ini_bytes(&self) -> Result<Vec<u8>, ConfigError> {
@@ -686,6 +736,9 @@ impl Config {
         out.extend_from_slice(format!("share_auto_accept={}\n", self.share_auto_accept).as_bytes());
         out.extend_from_slice(
             format!("share_encrypt_vault={}\n", self.share_encrypt_vault).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!("week_start={}\n", Self::weekday_ini_str(self.week_start)).as_bytes(),
         );
         let log = self
             .vnc_log

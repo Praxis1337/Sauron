@@ -335,7 +335,9 @@ impl App {
             | Msg::ShareTogglePeerSelect(..)
             | Msg::ShareClearPeerSelection
             | Msg::ShareSendSelected => return self.handle_share(msg),
-            Msg::LogTimeUpdated(..) => return self.handle_logtime(msg),
+            Msg::LogTimeUpdated(..) | Msg::LogTimeSetWeekStart(..) => {
+                return self.handle_logtime(msg)
+            }
         }
         Task::none()
     }

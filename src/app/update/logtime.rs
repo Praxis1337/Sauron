@@ -46,6 +46,13 @@ impl App {
                 self.logtime.snap = snap;
                 self.logtime.shutdown = Some(handle);
             }
+            Msg::LogTimeSetWeekStart(day) => {
+                let d = day % 7;
+                if self.c.week_start != d {
+                    self.c.week_start = d;
+                    self.save();
+                }
+            }
             _ => unreachable!(),
         }
         Task::none()

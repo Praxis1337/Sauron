@@ -10,9 +10,13 @@ use super::{widgets::*, El};
 use crate::{
     app::{glass, App, Msg, Switch},
     icons::{icon, Icon},
-    theme::{alpha, button_paint, fill, pad, rgb, Btn, Colors},
+    theme::{alpha, boxed, button_paint, fill, pad, rgb, Btn, Colors},
 };
-use beaucold::{cli::Tab, vault};
+use beaucold::{
+    cli::Tab,
+    logtime::{DayStatus, WEEKDAY_LETTERS},
+    vault,
+};
 use iced::{
     alignment,
     widget::{button, column, container, row, text, Column, Row, Space},
@@ -240,7 +244,7 @@ impl App {
 
     /// Home: a greeting, live log time summary, and the tools of this post.
     pub(in crate::app::view) fn home(&self, k: Colors) -> El<'_> {
-        use chrono::{Datelike, Timelike};
+        use chrono::Timelike;
         let now_local = chrono::Local::now();
         let greeting = match now_local.hour() {
             5..=11 => "Good morning.",
@@ -253,8 +257,9 @@ impl App {
             "Here's your post today."
         };
         let snap = &self.logtime.snap;
+        let week = snap.week_for(self.c.week_start);
         let today_str = beaucold::logtime::format_hm(snap.today_secs, true);
-        let week_str = beaucold::logtime::format_hm(snap.week_secs, true);
+        let week_str = beaucold::logtime::format_hm(week.total_secs, true);
         let today_sub: El<'_> = if snap.currently_locked {
             row![
                 dot(k.warning, 6.),
@@ -288,35 +293,59 @@ impl App {
         .spacing(4)
         .into();
 
-        let today_idx = now_local.date_naive().weekday().num_days_from_monday() as usize;
-        let max_week = (*snap.week_days.iter().max().unwrap_or(&0)).max(4 * 3600) as f32;
-        let past_bar = if k.dark { rgb(0x413f3b) } else { rgb(0xe5e0d4) };
+        let max_week = week
+            .slots
+            .iter()
+            .map(|s| s.active_secs)
+            .max()
+            .unwrap_or(0)
+            .max(4 * 3600) as f32;
+        let past_bar = if k.dark { rgb(0x4a4742) } else { rgb(0xe5e0d4) };
+        let untracked_fill = alpha(k.warning, if k.dark { 0.20 } else { 0.14 });
+        let untracked_edge = alpha(k.warning, if k.dark { 0.58 } else { 0.48 });
+        let untracked_text = alpha(k.warning, if k.dark { 0.88 } else { 0.82 });
         let mut bars = Row::new().spacing(7).align_y(Alignment::End);
         let mut days = Row::new().spacing(7);
-        for (i, d) in ["M", "T", "W", "T", "F", "S", "S"].into_iter().enumerate() {
-            let secs = snap.week_days[i];
-            let h = if secs == 0 {
-                6.
-            } else {
-                ((secs as f32 / max_week) * 42.).clamp(10., 42.)
+        for slot in &week.slots {
+            let d = WEEKDAY_LETTERS[(slot.weekday % 7) as usize];
+            let prop_h = ((slot.active_secs as f32 / max_week) * 42.).clamp(10., 42.);
+            let (bar_el, day_el): (El<'_>, El<'_>) = match slot.status {
+                DayStatus::Today => {
+                    let h = if slot.active_secs == 0 { 8. } else { prop_h };
+                    (
+                        container(Space::new().width(16).height(h))
+                            .style(fill(k.accent, 4.))
+                            .into(),
+                        strong(d, 10, k.accent).into(),
+                    )
+                }
+                DayStatus::Counted => {
+                    let h = if slot.active_secs == 0 { 7. } else { prop_h };
+                    (
+                        container(Space::new().width(16).height(h))
+                            .style(fill(past_bar, 4.))
+                            .into(),
+                        label(d, 10, k.tertiary).into(),
+                    )
+                }
+                DayStatus::Untracked => (
+                    container(Space::new().width(16).height(10.))
+                        .style(boxed(untracked_fill, untracked_edge, 1., 4.))
+                        .into(),
+                    label(d, 10, untracked_text).into(),
+                ),
+                DayStatus::Upcoming => (
+                    container(Space::new().width(16).height(5.))
+                        .style(fill(k.track, 2.5))
+                        .into(),
+                    label(d, 10, k.tertiary).into(),
+                ),
             };
-            let is_today = i == today_idx;
-            let bar_col = if is_today {
-                k.accent
-            } else if secs > 0 {
-                past_bar
-            } else {
-                k.track
-            };
-            bars = bars.push(container(Space::new().width(16).height(h)).style(fill(bar_col, 4.)));
+            bars = bars.push(bar_el);
             days = days.push(
-                container(if is_today {
-                    strong(d, 10, k.accent)
-                } else {
-                    label(d, 10, k.tertiary)
-                })
-                .width(16)
-                .align_x(alignment::Horizontal::Center),
+                container(day_el)
+                    .width(16)
+                    .align_x(alignment::Horizontal::Center),
             );
         }
         let log_card = button(

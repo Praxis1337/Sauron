@@ -241,3 +241,37 @@ fn unit_share_settings_default_and_roundtrip() {
     assert_eq!(lenient_cfg.share_save_dir, None);
     assert!(!warnings.is_empty());
 }
+
+#[test]
+fn unit_week_start_defaults_monday_and_roundtrips() {
+    let def = Config::default();
+    assert_eq!(def.week_start, 0);
+
+    for (day, name) in [
+        (0u8, "mon"),
+        (1, "tue"),
+        (2, "wed"),
+        (3, "thu"),
+        (4, "fri"),
+        (5, "sat"),
+        (6, "sun"),
+    ] {
+        let cfg = Config {
+            week_start: day,
+            ..Config::default()
+        };
+        let saved = cfg.serialize_ini_bytes().unwrap();
+        assert!(String::from_utf8_lossy(&saved).contains(&format!("week_start={name}\n")));
+        let loaded = Config::parse_ini_bytes(&saved).unwrap();
+        assert_eq!(loaded.week_start, day);
+    }
+
+    let sunday_full = b"[Settings]\nweek_start=Sunday\n";
+    assert_eq!(Config::parse_ini_bytes(sunday_full).unwrap().week_start, 6);
+
+    let invalid = b"[Settings]\nweek_start=funday\n";
+    assert!(Config::parse_ini_bytes(invalid).is_err());
+    let (lenient, warnings) = Config::parse_ini_bytes_inner(invalid, true).unwrap();
+    assert_eq!(lenient.week_start, 0);
+    assert!(!warnings.is_empty());
+}

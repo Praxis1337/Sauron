@@ -1201,11 +1201,17 @@ fn logtime_view_renders_clean_cards_and_home_summary() {
     ));
     std::fs::create_dir_all(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
-    let (mut app, _) = App::new((paths, Config::default(), Tab::LogTime));
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::LogTime));
 
     app.logtime.snap.today_secs = 4 * 3600 + 12 * 60;
     app.logtime.snap.week_secs = 18 * 3600 + 40 * 60;
     app.logtime.snap.month_secs = 72 * 3600 + 5 * 60;
+    let _ = app.view();
+
+    // Selecting Sunday (`6`) updates Config on disk and re-renders both Log time and Home cleanly.
+    let _ = app.update(Msg::LogTimeSetWeekStart(6));
+    assert_eq!(app.c.week_start, 6);
+    assert_eq!(Config::load(&paths).unwrap().week_start, 6);
     let _ = app.view();
 
     let _ = app.update(Msg::Tab(Tab::Home));

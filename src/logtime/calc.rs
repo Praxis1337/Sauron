@@ -157,24 +157,34 @@ pub fn compute_snapshot(
     let (today_secs, today_locked_secs, today_gross_secs, today_first_start, today_segments) =
         day_timeline_and_totals(&all, today_start, today_end);
 
-    // 2. This week (Monday..Sunday)
-    let weekday_idx = today.weekday().num_days_from_monday() as usize; // 0 = Mon .. 6 = Sun
-    let monday = today - Duration::days(weekday_idx as i64);
-    let mut week_days = [0u64; 7];
-    for (i, slot) in week_days.iter_mut().enumerate() {
-        let day = monday + Duration::days(i as i64);
-        if day > today {
-            *slot = 0;
-            continue;
-        }
+    // 2. Trailing 7 days (0 = today .. 6 = 6 days ago), powering any week_start (Mon..Sun)!
+    let today_weekday = today.weekday().num_days_from_monday() as u8;
+    let mut trailing_7_days = [(0u64, false); 7];
+    trailing_7_days[0] = (today_secs, today_gross_secs > 0 || current.is_some());
+    for ago in 1..7usize {
+        let day = today - Duration::days(ago as i64);
         if let Some((ds, de)) = local_day_bounds(day) {
-            let cap = if day == today { now_epoch.min(de) } else { de };
-            *slot = active_secs_in_window(&all, ds, cap);
+            let (act, _, grs, _, _) = day_timeline_and_totals(&all, ds, de);
+            trailing_7_days[ago] = (act, grs > 0);
+        }
+    }
+
+    // Default Monday-start fields populated from `trailing_7_days`
+    let weekday_idx = today_weekday as usize;
+    let mut week_days = [0u64; 7];
+    let mut tracked_in_mon_week = 0u64;
+    for (i, slot) in week_days.iter_mut().enumerate() {
+        if i <= weekday_idx {
+            let ago = weekday_idx - i;
+            let (secs, tracked) = trailing_7_days[ago];
+            *slot = secs;
+            if tracked {
+                tracked_in_mon_week += 1;
+            }
         }
     }
     let week_secs: u64 = week_days.iter().sum();
-    let elapsed_days = (weekday_idx + 1).max(1) as u64;
-    let week_avg_secs = week_secs / elapsed_days;
+    let week_avg_secs = week_secs / tracked_in_mon_week.max(1);
 
     // 3. This month (1st of current calendar month .. now)
     let month_secs = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
@@ -221,6 +231,8 @@ pub fn compute_snapshot(
         current_host: current.map(|c| c.host.clone()).unwrap_or_default(),
         current_session: current.map(|c| c.session.clone()).unwrap_or_default(),
         current_source: current.map(|c| c.source).unwrap_or(Source::Heartbeat),
+        today_weekday,
+        trailing_7_days,
         today_secs,
         today_locked_secs,
         today_gross_secs,

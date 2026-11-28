@@ -8,13 +8,16 @@ use super::{
 use crate::{
     app::{glass, App, Msg},
     layers::clean_canvas,
-    theme::{alpha, fill, pad, rail, rgb, serif_font, Colors},
+    theme::{alpha, boxed, button_paint, fill, pad, rail, rgb, serif_font, Btn, Colors},
 };
-use beaucold::logtime::{format_hm, SegmentKind, TimelineSegment};
-use chrono::{Datelike, Local, TimeZone, Timelike};
+use beaucold::logtime::{
+    format_hm, DayStatus, SegmentKind, TimelineSegment, WeekView, WEEKDAY_NAMES,
+};
+use chrono::{Local, TimeZone, Timelike};
 use iced::{
     alignment, mouse,
     widget::{
+        button,
         canvas::{self, Frame, Geometry, Path as CanvasPath, Stroke},
         column, container, row, scrollable, text, Row, Space,
     },
@@ -24,6 +27,7 @@ use iced::{
 impl App {
     pub(in crate::app::view) fn log_time(&self, k: Colors) -> El<'_> {
         let snap = &self.logtime.snap;
+        let week = snap.week_for(self.c.week_start);
 
         // 1. Top 3 stat cards: Today, This week, This month
         let (today_dot_color, today_sub) = if snap.currently_locked {
@@ -41,8 +45,16 @@ impl App {
         );
         let week_card = stat_card(
             k,
-            format_hm(snap.week_secs, true),
-            label("This week", 12, k.secondary).into(),
+            format_hm(week.total_secs, true),
+            label(
+                format!(
+                    "This week · from {}",
+                    WEEKDAY_NAMES[(self.c.week_start % 7) as usize]
+                ),
+                12,
+                k.secondary,
+            )
+            .into(),
         );
         let month_card = stat_card(
             k,
@@ -58,8 +70,9 @@ impl App {
             row![today_card, week_card, month_card].spacing(12).into()
         };
 
-        // 2. THIS WEEK bar chart card
-        let week_chart_card = build_week_card(k, &snap.week_days, snap.week_avg_secs);
+        // 2. THIS WEEK bar chart card (with week-start selector & untracked day indicator)
+        let week_chart_card =
+            build_week_card(k, &week, self.c.week_start, self.content_width() < 640.);
 
         // 3. TODAY timeline card
         let today_timeline_card = build_today_card(
@@ -112,45 +125,67 @@ fn stat_card<'a>(k: Colors, big: String, sub: El<'a>) -> El<'a> {
     )
 }
 
-fn build_week_card<'a>(k: Colors, week_days: &[u64; 7], week_avg_secs: u64) -> El<'a> {
-    let today_idx = Local::now().date_naive().weekday().num_days_from_monday() as usize;
-    let max_secs = (*week_days.iter().max().unwrap_or(&0)).max(4 * 3600) as f32;
+fn build_week_card<'a>(k: Colors, week: &WeekView, week_start: u8, narrow: bool) -> El<'a> {
+    let max_secs = week
+        .slots
+        .iter()
+        .map(|s| s.active_secs)
+        .max()
+        .unwrap_or(0)
+        .max(4 * 3600) as f32;
     const BAR_MAX_H: f32 = 88.;
-    const BAR_MIN_EMPTY: f32 = 6.;
 
-    let past_bar_color = if k.dark { rgb(0x413f3b) } else { rgb(0xe5e0d4) };
+    let counted_bar_color = if k.dark { rgb(0x4a4742) } else { rgb(0xe5e0d4) };
+    let untracked_fill = alpha(k.warning, if k.dark { 0.20 } else { 0.14 });
+    let untracked_edge = alpha(k.warning, if k.dark { 0.58 } else { 0.48 });
+    let untracked_text = alpha(k.warning, if k.dark { 0.90 } else { 0.85 });
 
-    let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     let mut bars = Row::new().spacing(18).align_y(Alignment::End);
 
-    for (i, &secs) in week_days.iter().enumerate() {
-        let is_today = i == today_idx;
-        let h = if secs == 0 {
-            BAR_MIN_EMPTY
-        } else {
-            ((secs as f32 / max_secs) * BAR_MAX_H).clamp(14., BAR_MAX_H)
+    for slot in &week.slots {
+        let name = WEEKDAY_NAMES[(slot.weekday % 7) as usize];
+        let prop_h = ((slot.active_secs as f32 / max_secs) * BAR_MAX_H).clamp(14., BAR_MAX_H);
+
+        let (bar_box, day_label): (El<'a>, El<'a>) = match slot.status {
+            DayStatus::Today => {
+                let h = if slot.active_secs == 0 { 10. } else { prop_h };
+                let r = if slot.active_secs == 0 { 5. } else { 8. };
+                (
+                    container(Space::new().width(36).height(h))
+                        .style(fill(k.accent, r))
+                        .into(),
+                    strong(name, 11, k.accent).into(),
+                )
+            }
+            DayStatus::Counted => {
+                let h = if slot.active_secs == 0 { 8. } else { prop_h };
+                let r = if slot.active_secs == 0 { 4. } else { 8. };
+                (
+                    container(Space::new().width(36).height(h))
+                        .style(fill(counted_bar_color, r))
+                        .into(),
+                    label(name, 11, k.secondary).into(),
+                )
+            }
+            DayStatus::Untracked => (
+                container(Space::new().width(36).height(14.))
+                    .style(boxed(untracked_fill, untracked_edge, 1., 6.))
+                    .into(),
+                label(name, 11, untracked_text).into(),
+            ),
+            DayStatus::Upcoming => (
+                container(Space::new().width(36).height(5.))
+                    .style(fill(k.track, 2.5))
+                    .into(),
+                label(name, 11, k.tertiary).into(),
+            ),
         };
-        let radius = if secs == 0 { 3. } else { 8. };
-        let bar_color = if is_today {
-            k.accent
-        } else if secs > 0 {
-            past_bar_color
-        } else {
-            k.track
-        };
-        let day_label: El<'a> = if is_today {
-            strong(names[i], 11, k.accent).into()
-        } else {
-            label(names[i], 11, k.secondary).into()
-        };
+
         bars = bars.push(
-            column![
-                container(Space::new().width(36).height(h)).style(fill(bar_color, radius)),
-                day_label,
-            ]
-            .spacing(8)
-            .align_x(Alignment::Center)
-            .width(Length::Fill),
+            column![bar_box, day_label]
+                .spacing(8)
+                .align_x(Alignment::Center)
+                .width(Length::Fill),
         );
     }
 
@@ -158,12 +193,61 @@ fn build_week_card<'a>(k: Colors, week_days: &[u64; 7], week_avg_secs: u64) -> E
         caption(k, "THIS WEEK"),
         fill_w(),
         label(
-            format!("Average {} a day", format_hm(week_avg_secs, false)),
+            format!("Average {} a day", format_hm(week.avg_secs, false)),
             12,
             k.secondary
         ),
     ]
     .align_y(Alignment::Center);
+
+    // Compact week-start day picker (`Sun`, `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`)
+    let active_ws = week_start % 7;
+    let picker_bg = if k.dark { rgb(0x272624) } else { rgb(0xf2efe6) };
+    let mut pills = Row::new().spacing(2).align_y(Alignment::Center);
+    for &d in &[6u8, 0, 1, 2, 3, 4, 5] {
+        let selected = d == active_ws;
+        let lbl: El<'a> = if selected {
+            strong(WEEKDAY_NAMES[d as usize], 11, k.text).into()
+        } else {
+            label(WEEKDAY_NAMES[d as usize], 11, k.secondary).into()
+        };
+        pills = pills.push(
+            button(lbl)
+                .padding([4, 8])
+                .on_press(Msg::LogTimeSetWeekStart(d))
+                .style(button_paint(k, Btn::Nav(selected))),
+        );
+    }
+    let selector = row![
+        label("Week starts", 11, k.tertiary),
+        container(pills).padding(3).style(fill(picker_bg, 10.)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let footer: El<'a> = if week.has_untracked_past {
+        let untracked_legend = row![
+            container(Space::new().width(11).height(11)).style(boxed(
+                untracked_fill,
+                untracked_edge,
+                1.,
+                3.
+            )),
+            label("Not tracked (app wasn't active)", 11, k.secondary),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if narrow {
+            column![selector, untracked_legend].spacing(8).into()
+        } else {
+            row![selector, fill_w(), untracked_legend]
+                .align_y(Alignment::Center)
+                .into()
+        }
+    } else {
+        row![selector].align_y(Alignment::Center).into()
+    };
 
     glass::panel(
         k,
@@ -176,6 +260,7 @@ fn build_week_card<'a>(k: Colors, week_days: &[u64; 7], week_avg_secs: u64) -> E
                     .height(BAR_MAX_H + 34.)
                     .align_y(alignment::Vertical::Bottom)
                     .padding(pad(14., 8., 0., 8.)),
+                container(footer).padding(pad(8., 0., 0., 0.)),
             ]
             .spacing(8),
         )

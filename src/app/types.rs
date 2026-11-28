@@ -290,6 +290,8 @@ pub enum Msg {
         beaucold::logtime::Snapshot,
         beaucold::logtime::watcher::ShutdownHandle,
     ),
+    /// Set the first day of the week (`0` = Mon .. `6` = Sun) for Log time.
+    LogTimeSetWeekStart(u8),
 }
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

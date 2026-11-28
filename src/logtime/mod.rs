@@ -34,6 +34,12 @@ pub const HEARTBEAT_SECS: i64 = 20;
 /// Campus `ft_lock.conf` forced delog timeout (`TIMEOUT_DELOG_FORCED_MINUTES=42`).
 pub const CAMPUS_DELOG_CAP_SECS: i64 = 42 * 60;
 
+/// Short 3-letter names for `weekday` `0..=6` (`Mon`..`Sun`).
+pub const WEEKDAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/// Single-letter initials for `weekday` `0..=6` (`M`..`S`).
+pub const WEEKDAY_LETTERS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
+
 /// How lock/unlock state is observed for a session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Source {
@@ -133,7 +139,7 @@ impl SessionRecord {
     }
 }
 
-/// Kind of chronological session event shown in the UI and calibration log.
+/// Kind of chronological session event written to disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EventKind {
     Login {
@@ -173,7 +179,7 @@ pub struct TimelineSegment {
     pub kind: SegmentKind,
 }
 
-/// Per-day summary used for calibration and comparison with school Intra numbers.
+/// Per-day summary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DayBreakdown {
     /// `"YYYY-MM-DD"` in local time.
@@ -184,6 +190,38 @@ pub struct DayBreakdown {
     pub hosts: Vec<String>,
 }
 
+/// Tracking state of a day inside the student's 7-day week window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DayStatus {
+    /// Today (currently active day, highlighted in accent).
+    Today,
+    /// Past day where BeauCold recorded session activity.
+    Counted,
+    /// Past day where BeauCold had no recorded session (app wasn't active that day).
+    Untracked,
+    /// Future day later in this week (`day > today`).
+    #[default]
+    Upcoming,
+}
+
+/// One column in the 7-day `THIS WEEK` chart, ordered starting from `week_start`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WeekSlot {
+    /// `0` = Mon .. `6` = Sun.
+    pub weekday: u8,
+    pub active_secs: u64,
+    pub status: DayStatus,
+}
+
+/// Computed 7-day week view for a chosen `week_start` (`0` = Mon .. `6` = Sun).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WeekView {
+    pub slots: [WeekSlot; 7],
+    pub total_secs: u64,
+    pub avg_secs: u64,
+    pub has_untracked_past: bool,
+}
+
 /// Complete computed state delivered to the UI whenever session/lock state updates.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -191,25 +229,89 @@ pub struct Snapshot {
     pub current_host: String,
     pub current_session: String,
     pub current_source: Source,
+    /// Today's weekday (`0` = Mon .. `6` = Sun).
+    pub today_weekday: u8,
+    /// Trailing 7 days indexed by `days_ago` (`0` = today .. `6` = 6 days ago):
+    /// `(active_secs, tracked_any_session)`.
+    pub trailing_7_days: [(u64, bool); 7],
     pub today_secs: u64,
     pub today_locked_secs: u64,
     pub today_gross_secs: u64,
     pub today_first_start: Option<i64>,
+    /// Default Monday-start week total (kept for convenience; UI uses `week_for`).
     pub week_secs: u64,
-    /// Monday (`0`) through Sunday (`6`) active seconds for the current week.
     pub week_days: [u64; 7],
-    /// Average active seconds per elapsed day of the current week (`Mon..=today`).
     pub week_avg_secs: u64,
     pub month_secs: u64,
     pub today_segments: Vec<TimelineSegment>,
     pub recent_events: Vec<SessionEvent>,
     pub recent_days: Vec<DayBreakdown>,
     pub events_log_path: PathBuf,
-    /// Optional user-entered school/Intra reference hours (`"YYYY-MM"` -> minutes) for calibration.
     pub admin_month_mins: Option<u64>,
 }
 
-/// Format a duration as `"Xh YYm"` (or `"Xh Ym"` for `compact == true`).
+impl Snapshot {
+    /// Compute the 7-day week view starting on `week_start` (`0` = Mon .. `6` = Sun) in O(1).
+    pub fn week_for(&self, week_start: u8) -> WeekView {
+        let ws = week_start % 7;
+        let today_w = self.today_weekday % 7;
+        let days_since_start = ((today_w + 7 - ws) % 7) as usize;
+
+        let mut slots = [WeekSlot::default(); 7];
+        let mut total_secs = 0u64;
+        let mut tracked_days = 0u64;
+        let mut has_untracked_past = false;
+
+        for (i, slot) in slots.iter_mut().enumerate() {
+            let weekday = (ws + i as u8) % 7;
+            if i < days_since_start {
+                let ago = days_since_start - i;
+                let (secs, tracked) = self.trailing_7_days[ago];
+                let status = if tracked {
+                    tracked_days += 1;
+                    DayStatus::Counted
+                } else {
+                    has_untracked_past = true;
+                    DayStatus::Untracked
+                };
+                *slot = WeekSlot {
+                    weekday,
+                    active_secs: secs,
+                    status,
+                };
+                total_secs += secs;
+            } else if i == days_since_start {
+                let (tr_secs, tracked) = self.trailing_7_days[0];
+                let secs = self.today_secs.max(tr_secs);
+                if tracked || secs > 0 {
+                    tracked_days += 1;
+                }
+                *slot = WeekSlot {
+                    weekday,
+                    active_secs: secs,
+                    status: DayStatus::Today,
+                };
+                total_secs += secs;
+            } else {
+                *slot = WeekSlot {
+                    weekday,
+                    active_secs: 0,
+                    status: DayStatus::Upcoming,
+                };
+            }
+        }
+
+        let avg_secs = total_secs / tracked_days.max(1);
+        WeekView {
+            slots,
+            total_secs,
+            avg_secs,
+            has_untracked_past,
+        }
+    }
+}
+
+/// Format a duration as `"Xh YYm"` (or `"Xh Ym"` when `pad_mins == false`).
 pub fn format_hm(secs: u64, pad_mins: bool) -> String {
     let total_mins = secs / 60;
     let h = total_mins / 60;
