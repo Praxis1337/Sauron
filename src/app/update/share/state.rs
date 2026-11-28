@@ -69,6 +69,10 @@ pub(in crate::app) struct ShareState {
     pub selected_peers: BTreeSet<String>,
     pub last_refresh: Option<Instant>,
     pub add_host: String,
+    /// Hostname or IP currently being probed via "Other cluster post".
+    pub looking_host: Option<String>,
+    /// Resolved IPv4/IPv6 address for `looking_host`, once DNS finishes.
+    pub looking_ip: Option<std::net::IpAddr>,
     pub pin_target: Option<PeerInfo>,
     pub pin_input: String,
     pub pin_error: Option<String>,
@@ -123,6 +127,8 @@ impl ShareState {
             selected_peers: BTreeSet::new(),
             last_refresh: None,
             add_host: String::new(),
+            looking_host: None,
+            looking_ip: None,
             pin_target: None,
             pin_input: String::new(),
             pin_error: None,

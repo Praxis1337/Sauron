@@ -54,11 +54,15 @@ impl App {
         // Match the 880x252 banner aspect ratio on the 460px sheet (~132px tall)
         // so left/right artwork and text are never cropped off.
         let hero_h = if has_banner { 132. } else { height };
-        let picture = image(custom_banner.unwrap_or_else(super::super::welcome::still))
+        let mut picture = image(custom_banner.unwrap_or_else(super::super::welcome::still))
             .width(Length::Fill)
             .height(hero_h)
-            .content_fit(iced::ContentFit::Cover)
-            .border_radius(radius);
+            .content_fit(iced::ContentFit::Cover);
+        // Custom banners already have only their top two corners alpha-masked in
+        // `prepare_banner()`; iced's image border_radius rounds all four corners.
+        if !has_banner {
+            picture = picture.border_radius(radius);
+        }
         let close = button(icon(Icon::X, 13).color(Color::WHITE))
             .padding(8)
             .on_press_maybe((!self.update_busy).then_some(Msg::Close))

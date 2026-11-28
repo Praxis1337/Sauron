@@ -185,7 +185,13 @@ fn switching_posts_while_locked_preserves_exact_active_time() {
     store.save_open(&post_a).unwrap();
 
     // Post B (c2r9p9) starts at 15_000 ("Force login here").
-    let closed = store.reconcile_stale("c2r9p9", "c12", 15_000, Path::new("/nonexistent"));
+    let closed = store.reconcile_stale(
+        "c2r9p9",
+        "c12",
+        "student1",
+        15_000,
+        Path::new("/nonexistent"),
+    );
     assert_eq!(closed.len(), 1);
     let rec = &closed[0];
     assert_eq!(rec.logout_kind, Some(LogoutKind::SwitchWhileLocked));
@@ -222,7 +228,13 @@ fn switching_posts_while_active_uses_last_fsync_heartbeat() {
     };
     store.save_open(&post_a).unwrap();
 
-    let closed = store.reconcile_stale("c2r9p9", "c12", 20_000, Path::new("/nonexistent"));
+    let closed = store.reconcile_stale(
+        "c2r9p9",
+        "c12",
+        "student1",
+        20_000,
+        Path::new("/nonexistent"),
+    );
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0].logout_kind, Some(LogoutKind::SwitchWhileActive));
     assert_eq!(closed[0].logout_at, Some(11_800));
@@ -259,7 +271,7 @@ fn same_host_crash_recovers_exact_logout_from_wtmp() {
     store.save_open(&crashed).unwrap();
 
     // Next login on SAME host c2r9p5 in a new session c99:
-    let closed = store.reconcile_stale("c2r9p5", "c99", 15_000, &wtmp);
+    let closed = store.reconcile_stale("c2r9p5", "c99", "student1", 15_000, &wtmp);
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0].logout_kind, Some(LogoutKind::Wtmp));
     assert_eq!(closed[0].logout_at, Some(12_345));
@@ -289,7 +301,13 @@ fn resumes_same_ongoing_session_across_app_restart_without_fake_logout() {
     store.save_open(&ongoing).unwrap();
 
     // Restarting inside SAME (c2r9p5, c36) must NOT close it!
-    let closed = store.reconcile_stale("c2r9p5", "c36", 10_510, Path::new("/nonexistent"));
+    let closed = store.reconcile_stale(
+        "c2r9p5",
+        "c36",
+        "student1",
+        10_510,
+        Path::new("/nonexistent"),
+    );
     assert!(closed.is_empty());
     let resumed = store.load_resumable("c2r9p5", "c36").expect("still open");
     assert_eq!(resumed, ongoing);
@@ -384,4 +402,148 @@ fn rejects_stale_seat42_from_other_user_or_previous_own_session() {
     )
     .unwrap();
     assert!(seat42_matches_session(&current_own, 101750, Some("c26")));
+}
+
+#[test]
+fn wtmp_logout_matches_display_id_and_ignores_other_users() {
+    let tmp = temp_dir("wtmp-display");
+    let store = Store::open(&tmp).unwrap();
+
+    // Two 384-byte x86_64 utmp DEAD_PROCESS records:
+    // 1) Another user (`other`) on tty7 / :0 at t = 11_000 (must be ignored).
+    // 2) Our user (`student1`) on tty7 with ut_id = ":0" & ut_host = ":0" at t = 12_500.
+    let wtmp = tmp.join("wtmp.bin");
+    let mut buf = Vec::new();
+    let mut rec_other = [0u8; 384];
+    rec_other[0..2].copy_from_slice(&8i16.to_le_bytes());
+    rec_other[8..12].copy_from_slice(b"tty7");
+    rec_other[40..42].copy_from_slice(b":0");
+    rec_other[44..49].copy_from_slice(b"other");
+    rec_other[76..78].copy_from_slice(b":0");
+    rec_other[340..344].copy_from_slice(&11_000i32.to_le_bytes());
+    buf.extend_from_slice(&rec_other);
+
+    let mut rec_own = [0u8; 384];
+    rec_own[0..2].copy_from_slice(&8i16.to_le_bytes());
+    rec_own[8..12].copy_from_slice(b"tty7");
+    rec_own[40..42].copy_from_slice(b":0");
+    rec_own[44..52].copy_from_slice(b"student1");
+    rec_own[76..78].copy_from_slice(b":0");
+    rec_own[340..344].copy_from_slice(&12_500i32.to_le_bytes());
+    buf.extend_from_slice(&rec_own);
+    fs::write(&wtmp, buf).unwrap();
+
+    // loginctl leaves TTY empty on X11 posts, so rec.tty is ":0".
+    let crashed = SessionRecord {
+        id: "c2r7p8-c8-10000".into(),
+        host: "c2r7p8".into(),
+        session: "c8".into(),
+        tty: ":0".into(),
+        source: Source::Campus42Lock,
+        login_at: 10_000,
+        last_seen_at: 12_480,
+        logout_at: None,
+        logout_kind: None,
+        locks: Vec::new(),
+    };
+    store.save_open(&crashed).unwrap();
+
+    let closed = store.reconcile_stale("c2r7p8", "c10", "student1", 15_000, &wtmp);
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].logout_kind, Some(LogoutKind::Wtmp));
+    assert_eq!(closed[0].logout_at, Some(12_500));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn archive_deduplicates_jitter_and_reopens_same_session_cleanly() {
+    let tmp = temp_dir("dedup-reopen");
+    let store = Store::open(&tmp).unwrap();
+
+    let first = SessionRecord {
+        id: "c2r7p8-c8-1795873097".into(),
+        host: "c2r7p8".into(),
+        session: "c8".into(),
+        tty: ":0".into(),
+        source: Source::Campus42Lock,
+        login_at: 1_795_873_097,
+        last_seen_at: 1_795_875_000,
+        logout_at: Some(1_795_875_000),
+        logout_kind: Some(LogoutKind::Graceful),
+        locks: Vec::new(),
+    };
+    store.archive_closed(&first).unwrap();
+
+    // Same `(host, session)` with 1s login_at jitter and full locks replaces old row.
+    let second = SessionRecord {
+        id: "c2r7p8-c8-1795873096".into(),
+        host: "c2r7p8".into(),
+        session: "c8".into(),
+        tty: ":0".into(),
+        source: Source::Campus42Lock,
+        login_at: 1_795_873_096,
+        last_seen_at: 1_795_879_499,
+        logout_at: Some(1_795_879_499),
+        logout_kind: Some(LogoutKind::Graceful),
+        locks: vec![(1_795_874_000, Some(1_795_875_000))],
+    };
+    store.archive_closed(&second).unwrap();
+
+    let archived = store.load_recent_archived(1_795_880_000);
+    assert_eq!(archived.len(), 1, "jitter duplicate must be replaced");
+    assert_eq!(archived[0].id, second.id);
+
+    // Reopening the same ongoing session pulls it back out of archive cleanly.
+    let reopened = store
+        .reopen_if_same_session("c2r7p8", "c8", 1_795_873_096)
+        .expect("reopens prematurely archived session");
+    assert!(reopened.logout_at.is_none());
+    assert!(reopened.logout_kind.is_none());
+    assert_eq!(reopened.locks.len(), 1);
+    assert!(store.load_recent_archived(1_795_880_000).is_empty());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn compute_snapshot_deduplicates_stale_row_so_locks_are_not_masked() {
+    let day = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+    let at = |h, m| {
+        Local
+            .from_local_datetime(&day.and_hms_opt(h, m, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .timestamp()
+    };
+
+    // Stale duplicate row (1s jitter, missing lock) + newer complete row (with 30m lock).
+    let stale = SessionRecord {
+        id: "c2r7p8-c8-1".into(),
+        host: "c2r7p8".into(),
+        session: "c8".into(),
+        tty: ":0".into(),
+        source: Source::LogindDbus,
+        login_at: at(10, 0) + 1,
+        last_seen_at: at(11, 0),
+        logout_at: Some(at(11, 0)),
+        logout_kind: Some(LogoutKind::Graceful),
+        locks: Vec::new(),
+    };
+    let latest = SessionRecord {
+        id: "c2r7p8-c8-2".into(),
+        host: "c2r7p8".into(),
+        session: "c8".into(),
+        tty: ":0".into(),
+        source: Source::Campus42Lock,
+        login_at: at(10, 0),
+        last_seen_at: at(12, 0),
+        logout_at: Some(at(12, 0)),
+        logout_kind: Some(LogoutKind::Graceful),
+        locks: vec![(at(10, 30), Some(at(11, 0)))],
+    };
+
+    let snap = compute_snapshot(&[stale, latest], None, at(12, 5), PathBuf::new(), None);
+    assert_eq!(snap.today_locked_secs, 30 * 60);
+    assert_eq!(snap.today_secs, 90 * 60);
 }

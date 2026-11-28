@@ -8,7 +8,7 @@ pub(super) mod share;
 mod updates_settings;
 mod vault;
 
-use super::{off_runtime_result, on_window, system_theme, welcome, App, Modal, Msg};
+use super::{off_runtime_result, on_window, system_theme, welcome, App, LogTimeStep, Modal, Msg};
 use beaucold::{cli::Tab, config::ThemeMode};
 use iced::{Size, Task};
 use std::time::{Duration, Instant};
@@ -85,7 +85,7 @@ impl App {
             Msg::Quit => {
                 if !self.update_busy && !self.busy {
                     if let Some(h) = &self.logtime.shutdown {
-                        h.flush_graceful_logout();
+                        h.flush_checkpoint();
                     }
                     // Plain-text copies of the detailed log don't outlive BeauCold.
                     beaucold::vault::log::remove_exports();
@@ -110,6 +110,10 @@ impl App {
                 self.notice.clear();
                 self.share
                     .send_cmd(beaucold::share::ShareCmd::SetVisible(t == Tab::Share));
+                if t == Tab::LogTime && !self.c.logtime_setup_seen && self.modal.is_none() {
+                    self.logtime.step_changed_at = Instant::now();
+                    self.open(Modal::LogTimeSetup(LogTimeStep::HowItWorks));
+                }
                 if t == Tab::Vault {
                     return self.refresh_browsers();
                 }
@@ -145,6 +149,12 @@ impl App {
                     // text editor go with the log's sheet.
                     if matches!(self.modal, Some(Modal::DetailedLog)) {
                         beaucold::vault::log::remove_exports();
+                    }
+                    if matches!(self.modal, Some(Modal::LogTimeSetup(_)))
+                        && !self.c.logtime_setup_seen
+                    {
+                        self.c.logtime_setup_seen = true;
+                        self.save();
                     }
                     self.pending_browser = None;
                     let was_alert = Self::is_alert(self.modal.as_ref());
@@ -340,9 +350,12 @@ impl App {
             | Msg::ShareTogglePeerSelect(..)
             | Msg::ShareClearPeerSelection
             | Msg::ShareSendSelected => return self.handle_share(msg),
-            Msg::LogTimeUpdated(..) | Msg::LogTimeSetWeekStart(..) => {
-                return self.handle_logtime(msg)
-            }
+            Msg::LogTimeUpdated(..)
+            | Msg::LogTimeSetWeekStart(..)
+            | Msg::LogTimeShowSetup
+            | Msg::LogTimeStepNext
+            | Msg::LogTimeStepBack
+            | Msg::LogTimeSetupDone => return self.handle_logtime(msg),
         }
         Task::none()
     }

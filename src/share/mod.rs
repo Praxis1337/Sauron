@@ -126,6 +126,17 @@ pub enum ShareCmd {
     Cancel { id: u64 },
 }
 
+/// Lifecycle updates for a manual cross-cluster post lookup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PeerLookupStatus {
+    /// DNS/IP resolved and a unicast discovery probe was sent.
+    Probing { host: String, ip: IpAddr },
+    /// Peer replied (or was already known) for the lookup.
+    Found { host: String, ip: IpAddr },
+    /// Lookup failed (invalid target, DNS failure/timeout, self-post, or no reply).
+    Failed(String),
+}
+
 /// Events emitted from the Share service back to the UI.
 #[derive(Clone, Debug)]
 pub enum ShareEvent {
@@ -142,7 +153,7 @@ pub enum ShareEvent {
     /// Receive mode was turned off automatically after 15 minutes of inactivity.
     ReceiveAutoOff,
     PeersUpdated(Vec<PeerInfo>),
-    PeerLookupResult(Result<String, String>),
+    PeerLookup(PeerLookupStatus),
     TransferStarted {
         id: u64,
         direction: TransferDirection,
@@ -324,6 +335,10 @@ pub struct ShareHandle {
     pub cmd_tx: mpsc::UnboundedSender<ShareCmd>,
 }
 
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
+const PEER_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+const BEACON_INTERVAL: Duration = Duration::from_secs(2);
+
 /// Start the background Share service (UDP discovery + TCP encrypted listener).
 /// Returns a command channel and an event stream for the UI.
 pub fn spawn_service(
@@ -332,14 +347,41 @@ pub fn spawn_service(
     mpsc::UnboundedSender<ShareCmd>,
     mpsc::UnboundedReceiver<ShareEvent>,
 ) {
+    spawn_service_with_timings(
+        port,
+        DNS_LOOKUP_TIMEOUT,
+        PEER_PROBE_TIMEOUT,
+        BEACON_INTERVAL,
+    )
+}
+
+pub(crate) fn spawn_service_with_timings(
+    port: u16,
+    dns_timeout: Duration,
+    probe_timeout: Duration,
+    beacon_interval: Duration,
+) -> (
+    mpsc::UnboundedSender<ShareCmd>,
+    mpsc::UnboundedReceiver<ShareEvent>,
+) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = mpsc::unbounded_channel();
-    tokio::spawn(service_loop(port, cmd_rx, ev_tx));
+    tokio::spawn(service_loop(
+        port,
+        dns_timeout,
+        probe_timeout,
+        beacon_interval,
+        cmd_rx,
+        ev_tx,
+    ));
     (cmd_tx, ev_rx)
 }
 
 async fn service_loop(
     port: u16,
+    dns_timeout: Duration,
+    probe_timeout: Duration,
+    beacon_interval: Duration,
     mut cmd_rx: mpsc::UnboundedReceiver<ShareCmd>,
     ev_tx: mpsc::UnboundedSender<ShareEvent>,
 ) {
@@ -481,8 +523,12 @@ async fn service_loop(
     let mut peers = discovery::PeerTable::new(local_host.clone(), local_ips);
     let mut visible = false;
     let mut hide_user = false;
-    let mut beacon_tick = tokio::time::interval(Duration::from_secs(2));
+    let mut beacon_tick = tokio::time::interval(beacon_interval);
     let mut udp_buf = [0u8; 256];
+    let (lookup_tx, mut lookup_rx) =
+        mpsc::unbounded_channel::<(u64, String, Result<SocketAddr, String>)>();
+    let mut lookup_seq: u64 = 0;
+    let mut pending_lookups: HashMap<IpAddr, (u64, String, Instant)> = HashMap::new();
 
     loop {
         let announced_user = if hide_user { "" } else { local_user.as_str() };
@@ -545,7 +591,8 @@ async fn service_loop(
                         });
                     }
                     ShareCmd::RefreshPeers => {
-                        let (_, fresh_bcasts) = discovery::local_ipv4_and_broadcasts();
+                        let (fresh_locals, fresh_bcasts) = discovery::local_ipv4_and_broadcasts();
+                        peers.update_local_ips(fresh_locals);
                         broadcasts = fresh_bcasts;
                         let receiving = gate.lock().unwrap_or_else(|e| e.into_inner()).receiving;
                         if let Some(sock) = udp.as_ref() {
@@ -560,7 +607,7 @@ async fn service_loop(
                                     .send_to(&probe, SocketAddr::new(IpAddr::V4(bcast), port))
                                     .await;
                             }
-                            for target in peers.manual_targets() {
+                            for target in peers.manual_targets(port) {
                                 let _ = sock.send_to(&probe, target).await;
                             }
                         }
@@ -569,40 +616,56 @@ async fn service_loop(
                         }
                     }
                     ShareCmd::AddPeerHost(raw) => {
-                        let host = discovery::short_host(raw.trim()).to_owned();
-                        if host.is_empty() {
+                        lookup_seq = lookup_seq.wrapping_add(1);
+                        let seq = lookup_seq;
+                        if udp.is_none() {
+                            let _ = ev_tx.send(ShareEvent::PeerLookup(PeerLookupStatus::Failed(
+                                "Network discovery is unavailable on this post.".into(),
+                            )));
                             continue;
                         }
-                        let lookup = tokio::net::lookup_host((host.as_str(), port))
-                            .await
-                            .map(|mut addrs| addrs.find(|a| a.is_ipv4()));
-                        match lookup {
-                            Ok(Some(addr)) => {
-                                peers.add_manual(host.clone(), addr.ip());
-                                if let Some(sock) = udp.as_ref() {
-                                    let receiving =
-                                        gate.lock().unwrap_or_else(|e| e.into_inner()).receiving;
-                                    let probe = discovery::encode_probe(
-                                        &local_host,
-                                        announced_user,
-                                        tcp_port,
-                                        receiving,
-                                    );
-                                    let _ = sock.send_to(&probe, addr).await;
-                                }
-                                let _ = ev_tx.send(ShareEvent::PeerLookupResult(Ok(host)));
-                            }
-                            Ok(None) => {
-                                let _ = ev_tx.send(ShareEvent::PeerLookupResult(Err(format!(
-                                    "Could not find IPv4 address for {host}."
-                                ))));
-                            }
-                            Err(_) => {
-                                let _ = ev_tx.send(ShareEvent::PeerLookupResult(Err(format!(
-                                    "Could not resolve post \"{host}\"."
-                                ))));
-                            }
+                        let Some((query_host, display_host)) =
+                            discovery::normalize_manual_target(&raw)
+                        else {
+                            let _ = ev_tx.send(ShareEvent::PeerLookup(PeerLookupStatus::Failed(
+                                format!(
+                                    "Enter a valid post name or IPv4 address (got \"{}\").",
+                                    raw.trim()
+                                ),
+                            )));
+                            continue;
+                        };
+                        if display_host.eq_ignore_ascii_case(&local_host) {
+                            let _ = ev_tx.send(ShareEvent::PeerLookup(PeerLookupStatus::Failed(
+                                format!("That's this post ({local_host})."),
+                            )));
+                            continue;
                         }
+                        let tx = lookup_tx.clone();
+                        tokio::spawn(async move {
+                            let resolved = if let Ok(v4) = query_host.parse::<std::net::Ipv4Addr>()
+                            {
+                                Ok(SocketAddr::new(IpAddr::V4(v4), port))
+                            } else {
+                                match tokio::time::timeout(
+                                    dns_timeout,
+                                    tokio::net::lookup_host((query_host.as_str(), port)),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(mut addrs)) => addrs.find(|a| a.is_ipv4()).ok_or_else(|| {
+                                        format!("Could not find IPv4 address for {display_host}.")
+                                    }),
+                                    Ok(Err(_)) => {
+                                        Err(format!("Could not resolve post \"{display_host}\"."))
+                                    }
+                                    Err(_) => {
+                                        Err(format!("Timed out resolving post \"{display_host}\"."))
+                                    }
+                                }
+                            };
+                            let _ = tx.send((seq, display_host, resolved));
+                        });
                     }
                     ShareCmd::Send {
                         id,
@@ -706,6 +769,51 @@ async fn service_loop(
                     }
                 }
             }
+            Some((seq, host, res)) = lookup_rx.recv() => {
+                if seq != lookup_seq {
+                    continue;
+                }
+                match res {
+                    Ok(addr) => {
+                        if peers.is_self(addr.ip(), &host) {
+                            let _ = ev_tx.send(ShareEvent::PeerLookup(PeerLookupStatus::Failed(
+                                format!("That's this post ({local_host})."),
+                            )));
+                        } else {
+                            peers.add_manual(host.clone(), addr.ip());
+                            if let Some(sock) = udp.as_ref() {
+                                let receiving =
+                                    gate.lock().unwrap_or_else(|e| e.into_inner()).receiving;
+                                let probe = discovery::encode_probe(
+                                    &local_host,
+                                    announced_user,
+                                    tcp_port,
+                                    receiving,
+                                );
+                                let _ = sock.send_to(&probe, addr).await;
+                            }
+                            if peers.has_peer_ip(addr.ip()) {
+                                let _ = ev_tx.send(ShareEvent::PeersUpdated(peers.sorted()));
+                                let _ = ev_tx.send(ShareEvent::PeerLookup(PeerLookupStatus::Found {
+                                    host,
+                                    ip: addr.ip(),
+                                }));
+                            } else {
+                                pending_lookups.insert(addr.ip(), (seq, host.clone(), Instant::now()));
+                                let _ = ev_tx.send(ShareEvent::PeerLookup(
+                                    PeerLookupStatus::Probing {
+                                        host,
+                                        ip: addr.ip(),
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let _ = ev_tx.send(ShareEvent::PeerLookup(PeerLookupStatus::Failed(e)));
+                    }
+                }
+            }
             _ = beacon_tick.tick() => {
                 let (receiving, auto_turned_off) = {
                     let mut g = gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -727,8 +835,40 @@ async fn service_loop(
                     send_beacons(udp.as_ref(), &broadcasts, port, &local_host, announced_user, tcp_port, false, &peers).await;
                 } else if visible || receiving {
                     send_beacons(udp.as_ref(), &broadcasts, port, &local_host, announced_user, tcp_port, receiving, &peers).await;
+                } else if !pending_lookups.is_empty() {
+                    if let Some(sock) = udp.as_ref() {
+                        let probe = discovery::encode_probe(
+                            &local_host,
+                            announced_user,
+                            tcp_port,
+                            receiving,
+                        );
+                        for &ip in pending_lookups.keys() {
+                            let _ = sock.send_to(&probe, SocketAddr::new(ip, port)).await;
+                        }
+                    }
                 }
-                if peers.expire(Instant::now()) {
+                let now = Instant::now();
+                let mut timed_out = Vec::new();
+                pending_lookups.retain(|&ip, (seq, host, started)| {
+                    if now.duration_since(*started) >= probe_timeout {
+                        timed_out.push((ip, *seq, host.clone()));
+                        false
+                    } else {
+                        true
+                    }
+                });
+                for (ip, seq, host) in timed_out {
+                    peers.remove_manual_by_ip(ip);
+                    if seq == lookup_seq {
+                        let _ = ev_tx.send(ShareEvent::PeerLookup(PeerLookupStatus::Failed(
+                            format!(
+                                "No response from {host} — make sure BeauCold is open on that post."
+                            ),
+                        )));
+                    }
+                }
+                if peers.expire(now) {
                     let _ = ev_tx.send(ShareEvent::PeersUpdated(peers.sorted()));
                 }
             }
@@ -747,8 +887,20 @@ async fn service_loop(
                                 let _ = sock.send_to(&reply, src).await;
                             }
                         }
-                        if peers.record(src.ip(), pkt, Instant::now()) {
+                        let matched_lookup = pending_lookups.remove(&src.ip());
+                        let recorded = peers.record(src.ip(), pkt, Instant::now());
+                        if recorded || matched_lookup.is_some() {
                             let _ = ev_tx.send(ShareEvent::PeersUpdated(peers.sorted()));
+                        }
+                        if let Some((seq, host, _)) = matched_lookup {
+                            if seq == lookup_seq {
+                                let _ = ev_tx.send(ShareEvent::PeerLookup(
+                                    PeerLookupStatus::Found {
+                                        host,
+                                        ip: src.ip(),
+                                    },
+                                ));
+                            }
                         }
                     }
                 }
@@ -776,7 +928,7 @@ async fn send_beacons(
             .await;
     }
     let probe = discovery::encode_probe(local_host, local_user, tcp_port, receiving);
-    for target in peers.manual_targets() {
+    for target in peers.manual_targets(port) {
         let _ = sock.send_to(&probe, target).await;
     }
 }

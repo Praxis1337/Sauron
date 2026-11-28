@@ -292,6 +292,14 @@ pub enum Msg {
     ),
     /// Set the first day of the week (`0` = Mon .. `6` = Sun) for Log time.
     LogTimeSetWeekStart(u8),
+    /// Open the Log time how-it-works / setup popup.
+    LogTimeShowSetup,
+    /// Advance to the next step in the Log time setup popup.
+    LogTimeStepNext,
+    /// Return to the previous step in the Log time setup popup.
+    LogTimeStepBack,
+    /// Mark the first-time Log time setup popup seen and close it.
+    LogTimeSetupDone,
     /// Open the PRAXIS Club Discord contribution / bug-report popup.
     ShowDiscord,
     /// Copy the PRAXIS Club Discord invite link to the clipboard.
@@ -360,6 +368,17 @@ pub(super) enum PhoneStep {
     Password,
     /// Paired and ready to use.
     Done,
+}
+
+/// The 3 steps of the first-time Log time setup wizard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LogTimeStep {
+    /// How active-time tracking and lock subtraction work.
+    HowItWorks,
+    /// Honest limitations (no Intra backfill, needs BeauCold running).
+    Limitations,
+    /// Choose the first day of the 7-day Log time week.
+    WeekStart,
 }
 
 /// Selected item in the Vault split inspector.
@@ -451,6 +470,8 @@ pub(super) enum Modal {
     Update,
     /// PRAXIS Club Discord invite for contributing, feature requests, and bug reports.
     Discord,
+    /// First-time Log time setup popup (how it works, limitations, week start).
+    LogTimeSetup(LogTimeStep),
 }
 
 /// How often an area raised an alert today, and when it last did.

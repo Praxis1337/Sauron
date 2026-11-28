@@ -778,3 +778,133 @@ async fn text_snippet_transfers_encrypted_without_touching_disk() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn normalize_manual_target_preserves_ipv4_and_fqdn_and_rejects_junk() {
+    assert_eq!(
+        discovery::normalize_manual_target("10.11.6.2"),
+        Some(("10.11.6.2".into(), "10.11.6.2".into()))
+    );
+    assert_eq!(
+        discovery::normalize_manual_target("C1R6P2.1337.ma."),
+        Some(("c1r6p2.1337.ma".into(), "c1r6p2".into()))
+    );
+    assert_eq!(
+        discovery::normalize_manual_target("  c1r6p2  "),
+        Some(("c1r6p2".into(), "c1r6p2".into()))
+    );
+    assert_eq!(discovery::normalize_manual_target("10"), None);
+    assert_eq!(discovery::normalize_manual_target(""), None);
+    assert_eq!(discovery::normalize_manual_target("bad host"), None);
+    assert_eq!(discovery::normalize_manual_target("c1..p2"), None);
+    assert_eq!(discovery::normalize_manual_target("-c1r6p2"), None);
+}
+
+#[tokio::test]
+async fn cross_cluster_lookup_times_out_cleanly_and_ignores_stale_timeouts() {
+    let (cmd_tx, mut ev_rx) = spawn_service_with_timings(
+        0,
+        Duration::from_millis(200),
+        Duration::from_millis(120),
+        Duration::from_millis(40),
+    );
+
+    // Wait for Ready.
+    let local_host = loop {
+        match tokio::time::timeout(Duration::from_secs(2), ev_rx.recv())
+            .await
+            .expect("ready timeout")
+            .expect("service channel closed")
+        {
+            ShareEvent::Ready { local_host, .. } => break local_host,
+            _ => continue,
+        }
+    };
+
+    // 1. Self-post fails immediately without getting stuck.
+    cmd_tx
+        .send(ShareCmd::AddPeerHost(local_host.clone()))
+        .unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(1), ev_rx.recv())
+        .await
+        .expect("self lookup timeout")
+        .unwrap();
+    assert!(matches!(
+        ev,
+        ShareEvent::PeerLookup(PeerLookupStatus::Failed(ref msg)) if msg.contains("this post")
+    ));
+
+    // 2. Invalid target fails immediately.
+    cmd_tx.send(ShareCmd::AddPeerHost("10".into())).unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(1), ev_rx.recv())
+        .await
+        .expect("invalid lookup timeout")
+        .unwrap();
+    assert!(matches!(
+        ev,
+        ShareEvent::PeerLookup(PeerLookupStatus::Failed(ref msg)) if msg.contains("valid post")
+    ));
+
+    // 3. Unreachable IPv4 (TEST-NET-1 192.0.2.1) transitions Probing -> Failed on timeout.
+    cmd_tx
+        .send(ShareCmd::AddPeerHost("192.0.2.1".into()))
+        .unwrap();
+    let mut saw_probing = false;
+    let mut saw_failed = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline && !saw_failed {
+        if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(500), ev_rx.recv()).await {
+            match ev {
+                ShareEvent::PeerLookup(PeerLookupStatus::Probing { host, .. })
+                    if host == "192.0.2.1" =>
+                {
+                    saw_probing = true;
+                }
+                ShareEvent::PeerLookup(PeerLookupStatus::Failed(msg))
+                    if msg.contains("No response from 192.0.2.1") =>
+                {
+                    saw_failed = true;
+                }
+                _ => (),
+            }
+        }
+    }
+    assert!(saw_probing, "should emit Probing once IP is ready");
+    assert!(
+        saw_failed,
+        "unresponsive cross-cluster target must time out cleanly"
+    );
+
+    // 4. Starting a new lookup supersedes an earlier pending one so the stale timeout
+    //    never clobbers the newer lookup's status.
+    cmd_tx
+        .send(ShareCmd::AddPeerHost("192.0.2.2".into()))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    cmd_tx
+        .send(ShareCmd::AddPeerHost("192.0.2.3".into()))
+        .unwrap();
+
+    let mut failed_msgs = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    while let Some(rem) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+        if rem.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(rem, ev_rx.recv()).await {
+            Ok(Some(ShareEvent::PeerLookup(PeerLookupStatus::Failed(m)))) => {
+                failed_msgs.push(m);
+            }
+            Ok(Some(_)) => continue,
+            _ => break,
+        }
+    }
+    assert!(
+        failed_msgs.iter().any(|m| m.contains("192.0.2.3")),
+        "latest lookup should still time out: {failed_msgs:?}"
+    );
+    assert!(
+        !failed_msgs.iter().any(|m| m.contains("192.0.2.2")),
+        "superseded lookup must not overwrite newer lookup banner: {failed_msgs:?}"
+    );
+}

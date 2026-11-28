@@ -134,9 +134,27 @@ pub fn compute_snapshot(
     events_log_path: PathBuf,
     admin_month_mins: Option<u64>,
 ) -> Snapshot {
-    let mut all = sessions.to_vec();
+    // Deduplicate same `(host, session)` records whose `login_at` differs by
+    // at most 10s (e.g. legacy records from ±1s monotonic rounding), keeping the
+    // most complete/latest one so a stale row can never mask newer locks.
+    let mut all: Vec<SessionRecord> = Vec::with_capacity(sessions.len() + 1);
+    for rec in sessions {
+        if let Some(existing) = all.iter_mut().find(|r| {
+            r.id == rec.id
+                || super::store::same_session_identity(r, &rec.host, &rec.session, rec.login_at)
+        }) {
+            if rec.last_seen_at >= existing.last_seen_at {
+                *existing = rec.clone();
+            }
+        } else {
+            all.push(rec.clone());
+        }
+    }
     if let Some(cur) = current {
-        if let Some(existing) = all.iter_mut().find(|r| r.id == cur.id) {
+        if let Some(existing) = all.iter_mut().find(|r| {
+            r.id == cur.id
+                || super::store::same_session_identity(r, &cur.host, &cur.session, cur.login_at)
+        }) {
             *existing = cur.clone();
         } else {
             all.push(cur.clone());

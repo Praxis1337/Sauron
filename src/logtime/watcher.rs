@@ -3,7 +3,7 @@
 
 use super::{
     calc::compute_snapshot,
-    seat::{current_unix_secs, poll_local_session, SEAT42_DIR, WTMP_PATH},
+    seat::{current_unix_secs, poll_local_session, SEAT42_DIR, SEAT42_FILE, WTMP_PATH},
     store::{month_key, Store},
     LogoutKind, SessionRecord, Snapshot, Source, HEARTBEAT_SECS,
 };
@@ -51,7 +51,24 @@ struct StoreHandle {
 }
 
 impl ShutdownHandle {
-    /// Flush a graceful `LOGOUT` checkpoint to `$HOME` immediately (idempotent).
+    /// Flush an up-to-date open checkpoint to `$HOME` when the user quits the
+    /// BeauCold app (`Msg::Quit`) without logging out of their desktop session.
+    /// Restarting BeauCold in the same session resumes cleanly without a fake `LOGOUT`.
+    pub fn flush_checkpoint(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((sh, mut rec)) = guard.take() {
+            if rec.logout_at.is_none() {
+                if let Ok(store) = Store::open(&sh.data_dir) {
+                    rec.last_seen_at = current_unix_secs().max(rec.last_seen_at);
+                    let _ = store.save_open(&rec);
+                }
+            }
+        }
+    }
+
+    /// Flush a graceful `LOGOUT` checkpoint to `$HOME` immediately (idempotent),
+    /// called when systemd/OS tears down the desktop session (`SIGTERM`/`SIGHUP`).
     pub fn flush_graceful_logout(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -113,53 +130,59 @@ pub fn watch(
             store.reconcile_stale(
                 &probe.host,
                 &probe.session,
+                &own_user,
                 start_epoch,
                 Path::new(WTMP_PATH),
             );
 
-            // 2. Resume if BeauCold restarted inside the same session, otherwise create new.
-            let mut current =
-                if let Some(mut resumed) = store.load_resumable(&probe.host, &probe.session) {
-                    resumed.last_seen_at = start_epoch.max(resumed.last_seen_at);
-                    sync_locks(
-                        &store,
-                        &mut resumed,
-                        probe.source,
-                        probe.locked,
-                        &probe.intervals,
-                        start_epoch,
-                    );
-                    let _ = store.save_open(&resumed);
-                    resumed
-                } else {
-                    let mut rec = SessionRecord {
-                        id: format!("{}-{}-{}", probe.host, probe.session, probe.login_at),
-                        host: probe.host.clone(),
-                        session: probe.session.clone(),
-                        tty: probe.tty.clone(),
-                        source: probe.source,
-                        login_at: probe.login_at,
-                        last_seen_at: start_epoch.max(probe.login_at),
-                        logout_at: None,
-                        logout_kind: None,
-                        locks: Vec::new(),
-                    };
-                    let _ = store.log_login(&rec);
-                    sync_locks(
-                        &store,
-                        &mut rec,
-                        probe.source,
-                        probe.locked,
-                        &probe.intervals,
-                        start_epoch,
-                    );
-                    let _ = store.save_open(&rec);
-                    rec
+            // 2. Resume if BeauCold restarted inside the same session (whether still
+            //    open or prematurely closed by a manual SIGTERM), otherwise create new.
+            let mut current = if let Some(mut resumed) = store
+                .load_resumable(&probe.host, &probe.session)
+                .or_else(|| {
+                    store.reopen_if_same_session(&probe.host, &probe.session, probe.login_at)
+                }) {
+                resumed.last_seen_at = start_epoch.max(resumed.last_seen_at);
+                sync_locks(
+                    &store,
+                    &mut resumed,
+                    probe.source,
+                    probe.locked,
+                    &probe.intervals,
+                    start_epoch,
+                );
+                let _ = store.save_open(&resumed);
+                resumed
+            } else {
+                let mut rec = SessionRecord {
+                    id: format!("{}-{}-{}", probe.host, probe.session, probe.login_at),
+                    host: probe.host.clone(),
+                    session: probe.session.clone(),
+                    tty: probe.tty.clone(),
+                    source: probe.source,
+                    login_at: probe.login_at,
+                    last_seen_at: start_epoch.max(probe.login_at),
+                    logout_at: None,
+                    logout_kind: None,
+                    locks: Vec::new(),
                 };
+                let _ = store.log_login(&rec);
+                sync_locks(
+                    &store,
+                    &mut rec,
+                    probe.source,
+                    probe.locked,
+                    &probe.intervals,
+                    start_epoch,
+                );
+                let _ = store.save_open(&rec);
+                rec
+            };
 
             let mut archived = store.load_recent_archived(start_epoch);
             let mut last_heartbeat = start_epoch;
             let mut last_emitted_minute = start_epoch / 60;
+            let mut last_archive_hour = start_epoch / 3600;
             let mut last_locked_state = current.is_locked();
 
             let update_slot = |rec: &SessionRecord| {
@@ -228,8 +251,10 @@ pub fn watch(
                     || is_locked != last_locked_state
                     || now_minute != last_emitted_minute
                 {
-                    if now_minute != last_emitted_minute && now % 3600 < 4 {
+                    let now_hour = now / 3600;
+                    if now_hour != last_archive_hour {
                         archived = store.load_recent_archived(now);
+                        last_archive_hour = now_hour;
                     }
                     let month = month_key(now);
                     let snap = compute_snapshot(
@@ -263,6 +288,18 @@ pub(super) fn sync_locks(
 ) -> bool {
     let before_source = rec.source;
     let before_locks = rec.locks.clone();
+
+    // Guard against a transient unread/half-written `/run/42-lock/seat0.json`:
+    // never let a fallback probe forge an `UNLOCK` while `42-lock` is locked.
+    if before_source == Source::Campus42Lock
+        && rec.is_locked()
+        && source != Source::Campus42Lock
+        && !locked
+        && Path::new(SEAT42_FILE).exists()
+    {
+        return false;
+    }
+
     rec.source = source;
 
     if source == Source::Campus42Lock {

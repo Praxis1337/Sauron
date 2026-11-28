@@ -164,8 +164,18 @@ impl App {
                 let host = self.share.add_host.trim().to_owned();
                 if !host.is_empty() {
                     self.share.add_host.clear();
-                    self.share.banner = None;
-                    self.share.send_cmd(ShareCmd::AddPeerHost(host));
+                    self.share.looking_ip = None;
+                    if self.share.send_cmd(ShareCmd::AddPeerHost(host.clone())) {
+                        self.share.looking_host = Some(host.clone());
+                        self.share.banner =
+                            Some((format!("Looking for BeauCold on {host}…"), false));
+                    } else {
+                        self.share.looking_host = None;
+                        self.share.banner = Some((
+                            "Share service is still starting — try again in a second.".into(),
+                            true,
+                        ));
+                    }
                 }
             }
             Msg::ShareRefreshPeers => {

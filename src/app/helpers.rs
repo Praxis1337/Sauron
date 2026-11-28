@@ -604,7 +604,10 @@ impl App {
             || (matches!(self.modal, Some(Modal::FaceSetup(Setup::Done)))
                 && self.opened.elapsed() < Duration::from_secs(1))
             // The setup's little stories move the whole time it's open.
-            || matches!(self.modal, Some(Modal::BrowserSetup(_)))
+            || matches!(
+                self.modal,
+                Some(Modal::BrowserSetup(_) | Modal::LogTimeSetup(_))
+            )
             || self
                 .flash
                 .is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(3))

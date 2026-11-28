@@ -1246,3 +1246,198 @@ fn discord_modal_opens_copies_link_and_closes() {
 
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn logtime_first_time_setup_wizard_steps_and_persists() {
+    let home = std::env::temp_dir().join(format!(
+        "beaucold-logtime-setup-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Home));
+    app.focused = true;
+
+    assert!(!app.c.logtime_setup_seen);
+    assert!(app.modal.is_none());
+
+    // First visit to Log time opens Step 1 of the animated setup wizard.
+    let _ = app.update(Msg::Tab(Tab::LogTime));
+    assert!(matches!(
+        app.modal,
+        Some(Modal::LogTimeSetup(LogTimeStep::HowItWorks))
+    ));
+    assert!(app.animating());
+    let _ = app.view();
+
+    // Step 1 -> Step 2 (Limitations) -> Step 3 (WeekStart).
+    let _ = app.update(Msg::LogTimeStepNext);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::LogTimeSetup(LogTimeStep::Limitations))
+    ));
+    let _ = app.view();
+
+    let _ = app.update(Msg::LogTimeStepNext);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::LogTimeSetup(LogTimeStep::WeekStart))
+    ));
+    let _ = app.update(Msg::LogTimeSetWeekStart(6));
+    assert_eq!(app.c.week_start, 6);
+    let _ = app.view();
+
+    // Finishing marks logtime_setup_seen on disk and closes the wizard.
+    let _ = app.update(Msg::LogTimeSetupDone);
+    assert!(app.modal.is_none());
+    assert!(app.c.logtime_setup_seen);
+    let loaded = Config::load(&paths).unwrap();
+    assert!(loaded.logtime_setup_seen);
+    assert_eq!(loaded.week_start, 6);
+
+    // Visiting Log time again does NOT reopen the first-time popup.
+    let _ = app.update(Msg::Tab(Tab::Home));
+    let _ = app.update(Msg::Tab(Tab::LogTime));
+    assert!(app.modal.is_none());
+
+    // Reopening manually ("How it works") still works anytime.
+    let _ = app.update(Msg::LogTimeShowSetup);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::LogTimeSetup(LogTimeStep::HowItWorks))
+    ));
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
+    let home = std::env::temp_dir().join(format!(
+        "beaucold-update-banner-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+
+    // 1. Release WITHOUT a banner on R2 -> `update_banner` is None (uses dynamic version hero).
+    let no_banner = beaucold::updates::Release {
+        build: 40,
+        commit: "a".repeat(40),
+        version: "0.6.7-alpha".into(),
+        notes: vec!["Fixes: cleaner update dialog".into()],
+        banner: None,
+    };
+    let _ = app.update(Msg::UpdatesChecked(false, Ok(Some(no_banner))));
+    assert!(matches!(app.modal, Some(Modal::Update)));
+    assert!(app.update_banner.is_none());
+    let _ = app.view();
+
+    // 2. Release WITH a verified banner on R2 -> `update_banner` is Some (renders picture only).
+    let mut png = Vec::new();
+    let img = ::image::RgbaImage::from_pixel(440, 126, ::image::Rgba([201, 100, 66, 255]));
+    img.write_to(
+        &mut std::io::Cursor::new(&mut png),
+        ::image::ImageFormat::Png,
+    )
+    .unwrap();
+    let with_banner = beaucold::updates::Release {
+        build: 41,
+        commit: "b".repeat(40),
+        version: "0.6.8-alpha".into(),
+        notes: vec!["New feature: custom banner shown cleanly".into()],
+        banner: Some(png),
+    };
+    let _ = app.update(Msg::UpdatesChecked(false, Ok(Some(with_banner))));
+    assert!(matches!(app.modal, Some(Modal::Update)));
+    assert!(app.update_banner.is_some());
+    let _ = app.view();
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn share_manual_lookup_banner_clears_on_discovery_or_timeout_error() {
+    use beaucold::share::{PeerInfo, PeerLookupStatus, ShareEvent};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    let home = std::env::temp_dir().join(format!(
+        "beaucold-share-lookup-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Share));
+
+    // Submitting before ShareService connects shows a clear error rather than getting stuck.
+    let _ = app.update(Msg::ShareAddHostChanged("c1r6p2".into()));
+    let _ = app.update(Msg::ShareAddHostSubmit);
+    assert!(app.share.looking_host.is_none());
+    assert!(app
+        .share
+        .banner
+        .as_ref()
+        .is_some_and(|(m, err)| *err && m.contains("still starting")));
+
+    // Connect a Share command channel.
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = app.update(Msg::ShareService(std::sync::Arc::new(cmd_tx)));
+
+    // Submitting a cluster post shows "Looking…" immediately.
+    let _ = app.update(Msg::ShareAddHostChanged("c1r6p2".into()));
+    let _ = app.update(Msg::ShareAddHostSubmit);
+    assert_eq!(app.share.looking_host.as_deref(), Some("c1r6p2"));
+    assert!(app
+        .share
+        .banner
+        .as_ref()
+        .is_some_and(|(m, err)| !err && m.contains("Looking for BeauCold on c1r6p2")));
+
+    // Drain commands up to AddPeerHost("c1r6p2").
+    let mut saw_add = false;
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if matches!(cmd, beaucold::share::ShareCmd::AddPeerHost(ref h) if h == "c1r6p2") {
+            saw_add = true;
+        }
+    }
+    assert!(saw_add);
+
+    // Probing updates resolved IP; when the peer responds (even under a different reported host),
+    // PeersUpdated matches by IP and clears the "Looking…" banner cleanly.
+    let peer_ip = IpAddr::V4(Ipv4Addr::new(10, 11, 6, 2));
+    let _ = app.update(Msg::ShareEvent(ShareEvent::PeerLookup(
+        PeerLookupStatus::Probing {
+            host: "c1r6p2".into(),
+            ip: peer_ip,
+        },
+    )));
+    assert_eq!(app.share.looking_ip, Some(peer_ip));
+
+    let _ = app.update(Msg::ShareEvent(ShareEvent::PeersUpdated(vec![PeerInfo {
+        host: "c1r6p2-alias".into(),
+        user: "peer".into(),
+        ip: peer_ip,
+        tcp_port: 41337,
+        relation: "cluster 1".into(),
+        receiving: true,
+    }])));
+    assert!(app.share.looking_host.is_none());
+    assert!(app.share.looking_ip.is_none());
+    assert!(app.share.banner.is_none());
+
+    // When a second lookup times out / fails, banner switches to error and stops looking.
+    let _ = app.update(Msg::ShareAddHostChanged("c9r9p9".into()));
+    let _ = app.update(Msg::ShareAddHostSubmit);
+    let _ = app.update(Msg::ShareEvent(ShareEvent::PeerLookup(
+        PeerLookupStatus::Failed("No response from c9r9p9".into()),
+    )));
+    assert!(app.share.looking_host.is_none());
+    assert!(app.share.looking_ip.is_none());
+    assert!(app
+        .share
+        .banner
+        .as_ref()
+        .is_some_and(|(m, err)| *err && m.contains("No response from c9r9p9")));
+
+    std::fs::remove_dir_all(home).unwrap();
+}

@@ -4,7 +4,8 @@
 use super::{RecentShareDone, SendPayload, ShareTransfer};
 use crate::app::{notify, App, Msg};
 use beaucold::share::{
-    transfer::free_space_bytes, ShareCmd, ShareEvent, TransferDirection, TransferState,
+    transfer::free_space_bytes, PeerLookupStatus, ShareCmd, ShareEvent, TransferDirection,
+    TransferState,
 };
 use iced::Task;
 use std::time::Instant;
@@ -67,15 +68,71 @@ impl App {
                     }
                 }
                 self.share.peers = peers;
+                if let Some(target) = self.share.looking_host.as_deref() {
+                    let target_short = beaucold::share::discovery::short_host(target);
+                    let looking_ip = self.share.looking_ip;
+                    let found = self.share.peers.iter().any(|p| {
+                        p.host.eq_ignore_ascii_case(target_short)
+                            || p.ip.to_string() == target
+                            || looking_ip == Some(p.ip)
+                    });
+                    if found {
+                        self.share.looking_host = None;
+                        self.share.looking_ip = None;
+                        if self
+                            .share
+                            .banner
+                            .as_ref()
+                            .is_some_and(|(msg, is_err)| !is_err && msg.starts_with("Looking for "))
+                        {
+                            self.share.banner = None;
+                        }
+                    }
+                }
             }
-            ShareEvent::PeerLookupResult(res) => match res {
-                Ok(host) => {
-                    self.share.banner = Some((format!("Looking for BeauCold on {host}…"), false));
+            ShareEvent::PeerLookup(status) => {
+                match status {
+                    PeerLookupStatus::Probing { host, ip } => {
+                        let target_short = beaucold::share::discovery::short_host(&host);
+                        let already_found = self.share.peers.iter().any(|p| {
+                            p.ip == ip
+                                || p.host.eq_ignore_ascii_case(target_short)
+                                || p.ip.to_string() == host
+                        });
+                        if already_found {
+                            self.share.looking_host = None;
+                            self.share.looking_ip = None;
+                            if self.share.banner.as_ref().is_some_and(|(msg, is_err)| {
+                                !is_err && msg.starts_with("Looking for ")
+                            }) {
+                                self.share.banner = None;
+                            }
+                        } else {
+                            self.share.looking_host = Some(host.clone());
+                            self.share.looking_ip = Some(ip);
+                            self.share.banner =
+                                Some((format!("Looking for BeauCold on {host}…"), false));
+                        }
+                    }
+                    PeerLookupStatus::Found { .. } => {
+                        self.share.looking_host = None;
+                        self.share.looking_ip = None;
+                        if self
+                            .share
+                            .banner
+                            .as_ref()
+                            .is_some_and(|(msg, is_err)| !is_err && msg.starts_with("Looking for "))
+                        {
+                            self.share.banner = None;
+                        }
+                    }
+                    PeerLookupStatus::Failed(e) => {
+                        self.share.looking_host = None;
+                        self.share.looking_ip = None;
+                        self.share.banner = Some((e, true));
+                    }
                 }
-                Err(e) => {
-                    self.share.banner = Some((e, true));
-                }
-            },
+            }
             ShareEvent::TransferStarted {
                 id,
                 direction,

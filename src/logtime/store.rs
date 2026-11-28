@@ -73,6 +73,7 @@ impl Store {
         &self,
         current_host: &str,
         current_session: &str,
+        own_user: &str,
         now: i64,
         wtmp_path: &Path,
     ) -> Vec<SessionRecord> {
@@ -106,7 +107,8 @@ impl Store {
             }
 
             if rec.logout_at.is_none() {
-                let (end_at, kind) = infer_stale_logout(&rec, current_host, now, wtmp_path);
+                let (end_at, kind) =
+                    infer_stale_logout(&rec, current_host, own_user, now, wtmp_path);
                 close_record(&mut rec, end_at, kind);
             }
             if self.archive_closed(&rec).is_ok() {
@@ -128,6 +130,48 @@ impl Store {
         }
         let text = fs::read_to_string(&path).ok()?;
         decode_session(&text).filter(|r| r.logout_at.is_none())
+    }
+
+    /// If the exact same `(host, session)` with matching `login_at` (within 10s)
+    /// was prematurely archived (e.g., manual `SIGTERM` without logging out),
+    /// remove that premature closed record and reopen it cleanly so we never
+    /// duplicate `LOGIN` / `LOCK` / `UNLOCK` entries or leave stale duplicates.
+    pub fn reopen_if_same_session(
+        &self,
+        host: &str,
+        session: &str,
+        login_at: i64,
+    ) -> Option<SessionRecord> {
+        let month = month_key(login_at);
+        let path = self.sessions_dir.join(format!("{month}.tsv"));
+        let existing = read_regular_string(&path).ok()?;
+        let mut kept = Vec::new();
+        let mut matched: Option<SessionRecord> = None;
+        for line in existing.lines() {
+            let Some(parsed) = decode_session(line) else {
+                continue;
+            };
+            if same_session_identity(&parsed, host, session, login_at) {
+                let replace = matched
+                    .as_ref()
+                    .is_none_or(|prev| parsed.last_seen_at >= prev.last_seen_at);
+                if replace {
+                    matched = Some(parsed);
+                }
+            } else {
+                kept.push(parsed);
+            }
+        }
+        let mut rec = matched?;
+        let mut out = String::new();
+        for r in kept {
+            out.push_str(&encode_session(&r));
+            out.push('\n');
+        }
+        let _ = atomic_write_fsync(&path, out.as_bytes());
+        rec.logout_at = None;
+        rec.logout_kind = None;
+        Some(rec)
     }
 
     /// Close the active session, move it from `open/` into `sessions/YYYY-MM.tsv`,
@@ -154,7 +198,9 @@ impl Store {
         if let Ok(existing) = read_regular_string(&path) {
             for line in existing.lines() {
                 if let Some(parsed) = decode_session(line) {
-                    by_id.insert((parsed.login_at, parsed.id.clone()), parsed);
+                    if !same_session_identity(&parsed, &rec.host, &rec.session, rec.login_at) {
+                        by_id.insert((parsed.login_at, parsed.id.clone()), parsed);
+                    }
                 }
             }
         }
@@ -330,15 +376,25 @@ impl Store {
     }
 }
 
+pub(super) fn same_session_identity(
+    rec: &SessionRecord,
+    host: &str,
+    session: &str,
+    login_at: i64,
+) -> bool {
+    rec.host == host && rec.session == session && (rec.login_at - login_at).abs() <= 10
+}
+
 fn infer_stale_logout(
     rec: &SessionRecord,
     current_host: &str,
+    own_user: &str,
     now: i64,
     wtmp_path: &Path,
 ) -> (i64, LogoutKind) {
     // 1. Same host: check local /var/log/wtmp for exact DEAD_PROCESS / BOOT_TIME!
     if rec.host == current_host {
-        if let Some(wtmp_end) = wtmp_logout_time(wtmp_path, &rec.tty, rec.login_at, now) {
+        if let Some(wtmp_end) = wtmp_logout_time(wtmp_path, &rec.tty, own_user, rec.login_at, now) {
             return (wtmp_end.max(rec.login_at), LogoutKind::Wtmp);
         }
     }

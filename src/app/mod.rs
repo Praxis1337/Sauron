@@ -44,7 +44,7 @@ use subscriptions::browser_watch;
 use subscriptions::running_browsers;
 pub(crate) use types::{AreaStats, FeedItem};
 pub use types::{BrowserInfo, LogWriter, Msg, PhoneFill, Switch, UnlockHow, VaultPick};
-use types::{El, FaceCheck, Guide, Modal, PhoneRun, PhoneStep, Setup};
+use types::{El, FaceCheck, Guide, LogTimeStep, Modal, PhoneRun, PhoneStep, Setup};
 pub(crate) use view::Detector;
 use zeroize::Zeroizing;
 
@@ -255,6 +255,8 @@ impl App {
         let count = vault::count(&p);
         let modal = if count != Ok(0) {
             Some(Modal::Pass(Mode::Startup))
+        } else if !cfg!(test) && tab == Tab::LogTime && !c.logtime_setup_seen {
+            Some(Modal::LogTimeSetup(LogTimeStep::HowItWorks))
         } else {
             None
         };
