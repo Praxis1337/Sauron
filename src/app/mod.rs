@@ -235,6 +235,8 @@ pub struct App {
     guide_folders: Vec<PathBuf>,
     /// Cluster LAN Share state (discovery, PIN, staged files, transfers).
     share: update::share::ShareState,
+    /// Session active-time ("Log time") state and calibration notes.
+    logtime: update::logtime::LogTimeState,
 }
 
 impl App {
@@ -260,6 +262,7 @@ impl App {
             .map(|path| format!("Using {}", path.display()))
             .unwrap_or_else(|e| e);
         let share = update::share::ShareState::new(&p.home_dir, &c);
+        let logtime = update::logtime::LogTimeState::new(&p.data_dir);
         let show_welcome = !cfg!(test) && !c.welcome_seen;
         let mut app = Self {
             update_status: String::new(),
@@ -373,6 +376,7 @@ impl App {
             guide_notes: Vec::new(),
             guide_folders: Vec::new(),
             share,
+            logtime,
         };
         // Repair deleted folders before anything shows the vault state.
         app.refresh_vault();

@@ -285,6 +285,17 @@ pub enum Msg {
     ShareTogglePeerSelect(String),
     ShareClearPeerSelection,
     ShareSendSelected,
+    /// Session active-time ("Log time") snapshot and calibration actions.
+    LogTimeUpdated(
+        beaucold::logtime::Snapshot,
+        beaucold::logtime::watcher::ShutdownHandle,
+    ),
+    LogTimeAdminInput(String),
+    LogTimeSaveAdmin,
+    LogTimeClearAdmin,
+    LogTimeCopySummary,
+    LogTimeOpenLog,
+    LogTimeLogOpened(Result<(), String>),
 }
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

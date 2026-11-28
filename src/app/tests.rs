@@ -1192,3 +1192,40 @@ fn home_share_card_tracks_send_receive_progress_and_completion() {
 
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn logtime_view_and_admin_calibration_roundtrip() {
+    use super::update::logtime::parse_admin_hours_to_mins;
+
+    assert_eq!(parse_admin_hours_to_mins("72:05"), Some(72 * 60 + 5));
+    assert_eq!(parse_admin_hours_to_mins("72h 05m"), Some(72 * 60 + 5));
+    assert_eq!(parse_admin_hours_to_mins("18h"), Some(18 * 60));
+    assert_eq!(parse_admin_hours_to_mins("45m"), Some(45));
+    assert_eq!(parse_admin_hours_to_mins("1.5"), Some(90));
+    assert_eq!(parse_admin_hours_to_mins("12:99"), None);
+
+    let home = std::env::temp_dir().join(format!(
+        "beaucold-logtime-ui-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::LogTime));
+
+    app.logtime.snap.today_secs = 4 * 3600 + 12 * 60;
+    app.logtime.snap.week_secs = 18 * 3600 + 40 * 60;
+    app.logtime.snap.month_secs = 72 * 3600 + 5 * 60;
+    let _ = app.view();
+
+    let _ = app.update(Msg::LogTimeAdminInput("72:05".into()));
+    let _ = app.update(Msg::LogTimeSaveAdmin);
+    assert_eq!(app.logtime.snap.admin_month_mins, Some(72 * 60 + 5));
+    let _ = app.view();
+
+    let _ = app.update(Msg::LogTimeClearAdmin);
+    assert_eq!(app.logtime.snap.admin_month_mins, None);
+    let _ = app.update(Msg::Tab(Tab::Home));
+    let _ = app.view();
+
+    std::fs::remove_dir_all(home).unwrap();
+}

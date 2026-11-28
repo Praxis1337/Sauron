@@ -1,6 +1,7 @@
 mod browsers;
 mod face;
 mod logs;
+pub(super) mod logtime;
 mod monitoring;
 mod phone;
 pub(super) mod share;
@@ -83,6 +84,9 @@ impl App {
             }
             Msg::Quit => {
                 if !self.update_busy && !self.busy {
+                    if let Some(h) = &self.logtime.shutdown {
+                        h.flush_graceful_logout();
+                    }
                     // Plain-text copies of the detailed log don't outlive BeauCold.
                     beaucold::vault::log::remove_exports();
                     self.log(
@@ -331,6 +335,13 @@ impl App {
             | Msg::ShareTogglePeerSelect(..)
             | Msg::ShareClearPeerSelection
             | Msg::ShareSendSelected => return self.handle_share(msg),
+            Msg::LogTimeUpdated(..)
+            | Msg::LogTimeAdminInput(..)
+            | Msg::LogTimeSaveAdmin
+            | Msg::LogTimeClearAdmin
+            | Msg::LogTimeCopySummary
+            | Msg::LogTimeOpenLog
+            | Msg::LogTimeLogOpened(..) => return self.handle_logtime(msg),
         }
         Task::none()
     }

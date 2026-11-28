@@ -7,6 +7,7 @@ mod browser_setup;
 mod chrome;
 mod face_setup;
 mod home;
+mod logtime;
 mod modals;
 mod phone_setup;
 mod settings;

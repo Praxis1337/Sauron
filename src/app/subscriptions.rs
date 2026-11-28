@@ -116,7 +116,10 @@ impl App {
                 Subscription::none()
             },
             if !cfg!(test) {
-                share_watch()
+                Subscription::batch([
+                    share_watch(),
+                    logtime_watch(self.p.data_dir.clone(), self.user_name.clone()),
+                ])
             } else {
                 Subscription::none()
             },
@@ -189,6 +192,39 @@ fn share_watch() -> Subscription<Msg> {
             }
         })
     })
+}
+
+fn logtime_watch(data_dir: PathBuf, user: String) -> Subscription<Msg> {
+    use iced::futures::SinkExt;
+    Subscription::run_with(
+        ("logtime watch", (data_dir, user)),
+        |(_, (data_dir, user))| {
+            let data_dir = data_dir.clone();
+            let user = user.clone();
+            iced::stream::channel(32, async move |mut output| {
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let _watcher =
+                    beaucold::logtime::watcher::watch(data_dir, user, move |snap, handle| {
+                        let _ = tx.send((snap, handle));
+                    })
+                    .ok();
+                loop {
+                    match rx.recv().await {
+                        Some((snap, handle)) => {
+                            if output
+                                .send(Msg::LogTimeUpdated(snap, handle))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        None => std::future::pending::<()>().await,
+                    }
+                }
+            })
+        },
+    )
 }
 
 /// Screenshot alerts while subscribed: the X watcher on its own thread, and

@@ -99,13 +99,6 @@ impl App {
                     .style(fill(k.accent, 999.)),
                 );
             }
-            if tab == Tab::LogTime {
-                item = item.push(
-                    container(strong("Soon", 10, k.accent))
-                        .padding([2, 7])
-                        .style(fill(alpha(k.accent, 0.14), 999.)),
-                );
-            }
             nav = nav.push(
                 button(item)
                     .width(Length::Fill)

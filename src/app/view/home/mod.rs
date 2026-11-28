@@ -238,10 +238,11 @@ impl App {
         .into()
     }
 
-    /// Home: a greeting, log time (planned), and the tools of this post.
+    /// Home: a greeting, live log time summary, and the tools of this post.
     pub(in crate::app::view) fn home(&self, k: Colors) -> El<'_> {
-        use chrono::Timelike;
-        let greeting = match chrono::Local::now().hour() {
+        use chrono::{Datelike, Timelike};
+        let now_local = chrono::Local::now();
+        let greeting = match now_local.hour() {
             5..=11 => "Good morning.",
             12..=17 => "Good afternoon.",
             _ => "Good evening.",
@@ -251,47 +252,86 @@ impl App {
         } else {
             "Here's your post today."
         };
-        // Log time: planned, so its card shows the layout without numbers.
-        let figure = |value: &'static str, name: &'static str, size: f32| -> El<'_> {
-            column![
-                text(value)
-                    .size(size)
-                    .color(k.tertiary)
-                    .font(crate::theme::serif_font()),
-                label(name, 12, k.tertiary),
+        let snap = &self.logtime.snap;
+        let today_str = beaucold::logtime::format_hm(snap.today_secs, true);
+        let week_str = beaucold::logtime::format_hm(snap.week_secs, true);
+        let today_sub: El<'_> = if snap.currently_locked {
+            row![
+                dot(k.warning, 6.),
+                label("Logged today · locked", 12, k.secondary)
             ]
-            .spacing(4)
+            .spacing(6)
+            .align_y(Alignment::Center)
             .into()
+        } else {
+            row![dot(k.accent, 6.), label("Logged today", 12, k.secondary)]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
         };
+        let today_col: El<'_> = column![
+            text(today_str)
+                .size(40.)
+                .color(k.text)
+                .font(crate::theme::serif_font()),
+            today_sub,
+        ]
+        .spacing(4)
+        .into();
+        let week_col: El<'_> = column![
+            text(week_str)
+                .size(26.)
+                .color(k.text)
+                .font(crate::theme::serif_font()),
+            label("This week", 12, k.secondary),
+        ]
+        .spacing(4)
+        .into();
+
+        let today_idx = now_local.date_naive().weekday().num_days_from_monday() as usize;
+        let max_week = (*snap.week_days.iter().max().unwrap_or(&0)).max(4 * 3600) as f32;
+        let past_bar = if k.dark { rgb(0x413f3b) } else { rgb(0xe5e0d4) };
         let mut bars = Row::new().spacing(7).align_y(Alignment::End);
         let mut days = Row::new().spacing(7);
-        for d in ["M", "T", "W", "T", "F", "S", "S"] {
-            bars = bars.push(container(Space::new().width(16).height(6)).style(fill(k.track, 4.)));
+        for (i, d) in ["M", "T", "W", "T", "F", "S", "S"].into_iter().enumerate() {
+            let secs = snap.week_days[i];
+            let h = if secs == 0 {
+                6.
+            } else {
+                ((secs as f32 / max_week) * 42.).clamp(10., 42.)
+            };
+            let is_today = i == today_idx;
+            let bar_col = if is_today {
+                k.accent
+            } else if secs > 0 {
+                past_bar
+            } else {
+                k.track
+            };
+            bars = bars.push(container(Space::new().width(16).height(h)).style(fill(bar_col, 4.)));
             days = days.push(
-                container(label(d, 10, k.tertiary))
-                    .width(16)
-                    .align_x(alignment::Horizontal::Center),
+                container(if is_today {
+                    strong(d, 10, k.accent)
+                } else {
+                    label(d, 10, k.tertiary)
+                })
+                .width(16)
+                .align_x(alignment::Horizontal::Center),
             );
         }
         let log_card = button(
             row![
-                figure("–h –m", "Logged today", 40.),
+                today_col,
                 container(Space::new().width(1).height(44)).style(fill(k.separator, 0.)),
-                figure("–h –m", "This week", 26.),
+                week_col,
                 fill_w(),
-                column![
-                    container(strong("Soon", 10, k.accent))
-                        .padding([2, 7])
-                        .style(fill(alpha(k.accent, 0.14), 999.)),
-                    if self.content_width() < 600. {
-                        Element::from(Space::new())
-                    } else {
-                        container(column![bars, days].spacing(6))
-                            .padding(pad(8., 0., 0., 0.))
-                            .into()
-                    },
-                ]
-                .align_x(Alignment::End),
+                if self.content_width() < 600. {
+                    Element::from(Space::new())
+                } else {
+                    container(column![bars, days].spacing(6))
+                        .align_y(alignment::Vertical::Bottom)
+                        .into()
+                },
             ]
             .spacing(24)
             .align_y(Alignment::Center),
@@ -455,97 +495,6 @@ impl App {
             container(label(sub, 14, k.secondary)).padding(pad(6., 0., 0., 1.)),
             container(log_card).padding(pad(28., 0., 0., 0.)),
             container(tools).padding(pad(14., 0., 0., 0.)),
-        ]
-        .max_width(760)
-        .padding(pad(28., 20., 8., 20.))
-        .into()
-    }
-
-    /// Log time: planned. The page shows what it will hold, without numbers.
-    pub(in crate::app::view) fn log_time(&self, k: Colors) -> El<'_> {
-        let soon = row![
-            container(icon(Icon::Activity, 20).color(k.accent))
-                .width(44)
-                .height(44)
-                .align_x(alignment::Horizontal::Center)
-                .align_y(alignment::Vertical::Center)
-                .style(fill(alpha(k.accent, 0.14), 12.)),
-            column![
-                strong("Coming in a future version", 15, k.text),
-                label(
-                    "BeauCold will count the time your session is in use on this post, without the time it's locked.",
-                    12,
-                    k.secondary
-                ),
-            ]
-            .spacing(4)
-            .width(Length::Fill),
-        ]
-        .spacing(16)
-        .align_y(Alignment::Center);
-        let stat = |name: &'static str| -> El<'_> {
-            glass::panel(
-                k,
-                16.,
-                None,
-                container(
-                    column![
-                        text("–h –m")
-                            .size(30)
-                            .color(k.tertiary)
-                            .font(crate::theme::serif_font()),
-                        label(name, 12, k.tertiary),
-                    ]
-                    .spacing(6),
-                )
-                .padding([16, 18])
-                .width(Length::Fill),
-            )
-        };
-        let mut week = Row::new().spacing(14).align_y(Alignment::End);
-        for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
-            week = week.push(
-                column![
-                    container(Space::new().width(Length::Fill).height(6)).style(fill(k.track, 5.)),
-                    label(d, 11, k.tertiary),
-                ]
-                .spacing(6)
-                .align_x(Alignment::Center)
-                .width(Length::Fill),
-            );
-        }
-        let week_card = glass::panel(
-            k,
-            16.,
-            None,
-            container(column![
-                caption(k, "This week"),
-                container(week).padding(pad(40., 0., 0., 0.))
-            ])
-            .padding([16, 18])
-            .width(Length::Fill),
-        );
-        column![
-            text("Log time.")
-                .size(40)
-                .color(k.text)
-                .font(crate::theme::serif_font()),
-            container(label(
-                "Time your session was in use. Locked time doesn't count.",
-                14,
-                k.secondary
-            ))
-            .padding(pad(6., 0., 0., 1.)),
-            container(glass::panel(
-                k,
-                16.,
-                None,
-                container(soon).padding([20, 22])
-            ))
-            .padding(pad(26., 0., 0., 0.)),
-            container(row![stat("Today"), stat("This week"), stat("This month")].spacing(12))
-                .padding(pad(12., 0., 0., 0.)),
-            container(week_card).padding(pad(12., 0., 0., 0.)),
         ]
         .max_width(760)
         .padding(pad(28., 20., 8., 20.))
