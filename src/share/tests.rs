@@ -101,7 +101,7 @@ fn rejects_unsafe_relative_paths_and_bidi_spoofing() {
     assert!(transfer::validate_rel_path("report\u{202E}fdp.sh").is_err());
     assert!(transfer::validate_rel_path("sub/\u{2066}spoof.txt").is_err());
     // Reserved staging names must be rejected.
-    assert!(transfer::validate_rel_path(".beaucold-part-abc/file.txt").is_err());
+    assert!(transfer::validate_rel_path(".sauron-part-abc/file.txt").is_err());
     assert!(transfer::validate_rel_path(".lock").is_err());
 }
 
@@ -110,8 +110,8 @@ fn gocryptfs_mountinfo_check_verifies_deepest_mount() {
     let sample = "\
 30 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw
 45 30 8:2 / /home rw,relatime - ext4 /dev/sda2 rw
-91 45 0:52 / /home/student/BeauCold-Share rw,nosuid,nodev - fuse.gocryptfs sg-123 rw
-99 91 0:55 / /home/student/BeauCold-Share/unencrypted-submount rw - tmpfs tmpfs rw
+91 45 0:52 / /home/student/Sauron-Share rw,nosuid,nodev - fuse.gocryptfs sg-123 rw
+99 91 0:55 / /home/student/Sauron-Share/unencrypted-submount rw - tmpfs tmpfs rw
 102 45 0:56 / /home/student/My\\040Vault rw - fuse.gocryptfs sg-456 rw
 ";
     assert!(!transfer::is_on_gocryptfs_mount_in(
@@ -120,16 +120,16 @@ fn gocryptfs_mountinfo_check_verifies_deepest_mount() {
     ));
     assert!(transfer::is_on_gocryptfs_mount_in(
         sample,
-        Path::new("/home/student/BeauCold-Share")
+        Path::new("/home/student/Sauron-Share")
     ));
     assert!(transfer::is_on_gocryptfs_mount_in(
         sample,
-        Path::new("/home/student/BeauCold-Share/sub/file.bin")
+        Path::new("/home/student/Sauron-Share/sub/file.bin")
     ));
     // A plain tmpfs mounted *over* a gocryptfs subtree must NOT pass!
     assert!(!transfer::is_on_gocryptfs_mount_in(
         sample,
-        Path::new("/home/student/BeauCold-Share/unencrypted-submount")
+        Path::new("/home/student/Sauron-Share/unencrypted-submount")
     ));
     // Spaces in mountpoint (`\040` in mountinfo) are unescaped accurately.
     assert!(transfer::is_on_gocryptfs_mount_in(
@@ -541,7 +541,7 @@ async fn resumes_interrupted_transfer_from_verified_partial_staging() {
         transfer::collect_entries(std::slice::from_ref(&src_file)).unwrap();
     let rid = transfer::compute_resume_id("c2r9p4", &display_name, &files, total_bytes);
     let hex: String = rid.iter().map(|b| format!("{b:02x}")).collect();
-    let staging = dst_dir.join(format!(".beaucold-part-{hex}"));
+    let staging = dst_dir.join(format!(".sauron-part-{hex}"));
     fs::create_dir_all(&staging).unwrap();
     let pre_staged_len = 600_000usize;
     fs::write(staging.join("archive.bin"), &payload[..pre_staged_len]).unwrap();
@@ -636,7 +636,7 @@ async fn resume_restarts_cleanly_when_staged_prefix_mismatches() {
         transfer::collect_entries(std::slice::from_ref(&src_file)).unwrap();
     let rid = transfer::compute_resume_id("c2r9p4", &display_name, &files, total_bytes);
     let hex: String = rid.iter().map(|b| format!("{b:02x}")).collect();
-    let staging = dst_dir.join(format!(".beaucold-part-{hex}"));
+    let staging = dst_dir.join(format!(".sauron-part-{hex}"));
     fs::create_dir_all(&staging).unwrap();
     fs::write(staging.join("data.bin"), vec![0xAAu8; 100_000]).unwrap();
 

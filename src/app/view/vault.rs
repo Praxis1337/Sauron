@@ -15,11 +15,6 @@ use crate::{
         Colors,
     },
 };
-use beaucold::{
-    cli::Tab,
-    config::{SecurityPreset, ThemeMode},
-    vault::{self, Mode},
-};
 use iced::{
     alignment,
     font::Weight,
@@ -30,6 +25,11 @@ use iced::{
     },
     Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
 };
+use sauron::{
+    cli::Tab,
+    config::{SecurityPreset, ThemeMode},
+    vault::{self, Mode},
+};
 use std::{path::Path, path::PathBuf, time::Instant};
 
 impl App {
@@ -38,7 +38,7 @@ impl App {
     /// Browsers and standalone folders shown on the Vault split view.
     pub(super) fn vault_lists(&self) -> (Vec<VaultBrowserSpec>, Vec<(usize, PathBuf)>) {
         let mut browsers = Vec::new();
-        for b in beaucold::browsers::BROWSERS {
+        for b in sauron::browsers::BROWSERS {
             let measured = self.browsers.iter().find(|info| info.browser.id == b.id);
             let folders: Vec<PathBuf> = match measured {
                 Some(info) if !info.folders.is_empty() => info.folders.clone(),
@@ -55,7 +55,7 @@ impl App {
             .encrypt_dirs
             .iter()
             .enumerate()
-            .filter(|(_, d)| beaucold::browsers::for_profile(&self.p.home_dir, d).is_none())
+            .filter(|(_, d)| sauron::browsers::for_profile(&self.p.home_dir, d).is_none())
             .map(|(i, d)| (i, d.clone()))
             .collect();
 
@@ -92,7 +92,7 @@ impl App {
     /// One round swatch per accent colour; the chosen one has a ring.
     pub(super) fn accent_swatches<'a>(&self, k: Colors) -> El<'a> {
         let mut swatches = Row::new().spacing(8).align_y(Alignment::Center);
-        for accent in beaucold::config::Accent::ALL {
+        for accent in sauron::config::Accent::ALL {
             let (d, l) = crate::theme::accent_colors(accent);
             let color = rgb(if k.dark { d } else { l });
             let on = self.c.accent == accent;
@@ -125,7 +125,7 @@ impl App {
     pub(super) fn browser_badge<'a>(
         &self,
         k: Colors,
-        browser: &beaucold::browsers::Browser,
+        browser: &sauron::browsers::Browser,
         size: f32,
         glyph: f32,
         radius: f32,
@@ -354,7 +354,7 @@ impl App {
             let mut banner = row![
                 icon(Icon::AlertTriangle, 18).color(k.danger),
                 column![
-                    strong("BeauCold refused your gocryptfs copy", 13, k.text),
+                    strong("Sauron refused your gocryptfs copy", 13, k.text),
                     label(
                         format!("{reason}. It receives your folder password, so it must belong to you and be writable only by you. Installing replaces it with a fresh copy."),
                         12,
@@ -420,10 +420,10 @@ impl App {
             let (a, b, c) = vault::MIN_GOCRYPTFS_VERSION;
             let detail = match self.helper_update {
                 Some(next) => format!(
-                    "BeauCold recommends gocryptfs {a}.{b}.{c} or newer. Version {next} is available."
+                    "Sauron recommends gocryptfs {a}.{b}.{c} or newer. Version {next} is available."
                 ),
                 None => format!(
-                    "BeauCold recommends gocryptfs {a}.{b}.{c} or newer. Update it with your package manager."
+                    "Sauron recommends gocryptfs {a}.{b}.{c} or newer. Update it with your package manager."
                 ),
             };
             let mut banner = row![

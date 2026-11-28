@@ -529,7 +529,7 @@ mod tests {
             shm(8_294_400, 20, 20, 1),  // not shared with anyone yet
             shm(8_294_400, 20, 30, 2),  // shared with another app, not X
             shm(8_294_400, 10, 20, 2),  // created by the X server itself
-            shm(8_294_400, 99, 10, 2),  // BeauCold's own window
+            shm(8_294_400, 99, 10, 2),  // Sauron's own window
         ] {
             assert!(
                 captures(&format!("{SHM_HEADER}{row}"), &frames, 99, names).is_empty(),

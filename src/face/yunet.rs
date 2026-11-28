@@ -7,7 +7,7 @@ const OUTPUTS: [&str; 12] = [
     "cls_8", "cls_16", "cls_32", "obj_8", "obj_16", "obj_32", "bbox_8", "bbox_16", "bbox_32",
     "kps_8", "kps_16", "kps_32",
 ];
-/// OpenCV's defaults, as used by BeauCold (`create(model, "", size, 0.80)`).
+/// OpenCV's defaults, as used by Sauron (`create(model, "", size, 0.80)`).
 pub const SCORE_THRESHOLD: f32 = 0.80;
 pub const NMS_THRESHOLD: f32 = 0.3;
 pub const TOP_K: usize = 5000;

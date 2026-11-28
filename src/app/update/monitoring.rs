@@ -4,14 +4,14 @@ use super::super::{
     running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
     PhoneStep, Setup, Switch, UnlockHow,
 };
-use beaucold::{
+use iced::Task;
+use sauron::{
     cli::Tab,
     config::ThemeMode,
     net_watch::Peer,
     procs::Sharer,
     vault::{self, Mode, VaultOutcome},
 };
-use iced::Task;
 use std::{
     collections::BTreeSet,
     path::PathBuf,
@@ -71,7 +71,7 @@ impl App {
                 self.log_split("foreign_activity", &activity.audit(), &activity.record());
                 // Console (tty) activity goes to the detailed log only: the
                 // status dot turns red, with no alert or activity line.
-                let console = activity.reason == beaucold::foreign::Reason::Terminal
+                let console = activity.reason == sauron::foreign::Reason::Terminal
                     && activity.tty.starts_with("tty");
                 if console {
                     return Task::none();
@@ -295,7 +295,7 @@ impl App {
                 return self.update(Msg::Close);
             }
             Msg::Screenshot(event) => {
-                use beaucold::screenshots::Event;
+                use sauron::screenshots::Event;
                 if !self.c.monitoring || !self.c.screenshot_alerts {
                     return Task::none();
                 }
@@ -380,7 +380,7 @@ impl App {
                 }
             }
             Msg::Devices(event) => {
-                use beaucold::devices::{Device, Event, User};
+                use sauron::devices::{Device, Event, User};
                 if !self.c.monitoring || !self.c.device_alerts {
                     return Task::none();
                 }
@@ -396,7 +396,7 @@ impl App {
                             Device::Microphone => self.microphone_in_use = !stopped,
                         }
                         let others: Vec<&User> = users.iter().filter(|u| u.pid != own).collect();
-                        // BeauCold's own face check is not news.
+                        // Sauron's own face check is not news.
                         if device == Device::Camera && others.is_empty() && !users.is_empty() {
                             self.own_camera_use = true;
                             return Task::none();
@@ -404,7 +404,7 @@ impl App {
                         let what = device.name();
                         let who = match (others.is_empty(), stopped) {
                             (true, true) => format!(
-                                "A program used your {what} for a moment and stopped before BeauCold could name it."
+                                "A program used your {what} for a moment and stopped before Sauron could name it."
                             ),
                             (true, false) => format!(
                                 "A program you can't see (perhaps run as root) is using your {what}."
@@ -466,7 +466,7 @@ impl App {
                     }
                     Err(error) => {
                         // No separate window here (for example no display
-                        // access): show this and later alerts inside BeauCold.
+                        // access): show this and later alerts inside Sauron.
                         self.alert_window_failed = true;
                         self.log("alert_window_failed", &error);
                         if let Some(m) = shown {

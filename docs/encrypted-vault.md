@@ -2,7 +2,7 @@
 
 > Back to [Documentation Index](README.md) · See also [VAULT.md](../VAULT.md)
 
-BeauCold encrypts user-selected folders **in place** using `gocryptfs` in forward mode. A folder like `~/Private` remains at its usual path: when locked it is an empty mount point (with ciphertext safely stored under `~/.local/share/beaucold/vault/sg-<sha256>`), and when unlocked `gocryptfs` mounts the plaintext FUSE view at the original path.
+Sauron encrypts user-selected folders **in place** using `gocryptfs` in forward mode. A folder like `~/Private` remains at its usual path: when locked it is an empty mount point (with ciphertext safely stored under `~/.local/share/sauron/vault/sg-<sha256>`), and when unlocked `gocryptfs` mounts the plaintext FUSE view at the original path.
 
 ---
 
@@ -24,7 +24,7 @@ BeauCold encrypts user-selected folders **in place** using `gocryptfs` in forwar
 
 ## 2. Mount, Unmount & Process Safety
 
-- **Unlocking** ([`src/vault/overlay/mount.rs`](../src/vault/overlay/mount.rs)): Mounts each registered cipher directory at its original path using `gocryptfs` tagged with `sg-<hash>` so BeauCold can uniquely identify its own mounts in `/proc/self/mountinfo`.
+- **Unlocking** ([`src/vault/overlay/mount.rs`](../src/vault/overlay/mount.rs)): Mounts each registered cipher directory at its original path using `gocryptfs` tagged with `sg-<hash>` so Sauron can uniquely identify its own mounts in `/proc/self/mountinfo`.
 - **Locking** ([`src/vault/overlay/mount.rs`](../src/vault/overlay/mount.rs)): Performs a clean FUSE unmount (`fusermount3`/`fusermount`), detects busy folders (`in_use`) and refuses silent data loss if processes still hold files open, and re-applies directory guards (`reguard_locked`).
 - **Password rotation** ([`src/vault/overlay/password.rs`](../src/vault/overlay/password.rs)): Rewraps every enrolled directory's `gocryptfs.conf` master key using `gocryptfs -passwd` via staged copies (`rewrap_copy` + `finish_password_change`) so partial failures are recoverable.
 
@@ -40,7 +40,7 @@ BeauCold encrypts user-selected folders **in place** using `gocryptfs` in forwar
 
 ## 4. `gocryptfs` Installer & Version Checks
 
-- [`src/vault/installer.rs`](../src/vault/installer.rs) locates `~/.local/share/beaucold/bin/gocryptfs` (preferred) or `/usr/bin/gocryptfs`, enforces `MIN_VERSION` (`1.8.0`), and offers one-click installation/updating of the pinned static `gocryptfs` release listed in [`assets/gocryptfs.tsv`](../assets/gocryptfs.tsv) (verified by exact byte size, tarball SHA-256, binary SHA-256, and `--version` output).
+- [`src/vault/installer.rs`](../src/vault/installer.rs) locates `~/.local/share/sauron/bin/gocryptfs` (preferred) or `/usr/bin/gocryptfs`, enforces `MIN_VERSION` (`1.8.0`), and offers one-click installation/updating of the pinned static `gocryptfs` release listed in [`assets/gocryptfs.tsv`](../assets/gocryptfs.tsv) (verified by exact byte size, tarball SHA-256, binary SHA-256, and `--version` output).
 
 ---
 

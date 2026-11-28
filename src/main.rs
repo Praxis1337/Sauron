@@ -5,9 +5,9 @@ mod picker;
 mod popup;
 mod sessions;
 mod theme;
-use beaucold::audit::AuditLogger;
-use beaucold::cli::{parse_cli_args, version_text, CliAction, Tab};
-use beaucold::config::{AppPaths, Config};
+use sauron::audit::AuditLogger;
+use sauron::cli::{parse_cli_args, version_text, CliAction, Tab};
+use sauron::config::{AppPaths, Config};
 use std::{process::ExitCode, time::Duration};
 
 fn main() -> ExitCode {
@@ -22,7 +22,7 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("--browser") {
         match open_browser(&args[1..]) {
             Some(code) => return code,
-            // Locked, and BeauCold isn't running: start it to unlock.
+            // Locked, and Sauron isn't running: start it to unlock.
             None => return run_gui(Tab::Home),
         }
     }
@@ -46,19 +46,21 @@ fn main() -> ExitCode {
 
 /// Start the window, unless another copy is already running for this account.
 fn run_gui(initial_tab: Tab) -> ExitCode {
-    // One BeauCold per account. After an update, the new copy starts
+    // One Sauron per account. After an update, the new copy starts
     // (with --settings) while the old one is still closing: wait for
     // it. At login, leave a running copy alone; otherwise show it.
-    let restarting = std::env::var_os("BEAUCOLD_RESTART").is_some() || initial_tab == Tab::Settings;
+    let restarting = std::env::var_os("SAURON_RESTART").is_some()
+        || std::env::var_os("BEAUCOLD_RESTART").is_some()
+        || initial_tab == Tab::Settings;
     let login = std::env::var_os("SCREENGUARD_LOGIN").as_deref() == Some(std::ffi::OsStr::new("1"));
     let wait = Duration::from_secs(if restarting { 15 } else { 0 });
-    match beaucold::instance::claim(wait, !login) {
-        Ok(beaucold::instance::Start::First) => (),
-        Ok(beaucold::instance::Start::Running { asked_to_show }) => {
+    match sauron::instance::claim(wait, !login) {
+        Ok(sauron::instance::Start::First) => (),
+        Ok(sauron::instance::Start::Running { asked_to_show }) => {
             if asked_to_show {
-                eprintln!("BeauCold is already running; its window was brought forward.");
+                eprintln!("Sauron is already running; its window was brought forward.");
             } else {
-                eprintln!("BeauCold is already running.");
+                eprintln!("Sauron is already running.");
             }
             return ExitCode::SUCCESS;
         }
@@ -72,13 +74,13 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Show BeauCold's icon for its program file in Files; off the
+    // Show Sauron's icon for its program file in Files; off the
     // main thread, since it starts a program and may write a file.
     {
         let home = paths.home_dir.clone();
         let _ = std::thread::Builder::new()
-            .name(beaucold::THREAD_NAME.into())
-            .spawn(move || beaucold::desktop::show_icon_in_files(&home));
+            .name(sauron::THREAD_NAME.into())
+            .spawn(move || sauron::desktop::show_icon_in_files(&home));
     }
     for note in &moved {
         eprintln!("{note}");
@@ -105,21 +107,21 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
     let window = iced::window::Settings {
         size: iced::Size::new(980., 640.),
         min_size: Some(iced::Size::new(600., 480.)),
-        // BeauCold draws its own macOS-style title bar.
+        // Sauron draws its own macOS-style title bar.
         decorations: false,
         // See-through, so the window can have rounded corners like on macOS.
         transparent: true,
         position: iced::window::Position::Centered,
-        // 128×128 RGBA, rendered from assets/beaucold-icon.svg.
+        // 128×128 RGBA, rendered from assets/sauron.png.
         icon: iced::window::icon::from_rgba(
-            include_bytes!("../assets/beaucold-128.rgba").to_vec(),
+            include_bytes!("../assets/sauron-128.rgba").to_vec(),
             128,
             128,
         )
         .ok(),
-        // Lets the desktop match this window to beaucold.desktop and its icon.
+        // Lets the desktop match this window to sauron.desktop and its icon.
         platform_specific: iced::window::settings::PlatformSpecific {
-            application_id: "beaucold".into(),
+            application_id: "sauron".into(),
             ..Default::default()
         },
         exit_on_close_request: false,
@@ -139,7 +141,7 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
-                .expect("BeauCold starts once");
+                .expect("Sauron starts once");
             app::App::new(flags)
         },
         app::App::update,
@@ -167,14 +169,14 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
 
 /// A protected browser's app menu entry (`--browser <id> [arguments]`): open
 /// the browser if its profile is unlocked (or not protected); if it's
-/// locked, ask the running BeauCold to unlock it and open the browser.
-/// `None` when BeauCold isn't running: it has to start, to do just that.
+/// locked, ask the running Sauron to unlock it and open the browser.
+/// `None` when Sauron isn't running: it has to start, to do just that.
 fn open_browser(args: &[String]) -> Option<ExitCode> {
     let Some((id, rest)) = args.split_first() else {
         eprintln!("--browser needs a browser name, like --browser firefox.");
         return Some(ExitCode::from(2));
     };
-    let Some(browser) = beaucold::browsers::BROWSERS.iter().find(|b| b.id == id) else {
+    let Some(browser) = sauron::browsers::BROWSERS.iter().find(|b| b.id == id) else {
         eprintln!("Unknown browser: {id}");
         return Some(ExitCode::from(2));
     };
@@ -186,13 +188,13 @@ fn open_browser(args: &[String]) -> Option<ExitCode> {
         }
     };
     // Its data: the whole profile, or parts of it encrypted by hand.
-    // Unreadable: never take the browser for unprotected; BeauCold handles
+    // Unreadable: never take the browser for unprotected; Sauron handles
     // it (and says what's wrong).
-    let folders = beaucold::vault::browser_folders(&paths, browser);
+    let folders = sauron::vault::browser_folders(&paths, browser);
     let open = match &folders {
         Ok(folders) => {
             folders.is_empty()
-                || beaucold::vault::unlocked_dirs(&paths)
+                || sauron::vault::unlocked_dirs(&paths)
                     .is_ok_and(|dirs| folders.iter().all(|f| dirs.contains(f)))
         }
         Err(_) => false,
@@ -206,12 +208,12 @@ fn open_browser(args: &[String]) -> Option<ExitCode> {
             }
         });
     }
-    if beaucold::instance::ask_to_open_browser(id, rest) {
+    if sauron::instance::ask_to_open_browser(id, rest) {
         return Some(ExitCode::SUCCESS);
     }
     std::env::set_var(
-        "BEAUCOLD_OPEN_BROWSER",
-        beaucold::instance::encode_browser(id, rest),
+        "SAURON_OPEN_BROWSER",
+        sauron::instance::encode_browser(id, rest),
     );
     None
 }

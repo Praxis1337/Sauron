@@ -2,7 +2,7 @@
 
 > Back to [Documentation Index](README.md) · See also [Encrypted Vault](encrypted-vault.md)
 
-Every encrypted folder can always be unlocked with your vault password. BeauCold also supports two passwordless unlock methods with different security boundaries:
+Every encrypted folder can always be unlocked with your vault password. Sauron also supports two passwordless unlock methods with different security boundaries:
 
 1. **Phone Passkey Unlock (Recommended)** — Your folder password is encrypted under a key that **only your phone can release** after biometric/screen-lock approval. Nothing on the workstation can decrypt it without your phone.
 2. **Face Unlock (Legacy / Not Recommended)** — Runs an in-process Rust ONNX pipeline over an infrared camera and unlocks a password stored in the desktop Secret Service keyring.
@@ -13,12 +13,12 @@ Every encrypted folder can always be unlocked with your vault password. BeauCold
 
 ### How It Works
 - **Protocol** ([`src/phone.rs`](../src/phone.rs)): Uses `libwebauthn`'s FIDO2/CTAP2 **hybrid transport** (QR code + Bluetooth Low Energy proximity + end-to-end encrypted tunnel).
-- **Pairing**: BeauCold displays a live QR code ([`src/app/qr.rs`](../src/app/qr.rs)); scanning it on your phone creates a passkey with the **PRF extension** enabled.
+- **Pairing**: Sauron displays a live QR code ([`src/app/qr.rs`](../src/app/qr.rs)); scanning it on your phone creates a passkey with the **PRF extension** enabled.
 - **Key wrapping** ([`src/vault/phone.rs`](../src/vault/phone.rs)):
-  - On approval, the phone's PRF extension returns a deterministic 32-byte secret for BeauCold's random salt.
-  - BeauCold derives an encryption key via `HKDF-SHA256(phone_secret, salt)` and encrypts the vault password with **AES-256-GCM**, saving the record to `phone-key` inside the private vault folder.
+  - On approval, the phone's PRF extension returns a deterministic 32-byte secret for Sauron's random salt.
+  - Sauron derives an encryption key via `HKDF-SHA256(phone_secret, salt)` and encrypts the vault password with **AES-256-GCM**, saving the record to `phone-key` inside the private vault folder.
   - The record is bound to the enrolled folders' key files (`gocryptfs.conf`), so changing the vault password automatically invalidates older phone records.
-- **Unlock & autofill** ([`src/app/update/phone.rs`](../src/app/update/phone.rs), [`src/app/view/phone_setup.rs`](../src/app/view/phone_setup.rs)): Works anywhere BeauCold asks for the vault password (unlocking folders, opening browsers, viewing the detailed log, or filling the current password when changing it).
+- **Unlock & autofill** ([`src/app/update/phone.rs`](../src/app/update/phone.rs), [`src/app/view/phone_setup.rs`](../src/app/view/phone_setup.rs)): Works anywhere Sauron asks for the vault password (unlocking folders, opening browsers, viewing the detailed log, or filling the current password when changing it).
 
 ---
 
@@ -29,7 +29,7 @@ Unlike phone unlock, face unlock must store the vault password in the desktop ke
 
 ### Pure-Rust Recognition Pipeline (`src/face/`)
 Face unlock runs completely in-process in Rust (no Python or OpenCV runtime dependencies):
-1. **Model management** ([`src/face/models.rs`](../src/face/models.rs)): Downloads OpenCV's **YuNet** (face detector) and **SFace** (face recognizer) ONNX models once into `~/.local/share/beaucold-face/models`, verifying every file against SHA-256 checksums pinned in [`assets/face-models.tsv`](../assets/face-models.tsv) (BeauCold R2 mirror first, upstream OpenCV model zoo second).
+1. **Model management** ([`src/face/models.rs`](../src/face/models.rs)): Downloads OpenCV's **YuNet** (face detector) and **SFace** (face recognizer) ONNX models once into `~/.local/share/sauron-face/models`, verifying every file against SHA-256 checksums pinned in [`assets/face-models.tsv`](../assets/face-models.tsv) (Sauron R2 mirror first, upstream OpenCV model zoo second).
 2. **Camera capture** ([`src/face/camera.rs`](../src/face/camera.rs)): Captures frames from the infrared camera, converts greyscale/deep pixel formats with row padding, and rejects covered/hazy camera feeds.
 3. **Preprocessing & inference**:
    - [`src/face/clahe.rs`](../src/face/clahe.rs) — Contrast-limited adaptive histogram equalization matching OpenCV's reference output.
@@ -37,7 +37,7 @@ Face unlock runs completely in-process in Rust (no Python or OpenCV runtime depe
    - [`src/face/sface.rs`](../src/face/sface.rs) — Landmark alignment crop (`112×112`) and SFace embedding extraction + cosine similarity matching.
    - [`src/face/npy.rs`](../src/face/npy.rs) — NumPy `.npy` reader/writer for backward compatibility with earlier face profiles.
 4. **Keyring storage** ([`src/face/keyring.rs`](../src/face/keyring.rs), [`src/face/gnome_keyring.rs`](../src/face/gnome_keyring.rs), [`src/face/session.rs`](../src/face/session.rs)):
-   - Stores both the face profile and saved vault password in Secret Service / BeauCold's own locked GNOME Keyring (using 1024-bit DH + HKDF-SHA256 + AES-128-CBC over D-Bus).
+   - Stores both the face profile and saved vault password in Secret Service / Sauron's own locked GNOME Keyring (using 1024-bit DH + HKDF-SHA256 + AES-128-CBC over D-Bus).
    - Binds the stored password to the face profile hash (`src/vault/face.rs`) and enforces a shared failure limit across unlock/verification attempts.
 
 ---
@@ -59,7 +59,7 @@ Face unlock runs completely in-process in Rust (no Python or OpenCV runtime depe
 | [`src/face/npy.rs`](../src/face/npy.rs) | NumPy `.npy` vector serialization |
 | [`src/face/models.rs`](../src/face/models.rs) | Verified ONNX model downloader and cache |
 | [`src/face/keyring.rs`](../src/face/keyring.rs) | Secret Service D-Bus keyring client |
-| [`src/face/gnome_keyring.rs`](../src/face/gnome_keyring.rs) | BeauCold private locked GNOME Keyring D-Bus key exchange |
+| [`src/face/gnome_keyring.rs`](../src/face/gnome_keyring.rs) | Sauron private locked GNOME Keyring D-Bus key exchange |
 | [`src/face/session.rs`](../src/face/session.rs) | Keyring session lifecycle and timeouts |
 | [`src/vault/face.rs`](../src/vault/face.rs) | Face enrollment, verification, failure limiting, keyring binding, and wipe |
 | [`src/app/halo.rs`](../src/app/halo.rs) | Animated Halo ring for face enrollment/verification |

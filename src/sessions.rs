@@ -9,7 +9,7 @@ use std::{
 };
 
 fn loginctl(args: &[&str]) -> Result<String, ()> {
-    let output = beaucold::tools::command("loginctl")
+    let output = sauron::tools::command("loginctl")
         .args(args)
         .output()
         .map_err(|_| ())?;
@@ -94,7 +94,7 @@ fn remote_session(properties: &str, own_uid: &str, id: &str) -> Option<String> {
 }
 
 /// Logind keeps one file per session in this folder; watching it tells
-/// BeauCold the moment anyone logs in or out, at no cost meanwhile.
+/// Sauron the moment anyone logs in or out, at no cost meanwhile.
 const SESSION_FILES: &str = "/run/systemd/sessions";
 
 /// Wakes a waiting poll immediately when the watcher stops.
@@ -264,7 +264,7 @@ pub fn watch(
     let wake = Arc::new(Wake::new());
     let thread_wake = Arc::clone(&wake);
     std::thread::Builder::new()
-        .name(beaucold::THREAD_NAME.into())
+        .name(sauron::THREAD_NAME.into())
         .spawn(move || {
             let mut files = SessionFiles::new();
             while !thread_wake.stopped() {

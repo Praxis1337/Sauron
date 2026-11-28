@@ -3,7 +3,7 @@
 //! logind's list of sessions only shows logins that are still open, so an
 //! automated SSH login that runs one command and leaves within a second can
 //! be gone before anyone looks. The login system also appends every login to
-//! `/var/log/wtmp`, which stays readable after the session ends. BeauCold
+//! `/var/log/wtmp`, which stays readable after the session ends. Sauron
 //! watches that file grow and reports each new remote login, however short.
 use std::{
     fs::File,
@@ -47,7 +47,7 @@ fn display_number(host: &str) -> Option<u32> {
         .flatten()
 }
 
-/// This computer's own screen, the one BeauCold runs on (`$DISPLAY`).
+/// This computer's own screen, the one Sauron runs on (`$DISPLAY`).
 fn local_display() -> u32 {
     std::env::var("DISPLAY")
         .ok()
@@ -127,7 +127,7 @@ pub fn parse(data: &[u8]) -> Vec<Login> {
 }
 
 /// Follows the end of a wtmp file: each read returns the logins appended
-/// since the last one. It starts at the end, so logins from before BeauCold
+/// since the last one. It starts at the end, so logins from before Sauron
 /// started aren't reported again.
 pub struct Follower {
     path: std::path::PathBuf,

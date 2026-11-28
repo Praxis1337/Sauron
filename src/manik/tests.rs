@@ -236,7 +236,7 @@ fn lines_removed_from_the_start_show_but_rotation_does_not() {
     drop(w);
     let r = read(&d, &key);
     assert!(r.problems.is_empty(), "{:?}", r.problems);
-    // The older file deleted while BeauCold is stopped: that shows.
+    // The older file deleted while Sauron is stopped: that shows.
     fs::remove_file(d.join(OLD)).unwrap();
     let r = read(&d, &key);
     assert!(
@@ -244,7 +244,7 @@ fn lines_removed_from_the_start_show_but_rotation_does_not() {
         "{:?}",
         r.problems
     );
-    // ...and still shows after BeauCold starts again.
+    // ...and still shows after Sauron starts again.
     Writer::open(&d, &key).unwrap().write("later", "x").unwrap();
     let r = read(&d, &key);
     assert!(

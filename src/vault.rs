@@ -78,7 +78,7 @@ fn validate(p: &AppPaths, path: &Path, exists: bool) -> Result<PathBuf> {
         .iter()
         .any(|prefix| part.as_os_str().as_bytes().starts_with(prefix))
         {
-            return Err("BeauCold backup and restore directories are reserved.".into());
+            return Err("Sauron backup and restore directories are reserved.".into());
         }
         base.push(part);
         match fs::symlink_metadata(&base) {
@@ -98,7 +98,7 @@ fn validate(p: &AppPaths, path: &Path, exists: bool) -> Result<PathBuf> {
     }
     for reserved in [&p.config_dir, &p.data_dir, &p.face_dir] {
         if base.starts_with(reserved) || reserved.starts_with(&base) {
-            return Err("BeauCold storage and its parent directories are reserved.".into());
+            return Err("Sauron storage and its parent directories are reserved.".into());
         }
     }
     Ok(base)

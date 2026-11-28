@@ -44,7 +44,7 @@ fn setup_prompts_after_install_and_skips_an_existing_install() {
 
 #[test]
 fn camera_and_microphone_alerts_can_be_left_running() {
-    use beaucold::devices::{Device, Event, User};
+    use sauron::devices::{Device, Event, User};
     let home = std::env::temp_dir().join(format!("sg-devices-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
@@ -61,10 +61,10 @@ fn camera_and_microphone_alerts_can_be_left_running() {
             stopped,
         })
     };
-    // BeauCold's own face check is not news, on or off.
+    // Sauron's own face check is not news, on or off.
     let _ = app.update(on(
         Device::Camera,
-        vec![user(std::process::id(), "beaucold")],
+        vec![user(std::process::id(), "sauron")],
         false,
     ));
     assert!(app.alert.is_none() && app.camera_in_use);
@@ -139,7 +139,7 @@ fn face_setup_walks_through_its_steps() {
 
 #[test]
 fn screenshots_alert_once_and_respect_the_setting() {
-    use beaucold::screenshots::{Event, Shot};
+    use sauron::screenshots::{Event, Shot};
     let home = std::env::temp_dir().join(format!("sg-shots-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
@@ -166,7 +166,7 @@ fn screenshots_alert_once_and_respect_the_setting() {
     };
     let _ = app.update(Msg::Processes(
         app.process_generation,
-        Ok(beaucold::procs::Scan {
+        Ok(sauron::procs::Scan {
             found: vec![sharer],
             hidden: false,
         }),
@@ -226,7 +226,7 @@ fn alerts_open_one_window_at_a_time_and_fall_back_to_the_sheet() {
     app.tab = Tab::Settings;
     let _ = app.update(Msg::AlertClosed(Ok(true)));
     assert!(app.alert.is_none() && app.tab == Tab::Monitor && app.unseen == 0);
-    // If the window can't open, the alert appears inside BeauCold instead.
+    // If the window can't open, the alert appears inside Sauron instead.
     let _ = app.update(Msg::Simulate);
     let _ = app.update(Msg::AlertClosed(Err("no display".into())));
     assert!(app.alert_window_failed && matches!(app.modal, Some(Modal::Threat(..))));
@@ -235,7 +235,7 @@ fn alerts_open_one_window_at_a_time_and_fall_back_to_the_sheet() {
 
 /// Quitting drops the async runtime, which waits for every task on its
 /// blocking pool. Waits that never end (like listening for another copy
-/// of BeauCold) must run on their own threads, or quitting hangs.
+/// of Sauron) must run on their own threads, or quitting hangs.
 #[test]
 fn quitting_never_waits_for_endless_background_waits() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -271,7 +271,7 @@ fn every_event_reaches_the_detailed_log_even_before_it_opens() {
     let dir = home.join("log");
     std::fs::create_dir(&dir).unwrap();
     let key = [5u8; 32];
-    let writer = beaucold::manik::Writer::open(&dir, &key).unwrap();
+    let writer = sauron::manik::Writer::open(&dir, &key).unwrap();
     let _ = app.update(Msg::LogOpened(Ok((
         std::sync::Arc::new(std::sync::Mutex::new(writer)),
         None,
@@ -280,7 +280,7 @@ fn every_event_reaches_the_detailed_log_even_before_it_opens() {
     app.log("camera", "cheese is using your camera");
     // New entries turn the status dot red until the log is viewed.
     assert!(app.log_unread > 0);
-    let _ = app.update(Msg::LogShown(Ok(beaucold::manik::Report::default())));
+    let _ = app.update(Msg::LogShown(Ok(sauron::manik::Report::default())));
     assert_eq!(app.log_unread, 0);
     app.log("camera", "cheese is using your camera again");
     // Settings opens it any time; with no encrypted folders it asks to
@@ -290,13 +290,13 @@ fn every_event_reaches_the_detailed_log_even_before_it_opens() {
     let _ = app.update(Msg::Confirm);
     assert!(app.modal.is_none() && app.tab == Tab::Vault);
     // Clearing happens only from the open viewer, after confirming.
-    app.log_report = Some(beaucold::manik::Report::default());
+    app.log_report = Some(sauron::manik::Report::default());
     app.modal = Some(Modal::DetailedLog);
     let _ = app.update(Msg::ClearLog);
     assert!(!app.busy, "not without the confirmation");
     let _ = app.update(Msg::ClearLogAsk);
     assert!(app.log_confirm_clear);
-    let before = beaucold::manik::read(&dir, &key);
+    let before = sauron::manik::read(&dir, &key);
     let kinds: Vec<&str> = before.entries.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(
         kinds,
@@ -314,7 +314,7 @@ fn every_event_reaches_the_detailed_log_even_before_it_opens() {
         .unwrap();
     let _ = app.update(Msg::LogCleared(Ok(())));
     assert!(!app.busy && app.modal.is_none() && app.log_unread == 0);
-    let after = beaucold::manik::read(&dir, &key);
+    let after = sauron::manik::read(&dir, &key);
     assert!(after.problems.is_empty(), "{:?}", after.problems);
     let kinds: Vec<&str> = after.entries.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(kinds, ["log_cleared"]);
@@ -329,13 +329,13 @@ fn another_accounts_shell_alerts_and_the_log_keeps_the_whole_command() {
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
     app.c.auto_alert_modal = false;
     let hash = "f".repeat(64);
-    let activity = beaucold::foreign::Activity {
+    let activity = sauron::foreign::Activity {
         user: "bocal".into(),
         uid: 1500,
         pid: 4242,
         tty: "pts/0".into(),
         command: format!("bash -c curl {hash}"),
-        reason: beaucold::foreign::Reason::Terminal,
+        reason: sauron::foreign::Reason::Terminal,
         maybe_normal: None,
     };
     let before = app.unseen;
@@ -414,13 +414,13 @@ fn console_activity_only_reaches_the_detailed_log() {
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
     let (unseen, feed, unread) = (app.unseen, app.feed.len(), app.log_unread);
-    let xorg = beaucold::foreign::Activity {
+    let xorg = sauron::foreign::Activity {
         user: "root".into(),
         uid: 0,
         pid: 3049762,
         tty: "tty7".into(),
         command: "/usr/lib/xorg/Xorg -core :0 vt7".into(),
-        reason: beaucold::foreign::Reason::Terminal,
+        reason: sauron::foreign::Reason::Terminal,
         maybe_normal: Some("the desktop's display server"),
     };
     let _ = app.update(Msg::Foreign(xorg));
@@ -446,7 +446,7 @@ fn a_login_already_over_still_alerts_once() {
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
     app.c.auto_alert_modal = false;
     app.user_name = "me".into();
-    let login = beaucold::logins::Login {
+    let login = sauron::logins::Login {
         user: "bocal".into(),
         line: "pts/0".into(),
         host: "10.23.1.3".into(),
@@ -464,7 +464,7 @@ fn a_login_already_over_still_alerts_once() {
     ));
     assert_eq!(app.unseen, before + 1);
     // A login from somewhere else is its own alert.
-    let other = beaucold::logins::Login {
+    let other = sauron::logins::Login {
         host: "10.23.1.9".into(),
         ..login
     };
@@ -778,7 +778,7 @@ fn gocryptfs_status_tracks_missing_outdated_and_available_updates() {
 fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords() {
     use aes_gcm::aead::{Aead, KeyInit, Payload};
     use aes_gcm::{Aes256Gcm, Nonce};
-    use beaucold::phone::Event;
+    use sauron::phone::Event;
     use sha2::{Digest, Sha256};
 
     let home = std::env::temp_dir().join(format!(
@@ -847,7 +847,7 @@ fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords()
     let run_id = app.phone.as_ref().expect("phone pairing started").id;
     assert_eq!(
         app.phone.as_ref().unwrap().stage,
-        beaucold::phone::Stage::Preparing
+        sauron::phone::Stage::Preparing
     );
     assert!(app.error.is_empty());
 
@@ -868,13 +868,10 @@ fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords()
         run_id,
         Event::Qr("FIDO:/1234567890".into()),
     ));
-    assert_eq!(
-        app.phone.as_ref().unwrap().stage,
-        beaucold::phone::Stage::Qr
-    );
+    assert_eq!(app.phone.as_ref().unwrap().stage, sauron::phone::Stage::Qr);
     let _ = app.update(Msg::PhoneEvent(
         run_id,
-        Event::Stage(beaucold::phone::Stage::Connecting),
+        Event::Stage(sauron::phone::Stage::Connecting),
     ));
     let _ = app.update(Msg::PhoneEvent(
         run_id,
@@ -883,7 +880,7 @@ fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords()
     assert!(app.phone.as_ref().unwrap().qr.is_some());
     assert_eq!(
         app.phone.as_ref().unwrap().stage,
-        beaucold::phone::Stage::Connecting
+        sauron::phone::Stage::Connecting
     );
     assert_eq!(
         app.phone.as_ref().unwrap().status,
@@ -924,14 +921,14 @@ fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords()
     let mut bind_hash = Sha256::new();
     bind_hash.update(Sha256::digest(b"conf-v1"));
     let binding = format!("{:x}", bind_hash.finalize());
-    let mut aad = b"beaucold-phone 1".to_vec();
+    let mut aad = b"sauron-phone 1".to_vec();
     for part in [cred.as_slice(), salt.as_slice(), binding.as_bytes()] {
         aad.extend_from_slice(&(part.len() as u64).to_be_bytes());
         aad.extend_from_slice(part);
     }
     let mut key = [0u8; 32];
     hkdf::Hkdf::<Sha256>::new(Some(&salt), &secret)
-        .expand(b"beaucold phone unlock v1", &mut key)
+        .expand(b"sauron phone unlock v1", &mut key)
         .unwrap();
     let sealed = Aes256Gcm::new_from_slice(&key)
         .unwrap()
@@ -945,7 +942,7 @@ fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords()
         .unwrap();
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     let record = format!(
-        "beaucold-phone 1\ncredential {}\nsalt {}\nbinding {}\nnonce {}\npassword {}\n",
+        "sauron-phone 1\ncredential {}\nsalt {}\nbinding {}\nnonce {}\npassword {}\n",
         hex(cred),
         hex(&salt),
         binding,
@@ -1056,7 +1053,7 @@ fn vault_split_inspector_tracks_selection_unlock_method_and_quick_actions() {
 
 #[test]
 fn share_vault_encryption_requires_active_vault_and_blocks_accept_while_locked() {
-    use beaucold::share::{ShareEvent, TransferDirection, TransferState};
+    use sauron::share::{ShareEvent, TransferDirection, TransferState};
     use std::net::{IpAddr, Ipv4Addr};
 
     let home = std::env::temp_dir().join(format!(
@@ -1079,11 +1076,11 @@ fn share_vault_encryption_requires_active_vault_and_blocks_accept_while_locked()
     app.count = Ok(1);
     assert!(app.share_vault_enabled());
 
-    // Enabling Vault encryption when ~/BeauCold-Share isn't enrolled yet opens the enrollment modal.
+    // Enabling Vault encryption when ~/Sauron-Share isn't enrolled yet opens the enrollment modal.
     let _ = app.update(Msg::ShareToggleVaultEncrypt(true));
     assert!(matches!(
         &app.modal,
-        Some(Modal::ShareVaultEnroll(p)) if p == &home.join("BeauCold-Share")
+        Some(Modal::ShareVaultEnroll(p)) if p == &home.join("Sauron-Share")
     ));
     let _ = app.update(Msg::Close);
 
@@ -1116,7 +1113,7 @@ fn share_vault_encryption_requires_active_vault_and_blocks_accept_while_locked()
 
 #[test]
 fn home_share_card_tracks_send_receive_progress_and_completion() {
-    use beaucold::share::{ShareEvent, TransferDirection, TransferState};
+    use sauron::share::{ShareEvent, TransferDirection, TransferState};
     use std::net::{IpAddr, Ipv4Addr};
 
     let home = std::env::temp_dir().join(format!(
@@ -1196,7 +1193,7 @@ fn home_share_card_tracks_send_receive_progress_and_completion() {
 #[test]
 fn logtime_view_renders_clean_cards_and_home_summary() {
     let home = std::env::temp_dir().join(format!(
-        "beaucold-logtime-ui-{}",
+        "sauron-logtime-ui-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap()
     ));
     std::fs::create_dir_all(&home).unwrap();
@@ -1223,7 +1220,7 @@ fn logtime_view_renders_clean_cards_and_home_summary() {
 #[test]
 fn discord_modal_opens_copies_link_and_closes() {
     let home = std::env::temp_dir().join(format!(
-        "beaucold-discord-ui-{}",
+        "sauron-discord-ui-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap()
     ));
     std::fs::create_dir_all(&home).unwrap();
@@ -1250,7 +1247,7 @@ fn discord_modal_opens_copies_link_and_closes() {
 #[test]
 fn logtime_first_time_setup_wizard_steps_and_persists() {
     let home = std::env::temp_dir().join(format!(
-        "beaucold-logtime-setup-{}",
+        "sauron-logtime-setup-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap()
     ));
     std::fs::create_dir_all(&home).unwrap();
@@ -1313,7 +1310,7 @@ fn logtime_first_time_setup_wizard_steps_and_persists() {
 #[test]
 fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
     let home = std::env::temp_dir().join(format!(
-        "beaucold-update-banner-{}",
+        "sauron-update-banner-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap()
     ));
     std::fs::create_dir_all(&home).unwrap();
@@ -1321,7 +1318,7 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
     let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
 
     // 1. Release WITHOUT a banner on R2 -> `update_banner` is None (uses dynamic version hero).
-    let no_banner = beaucold::updates::Release {
+    let no_banner = sauron::updates::Release {
         build: 40,
         commit: "a".repeat(40),
         version: "0.6.7-alpha".into(),
@@ -1341,7 +1338,7 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
         ::image::ImageFormat::Png,
     )
     .unwrap();
-    let with_banner = beaucold::updates::Release {
+    let with_banner = sauron::updates::Release {
         build: 41,
         commit: "b".repeat(40),
         version: "0.6.8-alpha".into(),
@@ -1358,11 +1355,11 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
 
 #[test]
 fn share_manual_lookup_banner_clears_on_discovery_or_timeout_error() {
-    use beaucold::share::{PeerInfo, PeerLookupStatus, ShareEvent};
+    use sauron::share::{PeerInfo, PeerLookupStatus, ShareEvent};
     use std::net::{IpAddr, Ipv4Addr};
 
     let home = std::env::temp_dir().join(format!(
-        "beaucold-share-lookup-{}",
+        "sauron-share-lookup-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap()
     ));
     std::fs::create_dir_all(&home).unwrap();
@@ -1391,12 +1388,12 @@ fn share_manual_lookup_banner_clears_on_discovery_or_timeout_error() {
         .share
         .banner
         .as_ref()
-        .is_some_and(|(m, err)| !err && m.contains("Looking for BeauCold on c1r6p2")));
+        .is_some_and(|(m, err)| !err && m.contains("Looking for Sauron on c1r6p2")));
 
     // Drain commands up to AddPeerHost("c1r6p2").
     let mut saw_add = false;
     while let Ok(cmd) = cmd_rx.try_recv() {
-        if matches!(cmd, beaucold::share::ShareCmd::AddPeerHost(ref h) if h == "c1r6p2") {
+        if matches!(cmd, sauron::share::ShareCmd::AddPeerHost(ref h) if h == "c1r6p2") {
             saw_add = true;
         }
     }

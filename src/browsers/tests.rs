@@ -27,7 +27,7 @@ fn knows_profiles_and_cache_patterns() {
 }
 
 #[test]
-fn launchers_go_through_beaucold_and_keep_their_arguments() {
+fn launchers_go_through_sauron_and_keep_their_arguments() {
     let system = "[Desktop Entry]\nName=Firefox\nExec=firefox %u\nDBusActivatable=true\n\n[Desktop Action new-window]\nExec=firefox --new-window %u\n";
     let text = launcher_through(system, Path::new("/home/u/bin/beau cold"), "firefox");
     assert!(
@@ -36,7 +36,7 @@ fn launchers_go_through_beaucold_and_keep_their_arguments() {
     );
     assert!(text.contains("--browser firefox --program firefox --new-window %u"));
     assert!(!text.contains("DBusActivatable"));
-    assert!(text.starts_with("[Desktop Entry]\nX-BeauCold-Launcher=true\n"));
+    assert!(text.starts_with("[Desktop Entry]\nX-Sauron-Launcher=true\n"));
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn protected_browsers_get_entries_and_lose_them_again() {
     let home = std::env::temp_dir().join(format!("bc-launchers-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
     let apps = home.join(".local/share/applications");
-    let program = Path::new("/opt/beaucold");
+    let program = Path::new("/opt/sauron");
     sync_launchers(&home, program, |b| b.id == browser.id);
     let name = browser
         .launchers
@@ -58,7 +58,7 @@ fn protected_browsers_get_entries_and_lose_them_again() {
     assert!(text.contains(&format!("--browser {}", browser.id)) && text.contains(OURS));
     // The person's own entry is never touched.
     fs::write(apps.join("mine.desktop"), "[Desktop Entry]\n").unwrap();
-    // No longer protected: BeauCold's entry goes.
+    // No longer protected: Sauron's entry goes.
     sync_launchers(&home, program, |_| false);
     assert!(!apps.join(name).exists());
     assert!(apps.join("mine.desktop").exists());
@@ -109,12 +109,12 @@ fn a_browser_installed_at_home_is_wrapped_in_place_and_put_back_exactly() {
         format!("{}/run_zen.sh", home.display())
     );
 
-    let program = Path::new("/opt/beaucold");
+    let program = Path::new("/opt/sauron");
     sync_launchers(&home, program, |b| b.id == "zen");
     let wrapped = fs::read_to_string(apps.join("zen-browser.desktop")).unwrap();
     assert!(
         wrapped.contains(&format!(
-            "Exec=\"/opt/beaucold\" --browser zen --program {}/run_zen.sh --new-window %u",
+            "Exec=\"/opt/sauron\" --browser zen --program {}/run_zen.sh --new-window %u",
             home.display()
         )),
         "{wrapped}"
@@ -133,7 +133,7 @@ fn a_browser_installed_at_home_is_wrapped_in_place_and_put_back_exactly() {
     assert!(programs.contains(&format!("{}/zen/zen", home.display())));
     let refused = zen.launch(&home, &["--program".into(), "/bin/sh".into()]);
     assert!(refused.unwrap_err().contains("isn't one of its programs"));
-    // Still the browser's own program, not BeauCold.
+    // Still the browser's own program, not Sauron.
     assert_eq!(
         zen.program(&home).unwrap(),
         format!("{}/run_zen.sh", home.display())
@@ -169,12 +169,12 @@ fn only_the_browsers_entries_are_wrapped_not_others_starting_with_env() {
     fs::create_dir_all(&apps).unwrap();
     let zen = "[Desktop Entry]\nName=Zen\nExec=env MOZ_X=1 /opt/zen/zen %u\n";
     let tool = "[Desktop Entry]\nName=Tool\nExec=env GTK_THEME=dark tool\n";
-    // The marker merely mentioned in a comment doesn't make it BeauCold's.
+    // The marker merely mentioned in a comment doesn't make it Sauron's.
     let notes = format!("[Desktop Entry]\nName=Notes\n# {OURS}\nExec=gedit\n");
     fs::write(apps.join("zen-browser.desktop"), zen).unwrap();
     fs::write(apps.join("tool.desktop"), tool).unwrap();
     fs::write(apps.join("notes.desktop"), &notes).unwrap();
-    sync_launchers(&home, Path::new("/opt/beaucold"), |b| b.id == "zen");
+    sync_launchers(&home, Path::new("/opt/sauron"), |b| b.id == "zen");
     let wrapped = fs::read_to_string(apps.join("zen-browser.desktop")).unwrap();
     assert!(wrapped.contains("--browser zen"), "{wrapped}");
     assert_eq!(fs::read_to_string(apps.join("tool.desktop")).unwrap(), tool);
@@ -182,7 +182,7 @@ fn only_the_browsers_entries_are_wrapped_not_others_starting_with_env() {
         fs::read_to_string(apps.join("notes.desktop")).unwrap(),
         notes
     );
-    sync_launchers(&home, Path::new("/opt/beaucold"), |_| false);
+    sync_launchers(&home, Path::new("/opt/sauron"), |_| false);
     assert_eq!(
         fs::read_to_string(apps.join("zen-browser.desktop")).unwrap(),
         zen

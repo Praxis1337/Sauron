@@ -1,6 +1,6 @@
 use super::{off_runtime, App, Guide, Modal, Msg};
-use beaucold::{config::Config, net_watch::Watch, procs::Scan};
 use iced::Subscription;
+use sauron::{config::Config, net_watch::Watch, procs::Scan};
 use std::{path::PathBuf, time::Duration};
 
 impl App {
@@ -19,7 +19,7 @@ impl App {
             Subscription::batch(
                 self.open_dirs
                     .iter()
-                    .filter(|d| beaucold::browsers::for_profile(&self.p.home_dir, d).is_some())
+                    .filter(|d| sauron::browsers::for_profile(&self.p.home_dir, d).is_some())
                     .cloned()
                     .map(browser_watch),
             ),
@@ -38,13 +38,13 @@ impl App {
             },
             // Unencrypted backups: a reminder at most once a day.
             iced::time::every(Duration::from_secs(3600)).map(|_| Msg::BackupReminder),
-            // Another launch of BeauCold asking this copy to show itself. The
+            // Another launch of Sauron asking this copy to show itself. The
             // wait never ends on its own, so it runs on its own thread: on
             // Tokio's blocking pool it would hold up quitting forever.
             Subscription::run(|| {
                 iced::futures::stream::unfold((), |()| async {
-                    use beaucold::instance::Request;
-                    match off_runtime("other copies", beaucold::instance::wait_for_request).await {
+                    use sauron::instance::Request;
+                    match off_runtime("other copies", sauron::instance::wait_for_request).await {
                         Ok(Some(Request::Show)) => Some((Msg::ShowWindow, ())),
                         Ok(Some(Request::Browser(id, args))) => {
                             Some((Msg::OpenBrowser(id, args), ()))
@@ -70,10 +70,7 @@ impl App {
                     ("screen-sharing programs", self.process_generation),
                     |&(_, generation)| {
                         iced::futures::stream::unfold(
-                            (
-                                beaucold::procs::Scanner::default(),
-                                None::<Result<Scan, ()>>,
-                            ),
+                            (sauron::procs::Scanner::default(), None::<Result<Scan, ()>>),
                             move |(mut scanner, mut last)| async move {
                                 loop {
                                     let joined = tokio::task::spawn_blocking(move || {
@@ -181,7 +178,7 @@ fn share_watch() -> Subscription<Msg> {
     use iced::futures::SinkExt;
     Subscription::run(|| {
         iced::stream::channel(64, async move |mut output| {
-            let (cmd_tx, mut ev_rx) = beaucold::share::spawn_service(beaucold::share::DEFAULT_PORT);
+            let (cmd_tx, mut ev_rx) = sauron::share::spawn_service(sauron::share::DEFAULT_PORT);
             let _ = output
                 .send(Msg::ShareService(std::sync::Arc::new(cmd_tx)))
                 .await;
@@ -204,7 +201,7 @@ fn logtime_watch(data_dir: PathBuf, user: String) -> Subscription<Msg> {
             iced::stream::channel(32, async move |mut output| {
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
                 let _watcher =
-                    beaucold::logtime::watcher::watch(data_dir, user, move |snap, handle| {
+                    sauron::logtime::watcher::watch(data_dir, user, move |snap, handle| {
                         let _ = tx.send((snap, handle));
                     })
                     .ok();
@@ -231,8 +228,8 @@ fn logtime_watch(data_dir: PathBuf, user: String) -> Subscription<Msg> {
 /// the D-Bus watcher (screenshots GNOME takes for a program) as a task. Both
 /// stop when the subscription ends (setting or monitoring turned off).
 fn screenshot_watch(home: PathBuf) -> Subscription<Msg> {
-    use beaucold::screenshots::{self, Event};
     use iced::futures::SinkExt;
+    use sauron::screenshots::{self, Event};
     /// Stops the D-Bus task with the subscription.
     struct AbortOnDrop(tokio::task::JoinHandle<()>);
     impl Drop for AbortOnDrop {
@@ -342,7 +339,7 @@ fn device_watch() -> Subscription<Msg> {
     Subscription::run(|| {
         iced::stream::channel(64, async move |mut output| {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            let _watcher = beaucold::devices::watch(move |event| {
+            let _watcher = sauron::devices::watch(move |event| {
                 let _ = tx.send(event);
             });
             loop {
@@ -395,7 +392,7 @@ fn foreign_watch() -> Subscription<Msg> {
     Subscription::run(|| {
         iced::stream::channel(64, async move |mut output| {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            let _watcher = beaucold::foreign::watch(move |activity| {
+            let _watcher = sauron::foreign::watch(move |activity| {
                 let _ = tx.send(activity);
             })
             .ok();
@@ -413,13 +410,13 @@ fn foreign_watch() -> Subscription<Msg> {
 
 /// One request to the phone, run on its own thread: its progress and result
 /// come back as [`Msg::PhoneEvent`].
-fn phone_watch(id: u64, job: beaucold::phone::Job) -> Subscription<Msg> {
+fn phone_watch(id: u64, job: sauron::phone::Job) -> Subscription<Msg> {
     use iced::futures::SinkExt;
     Subscription::run_with(Keyed(("phone", id), job), |keyed| {
         let (id, job) = (keyed.0 .1, keyed.1.clone());
         iced::stream::channel(16, async move |mut out| {
             let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
-            beaucold::phone::start(job, move |event| {
+            sauron::phone::start(job, move |event| {
                 let _ = send.send(event);
             });
             while let Some(event) = events.recv().await {
@@ -434,13 +431,13 @@ fn phone_watch(id: u64, job: beaucold::phone::Job) -> Subscription<Msg> {
 /// their processes.
 pub(super) fn running_browsers(
     home: &std::path::Path,
-    browsers: &[&'static beaucold::browsers::Browser],
+    browsers: &[&'static sauron::browsers::Browser],
 ) -> Vec<(&'static str, Vec<u32>)> {
     browsers
         .iter()
         .filter_map(|b| {
             let pids =
-                beaucold::browsers::users_of(std::path::Path::new("/proc"), &b.profile_dir(home));
+                sauron::browsers::users_of(std::path::Path::new("/proc"), &b.profile_dir(home));
             (!pids.is_empty()).then_some((b.id, pids))
         })
         .collect()
@@ -456,7 +453,7 @@ pub(super) fn browser_watch(profile: PathBuf) -> Subscription<Msg> {
                 loop {
                     let checked = profile.clone();
                     if let Ok(running) = off_runtime("browser watch", move || {
-                        !beaucold::browsers::users_of(std::path::Path::new("/proc"), &checked)
+                        !sauron::browsers::users_of(std::path::Path::new("/proc"), &checked)
                             .is_empty()
                     })
                     .await
@@ -480,7 +477,7 @@ fn login_watch(user: String) -> Subscription<Msg> {
         let user = user.clone();
         iced::stream::channel(16, async move |mut output| {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            let _watcher = beaucold::logins::watch(user, move |login| {
+            let _watcher = sauron::logins::watch(user, move |login| {
                 let _ = tx.send(login);
             })
             .ok();

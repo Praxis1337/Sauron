@@ -6,7 +6,7 @@
 //!
 //! 1. **Campus `42-lock` (`/run/42-lock/seat0.json`)**: Primary source of lock
 //!    intervals on 42/1337 posts, matching the school lock supervisor's exact
-//!    timestamps even if BeauCold started mid-session.
+//!    timestamps even if Sauron started mid-session.
 //! 2. **Logind & D-Bus fallback**: Uses `loginctl` session metadata and
 //!    `org.gnome.ScreenSaver` when `seat0.json` is absent.
 //! 3. **Multi-machine logout recovery**: Combines `SIGTERM`/`SIGHUP` graceful
@@ -25,7 +25,7 @@ mod tests;
 
 use std::path::PathBuf;
 
-/// Subdirectory under `AppPaths::data_dir` (`~/.local/share/beaucold/logtime`).
+/// Subdirectory under `AppPaths::data_dir` (`~/.local/share/sauron/logtime`).
 pub const DIR_NAME: &str = "logtime";
 
 /// Heartbeat interval while unlocked (`fsync`'d to `$HOME`).
@@ -73,7 +73,7 @@ impl Source {
 /// How a session's `logout_at` timestamp was recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogoutKind {
-    /// BeauCold caught session shutdown (`SIGTERM`/`SIGHUP` or Quit) before `$HOME` unmounted.
+    /// Sauron caught session shutdown (`SIGTERM`/`SIGHUP` or Quit) before `$HOME` unmounted.
     Graceful,
     /// Recovered on the same host from `/var/log/wtmp` (`DEAD_PROCESS` or `BOOT_TIME`).
     Wtmp,
@@ -195,9 +195,9 @@ pub struct DayBreakdown {
 pub enum DayStatus {
     /// Today (currently active day, highlighted in accent).
     Today,
-    /// Past day where BeauCold recorded session activity.
+    /// Past day where Sauron recorded session activity.
     Counted,
-    /// Past day where BeauCold had no recorded session (app wasn't active that day).
+    /// Past day where Sauron had no recorded session (app wasn't active that day).
     Untracked,
     /// Future day later in this week (`day > today`).
     #[default]

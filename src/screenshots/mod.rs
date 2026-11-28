@@ -1,7 +1,7 @@
 //! Notice programs taking pictures of the screen on X11.
 //!
 //! X11 has no way to refuse a screenshot: any program on the display may ask
-//! the X server for the screen's contents. What BeauCold can do is notice
+//! the X server for the screen's contents. What Sauron can do is notice
 //! every such request as it happens. The X server's RECORD extension shows
 //! the requests other programs send; a screenshot is a `GetImage` (or the
 //! faster MIT-SHM `ShmGetImage`) of the whole screen, the root window, or of

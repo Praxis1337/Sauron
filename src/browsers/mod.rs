@@ -17,7 +17,7 @@ use std::{
 
 #[derive(Debug)]
 pub struct Browser {
-    /// Short name, also used on the command line (`beaucold --browser chrome`).
+    /// Short name, also used on the command line (`sauron --browser chrome`).
     pub id: &'static str,
     pub name: &'static str,
     /// The profile folder, relative to the home folder.

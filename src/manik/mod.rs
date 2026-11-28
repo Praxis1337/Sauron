@@ -1,10 +1,10 @@
-//! The detailed log (`index.dat`): every event BeauCold records, in full,
+//! The detailed log (`index.dat`): every event Sauron records, in full,
 //! encrypted, with any removed or changed entry detectable.
 //!
 //! Each line is one record. Its text is public bookkeeping (a number, the
 //! fingerprint of the line before it) plus the entry itself encrypted with
 //! AES-256 in counter mode, and an HMAC-SHA-256 tag over all of it
-//! (encrypt-then-MAC). The key is 32 random bytes kept in BeauCold's own
+//! (encrypt-then-MAC). The key is 32 random bytes kept in Sauron's own
 //! keyring, never on disk, so a copy of the file (a server backup of the
 //! home folder, say) is unreadable and can't be edited without it showing.
 //!
@@ -17,7 +17,7 @@
 //!
 //! What it can't do: someone who can read your keyring while you're signed
 //! in (root, or a program running as you) has the key and could rewrite the
-//! whole log; and deleting every file loses it. BeauCold says so when the
+//! whole log; and deleting every file loses it. Sauron says so when the
 //! log it created is missing.
 
 mod crypto;

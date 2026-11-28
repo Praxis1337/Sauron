@@ -1,4 +1,4 @@
-# Face unlock models. Read by src/face/models.rs (built into BeauCold) and by
+# Face unlock models. Read by src/face/models.rs (built into Sauron) and by
 # .github/workflows/publish.yml (mirrors them to R2 at models/<sha256>/<file>).
 # Columns, tab-separated: file, SHA-256, size in bytes, origin (OpenCV model zoo, pinned commit).
 face_detection_yunet_2023mar.onnx	8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4	232589	https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/face_detection_yunet_2023mar.onnx

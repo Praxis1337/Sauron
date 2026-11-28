@@ -15,11 +15,6 @@ use crate::{
         Colors,
     },
 };
-use beaucold::{
-    cli::Tab,
-    config::{SecurityPreset, ThemeMode},
-    vault::{self, Mode},
-};
 use iced::{
     alignment,
     font::Weight,
@@ -29,6 +24,11 @@ use iced::{
         text_input, Column, Row, Space,
     },
     Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+};
+use sauron::{
+    cli::Tab,
+    config::{SecurityPreset, ThemeMode},
+    vault::{self, Mode},
 };
 use std::{path::Path, path::PathBuf, time::Instant};
 
@@ -151,7 +151,7 @@ impl App {
                         Icon::Verified,
                         k.success,
                         "Requires your fingerprint, face or screen lock",
-                        "Your phone saves a BeauCold passkey and releases its secret only after you approve on the phone itself.",
+                        "Your phone saves a Sauron passkey and releases its secret only after you approve on the phone itself.",
                     ))
                     .push(self.phone_fact(
                         k,
@@ -174,7 +174,7 @@ impl App {
                         Icon::Desktop,
                         k.accent,
                         "1. Scan the QR code with your camera",
-                        "Point your phone's camera at the code BeauCold shows and tap the passkey prompt.",
+                        "Point your phone's camera at the code Sauron shows and tap the passkey prompt.",
                     ))
                     .push(self.phone_fact(
                         k,
@@ -218,7 +218,7 @@ impl App {
                 } else {
                     body = body
                         .push(label(
-                            "Enter your current folder password. BeauCold checks it against every encrypted folder, then seals it with the key your phone gives back.",
+                            "Enter your current folder password. Sauron checks it against every encrypted folder, then seals it with the key your phone gives back.",
                             12,
                             k.secondary,
                         ))
@@ -251,8 +251,8 @@ impl App {
                         k,
                         Icon::ShieldLock,
                         k.accent,
-                        "Saved as \"BeauCold\" on your phone",
-                        "If you ever turn phone unlock off in Settings, delete the BeauCold passkey from your phone's passwords too.",
+                        "Saved as \"Sauron\" on your phone",
+                        "If you ever turn phone unlock off in Settings, delete the Sauron passkey from your phone's passwords too.",
                     ))
                     .push(
                         row![
@@ -269,7 +269,7 @@ impl App {
     /// Waiting for the phone: animated QR viewfinder while scanning, then
     /// Bluetooth proximity radar and phone approval ring as the handshake moves on.
     pub(super) fn phone_panel<'a>(&self, k: Colors, run: &PhoneRun) -> El<'a> {
-        use beaucold::phone::Stage;
+        use sauron::phone::Stage;
         let in_setup = matches!(self.modal, Some(Modal::PhoneSetup(_)));
         let header = if in_setup {
             self.phone_header(k, "Phone Passkey Unlock", Some(3))

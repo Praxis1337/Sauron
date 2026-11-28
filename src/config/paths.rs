@@ -18,7 +18,11 @@ pub struct AppPaths {
     pub local_disk: PathBuf,
 }
 
-/// Folder names used before the BeauCold rename, moved on first start.
+/// Folder names used before the Sauron rename, moved on first start
+/// (preferring the most recent BeauCold folders, then older ScreenGuard ones).
+pub(super) const LEGACY_BEAUCOLD_CONFIG: &str = ".config/beaucold";
+pub(super) const LEGACY_BEAUCOLD_DATA: &str = ".local/share/beaucold";
+pub(super) const LEGACY_BEAUCOLD_FACE: &str = ".local/share/beaucold-face";
 pub(super) const LEGACY_CONFIG: &str = ".config/screenguard";
 pub(super) const LEGACY_DATA: &str = ".local/share/screenguard";
 pub(super) const LEGACY_FACE: &str = ".local/share/screenguard-face";
@@ -27,9 +31,9 @@ impl AppPaths {
     pub fn from_home(home: PathBuf) -> Self {
         Self::with_dirs(
             home.clone(),
-            home.join(".config").join("beaucold"),
-            home.join(".local").join("share").join("beaucold"),
-            home.join(".local").join("share").join("beaucold-face"),
+            home.join(".config").join("sauron"),
+            home.join(".local").join("share").join("sauron"),
+            home.join(".local").join("share").join("sauron-face"),
         )
     }
 
@@ -63,7 +67,7 @@ impl AppPaths {
         Ok(Self::from_home(home))
     }
 
-    /// Move ScreenGuard-era folders to their BeauCold names.
+    /// Move BeauCold-era and ScreenGuard-era folders to their Sauron names.
     ///
     /// Each folder is renamed within its own parent, so inodes, permissions and
     /// the vault's recorded identities are unchanged. While an encrypted folder
@@ -79,17 +83,20 @@ impl AppPaths {
         // Unknown mount state counts as busy: never move storage that may be in use.
         let busy = mountinfo.is_none_or(vault_mounted);
         let home = self.home_dir.clone();
-        let mut pick = |legacy: &str, new: PathBuf| -> PathBuf {
-            let old = home.join(legacy);
-            let old_is_dir = fs::symlink_metadata(&old)
-                .map(|m| m.is_dir())
-                .unwrap_or(false);
-            if !old_is_dir {
+        let mut pick = |candidates: &[(&str, &str)], new: PathBuf| -> PathBuf {
+            let found = candidates.iter().find_map(|&(brand, legacy)| {
+                let old = home.join(legacy);
+                let old_is_dir = fs::symlink_metadata(&old)
+                    .map(|m| m.is_dir())
+                    .unwrap_or(false);
+                old_is_dir.then_some((brand, old))
+            });
+            let Some((brand, old)) = found else {
                 return new;
-            }
+            };
             if fs::symlink_metadata(&new).is_ok() {
                 notes.push(format!(
-                    "Old ScreenGuard folder left in place: {}. BeauCold uses {}.",
+                    "Old {brand} folder left in place: {}. Sauron uses {}.",
                     old.display(),
                     new.display()
                 ));
@@ -116,14 +123,32 @@ impl AppPaths {
                 }
             }
         };
-        let config_dir = pick(LEGACY_CONFIG, self.config_dir);
-        let data_dir = pick(LEGACY_DATA, self.data_dir);
-        let face_dir = pick(LEGACY_FACE, self.face_dir);
+        let config_dir = pick(
+            &[
+                ("BeauCold", LEGACY_BEAUCOLD_CONFIG),
+                ("ScreenGuard", LEGACY_CONFIG),
+            ],
+            self.config_dir,
+        );
+        let data_dir = pick(
+            &[
+                ("BeauCold", LEGACY_BEAUCOLD_DATA),
+                ("ScreenGuard", LEGACY_DATA),
+            ],
+            self.data_dir,
+        );
+        let face_dir = pick(
+            &[
+                ("BeauCold", LEGACY_BEAUCOLD_FACE),
+                ("ScreenGuard", LEGACY_FACE),
+            ],
+            self.face_dir,
+        );
         (Self::with_dirs(home, config_dir, data_dir, face_dir), notes)
     }
 }
 
-/// True when any BeauCold gocryptfs view (tagged `sg-…`) is mounted.
+/// True when any Sauron gocryptfs view (tagged `sg-…`) is mounted.
 fn vault_mounted(mountinfo: &str) -> bool {
     mountinfo.lines().any(|line| {
         let Some((_, tail)) = line.split_once(" - ") else {

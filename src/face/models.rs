@@ -1,8 +1,8 @@
 //! The YuNet and SFace models, downloaded once and accepted only if they match
-//! the SHA-256 built into BeauCold. The hashes are part of the signed release,
+//! the SHA-256 built into Sauron. The hashes are part of the signed release,
 //! so a changed or tampered download is refused just like a tampered update.
 //!
-//! Sources, in order: BeauCold's own mirror on R2, then OpenCV's model zoo at a
+//! Sources, in order: Sauron's own mirror on R2, then OpenCV's model zoo at a
 //! pinned commit. Both are listed in `assets/face-models.tsv`, which the
 //! publish workflow also reads to keep the mirror filled.
 use super::session::Models;
@@ -17,14 +17,14 @@ const LIST: &str = include_str!("../../assets/face-models.tsv");
 pub const DETECTOR: &str = "face_detection_yunet_2023mar.onnx";
 pub const RECOGNIZER: &str = "face_recognition_sface_2021dec.onnx";
 
-/// One pinned download: BeauCold accepts only these exact bytes.
+/// One pinned download: Sauron accepts only these exact bytes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Spec {
     pub file: &'static str,
     sha256: &'static str,
     pub size: u64,
     origin: &'static str,
-    /// Folder on BeauCold's mirror (`models` or `tools`).
+    /// Folder on Sauron's mirror (`models` or `tools`).
     folder: &'static str,
 }
 

@@ -1,4 +1,4 @@
-//! Locate the system programs BeauCold runs.
+//! Locate the system programs Sauron runs.
 //!
 //! Only fixed, administrator-owned directories are searched. The user's PATH is
 //! never used, so a program planted in a writable directory cannot receive
@@ -13,7 +13,7 @@ const SYSTEM_DIRS: &[&str] = &[
     "/run/current-system/sw/bin",
 ];
 
-/// The search path given to every program BeauCold starts. Programs such
+/// The search path given to every program Sauron starts. Programs such
 /// as tar (which runs gzip), gocryptfs (fusermount) and xdg-open start other
 /// programs by name, so they must not look in the person's own folders either.
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin";
@@ -157,9 +157,9 @@ mod tests {
     fn finds_system_programs_and_falls_back_to_usr_bin() {
         assert!(path("sh").is_file());
         assert_eq!(
-            path("beaucold-no-such-tool"),
-            PathBuf::from("/usr/bin/beaucold-no-such-tool")
+            path("sauron-no-such-tool"),
+            PathBuf::from("/usr/bin/sauron-no-such-tool")
         );
-        assert!(first(&["beaucold-no-such-tool", "sh"]).ends_with("sh"));
+        assert!(first(&["sauron-no-such-tool", "sh"]).ends_with("sh"));
     }
 }

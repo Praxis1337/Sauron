@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use beaucold::config::Config;
-use beaucold::net_watch::Watch;
+use sauron::config::Config;
+use sauron::net_watch::Watch;
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 

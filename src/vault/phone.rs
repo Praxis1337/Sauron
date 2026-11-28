@@ -12,7 +12,7 @@ use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 
 const FILE: &str = "phone-key";
-const HEADER: &str = "beaucold-phone 1";
+const HEADER: &str = "sauron-phone 1";
 
 /// Shown when the record no longer matches the folders.
 pub const STALE: &str = "Your folder password or folders changed since phone unlock was set up. Use your password, then set up your phone again in Settings.";
@@ -140,7 +140,7 @@ pub fn new_salt() -> Result<[u8; 32]> {
 fn cipher(secret: &[u8; 32], salt: &[u8; 32]) -> Aes256Gcm {
     let mut key = Zeroizing::new([0u8; 32]);
     hkdf::Hkdf::<Sha256>::new(Some(salt), secret)
-        .expand(b"beaucold phone unlock v1", key.as_mut())
+        .expand(b"sauron phone unlock v1", key.as_mut())
         .expect("32 bytes is a valid HKDF-SHA256 length");
     Aes256Gcm::new_from_slice(key.as_ref()).expect("a 32-byte key")
 }
@@ -217,7 +217,7 @@ pub fn password(p: &AppPaths, secret: &[u8; 32]) -> Result<Zeroizing<String>> {
         )
         .map(Zeroizing::new)
         .map_err(|_| {
-            "That isn't the phone set up for BeauCold, or its passkey changed. Use your password, then set up your phone again.".to_string()
+            "That isn't the phone set up for Sauron, or its passkey changed. Use your password, then set up your phone again.".to_string()
         })?;
     String::from_utf8(plain.to_vec())
         .map(Zeroizing::new)

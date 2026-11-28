@@ -43,7 +43,7 @@ pub struct Offer {
 }
 
 /// Deterministic 16-byte identifier for a file/folder batch so an interrupted
-/// transfer can locate and verify its `.beaucold-part-*` staging folder on retry.
+/// transfer can locate and verify its `.sauron-part-*` staging folder on retry.
 pub fn compute_resume_id(
     sender_host: &str,
     display_name: &str,
@@ -51,7 +51,7 @@ pub fn compute_resume_id(
     total_bytes: u64,
 ) -> [u8; 16] {
     let mut h = Sha256::new();
-    h.update(b"beaucold-share-resume-v1");
+    h.update(b"sauron-share-resume-v1");
     h.update((sender_host.len() as u32).to_be_bytes());
     h.update(sender_host.as_bytes());
     h.update((display_name.len() as u32).to_be_bytes());

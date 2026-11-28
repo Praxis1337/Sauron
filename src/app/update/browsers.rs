@@ -4,13 +4,13 @@ use super::super::{
     running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
     PhoneStep, Setup, Switch, UnlockHow,
 };
-use beaucold::{
+use iced::Task;
+use sauron::{
     cli::Tab,
     config::ThemeMode,
     procs::Sharer,
     vault::{self, Mode, VaultOutcome},
 };
-use iced::Task;
 use std::{
     collections::BTreeSet,
     path::PathBuf,
@@ -39,7 +39,7 @@ impl App {
                 }
             }
             Msg::OpenBrowser(id, args) => {
-                let Some(browser) = beaucold::browsers::BROWSERS.iter().find(|b| b.id == id) else {
+                let Some(browser) = sauron::browsers::BROWSERS.iter().find(|b| b.id == id) else {
                     return Task::none();
                 };
                 self.refresh_vault();
@@ -73,7 +73,7 @@ impl App {
                 ]);
             }
             Msg::CloseUsers => {
-                beaucold::browsers::close(&std::mem::take(&mut self.close_pids));
+                sauron::browsers::close(&std::mem::take(&mut self.close_pids));
                 self.error = "Closing them… Press Lock again in a moment.".into();
             }
             Msg::BrowserClosed(path) => {
@@ -98,7 +98,7 @@ impl App {
             Msg::BrowserLocked(_, Err(e)) if e == vault::STILL_OPEN => self.refresh_vault(),
             Msg::BrowserLocked(path, result) => {
                 self.refresh_vault();
-                let name = beaucold::browsers::for_profile(&self.p.home_dir, &path)
+                let name = sauron::browsers::for_profile(&self.p.home_dir, &path)
                     .map_or("The browser", |b| b.name);
                 let note = match result {
                     Ok(()) => {
@@ -189,7 +189,7 @@ impl App {
                 // moment are asked to close.
                 let picked: Vec<_> = self.guide_browsers().collect();
                 for (_, pids) in running_browsers(&self.p.home_dir, &picked) {
-                    beaucold::browsers::close(&pids);
+                    sauron::browsers::close(&pids);
                 }
                 self.error = "Closing them…".into();
                 return self.guide_recheck();

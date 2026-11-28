@@ -144,7 +144,7 @@ fn unit_reports_like_the_shell_monitor() {
     ];
     fs::write(&tcp, format!("{header}{}\n", rows.join("\n"))).unwrap();
     fs::write(&tcp6, header).unwrap();
-    fs::write(&log, "old line before BeauCold started: viewer\n").unwrap();
+    fs::write(&log, "old line before Sauron started: viewer\n").unwrap();
     let cfg = Config::default();
     let mut watch = Watch::default();
     let t0 = Instant::now();
@@ -167,7 +167,7 @@ fn unit_reports_like_the_shell_monitor() {
     fs::write(&tcp, header).unwrap();
     fs::write(
         &log,
-        "old line before BeauCold started: viewer\n\
+        "old line before Sauron started: viewer\n\
          22/11 authentication failed for 10.23.1.3\n\
          22/11 Client 10.23.1.3 gone\n\
          22/11 unrelated line\n",

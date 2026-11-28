@@ -15,11 +15,6 @@ use crate::{
         Colors,
     },
 };
-use beaucold::{
-    cli::Tab,
-    config::{SecurityPreset, ThemeMode},
-    vault::{self, Mode},
-};
 use iced::{
     alignment,
     font::Weight,
@@ -29,6 +24,11 @@ use iced::{
         text_input, Column, Row, Space,
     },
     Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+};
+use sauron::{
+    cli::Tab,
+    config::{SecurityPreset, ThemeMode},
+    vault::{self, Mode},
 };
 use std::{path::Path, path::PathBuf, time::Instant};
 
@@ -185,9 +185,9 @@ impl App {
             },
             ..Default::default()
         });
-        let version = beaucold::updates::installed().to_uppercase();
+        let version = sauron::updates::installed().to_uppercase();
         let lines = column![
-            text(format!("BEAUCOLD {version}"))
+            text(format!("SAURON {version}"))
                 .size(13)
                 .font(sans)
                 .color(Color::from_rgba8(190, 172, 150, kicker)),

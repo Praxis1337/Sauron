@@ -22,12 +22,12 @@ use crate::{
     layers::Layers,
     theme::{pad, rail, Colors},
 };
-use beaucold::cli::Tab;
 use iced::{
     alignment,
     widget::{column, container, mouse_area, row, scrollable, Space},
     Element, Length, Theme,
 };
+use sauron::cli::Tab;
 use widgets::{ease_in_out, ease_out, since, switch_value};
 
 pub(super) type El<'a> = Element<'a, Msg>;

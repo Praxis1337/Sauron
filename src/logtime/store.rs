@@ -1,4 +1,4 @@
-//! `fsync`-hardened session journal & calibration log in `~/.local/share/beaucold/logtime/`.
+//! `fsync`-hardened session journal & calibration log in `~/.local/share/sauron/logtime/`.
 //!
 //! Layout:
 //! - `open/<host>-<session>.tsv`: live checkpoint of a currently open session (`0600`),
@@ -99,7 +99,7 @@ impl Store {
                 let _ = fs::remove_file(&path);
                 continue;
             };
-            // If BeauCold restarted inside the exact same ongoing desktop session,
+            // If Sauron restarted inside the exact same ongoing desktop session,
             // keep it open so `Watcher` resumes seamlessly without a fake logout!
             if rec.host == current_host && rec.session == current_session && rec.logout_at.is_none()
             {
@@ -121,7 +121,7 @@ impl Store {
         closed_now
     }
 
-    /// Load an already-open checkpoint if BeauCold restarted mid-session on the same post.
+    /// Load an already-open checkpoint if Sauron restarted mid-session on the same post.
     pub fn load_resumable(&self, host: &str, session: &str) -> Option<SessionRecord> {
         let path = self.open_dir.join(format!("{host}-{session}.tsv"));
         let meta = fs::symlink_metadata(&path).ok()?;

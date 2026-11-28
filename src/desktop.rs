@@ -1,10 +1,10 @@
-//! BeauCold's icon in GNOME's Files app.
+//! Sauron's icon in GNOME's Files app.
 //!
 //! A Linux program file carries no icon, so Files shows a generic one for
 //! it. GNOME accepts a per-file icon instead: a note in this account's file
 //! metadata saying which picture to show for a path. It is only a display
 //! hint, kept for this account alone, and a new program file (after an
-//! update, a rebuild or a copy) starts without it. So BeauCold sets it on its
+//! update, a rebuild or a copy) starts without it. So Sauron sets it on its
 //! own program file each time it starts, pointing at its icon, which it puts
 //! in this account's icon folder from the copy built into the program.
 use std::{
@@ -15,11 +15,11 @@ use std::{
 };
 
 /// The 512 px icon, built into the program.
-const ICON: &[u8] = include_bytes!("../assets/beaucold.png");
+const ICON: &[u8] = include_bytes!("../assets/sauron.png");
 
 /// Where the icon goes: this account's icon theme, where launchers find it too.
 pub fn icon_path(home: &Path) -> PathBuf {
-    home.join(".local/share/icons/hicolor/512x512/apps/beaucold.png")
+    home.join(".local/share/icons/hicolor/512x512/apps/sauron.png")
 }
 
 /// Put the icon in place, unless the same picture is already there.
@@ -29,7 +29,7 @@ fn place_icon(path: &Path) -> std::io::Result<()> {
     }
     let folder = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
-    let temporary = folder.join(format!(".beaucold-{}.png", std::process::id()));
+    let temporary = folder.join(format!(".sauron-{}.png", std::process::id()));
     let written = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -59,7 +59,7 @@ pub fn file_uri(path: &Path) -> String {
     uri
 }
 
-/// Show BeauCold's icon for its own program file in Files. Best effort: a
+/// Show Sauron's icon for its own program file in Files. Best effort: a
 /// desktop without `gio` (not GNOME) is simply left as it is.
 pub fn show_icon_in_files(home: &Path) {
     let gio = crate::tools::path("gio");
@@ -96,8 +96,8 @@ mod tests {
     #[test]
     fn addresses_escape_everything_but_plain_characters() {
         assert_eq!(
-            file_uri(Path::new("/home/me/.local/share/icons/beaucold.png")),
-            "file:///home/me/.local/share/icons/beaucold.png"
+            file_uri(Path::new("/home/me/.local/share/icons/sauron.png")),
+            "file:///home/me/.local/share/icons/sauron.png"
         );
         assert_eq!(
             file_uri(Path::new("/home/my files/é#?.png")),

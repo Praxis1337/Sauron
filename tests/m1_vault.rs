@@ -5,8 +5,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use beaucold::config::AppPaths;
-use beaucold::vault::{self, Mode};
+use sauron::config::AppPaths;
+use sauron::vault::{self, Mode};
 use zeroize::Zeroizing;
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -120,7 +120,7 @@ fn vault_path_validation_and_add_path_boundaries() {
     fs::create_dir_all(target.join("Inner")).unwrap();
     assert!(vault::add_path(&paths, &inter_sym.join("Inner").to_string_lossy(), &[]).is_err());
 
-    // Reject ~/.config, ~/.config/beaucold, ~/.local, ~/.local/share, ~/.local/share/beaucold, vault
+    // Reject ~/.config, ~/.config/sauron, ~/.local, ~/.local/share, ~/.local/share/sauron, vault
     for reserved in [
         home.join(".config"),
         paths.config_dir.clone(),
@@ -445,7 +445,7 @@ fn roundtrip(install: bool) {
     assert_eq!(fs::read(dir.join("note")).unwrap(), b"second");
     assert_eq!(fs::read(second.join("note")).unwrap(), b"another directory");
     run(Mode::Encrypt, "").unwrap();
-    let config = beaucold::config::Config {
+    let config = sauron::config::Config {
         encrypt_dirs: vec![dir.clone(), second.clone()],
         ..Default::default()
     };
@@ -480,7 +480,7 @@ fn roundtrip(install: bool) {
     assert!(!vault::managed(&p, &dir));
     assert!(vault::managed(&p, &second));
     assert_eq!(
-        beaucold::config::Config::load(&p).unwrap().encrypt_dirs,
+        sauron::config::Config::load(&p).unwrap().encrypt_dirs,
         vec![second.clone()]
     );
     // The setup backup is deleted only with the right password, and only once.
@@ -544,7 +544,7 @@ fn face_unlock_keyring_roundtrip() {
     assert!(!face.join("face.npy").exists());
     assert_eq!(fs::metadata(face.join("enrolled")).unwrap().len(), 0);
     let vault_key = p.vault_dir.to_str().unwrap();
-    let enrolled = beaucold::face::keyring::read_profile(vault_key)
+    let enrolled = sauron::face::keyring::read_profile(vault_key)
         .unwrap()
         .to_vec();
 
@@ -570,13 +570,13 @@ fn face_unlock_keyring_roundtrip() {
     let current = p.vault_dir.to_str().unwrap().to_owned();
     let old = p.home_dir.join(".local/share/screenguard/vault");
     let old = old.to_str().unwrap();
-    let saved = beaucold::face::keyring::read(&current).unwrap();
-    beaucold::face::keyring::forget(&current).unwrap();
-    beaucold::face::keyring::store(old, &saved).unwrap();
+    let saved = sauron::face::keyring::read(&current).unwrap();
+    sauron::face::keyring::forget(&current).unwrap();
+    sauron::face::keyring::store(old, &saved).unwrap();
     assert!(vault::face::unlock_with(&p, None, &seen).unwrap().decrypted);
-    assert_eq!(*beaucold::face::keyring::read(&current).unwrap(), *saved);
+    assert_eq!(*sauron::face::keyring::read(&current).unwrap(), *saved);
     assert!(
-        beaucold::face::keyring::read(old).is_err(),
+        sauron::face::keyring::read(old).is_err(),
         "old entry removed"
     );
     lock("");
@@ -585,10 +585,10 @@ fn face_unlock_keyring_roundtrip() {
     // A different (valid) profile no longer matches the saved binding.
     let mut other = profile();
     other.swap(0, 1);
-    beaucold::face::keyring::store_profile(vault_key, &beaucold::face::npy::encode_vector(&other))
+    sauron::face::keyring::store_profile(vault_key, &sauron::face::npy::encode_vector(&other))
         .unwrap();
     assert!(vault::face::unlock_with(&p, None, &seen).is_err());
-    beaucold::face::keyring::store_profile(vault_key, &enrolled).unwrap();
+    sauron::face::keyring::store_profile(vault_key, &enrolled).unwrap();
     assert!(vault::face::unlock_with(&p, None, &seen).unwrap().decrypted);
     assert_eq!(fs::read(dir.join("document")).unwrap(), b"latest");
     lock("");
@@ -648,17 +648,17 @@ fn an_old_face_profile_moves_into_the_real_keyring() {
     let p = AppPaths::from_home(home);
     let mut v = vec![0f32; 128];
     v[5] = 1.;
-    let old = beaucold::face::npy::encode_vector(&v);
+    let old = sauron::face::npy::encode_vector(&v);
     fs::create_dir_all(&p.face_dir).unwrap();
     fs::write(p.face_dir.join("face.npy"), &old).unwrap();
     assert!(vault::face::secure_legacy_profile(&p).unwrap());
     assert!(!p.face_dir.join("face.npy").exists());
     let key = p.vault_dir.to_str().unwrap();
-    assert_eq!(*beaucold::face::keyring::read_profile(key).unwrap(), old);
+    assert_eq!(*sauron::face::keyring::read_profile(key).unwrap(), old);
     // No encrypted folders in this home: nothing to protect, no password.
     vault::face::forget_face(&p, "").unwrap();
     assert!(!vault::face::enrolled(&p));
-    assert!(beaucold::face::keyring::read_profile(key).is_err());
+    assert!(sauron::face::keyring::read_profile(key).is_err());
 }
 
 /// Inspect a keyring the way any other program could, with secret-service.
@@ -673,11 +673,11 @@ fn keyring_state(vault: &str) -> (bool, bool, usize, usize) {
             let login = ss.get_default_collection().await.unwrap();
             let mut own = None;
             for c in ss.get_all_collections().await.unwrap() {
-                if c.get_label().await.unwrap() == "BeauCold" {
+                if c.get_label().await.unwrap() == "Sauron" {
                     own = Some(c);
                 }
             }
-            let own = own.expect("BeauCold keyring exists");
+            let own = own.expect("Sauron keyring exists");
             let in_login = login
                 .search_items(std::collections::HashMap::from([("vault", vault)]))
                 .await
@@ -702,8 +702,8 @@ fn keyring_state(vault: &str) -> (bool, bool, usize, usize) {
 
 #[test]
 #[ignore = "requires a disposable GNOME Keyring session"]
-fn secrets_live_in_beaucolds_own_keyring_locked_between_uses() {
-    use beaucold::face::keyring;
+fn secrets_live_in_saurons_own_keyring_locked_between_uses() {
+    use sauron::face::keyring;
     let test_home =
         std::env::var_os("SCREENGUARD_TEST_KEYRING_HOME").expect("use disposable session");
     assert_eq!(std::env::var_os("HOME").as_ref(), Some(&test_home));
@@ -721,7 +721,7 @@ fn secrets_live_in_beaucolds_own_keyring_locked_between_uses() {
                     .await
                     .unwrap()
                     .create_item(
-                        "BeauCold directory password",
+                        "Sauron directory password",
                         std::collections::HashMap::from([
                             ("application", "ScreenGuard"),
                             ("purpose", "face-unlock"),
@@ -735,10 +735,10 @@ fn secrets_live_in_beaucolds_own_keyring_locked_between_uses() {
                     .unwrap();
             });
     }
-    // Reading moves it into BeauCold's keyring and locks that again.
+    // Reading moves it into Sauron's keyring and locks that again.
     assert_eq!(&*keyring::read(vault).unwrap(), b"binding\nold password");
     let (own_locked, login_locked, in_login, key_in_login) = keyring_state(vault);
-    assert!(own_locked, "BeauCold's keyring is locked after reading");
+    assert!(own_locked, "Sauron's keyring is locked after reading");
     assert!(!login_locked);
     assert_eq!(
         in_login, 0,
@@ -787,13 +787,13 @@ fn the_detailed_log_key_lives_in_the_real_keyring() {
         vault::log::show(&p, "").unwrap_err(),
         vault::log::NEEDS_VAULT
     );
-    let key = beaucold::face::keyring::read_log_key(p.vault_dir.to_str().unwrap()).unwrap();
+    let key = sauron::face::keyring::read_log_key(p.vault_dir.to_str().unwrap()).unwrap();
     let key: [u8; 32] = key[..].try_into().unwrap();
-    let report = beaucold::manik::read(&p.data_dir, &key);
+    let report = sauron::manik::read(&p.data_dir, &key);
     assert!(report.problems.is_empty(), "{:?}", report.problems);
     assert_eq!(report.entries.len(), 2);
     // Edited on disk: the viewer says so.
-    let file = p.data_dir.join(beaucold::manik::FILE);
+    let file = p.data_dir.join(sauron::manik::FILE);
     let text = fs::read_to_string(&file).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     let kept: String = lines
@@ -803,6 +803,6 @@ fn the_detailed_log_key_lives_in_the_real_keyring() {
         .map(|(_, l)| format!("{l}\n"))
         .collect();
     fs::write(&file, kept).unwrap();
-    let report = beaucold::manik::read(&p.data_dir, &key);
+    let report = sauron::manik::read(&p.data_dir, &key);
     assert!(!report.problems.is_empty());
 }

@@ -11,7 +11,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-/// Writes entries for one run of BeauCold.
+/// Writes entries for one run of Sauron.
 pub struct Writer {
     dir: PathBuf,
     /// The log key, to start again after the log is cleared.
@@ -102,9 +102,9 @@ impl Writer {
         let (mut seq, mut prev) = last_line(&current)
             .or_else(|| last_line(&old))
             .map_or((0, [0; 32]), |(seq, fp)| (seq + 1, fp));
-        let head_key = derive(key, b"", "beaucold manik head v1");
+        let head_key = derive(key, b"", "sauron manik head v1");
         let head = read_head(dir, &head_key).and_then(Result::ok);
-        // Lines cut off the end while BeauCold was stopped: carry on after
+        // Lines cut off the end while Sauron was stopped: carry on after
         // the last line written, so the gap shows instead of being covered
         // over by a new note of the end.
         if let Some(head) = head {
@@ -114,7 +114,7 @@ impl Writer {
             }
         }
         // Where the log should begin: as noted, so lines removed from the
-        // start while BeauCold was stopped keep showing too.
+        // start while Sauron was stopped keep showing too.
         let found = first_seq(&old).or_else(|| first_seq(&current));
         let start = head.and_then(|h| h.start).or(found).unwrap_or(seq).min(seq);
         let file_start = first_seq(&current).unwrap_or(seq);
@@ -137,9 +137,9 @@ impl Writer {
     /// Begin a run: a header line with a fresh salt, and that run's keys.
     fn start_run(&mut self) -> io::Result<()> {
         let salt = random32()?;
-        self.enc = derive(&self.key, &salt, "beaucold manik encrypt v1");
-        self.mac = derive(&self.key, &salt, "beaucold manik tag v1");
-        let header_key = derive(&self.key, b"", "beaucold manik run v1");
+        self.enc = derive(&self.key, &salt, "sauron manik encrypt v1");
+        self.mac = derive(&self.key, &salt, "sauron manik tag v1");
+        let header_key = derive(&self.key, b"", "sauron manik run v1");
         let seq_bytes = self.seq.to_be_bytes();
         let t = tag(&header_key, &[b"S", &seq_bytes, &self.prev, &salt]);
         let line = format!(

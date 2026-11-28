@@ -148,10 +148,10 @@ pub async fn run_receiver(
     }
 
     let preferred_part = match offer.resume_id {
-        Some(rid) => format!(".beaucold-part-{}", hex_resume_id(&rid)),
-        None => format!(".beaucold-part-{id}"),
+        Some(rid) => format!(".sauron-part-{}", hex_resume_id(&rid)),
+        None => format!(".sauron-part-{id}"),
     };
-    let fallback_part = format!(".beaucold-part-{id}");
+    let fallback_part = format!(".sauron-part-{id}");
 
     // Prepare destination folder, enforce gocryptfs mount if required, lock staging
     // exclusively, and scan any verified partial files off the async runtime.
@@ -267,7 +267,7 @@ pub async fn run_receiver(
         }
         Err(ReceiveAbort::Interrupted(e)) => {
             drop(staging_lock);
-            // Keep `.beaucold-part-<resume_id>` intact so retrying resumes from
+            // Keep `.sauron-part-<resume_id>` intact so retrying resumes from
             // the verified partial files already written to disk!
             if offer.resume_id.is_none() {
                 let st = staging.clone();

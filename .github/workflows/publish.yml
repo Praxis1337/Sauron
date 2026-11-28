@@ -94,13 +94,15 @@ jobs:
         id: version
         run: |
           set -euo pipefail
-          mkdir -p dist legacy
-          tar -czf dist/beaucold-linux-x86_64.tar.gz -C target/release beaucold
-          # Copies installed before the rename update from the old file name and
-          # expect a program called `screenguard` inside: same program, old name.
-          cp target/release/beaucold legacy/screenguard
-          tar -czf dist/screenguard-linux-x86_64.tar.gz -C legacy screenguard
-          version=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "beaucold").version')
+          mkdir -p dist legacy-beaucold legacy-screenguard
+          tar -czf dist/sauron-linux-x86_64.tar.gz -C target/release sauron
+          # Copies installed before the Sauron rename update from the old file names
+          # and expect `beaucold` or `screenguard` inside: same program, old names.
+          cp target/release/sauron legacy-beaucold/beaucold
+          tar -czf dist/beaucold-linux-x86_64.tar.gz -C legacy-beaucold beaucold
+          cp target/release/sauron legacy-screenguard/screenguard
+          tar -czf dist/screenguard-linux-x86_64.tar.gz -C legacy-screenguard screenguard
+          version=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "sauron").version')
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -156,6 +158,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
+          sha256sum sauron-linux-x86_64.tar.gz > sauron-linux-x86_64.tar.gz.sha256
           sha256sum beaucold-linux-x86_64.tar.gz > beaucold-linux-x86_64.tar.gz.sha256
           # Older updaters accept exactly one line here, for the old file name.
           sha256sum screenguard-linux-x86_64.tar.gz > SHA256SUMS
@@ -216,16 +219,18 @@ jobs:
         run: |
           set -euo pipefail
           version="$VERSION"
-          # RELEASE.v2 describes the beaucold download (current updaters);
-          # RELEASE keeps format 1 for the screenguard download (older updaters).
+          # RELEASE.v3 describes the sauron download (current updaters);
+          # RELEASE.v2 keeps format 2 for beaucold updaters;
+          # RELEASE keeps format 1 for screenguard updaters.
           record() {
-            local format="$1" archive="$2" out="$3" hash
+            local header="$1" format="$2" archive="$3" out="$4" hash
             hash=$(sha256sum "dist/$archive" | cut -d' ' -f1)
-            printf 'beaucold-release %s\nbuild %s\ncommit %s\nversion %s\nsha256 %s %s\n' \
-              "$format" "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$version" "$hash" "$archive" > "dist/$out"
+            printf '%s %s\nbuild %s\ncommit %s\nversion %s\nsha256 %s %s\n' \
+              "$header" "$format" "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$version" "$hash" "$archive" > "dist/$out"
           }
-          record 2 beaucold-linux-x86_64.tar.gz RELEASE.v2
-          record 1 screenguard-linux-x86_64.tar.gz RELEASE
+          record sauron-release 3 sauron-linux-x86_64.tar.gz RELEASE.v3
+          record beaucold-release 2 beaucold-linux-x86_64.tar.gz RELEASE.v2
+          record beaucold-release 1 screenguard-linux-x86_64.tar.gz RELEASE
           # META.v1 signs optional release notes and banner without touching
           # RELEASE.v2, so older updaters keep verifying and installing cleanly.
           {
@@ -251,7 +256,7 @@ jobs:
             echo "::error::BEAUCOLD_UPDATE_SIGNING_KEY does not match BEAUCOLD_UPDATE_PUBLIC_KEY."
             exit 1
           fi
-          for name in RELEASE.v2 RELEASE META.v1; do
+          for name in RELEASE.v3 RELEASE.v2 RELEASE META.v1; do
             openssl pkeyutl -sign -inkey "$key" -rawin -in "dist/$name" -out "$RUNNER_TEMP/sig.bin"
             od -An -v -tx1 "$RUNNER_TEMP/sig.bin" | tr -d ' \n' > "dist/$name.sig"
             test "$(wc -c < "dist/$name.sig")" -eq 128
@@ -321,7 +326,7 @@ jobs:
           set -euo pipefail
           tag="build-$GITHUB_RUN_NUMBER"
           version="$VERSION"
-          title="BeauCold $version (build $GITHUB_RUN_NUMBER)"
+          title="Sauron $version (build $GITHUB_RUN_NUMBER)"
           downloads="$R2_PUBLIC_URL/builds/$GITHUB_SHA"
           previous=$(git tag --merged "$GITHUB_SHA" --list 'build-[0-9]*' --sort=-version:refname | awk -F- -v build="$GITHUB_RUN_NUMBER" '$2 ~ /^[0-9]+$/ && $2+0 < build+0 {print; exit}')
           # Commits since the previous release; without an earlier release tag,
@@ -365,7 +370,7 @@ jobs:
                 fi
               done
             fi
-            echo "[Download BeauCold for Linux x86_64]($downloads/beaucold-linux-x86_64.tar.gz) · [SHA-256 checksum]($downloads/beaucold-linux-x86_64.tar.gz.sha256) · [Signed release record]($downloads/RELEASE.v2) · [Signature]($downloads/RELEASE.v2.sig)"
+            echo "[Download Sauron for Linux x86_64]($downloads/sauron-linux-x86_64.tar.gz) · [SHA-256 checksum]($downloads/sauron-linux-x86_64.tar.gz.sha256) · [Signed release record]($downloads/RELEASE.v3) · [Signature]($downloads/RELEASE.v3.sig)"
           } > "$notes"
           # Versions like 0.2.0-alpha are published as pre-releases.
           prerelease=false

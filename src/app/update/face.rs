@@ -4,13 +4,13 @@ use super::super::{
     running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
     PhoneStep, Setup, Switch, UnlockHow,
 };
-use beaucold::{
+use iced::Task;
+use sauron::{
     cli::Tab,
     config::ThemeMode,
     procs::Sharer,
     vault::{self, Mode, VaultOutcome},
 };
-use iced::Task;
 use std::{
     collections::BTreeSet,
     path::PathBuf,
@@ -67,7 +67,7 @@ impl App {
                         self.log("face_profile_secured", note);
                     }
                     Err(e) => {
-                        let note = format!("Your face profile is still in its old unencrypted file: {e} BeauCold tries again next time it starts.");
+                        let note = format!("Your face profile is still in its old unencrypted file: {e} Sauron tries again next time it starts.");
                         self.entry(note.clone());
                         self.log("face_profile_secured", &note);
                     }

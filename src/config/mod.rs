@@ -156,7 +156,7 @@ impl Config {
         self.preset = preset;
         match preset {
             // Every preset watches every connection (SSH, VNC, RDP, remote
-            // tools); they differ in how loudly BeauCold tells you.
+            // tools); they differ in how loudly Sauron tells you.
             SecurityPreset::Relaxed => {
                 self.watch_vnc = true;
                 self.watch_ssh = true;

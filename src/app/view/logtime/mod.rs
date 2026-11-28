@@ -12,9 +12,6 @@ use crate::{
         alpha, boxed, button_paint, fill, mix, pad, rail, rgb, serif_font, ui_font, Btn, Colors,
     },
 };
-use beaucold::logtime::{
-    format_hm, DayStatus, SegmentKind, TimelineSegment, WeekView, WEEKDAY_NAMES,
-};
 use chrono::{Duration, Local, NaiveDate, TimeZone, Timelike};
 use iced::{
     alignment, font, mouse,
@@ -24,6 +21,9 @@ use iced::{
         column, container, row, scrollable, text, Row, Space,
     },
     Alignment, Color, Event, Length, Point, Rectangle, Renderer, Size, Theme,
+};
+use sauron::logtime::{
+    format_hm, DayStatus, SegmentKind, TimelineSegment, WeekView, WEEKDAY_NAMES,
 };
 
 impl App {
@@ -103,7 +103,7 @@ impl App {
             container(today_timeline_card).padding(pad(14., 0., 0., 0.)),
             container(
                 row![
-                    label("Counted on this post while BeauCold runs.", 12, k.tertiary),
+                    label("Counted on this post while Sauron runs.", 12, k.tertiary),
                     fill_w(),
                     button(label("How it works", 12, k.secondary))
                         .padding([2, 6])

@@ -1,4 +1,4 @@
-//! One BeauCold per account.
+//! One Sauron per account.
 //!
 //! The first copy holds a lock in the account's private runtime folder
 //! (`$XDG_RUNTIME_DIR`, only this account can enter it) for as long as it
@@ -46,8 +46,8 @@ pub fn folder() -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute() && private(dir));
     let dir = match base {
-        Some(base) => base.join("beaucold"),
-        None => std::env::temp_dir().join(format!("beaucold-{uid}")),
+        Some(base) => base.join("sauron"),
+        None => std::env::temp_dir().join(format!("sauron-{uid}")),
     };
     match fs::DirBuilder::new().mode(0o700).create(&dir) {
         Ok(()) => (),
@@ -77,10 +77,10 @@ fn ask_to_show(socket: &Path) -> bool {
 /// Become the only running copy, or find the one that is.
 ///
 /// `wait` is how long to wait for a copy that is closing, as after an
-/// update restarts BeauCold. `show` asks a running copy to show its window
-/// (not wanted at login, where BeauCold starts in the background).
+/// update restarts Sauron. `show` asks a running copy to show its window
+/// (not wanted at login, where Sauron starts in the background).
 ///
-/// If the lock can't be set up at all, BeauCold runs anyway: being able to
+/// If the lock can't be set up at all, Sauron runs anyway: being able to
 /// run matters more than being the only copy.
 pub fn claim(wait: Duration, show: bool) -> Result<Start, String> {
     claim_in(&folder()?, wait, show)
@@ -114,7 +114,7 @@ fn claim_in(dir: &Path, wait: Duration, show: bool) -> Result<Start, String> {
 
 /// Wait for another copy to ask this one to show its window. `None` when
 /// this copy isn't listening (the lock couldn't be set up).
-/// What another launch of BeauCold asks of this one.
+/// What another launch of Sauron asks of this one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// Show the window.
@@ -124,7 +124,7 @@ pub enum Request {
     Browser(String, Vec<String>),
 }
 
-/// Wait for the next request from another launch of BeauCold. `None` when
+/// Wait for the next request from another launch of Sauron. `None` when
 /// this copy isn't listening (the lock couldn't be set up).
 pub fn wait_for_request() -> Option<Request> {
     let (_, listener) = HELD.get()?;
@@ -204,7 +204,7 @@ fn unescape(field: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Ask the running BeauCold to open a browser. False when none is running.
+/// Ask the running Sauron to open a browser. False when none is running.
 pub fn ask_to_open_browser(id: &str, args: &[String]) -> bool {
     let Ok(dir) = folder() else {
         return false;

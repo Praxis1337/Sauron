@@ -1,13 +1,13 @@
 //! Iced state & update handler for the Log Time tab.
 
 use crate::app::{App, LogTimeStep, Modal, Msg, TimelineHalf};
-use beaucold::logtime::{
+use iced::Task;
+use sauron::logtime::{
     seat::current_unix_secs,
     store::{month_key, Store},
     watcher::ShutdownHandle,
     Snapshot,
 };
-use iced::Task;
 use std::time::Instant;
 
 pub struct LogTimeState {
@@ -29,7 +29,7 @@ impl LogTimeState {
                 let archived = store.load_recent_archived(now);
                 let month = month_key(now);
                 let admin = store.load_admin_month_mins(&month);
-                beaucold::logtime::calc::compute_snapshot(
+                sauron::logtime::calc::compute_snapshot(
                     &archived,
                     None,
                     now,

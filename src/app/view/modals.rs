@@ -15,11 +15,6 @@ use crate::{
         Colors,
     },
 };
-use beaucold::{
-    cli::Tab,
-    config::{SecurityPreset, ThemeMode},
-    vault::{self, Mode},
-};
 use iced::{
     alignment,
     font::Weight,
@@ -29,6 +24,11 @@ use iced::{
         text_input, Column, Row, Space,
     },
     Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+};
+use sauron::{
+    cli::Tab,
+    config::{SecurityPreset, ThemeMode},
+    vault::{self, Mode},
 };
 use std::{path::Path, path::PathBuf, time::Instant};
 
@@ -188,14 +188,14 @@ impl App {
                     k,
                     Icon::AlertCircle,
                     k.warning,
-                    "No history before BeauCold",
+                    "No history before Sauron",
                     "Past days aren't fetched from Intra — they appear as Not tracked and don't drag down your daily average.",
                 ),
                 self.phone_fact(
                     k,
                     Icon::Pause,
                     k.warning,
-                    "Needs BeauCold running",
+                    "Needs Sauron running",
                     "Quitting the app pauses tracking until you reopen it (logging out normally still flushes your session).",
                 ),
                 self.phone_fact(
@@ -381,7 +381,7 @@ impl App {
         column![
             header,
             label(
-                "Do you want to contribute to BeauCold, suggest a new feature, or report a bug? Head over to our community channels on the PRAXIS club Discord.",
+                "Do you want to contribute to Sauron, suggest a new feature, or report a bug? Head over to our community channels on the PRAXIS club Discord.",
                 13,
                 k.secondary,
             ),
@@ -418,7 +418,7 @@ impl App {
                     match purpose {
                         FaceCheck::Unlock => "Keep your face in view and hold still.",
                         FaceCheck::Enroll => {
-                            "Look straight at the camera and hold still while BeauCold learns your face."
+                            "Look straight at the camera and hold still while Sauron learns your face."
                         }
                         FaceCheck::Enable | FaceCheck::Confirm => {
                             "One quick look to confirm it's you."
@@ -430,7 +430,7 @@ impl App {
             halo::Kind::Hidden => (
                 Some(("Waiting for your camera", k.warning)),
                 "Your camera is hidden",
-                "Pop it up or open its cover. BeauCold carries on by itself.".into(),
+                "Pop it up or open its cover. Sauron carries on by itself.".into(),
             ),
             halo::Kind::Matched => (
                 Some(("Face enrolled", k.success)),
@@ -615,7 +615,7 @@ impl App {
             Modal::PhoneForget => {
                 body = body
                     .push(title("Turn phone unlock off?"))
-                    .push(para("BeauCold forgets the password your phone unlocks. Afterwards, delete the BeauCold passkey from your phone's passwords too."));
+                    .push(para("Sauron forgets the password your phone unlocks. Afterwards, delete the Sauron passkey from your phone's passwords too."));
                 if self.has_encrypted_folders() {
                     body = body
                         .push(para("Enter your folder password to confirm it's you."))
@@ -644,7 +644,7 @@ impl App {
                 body = body
                     .push(title("Remove encryption?"))
                     .push(mono(path.display(), k.text))
-                    .push(para("Close apps using this folder. BeauCold checks free space, restores your latest files here as ordinary unencrypted files, verifies the copy, then deletes this folder's encrypted storage."))
+                    .push(para("Close apps using this folder. Sauron checks free space, restores your latest files here as ordinary unencrypted files, verifies the copy, then deletes this folder's encrypted storage."))
                     .push(para("Any original backup from setup stays in its own folder."))
                     .push(self.secret(k, "Current folder password", &self.pass, Msg::Pass))
                     .push(self.buttons(k, ("Cancel", Msg::Close), (if self.busy { "Restoring…" } else { "Remove encryption" }, Btn::Destructive, Msg::Confirm)));
@@ -660,7 +660,7 @@ impl App {
                         .align_y(Alignment::Center),
                     )
                     .push(mono(path.display(), k.text))
-                    .push(para("BeauCold will create and encrypt this folder with gocryptfs using your existing Vault password, then unlock it immediately without closing your open apps."))
+                    .push(para("Sauron will create and encrypt this folder with gocryptfs using your existing Vault password, then unlock it immediately without closing your open apps."))
                     .push(para("When you lock your Vault, received Share files stay encrypted on disk and unreadable until unlocked."))
                     .push(self.secret(k, "Folder password", &self.pass, Msg::Pass))
                     .push(self.buttons(
@@ -678,7 +678,7 @@ impl App {
                     ));
             }
             Modal::DetailedLog => {
-                let file = self.p.data_dir.join(beaucold::manik::FILE);
+                let file = self.p.data_dir.join(sauron::manik::FILE);
                 body = body
                     .push(
                         row![icon(Icon::Lock, 22).color(k.accent), title("Detailed log")]
@@ -688,7 +688,7 @@ impl App {
                     .push(mono(file.display(), k.secondary));
                 match &self.log_report {
                     None => {
-                        body = body.push(para("Everything BeauCold noticed on your post, in detail: what happened, when, and which program, account or address was involved."));
+                        body = body.push(para("Everything Sauron noticed on your post, in detail: what happened, when, and which program, account or address was involved."));
                         if self.has_encrypted_folders() {
                             if self.face_enrolled {
                                 if let Some(ring) = self.halo_block(k) {
@@ -720,7 +720,7 @@ impl App {
                             body = body.push(label(&self.error, 12, k.danger));
                         }
                         let (confirm, style) = if !self.has_encrypted_folders() {
-                            body = body.push(para(beaucold::vault::log::NEEDS_VAULT));
+                            body = body.push(para(sauron::vault::log::NEEDS_VAULT));
                             ("Set up encrypted folders", Btn::Primary)
                         } else if self.busy {
                             ("Opening…", Btn::Primary)
@@ -834,7 +834,7 @@ impl App {
                                 ));
                             return body.into();
                         }
-                        body = body.push(para("Open in text editor shows every entry in full. That copy is deleted when BeauCold quits.")).push(
+                        body = body.push(para("Open in text editor shows every entry in full. That copy is deleted when Sauron quits.")).push(
                             row![
                                 fill_w(),
                                 btn(k, Btn::Destructive, Some(Icon::Trash), "Clear log…", (!self.busy).then_some(Msg::ClearLogAsk)),
@@ -852,7 +852,7 @@ impl App {
                 body = body
                     .push(title("Delete what's in this folder?"))
                     .push(mono(tilde_path(&self.p.home_dir, path), k.text))
-                    .push(para("BeauCold checks again before deleting: the folder must be locked, and its encrypted files safe in your vault. Those are never touched."))
+                    .push(para("Sauron checks again before deleting: the folder must be locked, and its encrypted files safe in your vault. Those are never touched."))
                     .push(para("What's inside it now appeared while it was locked, usually written by a program started too early. It isn't encrypted and isn't part of your vault."))
                     .push(strong(
                         format!("{items} will be deleted for good. This can't be undone."),
@@ -880,7 +880,7 @@ impl App {
                 body = body
                     .push(title("Delete the original backup?"))
                     .push(mono(path.display(), k.text))
-                    .push(para("This permanently deletes the unencrypted copy BeauCold kept when you set up encryption. Your encrypted folder is not touched. Unlock it first and check your files are all there."))
+                    .push(para("This permanently deletes the unencrypted copy Sauron kept when you set up encryption. Your encrypted folder is not touched. Unlock it first and check your files are all there."))
                     .push(para("Files deleted from a shared disk can sometimes still be recovered, and copies made before encryption may remain in your school's server backups."))
                     .push(self.secret(k, "Current folder password", &self.pass, Msg::Pass));
                 if !self.error.is_empty() {
@@ -1175,7 +1175,7 @@ impl App {
                         .spacing(8)
                         .align_y(Alignment::Center))
                     .push(para(&format!(
-                        "BeauCold restores {} as normal, unencrypted files at {} usual place, checks every copy, then deletes the encrypted storage and clears your folder list and saved face-unlock password.",
+                        "Sauron restores {} as normal, unencrypted files at {} usual place, checks every copy, then deletes the encrypted storage and clears your folder list and saved face-unlock password.",
                         if folders == 1 { "your encrypted folder".to_string() } else { format!("all {folders} encrypted folders") },
                         if folders == 1 { "its" } else { "their" },
                     )))
@@ -1213,7 +1213,7 @@ impl App {
                         .align_y(Alignment::Center))
                     .push(label("This permanently deletes every encrypted file. Nobody can get them back, not even with the password.", 13, k.danger))
                     .push(para("Use this only if you forgot your password. Your folders stay in place but become empty, and your folder list and saved face-unlock password are cleared. Original backups from setup are kept."))
-                    .push(para("If a folder is unlocked right now, copy its files somewhere else first. BeauCold won't erase while a folder is open."))
+                    .push(para("If a folder is unlocked right now, copy its files somewhere else first. Sauron won't erase while a folder is open."))
                     .push(confirm);
                 if !self.error.is_empty() {
                     body = body.push(label(&self.error, 12, k.danger));

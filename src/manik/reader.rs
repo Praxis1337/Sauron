@@ -34,8 +34,8 @@ pub fn read(dir: &Path, key: &[u8; 32]) -> Report {
             Err(e) => report.problems.push(format!("{name} can't be read: {e}")),
         }
     }
-    let header_key = derive(key, b"", "beaucold manik run v1");
-    let head_key = derive(key, b"", "beaucold manik head v1");
+    let header_key = derive(key, b"", "sauron manik run v1");
+    let head_key = derive(key, b"", "sauron manik head v1");
     let mut run: Option<(Key, Key)> = None;
     let mut expected: Option<(u64, [u8; 32])> = None;
     let mut first: Option<u64> = None;
@@ -84,14 +84,14 @@ pub fn read(dir: &Path, key: &[u8; 32]) -> Report {
                 };
                 if !tag_ok(&header_key, &[b"S", &seq_bytes, &prev, &salt], &t) {
                     report.problems.push(format!(
-                        "Entry #{seq} (a start of BeauCold) was changed or forged."
+                        "Entry #{seq} (a start of Sauron) was changed or forged."
                     ));
                     run = None;
                     continue;
                 }
                 run = Some((
-                    derive(key, &salt, "beaucold manik encrypt v1"),
-                    derive(key, &salt, "beaucold manik tag v1"),
+                    derive(key, &salt, "sauron manik encrypt v1"),
+                    derive(key, &salt, "sauron manik tag v1"),
                 ));
             }
             ("E", 5) => {
@@ -171,7 +171,7 @@ pub fn read(dir: &Path, key: &[u8; 32]) -> Report {
 /// The whole log as plain text, oldest entry first, with every detail, for
 /// reading in a text editor.
 pub fn render_text(report: &Report) -> String {
-    let mut out = String::from("BeauCold detailed log\n");
+    let mut out = String::from("Sauron detailed log\n");
     out.push_str(&format!(
         "Opened {}. {} entries.\n\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S %z"),

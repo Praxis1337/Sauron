@@ -1,18 +1,18 @@
 //! Vault (`gocryptfs`) integration and destination folder management for Cluster Share.
 
 use crate::app::{App, Modal, Msg};
-use beaucold::{
+use iced::Task;
+use sauron::{
     share::transfer::{default_save_dir, vault_share_dir},
     vault::{self, VaultOutcome},
 };
-use iced::Task;
 use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
 
 impl App {
-    /// True when BeauCold's Vault (`gocryptfs`) is set up and turned on, gating
+    /// True when Sauron's Vault (`gocryptfs`) is set up and turned on, gating
     /// the Vault encryption setting for Cluster Share.
     pub(in crate::app) fn share_vault_enabled(&self) -> bool {
         self.has_encrypted_folders() && self.helper_ready
@@ -28,7 +28,7 @@ impl App {
     }
 
     /// Folder used when Vault encryption for Share is enabled: reuses a
-    /// user-chosen Vault folder if set, otherwise `~/BeauCold-Share`.
+    /// user-chosen Vault folder if set, otherwise `~/Sauron-Share`.
     pub(in crate::app) fn share_vault_dir(&self) -> PathBuf {
         if let Some(custom) = &self.c.share_save_dir {
             if self.vault_mount_for(custom).is_some() {

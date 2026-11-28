@@ -1,7 +1,7 @@
 //! The desktop's own folder chooser, for picking a folder to protect.
 //!
 //! GNOME's chooser comes from `zenity`; KDE's from `kdialog`. Both are run from
-//! the fixed system directories only (see `beaucold::tools`).
+//! the fixed system directories only (see `sauron::tools`).
 use std::{path::Path, process::Stdio};
 
 /// Ask the person to choose a folder, starting in `start`. `Ok(None)` when
@@ -12,12 +12,12 @@ pub fn choose_folder(start: &Path) -> Result<Option<String>, String> {
 
 /// Ask the person to choose a folder with a custom dialog title.
 pub fn choose_folder_titled(start: &Path, title: &str) -> Result<Option<String>, String> {
-    let zenity = beaucold::tools::path("zenity");
-    let kdialog = beaucold::tools::path("kdialog");
+    let zenity = sauron::tools::path("zenity");
+    let kdialog = sauron::tools::path("kdialog");
     let mut start = start.as_os_str().to_owned();
     start.push("/");
     let mut command = if zenity.is_file() {
-        let mut c = beaucold::tools::hardened(zenity);
+        let mut c = sauron::tools::hardened(zenity);
         c.args(["--file-selection", "--directory"])
             .arg(format!("--title={title}"))
             .arg({
@@ -27,7 +27,7 @@ pub fn choose_folder_titled(start: &Path, title: &str) -> Result<Option<String>,
             });
         c
     } else if kdialog.is_file() {
-        let mut c = beaucold::tools::hardened(kdialog);
+        let mut c = sauron::tools::hardened(kdialog);
         c.arg("--getexistingdirectory")
             .arg(&start)
             .arg("--title")
@@ -49,12 +49,12 @@ pub fn choose_folder_titled(start: &Path, title: &str) -> Result<Option<String>,
 
 /// Ask the person to choose one or more files to send. `Ok(None)` when cancelled.
 pub fn choose_files(start: &Path) -> Result<Option<Vec<std::path::PathBuf>>, String> {
-    let zenity = beaucold::tools::path("zenity");
-    let kdialog = beaucold::tools::path("kdialog");
+    let zenity = sauron::tools::path("zenity");
+    let kdialog = sauron::tools::path("kdialog");
     let mut start = start.as_os_str().to_owned();
     start.push("/");
     let mut command = if zenity.is_file() {
-        let mut c = beaucold::tools::hardened(zenity);
+        let mut c = sauron::tools::hardened(zenity);
         c.args([
             "--file-selection",
             "--multiple",
@@ -68,7 +68,7 @@ pub fn choose_files(start: &Path) -> Result<Option<Vec<std::path::PathBuf>>, Str
         });
         c
     } else if kdialog.is_file() {
-        let mut c = beaucold::tools::hardened(kdialog);
+        let mut c = sauron::tools::hardened(kdialog);
         c.arg("--getopenfilename")
             .arg(&start)
             .arg("--multiple")

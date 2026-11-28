@@ -102,10 +102,10 @@ pub const CAMERA_HIDDEN: &str =
     "Your camera is hidden. Show your camera (pop it up or open its cover) to continue.";
 /// The camera stayed hidden for the whole wait.
 pub const CAMERA_STILL_HIDDEN: &str =
-    "Your camera stayed hidden, so BeauCold stopped waiting. Show your camera, then try again.";
+    "Your camera stayed hidden, so Sauron stopped waiting. Show your camera, then try again.";
 /// How long to wait for a hidden camera to be shown.
 const HIDDEN_WAIT: Duration = Duration::from_secs(30);
-/// How long every lit picture must look like haze before BeauCold says the
+/// How long every lit picture must look like haze before Sauron says the
 /// camera is hidden.
 const HAZE_GRACE: Duration = Duration::from_millis(1500);
 /// Clear pictures in a row that count as the camera being shown. A hidden
@@ -268,7 +268,7 @@ fn only_camera() -> Result<std::path::PathBuf, String> {
         0 => Err(CAMERA_OFF.into()),
         1 => Ok(found.remove(0)),
         _ => Err(
-            "More than one infrared camera was found, so BeauCold can't tell which one to use."
+            "More than one infrared camera was found, so Sauron can't tell which one to use."
                 .into(),
         ),
     }

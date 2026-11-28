@@ -1,7 +1,7 @@
-# User-facing "What's new" lines for BeauCold 0.6.6-alpha.1: Log time accuracy fixes & setup guide.
+# User-facing "What's new" lines for Sauron 0.6.6-alpha.1: Log time accuracy fixes & setup guide.
 # Blank lines and "#" comments are ignored; see MAINTAINERS.md for details.
 
-- Log time accuracy & fixes: fixes session-start drift, prevents fake logouts or duplicate entries when restarting BeauCold, improves same-host logout recovery, guards transient screen-lock reads, and aligns the 24-hour timeline ticks
+- Log time accuracy & fixes: fixes session-start drift, prevents fake logouts or duplicate entries when restarting Sauron, improves same-host logout recovery, guards transient screen-lock reads, and aligns the 24-hour timeline ticks
 - Guided Log time setup: new animated 3-step first-time walkthrough explaining how tracking works, its limitations, and letting you choose when your week starts
 - Share cross-cluster lookup fix: stops Share from getting stuck on "Looking for…" after entering another cluster post, supports IPv4 and FQDN inputs cleanly, and times out gracefully if the post doesn't respond
 - Update dialog polish: renders custom banners cleanly without overlapping text and falls back to the dynamic version header when no banner is published

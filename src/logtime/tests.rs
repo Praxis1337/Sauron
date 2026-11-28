@@ -18,7 +18,7 @@ fn temp_dir(label: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let p = std::env::temp_dir().join(format!(
-        "beaucold-logtime-test-{}-{label}-{n}",
+        "sauron-logtime-test-{}-{label}-{n}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&p);
@@ -334,7 +334,7 @@ fn refuses_symlink_logtime_directory() {
 #[test]
 fn custom_week_start_marks_untracked_past_days_without_diluting_average() {
     // Saturday 2026-11-28: student's week starts on Sunday (`week_start = 6`).
-    // BeauCold was only installed today (Saturday), with 1h 34m logged today.
+    // Sauron was only installed today (Saturday), with 1h 34m logged today.
     let sat = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
     let t_login = Local
         .from_local_datetime(&sat.and_hms_opt(10, 0, 0).unwrap())

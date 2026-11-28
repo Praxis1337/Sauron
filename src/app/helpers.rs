@@ -3,13 +3,13 @@ use super::{
     FeedItem, Guide, Modal, Msg, PhoneFill, PhoneRun, Setup,
 };
 use crate::theme::Colors;
-use beaucold::{
+use iced::Task;
+use sauron::{
     cli::Tab,
     config::ThemeMode,
     net_watch::Watch,
     vault::{self, Mode},
 };
-use iced::Task;
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -18,7 +18,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub(super) fn system_theme() -> ThemeMode {
     let setting = |key: &str| {
-        beaucold::tools::command("gsettings")
+        sauron::tools::command("gsettings")
             .args(["get", "org.gnome.desktop.interface", key])
             .output()
             .ok()
@@ -58,8 +58,8 @@ pub(super) fn notify(notifications: Vec<String>) -> Task<Msg> {
         .replace('>', "&gt;");
     Task::perform(
         off_runtime("notification", move || {
-            beaucold::tools::command("notify-send")
-                .args(["--", "BeauCold", &body])
+            sauron::tools::command("notify-send")
+                .args(["--", "Sauron", &body])
                 .status()
                 .map(|status| !status.success())
                 .unwrap_or(true)
@@ -138,7 +138,7 @@ impl App {
             self.log_status = format!("Couldn't write the last entry: {e}");
         }
     }
-    /// Protected browsers open through BeauCold from the app menu (so a
+    /// Protected browsers open through Sauron from the app menu (so a
     /// locked profile is unlocked first); the others open as installed.
     pub(super) fn sync_launchers(&self) {
         let Ok(program) = std::fs::read_link("/proc/self/exe") else {
@@ -155,7 +155,7 @@ impl App {
         let Ok(registered) = vault::registered_folders(&self.p) else {
             return;
         };
-        beaucold::browsers::sync_launchers(home, &program, |b| {
+        sauron::browsers::sync_launchers(home, &program, |b| {
             !vault::browser_folders_in(&registered, home, b).is_empty()
         });
     }
@@ -174,8 +174,8 @@ impl App {
     }
     pub(super) fn guide_browsers(
         &self,
-    ) -> impl Iterator<Item = &'static beaucold::browsers::Browser> + '_ {
-        beaucold::browsers::BROWSERS
+    ) -> impl Iterator<Item = &'static sauron::browsers::Browser> + '_ {
+        sauron::browsers::BROWSERS
             .iter()
             .filter(|b| self.guide_picked.contains(b.id))
     }
@@ -280,7 +280,7 @@ impl App {
                 let home = &p.home_dir;
                 let registered = vault::registered_folders(&p)?;
                 Ok::<Vec<BrowserInfo>, String>(
-                    beaucold::browsers::BROWSERS
+                    sauron::browsers::BROWSERS
                         .iter()
                         .filter(|b| b.installed(home))
                         .map(|browser| {
@@ -288,7 +288,7 @@ impl App {
                             let folders = vault::browser_folders_in(&registered, home, browser);
                             BrowserInfo {
                                 browser,
-                                size: profile.is_dir().then(|| beaucold::browsers::size(&profile)),
+                                size: profile.is_dir().then(|| sauron::browsers::size(&profile)),
                                 whole: vault::covers_profile(&folders, home, browser),
                                 folders,
                                 icon: browser.icon_file(home),
@@ -313,7 +313,7 @@ impl App {
         let paths = self.p.clone();
         Task::perform(
             off_runtime_result("detailed log", move || {
-                beaucold::vault::log::open(&paths).map(|(writer, note)| {
+                sauron::vault::log::open(&paths).map(|(writer, note)| {
                     (std::sync::Arc::new(std::sync::Mutex::new(writer)), note)
                 })
             }),
@@ -370,7 +370,7 @@ impl App {
     /// Start talking to the phone; the subscription runs it.
     pub(super) fn start_phone(
         &mut self,
-        job: beaucold::phone::Job,
+        job: sauron::phone::Job,
         fill: Option<PhoneFill>,
         salt: [u8; 32],
     ) {
@@ -381,7 +381,7 @@ impl App {
             fill,
             salt,
             qr: None,
-            stage: beaucold::phone::Stage::Preparing,
+            stage: sauron::phone::Stage::Preparing,
             status: "Getting ready…".into(),
         });
     }
@@ -401,7 +401,7 @@ impl App {
         };
         for path in healed {
             let detail = format!(
-                "{} was deleted while locked, so BeauCold put it back. Your encrypted files are safe; unlock to open them.",
+                "{} was deleted while locked, so Sauron put it back. Your encrypted files are safe; unlock to open them.",
                 path.display()
             );
             self.entry(detail.clone());
@@ -525,7 +525,7 @@ impl App {
             Modal::Device(device, detail) => (
                 format!("Your {} turned on", device.name()),
                 format!(
-                    "{detail}\nYou can leave it running. BeauCold will tell you when it turns off."
+                    "{detail}\nYou can leave it running. Sauron will tell you when it turns off."
                 ),
             ),
             _ => return None,
@@ -568,7 +568,7 @@ impl App {
         )
     }
     /// Whether anything on screen is moving. Animations only run while the
-    /// window has focus, so a backgrounded BeauCold costs no redraws.
+    /// window has focus, so a backgrounded Sauron costs no redraws.
     pub(super) fn animating(&self) -> bool {
         if !self.focused {
             return false;
@@ -739,7 +739,7 @@ impl App {
                     .any(|dir| !vault::managed(&self.p, dir)))
     }
 }
-/// Act on BeauCold's window (its only one).
+/// Act on Sauron's window (its only one).
 pub(super) fn on_window(f: impl Fn(iced::window::Id) -> Task<Msg> + Send + 'static) -> Task<Msg> {
     iced::window::oldest().and_then(f)
 }

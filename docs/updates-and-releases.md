@@ -2,7 +2,7 @@
 
 > Back to [Documentation Index](README.md) · See also [MAINTAINERS.md](../MAINTAINERS.md)
 
-BeauCold updates itself safely from Cloudflare R2 using **Ed25519 cryptographic signatures** and **SHA-256 verification**, with an atomic self-replacement and rollback flow. Local/self-compiled builds without a baked-in release key never auto-update.
+Sauron updates itself safely from Cloudflare R2 using **Ed25519 cryptographic signatures** and **SHA-256 verification**, with an atomic self-replacement and rollback flow. Local/self-compiled builds without a baked-in release key never auto-update.
 
 ---
 
@@ -11,12 +11,12 @@ BeauCold updates itself safely from Cloudflare R2 using **Ed25519 cryptographic 
 1. **Baked-in public key**: Official CI builds bake `BEAUCOLD_UPDATE_PUBLIC_KEY` (a 32-byte Ed25519 public key) into the binary at compile time.
 2. **Signed release records**:
    - `latest.txt` points to the latest build number, commit SHA, and version.
-   - `RELEASE.v2` (and `RELEASE.v2.sig`) signs the build number, commit SHA, version, archive filename (`beaucold-linux-x86_64.tar.gz`), and its SHA-256 hash.
+   - `RELEASE.v2` (and `RELEASE.v2.sig`) signs the build number, commit SHA, version, archive filename (`sauron-linux-x86_64.tar.gz`), and its SHA-256 hash.
    - `META.v1` (and `META.v1.sig`) separately signs optional release notes (`notes.txt`) and hero banner (`banner.{png,jpg,webp}`) so older updaters continue verifying `RELEASE.v2` cleanly.
 3. **Anti-downgrade protection**: Because the Ed25519 signature covers the build number (`SCREENGUARD_BUILD` / `github.run_number`), an attacker cannot replay an older signed release.
 4. **Atomic replacement & rollback**:
    - Downloads the archive with a strict size limit, verifies its SHA-256 against the signed record, extracts the new binary, and probes it (`--version`) before swapping.
-   - Replaces the running executable atomically and launches the new copy with `BEAUCOLD_RESTART=1`. If the probe or launch fails, the previous binary stays intact.
+   - Replaces the running executable atomically and launches the new copy with `SAURON_RESTART=1`. If the probe or launch fails, the previous binary stays intact.
 
 ---
 
@@ -34,8 +34,8 @@ Pushes to `main` run a four-stage GitHub Actions pipeline designed so signing ke
 
 1. **`fmt`** — Runs `cargo fmt --check` (gates the release).
 2. **`clippy`** — Runs `cargo clippy --locked --all-targets` alongside the build.
-3. **`build`** *(no secrets)* — Compiles `cargo build --release --locked` with `BEAUCOLD_UPDATE_PUBLIC_KEY`, runs `cargo test --release --locked`, packages `beaucold-linux-x86_64.tar.gz` (plus legacy `screenguard-linux-x86_64.tar.gz`), and uploads artifacts.
-4. **`publish`** *(no compilation, no cache)* — Downloads the built packages, verifies `BEAUCOLD_UPDATE_SIGNING_KEY` matches the public key, signs `RELEASE.v2`, `RELEASE`, and `META.v1`, uploads to Cloudflare R2, mirrors pinned face models and `gocryptfs` tarballs by SHA-256, and creates a GitHub Release tagged `build-<run_number>`.
+3. **`build`** *(no secrets)* — Compiles `cargo build --release --locked` with `BEAUCOLD_UPDATE_PUBLIC_KEY`, runs `cargo test --release --locked`, packages `sauron-linux-x86_64.tar.gz` (plus legacy `beaucold-linux-x86_64.tar.gz` and `screenguard-linux-x86_64.tar.gz`), and uploads artifacts.
+4. **`publish`** *(no compilation, no cache)* — Downloads the built packages, verifies `BEAUCOLD_UPDATE_SIGNING_KEY` matches the public key, signs `RELEASE.v3`, `RELEASE.v2`, `RELEASE`, and `META.v1`, uploads to Cloudflare R2, mirrors pinned face models and `gocryptfs` tarballs by SHA-256, and creates a GitHub Release tagged `build-<run_number>`.
 
 Working on `dev` or feature branches never triggers `publish` or `github-release` (both are gated by `github.ref == 'refs/heads/main'`).
 

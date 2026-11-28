@@ -40,9 +40,9 @@ impl Kind {
     }
     fn label(self) -> &'static str {
         match self {
-            Kind::Password => "BeauCold directory password",
-            Kind::Profile => "BeauCold face profile",
-            Kind::LogKey => "BeauCold detailed log key",
+            Kind::Password => "Sauron directory password",
+            Kind::Profile => "Sauron face profile",
+            Kind::LogKey => "Sauron detailed log key",
         }
     }
     fn missing(self) -> &'static str {
@@ -116,8 +116,8 @@ async fn login_keyring<'a>(
     Ok(Some(collection))
 }
 
-/// Where the BeauCold keyring's password is kept: the login keyring, so
-/// BeauCold can open its own keyring without asking.
+/// Where the Sauron keyring's password is kept: the login keyring, so
+/// Sauron can open its own keyring without asking.
 #[cfg_attr(test, allow(dead_code))]
 fn password_attributes() -> HashMap<&'static str, &'static str> {
     HashMap::from([
@@ -126,18 +126,23 @@ fn password_attributes() -> HashMap<&'static str, &'static str> {
     ])
 }
 
-/// Find BeauCold's own keyring by its label.
+/// Find Sauron's own keyring by its label (or the pre-rename Sauron label).
 #[cfg_attr(test, allow(dead_code))]
 async fn find_own<'a>(service: &'a SecretService<'a>) -> Result<Option<Collection<'a>>, String> {
+    let mut legacy = None;
     for collection in service.get_all_collections().await.map_err(unavailable)? {
-        if collection.get_label().await.map_err(unavailable)? == gnome_keyring::LABEL {
+        let label = collection.get_label().await.map_err(unavailable)?;
+        if label == gnome_keyring::LABEL {
             return Ok(Some(collection));
         }
+        if label == gnome_keyring::LEGACY_LABEL && legacy.is_none() {
+            legacy = Some(collection);
+        }
     }
-    Ok(None)
+    Ok(legacy)
 }
 
-/// BeauCold's own keyring, unlocked, created on first use. `None` when the
+/// Sauron's own keyring, unlocked, created on first use. `None` when the
 /// keyring service can't hold one (not GNOME Keyring).
 #[cfg_attr(test, allow(dead_code))]
 async fn open_own<'a>(
@@ -151,11 +156,11 @@ async fn open_own<'a>(
                 .await
                 .map_err(unavailable)?;
             let [item] = items.as_slice() else {
-                return Err("BeauCold's keyring can't be opened: its password is missing from your login keyring. Choose Forget face, then set up face unlock again.".into());
+                return Err("Sauron's keyring can't be opened: its password is missing from your login keyring. Choose Forget face, then set up face unlock again.".into());
             };
             let password = Zeroizing::new(item.get_secret().await.map_err(unavailable)?);
             let password = std::str::from_utf8(&password)
-                .map_err(|_| "BeauCold's keyring password is damaged.".to_string())?;
+                .map_err(|_| "Sauron's keyring password is damaged.".to_string())?;
             gnome_keyring::unlock(&own.collection_path, password).await?;
         }
         return Ok(Some(own));
@@ -164,7 +169,7 @@ async fn open_own<'a>(
     let password = gnome_keyring::new_password()?;
     login
         .create_item(
-            "BeauCold keyring password",
+            "Sauron keyring password",
             password_attributes(),
             password.as_bytes(),
             true,
@@ -185,7 +190,7 @@ async fn open_own<'a>(
             if e == gnome_keyring::UNSUPPORTED {
                 Ok(None)
             } else {
-                Err(format!("BeauCold's keyring couldn't be created ({e})."))
+                Err(format!("Sauron's keyring couldn't be created ({e})."))
             }
         }
     }
@@ -204,7 +209,7 @@ async fn items_in<'a>(
         .map_err(unavailable)
 }
 
-/// Do `action` in `keyring`; with `old` (the login keyring once BeauCold has
+/// Do `action` in `keyring`; with `old` (the login keyring once Sauron has
 /// its own), move a secret found only there across, and clear it from there.
 #[cfg_attr(test, allow(dead_code))]
 async fn act_in(
@@ -325,7 +330,7 @@ async fn act(
             // only for this moment.
             let locked = own.lock().await.map_err(unavailable);
             match (result, locked) {
-                (Ok(_), Err(e)) => Err(format!("BeauCold's keyring couldn't be locked again: {e}")),
+                (Ok(_), Err(e)) => Err(format!("Sauron's keyring couldn't be locked again: {e}")),
                 (result, _) => result,
             }
         }
@@ -334,7 +339,7 @@ async fn act(
     }
 }
 
-/// Lock BeauCold's keyring; used when an action was cut short.
+/// Lock Sauron's keyring; used when an action was cut short.
 #[cfg_attr(test, allow(dead_code))]
 async fn relock() {
     if let Ok(service) = SecretService::connect(EncryptionType::Dh).await {
@@ -345,12 +350,12 @@ async fn relock() {
 }
 
 /// Run on a private thread with its own small runtime, so callers can be
-/// plain threads or tasks inside BeauCold's runtime alike.
+/// plain threads or tasks inside Sauron's runtime alike.
 fn run(vault: &str, kind: Kind, action: Action<'_>) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
     // Unit tests never touch the real keyring.
     #[cfg(test)]
     return fake::run(vault, kind, action);
-    // One at a time: each opens BeauCold's keyring and locks it again, so
+    // One at a time: each opens Sauron's keyring and locks it again, so
     // two at once could lock it under the other, or both create it.
     #[cfg(not(test))]
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -370,7 +375,7 @@ fn run(vault: &str, kind: Kind, action: Action<'_>) -> Result<Option<Zeroizing<V
                         match tokio::time::timeout(PATIENCE, act(vault, kind, action)).await {
                             Ok(result) => result,
                             Err(_) => {
-                                // Cut short, maybe after opening BeauCold's
+                                // Cut short, maybe after opening Sauron's
                                 // keyring: make sure it is locked again.
                                 let _ = tokio::time::timeout(
                                     std::time::Duration::from_secs(10),
@@ -486,13 +491,13 @@ mod tests {
 
     #[test]
     fn uses_the_same_lookup_attributes_as_the_python_helper() {
-        let a = attributes("/home/u/.local/share/beaucold/vault", Kind::Password);
+        let a = attributes("/home/u/.local/share/sauron/vault", Kind::Password);
         assert_eq!(a.len(), 3);
         assert_eq!(a["application"], "ScreenGuard");
         assert_eq!(a["purpose"], "face-unlock");
-        assert_eq!(a["vault"], "/home/u/.local/share/beaucold/vault");
+        assert_eq!(a["vault"], "/home/u/.local/share/sauron/vault");
         // The face profile is a separate item a password lookup never finds.
-        let p = attributes("/home/u/.local/share/beaucold/vault", Kind::Profile);
+        let p = attributes("/home/u/.local/share/sauron/vault", Kind::Profile);
         assert_eq!(p["purpose"], "face-profile");
         assert_ne!(Kind::Profile.label(), Kind::Password.label());
     }

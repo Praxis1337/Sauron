@@ -19,17 +19,18 @@ pub enum CliAction {
 
 /// The name this program answers `--version` with.
 ///
-/// Normally `beaucold`. Started as `screenguard` (an install that began before
-/// the rename) or as `next` (the name older updaters give a downloaded update
-/// while they test it), it answers `screenguard`: those updaters only accept an
-/// update whose `--version` starts with that word.
+/// Normally `sauron`. Started as `beaucold` or `screenguard` (an install that
+/// began before the rename) or as `next` (the name older updaters give a
+/// downloaded update while they test it), it answers the matching legacy name
+/// so those updaters accept the startup check.
 pub fn program_name(argv0: &std::ffi::OsStr) -> &'static str {
     match std::path::Path::new(argv0)
         .file_name()
         .and_then(|n| n.to_str())
     {
         Some("screenguard" | "next") => "screenguard",
-        _ => "beaucold",
+        Some("beaucold") => "beaucold",
+        _ => "sauron",
     }
 }
 
@@ -39,7 +40,7 @@ pub fn version_text() -> String {
 }
 
 pub fn usage_text() -> &'static str {
-    "Usage: beaucold [OPTIONS]\n\
+    "Usage: sauron [OPTIONS]\n\
      \n\
      Options:\n\
      \x20 --gui       Launch GUI on Live VNC Monitor tab (default)\n\
@@ -89,6 +90,8 @@ mod tests {
     #[test]
     fn answers_as_screenguard_only_for_old_names() {
         let name = |s: &str| program_name(std::ffi::OsStr::new(s));
+        assert_eq!(name("/usr/bin/sauron"), "sauron");
+        assert_eq!(name("sauron"), "sauron");
         assert_eq!(name("/usr/bin/beaucold"), "beaucold");
         assert_eq!(name("beaucold"), "beaucold");
         assert_eq!(
@@ -99,7 +102,7 @@ mod tests {
             name("/home/u/.local/share/screenguard-app/bin/.sg-update-1-2/next"),
             "screenguard"
         );
-        assert_eq!(name(""), "beaucold");
+        assert_eq!(name(""), "sauron");
     }
 
     fn parse(args: &[&str]) -> Result<CliAction, String> {

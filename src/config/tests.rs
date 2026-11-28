@@ -35,7 +35,7 @@ fn unit_migrates_legacy_folders_unless_a_vault_is_mounted() {
     // Both present: keep the new folder and leave the old one alone.
     fs::create_dir_all(home.join(LEGACY_CONFIG)).unwrap();
     let (paths, notes) = AppPaths::from_home(home.clone()).migrate_with(Some(""));
-    assert_eq!(paths.config_dir, home.join(".config/beaucold"));
+    assert_eq!(paths.config_dir, home.join(".config/sauron"));
     assert_eq!(notes.len(), 1);
 }
 use std::os::unix::fs::symlink;

@@ -9,8 +9,8 @@ mod updates_settings;
 mod vault;
 
 use super::{off_runtime_result, on_window, system_theme, welcome, App, LogTimeStep, Modal, Msg};
-use beaucold::{cli::Tab, config::ThemeMode};
 use iced::{Size, Task};
+use sauron::{cli::Tab, config::ThemeMode};
 use std::time::{Duration, Instant};
 
 impl App {
@@ -87,11 +87,11 @@ impl App {
                     if let Some(h) = &self.logtime.shutdown {
                         h.flush_checkpoint();
                     }
-                    // Plain-text copies of the detailed log don't outlive BeauCold.
-                    beaucold::vault::log::remove_exports();
+                    // Plain-text copies of the detailed log don't outlive Sauron.
+                    sauron::vault::log::remove_exports();
                     self.log(
                         "monitor_stopped",
-                        "BeauCold stopped; monitoring ends until it starts again.",
+                        "Sauron stopped; monitoring ends until it starts again.",
                     );
                     return on_window(iced::window::close);
                 }
@@ -109,7 +109,7 @@ impl App {
                 self.tab = t;
                 self.notice.clear();
                 self.share
-                    .send_cmd(beaucold::share::ShareCmd::SetVisible(t == Tab::Share));
+                    .send_cmd(sauron::share::ShareCmd::SetVisible(t == Tab::Share));
                 if t == Tab::LogTime && !self.c.logtime_setup_seen && self.modal.is_none() {
                     self.logtime.step_changed_at = Instant::now();
                     self.open(Modal::LogTimeSetup(LogTimeStep::HowItWorks));
@@ -124,7 +124,7 @@ impl App {
             Msg::OpenUrl(url) => {
                 return Task::perform(
                     off_runtime_result("open url", move || {
-                        let status = beaucold::tools::command("xdg-open")
+                        let status = sauron::tools::command("xdg-open")
                             .arg(url)
                             .status()
                             .map_err(|e| format!("Could not open {url}: {e}"))?;
@@ -143,12 +143,12 @@ impl App {
                 return self.update(Msg::WelcomeDone);
             }
             Msg::Close => {
-                // Not while an update installs: BeauCold restarts at its end.
+                // Not while an update installs: Sauron restarts at its end.
                 if !self.busy && !self.update_busy {
                     // Plain-text copies of the detailed log made for the
                     // text editor go with the log's sheet.
                     if matches!(self.modal, Some(Modal::DetailedLog)) {
-                        beaucold::vault::log::remove_exports();
+                        sauron::vault::log::remove_exports();
                     }
                     if matches!(self.modal, Some(Modal::LogTimeSetup(_)))
                         && !self.c.logtime_setup_seen

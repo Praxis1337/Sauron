@@ -1,11 +1,11 @@
-"""BeauCold app icon, "One app to rule them all" variant.
+"""Sauron app icon, "One app to rule them all" variant.
 
 The Community Orbit icon (icon-source.py) with a heavy gold ring around the
 core: a plain, domed band modelled in 3D and lit like polished gold, glowing
 script on its outer face and inner wall. The script is an original flowing
-calligraphy, not a real alphabet or text, so the mark stays BeauCold's own.
+calligraphy, not a real alphabet or text, so the mark stays Sauron's own.
 
-Render the 1024 px master: python3 assets/icon-ring-source.py assets/beaucold-app-icon-ring.png
+Render the 1024 px master: python3 assets/icon-ring-source.py assets/sauron-app-icon-ring.png
 """
 import math, sys, random
 from PIL import Image, ImageDraw, ImageFilter

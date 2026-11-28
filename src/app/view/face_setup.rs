@@ -15,11 +15,6 @@ use crate::{
         Colors,
     },
 };
-use beaucold::{
-    cli::Tab,
-    config::{SecurityPreset, ThemeMode},
-    vault::{self, Mode},
-};
 use iced::{
     alignment,
     font::Weight,
@@ -29,6 +24,11 @@ use iced::{
         text_input, Column, Row, Space,
     },
     Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+};
+use sauron::{
+    cli::Tab,
+    config::{SecurityPreset, ThemeMode},
+    vault::{self, Mode},
 };
 use std::{path::Path, path::PathBuf, time::Instant};
 
@@ -123,7 +123,7 @@ impl App {
                         Icon::Download,
                         "Face recognition models",
                         if mb > 0 {
-                            format!("Two public models from OpenCV (about {mb} MB) are downloaded once. Each must match a checksum built into BeauCold.")
+                            format!("Two public models from OpenCV (about {mb} MB) are downloaded once. Each must match a checksum built into Sauron.")
                         } else {
                             "Two public models from OpenCV, already downloaded and checked.".into()
                         },
@@ -132,13 +132,13 @@ impl App {
                     .push(fact(
                         Icon::FaceId,
                         "Your face profile",
-                        "128 numbers that describe your face, not a photo. Kept encrypted in BeauCold's own keyring with the password. Camera pictures are never saved.".into(),
+                        "128 numbers that describe your face, not a photo. Kept encrypted in Sauron's own keyring with the password. Camera pictures are never saved.".into(),
                         None,
                     ))
                     .push(fact(
                         Icon::Key,
                         "Your folder password",
-                        "Saved in BeauCold's own keyring, which stays locked except for the moment BeauCold reads it. Its key is kept in your login keyring. The password is tied to this exact face profile and these folders: if either is replaced, face unlock refuses to use it.".into(),
+                        "Saved in Sauron's own keyring, which stays locked except for the moment Sauron reads it. Its key is kept in your login keyring. The password is tied to this exact face profile and these folders: if either is replaced, face unlock refuses to use it.".into(),
                         None,
                     ))
                     .push(fact(
@@ -165,7 +165,7 @@ impl App {
                 };
                 body = body
                     .push(title("Downloading the face models"))
-                    .push(para("From BeauCold's mirror, or OpenCV's model zoo if the mirror is unavailable. This happens once."))
+                    .push(para("From Sauron's mirror, or OpenCV's model zoo if the mirror is unavailable. This happens once."))
                     .push(
                         progress_bar(0.0..=1.0, share)
                             .girth(6)
@@ -231,7 +231,7 @@ impl App {
                 } else {
                     body = body
                         .push(title("Turn on face unlock"))
-                        .push(para("Enter your folder password. BeauCold checks it, takes one quick look to confirm it's you, then saves it in your keyring."));
+                        .push(para("Enter your folder password. Sauron checks it, takes one quick look to confirm it's you, then saves it in your keyring."));
                     if !self.error.is_empty() {
                         body = body.push(label(&self.error, 12, k.danger));
                     }
