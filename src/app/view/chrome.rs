@@ -126,6 +126,10 @@ impl App {
             brand.into()
         };
         let edge_pad = if compact { 10. } else { 12. };
+        let side_bg = if k.dark { rgb(0x1f1e1d) } else { rgb(0xefece3) };
+        let edge = if k.dark { rgb(0x33322f) } else { rgb(0xe3dfd3) };
+        let sep = container(Space::new().width(Length::Fill).height(1)).style(fill(edge, 0.));
+        let divider = container(sep).padding(pad(4., 4., 4., 4.));
         let column = column![
             container(self.traffic_lights(k)).padding(pad(
                 4.,
@@ -136,12 +140,12 @@ impl App {
             container(brand).padding(pad(0., 6., 18., if compact { 0. } else { 6. })),
             nav,
             Space::new().height(Length::Fill),
+            self.discord_line(k, side_bg),
+            divider,
             self.quiet_line(k),
         ]
         .height(Length::Fill)
         .padding(pad(10., edge_pad, 14., edge_pad));
-        let side_bg = if k.dark { rgb(0x1f1e1d) } else { rgb(0xefece3) };
-        let edge = if k.dark { rgb(0x33322f) } else { rgb(0xe3dfd3) };
         let side = container(column)
             .width(self.side_width())
             .height(Length::Fill)
@@ -162,6 +166,37 @@ impl App {
         let line = container(Space::new().width(1).height(Length::Fill)).style(fill(edge, 0.));
         mouse_area(row![side, line])
             .on_press(Msg::TitlePress)
+            .into()
+    }
+
+    /// Quiet sidebar row right above the status line for contributing, feature
+    /// requests, and bug reports on the PRAXIS club Discord.
+    pub(super) fn discord_line(&self, k: Colors, side_bg: Color) -> El<'_> {
+        let discord = if k.dark { rgb(0x7280ff) } else { rgb(0x5865f2) };
+        let content: El = if self.compact() {
+            container(mini_glyph(MiniKind::Discord(side_bg), 16., discord))
+                .width(Length::Fill)
+                .align_x(alignment::Horizontal::Center)
+                .into()
+        } else {
+            row![
+                mini_glyph(MiniKind::Discord(side_bg), 15., discord),
+                text("Contribute & bugs")
+                    .size(12)
+                    .color(k.secondary)
+                    .font(ui_font(Weight::Medium)),
+                fill_w(),
+                icon(Icon::ExternalLink, 11).color(k.tertiary),
+            ]
+            .spacing(9)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        button(content)
+            .width(Length::Fill)
+            .padding([8, 10])
+            .on_press(Msg::ShowDiscord)
+            .style(button_paint(k, Btn::Nav(false)))
             .into()
     }
 

@@ -69,12 +69,71 @@ pub(super) fn truncate_middle(name: &str, max_chars: usize) -> String {
     format!("{prefix}…{suffix}")
 }
 
-/// Crisp vector glyphs drawn directly on canvas (smartphone, Zen rings, upload arrow).
+/// Symmetric 24x24 silhouette points for the Discord emblem.
+const DISCORD_OUTLINE: [(f32, f32); 54] = [
+    (12.0, 4.96),
+    (13.36, 5.0),
+    (14.47, 5.09),
+    (14.72, 4.54),
+    (15.0, 4.0),
+    (16.11, 4.23),
+    (17.2, 4.53),
+    (18.25, 4.9),
+    (19.27, 5.33),
+    (20.35, 7.11),
+    (21.22, 8.97),
+    (21.87, 10.91),
+    (22.29, 12.94),
+    (22.46, 15.06),
+    (22.37, 17.28),
+    (21.03, 18.18),
+    (19.71, 18.9),
+    (18.41, 19.48),
+    (17.12, 19.93),
+    (16.56, 19.08),
+    (16.05, 18.19),
+    (16.89, 17.83),
+    (17.69, 17.41),
+    (17.36, 17.15),
+    (16.07, 17.66),
+    (14.74, 18.03),
+    (13.38, 18.26),
+    (12.0, 18.33),
+    (10.62, 18.26),
+    (9.26, 18.03),
+    (7.93, 17.66),
+    (6.64, 17.15),
+    (6.31, 17.41),
+    (7.11, 17.83),
+    (7.95, 18.19),
+    (7.44, 19.08),
+    (6.88, 19.93),
+    (5.59, 19.48),
+    (4.29, 18.9),
+    (2.97, 18.18),
+    (1.63, 17.28),
+    (1.54, 15.06),
+    (1.71, 12.94),
+    (2.13, 10.91),
+    (2.78, 8.97),
+    (3.65, 7.11),
+    (4.73, 5.33),
+    (5.75, 4.9),
+    (6.8, 4.53),
+    (7.89, 4.23),
+    (9.0, 4.0),
+    (9.28, 4.54),
+    (9.53, 5.09),
+    (10.64, 5.0),
+];
+
+/// Crisp vector glyphs drawn directly on canvas (smartphone, Zen rings, upload arrow, Discord).
 #[derive(Clone, Copy)]
 pub(super) enum MiniKind {
     Phone,
     ZenRing,
     Upload,
+    Discord(Color),
 }
 
 pub(super) struct MiniGlyph {
@@ -155,6 +214,30 @@ impl canvas::Program<Msg> for MiniGlyph {
                 );
                 frame.stroke(&arrow, stroke(sw));
                 frame.stroke(&base, stroke(sw));
+            }
+            MiniKind::Discord(eye_bg) => {
+                let scale = s / 24.0;
+                let ox = cx - 12.0 * scale;
+                let oy = cy - 12.0 * scale;
+                let body = Path::new(|b| {
+                    for (i, &(x, y)) in DISCORD_OUTLINE.iter().enumerate() {
+                        let pt = Point::new(ox + x * scale, oy + y * scale);
+                        if i == 0 {
+                            b.move_to(pt);
+                        } else {
+                            b.line_to(pt);
+                        }
+                    }
+                    b.close();
+                });
+                frame.fill(&body, self.color);
+                for ex in [8.52_f32, 15.48] {
+                    let eye = Path::circle(
+                        Point::new(ox + ex * scale, oy + 12.79 * scale),
+                        1.95 * scale,
+                    );
+                    frame.fill(&eye, eye_bg);
+                }
             }
         }
         vec![frame.into_geometry()]

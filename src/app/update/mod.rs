@@ -183,6 +183,11 @@ impl App {
             }
             Msg::Resized(size) => self.window_size = size,
             Msg::Status(area) => self.open(Modal::Status(area)),
+            Msg::ShowDiscord => self.open(Modal::Discord),
+            Msg::CopyDiscordLink => {
+                self.discord_copied_at = Some(Instant::now());
+                return iced::clipboard::write(super::DISCORD_INVITE.to_owned());
+            }
             Msg::CheckUpdates
             | Msg::ShowUpdates
             | Msg::AutoCheckUpdates

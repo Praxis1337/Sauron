@@ -432,7 +432,7 @@ pub fn decode_session(line: &str) -> Option<SessionRecord> {
     let logout_kind = if parts[9] == "-" {
         None
     } else {
-        LogoutKind::from_str(parts[9])
+        LogoutKind::parse(parts[9])
     };
     let mut locks = Vec::new();
     if parts[10] != "-" && !parts[10].is_empty() {
@@ -452,7 +452,7 @@ pub fn decode_session(line: &str) -> Option<SessionRecord> {
         host: parts[2].to_string(),
         session: parts[3].to_string(),
         tty: parts[4].to_string(),
-        source: Source::from_str(parts[5]),
+        source: Source::parse(parts[5]),
         login_at,
         last_seen_at,
         logout_at,

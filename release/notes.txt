@@ -1,9 +1,7 @@
-# User-facing "What's new" lines for BeauCold 0.6.5-alpha: the UI overhaul.
+# User-facing "What's new" lines for BeauCold 0.6.6-alpha: Share files & Log time.
 # Blank lines and "#" comments are ignored; see MAINTAINERS.md for details.
 
-- A new look: a calm redesign with a sidebar, serif headings, rounded window and a warm light and dark theme
-- Home and Monitor: a quick view of your post, with simple status cards that open details when you need them
-- Your colour: pick an accent colour in Settings, and switches and controls now animate smoothly
-- Clearer unlocking: a wrong password says so, and a locked folder with stray files can be cleared safely
-- Updates: a new update screen shows what's new and each install step
-- A new app icon, and the window adapts when you make it small
+- Share files: send files, folders, and text snippets straight to nearby cluster posts over the local network with end-to-end encryption, resume support, and optional Vault encryption
+- Log time: track your active session and lock time across posts with a weekly timeline, Intra calibration, and configurable week start
+- Early preview — help us test: Share files and Log time are very new and need testing; please report any bugs on the PRAXIS club Discord
+- Updates & polish: cleaner update screen and live animated Share status on Home

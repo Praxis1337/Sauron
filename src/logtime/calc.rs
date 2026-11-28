@@ -161,11 +161,11 @@ pub fn compute_snapshot(
     let today_weekday = today.weekday().num_days_from_monday() as u8;
     let mut trailing_7_days = [(0u64, false); 7];
     trailing_7_days[0] = (today_secs, today_gross_secs > 0 || current.is_some());
-    for ago in 1..7usize {
+    for (ago, slot) in trailing_7_days.iter_mut().enumerate().skip(1) {
         let day = today - Duration::days(ago as i64);
         if let Some((ds, de)) = local_day_bounds(day) {
             let (act, _, grs, _, _) = day_timeline_and_totals(&all, ds, de);
-            trailing_7_days[ago] = (act, grs > 0);
+            *slot = (act, grs > 0);
         }
     }
 
@@ -303,7 +303,7 @@ fn day_timeline_and_totals(
             kind: SegmentKind::Locked,
         });
     }
-    segments.sort_by(|a, b| a.start.cmp(&b.start));
+    segments.sort_by_key(|a| a.start);
 
     (active_secs, locked_secs, gross_secs, first_start, segments)
 }
@@ -362,7 +362,7 @@ fn collect_events(sessions: &[SessionRecord], since: i64, now: i64) -> Vec<Sessi
         }
     }
     // Newest first so the latest login/lock/logout is immediately at the top.
-    events.sort_by(|a, b| b.at.cmp(&a.at));
+    events.sort_by_key(|a| std::cmp::Reverse(a.at));
     events.truncate(50);
     events
 }

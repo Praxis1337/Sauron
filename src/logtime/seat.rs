@@ -449,7 +449,7 @@ pub fn wtmp_latest_login(wtmp_path: &Path, own_user: &str, max_at: i64) -> Optio
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes).ok()?;
     let mut latest = None;
-    for rec in bytes.chunks_exact(UTMP_SIZE) {
+    for rec in bytes.as_chunks::<UTMP_SIZE>().0 {
         let kind = i16::from_le_bytes(rec[0..2].try_into().ok()?);
         if kind != USER_PROCESS {
             continue;
@@ -470,7 +470,7 @@ pub fn wtmp_logout_time(wtmp_path: &Path, tty: &str, login_at: i64, max_at: i64)
     let mut f = File::open(wtmp_path).ok()?;
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes).ok()?;
-    for rec in bytes.chunks_exact(UTMP_SIZE) {
+    for rec in bytes.as_chunks::<UTMP_SIZE>().0 {
         let kind = i16::from_le_bytes(rec[0..2].try_into().ok()?);
         let line = c_field(&rec[8..40]);
         let t = i64::from(i32::from_le_bytes(rec[340..344].try_into().ok()?));

@@ -48,6 +48,9 @@ use types::{El, FaceCheck, Guide, Modal, PhoneRun, PhoneStep, Setup};
 pub(crate) use view::Detector;
 use zeroize::Zeroizing;
 
+/// Community invite link for contributing, feature requests, and bug reports.
+pub(super) const DISCORD_INVITE: &str = "https://discord.gg/jwWfYKFNkX";
+
 pub struct App {
     p: AppPaths,
     c: Config,
@@ -237,6 +240,8 @@ pub struct App {
     share: update::share::ShareState,
     /// Session active-time ("Log time") state and calibration notes.
     logtime: update::logtime::LogTimeState,
+    /// When the Discord invite link was last copied (for the brief "Copied" label).
+    discord_copied_at: Option<Instant>,
 }
 
 impl App {
@@ -377,6 +382,7 @@ impl App {
             guide_folders: Vec::new(),
             share,
             logtime,
+            discord_copied_at: None,
         };
         // Repair deleted folders before anything shows the vault state.
         app.refresh_vault();

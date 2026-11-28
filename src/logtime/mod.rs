@@ -61,7 +61,7 @@ impl Source {
         }
     }
 
-    pub fn from_str(s: &str) -> Self {
+    pub fn parse(s: &str) -> Self {
         match s {
             "42-lock" => Self::Campus42Lock,
             "logind" => Self::LogindDbus,
@@ -102,7 +102,7 @@ impl LogoutKind {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "graceful" => Some(Self::Graceful),
             "wtmp" => Some(Self::Wtmp),

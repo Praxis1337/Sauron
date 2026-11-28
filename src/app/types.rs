@@ -287,11 +287,15 @@ pub enum Msg {
     ShareSendSelected,
     /// Session active-time ("Log time") snapshot update.
     LogTimeUpdated(
-        beaucold::logtime::Snapshot,
+        Box<beaucold::logtime::Snapshot>,
         beaucold::logtime::watcher::ShutdownHandle,
     ),
     /// Set the first day of the week (`0` = Mon .. `6` = Sun) for Log time.
     LogTimeSetWeekStart(u8),
+    /// Open the PRAXIS Club Discord contribution / bug-report popup.
+    ShowDiscord,
+    /// Copy the PRAXIS Club Discord invite link to the clipboard.
+    CopyDiscordLink,
 }
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -445,6 +449,8 @@ pub(super) enum Modal {
     ShareVaultEnroll(PathBuf),
     /// A new release is available (details in `App::update_release`).
     Update,
+    /// PRAXIS Club Discord invite for contributing, feature requests, and bug reports.
+    Discord,
 }
 
 /// How often an area raised an alert today, and when it last did.

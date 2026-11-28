@@ -38,7 +38,7 @@ impl App {
     pub(super) fn sheet(&self, k: Colors, m: &Modal) -> El<'_> {
         let alert = Self::is_alert(Some(m));
         let update = matches!(m, Modal::Update);
-        let status = matches!(m, Modal::Status(_));
+        let status = matches!(m, Modal::Status(_) | Modal::Discord);
         let log = matches!(m, Modal::DetailedLog | Modal::BrowserSetup(_));
         let phone_sheet = matches!(m, Modal::PhoneSetup(_));
         let body = match (&self.phone, m) {
@@ -56,6 +56,7 @@ impl App {
                 }
                 Modal::Update => self.update_sheet(k),
                 Modal::Status(area) => self.status_sheet(k, *area),
+                Modal::Discord => self.discord_sheet(k),
                 _ => self.form(k, m),
             },
         };
@@ -94,6 +95,126 @@ impl App {
             .padding(crate::theme::pad(BAR + 24. + (1. - e) * 24., 20., 20., 20.))
             .style(fill(alpha(Color::BLACK, 0.35 * e), 0.))
             .into()
+    }
+
+    /// PRAXIS Club Discord popup: invites users to contribute, request
+    /// features, or report bugs, with copyable link and direct browser launch.
+    pub(super) fn discord_sheet(&self, k: Colors) -> El<'_> {
+        let discord = if k.dark { rgb(0x7280ff) } else { rgb(0x5865f2) };
+        let badge_bg = crate::theme::mix(k.group, discord, if k.dark { 0.16 } else { 0.12 });
+        let close = button(icon(Icon::X, 14).color(k.tertiary))
+            .padding(8)
+            .on_press(Msg::Close)
+            .style(button_paint(k, Btn::Plain));
+        let badge = container(mini_glyph(MiniKind::Discord(badge_bg), 22., discord))
+            .width(44)
+            .height(44)
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Center)
+            .style(fill(badge_bg, 12.));
+        let header = row![
+            badge,
+            column![
+                strong("PRAXIS Club Discord", 15, k.text),
+                label(
+                    "Contribute, request features, or report a bug",
+                    12,
+                    k.secondary
+                ),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            close,
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+
+        let topic = |heading: &'static str, detail: &'static str| -> El<'_> {
+            let text_col = Column::new()
+                .spacing(3)
+                .push(strong(heading, 12, k.text))
+                .push(label(detail, 11, k.tertiary));
+            container(text_col)
+                .width(Length::FillPortion(1))
+                .padding([10, 10])
+                .style(boxed(k.window, k.separator, 1., 12.))
+                .into()
+        };
+        let topics = row![
+            topic("Bug reports", "Glitches, crashes & fixes"),
+            topic("Features", "Ideas & improvements"),
+            topic("Contribute", "Code, testing & PRs"),
+        ]
+        .spacing(8);
+
+        let copied = self
+            .discord_copied_at
+            .is_some_and(|at| at.elapsed().as_secs_f32() < 1.8);
+        let copy_fg = if copied { k.success } else { k.accent };
+        let copy_bg = k.tint(copy_fg);
+        let copy_label: El<'_> = if copied {
+            row![
+                icon(Icon::Check, 11).color(copy_fg),
+                strong("Copied", 11, copy_fg)
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            strong("Copy link", 11, copy_fg).into()
+        };
+        let copy_btn = button(copy_label)
+            .padding([5, 10])
+            .on_press(Msg::CopyDiscordLink)
+            .style(move |_: &Theme, status| {
+                let bg = match status {
+                    button::Status::Hovered | button::Status::Pressed => {
+                        alpha(copy_fg, if k.dark { 0.28 } else { 0.20 })
+                    }
+                    _ => copy_bg,
+                };
+                button::Style {
+                    background: Some(bg.into()),
+                    text_color: copy_fg,
+                    border: iced::Border {
+                        radius: 7.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            });
+        let url = mono(super::super::DISCORD_INVITE, k.text).width(Length::Fill);
+        let invite_row = row![url, copy_btn].spacing(8).align_y(Alignment::Center);
+        let invite_box = container(invite_row)
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(boxed(k.window, k.separator, 1., 11.));
+
+        let close_btn = btn(k, Btn::Push, None, "Close", Some(Msg::Close));
+        let open_btn = btn(
+            k,
+            Btn::Primary,
+            Some(Icon::ExternalLink),
+            "Open Discord",
+            Some(Msg::OpenUrl(super::super::DISCORD_INVITE)),
+        );
+        let actions = row![close_btn, fill_w(), open_btn]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+        column![
+            header,
+            label(
+                "Do you want to contribute to BeauCold, suggest a new feature, or report a bug? Head over to our community channels on the PRAXIS club Discord.",
+                13,
+                k.secondary,
+            ),
+            topics,
+            invite_box,
+            actions,
+        ]
+        .spacing(14)
+        .into()
     }
 
     /// The Halo ring with its status line, title and explanation, while a
@@ -953,6 +1074,7 @@ impl App {
             Modal::BrowserSetup(step) => return self.browser_setup(k, *step),
             Modal::Update
             | Modal::Status(_)
+            | Modal::Discord
             | Modal::Threat(..)
             | Modal::Session(_)
             | Modal::Foreign(_)

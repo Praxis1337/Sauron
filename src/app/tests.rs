@@ -1219,3 +1219,30 @@ fn logtime_view_renders_clean_cards_and_home_summary() {
 
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn discord_modal_opens_copies_link_and_closes() {
+    let home = std::env::temp_dir().join(format!(
+        "beaucold-discord-ui-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+    app.focused = true;
+
+    let _ = app.update(Msg::ShowDiscord);
+    assert!(matches!(app.modal, Some(Modal::Discord)));
+    assert!(app.discord_copied_at.is_none());
+    let _ = app.view();
+
+    let _ = app.update(Msg::CopyDiscordLink);
+    assert!(app.discord_copied_at.is_some());
+    assert!(app.animating());
+    let _ = app.view();
+
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
+
+    std::fs::remove_dir_all(home).unwrap();
+}

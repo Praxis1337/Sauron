@@ -43,7 +43,7 @@ impl App {
     pub(super) fn handle_logtime(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::LogTimeUpdated(snap, handle) => {
-                self.logtime.snap = snap;
+                self.logtime.snap = *snap;
                 self.logtime.shutdown = Some(handle);
             }
             Msg::LogTimeSetWeekStart(day) => {

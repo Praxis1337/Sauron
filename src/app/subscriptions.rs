@@ -212,7 +212,7 @@ fn logtime_watch(data_dir: PathBuf, user: String) -> Subscription<Msg> {
                     match rx.recv().await {
                         Some((snap, handle)) => {
                             if output
-                                .send(Msg::LogTimeUpdated(snap, handle))
+                                .send(Msg::LogTimeUpdated(Box::new(snap), handle))
                                 .await
                                 .is_err()
                             {
