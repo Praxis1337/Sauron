@@ -11,6 +11,7 @@ pub mod face;
 pub mod foreign;
 pub mod instance;
 pub mod logins;
+pub mod logtime;
 pub mod manik;
 pub mod net_watch;
 pub mod phone;

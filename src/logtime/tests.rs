@@ -1,0 +1,314 @@
+use super::{
+    calc::{active_secs_in_window, compute_snapshot, session_totals},
+    format_hm,
+    seat::parse_seat42_json,
+    store::{decode_session, encode_session, Store},
+    watcher::sync_locks,
+    LogoutKind, SegmentKind, SessionRecord, Source,
+};
+use chrono::{Local, NaiveDate, TimeZone};
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+fn temp_dir(label: &str) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let p = std::env::temp_dir().join(format!(
+        "beaucold-logtime-test-{}-{label}-{n}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+#[test]
+fn parses_campus_seat42_json_with_closed_and_open_intervals() {
+    let raw = r#"{"session": "c36", "username": "student", "uid": 101750, "display": ":0", "locked": true, "intervals": [[1795850000.25, 1795851800.9], [1795862513.829659, null]]}"#;
+    let parsed = parse_seat42_json(raw).expect("valid seat0.json");
+    assert_eq!(parsed.session, "c36");
+    assert_eq!(parsed.username, "student");
+    assert_eq!(parsed.uid, 101750);
+    assert_eq!(parsed.display, ":0");
+    assert!(parsed.locked);
+    assert_eq!(
+        parsed.intervals,
+        vec![(1_795_850_000, Some(1_795_851_800)), (1_795_862_513, None)]
+    );
+
+    let unlocked = r#"{"session":"c12","username":"student","uid":101750,"display":":0","locked":false,"intervals":[]}"#;
+    let u = parse_seat42_json(unlocked).expect("empty intervals");
+    assert!(!u.locked);
+    assert!(u.intervals.is_empty());
+}
+
+#[test]
+fn subtracts_locked_intervals_and_builds_today_segments() {
+    let day = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap(); // Thursday
+    let at = |h, m| {
+        Local
+            .from_local_datetime(&day.and_hms_opt(h, m, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .timestamp()
+    };
+
+    let rec = SessionRecord {
+        id: "c2r9p5-c36-1".into(),
+        host: "c2r9p5".into(),
+        session: "c36".into(),
+        tty: "tty7".into(),
+        source: Source::Campus42Lock,
+        login_at: at(9, 0),
+        last_seen_at: at(14, 0),
+        logout_at: None,
+        logout_kind: None,
+        // Locked 11:00..12:00 (1h) and 13:00..13:30 (30m)
+        locks: vec![(at(11, 0), Some(at(12, 0))), (at(13, 0), Some(at(13, 30)))],
+    };
+
+    let (active, locked, gross) = session_totals(&rec, at(14, 0));
+    assert_eq!(gross, 5 * 3600);
+    assert_eq!(locked, 90 * 60);
+    assert_eq!(active, 3 * 3600 + 30 * 60);
+    assert_eq!(format_hm(active, true), "3h 30m");
+
+    let snap = compute_snapshot(&[], Some(&rec), at(14, 0), PathBuf::new(), None);
+    assert_eq!(snap.today_secs, 3 * 3600 + 30 * 60);
+    assert_eq!(snap.today_locked_secs, 90 * 60);
+    assert_eq!(snap.today_first_start, Some(at(9, 0)));
+    assert_eq!(snap.today_segments.len(), 5);
+    assert_eq!(snap.today_segments[0].kind, SegmentKind::InUse);
+    assert_eq!(snap.today_segments[1].kind, SegmentKind::Locked);
+    assert_eq!(snap.today_segments[2].kind, SegmentKind::InUse);
+    assert_eq!(snap.today_segments[3].kind, SegmentKind::Locked);
+    assert_eq!(snap.today_segments[4].kind, SegmentKind::InUse);
+}
+
+#[test]
+fn splits_overnight_sessions_across_midnight_without_losing_seconds() {
+    let d1 = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap(); // Wednesday
+    let d2 = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap(); // Thursday
+    let t_login = Local
+        .from_local_datetime(&d1.and_hms_opt(22, 0, 0).unwrap())
+        .earliest()
+        .unwrap()
+        .timestamp();
+    let t_logout = Local
+        .from_local_datetime(&d2.and_hms_opt(2, 0, 0).unwrap())
+        .earliest()
+        .unwrap()
+        .timestamp();
+
+    let rec = SessionRecord {
+        id: "c2r9p5-c1-1".into(),
+        host: "c2r9p5".into(),
+        session: "c1".into(),
+        tty: "tty7".into(),
+        source: Source::Campus42Lock,
+        login_at: t_login,
+        last_seen_at: t_logout,
+        logout_at: Some(t_logout),
+        logout_kind: Some(LogoutKind::Graceful),
+        locks: Vec::new(),
+    };
+
+    let snap = compute_snapshot(&[rec], None, t_logout + 60, PathBuf::new(), None);
+    // Thursday gets 2h (00:00..02:00), Wednesday gets 2h (22:00..24:00), week gets 4h total.
+    assert_eq!(snap.today_secs, 2 * 3600);
+    assert_eq!(snap.week_days[2], 2 * 3600); // Wed
+    assert_eq!(snap.week_days[3], 2 * 3600); // Thu
+    assert_eq!(snap.week_secs, 4 * 3600);
+}
+
+#[test]
+fn merges_overlapping_sessions_across_posts_without_double_counting() {
+    let s1 = SessionRecord {
+        id: "a".into(),
+        host: "c2r9p5".into(),
+        session: "c1".into(),
+        tty: "tty7".into(),
+        source: Source::Campus42Lock,
+        login_at: 1_000,
+        last_seen_at: 3_000,
+        logout_at: Some(3_000),
+        logout_kind: Some(LogoutKind::Graceful),
+        locks: Vec::new(),
+    };
+    let s2 = SessionRecord {
+        id: "b".into(),
+        host: "c2r9p9".into(),
+        session: "c2".into(),
+        tty: "tty7".into(),
+        source: Source::Campus42Lock,
+        login_at: 2_000,
+        last_seen_at: 4_000,
+        logout_at: Some(4_000),
+        logout_kind: Some(LogoutKind::Graceful),
+        locks: Vec::new(),
+    };
+    // Union of [1000, 3000] and [2000, 4000] is [1000, 4000] = 3000s, not 4000s.
+    assert_eq!(active_secs_in_window(&[s1, s2], 0, 5_000), 3_000);
+}
+
+#[test]
+fn switching_posts_while_locked_preserves_exact_active_time() {
+    let tmp = temp_dir("switch-locked");
+    let store = Store::open(&tmp).unwrap();
+
+    // User logged in at 10_000 on c2r9p5, worked 3600s, locked at 13_600, then walked to c2r9p9 at 15_000.
+    let mut post_a = SessionRecord {
+        id: "c2r9p5-c36-10000".into(),
+        host: "c2r9p5".into(),
+        session: "c36".into(),
+        tty: "tty7".into(),
+        source: Source::Campus42Lock,
+        login_at: 10_000,
+        last_seen_at: 13_600,
+        logout_at: None,
+        logout_kind: None,
+        locks: Vec::new(),
+    };
+    store.log_login(&post_a).unwrap();
+    sync_locks(
+        &store,
+        &mut post_a,
+        Source::Campus42Lock,
+        true,
+        &[(13_600, None)],
+        13_600,
+    );
+    store.save_open(&post_a).unwrap();
+
+    // Post B (c2r9p9) starts at 15_000 ("Force login here").
+    let closed = store.reconcile_stale("c2r9p9", "c12", 15_000, Path::new("/nonexistent"));
+    assert_eq!(closed.len(), 1);
+    let rec = &closed[0];
+    assert_eq!(rec.logout_kind, Some(LogoutKind::SwitchWhileLocked));
+    assert_eq!(rec.logout_at, Some(15_000));
+    let (active, locked, gross) = session_totals(rec, 15_000);
+    assert_eq!(active, 3_600, "exact 1h active time before lock preserved");
+    assert_eq!(locked, 1_400);
+    assert_eq!(gross, 5_000);
+
+    let log_txt = fs::read_to_string(&store.events_log).unwrap();
+    assert!(log_txt.contains("LOGIN "));
+    assert!(log_txt.contains("LOCK  "));
+    assert!(log_txt.contains("kind=switch_while_locked"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn switching_posts_while_active_uses_last_fsync_heartbeat() {
+    let tmp = temp_dir("switch-active");
+    let store = Store::open(&tmp).unwrap();
+
+    let post_a = SessionRecord {
+        id: "c2r9p5-c36-10000".into(),
+        host: "c2r9p5".into(),
+        session: "c36".into(),
+        tty: "tty7".into(),
+        source: Source::Campus42Lock,
+        login_at: 10_000,
+        last_seen_at: 11_800, // last 20s heartbeat before power cut
+        logout_at: None,
+        logout_kind: None,
+        locks: Vec::new(),
+    };
+    store.save_open(&post_a).unwrap();
+
+    let closed = store.reconcile_stale("c2r9p9", "c12", 20_000, Path::new("/nonexistent"));
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].logout_kind, Some(LogoutKind::SwitchWhileActive));
+    assert_eq!(closed[0].logout_at, Some(11_800));
+    assert_eq!(session_totals(&closed[0], 20_000).0, 1_800);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn same_host_crash_recovers_exact_logout_from_wtmp() {
+    let tmp = temp_dir("wtmp-recover");
+    let store = Store::open(&tmp).unwrap();
+
+    // Build a synthetic 384-byte Linux x86_64 utmp DEAD_PROCESS record on tty7 at t = 12_345.
+    let wtmp = tmp.join("wtmp.bin");
+    let mut rec_bytes = [0u8; 384];
+    rec_bytes[0..2].copy_from_slice(&8i16.to_le_bytes()); // DEAD_PROCESS = 8
+    rec_bytes[8..12].copy_from_slice(b"tty7");
+    rec_bytes[340..344].copy_from_slice(&12_345i32.to_le_bytes());
+    fs::write(&wtmp, rec_bytes).unwrap();
+
+    let crashed = SessionRecord {
+        id: "c2r9p5-c36-10000".into(),
+        host: "c2r9p5".into(),
+        session: "c36".into(),
+        tty: "tty7".into(),
+        source: Source::Campus42Lock,
+        login_at: 10_000,
+        last_seen_at: 12_320,
+        logout_at: None,
+        logout_kind: None,
+        locks: Vec::new(),
+    };
+    store.save_open(&crashed).unwrap();
+
+    // Next login on SAME host c2r9p5 in a new session c99:
+    let closed = store.reconcile_stale("c2r9p5", "c99", 15_000, &wtmp);
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].logout_kind, Some(LogoutKind::Wtmp));
+    assert_eq!(closed[0].logout_at, Some(12_345));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn resumes_same_ongoing_session_across_app_restart_without_fake_logout() {
+    let tmp = temp_dir("resume");
+    let store = Store::open(&tmp).unwrap();
+
+    let ongoing = SessionRecord {
+        id: "c2r9p5-c36-10000".into(),
+        host: "c2r9p5".into(),
+        session: "c36".into(),
+        tty: "tty7".into(),
+        source: Source::Campus42Lock,
+        login_at: 10_000,
+        last_seen_at: 10_500,
+        logout_at: None,
+        logout_kind: None,
+        locks: vec![(10_200, Some(10_300))],
+    };
+    let encoded = encode_session(&ongoing);
+    assert_eq!(decode_session(&encoded).as_ref(), Some(&ongoing));
+    store.save_open(&ongoing).unwrap();
+
+    // Restarting inside SAME (c2r9p5, c36) must NOT close it!
+    let closed = store.reconcile_stale("c2r9p5", "c36", 10_510, Path::new("/nonexistent"));
+    assert!(closed.is_empty());
+    let resumed = store.load_resumable("c2r9p5", "c36").expect("still open");
+    assert_eq!(resumed, ongoing);
+
+    // Calibration reference roundtrip
+    store.save_admin_month_mins("2026-11", Some(4325)).unwrap();
+    assert_eq!(store.load_admin_month_mins("2026-11"), Some(4325));
+    store.save_admin_month_mins("2026-11", None).unwrap();
+    assert_eq!(store.load_admin_month_mins("2026-11"), None);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn refuses_symlink_logtime_directory() {
+    let tmp = temp_dir("symlink");
+    let target = tmp.join("elsewhere");
+    fs::create_dir_all(&target).unwrap();
+    symlink(&target, tmp.join("logtime")).unwrap();
+    assert!(Store::open(&tmp).is_err());
+    let _ = fs::remove_dir_all(&tmp);
+}
