@@ -1,26 +1,22 @@
 //! The Log Time tab: Today / This week / This month summary cards, weekly bar
-//! chart, segmented Today timeline (`In use` vs striped `Locked`), chronological
-//! Login / Lock / Unlock / Logout event list, and school Intra calibration panel.
+//! chart, and segmented Today timeline (`In use` vs striped `Locked`).
 
 use super::{
-    widgets::{btn, caption, dot, field, fill_w, hline, label, mono, strong},
+    widgets::{caption, dot, fill_w, label, strong},
     El,
 };
 use crate::{
     app::{glass, App, Msg},
-    icons::Icon,
     layers::clean_canvas,
-    theme::{alpha, fill, pad, rail, rgb, serif_font, Btn, Colors},
+    theme::{alpha, fill, pad, rail, rgb, serif_font, Colors},
 };
-use beaucold::logtime::{
-    format_hm, format_hms, EventKind, SegmentKind, SessionEvent, TimelineSegment,
-};
+use beaucold::logtime::{format_hm, SegmentKind, TimelineSegment};
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use iced::{
     alignment, mouse,
     widget::{
         canvas::{self, Frame, Geometry, Path as CanvasPath, Stroke},
-        column, container, row, scrollable, text, Column, Row, Space,
+        column, container, row, scrollable, text, Row, Space,
     },
     Alignment, Color, Length, Point, Rectangle, Renderer, Size, Theme,
 };
@@ -48,35 +44,11 @@ impl App {
             format_hm(snap.week_secs, true),
             label("This week", 12, k.secondary).into(),
         );
-        let month_sub: El<'_> = if let Some(admin_mins) = snap.admin_month_mins {
-            let our_mins = (snap.month_secs / 60) as i64;
-            let diff = our_mins - (admin_mins as i64);
-            let (tag, col) = if diff == 0 {
-                ("Matches Intra".to_string(), k.success)
-            } else if diff > 0 {
-                (
-                    format!("+{} vs Intra", format_hm((diff as u64) * 60, false)),
-                    k.accent,
-                )
-            } else {
-                (
-                    format!("-{} vs Intra", format_hm((diff.unsigned_abs()) * 60, false)),
-                    k.warning,
-                )
-            };
-            row![
-                label("This month", 12, k.secondary),
-                fill_w(),
-                container(strong(tag, 10, col))
-                    .padding([2, 6])
-                    .style(fill(alpha(col, 0.14), 999.)),
-            ]
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            label("This month", 12, k.secondary).into()
-        };
-        let month_card = stat_card(k, format_hm(snap.month_secs, true), month_sub);
+        let month_card = stat_card(
+            k,
+            format_hm(snap.month_secs, true),
+            label("This month", 12, k.secondary).into(),
+        );
 
         let top_cards: El<'_> = if self.content_width() < 560. {
             column![today_card, week_card, month_card]
@@ -97,19 +69,6 @@ impl App {
             &snap.today_segments,
         );
 
-        // 4. School calibration & session event log card
-        let events_card = self.build_events_and_calibration_card(k);
-
-        let footer_note = if snap.current_host.is_empty() {
-            "Counted across your posts while BeauCold runs.".to_string()
-        } else {
-            format!(
-                "Active on {} ({}) · synced across posts in your home folder.",
-                snap.current_host,
-                snap.current_source.as_str()
-            )
-        };
-
         let content = column![
             text("Log time.").size(40).color(k.text).font(serif_font()),
             container(label(
@@ -121,8 +80,12 @@ impl App {
             container(top_cards).padding(pad(24., 0., 0., 0.)),
             container(week_chart_card).padding(pad(14., 0., 0., 0.)),
             container(today_timeline_card).padding(pad(14., 0., 0., 0.)),
-            container(events_card).padding(pad(14., 0., 0., 0.)),
-            container(label(footer_note, 12, k.tertiary)).padding(pad(18., 0., 16., 2.)),
+            container(label(
+                "Counted on this post while BeauCold runs.",
+                12,
+                k.tertiary
+            ))
+            .padding(pad(20., 0., 16., 2.)),
         ]
         .max_width(760)
         .padding(pad(28., 20., 16., 20.));
@@ -136,118 +99,6 @@ impl App {
         .style(rail(k))
         .into()
     }
-
-    fn build_events_and_calibration_card(&self, k: Colors) -> El<'_> {
-        let snap = &self.logtime.snap;
-
-        // Top header: SESSIONS & CALIBRATION + action buttons
-        let header = row![
-            caption(k, "SESSIONS & SCHOOL CALIBRATION"),
-            fill_w(),
-            btn(
-                k,
-                Btn::Push,
-                Some(Icon::List),
-                "Copy summary",
-                Some(Msg::LogTimeCopySummary),
-            ),
-            btn(
-                k,
-                Btn::Push,
-                Some(Icon::ExternalLink),
-                "Open events.log",
-                Some(Msg::LogTimeOpenLog),
-            ),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        // Today gross vs locked vs active breakdown strip
-        let summary_strip = container(
-            row![
-                metric_pill(k, "Gross today", format_hms(snap.today_gross_secs), k.text),
-                container(Space::new().width(1).height(26)).style(fill(k.separator, 0.)),
-                metric_pill(
-                    k,
-                    "Locked (cut)",
-                    format_hms(snap.today_locked_secs),
-                    k.secondary
-                ),
-                container(Space::new().width(1).height(26)).style(fill(k.separator, 0.)),
-                metric_pill(k, "Net active", format_hms(snap.today_secs), k.accent),
-            ]
-            .spacing(18)
-            .align_y(Alignment::Center),
-        )
-        .padding([10, 14])
-        .width(Length::Fill)
-        .style(fill(alpha(k.track, 0.55), 10.));
-
-        // Intra comparison input row
-        let admin_input = field(k, "Intra month (e.g. 72:05)", &self.logtime.admin_input)
-            .on_input(Msg::LogTimeAdminInput)
-            .on_submit(Msg::LogTimeSaveAdmin)
-            .width(Length::Fixed(185.));
-
-        let mut calib_row = row![
-            column![
-                strong("Compare with school Intra", 12, k.text),
-                label(
-                    "Enter the monthly hours shown by the administration to track any delta.",
-                    11,
-                    k.tertiary
-                ),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            admin_input,
-            btn(k, Btn::Push, None, "Save", Some(Msg::LogTimeSaveAdmin)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        if snap.admin_month_mins.is_some() {
-            calib_row = calib_row.push(btn(
-                k,
-                Btn::Plain,
-                Some(Icon::X),
-                "",
-                Some(Msg::LogTimeClearAdmin),
-            ));
-        }
-
-        let mut col = column![header, summary_strip, calib_row].spacing(14);
-
-        if let Some((msg, at)) = &self.logtime.feedback {
-            if at.elapsed().as_secs() < 6 {
-                col = col.push(label(msg, 11, k.accent));
-            }
-        }
-
-        col = col.push(hline(k));
-        col = col.push(caption(k, "RECENT LOGIN · LOCK · LOGOUT EVENTS"));
-
-        if snap.recent_events.is_empty() {
-            col = col.push(label(
-                "Session events will appear here as you log in, lock the screen, and log out.",
-                12,
-                k.tertiary,
-            ));
-        } else {
-            let mut list = Column::new().spacing(6);
-            for ev in snap.recent_events.iter().take(16) {
-                list = list.push(render_event_row(k, ev));
-            }
-            col = col.push(list);
-        }
-
-        glass::panel(
-            k,
-            16.,
-            None,
-            container(col).padding([18, 22]).width(Length::Fill),
-        )
-    }
 }
 
 fn stat_card<'a>(k: Colors, big: String, sub: El<'a>) -> El<'a> {
@@ -259,13 +110,6 @@ fn stat_card<'a>(k: Colors, big: String, sub: El<'a>) -> El<'a> {
             .padding([18, 20])
             .width(Length::Fill),
     )
-}
-
-fn metric_pill<'a>(k: Colors, title: &'static str, val: String, val_color: Color) -> El<'a> {
-    column![label(title, 10, k.tertiary), strong(val, 13, val_color)]
-        .spacing(2)
-        .width(Length::Fill)
-        .into()
 }
 
 fn build_week_card<'a>(k: Colors, week_days: &[u64; 7], week_avg_secs: u64) -> El<'a> {
@@ -355,7 +199,7 @@ fn build_today_card<'a>(
         .unwrap_or_else(|| now_dt.timestamp() - (now_dt.num_seconds_from_midnight() as i64));
 
     // Default timeline window 08:00..20:00, expanding automatically if the user
-    // started earlier or worked past 20:00!
+    // started earlier or worked past 20:00.
     let first_hour = first_start
         .and_then(|ts| Local.timestamp_opt(ts, 0).single())
         .map(|dt| dt.hour() as i64)
@@ -456,77 +300,6 @@ fn build_today_card<'a>(
     )
 }
 
-fn render_event_row<'a>(k: Colors, ev: &SessionEvent) -> El<'a> {
-    let now_today = Local::now().date_naive();
-    let ts_text = Local
-        .timestamp_opt(ev.at, 0)
-        .single()
-        .map(|dt| {
-            if dt.date_naive() == now_today {
-                format!(
-                    "Today {:02}:{:02}:{:02}",
-                    dt.hour(),
-                    dt.minute(),
-                    dt.second()
-                )
-            } else {
-                dt.format("%b %d %H:%M:%S").to_string()
-            }
-        })
-        .unwrap_or_else(|| ev.at.to_string());
-
-    let (badge_color, title_str, detail_str) = match &ev.kind {
-        EventKind::Login { source } => (
-            k.success,
-            "Logged in",
-            format!("session {} · {}", ev.session, source.as_str()),
-        ),
-        EventKind::Lock => (
-            k.warning,
-            "Screen locked",
-            format!("session {}", ev.session),
-        ),
-        EventKind::Unlock { locked_secs } => (
-            k.accent,
-            "Unlocked",
-            format!("was locked {}", format_hms(*locked_secs)),
-        ),
-        EventKind::Logout {
-            kind,
-            active_secs,
-            locked_secs,
-        } => (
-            k.tertiary,
-            "Logged out",
-            format!(
-                "{} · active {} · locked {}",
-                kind.label(),
-                format_hm(*active_secs, true),
-                format_hm(*locked_secs, false),
-            ),
-        ),
-    };
-
-    container(
-        row![
-            dot(badge_color, 7.),
-            strong(title_str, 12, k.text),
-            container(mono(ev.host.clone(), k.secondary))
-                .padding([1, 6])
-                .style(fill(k.track, 5.)),
-            label(detail_str, 12, k.secondary),
-            fill_w(),
-            mono(ts_text, k.tertiary),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-    )
-    .padding([7, 10])
-    .width(Length::Fill)
-    .style(fill(alpha(k.track, 0.35), 8.))
-    .into()
-}
-
 // ---------------------------------------------------------------------------
 // Canvas renderers for Today's segmented timeline bar & striped legend swatch
 // ---------------------------------------------------------------------------
@@ -557,7 +330,6 @@ impl canvas::Program<Msg> for TimelineProgram {
         }
 
         let r = (h * 0.5).min(9.);
-        // Rounded track background
         let track = CanvasPath::rounded_rectangle(Point::ORIGIN, Size::new(w, h), r.into());
         frame.fill(&track, self.k.track);
 
@@ -598,8 +370,6 @@ impl canvas::Program<Msg> for TimelineProgram {
             }
         }
 
-        // Round the outer left & right caps cleanly over edge segments by masking
-        // the 4 tiny corner triangles with `k.surface` (card background).
         let card_bg = if self.k.dark {
             Color::from_rgb8(48, 48, 46)
         } else {
@@ -616,8 +386,6 @@ fn draw_clipped_stripes(frame: &mut Frame, x0: f32, x1: f32, h: f32, color: Colo
     let stroke = Stroke::default().with_color(color).with_width(2.2);
     let mut c = (x0 - h).floor();
     while c < x1 + h {
-        // Line equation: x - y = c  =>  x(y) = c + y  for y in [0, h]
-        // Clip to x in [x0, x1]: y in [x0 - c, x1 - c] intersected with [0, h]
         let ya = (x0 - c).max(0.0);
         let yb = (x1 - c).min(h);
         if yb > ya {
@@ -630,7 +398,6 @@ fn draw_clipped_stripes(frame: &mut Frame, x0: f32, x1: f32, h: f32, color: Colo
 }
 
 fn mask_pill_corners(frame: &mut Frame, w: f32, h: f32, r: f32, bg: Color) {
-    // Left top & bottom corners, right top & bottom corners outside radius `r`
     let steps = 10usize;
     for (cx, cy, sx, sy) in [
         (r, r, -1.0f32, -1.0f32),

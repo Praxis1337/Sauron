@@ -2,7 +2,7 @@
 
 > Back to [Documentation Index](README.md)
 
-Log Time tracks how long you are actively logged into campus workstations while cutting out intervals when your screen is locked, displaying **Today**, **This week** (with daily average and `Mon`–`Sun` bars), **This month**, a segmented **Today** timeline (`In use` vs striped `Locked`), and a chronological **Login / Lock / Unlock / Logout** event log for side-by-side calibration with the school's Intra numbers.
+Log Time tracks how long you are actively logged into campus workstations while cutting out intervals when your screen is locked, displaying **Today**, **This week** (with daily average and `Mon`–`Sun` bars), **This month**, and a segmented **Today** timeline (`In use` vs striped `Locked`), while keeping a clean on-disk `events.log` at `~/.local/share/beaucold/logtime/events.log` for calibration with school Intra numbers.
 
 ---
 
@@ -42,8 +42,7 @@ All storage in `~/.local/share/beaucold/logtime/` (`0700`, symlink-safe) preserv
 - **Midnight splitting**: Overnight sessions split cleanly across local `00:00:00` boundaries.
 - **Overlap union**: Active intervals from multiple posts are merged (`union`) so overlapping seconds during a post switch are never double-counted.
 - **School Intra calibration**:
-  - `events.log` records every `LOGIN`, `LOCK`, `UNLOCK`, and `LOGOUT` with ISO-8601 local timestamps, workstation hostname (`c2r9p5`), `LogoutKind`, and `active` / `locked` / `gross` durations.
-  - The Log Time tab includes a **Compare with school Intra** input (`calibration.tsv`), showing the live monthly delta (`Matches Intra`, `+Xh Ym vs Intra`, or `-Xh Ym vs Intra`) plus one-click **Copy summary** and **Open `events.log`** actions.
+  - `~/.local/share/beaucold/logtime/events.log` records every `LOGIN`, `LOCK`, `UNLOCK`, and `LOGOUT` on disk with ISO-8601 local timestamps, workstation hostname (`c2r9p5`), `LogoutKind`, and `active` / `locked` / `gross` durations, keeping the UI clean while preserving full auditability.
 
 ---
 

@@ -1194,16 +1194,7 @@ fn home_share_card_tracks_send_receive_progress_and_completion() {
 }
 
 #[test]
-fn logtime_view_and_admin_calibration_roundtrip() {
-    use super::update::logtime::parse_admin_hours_to_mins;
-
-    assert_eq!(parse_admin_hours_to_mins("72:05"), Some(72 * 60 + 5));
-    assert_eq!(parse_admin_hours_to_mins("72h 05m"), Some(72 * 60 + 5));
-    assert_eq!(parse_admin_hours_to_mins("18h"), Some(18 * 60));
-    assert_eq!(parse_admin_hours_to_mins("45m"), Some(45));
-    assert_eq!(parse_admin_hours_to_mins("1.5"), Some(90));
-    assert_eq!(parse_admin_hours_to_mins("12:99"), None);
-
+fn logtime_view_renders_clean_cards_and_home_summary() {
     let home = std::env::temp_dir().join(format!(
         "beaucold-logtime-ui-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap()
@@ -1217,13 +1208,6 @@ fn logtime_view_and_admin_calibration_roundtrip() {
     app.logtime.snap.month_secs = 72 * 3600 + 5 * 60;
     let _ = app.view();
 
-    let _ = app.update(Msg::LogTimeAdminInput("72:05".into()));
-    let _ = app.update(Msg::LogTimeSaveAdmin);
-    assert_eq!(app.logtime.snap.admin_month_mins, Some(72 * 60 + 5));
-    let _ = app.view();
-
-    let _ = app.update(Msg::LogTimeClearAdmin);
-    assert_eq!(app.logtime.snap.admin_month_mins, None);
     let _ = app.update(Msg::Tab(Tab::Home));
     let _ = app.view();
 

@@ -335,13 +335,7 @@ impl App {
             | Msg::ShareTogglePeerSelect(..)
             | Msg::ShareClearPeerSelection
             | Msg::ShareSendSelected => return self.handle_share(msg),
-            Msg::LogTimeUpdated(..)
-            | Msg::LogTimeAdminInput(..)
-            | Msg::LogTimeSaveAdmin
-            | Msg::LogTimeClearAdmin
-            | Msg::LogTimeCopySummary
-            | Msg::LogTimeOpenLog
-            | Msg::LogTimeLogOpened(..) => return self.handle_logtime(msg),
+            Msg::LogTimeUpdated(..) => return self.handle_logtime(msg),
         }
         Task::none()
     }
