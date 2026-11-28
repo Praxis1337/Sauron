@@ -428,7 +428,7 @@ impl App {
                 Switch::Processes,
             ),
         ];
-        // Sections: 0 General, 1 Protection, 2 Encryption.
+        // Sections: 0 General, 1 Protection, 2 Encryption, 3 Share.
         let (name, groups): (&str, Vec<(&str, Vec<El>)>) = match self.settings_section {
             2 => {
                 let mut rows = encryption.into_iter();
@@ -442,14 +442,71 @@ impl App {
                 let mut unlock = phone;
                 unlock.append(&mut face);
                 unlock.extend(password);
-                (
-                    "Encryption",
-                    vec![
-                        ("Engine", engine),
-                        ("Unlock with", unlock),
-                        ("Danger zone", danger),
-                    ],
-                )
+                let sections = vec![
+                    ("Engine", engine),
+                    ("Unlock with", unlock),
+                    ("Danger zone", danger),
+                ];
+                ("Encryption", sections)
+            }
+            3 => {
+                let save_dir = self.share_effective_save_dir();
+                let save_sub = if self.share_uses_vault() {
+                    format!("{} (Vault encrypted)", save_dir.display())
+                } else {
+                    save_dir.display().to_string()
+                };
+                let transfers = vec![
+                    setting(
+                        k,
+                        "Save received files to",
+                        Some(save_sub),
+                        btn(
+                            k,
+                            Btn::Push,
+                            Some(Icon::Folder),
+                            "Choose…",
+                            (!self.share.choosing).then_some(Msg::ShareChooseSaveDir),
+                        )
+                        .into(),
+                    ),
+                    setting(
+                        k,
+                        "Auto-accept from paired posts",
+                        Some(
+                            "Once you accept a file under your current code, accept further files and snippets from that post automatically."
+                                .into(),
+                        ),
+                        switch(
+                            k,
+                            self.c.share_auto_accept,
+                            18,
+                            self.flip("ShareAutoAccept"),
+                            |v| Msg::Toggle(Switch::ShareAutoAccept, v),
+                        ),
+                    ),
+                ];
+                let privacy = vec![setting(
+                    k,
+                    "Hide my username on cluster",
+                    Some(
+                        "Broadcast only this post's hostname (for example c2r9p4) to nearby posts."
+                            .into(),
+                    ),
+                    switch(
+                        k,
+                        self.c.share_hide_user,
+                        18,
+                        self.flip("ShareHideUser"),
+                        |v| Msg::Toggle(Switch::ShareHideUser, v),
+                    ),
+                )];
+                let mut sections = vec![("Transfers", transfers), ("Privacy", privacy)];
+                // Only shown when Vault (gocryptfs) is turned on.
+                if self.share_vault_enabled() {
+                    sections.push(("Vault encryption", vec![self.share_vault_setting_row(k)]));
+                }
+                ("Share", sections)
             }
             0 => {
                 let mut rows = general.into_iter();
@@ -459,6 +516,7 @@ impl App {
                 let stack_thanks = self.stack(110.);
                 let maintainer = |handle: Option<image::Handle>,
                                   name: &'static str,
+                                  role: &'static str,
                                   subtitle: &'static str,
                                   url: &'static str,
                                   always_blue: bool|
@@ -500,7 +558,7 @@ impl App {
                     } else {
                         (k.accent, alpha(k.accent, 0.12), alpha(k.accent, 0.30))
                     };
-                    let role_badge = container(strong("Maintainer", 11, badge_fg))
+                    let role_badge = container(strong(role, 11, badge_fg))
                         .padding([2, 8])
                         .style(boxed(badge_bg, badge_edge, 1., 999.));
                     let identity = column![
@@ -539,18 +597,20 @@ impl App {
                 };
                 let thanks = vec![
                     maintainer(
-                        solarian_avatar(),
-                        "Solarian",
-                        "@SolarianDuck · github.com/SolarianDuck",
-                        "https://github.com/SolarianDuck",
-                        true,
-                    ),
-                    maintainer(
                         mouad_avatar(),
-                        "Mouad Mennioui",
+                        "Mouad",
+                        "The Big Brother",
                         "@mouad-suuu · github.com/mouad-suuu",
                         "https://github.com/mouad-suuu",
                         false,
+                    ),
+                    maintainer(
+                        solarian_avatar(),
+                        "Solarian",
+                        "Minister of Foreign Affairs",
+                        "@SolarianDuck · github.com/SolarianDuck",
+                        "https://github.com/SolarianDuck",
+                        true,
                     ),
                 ];
                 (
@@ -559,7 +619,7 @@ impl App {
                         ("Look", look),
                         ("Updates", updates),
                         ("Help", help),
-                        ("Thanks to", thanks),
+                        ("By Praxis Club", thanks),
                     ],
                 )
             }
@@ -587,6 +647,55 @@ impl App {
         page.into()
     }
 
+    /// Settings row for encrypting received Cluster Share files using Vault
+    /// (`gocryptfs`). Only rendered when Vault is turned on.
+    fn share_vault_setting_row(&self, k: Colors) -> El<'_> {
+        let dir = self.share_vault_dir();
+        let on = self.c.share_encrypt_vault;
+        let locked = on && self.share_vault_locked();
+        let sub = if !on {
+            format!(
+                "Save received Share files inside a gocryptfs Vault folder ({}) so they stay encrypted at rest when locked.",
+                dir.display()
+            )
+        } else if locked {
+            format!(
+                "On ({}) · Vault is currently locked. Unlock Vault to save encrypted files.",
+                dir.display()
+            )
+        } else {
+            format!(
+                "On ({}) · unlocked and encrypting received Share files with gocryptfs.",
+                dir.display()
+            )
+        };
+        let sw = switch(
+            k,
+            on,
+            18,
+            self.flip("share_vault_encrypt"),
+            Msg::ShareToggleVaultEncrypt,
+        );
+        let control: El = if locked {
+            row![
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::LockOpen),
+                    "Unlock",
+                    (!self.busy).then_some(Msg::ShareUnlockVault),
+                ),
+                sw,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            sw
+        };
+        setting(k, "Encrypt saved Share files (Vault)", Some(sub), control)
+    }
+
     /// Settings: the section list on the left, the chosen section on the right.
     pub(super) fn settings_split(&self, k: Colors) -> El<'_> {
         let mut nav = Column::new().spacing(2);
@@ -594,6 +703,7 @@ impl App {
             (Icon::Settings, "General"),
             (Icon::Shield, "Protection"),
             (Icon::Lock, "Encryption"),
+            (Icon::Download, "Share"),
         ]
         .into_iter()
         .enumerate()
@@ -629,7 +739,7 @@ impl App {
         if self.settings_tabs() {
             // Narrow: the sections become tabs across the top.
             let mut tabs = Row::new().spacing(2);
-            for (i, name) in ["General", "Protection", "Encryption"]
+            for (i, name) in ["General", "Protection", "Encryption", "Share"]
                 .into_iter()
                 .enumerate()
             {

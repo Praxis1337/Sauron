@@ -1,6 +1,6 @@
 [package]
 name = "beaucold"
-version = "0.6.5-alpha"
+version = "0.6.6-alpha"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
@@ -15,7 +15,7 @@ iced = { version = "=0.14.0", default-features = false, features = ["wgpu", "tin
 # Decodes, center-crops, and rounds the top corners of verified release banners.
 # Already pulled in by iced's image feature, so it adds no new crates.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-tokio = { version = "=1.53.3", default-features = false, features = ["rt", "rt-multi-thread", "time", "sync"] }
+tokio = { version = "=1.53.3", default-features = false, features = ["rt", "rt-multi-thread", "time", "sync", "net", "io-util"] }
 sha2 = "0.10.9"
 libc = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -54,3 +54,8 @@ serde_bytes = "0.11"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 # Draws the pairing QR code inside the app.
 qrcode = { version = "0.14", default-features = false }
+# Cluster LAN Share: zero-knowledge PAKE handshake (reuses curve25519-dalek,
+# hkdf, sha2, rand_core already in the dependency tree) and UDP broadcast flags.
+spake2 = "=0.4.0"
+socket2 = "=0.6.5"
+rand_core = { version = "=0.6.4", default-features = false, features = ["getrandom"] }

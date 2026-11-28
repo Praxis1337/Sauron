@@ -1,43 +1,51 @@
-#![allow(unused_imports)]
-use super::super::{
-    glass, halo, qr, story, App, FaceCheck, Guide, Modal, Msg, PhoneFill, PhoneRun, PhoneStep,
-    Setup, Switch, UnlockHow, VaultPick,
-};
-use super::{
-    widgets::*, Detector, El, BAR, INSPECTOR, INSPECTOR_NARROW, MAX_CONTENT, SETTINGS_NAV, SIDEBAR,
-    SIDEBAR_COMPACT,
-};
+//! Home, Monitor, Log time, and Session status sheet views.
+//!
+//! - [`share_card`]: animated, stationary Share tile on Home.
+//! - [`share_canvas`]: 60fps canvas renderers for the Home Share tile.
+
+mod share_canvas;
+mod share_card;
+
+use super::{widgets::*, El};
 use crate::{
+    app::{glass, App, Msg, Switch},
     icons::{icon, Icon},
-    layers::Layers,
-    theme::{
-        alpha, bar_paint, boxed, button_paint, entry_paint, fill, pad, rail, rgb, ui_font, Btn,
-        Colors,
-    },
+    theme::{alpha, boxed, button_paint, fill, pad, rgb, Btn, Colors},
 };
 use beaucold::{
     cli::Tab,
-    config::{SecurityPreset, ThemeMode},
-    vault::{self, Mode},
+    logtime::{DayStatus, WEEKDAY_LETTERS},
+    vault,
 };
 use iced::{
     alignment,
-    font::Weight,
-    mouse,
-    widget::{
-        button, canvas, column, container, image, mouse_area, progress_bar, row, scrollable, text,
-        text_input, Column, Row, Space,
-    },
-    Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+    widget::{button, column, container, row, text, Column, Row, Space},
+    Alignment, Color, Element, Length,
 };
-use std::{path::Path, path::PathBuf, time::Instant};
+use share_card::{single_line, HOME_TILE_HEIGHT};
+use std::path::Path;
+
+fn short_home_path(home: &Path, dir: &Path, max_chars: usize) -> String {
+    let pretty = if let Ok(rel) = dir.strip_prefix(home) {
+        if rel.as_os_str().is_empty() {
+            "~".to_owned()
+        } else {
+            format!("~/{}", rel.display())
+        }
+    } else {
+        dir.display().to_string()
+    };
+    truncate_tail(&pretty, max_chars)
+}
 
 impl App {
-    // ------------------------------------------------------------------- Home
-
     /// An area's state for its button and popup: words, dot colour,
     /// whether it needs a look, and whether its checks are on.
-    pub(super) fn area_state(&self, k: Colors, area: usize) -> (String, Color, bool, bool) {
+    pub(in crate::app::view) fn area_state(
+        &self,
+        k: Colors,
+        area: usize,
+    ) -> (String, Color, bool, bool) {
         let c = &self.c;
         let on = c.monitoring
             && match area {
@@ -73,7 +81,7 @@ impl App {
 
     /// Monitor: how each area is, as four big buttons that open their status
     /// popup, and the everyday actions. The details stay in the log.
-    pub(super) fn monitor(&self, k: Colors) -> El<'_> {
+    pub(in crate::app::view) fn monitor(&self, k: Colors) -> El<'_> {
         let to_review: u32 = self.review.iter().sum();
         let (heading, sub) = if !self.active() {
             (
@@ -234,10 +242,11 @@ impl App {
         .into()
     }
 
-    /// Home: a greeting, log time (planned), and the tools of this post.
-    pub(super) fn home(&self, k: Colors) -> El<'_> {
+    /// Home: a greeting, live log time summary, and the tools of this post.
+    pub(in crate::app::view) fn home(&self, k: Colors) -> El<'_> {
         use chrono::Timelike;
-        let greeting = match chrono::Local::now().hour() {
+        let now_local = chrono::Local::now();
+        let greeting = match now_local.hour() {
             5..=11 => "Good morning.",
             12..=17 => "Good afternoon.",
             _ => "Good evening.",
@@ -247,47 +256,111 @@ impl App {
         } else {
             "Here's your post today."
         };
-        // Log time: planned, so its card shows the layout without numbers.
-        let figure = |value: &'static str, name: &'static str, size: f32| -> El<'_> {
-            column![
-                text(value)
-                    .size(size)
-                    .color(k.tertiary)
-                    .font(crate::theme::serif_font()),
-                label(name, 12, k.tertiary),
+        let snap = &self.logtime.snap;
+        let week = snap.week_for(self.c.week_start);
+        let today_str = beaucold::logtime::format_hm(snap.today_secs, true);
+        let week_str = beaucold::logtime::format_hm(week.total_secs, true);
+        let today_sub: El<'_> = if snap.currently_locked {
+            row![
+                dot(k.warning, 6.),
+                label("Logged today · locked", 12, k.secondary)
             ]
-            .spacing(4)
+            .spacing(6)
+            .align_y(Alignment::Center)
             .into()
+        } else {
+            row![dot(k.accent, 6.), label("Logged today", 12, k.secondary)]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
         };
+        let today_col: El<'_> = column![
+            text(today_str)
+                .size(40.)
+                .color(k.text)
+                .font(crate::theme::serif_font()),
+            today_sub,
+        ]
+        .spacing(4)
+        .into();
+        let week_col: El<'_> = column![
+            text(week_str)
+                .size(26.)
+                .color(k.text)
+                .font(crate::theme::serif_font()),
+            label("This week", 12, k.secondary),
+        ]
+        .spacing(4)
+        .into();
+
+        let max_week = week
+            .slots
+            .iter()
+            .map(|s| s.active_secs)
+            .max()
+            .unwrap_or(0)
+            .max(4 * 3600) as f32;
+        let past_bar = if k.dark { rgb(0x4a4742) } else { rgb(0xe5e0d4) };
+        let untracked_fill = alpha(k.warning, if k.dark { 0.20 } else { 0.14 });
+        let untracked_edge = alpha(k.warning, if k.dark { 0.58 } else { 0.48 });
+        let untracked_text = alpha(k.warning, if k.dark { 0.88 } else { 0.82 });
         let mut bars = Row::new().spacing(7).align_y(Alignment::End);
         let mut days = Row::new().spacing(7);
-        for d in ["M", "T", "W", "T", "F", "S", "S"] {
-            bars = bars.push(container(Space::new().width(16).height(6)).style(fill(k.track, 4.)));
+        for slot in &week.slots {
+            let d = WEEKDAY_LETTERS[(slot.weekday % 7) as usize];
+            let prop_h = ((slot.active_secs as f32 / max_week) * 42.).clamp(10., 42.);
+            let (bar_el, day_el): (El<'_>, El<'_>) = match slot.status {
+                DayStatus::Today => {
+                    let h = if slot.active_secs == 0 { 8. } else { prop_h };
+                    (
+                        container(Space::new().width(16).height(h))
+                            .style(fill(k.accent, 4.))
+                            .into(),
+                        strong(d, 10, k.accent).into(),
+                    )
+                }
+                DayStatus::Counted => {
+                    let h = if slot.active_secs == 0 { 7. } else { prop_h };
+                    (
+                        container(Space::new().width(16).height(h))
+                            .style(fill(past_bar, 4.))
+                            .into(),
+                        label(d, 10, k.tertiary).into(),
+                    )
+                }
+                DayStatus::Untracked => (
+                    container(Space::new().width(16).height(10.))
+                        .style(boxed(untracked_fill, untracked_edge, 1., 4.))
+                        .into(),
+                    label(d, 10, untracked_text).into(),
+                ),
+                DayStatus::Upcoming => (
+                    container(Space::new().width(16).height(5.))
+                        .style(fill(k.track, 2.5))
+                        .into(),
+                    label(d, 10, k.tertiary).into(),
+                ),
+            };
+            bars = bars.push(bar_el);
             days = days.push(
-                container(label(d, 10, k.tertiary))
+                container(day_el)
                     .width(16)
                     .align_x(alignment::Horizontal::Center),
             );
         }
         let log_card = button(
             row![
-                figure("–h –m", "Logged today", 40.),
+                today_col,
                 container(Space::new().width(1).height(44)).style(fill(k.separator, 0.)),
-                figure("–h –m", "This week", 26.),
+                week_col,
                 fill_w(),
-                column![
-                    container(strong("Soon", 10, k.accent))
-                        .padding([2, 7])
-                        .style(fill(alpha(k.accent, 0.14), 999.)),
-                    if self.content_width() < 600. {
-                        Element::from(Space::new())
-                    } else {
-                        container(column![bars, days].spacing(6))
-                            .padding(pad(8., 0., 0., 0.))
-                            .into()
-                    },
-                ]
-                .align_x(Alignment::End),
+                if self.content_width() < 600. {
+                    Element::from(Space::new())
+                } else {
+                    container(column![bars, days].spacing(6))
+                        .align_y(alignment::Vertical::Bottom)
+                        .into()
+                },
             ]
             .spacing(24)
             .align_y(Alignment::Center),
@@ -297,11 +370,14 @@ impl App {
         .on_press(Msg::Tab(Tab::LogTime))
         .style(button_paint(k, Btn::Tile(false)));
 
-        let managed = self
+        let t = self.t();
+        let managed_count = self
             .c
             .encrypt_dirs
             .iter()
-            .any(|d| vault::managed(&self.p, d));
+            .filter(|d| vault::managed(&self.p, d))
+            .count();
+        let managed = managed_count > 0;
         let open = self.open_dirs.len();
         let vault_state = if open > 0 {
             (format!("{open} open"), k.warning)
@@ -310,6 +386,27 @@ impl App {
         } else {
             ("Not set up".to_string(), k.tertiary)
         };
+        let vault_tag = if self.helper_ready {
+            "gocryptfs"
+        } else {
+            "Set up"
+        };
+        let vault_sub = if let Some(first_open) = self.open_dirs.iter().next() {
+            let p = short_home_path(&self.p.home_dir, first_open, 22);
+            if open > 1 {
+                format!("{p} +{}", open - 1)
+            } else {
+                p
+            }
+        } else if managed {
+            format!(
+                "{managed_count} protected folder{}",
+                if managed_count == 1 { "" } else { "s" }
+            )
+        } else {
+            "Encrypt browsers & folders".to_string()
+        };
+
         let review: u32 = self.review.iter().sum();
         let session_state = if review > 0 || self.unseen > 0 {
             (format!("{} to review", review.max(1)), k.accent, true)
@@ -318,16 +415,35 @@ impl App {
         } else {
             ("All good".to_string(), k.success, false)
         };
-        let tool = |glyph: Icon,
-                    name: &'static str,
-                    state: String,
-                    color: Option<Color>,
-                    alert: bool,
-                    msg: Msg|
+        let session_tag = if !self.active() {
+            "Paused".to_string()
+        } else {
+            match self.last_check.map(|at| at.elapsed().as_secs()) {
+                Some(s) if s < 5 => "Just now".to_string(),
+                Some(s) => format!("{s}s ago"),
+                None => "Live".to_string(),
+            }
+        };
+        let session_sub = if review > 0 || self.unseen > 0 {
+            "Click to inspect alerts"
+        } else if !self.active() {
+            "Monitoring paused"
+        } else {
+            "SSH, VNC, camera & screen"
+        };
+
+        let static_tool = |glyph: Icon,
+                           name: &'static str,
+                           top_tag: String,
+                           state: String,
+                           sub_line: String,
+                           color: Color,
+                           alert: bool,
+                           msg: Msg|
          -> El<'_> {
             let badge = container(icon(glyph, 17).color(if alert { k.accent } else { k.text }))
-                .width(36)
-                .height(36)
+                .width(40)
+                .height(40)
                 .align_x(alignment::Horizontal::Center)
                 .align_y(alignment::Vertical::Center)
                 .style(fill(
@@ -340,40 +456,54 @@ impl App {
                     },
                     11.,
                 ));
-            let mut line = Row::new().spacing(6).align_y(Alignment::Center);
-            if let Some(c) = color {
-                line = line.push(dot(c, 7.));
-            }
-            line = line.push(label(state, 12, k.secondary));
-            button(column![badge, column![strong(name, 14, k.text), line].spacing(3)].spacing(12))
+            let top =
+                row![badge, fill_w(), label(top_tag, 11, k.tertiary)].align_y(Alignment::Center);
+            let status_row = row![dot(color, 7.), single_line(state, 12, k.secondary)]
+                .spacing(6)
+                .align_y(Alignment::Center);
+            let body = column![
+                top,
+                Space::new().height(Length::Fill),
+                column![
+                    strong(name, 14, k.text),
+                    status_row,
+                    single_line(sub_line, 11, k.tertiary),
+                ]
+                .spacing(3),
+                Space::new().height(7),
+                Space::new().height(4),
+            ]
+            .height(Length::Fill);
+            button(body)
                 .width(Length::Fill)
+                .height(HOME_TILE_HEIGHT)
                 .padding(16)
                 .on_press(msg)
                 .style(button_paint(k, Btn::Tile(alert)))
                 .into()
         };
+
+        let share_card = self.home_share_card(k, t);
+
         let tools = vec![
-            tool(
+            static_tool(
                 Icon::Lock,
                 "Vault",
+                vault_tag.to_string(),
                 vault_state.0,
-                Some(vault_state.1),
+                vault_sub,
+                vault_state.1,
                 false,
                 Msg::Tab(Tab::Vault),
             ),
-            tool(
-                Icon::Download,
-                "Share",
-                "Coming soon".into(),
-                None,
-                false,
-                Msg::Tab(Tab::Share),
-            ),
-            tool(
+            share_card,
+            static_tool(
                 Icon::Shield,
                 "Session",
+                session_tag,
                 session_state.0,
-                Some(session_state.1),
+                session_sub.to_string(),
+                session_state.1,
                 session_state.2,
                 Msg::Status(None),
             ),
@@ -400,99 +530,8 @@ impl App {
         .into()
     }
 
-    /// Log time: planned. The page shows what it will hold, without numbers.
-    pub(super) fn log_time(&self, k: Colors) -> El<'_> {
-        let soon = row![
-            container(icon(Icon::Activity, 20).color(k.accent))
-                .width(44)
-                .height(44)
-                .align_x(alignment::Horizontal::Center)
-                .align_y(alignment::Vertical::Center)
-                .style(fill(alpha(k.accent, 0.14), 12.)),
-            column![
-                strong("Coming in a future version", 15, k.text),
-                label(
-                    "BeauCold will count the time your session is in use on this post, without the time it's locked.",
-                    12,
-                    k.secondary
-                ),
-            ]
-            .spacing(4)
-            .width(Length::Fill),
-        ]
-        .spacing(16)
-        .align_y(Alignment::Center);
-        let stat = |name: &'static str| -> El<'_> {
-            glass::panel(
-                k,
-                16.,
-                None,
-                container(
-                    column![
-                        text("–h –m")
-                            .size(30)
-                            .color(k.tertiary)
-                            .font(crate::theme::serif_font()),
-                        label(name, 12, k.tertiary),
-                    ]
-                    .spacing(6),
-                )
-                .padding([16, 18])
-                .width(Length::Fill),
-            )
-        };
-        let mut week = Row::new().spacing(14).align_y(Alignment::End);
-        for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
-            week = week.push(
-                column![
-                    container(Space::new().width(Length::Fill).height(6)).style(fill(k.track, 5.)),
-                    label(d, 11, k.tertiary),
-                ]
-                .spacing(6)
-                .align_x(Alignment::Center)
-                .width(Length::Fill),
-            );
-        }
-        let week_card = glass::panel(
-            k,
-            16.,
-            None,
-            container(column![
-                caption(k, "This week"),
-                container(week).padding(pad(40., 0., 0., 0.))
-            ])
-            .padding([16, 18])
-            .width(Length::Fill),
-        );
-        column![
-            text("Log time.")
-                .size(40)
-                .color(k.text)
-                .font(crate::theme::serif_font()),
-            container(label(
-                "Time your session was in use. Locked time doesn't count.",
-                14,
-                k.secondary
-            ))
-            .padding(pad(6., 0., 0., 1.)),
-            container(glass::panel(
-                k,
-                16.,
-                None,
-                container(soon).padding([20, 22])
-            ))
-            .padding(pad(26., 0., 0., 0.)),
-            container(row![stat("Today"), stat("This week"), stat("This month")].spacing(12))
-                .padding(pad(12., 0., 0., 0.)),
-            container(week_card).padding(pad(12., 0., 0., 0.)),
-        ]
-        .max_width(760)
-        .padding(pad(28., 20., 8., 20.))
-        .into()
-    }
-
     /// The status popup: one area in detail, or the three areas to pick from.
-    pub(super) fn status_sheet(&self, k: Colors, area: Option<usize>) -> El<'_> {
+    pub(in crate::app::view) fn status_sheet(&self, k: Colors, area: Option<usize>) -> El<'_> {
         const AREAS: [(Icon, &str, &str); 3] = [
             (
                 Icon::Desktop,
@@ -698,82 +737,6 @@ impl App {
             container(facts).padding(pad(18., 0., 0., 0.)),
             container(buttons).padding(pad(20., 0., 0., 0.)),
         ]
-        .into()
-    }
-
-    /// Sharing files with other posts over the cluster's network: planned,
-    /// so this page says what it will do.
-    pub(super) fn share(&self, k: Colors) -> El<'_> {
-        let soon = row![
-            container(icon(Icon::Download, 20).color(k.accent))
-                .width(44)
-                .height(44)
-                .align_x(alignment::Horizontal::Center)
-                .align_y(alignment::Vertical::Center)
-                .style(fill(alpha(k.accent, 0.14), 12.)),
-            column![
-                strong("Coming in a future version", 15, k.text),
-                label(
-                    "Drop files or folders, pick a post, and they go straight there at local network speed.",
-                    12,
-                    k.secondary
-                ),
-            ]
-            .spacing(4)
-            .width(Length::Fill),
-            btn(k, Btn::Primary, None, "Choose files…", None),
-        ]
-        .spacing(16)
-        .align_y(Alignment::Center);
-        let point = |title: &'static str, detail: &'static str| -> El<'_> {
-            row![
-                dot(k.accent, 7.),
-                column![strong(title, 13, k.text), label(detail, 12, k.secondary)].spacing(2),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .into()
-        };
-        let plan = column![
-            point(
-                "Fast",
-                "Files go post to post over the cluster's network, not the internet."
-            ),
-            point("Private", "Nothing leaves the cluster."),
-            point(
-                "Only when you want",
-                "Nobody can send you anything until you turn receiving on, and you accept each transfer."
-            ),
-        ]
-        .spacing(16);
-        column![
-            text("Share on the cluster.")
-                .size(40)
-                .color(k.text)
-                .font(crate::theme::serif_font()),
-            container(label(
-                "Send big files straight to another post.",
-                14,
-                k.secondary
-            ))
-            .padding(pad(6., 0., 0., 1.)),
-            container(glass::panel(
-                k,
-                16.,
-                None,
-                container(soon).padding([20, 22])
-            ))
-            .padding(pad(30., 0., 0., 0.)),
-            container(glass::panel(
-                k,
-                16.,
-                None,
-                container(plan).padding([20, 22])
-            ))
-            .padding(pad(14., 0., 0., 0.)),
-        ]
-        .max_width(760)
-        .padding(pad(28., 20., 8., 20.))
         .into()
     }
 }

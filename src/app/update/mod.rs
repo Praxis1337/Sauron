@@ -1,8 +1,10 @@
 mod browsers;
 mod face;
 mod logs;
+pub(super) mod logtime;
 mod monitoring;
 mod phone;
+pub(super) mod share;
 mod updates_settings;
 mod vault;
 
@@ -82,6 +84,9 @@ impl App {
             }
             Msg::Quit => {
                 if !self.update_busy && !self.busy {
+                    if let Some(h) = &self.logtime.shutdown {
+                        h.flush_graceful_logout();
+                    }
                     // Plain-text copies of the detailed log don't outlive BeauCold.
                     beaucold::vault::log::remove_exports();
                     self.log(
@@ -103,6 +108,8 @@ impl App {
                 }
                 self.tab = t;
                 self.notice.clear();
+                self.share
+                    .send_cmd(beaucold::share::ShareCmd::SetVisible(t == Tab::Share));
                 if t == Tab::Vault {
                     return self.refresh_browsers();
                 }
@@ -176,6 +183,11 @@ impl App {
             }
             Msg::Resized(size) => self.window_size = size,
             Msg::Status(area) => self.open(Modal::Status(area)),
+            Msg::ShowDiscord => self.open(Modal::Discord),
+            Msg::CopyDiscordLink => {
+                self.discord_copied_at = Some(Instant::now());
+                return iced::clipboard::write(super::DISCORD_INVITE.to_owned());
+            }
             Msg::CheckUpdates
             | Msg::ShowUpdates
             | Msg::AutoCheckUpdates
@@ -293,6 +305,44 @@ impl App {
             | Msg::LogOpenedInEditor(..)
             | Msg::LogFace
             | Msg::LogShown(..) => return self.handle_logs(msg),
+            Msg::ShareService(..)
+            | Msg::ShareEvent(..)
+            | Msg::ShareToggleReceive(..)
+            | Msg::ShareRotatePin
+            | Msg::ShareCopyPin
+            | Msg::ShareChooseFiles
+            | Msg::ShareChooseFolder
+            | Msg::ShareFilesChosen(..)
+            | Msg::ShareRemoveStaged(..)
+            | Msg::ShareClearStaged
+            | Msg::ShareFileHovered(..)
+            | Msg::ShareFileDropped(..)
+            | Msg::ShareAddHostChanged(..)
+            | Msg::ShareAddHostSubmit
+            | Msg::ShareRefreshPeers
+            | Msg::ShareAskSend(..)
+            | Msg::SharePinChanged(..)
+            | Msg::SharePinCancel
+            | Msg::ShareConfirmSend
+            | Msg::ShareAccept(..)
+            | Msg::ShareDecline(..)
+            | Msg::ShareCancel(..)
+            | Msg::ShareClearDone
+            | Msg::ShareChooseSaveDir
+            | Msg::ShareSaveDirChosen(..)
+            | Msg::ShareToggleVaultEncrypt(..)
+            | Msg::ShareVaultEnrolled(..)
+            | Msg::ShareUnlockVault
+            | Msg::ShareToggleTextMode(..)
+            | Msg::ShareTextChanged(..)
+            | Msg::ShareCopyText(..)
+            | Msg::ShareRetry(..)
+            | Msg::ShareTogglePeerSelect(..)
+            | Msg::ShareClearPeerSelection
+            | Msg::ShareSendSelected => return self.handle_share(msg),
+            Msg::LogTimeUpdated(..) | Msg::LogTimeSetWeekStart(..) => {
+                return self.handle_logtime(msg)
+            }
         }
         Task::none()
     }

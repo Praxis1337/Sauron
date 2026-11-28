@@ -48,6 +48,9 @@ use types::{El, FaceCheck, Guide, Modal, PhoneRun, PhoneStep, Setup};
 pub(crate) use view::Detector;
 use zeroize::Zeroizing;
 
+/// Community invite link for contributing, feature requests, and bug reports.
+pub(super) const DISCORD_INVITE: &str = "https://discord.gg/jwWfYKFNkX";
+
 pub struct App {
     p: AppPaths,
     c: Config,
@@ -233,6 +236,12 @@ pub struct App {
     guide_notes: Vec<String>,
     /// Folders chosen by hand in the setup, protected with the browsers.
     guide_folders: Vec<PathBuf>,
+    /// Cluster LAN Share state (discovery, PIN, staged files, transfers).
+    share: update::share::ShareState,
+    /// Session active-time ("Log time") state and calibration notes.
+    logtime: update::logtime::LogTimeState,
+    /// When the Discord invite link was last copied (for the brief "Copied" label).
+    discord_copied_at: Option<Instant>,
 }
 
 impl App {
@@ -257,6 +266,8 @@ impl App {
         let helper_status = helper
             .map(|path| format!("Using {}", path.display()))
             .unwrap_or_else(|e| e);
+        let share = update::share::ShareState::new(&p.home_dir, &c);
+        let logtime = update::logtime::LogTimeState::new(&p.data_dir);
         let show_welcome = !cfg!(test) && !c.welcome_seen;
         let mut app = Self {
             update_status: String::new(),
@@ -369,9 +380,13 @@ impl App {
             guide_open: Vec::new(),
             guide_notes: Vec::new(),
             guide_folders: Vec::new(),
+            share,
+            logtime,
+            discord_copied_at: None,
         };
         // Repair deleted folders before anything shows the vault state.
         app.refresh_vault();
+        app.sync_share_save_dir();
         if let Err(e) = &app.count {
             app.error = e.clone();
             app.notice = e.clone();

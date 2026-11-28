@@ -1,0 +1,349 @@
+//! In-memory UI state for Cluster Share (discovery peers, staged items,
+//! verified PIN cache, active transfers, and Home card status helpers).
+
+use beaucold::{
+    config::Config,
+    share::{
+        transfer::{default_save_dir, snippet_preview, vault_share_dir},
+        PeerInfo, ShareCmd, TransferDirection, TransferState,
+    },
+};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug)]
+pub(in crate::app) struct RecentShareDone {
+    pub direction: TransferDirection,
+    pub peer_host: String,
+    pub name: String,
+    pub total_bytes: u64,
+    pub is_text: bool,
+    pub saved_in_vault: bool,
+    pub at: Instant,
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::app) struct StagedEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::app) enum SendPayload {
+    Files(Vec<PathBuf>),
+    Text(String),
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::app) struct ShareTransfer {
+    pub id: u64,
+    pub direction: TransferDirection,
+    pub peer_host: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub is_text: bool,
+    pub file_count: u64,
+    pub total_bytes: u64,
+    pub state: TransferState,
+}
+
+pub(in crate::app) struct ShareState {
+    pub cmd: Option<std::sync::Arc<tokio::sync::mpsc::UnboundedSender<ShareCmd>>>,
+    pub local_host: String,
+    pub local_user: String,
+    pub receiving: bool,
+    pub pin: String,
+    pub pin_copied_at: Option<Instant>,
+    pub save_dir: PathBuf,
+    pub staged: Vec<StagedEntry>,
+    pub text_mode: bool,
+    pub text_input: String,
+    pub copied_text: Option<(u64, Instant)>,
+    pub drag_hover: bool,
+    pub peers: Vec<PeerInfo>,
+    pub selected_peers: BTreeSet<String>,
+    pub last_refresh: Option<Instant>,
+    pub add_host: String,
+    pub pin_target: Option<PeerInfo>,
+    pub pin_input: String,
+    pub pin_error: Option<String>,
+    /// Payload tied to the currently open PIN prompt (single send, retry, or batch).
+    pub(super) pending_payload: Option<SendPayload>,
+    /// Remaining unpaired peers in a multi-post send.
+    pub(super) batch_queue: VecDeque<(PeerInfo, SendPayload)>,
+    /// Verified 6-digit PINs per peer host for the current session: once a
+    /// handshake succeeds, subsequent sends skip the PIN prompt until the
+    /// peer stops receiving or rotates their code.
+    pub verified_pins: HashMap<String, String>,
+    /// PIN used for each in-flight outgoing transfer until verified.
+    pub(super) pending_pins: HashMap<u64, String>,
+    pub transfers: Vec<ShareTransfer>,
+    pub choosing: bool,
+    pub banner: Option<(String, bool)>,
+    /// Odd IDs (1, 3, 5, ...) for instant optimistic outgoing transfer rows.
+    pub(super) next_send_id: u64,
+    /// Outgoing transfer specs retained until done/cleared for 1-click Retry / Resume.
+    pub(super) retry_specs: HashMap<u64, (PeerInfo, SendPayload)>,
+    /// Outgoing transfers that made byte progress before failing (eligible for Resume label).
+    pub(super) had_progress: HashSet<u64>,
+    /// Incoming offer waiting for the user to unlock their Vault before accepting.
+    pub pending_vault_accept: Option<u64>,
+    /// Most recently finished transfer, shown briefly on Home with a smooth ✓ animation.
+    pub last_done: Option<RecentShareDone>,
+}
+
+impl ShareState {
+    pub fn new(home: &Path, cfg: &Config) -> Self {
+        let save_dir = if cfg.share_encrypt_vault {
+            vault_share_dir(home)
+        } else {
+            cfg.share_save_dir
+                .clone()
+                .unwrap_or_else(|| default_save_dir(home))
+        };
+        Self {
+            cmd: None,
+            local_host: beaucold::share::discovery::local_hostname(),
+            local_user: beaucold::logins::own_user(),
+            receiving: false,
+            pin: String::new(),
+            pin_copied_at: None,
+            save_dir,
+            staged: Vec::new(),
+            text_mode: false,
+            text_input: String::new(),
+            copied_text: None,
+            drag_hover: false,
+            peers: Vec::new(),
+            selected_peers: BTreeSet::new(),
+            last_refresh: None,
+            add_host: String::new(),
+            pin_target: None,
+            pin_input: String::new(),
+            pin_error: None,
+            pending_payload: None,
+            batch_queue: VecDeque::new(),
+            verified_pins: HashMap::new(),
+            pending_pins: HashMap::new(),
+            transfers: Vec::new(),
+            choosing: false,
+            banner: None,
+            next_send_id: 1,
+            retry_specs: HashMap::new(),
+            had_progress: HashSet::new(),
+            pending_vault_accept: None,
+            last_done: None,
+        }
+    }
+
+    pub fn send_cmd(&self, cmd: ShareCmd) -> bool {
+        if let Some(tx) = &self.cmd {
+            tx.send(cmd).is_ok()
+        } else {
+            false
+        }
+    }
+
+    pub fn pending_offers(&self) -> usize {
+        self.transfers
+            .iter()
+            .filter(|t| matches!(t.state, TransferState::PendingAccept))
+            .count()
+    }
+
+    /// Most relevant in-flight transfer for the Home card (prefers actively
+    /// streaming bytes over connecting/waiting states).
+    pub fn active_transfer(&self) -> Option<&ShareTransfer> {
+        self.transfers
+            .iter()
+            .find(|t| matches!(t.state, TransferState::Active { .. }))
+            .or_else(|| {
+                self.transfers.iter().find(|t| {
+                    matches!(
+                        t.state,
+                        TransferState::Connecting | TransferState::WaitingAccept
+                    )
+                })
+            })
+    }
+
+    /// Newest incoming offer waiting for Accept / Decline.
+    pub fn pending_offer(&self) -> Option<&ShareTransfer> {
+        self.transfers
+            .iter()
+            .find(|t| matches!(t.state, TransferState::PendingAccept))
+    }
+
+    /// Briefly retains the most recent finished transfer so Home can draw its
+    /// completion checkmark and settled green rail without shifting layout.
+    pub fn recent_done(&self) -> Option<&RecentShareDone> {
+        self.last_done
+            .as_ref()
+            .filter(|d| d.at.elapsed() < Duration::from_secs(4))
+    }
+
+    /// Whether the Home Share card currently has a live animation running.
+    pub fn home_animating(&self) -> bool {
+        self.active_transfer().is_some()
+            || self.pending_offer().is_some()
+            || self.receiving
+            || !self.peers.is_empty()
+            || self
+                .last_done
+                .as_ref()
+                .is_some_and(|d| d.at.elapsed() < Duration::from_millis(4200))
+    }
+
+    pub fn has_active_receive(&self) -> bool {
+        self.transfers.iter().any(|t| {
+            t.direction == TransferDirection::Receive
+                && matches!(
+                    t.state,
+                    TransferState::Connecting | TransferState::Active { .. }
+                )
+        })
+    }
+
+    pub fn has_done(&self) -> bool {
+        self.transfers.iter().any(|t| {
+            matches!(
+                t.state,
+                TransferState::Done { .. } | TransferState::Failed(_) | TransferState::Cancelled
+            )
+        })
+    }
+
+    pub fn can_retry(&self, id: u64) -> bool {
+        self.retry_specs.contains_key(&id)
+    }
+
+    pub fn is_resumable(&self, id: u64) -> bool {
+        self.had_progress.contains(&id)
+    }
+
+    pub fn is_text_copied(&self, id: u64) -> bool {
+        self.copied_text
+            .is_some_and(|(copied_id, at)| copied_id == id && at.elapsed().as_secs_f32() < 1.8)
+    }
+
+    pub fn has_ready_payload(&self) -> bool {
+        if self.text_mode {
+            !self.text_input.trim().is_empty()
+        } else {
+            !self.staged.is_empty()
+        }
+    }
+
+    /// Short live status label for a peer if an outgoing transfer to it is in flight.
+    pub fn peer_sending_label(&self, peer_host: &str) -> Option<&'static str> {
+        self.transfers
+            .iter()
+            .find(|t| t.direction == TransferDirection::Send && t.peer_host == peer_host)
+            .and_then(|t| match t.state {
+                TransferState::Connecting => Some("Verifying…"),
+                TransferState::WaitingAccept => Some("Waiting…"),
+                TransferState::Active { .. } => Some("Sending…"),
+                _ => None,
+            })
+    }
+
+    pub fn add_paths(&mut self, paths: Vec<PathBuf>) {
+        self.text_mode = false;
+        for path in paths {
+            if self.staged.iter().any(|s| s.path == path) {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                self.banner = Some((format!("Skipped symlink: {}", path.display()), true));
+                continue;
+            }
+            let is_dir = meta.is_dir();
+            if !is_dir && !meta.is_file() {
+                continue;
+            }
+            let raw_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("item")
+                .to_owned();
+            let name = if is_dir {
+                format!("{raw_name}/")
+            } else {
+                raw_name
+            };
+            let size = (!is_dir).then_some(meta.len());
+            self.staged.push(StagedEntry {
+                path,
+                name,
+                is_dir,
+                size,
+            });
+        }
+    }
+
+    pub(super) fn current_payload(&self) -> Option<SendPayload> {
+        if self.text_mode {
+            let trimmed = self.text_input.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(SendPayload::Text(self.text_input.clone()))
+            }
+        } else if self.staged.is_empty() {
+            None
+        } else {
+            Some(SendPayload::Files(
+                self.staged.iter().map(|s| s.path.clone()).collect(),
+            ))
+        }
+    }
+
+    pub(super) fn summarize_payload(payload: &SendPayload) -> (String, bool, bool, u64, u64) {
+        match payload {
+            SendPayload::Text(text) => (snippet_preview(text), false, true, 1, text.len() as u64),
+            SendPayload::Files(paths) => {
+                if paths.len() == 1 {
+                    let meta = std::fs::symlink_metadata(&paths[0]).ok();
+                    let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+                    let raw = paths[0]
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("item");
+                    let name = if is_dir {
+                        format!("{raw}/")
+                    } else {
+                        raw.to_owned()
+                    };
+                    let bytes = if is_dir {
+                        0
+                    } else {
+                        meta.map_or(0, |m| m.len())
+                    };
+                    (name, is_dir, false, 1, bytes)
+                } else {
+                    let known: u64 = paths
+                        .iter()
+                        .filter_map(|p| std::fs::symlink_metadata(p).ok())
+                        .filter(|m| m.is_file())
+                        .map(|m| m.len())
+                        .sum();
+                    (
+                        format!("{} items", paths.len()),
+                        true,
+                        false,
+                        paths.len() as u64,
+                        known,
+                    )
+                }
+            }
+        }
+    }
+}

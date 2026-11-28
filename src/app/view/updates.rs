@@ -33,37 +33,32 @@ use iced::{
 use std::{path::Path, path::PathBuf, time::Instant};
 
 impl App {
-    /// The update pop-up while no newer release is known: the installed
-    /// version and a way to check.
-    /// The top of an update dialog: the release's banner, or a still of the
-    /// welcome washes, with a small caption and a serif title over it.
-    pub(super) fn update_hero<'a>(&self, kicker: String, title: String, height: f32) -> El<'a> {
+    /// The top of an update dialog: the release's verified banner (when
+    /// `use_banner` is true and one was published), or a still of the welcome
+    /// washes with a small caption and a serif title over it.
+    pub(super) fn update_hero<'a>(
+        &self,
+        kicker: String,
+        title: String,
+        height: f32,
+        use_banner: bool,
+    ) -> El<'a> {
         let radius = iced::border::Radius {
             top_left: 18.,
             top_right: 18.,
             bottom_right: 0.,
             bottom_left: 0.,
         };
-        let picture = image(
-            self.update_banner
-                .clone()
-                .unwrap_or_else(super::super::welcome::still),
-        )
-        .width(Length::Fill)
-        .height(height)
-        .content_fit(iced::ContentFit::Cover)
-        .border_radius(radius);
-        let words = column![
-            text(kicker.to_uppercase())
-                .size(11)
-                .font(ui_font(Weight::Semibold))
-                .color(Color::from_rgb8(0xe9, 0xd9, 0xc6)),
-            text(title)
-                .size(32)
-                .font(crate::theme::serif_font())
-                .color(Color::WHITE),
-        ]
-        .spacing(4);
+        let custom_banner = use_banner.then(|| self.update_banner.clone()).flatten();
+        let has_banner = custom_banner.is_some();
+        // Match the 880x252 banner aspect ratio on the 460px sheet (~132px tall)
+        // so left/right artwork and text are never cropped off.
+        let hero_h = if has_banner { 132. } else { height };
+        let picture = image(custom_banner.unwrap_or_else(super::super::welcome::still))
+            .width(Length::Fill)
+            .height(hero_h)
+            .content_fit(iced::ContentFit::Cover)
+            .border_radius(radius);
         let close = button(icon(Icon::X, 13).color(Color::WHITE))
             .padding(8)
             .on_press_maybe((!self.update_busy).then_some(Msg::Close))
@@ -75,15 +70,28 @@ impl App {
                 },
                 ..Default::default()
             });
-        iced::widget::Stack::new()
-            .push(picture)
-            .push(
+        let mut stack = iced::widget::Stack::new().push(picture);
+        if !has_banner {
+            let words = column![
+                text(kicker.to_uppercase())
+                    .size(11)
+                    .font(ui_font(Weight::Semibold))
+                    .color(Color::from_rgb8(0xe9, 0xd9, 0xc6)),
+                text(title)
+                    .size(32)
+                    .font(crate::theme::serif_font())
+                    .color(Color::WHITE),
+            ]
+            .spacing(4);
+            stack = stack.push(
                 container(words)
                     .width(Length::Fill)
-                    .height(height)
+                    .height(hero_h)
                     .align_y(alignment::Vertical::Bottom)
                     .padding(pad(0., 24., 20., 24.)),
-            )
+            );
+        }
+        stack
             .push(
                 container(close)
                     .width(Length::Fill)
@@ -217,12 +225,12 @@ impl App {
             chip(release.version.clone(), true),
             fill_w(),
             icon(Icon::Verified, 13).color(k.success),
-            label("Signed by the maintainers", 12, k.success),
+            label("Signed by the comrades", 12, k.success),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        // Each note as an item; "Title: detail" notes get a bold title.
-        let mut items = Column::new().spacing(2);
+        // Each note as clean text; "Title: detail" notes get a bold title.
+        let mut items = Column::new().spacing(10);
         if release.notes.is_empty() {
             items = items.push(label(
                 "No notes were published with this release.",
@@ -235,7 +243,7 @@ impl App {
                 Some((t, d)) if t.len() <= 40 => (Some(t), d),
                 _ => (None, note.as_str()),
             };
-            let mut words = Column::new().spacing(2);
+            let mut words = Column::new().spacing(2).width(Length::Fill);
             if let Some(t) = title {
                 words = words.push(strong(t, 13, k.text));
             }
@@ -244,19 +252,7 @@ impl App {
                 12,
                 if title.is_some() { k.secondary } else { k.text },
             ));
-            items = items.push(
-                row![
-                    container(icon(Icon::Plus, 13).color(k.accent))
-                        .width(28)
-                        .height(28)
-                        .align_x(alignment::Horizontal::Center)
-                        .align_y(alignment::Vertical::Center)
-                        .style(fill(alpha(k.accent, 0.14), 8.)),
-                    words.width(Length::Fill),
-                ]
-                .spacing(12)
-                .padding([7, 0]),
-            );
+            items = items.push(words);
         }
         let notes = container(scrollable(items).style(rail(k))).max_height(190.);
         let mut body = column![
@@ -314,7 +310,8 @@ impl App {
             self.update_hero(
                 "New version".into(),
                 format!("BeauCold {}", release.version),
-                150.
+                150.,
+                true,
             ),
             container(body).padding(pad(18., 22., 20., 22.)),
         ]
@@ -382,7 +379,12 @@ impl App {
             );
         }
         column![
-            self.update_hero(format!("Updating to {version}"), "Almost there.".into(), 110.),
+            self.update_hero(
+                format!("Updating to {version}"),
+                "Almost there.".into(),
+                110.,
+                false,
+            ),
             container(
                 column![
                     steps,

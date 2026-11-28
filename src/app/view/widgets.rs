@@ -46,11 +46,94 @@ pub(super) fn bold<'a>(s: impl ToString, size: u16, color: Color) -> iced::widge
     label(s, size, color).font(ui_font(Weight::Bold))
 }
 
-/// Crisp vector glyphs drawn directly on canvas (smartphone & Zen rings).
+/// Tail-truncate a string to at most `max_chars` characters (`prefix…`).
+pub(super) fn truncate_tail(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars || max_chars < 2 {
+        return s.to_owned();
+    }
+    let prefix: String = s.chars().take(max_chars - 1).collect();
+    format!("{prefix}…")
+}
+
+/// Middle-truncate a filename (`4aab188a5418…bf8483.jpg`) so the extension stays visible.
+pub(super) fn truncate_middle(name: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max_chars {
+        return name.to_owned();
+    }
+    let tail = (max_chars / 3).max(6).min(max_chars.saturating_sub(2));
+    let head = max_chars.saturating_sub(tail + 1);
+    let prefix: String = chars[..head].iter().collect();
+    let suffix: String = chars[chars.len() - tail..].iter().collect();
+    format!("{prefix}…{suffix}")
+}
+
+/// Symmetric 24x24 silhouette points for the Discord emblem.
+const DISCORD_OUTLINE: [(f32, f32); 54] = [
+    (12.0, 4.96),
+    (13.36, 5.0),
+    (14.47, 5.09),
+    (14.72, 4.54),
+    (15.0, 4.0),
+    (16.11, 4.23),
+    (17.2, 4.53),
+    (18.25, 4.9),
+    (19.27, 5.33),
+    (20.35, 7.11),
+    (21.22, 8.97),
+    (21.87, 10.91),
+    (22.29, 12.94),
+    (22.46, 15.06),
+    (22.37, 17.28),
+    (21.03, 18.18),
+    (19.71, 18.9),
+    (18.41, 19.48),
+    (17.12, 19.93),
+    (16.56, 19.08),
+    (16.05, 18.19),
+    (16.89, 17.83),
+    (17.69, 17.41),
+    (17.36, 17.15),
+    (16.07, 17.66),
+    (14.74, 18.03),
+    (13.38, 18.26),
+    (12.0, 18.33),
+    (10.62, 18.26),
+    (9.26, 18.03),
+    (7.93, 17.66),
+    (6.64, 17.15),
+    (6.31, 17.41),
+    (7.11, 17.83),
+    (7.95, 18.19),
+    (7.44, 19.08),
+    (6.88, 19.93),
+    (5.59, 19.48),
+    (4.29, 18.9),
+    (2.97, 18.18),
+    (1.63, 17.28),
+    (1.54, 15.06),
+    (1.71, 12.94),
+    (2.13, 10.91),
+    (2.78, 8.97),
+    (3.65, 7.11),
+    (4.73, 5.33),
+    (5.75, 4.9),
+    (6.8, 4.53),
+    (7.89, 4.23),
+    (9.0, 4.0),
+    (9.28, 4.54),
+    (9.53, 5.09),
+    (10.64, 5.0),
+];
+
+/// Crisp vector glyphs drawn directly on canvas (smartphone, Zen rings, upload arrow, Discord).
 #[derive(Clone, Copy)]
 pub(super) enum MiniKind {
     Phone,
     ZenRing,
+    Upload,
+    Discord(Color),
 }
 
 pub(super) struct MiniGlyph {
@@ -113,6 +196,48 @@ impl canvas::Program<Msg> for MiniGlyph {
                 let inner = Path::circle(Point::new(cx, cy), s * 0.13);
                 frame.stroke(&outer, stroke(sw));
                 frame.stroke(&inner, stroke(sw));
+            }
+            MiniKind::Upload => {
+                let sw = (s * 0.095).max(1.6);
+                let top_y = cy - s * 0.30;
+                let stem_bot = cy + s * 0.16;
+                let arrow = Path::new(|b| {
+                    b.move_to(Point::new(cx, stem_bot));
+                    b.line_to(Point::new(cx, top_y));
+                    b.move_to(Point::new(cx - s * 0.22, top_y + s * 0.22));
+                    b.line_to(Point::new(cx, top_y));
+                    b.line_to(Point::new(cx + s * 0.22, top_y + s * 0.22));
+                });
+                let base = Path::line(
+                    Point::new(cx - s * 0.26, cy + s * 0.32),
+                    Point::new(cx + s * 0.26, cy + s * 0.32),
+                );
+                frame.stroke(&arrow, stroke(sw));
+                frame.stroke(&base, stroke(sw));
+            }
+            MiniKind::Discord(eye_bg) => {
+                let scale = s / 24.0;
+                let ox = cx - 12.0 * scale;
+                let oy = cy - 12.0 * scale;
+                let body = Path::new(|b| {
+                    for (i, &(x, y)) in DISCORD_OUTLINE.iter().enumerate() {
+                        let pt = Point::new(ox + x * scale, oy + y * scale);
+                        if i == 0 {
+                            b.move_to(pt);
+                        } else {
+                            b.line_to(pt);
+                        }
+                    }
+                    b.close();
+                });
+                frame.fill(&body, self.color);
+                for ex in [8.52_f32, 15.48] {
+                    let eye = Path::circle(
+                        Point::new(ox + ex * scale, oy + 12.79 * scale),
+                        1.95 * scale,
+                    );
+                    frame.fill(&eye, eye_bg);
+                }
             }
         }
         vec![frame.into_geometry()]

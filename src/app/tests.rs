@@ -1053,3 +1053,196 @@ fn vault_split_inspector_tracks_selection_unlock_method_and_quick_actions() {
 
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn share_vault_encryption_requires_active_vault_and_blocks_accept_while_locked() {
+    use beaucold::share::{ShareEvent, TransferDirection, TransferState};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    let home = std::env::temp_dir().join(format!(
+        "sg-share-vault-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Share));
+
+    // With Vault off, the Share Vault encryption option is unavailable and toggling is a no-op.
+    assert!(!app.share_vault_enabled());
+    let _ = app.update(Msg::ShareToggleVaultEncrypt(true));
+    assert!(!app.c.share_encrypt_vault);
+    assert!(app.modal.is_none());
+
+    // Turn Vault on (gocryptfs ready + at least one encrypted folder).
+    app.helper_ready = true;
+    app.count = Ok(1);
+    assert!(app.share_vault_enabled());
+
+    // Enabling Vault encryption when ~/BeauCold-Share isn't enrolled yet opens the enrollment modal.
+    let _ = app.update(Msg::ShareToggleVaultEncrypt(true));
+    assert!(matches!(
+        &app.modal,
+        Some(Modal::ShareVaultEnroll(p)) if p == &home.join("BeauCold-Share")
+    ));
+    let _ = app.update(Msg::Close);
+
+    // When Share Vault encryption is enabled while Vault is locked, accepting a file offer
+    // refuses to write plaintext and prompts for Vault unlock first.
+    app.c.share_encrypt_vault = true;
+    assert!(app.share_vault_locked());
+    let _ = app.update(Msg::ShareEvent(ShareEvent::IncomingOffer {
+        id: 2,
+        peer_host: "c2r9p3".into(),
+        peer_ip: IpAddr::V4(Ipv4Addr::new(10, 12, 9, 3)),
+        name: "secret.pdf".into(),
+        is_dir: false,
+        is_text: false,
+        file_count: 1,
+        total_bytes: 1024,
+        paired: false,
+    }));
+    let _ = app.update(Msg::ShareAccept(2));
+    assert_eq!(app.share.pending_vault_accept, Some(2));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert!(matches!(
+        app.share.transfers[0].state,
+        TransferState::PendingAccept
+    ));
+    assert_eq!(app.share.transfers[0].direction, TransferDirection::Receive);
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn home_share_card_tracks_send_receive_progress_and_completion() {
+    use beaucold::share::{ShareEvent, TransferDirection, TransferState};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    let home = std::env::temp_dir().join(format!(
+        "sg-home-share-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+    app.focused = true;
+
+    // Quiet idle Home card costs zero redraws.
+    assert!(!app.share.home_animating());
+    let _ = app.view();
+
+    // Listening mode animates radar + clickable PIN chip on Home.
+    app.share.pin = "982141".into();
+    let _ = app.update(Msg::ShareToggleReceive(true));
+    assert!(app.share.home_animating());
+    let _ = app.view();
+
+    // Incoming offer surfaces on Home.
+    let _ = app.update(Msg::ShareEvent(ShareEvent::IncomingOffer {
+        id: 2,
+        peer_host: "c2r9p3".into(),
+        peer_ip: IpAddr::V4(Ipv4Addr::new(10, 12, 9, 3)),
+        name: "weights.bin".into(),
+        is_dir: false,
+        is_text: false,
+        file_count: 1,
+        total_bytes: 1000,
+        paired: false,
+    }));
+    assert!(app.share.pending_offer().is_some());
+    let _ = app.view();
+
+    // Active file receive shows live download progress on Home.
+    let _ = app.update(Msg::ShareEvent(ShareEvent::TransferProgress {
+        id: 2,
+        done_bytes: 640,
+        bytes_per_sec: 95_000_000,
+    }));
+    let active = app.share.active_transfer().expect("active receive");
+    assert_eq!(active.direction, TransferDirection::Receive);
+    assert!(matches!(
+        active.state,
+        TransferState::Active {
+            done_bytes: 640,
+            ..
+        }
+    ));
+    let _ = app.view();
+
+    // Completion transitions to recent_done (Saved) without losing details.
+    let _ = app.update(Msg::ShareEvent(ShareEvent::TransferDone {
+        id: 2,
+        saved_to: Some(home.join("Downloads/weights.bin")),
+        received_text: None,
+    }));
+    assert!(app.share.active_transfer().is_none());
+    let done = app.share.recent_done().expect("recent saved");
+    assert_eq!(done.direction, TransferDirection::Receive);
+    assert_eq!(done.name, "weights.bin");
+    assert!(!done.saved_in_vault);
+    let _ = app.view();
+
+    // Clearing finished transfers + turning receive off returns cleanly to quiet idle.
+    let _ = app.update(Msg::ShareClearDone);
+    let _ = app.update(Msg::ShareToggleReceive(false));
+    assert!(app.share.recent_done().is_none());
+    assert!(!app.share.home_animating());
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn logtime_view_renders_clean_cards_and_home_summary() {
+    let home = std::env::temp_dir().join(format!(
+        "beaucold-logtime-ui-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::LogTime));
+
+    app.logtime.snap.today_secs = 4 * 3600 + 12 * 60;
+    app.logtime.snap.week_secs = 18 * 3600 + 40 * 60;
+    app.logtime.snap.month_secs = 72 * 3600 + 5 * 60;
+    let _ = app.view();
+
+    // Selecting Sunday (`6`) updates Config on disk and re-renders both Log time and Home cleanly.
+    let _ = app.update(Msg::LogTimeSetWeekStart(6));
+    assert_eq!(app.c.week_start, 6);
+    assert_eq!(Config::load(&paths).unwrap().week_start, 6);
+    let _ = app.view();
+
+    let _ = app.update(Msg::Tab(Tab::Home));
+    let _ = app.view();
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn discord_modal_opens_copies_link_and_closes() {
+    let home = std::env::temp_dir().join(format!(
+        "beaucold-discord-ui-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+    app.focused = true;
+
+    let _ = app.update(Msg::ShowDiscord);
+    assert!(matches!(app.modal, Some(Modal::Discord)));
+    assert!(app.discord_copied_at.is_none());
+    let _ = app.view();
+
+    let _ = app.update(Msg::CopyDiscordLink);
+    assert!(app.discord_copied_at.is_some());
+    assert!(app.animating());
+    let _ = app.view();
+
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
+
+    std::fs::remove_dir_all(home).unwrap();
+}

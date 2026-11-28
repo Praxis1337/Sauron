@@ -1,0 +1,155 @@
+//! Vault (`gocryptfs`) integration and destination folder management for Cluster Share.
+
+use crate::app::{App, Modal, Msg};
+use beaucold::{
+    share::transfer::{default_save_dir, vault_share_dir},
+    vault::{self, VaultOutcome},
+};
+use iced::Task;
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+impl App {
+    /// True when BeauCold's Vault (`gocryptfs`) is set up and turned on, gating
+    /// the Vault encryption setting for Cluster Share.
+    pub(in crate::app) fn share_vault_enabled(&self) -> bool {
+        self.has_encrypted_folders() && self.helper_ready
+    }
+
+    /// Return the Vault-managed mountpoint containing `dir`, if any.
+    pub(in crate::app) fn vault_mount_for(&self, dir: &Path) -> Option<PathBuf> {
+        self.c
+            .encrypt_dirs
+            .iter()
+            .find(|m| dir.starts_with(m) && vault::managed(&self.p, m))
+            .cloned()
+    }
+
+    /// Folder used when Vault encryption for Share is enabled: reuses a
+    /// user-chosen Vault folder if set, otherwise `~/BeauCold-Share`.
+    pub(in crate::app) fn share_vault_dir(&self) -> PathBuf {
+        if let Some(custom) = &self.c.share_save_dir {
+            if self.vault_mount_for(custom).is_some() {
+                return custom.clone();
+            }
+        }
+        vault_share_dir(&self.p.home_dir)
+    }
+
+    /// Active destination directory for received Share files.
+    pub(in crate::app) fn share_effective_save_dir(&self) -> PathBuf {
+        if self.c.share_encrypt_vault && self.share_vault_enabled() {
+            self.share_vault_dir()
+        } else {
+            self.c
+                .share_save_dir
+                .clone()
+                .unwrap_or_else(|| default_save_dir(&self.p.home_dir))
+        }
+    }
+
+    /// True when the active Share save folder requires an unlocked Vault mount
+    /// that is currently locked (or not yet mounted).
+    pub(in crate::app) fn share_vault_locked(&self) -> bool {
+        let dir = self.share_effective_save_dir();
+        if self.c.share_encrypt_vault && self.share_vault_enabled() {
+            let Some(mount) = self.vault_mount_for(&dir) else {
+                return true;
+            };
+            !self.open_dirs.contains(&mount)
+        } else if let Some(mount) = self.vault_mount_for(&dir) {
+            !self.open_dirs.contains(&mount)
+        } else {
+            false
+        }
+    }
+
+    /// True when received Share files are currently saving inside a Vault-managed
+    /// `gocryptfs` folder.
+    pub(in crate::app) fn share_uses_vault(&self) -> bool {
+        let dir = self.share_effective_save_dir();
+        (self.c.share_encrypt_vault && self.share_vault_enabled())
+            || self.vault_mount_for(&dir).is_some()
+    }
+
+    pub(in crate::app) fn sync_share_save_dir(&mut self) {
+        self.share.save_dir = self.share_effective_save_dir();
+    }
+
+    pub(super) fn handle_share_save_dir_chosen(&mut self, res: Result<Option<String>, String>) {
+        self.share.choosing = false;
+        match res {
+            Ok(Some(path)) => {
+                let chosen = PathBuf::from(path);
+                let inside_vault = self.vault_mount_for(&chosen).is_some();
+                self.c.share_save_dir = Some(chosen);
+                if self.share_vault_enabled() {
+                    self.c.share_encrypt_vault = inside_vault;
+                }
+                self.sync_share_save_dir();
+                self.save();
+                self.share.banner = None;
+            }
+            Ok(None) => (),
+            Err(e) => self.share.banner = Some((e, true)),
+        }
+    }
+
+    pub(super) fn handle_share_toggle_vault_encrypt(&mut self, on: bool) {
+        if !self.share_vault_enabled() {
+            return;
+        }
+        self.flipped = Some(("share_vault_encrypt".into(), Instant::now()));
+        if !on {
+            self.c.share_encrypt_vault = false;
+            self.sync_share_save_dir();
+            self.save();
+            return;
+        }
+        let target = self.share_vault_dir();
+        if self.vault_mount_for(&target).is_some() {
+            self.c.share_encrypt_vault = true;
+            self.sync_share_save_dir();
+            self.save();
+            if self.share_vault_locked() {
+                self.notice =
+                    "Vault encryption on for Share. Unlock your Vault to receive files.".into();
+            }
+        } else {
+            self.open(Modal::ShareVaultEnroll(target));
+        }
+    }
+
+    pub(super) fn handle_share_vault_enrolled(
+        &mut self,
+        path: PathBuf,
+        result: Result<VaultOutcome, String>,
+    ) -> Task<Msg> {
+        self.busy = false;
+        self.refresh_vault();
+        let measure = self.refresh_browsers();
+        match result {
+            Ok(outcome) => {
+                if !self.c.encrypt_dirs.contains(&path) {
+                    self.c.encrypt_dirs.push(path);
+                }
+                self.c.share_encrypt_vault = true;
+                self.sync_share_save_dir();
+                self.save();
+                self.notice = if outcome.warnings.is_empty() {
+                    "Received Share files will now be encrypted with Vault (gocryptfs).".into()
+                } else {
+                    outcome.warnings.join(" | ")
+                };
+                self.next();
+            }
+            Err(e) => {
+                self.log("vault_error", &e);
+                self.error = e;
+            }
+        }
+        measure
+    }
+}

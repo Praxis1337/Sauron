@@ -1,0 +1,79 @@
+# Privacy Watch (Detectors & Alerts)
+
+> Back to [Documentation Index](README.md)
+
+Privacy Watch continuously monitors the user's Linux session for signs that someone else is viewing, recording, or connecting to the workstation. All detectors run as a normal user (no root/admin rights) and never kill or modify other tools — they only observe and alert.
+
+---
+
+## 1. Security Presets
+
+Detectors can be toggled individually or configured via presets in [`src/config/mod.rs`](../src/config/mod.rs):
+
+- **Relaxed** — Core alerts with minimal noise.
+- **Normal** *(default)* — Balanced monitoring for shared workstations.
+- **Strict** — Enables all remote-access, session, process, screenshot, and device detectors.
+- **Custom** — Automatically selected when an individual detector toggle diverges from a preset.
+
+---
+
+## 2. Detector Modules
+
+### Remote Connections (`src/net_watch/`)
+Polls `/proc/net/tcp` and `/proc/net/tcp6` every 150 ms on a background thread (via [`src/app/subscriptions.rs`](../src/app/subscriptions.rs)) and tails `x11vnc`'s log file:
+- Detects inbound and outbound connections on **VNC**, **SSH**, **RDP**, **remote-support tools**, and **user-defined custom ports**.
+- Normalizes IPv6 and IPv4-mapped addresses, deduplicates active peers, and pairs `x11vnc` log events within a 1-second window.
+- **GitHub SSH allowlist** ([`src/net_watch/github.rs`](../src/net_watch/github.rs)): When `allow_github_ssh` is enabled, outbound port-22 connections to GitHub's official `git` CIDR ranges (plus a TTL-cached DNS check rejecting private IPs) are skipped, while inbound port 22 always alerts.
+
+### Remote Sessions & Login Records (`src/sessions.rs`, `src/logins.rs`, `src/foreign.rs`)
+- **Active sessions** ([`src/sessions.rs`](../src/sessions.rs)): Watches systemd/logind session directories on its own thread to detect remote logins (for any account).
+- **Login records** ([`src/logins.rs`](../src/logins.rs)): Watches `/var/log/wtmp` so even brief logins that ended before a poll still trigger an alert once.
+- **Foreign accounts** ([`src/foreign.rs`](../src/foreign.rs)): Watches for other accounts attached to a terminal or running monitoring/watching tools.
+
+### Screen-Sharing & Watching Processes (`src/procs.rs`)
+- Runs a fast `/proc` scanner every 150 ms (with periodic full scans) and only emits updates to the GUI when the set of detected screen-sharing or remote-control programs changes.
+
+### Screenshots & Screen Recording (`src/screenshots/`)
+Three complementary watchers run together under `screenshot_watch`:
+- **X11 watcher** ([`src/screenshots/x11.rs`](../src/screenshots/x11.rs)): Uses the X11 `RECORD`, `MIT-SHM`, and `X-Resource` extensions to detect `GetImage`, `ShmGetImage`, `CopyArea`, `CopyPlane`, `CreatePicture`, and `NameWindowPixmap` calls targeting the root window or another client's window (ignoring self-reads and the compositor). Throttles continuous capture (`QUIET = 10s`) so it alerts once per capture session.
+- **D-Bus watcher** ([`src/screenshots/dbus_saved.rs`](../src/screenshots/dbus_saved.rs)): Listens on the session D-Bus for `org.freedesktop.portal.Screenshot`, `org.freedesktop.portal.ScreenCast`, and `org.gnome.Shell.Screenshot` calls, filtering out internal portal relays.
+- **Saved-file watcher** ([`src/screenshots/dbus_saved.rs`](../src/screenshots/dbus_saved.rs)): Watches GNOME's screenshot/screencast output folders so native GNOME Shell captures are noticed as soon as files appear.
+
+### Camera & Microphone (`src/devices/`)
+- **Camera** ([`src/devices/mod.rs`](../src/devices/mod.rs), [`src/devices/opens.rs`](../src/devices/opens.rs)): Watches `/dev/video*` opens via `inotify` and polls USB streaming alternate settings in sysfs every 20 ms (`FAST`) while open — catching even root-owned processes and single-frame grabs. Cameras that don't toggle alternate settings still trigger after being held open for 2 s (`HELD`).
+- **Microphone** ([`src/devices/audio.rs`](../src/devices/audio.rs), [`src/devices/opens.rs`](../src/devices/opens.rs)): Subscribes to PulseAudio / PipeWire announcements (`pactl`), distinguishes real microphone recording streams from speaker monitor sources, and watches direct ALSA `/dev/snd` capture opens via `/proc/asound`.
+
+---
+
+## 3. Alert Delivery & Popups
+
+When a detector fires:
+1. [`src/app/update/monitoring.rs`](../src/app/update/monitoring.rs) updates per-area statistics (`AreaStats`), logs to both the audit log and the encrypted detailed log, and calls `App::raise`.
+2. [`src/app/helpers.rs`](../src/app/helpers.rs) spawns an always-on-top alert window (`beaucold --alert ...` handled by [`src/popup.rs`](../src/popup.rs)) — one at a time, falling back to an in-app modal sheet if the popup fails — and optionally sends a desktop notification (`notify-send`).
+
+---
+
+## Code Map
+
+| File | Responsibility |
+| --- | --- |
+| [`src/net_watch/mod.rs`](../src/net_watch/mod.rs) | `Watch`, `Peer`, `/proc/net/tcp{,6}` parser, `x11vnc` log tailer, deduplication |
+| [`src/net_watch/github.rs`](../src/net_watch/github.rs) | GitHub `git` SSH IPv4/IPv6 CIDR tables and TTL DNS cache |
+| [`src/net_watch/tests.rs`](../src/net_watch/tests.rs) | Network watcher unit tests |
+| [`src/sessions.rs`](../src/sessions.rs) | Active remote session watcher |
+| [`src/logins.rs`](../src/logins.rs) | `/var/log/wtmp` login record watcher |
+| [`src/foreign.rs`](../src/foreign.rs) | Other-account terminal & watching-tool detector |
+| [`src/procs.rs`](../src/procs.rs) | Fast `/proc` scanner for screen-sharing and remote-control programs |
+| [`src/screenshots/mod.rs`](../src/screenshots/mod.rs) | `Shot`, `Event`, `Saved`, `Throttle`, process naming |
+| [`src/screenshots/x11.rs`](../src/screenshots/x11.rs) | X11 RECORD / MIT-SHM / X-Resource screenshot detector |
+| [`src/screenshots/dbus_saved.rs`](../src/screenshots/dbus_saved.rs) | D-Bus portal/GNOME Shell and saved-capture file watchers |
+| [`src/screenshots/tests.rs`](../src/screenshots/tests.rs) | Screenshot detector unit tests |
+| [`src/devices/mod.rs`](../src/devices/mod.rs) | `Device`, `User`, `Event`, `Watcher`, USB camera sysfs streaming checks |
+| [`src/devices/audio.rs`](../src/devices/audio.rs) | PulseAudio/PipeWire recording stream & ALSA capture owner detection |
+| [`src/devices/opens.rs`](../src/devices/opens.rs) | `inotify` watcher for `/dev/video*` and `/dev/snd` opens |
+| [`src/devices/tests.rs`](../src/devices/tests.rs) | Camera and microphone detector unit tests |
+| [`src/popup.rs`](../src/popup.rs) | Always-on-top alert popup window (`--alert`) |
+| [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) | Wires all detector threads into Iced subscriptions |
+| [`src/app/update/monitoring.rs`](../src/app/update/monitoring.rs) | Handles detector messages, deduplication, and alert raising |
+| [`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs) | Monitor dashboard tiles and area status sheet |
+| [`tests/m1_net_watch.rs`](../tests/m1_net_watch.rs) | Network watcher integration tests |

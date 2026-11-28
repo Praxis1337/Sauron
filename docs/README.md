@@ -1,0 +1,61 @@
+# BeauCold Documentation
+
+Welcome to the technical and feature documentation for **BeauCold** (*Background Environment Audit Utility — Cold-State Edition*).
+
+Each guide below explains how a feature works, its security and privacy model, and maps every part of the feature to the exact source files and tests in the codebase.
+
+---
+
+## Feature Documentation Index
+
+| Feature | Guide | Summary | Primary Code Paths |
+| --- | --- | --- | --- |
+| **Architecture & UI** | [architecture.md](architecture.md) | Entry points, CLI, Iced MVU app structure, theming, configuration, single-instance lock, desktop integration | [`src/main.rs`](../src/main.rs), [`src/lib.rs`](../src/lib.rs), [`src/app/`](../src/app/), [`src/config/`](../src/config/) |
+| **Privacy Watch** | [privacy-watch.md](privacy-watch.md) | Real-time detection of remote connections (VNC/SSH/RDP/custom), sessions & logins, foreign accounts, screen-sharing apps, screenshots, camera & microphone, and alert popups | [`src/net_watch/`](../src/net_watch/), [`src/screenshots/`](../src/screenshots/), [`src/devices/`](../src/devices/), [`src/procs.rs`](../src/procs.rs), [`src/sessions.rs`](../src/sessions.rs), [`src/logins.rs`](../src/logins.rs), [`src/foreign.rs`](../src/foreign.rs), [`src/popup.rs`](../src/popup.rs) |
+| **Log Time** | [log-time.md](log-time.md) | Active session duration tracking (excluding locked screen time), multi-post iSCSI `$HOME` logout recovery, segmented timeline, and school Intra calibration log | [`src/logtime/`](../src/logtime/), [`src/app/update/logtime.rs`](../src/app/update/logtime.rs), [`src/app/view/logtime/`](../src/app/view/logtime/) |
+| **Encrypted Vault** | [encrypted-vault.md](encrypted-vault.md) | In-place `gocryptfs` folder encryption, verified import/sync, backup strategy, space estimation, password rotation, reset/erase, and pinned `gocryptfs` installer | [`src/vault.rs`](../src/vault.rs), [`src/vault/overlay/`](../src/vault/overlay/), [`src/vault/backup.rs`](../src/vault/backup.rs), [`src/vault/space.rs`](../src/vault/space.rs), [`src/vault/installer.rs`](../src/vault/installer.rs), [`src/vault/reset.rs`](../src/vault/reset.rs) |
+| **Browser Encryption** | [browser-encryption.md](browser-encryption.md) | Guided profile encryption for 11 Linux browsers, cache exclusion/cleanup, `.desktop` launcher wrapping, and automatic re-locking when a browser closes | [`src/browsers/`](../src/browsers/), [`src/app/update/browsers.rs`](../src/app/update/browsers.rs), [`src/app/view/browser_setup.rs`](../src/app/view/browser_setup.rs) |
+| **Unlock Methods** | [unlock-methods.md](unlock-methods.md) | Phone passkey unlock (FIDO2/CTAP2 hybrid QR + Bluetooth + PRF + AES-256-GCM) and legacy Face unlock (IR camera, YuNet/SFace ONNX, Secret Service keyring) | [`src/phone.rs`](../src/phone.rs), [`src/vault/phone.rs`](../src/vault/phone.rs), [`src/face/`](../src/face/), [`src/vault/face.rs`](../src/vault/face.rs) |
+| **Cluster Share** | [share.md](share.md) | Peer-to-peer LAN file, folder, and text transfer across cluster posts using SPAKE2 6-digit PIN auth, AES-256-GCM streaming, resume, and optional Vault destination | [`src/share/`](../src/share/), [`src/app/update/share/`](../src/app/update/share/), [`src/app/view/share/`](../src/app/view/share/), [`src/app/view/home/`](../src/app/view/home/) |
+| **Logging & Auditing** | [logging-and-auditing.md](logging-and-auditing.md) | Plaintext hardened audit log, tamper-evident encrypted detailed log (`index.dat`), and sanitized bug report generation | [`src/audit.rs`](../src/audit.rs), [`src/manik/`](../src/manik/), [`src/vault/log.rs`](../src/vault/log.rs), [`src/report.rs`](../src/report.rs) |
+| **Signed Updates & Releases** | [updates-and-releases.md](updates-and-releases.md) | Ed25519-signed release verification, SHA-256 checks, atomic self-replacement, release notes & hero banners, and the CI/R2 publishing pipeline | [`src/updates.rs`](../src/updates.rs), [`src/app/banner.rs`](../src/app/banner.rs), [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) |
+
+---
+
+## Other Repository Docs
+
+- [Project README](../README.md) — User-facing overview, installation, and community roadmap.
+- [VAULT.md](../VAULT.md) — Operational reference for encrypted directories, recovery, and live FUSE testing.
+- [MAINTAINERS.md](../MAINTAINERS.md) — Release checklist, `release/notes.txt` format, and update banner guidelines.
+- [Face Test Fixtures](../tests/fixtures/face/README.md) — Reference inputs/outputs for CLAHE, SFace alignment, and NumPy vector tests.
+
+---
+
+## Quick Codebase Layout
+
+```text
+src/
+├── main.rs                  # Binary entry point, CLI dispatch, --alert / --browser modes, Iced bootstrap
+├── lib.rs                   # Library crate root exposing all core domain modules
+├── app/                     # Iced GUI application (MVU: state, subscriptions, update/, view/)
+│   ├── mod.rs               # App struct, initialization (App::new), title, theme, view dispatch
+│   ├── types.rs             # Msg, Switch, Modal, setup wizard enums, BrowserInfo, AreaStats
+│   ├── helpers.rs           # Shared App helper methods (logging, alerts, modals, guide, vault helpers)
+│   ├── subscriptions.rs     # Background event streams (network, sessions, logins, devices, screenshots, phone)
+│   ├── banner.rs            # Release banner decoding/rounding & update/gocryptfs background checks
+│   ├── update/              # Domain-separated App::update message handlers
+│   ├── view/                # Domain-separated UI views, sheets, setup wizards, reusable widgets
+│   └── glass.rs, halo.rs, qr.rs, story.rs, welcome.rs, appicon.rs
+├── config/                  # Paths, legacy migration, typed config, atomic INI persistence
+├── net_watch/               # /proc/net/tcp* + x11vnc log monitoring & GitHub SSH CIDR/DNS cache
+├── screenshots/             # X11 RECORD/SHM/XRes, D-Bus portal/Shell, and saved capture file watchers
+├── devices/                 # Camera (sysfs/inotify) and microphone (PulseAudio/PipeWire/ALSA) watchers
+├── logtime/                 # Active session & screen-lock tracker, fsync store, and Intra calibration math
+├── browsers/                # Browser registry, profile/cache sizing, .desktop launcher wrapping
+├── vault/                   # gocryptfs overlay, backups, space estimation, installer, reset, phone/face/log keys
+├── share/                   # LAN peer discovery, SPAKE2 + AES-256-GCM transport, resumable file/folder/text transfer
+├── face/                    # Pure-Rust ONNX face pipeline (camera, CLAHE, YuNet, SFace, keyring)
+├── manik/                   # Tamper-evident AES-256-CTR + HMAC-SHA256 encrypted detailed log
+└── audit.rs, cli.rs, desktop.rs, foreign.rs, icons.rs, instance.rs, layers.rs, logins.rs,
+    phone.rs, picker.rs, popup.rs, procs.rs, report.rs, sessions.rs, theme.rs, tools.rs, updates.rs
+```

@@ -333,6 +333,20 @@ Every push to `main` runs the tests, builds a release, signs it, uploads it with
 
 Releases, changelogs, update banners and the signing key are covered in [MAINTAINERS.md](MAINTAINERS.md).
 
+### 📚 Feature & Codebase Documentation
+
+Detailed feature guides with source-file code maps live in [**`docs/README.md`**](docs/README.md):
+
+- [Architecture & UI](docs/architecture.md)
+- [Privacy Watch (Detectors & Alerts)](docs/privacy-watch.md)
+- [Log Time (Active Session Tracking & Calibration)](docs/log-time.md)
+- [Encrypted Vault (`gocryptfs` Overlay)](docs/encrypted-vault.md)
+- [Browser Encryption](docs/browser-encryption.md)
+- [Unlock Methods (Phone Passkey & Face Unlock)](docs/unlock-methods.md)
+- [Cluster Share (Direct File, Folder & Text Transfer)](docs/share.md)
+- [Logging, Auditing & Bug Reports](docs/logging-and-auditing.md)
+- [Signed Updates & Release Pipeline](docs/updates-and-releases.md)
+
 ---
 
 ## 📄 License

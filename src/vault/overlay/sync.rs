@@ -249,7 +249,6 @@ pub(in crate::vault) fn mark_imported(root: &Path) -> Result<()> {
     put(&done, b"1\n")?;
     sync_dir(root)
 }
-/// Enrolled folders whose plaintext view is mounted right now.
 
 pub(in crate::vault) fn import(
     p: &AppPaths,

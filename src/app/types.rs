@@ -22,6 +22,8 @@ pub enum Switch {
     Alerts,
     Screenshots,
     Devices,
+    ShareHideUser,
+    ShareAutoAccept,
 }
 /// The detailed log's writer, shared so messages can carry it.
 pub type LogWriter = std::sync::Arc<std::sync::Mutex<beaucold::manik::Writer>>;
@@ -247,6 +249,53 @@ pub enum Msg {
     ErasePrompt,
     EraseText(String),
     Reset(Result<String, String>),
+    /// Cluster LAN Share service connected.
+    ShareService(std::sync::Arc<tokio::sync::mpsc::UnboundedSender<beaucold::share::ShareCmd>>),
+    ShareEvent(beaucold::share::ShareEvent),
+    ShareToggleReceive(bool),
+    ShareRotatePin,
+    ShareCopyPin,
+    ShareChooseFiles,
+    ShareChooseFolder,
+    ShareFilesChosen(Result<Option<Vec<PathBuf>>, String>),
+    ShareRemoveStaged(usize),
+    ShareClearStaged,
+    ShareFileHovered(bool),
+    ShareFileDropped(PathBuf),
+    ShareAddHostChanged(String),
+    ShareAddHostSubmit,
+    ShareRefreshPeers,
+    ShareAskSend(beaucold::share::PeerInfo),
+    SharePinChanged(String),
+    SharePinCancel,
+    ShareConfirmSend,
+    ShareAccept(u64),
+    ShareDecline(u64),
+    ShareCancel(u64),
+    ShareClearDone,
+    ShareChooseSaveDir,
+    ShareSaveDirChosen(Result<Option<String>, String>),
+    ShareToggleVaultEncrypt(bool),
+    ShareVaultEnrolled(PathBuf, Result<VaultOutcome, String>),
+    ShareUnlockVault,
+    ShareToggleTextMode(bool),
+    ShareTextChanged(String),
+    ShareCopyText(u64),
+    ShareRetry(u64),
+    ShareTogglePeerSelect(String),
+    ShareClearPeerSelection,
+    ShareSendSelected,
+    /// Session active-time ("Log time") snapshot update.
+    LogTimeUpdated(
+        Box<beaucold::logtime::Snapshot>,
+        beaucold::logtime::watcher::ShutdownHandle,
+    ),
+    /// Set the first day of the week (`0` = Mon .. `6` = Sun) for Log time.
+    LogTimeSetWeekStart(u8),
+    /// Open the PRAXIS Club Discord contribution / bug-report popup.
+    ShowDiscord,
+    /// Copy the PRAXIS Club Discord invite link to the clipboard.
+    CopyDiscordLink,
 }
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -396,8 +445,12 @@ pub(super) enum Modal {
     FaceSetup(Setup),
     /// Guided browser protection setup.
     BrowserSetup(Guide),
+    /// Enroll the Cluster Share folder into the gocryptfs Vault.
+    ShareVaultEnroll(PathBuf),
     /// A new release is available (details in `App::update_release`).
     Update,
+    /// PRAXIS Club Discord invite for contributing, feature requests, and bug reports.
+    Discord,
 }
 
 /// How often an area raised an alert today, and when it last did.
