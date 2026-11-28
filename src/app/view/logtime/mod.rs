@@ -165,6 +165,21 @@ fn stat_card<'a>(k: Colors, big: String, sub: El<'a>) -> El<'a> {
     )
 }
 
+fn format_day_bar_dur(secs: u64) -> String {
+    let total_mins = secs / 60;
+    let h = total_mins / 60;
+    let m = total_mins % 60;
+    if h > 0 && m > 0 {
+        format!("{h}h {m}m")
+    } else if h > 0 {
+        format!("{h}h")
+    } else if m > 0 {
+        format!("{m}m")
+    } else {
+        "0m".to_string()
+    }
+}
+
 fn build_week_card<'a>(k: Colors, week: &WeekView, week_start: u8, narrow: bool) -> El<'a> {
     let max_secs = week
         .slots
@@ -180,52 +195,74 @@ fn build_week_card<'a>(k: Colors, week: &WeekView, week_start: u8, narrow: bool)
     let untracked_edge = alpha(k.warning, if k.dark { 0.58 } else { 0.48 });
     let untracked_text = alpha(k.warning, if k.dark { 0.90 } else { 0.85 });
 
-    let mut bars = Row::new().spacing(18).align_y(Alignment::End);
+    let today = Local::now().date_naive();
+    let today_slot_idx = week
+        .slots
+        .iter()
+        .position(|s| s.status == DayStatus::Today)
+        .unwrap_or(0);
 
-    for slot in &week.slots {
+    let mut bars = Row::new().spacing(12).align_y(Alignment::End);
+
+    for (i, slot) in week.slots.iter().enumerate() {
         let name = WEEKDAY_NAMES[(slot.weekday % 7) as usize];
+        let date_str = (today + Duration::days(i as i64 - today_slot_idx as i64))
+            .format("%b %-d")
+            .to_string();
         let prop_h = ((slot.active_secs as f32 / max_secs) * BAR_MAX_H).clamp(14., BAR_MAX_H);
 
-        let (bar_box, day_label): (El<'a>, El<'a>) = match slot.status {
+        let (dur_label, bar_box, day_label): (El<'a>, El<'a>, El<'a>) = match slot.status {
             DayStatus::Today => {
                 let h = if slot.active_secs == 0 { 10. } else { prop_h };
                 let r = if slot.active_secs == 0 { 5. } else { 8. };
                 (
+                    strong(format_day_bar_dur(slot.active_secs), 11, k.accent).into(),
                     container(Space::new().width(36).height(h))
                         .style(fill(k.accent, r))
                         .into(),
-                    strong(name, 11, k.accent).into(),
+                    strong(name, 12, k.accent).into(),
                 )
             }
             DayStatus::Counted => {
                 let h = if slot.active_secs == 0 { 8. } else { prop_h };
                 let r = if slot.active_secs == 0 { 4. } else { 8. };
                 (
+                    label(format_day_bar_dur(slot.active_secs), 11, k.secondary).into(),
                     container(Space::new().width(36).height(h))
                         .style(fill(counted_bar_color, r))
                         .into(),
-                    label(name, 11, k.secondary).into(),
+                    strong(name, 12, k.text).into(),
                 )
             }
             DayStatus::Untracked => (
+                label("—", 11, untracked_text).into(),
                 container(Space::new().width(36).height(14.))
                     .style(boxed(untracked_fill, untracked_edge, 1., 6.))
                     .into(),
-                label(name, 11, untracked_text).into(),
+                label(name, 12, untracked_text).into(),
             ),
             DayStatus::Upcoming => (
+                label("—", 11, k.tertiary).into(),
                 container(Space::new().width(36).height(5.))
                     .style(fill(k.track, 2.5))
                     .into(),
-                label(name, 11, k.tertiary).into(),
+                label(name, 12, k.secondary).into(),
             ),
         };
 
         bars = bars.push(
-            column![bar_box, day_label]
-                .spacing(8)
-                .align_x(Alignment::Center)
-                .width(Length::Fill),
+            column![
+                dur_label,
+                container(bar_box)
+                    .height(BAR_MAX_H)
+                    .align_y(alignment::Vertical::Bottom),
+                column![day_label, label(date_str, 10, k.tertiary)]
+                    .spacing(2)
+                    .align_x(Alignment::Center),
+            ]
+            .spacing(10)
+            .align_x(Alignment::Center)
+            .width(Length::Fill),
         );
     }
 
@@ -279,10 +316,7 @@ fn build_week_card<'a>(k: Colors, week: &WeekView, week_start: u8, narrow: bool)
         container(
             column![
                 top,
-                container(bars)
-                    .height(BAR_MAX_H + 34.)
-                    .align_y(alignment::Vertical::Bottom)
-                    .padding(pad(14., 8., 0., 8.)),
+                container(bars).padding(pad(14., 4., 2., 4.)),
                 container(footer).padding(pad(8., 0., 0., 0.)),
             ]
             .spacing(8),
