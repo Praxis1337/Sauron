@@ -516,6 +516,7 @@ impl App {
                 let stack_thanks = self.stack(110.);
                 let maintainer = |handle: Option<image::Handle>,
                                   name: &'static str,
+                                  role: &'static str,
                                   subtitle: &'static str,
                                   url: &'static str,
                                   always_blue: bool|
@@ -557,7 +558,7 @@ impl App {
                     } else {
                         (k.accent, alpha(k.accent, 0.12), alpha(k.accent, 0.30))
                     };
-                    let role_badge = container(strong("Maintainer", 11, badge_fg))
+                    let role_badge = container(strong(role, 11, badge_fg))
                         .padding([2, 8])
                         .style(boxed(badge_bg, badge_edge, 1., 999.));
                     let identity = column![
@@ -596,18 +597,20 @@ impl App {
                 };
                 let thanks = vec![
                     maintainer(
-                        solarian_avatar(),
-                        "Solarian",
-                        "@SolarianDuck · github.com/SolarianDuck",
-                        "https://github.com/SolarianDuck",
-                        true,
-                    ),
-                    maintainer(
                         mouad_avatar(),
-                        "Mouad Mennioui",
+                        "Mouad",
+                        "The Big Brother",
                         "@mouad-suuu · github.com/mouad-suuu",
                         "https://github.com/mouad-suuu",
                         false,
+                    ),
+                    maintainer(
+                        solarian_avatar(),
+                        "Solarian",
+                        "Minister of Foreign Affairs",
+                        "@SolarianDuck · github.com/SolarianDuck",
+                        "https://github.com/SolarianDuck",
+                        true,
                     ),
                 ];
                 (
@@ -616,7 +619,7 @@ impl App {
                         ("Look", look),
                         ("Updates", updates),
                         ("Help", help),
-                        ("Thanks to", thanks),
+                        ("By Praxis Club", thanks),
                     ],
                 )
             }
