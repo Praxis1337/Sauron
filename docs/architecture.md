@@ -30,12 +30,14 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
   - [`browsers.rs`](../src/app/update/browsers.rs) — Browser protection guide, auto-lock on close, launcher syncing
   - [`face.rs`](../src/app/update/face.rs) — Face unlock setup, enrollment, verification, forget
   - [`phone.rs`](../src/app/update/phone.rs) — Phone passkey pairing, QR/BLE events, password autofill
+  - [`logtime.rs`](../src/app/update/logtime.rs) — Active session time state, school Intra calibration reference, and log export
   - [`share/`](../src/app/update/share/) — Cluster Share state, events, peer/transfer commands, and Vault destination link
   - [`logs.rs`](../src/app/update/logs.rs) — Detailed log unlocking, viewing, clearing, bug reports
   - [`updates_settings.rs`](../src/app/update/updates_settings.rs) — App updates, `gocryptfs` install/update, presets, toggles, custom port rules, theme/accent
 - **View Layer (`src/app/view/`)** — [`src/app/view/mod.rs`](../src/app/view/mod.rs) coordinates responsive layout and delegates rendering to:
   - [`chrome.rs`](../src/app/view/chrome.rs) — Title bar, macOS-style traffic lights, sidebar, status bar, working bar
-  - [`home/`](../src/app/view/home/) — Home/Monitor dashboard (`mod.rs`), interactive Share card (`share_card.rs`, `share_canvas.rs`), Log time view, and status sheet
+  - [`home/`](../src/app/view/home/) — Home/Monitor dashboard (`mod.rs`), interactive Share card (`share_card.rs`, `share_canvas.rs`), live Log time card, and status sheet
+  - [`logtime/`](../src/app/view/logtime/) — Log time tab (Today/Week/Month cards, weekly bar chart, striped Today timeline, session events & Intra calibration)
   - [`share/`](../src/app/view/share/) — Cluster Share tab (`mod.rs`), peer discovery grid (`peers.rs`), and active/recent transfers (`transfers.rs`)
   - [`vault.rs`](../src/app/view/vault.rs) — Vault split view and item inspector
   - [`settings.rs`](../src/app/view/settings.rs) — Settings navigation and sections

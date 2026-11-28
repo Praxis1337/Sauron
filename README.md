@@ -339,6 +339,7 @@ Detailed feature guides with source-file code maps live in [**`docs/README.md`**
 
 - [Architecture & UI](docs/architecture.md)
 - [Privacy Watch (Detectors & Alerts)](docs/privacy-watch.md)
+- [Log Time (Active Session Tracking & Calibration)](docs/log-time.md)
 - [Encrypted Vault (`gocryptfs` Overlay)](docs/encrypted-vault.md)
 - [Browser Encryption](docs/browser-encryption.md)
 - [Unlock Methods (Phone Passkey & Face Unlock)](docs/unlock-methods.md)
