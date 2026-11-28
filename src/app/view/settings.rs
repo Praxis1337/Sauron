@@ -608,8 +608,8 @@ impl App {
                         solarian_avatar(),
                         "Solarian",
                         "Minister of Foreign Affairs",
-                        "@SolarianDuck · github.com/SolarianDuck",
-                        "https://github.com/SolarianDuck",
+                        "@SolarianDuck · github.com/SolarianStar",
+                        "https://github.com/SolarianStar",
                         true,
                     ),
                 ];
