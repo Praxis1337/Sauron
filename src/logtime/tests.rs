@@ -1,7 +1,7 @@
 use super::{
     calc::{active_secs_in_window, compute_snapshot, session_totals},
     format_hm,
-    seat::parse_seat42_json,
+    seat::{parse_seat42_json, seat42_matches_session},
     store::{decode_session, encode_session, Store},
     watcher::sync_locks,
     DayStatus, LogoutKind, SegmentKind, SessionRecord, Source,
@@ -360,4 +360,28 @@ fn custom_week_start_marks_untracked_past_days_without_diluting_average() {
     for slot in &sat_week.slots[1..7] {
         assert_eq!(slot.status, DayStatus::Upcoming);
     }
+}
+
+#[test]
+fn rejects_stale_seat42_from_other_user_or_previous_own_session() {
+    let prev_user = parse_seat42_json(
+        r#"{"session": "c24", "username": "someone", "uid": 101806, "display": ":0", "locked": true, "intervals": [[1795860000, null]]}"#,
+    )
+    .unwrap();
+    assert!(!seat42_matches_session(&prev_user, 101750, Some("c26")));
+    assert!(!seat42_matches_session(&prev_user, 101750, None));
+
+    // Same UID, but stale session left over from an earlier login on this post.
+    let stale_own = parse_seat42_json(
+        r#"{"session": "c24", "username": "student", "uid": 101750, "display": ":0", "locked": true, "intervals": [[1795860000, null]]}"#,
+    )
+    .unwrap();
+    assert!(!seat42_matches_session(&stale_own, 101750, Some("c26")));
+
+    // Once the user locks in the new session, session ID matches and 42-lock activates.
+    let current_own = parse_seat42_json(
+        r#"{"session": "c26", "username": "student", "uid": 101750, "display": ":0", "locked": true, "intervals": [[1795875000, null]]}"#,
+    )
+    .unwrap();
+    assert!(seat42_matches_session(&current_own, 101750, Some("c26")));
 }

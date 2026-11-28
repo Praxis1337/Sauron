@@ -344,18 +344,38 @@ fn gnome_screensaver_locked() -> Option<bool> {
     }
 }
 
+/// Returns `true` only when `seat` belongs to `own_uid` and, if `logind`
+/// reported an active session ID, matches that session ID. This rejects stale
+/// `/run/42-lock/seat0.json` files left behind by either a previous student or
+/// the same student's earlier session before the first lock of the current one.
+pub fn seat42_matches_session(
+    seat: &Seat42State,
+    own_uid: u32,
+    active_logind_session: Option<&str>,
+) -> bool {
+    if seat.uid != own_uid {
+        return false;
+    }
+    match active_logind_session {
+        Some(active) if !active.is_empty() && !seat.session.is_empty() => seat.session == active,
+        _ => true,
+    }
+}
+
 /// Probe the current workstation's session state (42-lock primary, logind/GNOME fallback).
 pub fn poll_local_session(own_uid: u32, own_user: &str, fallback_login: i64) -> LocalSession {
     let now = current_unix_secs();
     let host = read_hostname();
 
+    // Query logind first without preferring seat0.json so we always get the
+    // real active session ID on this post (e.g. `c26`) rather than a stale one.
+    let logind = query_logind_session(own_uid, None, now);
+    let active_session_id = logind.as_ref().map(|l| l.id.as_str());
+
     let seat42 = fs::read_to_string(SEAT42_FILE)
         .ok()
         .and_then(|txt| parse_seat42_json(&txt))
-        .filter(|s| s.uid == own_uid);
-
-    let preferred_id = seat42.as_ref().map(|s| s.session.as_str());
-    let logind = query_logind_session(own_uid, preferred_id, now);
+        .filter(|s| seat42_matches_session(s, own_uid, active_session_id));
 
     let login_at = logind
         .as_ref()
