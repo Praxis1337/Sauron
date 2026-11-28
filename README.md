@@ -342,6 +342,7 @@ Detailed feature guides with source-file code maps live in [**`docs/README.md`**
 - [Encrypted Vault (`gocryptfs` Overlay)](docs/encrypted-vault.md)
 - [Browser Encryption](docs/browser-encryption.md)
 - [Unlock Methods (Phone Passkey & Face Unlock)](docs/unlock-methods.md)
+- [Cluster Share (Direct File, Folder & Text Transfer)](docs/share.md)
 - [Logging, Auditing & Bug Reports](docs/logging-and-auditing.md)
 - [Signed Updates & Release Pipeline](docs/updates-and-releases.md)
 

@@ -30,11 +30,13 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
   - [`browsers.rs`](../src/app/update/browsers.rs) — Browser protection guide, auto-lock on close, launcher syncing
   - [`face.rs`](../src/app/update/face.rs) — Face unlock setup, enrollment, verification, forget
   - [`phone.rs`](../src/app/update/phone.rs) — Phone passkey pairing, QR/BLE events, password autofill
+  - [`share/`](../src/app/update/share/) — Cluster Share state, events, peer/transfer commands, and Vault destination link
   - [`logs.rs`](../src/app/update/logs.rs) — Detailed log unlocking, viewing, clearing, bug reports
   - [`updates_settings.rs`](../src/app/update/updates_settings.rs) — App updates, `gocryptfs` install/update, presets, toggles, custom port rules, theme/accent
 - **View Layer (`src/app/view/`)** — [`src/app/view/mod.rs`](../src/app/view/mod.rs) coordinates responsive layout and delegates rendering to:
   - [`chrome.rs`](../src/app/view/chrome.rs) — Title bar, macOS-style traffic lights, sidebar, status bar, working bar
-  - [`home.rs`](../src/app/view/home.rs) — Home/Monitor dashboard, detector status tiles, status sheet
+  - [`home/`](../src/app/view/home/) — Home/Monitor dashboard (`mod.rs`), interactive Share card (`share_card.rs`, `share_canvas.rs`), Log time view, and status sheet
+  - [`share/`](../src/app/view/share/) — Cluster Share tab (`mod.rs`), peer discovery grid (`peers.rs`), and active/recent transfers (`transfers.rs`)
   - [`vault.rs`](../src/app/view/vault.rs) — Vault split view and item inspector
   - [`settings.rs`](../src/app/view/settings.rs) — Settings navigation and sections
   - [`modals.rs`](../src/app/view/modals.rs) — Sheet container, alert sheets, password/confirmation forms
@@ -48,9 +50,9 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
 - [`src/app/halo.rs`](../src/app/halo.rs) — Animated Halo ring used during face enrollment/verification.
 - [`src/app/qr.rs`](../src/app/qr.rs) — In-app QR code canvas for phone passkey pairing/unlock.
 - [`src/app/story.rs`](../src/app/story.rs) — Animated illustrations for guided setup flows.
-- [`src/app/welcome.rs`](../src/app/welcome.rs) — Live welcome animation state and fade-out blur transition.
+- [`src/app/welcome.rs`](../src/app/welcome.rs) — Live welcome animation state and fade-out blur transition (persisted via `welcome_seen` in `settings.ini` so it plays once on first launch).
 - [`src/app/appicon.rs`](../src/app/appicon.rs) — Browser icon discovery and loading for the Vault UI.
-- [`src/theme.rs`](../src/theme.rs), [`src/icons.rs`](../src/icons.rs), [`src/layers.rs`](../src/layers.rs) — Color palettes (light/dark + accents), Tabler icon font subset, and layered overlay widget.
+- [`src/theme.rs`](../src/theme.rs), [`src/icons.rs`](../src/icons.rs), [`src/layers.rs`](../src/layers.rs) — Color palettes (light/dark + accents), Tabler icon font subset, layered overlay container, and `CleanCanvas` wrapper (resets OpenGL scissor rects and clears shared MSAA resolve textures to prevent `iced_wgpu` canvas ghosting).
 
 ---
 

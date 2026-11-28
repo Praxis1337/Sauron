@@ -75,5 +75,5 @@ When a detector fires:
 | [`src/popup.rs`](../src/popup.rs) | Always-on-top alert popup window (`--alert`) |
 | [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) | Wires all detector threads into Iced subscriptions |
 | [`src/app/update/monitoring.rs`](../src/app/update/monitoring.rs) | Handles detector messages, deduplication, and alert raising |
-| [`src/app/view/home.rs`](../src/app/view/home.rs) | Monitor dashboard tiles and area status sheet |
+| [`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs) | Monitor dashboard tiles and area status sheet |
 | [`tests/m1_net_watch.rs`](../tests/m1_net_watch.rs) | Network watcher integration tests |
