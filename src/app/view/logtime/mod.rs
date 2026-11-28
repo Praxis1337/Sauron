@@ -283,23 +283,14 @@ fn build_today_card<'a>(
         .map(|dt| dt.timestamp())
         .unwrap_or_else(|| now_dt.timestamp() - (now_dt.num_seconds_from_midnight() as i64));
 
-    // Default timeline window 08:00..20:00, expanding automatically if the user
-    // started earlier or worked past 20:00.
-    let first_hour = first_start
-        .and_then(|ts| Local.timestamp_opt(ts, 0).single())
-        .map(|dt| dt.hour() as i64)
-        .unwrap_or(8);
-    let last_hour = segments
-        .last()
-        .and_then(|seg| Local.timestamp_opt(seg.end, 0).single())
-        .map(|dt| (dt.hour() as i64) + i64::from(dt.minute() > 0 || dt.second() > 0))
-        .unwrap_or(20);
-
-    let start_hour = first_hour.min(8).clamp(0, 20);
-    let end_hour = last_hour.max(20).clamp((start_hour + 4).min(24), 24);
-
-    let win_start = day_midnight + start_hour * 3600;
-    let win_end = day_midnight + end_hour * 3600;
+    // Full 24-hour day window (00:00..24:00) since campus clusters are open 24/7.
+    let win_start = day_midnight;
+    let win_end = today
+        .succ_opt()
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .and_then(|ndt| Local.from_local_datetime(&ndt).earliest())
+        .map(|dt| dt.timestamp())
+        .unwrap_or(day_midnight + 24 * 3600);
 
     let started_str = match first_start.and_then(|ts| Local.timestamp_opt(ts, 0).single()) {
         Some(dt) => format!("Started {:02}:{:02}", dt.hour(), dt.minute()),
@@ -324,14 +315,13 @@ fn build_today_card<'a>(
         .height(Length::Fixed(18.)),
     );
 
-    // 5 evenly spaced axis ticks matching 08:00 .. 11:00 .. 14:00 .. 17:00 .. 20:00
-    let span_mins = ((end_hour - start_hour) * 60).max(60);
+    // 5 evenly spaced 6-hour axis ticks covering the full 24h day.
     let mut ticks_row = Row::new().width(Length::Fill);
-    for i in 0..5 {
-        let mins = start_hour * 60 + (span_mins * i) / 4;
-        let hh = mins / 60;
-        let mm = mins % 60;
-        let tick_lbl = label(format!("{hh:02}:{mm:02}"), 11, k.secondary);
+    for (i, tick) in ["00:00", "06:00", "12:00", "18:00", "24:00"]
+        .into_iter()
+        .enumerate()
+    {
+        let tick_lbl = label(tick, 11, k.secondary);
         let align = match i {
             0 => alignment::Horizontal::Left,
             4 => alignment::Horizontal::Right,
