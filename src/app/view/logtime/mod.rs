@@ -6,22 +6,24 @@ use super::{
     El,
 };
 use crate::{
-    app::{glass, App, Msg},
+    app::{glass, App, Msg, TimelineHalf},
     layers::clean_canvas,
-    theme::{alpha, boxed, button_paint, fill, pad, rail, rgb, serif_font, Btn, Colors},
+    theme::{
+        alpha, boxed, button_paint, fill, mix, pad, rail, rgb, serif_font, ui_font, Btn, Colors,
+    },
 };
 use beaucold::logtime::{
     format_hm, DayStatus, SegmentKind, TimelineSegment, WeekView, WEEKDAY_NAMES,
 };
-use chrono::{Local, TimeZone, Timelike};
+use chrono::{Duration, Local, NaiveDate, TimeZone, Timelike};
 use iced::{
-    alignment, mouse,
+    alignment, font, mouse,
     widget::{
         button,
         canvas::{self, Frame, Geometry, Path as CanvasPath, Stroke},
         column, container, row, scrollable, text, Row, Space,
     },
-    Alignment, Color, Length, Point, Rectangle, Renderer, Size, Theme,
+    Alignment, Color, Event, Length, Point, Rectangle, Renderer, Size, Theme,
 };
 
 impl App {
@@ -74,12 +76,18 @@ impl App {
         let week_chart_card =
             build_week_card(k, &week, self.c.week_start, self.content_width() < 640.);
 
-        // 3. TODAY timeline card
+        // 3. TODAY timeline card (two switchable 12h windows: 08:00–20:00 and 20:00–08:00)
+        let timeline_segs = if snap.timeline_segments.is_empty() {
+            &snap.today_segments
+        } else {
+            &snap.timeline_segments
+        };
         let today_timeline_card = build_today_card(
             k,
             snap.today_first_start,
             snap.today_locked_secs,
-            &snap.today_segments,
+            timeline_segs,
+            self.logtime.timeline_half,
         );
 
         let content = column![
@@ -284,28 +292,61 @@ fn build_week_card<'a>(k: Colors, week: &WeekView, week_start: u8, narrow: bool)
     )
 }
 
+fn local_hour_ts(date: NaiveDate, hour: u32) -> Option<i64> {
+    date.and_hms_opt(hour, 0, 0)
+        .and_then(|ndt| Local.from_local_datetime(&ndt).earliest())
+        .map(|dt| dt.timestamp())
+}
+
 fn build_today_card<'a>(
     k: Colors,
     first_start: Option<i64>,
     locked_secs: u64,
     segments: &[TimelineSegment],
+    selected_half: Option<TimelineHalf>,
 ) -> El<'a> {
     let now_dt = Local::now();
     let today = now_dt.date_naive();
-    let day_midnight = today
-        .and_hms_opt(0, 0, 0)
-        .and_then(|ndt| Local.from_local_datetime(&ndt).earliest())
-        .map(|dt| dt.timestamp())
+    let hour = now_dt.hour();
+    let day_midnight = local_hour_ts(today, 0)
         .unwrap_or_else(|| now_dt.timestamp() - (now_dt.num_seconds_from_midnight() as i64));
 
-    // Full 24-hour day window (00:00..24:00) since campus clusters are open 24/7.
-    let win_start = day_midnight;
-    let win_end = today
-        .succ_opt()
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .and_then(|ndt| Local.from_local_datetime(&ndt).earliest())
-        .map(|dt| dt.timestamp())
-        .unwrap_or(day_midnight + 24 * 3600);
+    // Default to whichever 12-hour half we are currently in (`08:00..20:00` vs `20:00..08:00`).
+    let default_half = if (8..20).contains(&hour) {
+        TimelineHalf::Day
+    } else {
+        TimelineHalf::Night
+    };
+    let active_half = selected_half.unwrap_or(default_half);
+
+    let day_start = local_hour_ts(today, 8).unwrap_or(day_midnight + 8 * 3600);
+    let day_end = local_hour_ts(today, 20).unwrap_or(day_midnight + 20 * 3600);
+    let prev_night_start =
+        local_hour_ts(today - Duration::days(1), 20).unwrap_or(day_midnight - 4 * 3600);
+    let next_morning_end =
+        local_hour_ts(today + Duration::days(1), 8).unwrap_or(day_midnight + 32 * 3600);
+
+    let (win_start, win_end, ticks) = match active_half {
+        TimelineHalf::Day => (
+            day_start,
+            day_end,
+            ["08:00", "11:00", "14:00", "17:00", "20:00"],
+        ),
+        TimelineHalf::Night => {
+            // Between 00:00..08:00 we are in the overnight window that started yesterday at 20:00.
+            // During 08:00..20:00, if the user worked last night / early this morning, show that
+            // overnight window; otherwise show tonight's 20:00..08:00 window.
+            let has_prev_night = segments
+                .iter()
+                .any(|s| s.end > prev_night_start && s.start < day_start);
+            let (ns, ne) = if hour < 8 || (hour < 20 && has_prev_night) {
+                (prev_night_start, day_start)
+            } else {
+                (day_end, next_morning_end)
+            };
+            (ns, ne, ["20:00", "23:00", "02:00", "05:00", "08:00"])
+        }
+    };
 
     let started_str = match first_start.and_then(|ts| Local.timestamp_opt(ts, 0).single()) {
         Some(dt) => format!("Started {:02}:{:02}", dt.hour(), dt.minute()),
@@ -327,18 +368,18 @@ fn build_today_card<'a>(
             segments: segments.to_vec(),
         })
         .width(Length::Fill)
-        .height(Length::Fixed(18.)),
+        .height(Length::Fixed(TIMELINE_CANVAS_H)),
     );
 
-    // 5 axis ticks placed at exact 0%, 25%, 50%, 75%, 100% of the 24h bar
-    // (portions 1 + 2 + 2 + 2 + 1 = 8 so 06:00 centers at 2/8 and 18:00 at 6/8).
+    // 5 axis ticks placed at exact 0%, 25%, 50%, 75%, 100% of the 12h bar
+    // (portions 1 + 2 + 2 + 2 + 1 = 8 so intermediate ticks align cleanly).
     let mut ticks_row = Row::new().width(Length::Fill);
     for (tick, portion, align) in [
-        ("00:00", 1u16, alignment::Horizontal::Left),
-        ("06:00", 2, alignment::Horizontal::Center),
-        ("12:00", 2, alignment::Horizontal::Center),
-        ("18:00", 2, alignment::Horizontal::Center),
-        ("24:00", 1, alignment::Horizontal::Right),
+        (ticks[0], 1u16, alignment::Horizontal::Left),
+        (ticks[1], 2, alignment::Horizontal::Center),
+        (ticks[2], 2, alignment::Horizontal::Center),
+        (ticks[3], 2, alignment::Horizontal::Center),
+        (ticks[4], 1, alignment::Horizontal::Right),
     ] {
         let tick_lbl = label(tick, 11, k.secondary);
         ticks_row = ticks_row.push(
@@ -353,6 +394,28 @@ fn build_today_card<'a>(
     } else {
         "Locked".to_string()
     };
+
+    // Two minimal dot-switch buttons (click to switch between 08:00–20:00 and 20:00–08:00).
+    let picker_bg = if k.dark { rgb(0x272624) } else { rgb(0xf2efe6) };
+    let switch_dot = |half: TimelineHalf| -> El<'a> {
+        let selected = active_half == half;
+        let dot_color = if selected { k.accent } else { k.tertiary };
+        button(dot(dot_color, 6.))
+            .padding([5, 7])
+            .on_press(Msg::LogTimeTimelineHalf(half))
+            .style(button_paint(k, Btn::Nav(selected)))
+            .into()
+    };
+    let window_switch = container(
+        row![
+            switch_dot(TimelineHalf::Day),
+            switch_dot(TimelineHalf::Night),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center),
+    )
+    .padding(3)
+    .style(fill(picker_bg, 9.));
 
     let legend = row![
         row![
@@ -371,8 +434,10 @@ fn build_today_card<'a>(
         ]
         .spacing(7)
         .align_y(Alignment::Center),
+        fill_w(),
+        window_switch,
     ]
-    .spacing(18)
+    .spacing(16)
     .align_y(Alignment::Center);
 
     glass::panel(
@@ -382,11 +447,11 @@ fn build_today_card<'a>(
         container(
             column![
                 top,
-                container(bar_canvas).padding(pad(8., 0., 0., 0.)),
+                bar_canvas,
                 ticks_row,
                 container(legend).padding(pad(4., 0., 0., 0.)),
             ]
-            .spacing(8),
+            .spacing(6),
         )
         .padding([18, 22])
         .width(Length::Fill),
@@ -397,6 +462,10 @@ fn build_today_card<'a>(
 // Canvas renderers for Today's segmented timeline bar & striped legend swatch
 // ---------------------------------------------------------------------------
 
+const TIMELINE_BAR_Y: f32 = 28.;
+const TIMELINE_BAR_H: f32 = 18.;
+const TIMELINE_CANVAS_H: f32 = TIMELINE_BAR_Y + TIMELINE_BAR_H;
+
 struct TimelineProgram {
     k: Colors,
     win_start: i64,
@@ -404,26 +473,128 @@ struct TimelineProgram {
     segments: Vec<TimelineSegment>,
 }
 
+impl TimelineProgram {
+    fn segment_x_range(&self, seg: &TimelineSegment, w: f32) -> Option<(f32, f32)> {
+        let span = (self.win_end - self.win_start) as f32;
+        if span <= 0. || w <= 2. {
+            return None;
+        }
+        let s = seg.start.clamp(self.win_start, self.win_end);
+        let e = seg.end.clamp(self.win_start, self.win_end);
+        if e <= s {
+            return None;
+        }
+        let x0 = ((s - self.win_start) as f32 / span) * w;
+        let x1 = (((e - self.win_start) as f32 / span) * w)
+            .max(x0 + 2.0)
+            .min(w);
+        Some((x0, x1))
+    }
+
+    fn hit_segment(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<usize> {
+        let pos = cursor.position_in(bounds)?;
+        if pos.y < TIMELINE_BAR_Y - 4. || pos.y > TIMELINE_BAR_Y + TIMELINE_BAR_H + 4. {
+            return None;
+        }
+        let w = bounds.width;
+        let mut nearest: Option<(usize, f32)> = None;
+        for (idx, seg) in self.segments.iter().enumerate() {
+            let Some((x0, x1)) = self.segment_x_range(seg, w) else {
+                continue;
+            };
+            if pos.x >= x0 && pos.x <= x1 {
+                return Some(idx);
+            }
+            let dist = if pos.x < x0 { x0 - pos.x } else { pos.x - x1 };
+            if dist <= 4.0 && nearest.is_none_or(|(_, best)| dist < best) {
+                nearest = Some((idx, dist));
+            }
+        }
+        nearest.map(|(idx, _)| idx)
+    }
+}
+
+fn format_clock(ts: i64) -> String {
+    match Local.timestamp_opt(ts, 0).single() {
+        Some(dt) => format!("{:02}:{:02}", dt.hour(), dt.minute()),
+        None => "--:--".to_string(),
+    }
+}
+
+fn format_segment_tooltip(seg: &TimelineSegment) -> String {
+    let kind = match seg.kind {
+        SegmentKind::InUse => "In use",
+        SegmentKind::Locked => "Locked",
+    };
+    let start = format_clock(seg.start);
+    let end = format_clock(seg.end);
+    let secs = (seg.end - seg.start).max(0) as u64;
+    let dur = if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else {
+        format_hm(secs, false)
+    };
+    format!("{kind} · {start} – {end} ({dur})")
+}
+
 impl canvas::Program<Msg> for TimelineProgram {
-    type State = ();
+    type State = Option<usize>;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Msg>> {
+        if matches!(
+            event,
+            Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft)
+        ) {
+            let next = self.hit_segment(bounds, cursor);
+            if *state != next {
+                *state = next;
+                return Some(canvas::Action::request_redraw());
+            }
+        }
+        None
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if state.is_some() || self.hit_segment(bounds, cursor).is_some() {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
 
     fn draw(
         &self,
-        _state: &(),
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let w = bounds.width;
-        let h = bounds.height;
-        if w <= 2. || h <= 2. || self.win_end <= self.win_start {
+        let y0 = TIMELINE_BAR_Y;
+        let h = TIMELINE_BAR_H;
+        if w <= 2. || bounds.height < TIMELINE_CANVAS_H - 1. || self.win_end <= self.win_start {
             return vec![frame.into_geometry()];
         }
 
+        let hovered = self.hit_segment(bounds, cursor).or(*state);
+
         let r = (h * 0.5).min(9.);
-        let track = CanvasPath::rounded_rectangle(Point::ORIGIN, Size::new(w, h), r.into());
+        let track = CanvasPath::rounded_rectangle(Point::new(0., y0), Size::new(w, h), r.into());
         frame.fill(&track, self.k.track);
 
         let locked_bg = if self.k.dark {
@@ -437,28 +608,54 @@ impl canvas::Program<Msg> for TimelineProgram {
             rgb(0xd5cfc2)
         };
 
-        let span = (self.win_end - self.win_start) as f32;
-        for seg in &self.segments {
-            let s = seg.start.clamp(self.win_start, self.win_end);
-            let e = seg.end.clamp(self.win_start, self.win_end);
-            if e <= s {
+        let mut hovered_span: Option<(f32, f32, TimelineSegment)> = None;
+
+        for (idx, seg) in self.segments.iter().enumerate() {
+            let Some((x0, x1)) = self.segment_x_range(seg, w) else {
                 continue;
-            }
-            let x0 = ((s - self.win_start) as f32 / span) * w;
-            let x1 = (((e - self.win_start) as f32 / span) * w)
-                .max(x0 + 2.0)
-                .min(w);
+            };
             let sw = x1 - x0;
+            let is_hov = hovered == Some(idx);
+            if is_hov {
+                hovered_span = Some((x0, x1, *seg));
+            }
 
             match seg.kind {
                 SegmentKind::InUse => {
-                    let rect = CanvasPath::rectangle(Point::new(x0, 0.), Size::new(sw, h));
-                    frame.fill(&rect, self.k.accent);
+                    let col = if is_hov {
+                        mix(
+                            self.k.accent,
+                            Color::WHITE,
+                            if self.k.dark { 0.18 } else { 0.14 },
+                        )
+                    } else {
+                        self.k.accent
+                    };
+                    let rect = CanvasPath::rectangle(Point::new(x0, y0), Size::new(sw, h));
+                    frame.fill(&rect, col);
                 }
                 SegmentKind::Locked => {
-                    let rect = CanvasPath::rectangle(Point::new(x0, 0.), Size::new(sw, h));
-                    frame.fill(&rect, locked_bg);
-                    draw_clipped_stripes(&mut frame, x0, x1, h, stripe_col);
+                    let bg = if is_hov {
+                        if self.k.dark {
+                            rgb(0x4a4742)
+                        } else {
+                            rgb(0xded8ca)
+                        }
+                    } else {
+                        locked_bg
+                    };
+                    let sc = if is_hov {
+                        if self.k.dark {
+                            alpha(Color::WHITE, 0.28)
+                        } else {
+                            rgb(0xbcb5a6)
+                        }
+                    } else {
+                        stripe_col
+                    };
+                    let rect = CanvasPath::rectangle(Point::new(x0, y0), Size::new(sw, h));
+                    frame.fill(&rect, bg);
+                    draw_clipped_stripes(&mut frame, x0, x1, y0, h, sc);
                 }
             }
         }
@@ -468,13 +665,66 @@ impl canvas::Program<Msg> for TimelineProgram {
         } else {
             Color::WHITE
         };
-        mask_pill_corners(&mut frame, w, h, r, card_bg);
+        mask_pill_corners(&mut frame, w, y0, h, r, card_bg);
+
+        if let Some((x0, x1, seg)) = hovered_span {
+            let label_str = format_segment_tooltip(&seg);
+            let pill_h = 22.0f32;
+            let pill_w = ((label_str.chars().count() as f32) * 6.3 + 22.0)
+                .clamp(120.0, (w - 4.0).max(120.0));
+            let cx = ((x0 + x1) * 0.5).clamp(6.0, w - 6.0);
+            let px = (cx - pill_w * 0.5).clamp(2.0, (w - pill_w - 2.0).max(2.0));
+            let py = 1.0f32;
+
+            let pill_bg = if self.k.dark {
+                rgb(0x22211f)
+            } else {
+                rgb(0x26241f)
+            };
+            let pill_edge = if self.k.dark {
+                rgb(0x4a4945)
+            } else {
+                rgb(0x3a3834)
+            };
+            let pill_fg = rgb(0xf5f4ef);
+
+            let pill = CanvasPath::rounded_rectangle(
+                Point::new(px, py),
+                Size::new(pill_w, pill_h),
+                6.0.into(),
+            );
+            frame.fill(&pill, pill_bg);
+            frame.stroke(
+                &pill,
+                Stroke::default().with_color(pill_edge).with_width(1.0),
+            );
+
+            let caret_x = cx.clamp(px + 8.0, px + pill_w - 8.0);
+            let caret = CanvasPath::new(|b| {
+                b.move_to(Point::new(caret_x - 4.0, py + pill_h - 0.5));
+                b.line_to(Point::new(caret_x + 4.0, py + pill_h - 0.5));
+                b.line_to(Point::new(caret_x, py + pill_h + 4.0));
+                b.close();
+            });
+            frame.fill(&caret, pill_bg);
+
+            frame.fill_text(canvas::Text {
+                content: label_str,
+                position: Point::new(px + pill_w * 0.5, py + pill_h * 0.5 + 0.5),
+                color: pill_fg,
+                size: 11.0.into(),
+                font: ui_font(font::Weight::Medium),
+                align_x: text::Alignment::Center,
+                align_y: alignment::Vertical::Center,
+                ..canvas::Text::default()
+            });
+        }
 
         vec![frame.into_geometry()]
     }
 }
 
-fn draw_clipped_stripes(frame: &mut Frame, x0: f32, x1: f32, h: f32, color: Color) {
+fn draw_clipped_stripes(frame: &mut Frame, x0: f32, x1: f32, y0: f32, h: f32, color: Color) {
     let step = 8.0f32;
     let stroke = Stroke::default().with_color(color).with_width(2.2);
     let mut c = (x0 - h).floor();
@@ -482,21 +732,21 @@ fn draw_clipped_stripes(frame: &mut Frame, x0: f32, x1: f32, h: f32, color: Colo
         let ya = (x0 - c).max(0.0);
         let yb = (x1 - c).min(h);
         if yb > ya {
-            let p0 = Point::new(c + ya, ya);
-            let p1 = Point::new(c + yb, yb);
+            let p0 = Point::new(c + ya, y0 + ya);
+            let p1 = Point::new(c + yb, y0 + yb);
             frame.stroke(&CanvasPath::line(p0, p1), stroke);
         }
         c += step;
     }
 }
 
-fn mask_pill_corners(frame: &mut Frame, w: f32, h: f32, r: f32, bg: Color) {
+fn mask_pill_corners(frame: &mut Frame, w: f32, y0: f32, h: f32, r: f32, bg: Color) {
     let steps = 10usize;
     for (cx, cy, sx, sy) in [
-        (r, r, -1.0f32, -1.0f32),
-        (r, h - r, -1.0, 1.0),
-        (w - r, r, 1.0, -1.0),
-        (w - r, h - r, 1.0, 1.0),
+        (r, y0 + r, -1.0f32, -1.0f32),
+        (r, y0 + h - r, -1.0, 1.0),
+        (w - r, y0 + r, 1.0, -1.0),
+        (w - r, y0 + h - r, 1.0, 1.0),
     ] {
         let corner_x = cx + sx * r;
         let corner_y = cy + sy * r;
@@ -547,13 +797,13 @@ impl canvas::Program<Msg> for StripedSwatch {
             &CanvasPath::rounded_rectangle(Point::ORIGIN, Size::new(w, h), 6.0.into()),
             bg,
         );
-        draw_clipped_stripes(&mut frame, 0.0, w, h, stripe);
+        draw_clipped_stripes(&mut frame, 0.0, w, 0.0, h, stripe);
         let card_bg = if self.k.dark {
             Color::from_rgb8(48, 48, 46)
         } else {
             Color::WHITE
         };
-        mask_pill_corners(&mut frame, w, h, 6.0, card_bg);
+        mask_pill_corners(&mut frame, w, 0.0, h, 6.0, card_bg);
         vec![frame.into_geometry()]
     }
 }

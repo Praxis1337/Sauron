@@ -1,6 +1,6 @@
 //! Iced state & update handler for the Log Time tab.
 
-use crate::app::{App, LogTimeStep, Modal, Msg};
+use crate::app::{App, LogTimeStep, Modal, Msg, TimelineHalf};
 use beaucold::logtime::{
     seat::current_unix_secs,
     store::{month_key, Store},
@@ -17,6 +17,8 @@ pub struct LogTimeState {
     pub step_changed_at: Instant,
     /// When `week_start` last changed (for the Step 3 live bar morph animation).
     pub week_changed_at: Instant,
+    /// Selected 12-hour timeline window (`None` = auto-follow current time of day).
+    pub timeline_half: Option<TimelineHalf>,
 }
 
 impl LogTimeState {
@@ -43,6 +45,7 @@ impl LogTimeState {
             shutdown: None,
             step_changed_at: now_inst,
             week_changed_at: now_inst,
+            timeline_half: None,
         }
     }
 }
@@ -61,6 +64,9 @@ impl App {
                     self.logtime.week_changed_at = Instant::now();
                     self.save();
                 }
+            }
+            Msg::LogTimeTimelineHalf(half) => {
+                self.logtime.timeline_half = Some(half);
             }
             Msg::LogTimeShowSetup => {
                 self.logtime.step_changed_at = Instant::now();

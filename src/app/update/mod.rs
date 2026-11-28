@@ -352,6 +352,7 @@ impl App {
             | Msg::ShareSendSelected => return self.handle_share(msg),
             Msg::LogTimeUpdated(..)
             | Msg::LogTimeSetWeekStart(..)
+            | Msg::LogTimeTimelineHalf(..)
             | Msg::LogTimeShowSetup
             | Msg::LogTimeStepNext
             | Msg::LogTimeStepBack

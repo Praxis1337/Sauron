@@ -292,6 +292,8 @@ pub enum Msg {
     ),
     /// Set the first day of the week (`0` = Mon .. `6` = Sun) for Log time.
     LogTimeSetWeekStart(u8),
+    /// Switch the Today timeline between `08:00–20:00` (Day) and `20:00–08:00` (Night).
+    LogTimeTimelineHalf(TimelineHalf),
     /// Open the Log time how-it-works / setup popup.
     LogTimeShowSetup,
     /// Advance to the next step in the Log time setup popup.
@@ -310,6 +312,15 @@ impl std::fmt::Debug for Msg {
         write!(f, "BeauCold({:?})", std::mem::discriminant(self))
     }
 }
+/// Which 12-hour window the `TODAY` timeline bar currently displays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimelineHalf {
+    /// Daytime window: `08:00` → `20:00`.
+    Day,
+    /// Overnight window: `20:00` → `08:00`.
+    Night,
+}
+
 /// The steps of the face unlock setup sheet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Setup {

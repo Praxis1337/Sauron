@@ -244,6 +244,9 @@ pub struct Snapshot {
     pub week_avg_secs: u64,
     pub month_secs: u64,
     pub today_segments: Vec<TimelineSegment>,
+    /// Segments covering `yesterday 20:00..now` so the 12h Night (`20:00–08:00`)
+    /// and Day (`08:00–20:00`) timeline windows both render seamlessly across midnight.
+    pub timeline_segments: Vec<TimelineSegment>,
     pub recent_events: Vec<SessionEvent>,
     pub recent_days: Vec<DayBreakdown>,
     pub events_log_path: PathBuf,

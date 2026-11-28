@@ -43,7 +43,9 @@ use std::{
 use subscriptions::browser_watch;
 use subscriptions::running_browsers;
 pub(crate) use types::{AreaStats, FeedItem};
-pub use types::{BrowserInfo, LogWriter, Msg, PhoneFill, Switch, UnlockHow, VaultPick};
+pub use types::{
+    BrowserInfo, LogWriter, Msg, PhoneFill, Switch, TimelineHalf, UnlockHow, VaultPick,
+};
 use types::{El, FaceCheck, Guide, LogTimeStep, Modal, PhoneRun, PhoneStep, Setup};
 pub(crate) use view::Detector;
 use zeroize::Zeroizing;

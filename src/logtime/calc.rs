@@ -175,6 +175,16 @@ pub fn compute_snapshot(
     let (today_secs, today_locked_secs, today_gross_secs, today_first_start, today_segments) =
         day_timeline_and_totals(&all, today_start, today_end);
 
+    // Timeline segments starting at yesterday 20:00 so the 20:00–08:00 night bar
+    // preserves pre-midnight activity across midnight cleanly.
+    let prev_night_start = (today - Duration::days(1))
+        .and_hms_opt(20, 0, 0)
+        .and_then(|ndt| Local.from_local_datetime(&ndt).earliest())
+        .map(|dt| dt.timestamp())
+        .unwrap_or(today_start - 4 * 3600);
+    let (_, _, _, _, timeline_segments) =
+        day_timeline_and_totals(&all, prev_night_start, today_end);
+
     // 2. Trailing 7 days (0 = today .. 6 = 6 days ago), powering any week_start (Mon..Sun)!
     let today_weekday = today.weekday().num_days_from_monday() as u8;
     let mut trailing_7_days = [(0u64, false); 7];
@@ -260,6 +270,7 @@ pub fn compute_snapshot(
         week_avg_secs,
         month_secs,
         today_segments,
+        timeline_segments,
         recent_events,
         recent_days,
         events_log_path,
