@@ -63,6 +63,8 @@ pub struct Config {
     pub share_encrypt_vault: bool,
     /// First day of the student's logtime week (`0` = Mon .. `6` = Sun).
     pub week_start: u8,
+    /// The Log time first-time setup & limitations popup was shown once.
+    pub logtime_setup_seen: bool,
     pub encrypt_dirs: Vec<PathBuf>,
 }
 
@@ -95,6 +97,7 @@ impl Default for Config {
             share_auto_accept: false,
             share_encrypt_vault: false,
             week_start: 0,
+            logtime_setup_seen: false,
             encrypt_dirs: Vec::new(),
         }
     }
@@ -325,6 +328,7 @@ impl Config {
         let mut parsed_share_auto_accept: Option<bool> = None;
         let mut parsed_share_encrypt_vault: Option<bool> = None;
         let mut parsed_week_start: Option<u8> = None;
+        let mut parsed_logtime_setup_seen: Option<bool> = None;
         let mut parsed_vnc_log: Option<PathBuf> = None;
         let mut parsed_encrypt_dirs: Option<Vec<PathBuf>> = None;
 
@@ -514,6 +518,13 @@ impl Config {
                         });
                     }
                 }
+                "logtime_setup_seen" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_logtime_setup_seen = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default logtime_setup_seen"))
+                    }
+                    Err(err) => return Err(err),
+                },
                 "watch_processes" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_watch_processes = Some(v),
                     Err(err) if lenient => {
@@ -634,6 +645,9 @@ impl Config {
         if let Some(v) = parsed_week_start {
             cfg.week_start = v;
         }
+        if let Some(v) = parsed_logtime_setup_seen {
+            cfg.logtime_setup_seen = v;
+        }
         if let Some(v) = parsed_vnc_log {
             cfg.vnc_log = v;
         }
@@ -739,6 +753,9 @@ impl Config {
         );
         out.extend_from_slice(
             format!("week_start={}\n", Self::weekday_ini_str(self.week_start)).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!("logtime_setup_seen={}\n", self.logtime_setup_seen).as_bytes(),
         );
         let log = self
             .vnc_log

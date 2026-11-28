@@ -1,7 +1,7 @@
 //! Cluster peer discovery over UDP broadcast (same `/16` cluster) plus direct
 //! unicast probes for posts in other clusters (resolved via campus DNS).
 
-use super::{cluster_relation, PeerInfo, DEFAULT_PORT};
+use super::{cluster_relation, PeerInfo};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::{
     collections::HashMap,
@@ -128,6 +128,40 @@ fn sanitize_host(host: &str) -> String {
 /// Strip domain suffix (`c2r9p4.1337.ma` -> `c2r9p4`).
 pub fn short_host(host: &str) -> &str {
     host.split('.').next().unwrap_or(host)
+}
+
+/// Validate a manually entered cross-cluster target (short hostname, FQDN, or IPv4).
+/// Returns `(dns_or_ip_query, short_display_name)` without truncating IPv4 literals
+/// or FQDNs before resolution, and rejects bare integers or malformed labels.
+pub fn normalize_manual_target(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return None;
+    }
+    if let Ok(ip) = trimmed.parse::<Ipv4Addr>() {
+        let s = ip.to_string();
+        return Some((s.clone(), s));
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if trimmed.split('.').any(|label| {
+        label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let display = short_host(&lower).to_owned();
+    if display.is_empty() {
+        return None;
+    }
+    Some((lower, display))
 }
 
 /// Read this machine's short hostname (e.g. `"c2r9p4"`).
@@ -265,7 +299,11 @@ impl PeerTable {
     }
 
     pub fn add_manual(&mut self, host: String, ip: IpAddr) {
-        let key = short_host(&host).to_owned();
+        let key = if host.parse::<Ipv4Addr>().is_ok() {
+            host
+        } else {
+            short_host(&host).to_owned()
+        };
         if !self.manual_hosts.contains_key(&key) && self.manual_hosts.len() >= MAX_MANUAL_PEERS {
             if let Some(any_key) = self.manual_hosts.keys().next().cloned() {
                 self.manual_hosts.remove(&any_key);
@@ -274,10 +312,22 @@ impl PeerTable {
         self.manual_hosts.insert(key, ip);
     }
 
-    pub fn manual_targets(&self) -> Vec<SocketAddr> {
+    pub fn remove_manual_by_ip(&mut self, ip: IpAddr) {
+        self.manual_hosts.retain(|_, v| *v != ip);
+    }
+
+    pub fn update_local_ips(&mut self, local_ips: Vec<Ipv4Addr>) {
+        self.local_ips = local_ips;
+    }
+
+    pub fn has_peer_ip(&self, ip: IpAddr) -> bool {
+        self.entries.contains_key(&ip)
+    }
+
+    pub fn manual_targets(&self, port: u16) -> Vec<SocketAddr> {
         self.manual_hosts
             .values()
-            .map(|&ip| SocketAddr::new(ip, DEFAULT_PORT))
+            .map(|&ip| SocketAddr::new(ip, port))
             .collect()
     }
 

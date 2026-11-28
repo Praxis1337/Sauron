@@ -246,6 +246,19 @@ fn unit_share_settings_default_and_roundtrip() {
 fn unit_week_start_defaults_monday_and_roundtrips() {
     let def = Config::default();
     assert_eq!(def.week_start, 0);
+    assert!(!def.logtime_setup_seen);
+
+    let seen_cfg = Config {
+        logtime_setup_seen: true,
+        ..Config::default()
+    };
+    let seen_saved = seen_cfg.serialize_ini_bytes().unwrap();
+    assert!(String::from_utf8_lossy(&seen_saved).contains("logtime_setup_seen=true\n"));
+    assert!(
+        Config::parse_ini_bytes(&seen_saved)
+            .unwrap()
+            .logtime_setup_seen
+    );
 
     for (day, name) in [
         (0u8, "mon"),

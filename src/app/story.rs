@@ -43,6 +43,16 @@ pub enum Scene {
     PhoneApprove,
     /// Phone passkey paired and ready.
     PhoneDone,
+    /// Log time Step 1: live session timeline filling, pausing on lock, and resuming.
+    LogTimeTrack,
+    /// Log time Step 2: 7-day strip illustrating untracked days before install.
+    LogTimeLimits,
+    /// Log time Step 3: interactive 7-day chart morphing live to the chosen week start.
+    LogTimeWeek {
+        week_start: u8,
+        today_weekday: u8,
+        since_change_ms: u32,
+    },
 }
 
 pub struct Story {
@@ -1106,6 +1116,336 @@ impl canvas::Program<Msg> for Story {
             }
             Scene::PhoneDone => {
                 done_celebration(&mut frame, c, self.t % 4., "Phone passkey ready", k);
+            }
+            Scene::LogTimeTrack => {
+                let cycle = (self.t % 7.5) / 7.5;
+                let p1 = ease(span(cycle, 0.0, 0.32));
+                let p_lock = ease(span(cycle, 0.34, 0.62));
+                let p2 = ease(span(cycle, 0.64, 0.92));
+                let is_locked = (0.34..0.64).contains(&cycle);
+                let badge_col = if is_locked { k.warning } else { k.accent };
+
+                // Pulsing live status capsule at top
+                let pulse = 0.5 + 0.5 * (self.t * 5.0).sin();
+                capsule(
+                    &mut frame,
+                    Point::new(c.x, c.y - 46.),
+                    if is_locked {
+                        "Paused · screen locked"
+                    } else {
+                        "Counting · active session"
+                    },
+                    badge_col,
+                    k,
+                );
+                frame.fill(
+                    &Path::circle(Point::new(c.x - 86., c.y - 46.), 4. + pulse * 3.),
+                    alpha(badge_col, 0.25 * (1. - pulse * 0.4)),
+                );
+                frame.fill(
+                    &Path::circle(Point::new(c.x - 86., c.y - 46.), 3.2),
+                    badge_col,
+                );
+
+                // Segmented timeline bar
+                let bw = (bounds.width - 76.).clamp(180., 360.);
+                let bh = 20.;
+                let bx = c.x - bw * 0.5;
+                let by = c.y - 4.;
+                frame.fill(
+                    &rounded(Point::new(c.x, by + bh * 0.5), Size::new(bw, bh), 10.),
+                    k.track,
+                );
+
+                let w1 = bw * 0.38 * p1;
+                if w1 > 2. {
+                    frame.fill(
+                        &rounded(
+                            Point::new(bx + w1 * 0.5, by + bh * 0.5),
+                            Size::new(w1, bh),
+                            10.,
+                        ),
+                        k.accent,
+                    );
+                }
+
+                let lx = bx + bw * 0.38;
+                let lw = bw * 0.24 * p_lock;
+                if lw > 2. {
+                    let lock_bg = if k.dark {
+                        Color::from_rgb8(0x3e, 0x3c, 0x37)
+                    } else {
+                        Color::from_rgb8(0xe8, 0xe3, 0xd8)
+                    };
+                    frame.fill(
+                        &Path::rectangle(Point::new(lx, by), Size::new(lw, bh)),
+                        lock_bg,
+                    );
+                    let stripe = Stroke::default()
+                        .with_color(alpha(k.warning, 0.55))
+                        .with_width(2.);
+                    let mut sx = lx - bh;
+                    while sx < lx + lw + bh {
+                        let ya = (lx - sx).max(0.);
+                        let yb = (lx + lw - sx).min(bh);
+                        if yb > ya {
+                            frame.stroke(
+                                &Path::line(
+                                    Point::new(sx + ya, by + ya),
+                                    Point::new(sx + yb, by + yb),
+                                ),
+                                stripe,
+                            );
+                        }
+                        sx += 8.;
+                    }
+                }
+
+                let ax2 = bx + bw * 0.62;
+                let aw2 = bw * 0.38 * p2;
+                if aw2 > 2. {
+                    frame.fill(
+                        &rounded(
+                            Point::new(ax2 + aw2 * 0.5, by + bh * 0.5),
+                            Size::new(aw2, bh),
+                            10.,
+                        ),
+                        k.accent,
+                    );
+                }
+
+                // Padlock popping over the locked segment
+                let lock_scale = if is_locked {
+                    spring(span(cycle, 0.34, 0.44)) * 0.55
+                } else if cycle >= 0.64 {
+                    (1. - span(cycle, 0.64, 0.72)) * 0.55
+                } else {
+                    0.
+                };
+                if lock_scale > 0.03 {
+                    padlock(
+                        &mut frame,
+                        Point::new(lx + bw * 0.12, by - 14.),
+                        lock_scale,
+                        0.,
+                        k.warning,
+                        k,
+                    );
+                }
+
+                // Bottom labels
+                for (text_str, frac, col) in [
+                    ("Active", 0.19, k.secondary),
+                    (
+                        "Locked (cut out)",
+                        0.50,
+                        if is_locked { k.warning } else { k.tertiary },
+                    ),
+                    ("Resumed", 0.81, k.secondary),
+                ] {
+                    frame.fill_text(Text {
+                        content: text_str.into(),
+                        position: Point::new(bx + bw * frac, by + bh + 18.),
+                        color: col,
+                        size: Pixels(11.),
+                        align_x: alignment::Horizontal::Center.into(),
+                        align_y: alignment::Vertical::Center,
+                        ..Text::default()
+                    });
+                }
+            }
+            Scene::LogTimeLimits => {
+                let cycle = (self.t % 5.5) / 5.5;
+                let days = beaucold::logtime::WEEKDAY_NAMES;
+                let bar_w = 34.;
+                let gap = 14.;
+                let total_w = 7. * bar_w + 6. * gap;
+                let start_x = c.x - total_w * 0.5;
+                let base_y = c.y + 36.;
+
+                frame.fill_text(Text {
+                    content: "Before install · Not tracked".into(),
+                    position: Point::new(start_x + 2. * (bar_w + gap) - gap * 0.5, base_y - 44.),
+                    color: k.warning,
+                    size: Pixels(10.5),
+                    align_x: alignment::Horizontal::Center.into(),
+                    align_y: alignment::Vertical::Center,
+                    ..Text::default()
+                });
+
+                for (i, &lbl) in days.iter().enumerate() {
+                    let x = start_x + i as f32 * (bar_w + gap);
+                    let cx_bar = x + bar_w * 0.5;
+                    if i < 4 {
+                        let wave = 0.5 + 0.5 * (self.t * 2.4 - i as f32 * 0.5).sin();
+                        let h = 15.;
+                        let rect = rounded(
+                            Point::new(cx_bar, base_y - h * 0.5),
+                            Size::new(bar_w, h),
+                            5.,
+                        );
+                        frame.fill(&rect, alpha(k.warning, 0.12 + wave * 0.08));
+                        frame.stroke(
+                            &rect,
+                            Stroke::default()
+                                .with_color(alpha(k.warning, 0.45 + wave * 0.25))
+                                .with_width(1.2),
+                        );
+                        frame.fill_text(Text {
+                            content: lbl.into(),
+                            position: Point::new(cx_bar, base_y + 15.),
+                            color: k.warning,
+                            size: Pixels(10.5),
+                            align_x: alignment::Horizontal::Center.into(),
+                            align_y: alignment::Vertical::Center,
+                            ..Text::default()
+                        });
+                    } else if i == 4 {
+                        let h = (56. * spring(span(cycle, 0.0, 0.35))).max(10.);
+                        let rect = rounded(
+                            Point::new(cx_bar, base_y - h * 0.5),
+                            Size::new(bar_w, h),
+                            7.,
+                        );
+                        frame.fill(&rect, k.accent);
+                        capsule(
+                            &mut frame,
+                            Point::new(cx_bar, base_y - h - 16.),
+                            "Starts here",
+                            k.accent,
+                            k,
+                        );
+                        frame.fill_text(Text {
+                            content: lbl.into(),
+                            position: Point::new(cx_bar, base_y + 15.),
+                            color: k.accent,
+                            size: Pixels(10.5),
+                            align_x: alignment::Horizontal::Center.into(),
+                            align_y: alignment::Vertical::Center,
+                            ..Text::default()
+                        });
+                    } else {
+                        let h = 5.;
+                        let rect = rounded(
+                            Point::new(cx_bar, base_y - h * 0.5),
+                            Size::new(bar_w, h),
+                            2.5,
+                        );
+                        frame.fill(&rect, k.track);
+                        frame.fill_text(Text {
+                            content: lbl.into(),
+                            position: Point::new(cx_bar, base_y + 15.),
+                            color: k.tertiary,
+                            size: Pixels(10.5),
+                            align_x: alignment::Horizontal::Center.into(),
+                            align_y: alignment::Vertical::Center,
+                            ..Text::default()
+                        });
+                    }
+                }
+            }
+            Scene::LogTimeWeek {
+                week_start,
+                today_weekday,
+                since_change_ms,
+            } => {
+                let ws = week_start % 7;
+                let tw = today_weekday % 7;
+                let days_since = ((tw + 7 - ws) % 7) as usize;
+                let days = beaucold::logtime::WEEKDAY_NAMES;
+                let elapsed = since_change_ms as f32 / 1000.0;
+
+                let range_label = format!(
+                    "Your week: {} → {}",
+                    days[ws as usize],
+                    days[((ws + 6) % 7) as usize]
+                );
+                capsule(
+                    &mut frame,
+                    Point::new(c.x, c.y - 52.),
+                    &range_label,
+                    k.accent,
+                    k,
+                );
+
+                let bar_w = 34.;
+                let gap = 14.;
+                let total_w = 7. * bar_w + 6. * gap;
+                let start_x = c.x - total_w * 0.5;
+                let base_y = c.y + 40.;
+
+                for i in 0..7usize {
+                    let wd = ((ws as usize) + i) % 7;
+                    let cx_bar = start_x + i as f32 * (bar_w + gap) + bar_w * 0.5;
+                    let stagger = spring((elapsed * 2.6 - i as f32 * 0.05).max(0.));
+                    if i < days_since {
+                        let h = (14. * stagger).max(4.);
+                        let rect = rounded(
+                            Point::new(cx_bar, base_y - h * 0.5),
+                            Size::new(bar_w, h),
+                            5.,
+                        );
+                        frame.fill(&rect, alpha(k.warning, 0.16));
+                        frame.stroke(
+                            &rect,
+                            Stroke::default()
+                                .with_color(alpha(k.warning, 0.52))
+                                .with_width(1.2),
+                        );
+                        frame.fill_text(Text {
+                            content: days[wd].into(),
+                            position: Point::new(cx_bar, base_y + 15.),
+                            color: k.warning,
+                            size: Pixels(10.5),
+                            align_x: alignment::Horizontal::Center.into(),
+                            align_y: alignment::Vertical::Center,
+                            ..Text::default()
+                        });
+                    } else if i == days_since {
+                        let h = (56. * stagger).max(10.);
+                        let rect = rounded(
+                            Point::new(cx_bar, base_y - h * 0.5),
+                            Size::new(bar_w, h),
+                            7.,
+                        );
+                        frame.fill(&rect, k.accent);
+                        frame.fill_text(Text {
+                            content: "Today".into(),
+                            position: Point::new(cx_bar, base_y - h - 10.),
+                            color: k.accent,
+                            size: Pixels(10.),
+                            align_x: alignment::Horizontal::Center.into(),
+                            align_y: alignment::Vertical::Center,
+                            ..Text::default()
+                        });
+                        frame.fill_text(Text {
+                            content: days[wd].into(),
+                            position: Point::new(cx_bar, base_y + 15.),
+                            color: k.accent,
+                            size: Pixels(10.5),
+                            align_x: alignment::Horizontal::Center.into(),
+                            align_y: alignment::Vertical::Center,
+                            ..Text::default()
+                        });
+                    } else {
+                        let h = 5.;
+                        let rect = rounded(
+                            Point::new(cx_bar, base_y - h * 0.5),
+                            Size::new(bar_w, h),
+                            2.5,
+                        );
+                        frame.fill(&rect, k.track);
+                        frame.fill_text(Text {
+                            content: days[wd].into(),
+                            position: Point::new(cx_bar, base_y + 15.),
+                            color: k.tertiary,
+                            size: Pixels(10.5),
+                            align_x: alignment::Horizontal::Center.into(),
+                            align_y: alignment::Vertical::Center,
+                            ..Text::default()
+                        });
+                    }
+                }
             }
         }
         vec![frame.into_geometry()]

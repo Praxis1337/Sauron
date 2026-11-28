@@ -93,11 +93,17 @@ impl App {
             container(top_cards).padding(pad(24., 0., 0., 0.)),
             container(week_chart_card).padding(pad(14., 0., 0., 0.)),
             container(today_timeline_card).padding(pad(14., 0., 0., 0.)),
-            container(label(
-                "Counted on this post while BeauCold runs.",
-                12,
-                k.tertiary
-            ))
+            container(
+                row![
+                    label("Counted on this post while BeauCold runs.", 12, k.tertiary),
+                    fill_w(),
+                    button(label("How it works", 12, k.secondary))
+                        .padding([2, 6])
+                        .on_press(Msg::LogTimeShowSetup)
+                        .style(button_paint(k, Btn::Plain)),
+                ]
+                .align_y(Alignment::Center),
+            )
             .padding(pad(20., 0., 16., 2.)),
         ]
         .max_width(760)
@@ -112,6 +118,32 @@ impl App {
         .style(rail(k))
         .into()
     }
+}
+
+/// Reusable 7-day pill selector (`Sun`..`Sat`) shared by the Log time tab and
+/// Step 3 of the first-time Log time setup popup.
+pub(in crate::app::view) fn week_start_pills<'a>(k: Colors, week_start: u8) -> El<'a> {
+    let active_ws = week_start % 7;
+    let picker_bg = if k.dark { rgb(0x272624) } else { rgb(0xf2efe6) };
+    let mut pills = Row::new().spacing(2).align_y(Alignment::Center);
+    for &d in &[6u8, 0, 1, 2, 3, 4, 5] {
+        let selected = d == active_ws;
+        let lbl: El<'a> = if selected {
+            strong(WEEKDAY_NAMES[d as usize], 11, k.text).into()
+        } else {
+            label(WEEKDAY_NAMES[d as usize], 11, k.secondary).into()
+        };
+        pills = pills.push(
+            button(lbl)
+                .padding([4, 8])
+                .on_press(Msg::LogTimeSetWeekStart(d))
+                .style(button_paint(k, Btn::Nav(selected))),
+        );
+    }
+    container(pills)
+        .padding(3)
+        .style(fill(picker_bg, 10.))
+        .into()
 }
 
 fn stat_card<'a>(k: Colors, big: String, sub: El<'a>) -> El<'a> {
@@ -201,26 +233,9 @@ fn build_week_card<'a>(k: Colors, week: &WeekView, week_start: u8, narrow: bool)
     .align_y(Alignment::Center);
 
     // Compact week-start day picker (`Sun`, `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`)
-    let active_ws = week_start % 7;
-    let picker_bg = if k.dark { rgb(0x272624) } else { rgb(0xf2efe6) };
-    let mut pills = Row::new().spacing(2).align_y(Alignment::Center);
-    for &d in &[6u8, 0, 1, 2, 3, 4, 5] {
-        let selected = d == active_ws;
-        let lbl: El<'a> = if selected {
-            strong(WEEKDAY_NAMES[d as usize], 11, k.text).into()
-        } else {
-            label(WEEKDAY_NAMES[d as usize], 11, k.secondary).into()
-        };
-        pills = pills.push(
-            button(lbl)
-                .padding([4, 8])
-                .on_press(Msg::LogTimeSetWeekStart(d))
-                .style(button_paint(k, Btn::Nav(selected))),
-        );
-    }
     let selector = row![
         label("Week starts", 11, k.tertiary),
-        container(pills).padding(3).style(fill(picker_bg, 10.)),
+        week_start_pills(k, week_start),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -315,19 +330,22 @@ fn build_today_card<'a>(
         .height(Length::Fixed(18.)),
     );
 
-    // 5 evenly spaced 6-hour axis ticks covering the full 24h day.
+    // 5 axis ticks placed at exact 0%, 25%, 50%, 75%, 100% of the 24h bar
+    // (portions 1 + 2 + 2 + 2 + 1 = 8 so 06:00 centers at 2/8 and 18:00 at 6/8).
     let mut ticks_row = Row::new().width(Length::Fill);
-    for (i, tick) in ["00:00", "06:00", "12:00", "18:00", "24:00"]
-        .into_iter()
-        .enumerate()
-    {
+    for (tick, portion, align) in [
+        ("00:00", 1u16, alignment::Horizontal::Left),
+        ("06:00", 2, alignment::Horizontal::Center),
+        ("12:00", 2, alignment::Horizontal::Center),
+        ("18:00", 2, alignment::Horizontal::Center),
+        ("24:00", 1, alignment::Horizontal::Right),
+    ] {
         let tick_lbl = label(tick, 11, k.secondary);
-        let align = match i {
-            0 => alignment::Horizontal::Left,
-            4 => alignment::Horizontal::Right,
-            _ => alignment::Horizontal::Center,
-        };
-        ticks_row = ticks_row.push(container(tick_lbl).width(Length::Fill).align_x(align));
+        ticks_row = ticks_row.push(
+            container(tick_lbl)
+                .width(Length::FillPortion(portion))
+                .align_x(align),
+        );
     }
 
     let locked_legend = if locked_secs >= 60 {

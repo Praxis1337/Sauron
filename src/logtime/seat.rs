@@ -192,22 +192,29 @@ fn parse_epoch_num(s: &str) -> Option<i64> {
 }
 
 /// Convert a monotonic timestamp (microseconds since boot, from `loginctl`) to Unix epoch seconds.
-fn monotonic_usec_to_epoch(mono_usec: u64, now_epoch: i64) -> Option<i64> {
+fn monotonic_usec_to_epoch(mono_usec: u64) -> Option<i64> {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     // SAFETY: valid pointer to stack `timespec`.
     let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    let now_wall_usec = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_micros();
     if rc != 0 || ts.tv_sec < 0 {
         return None;
     }
-    let now_mono_usec = (ts.tv_sec as u64).saturating_mul(1_000_000) + (ts.tv_nsec as u64 / 1_000);
+    let now_mono_usec =
+        u128::from(ts.tv_sec as u64) * 1_000_000 + u128::from(ts.tv_nsec as u64 / 1_000);
+    let mono_usec = u128::from(mono_usec);
     if mono_usec > now_mono_usec + 5_000_000 {
         return None;
     }
-    let age_secs = now_mono_usec.saturating_sub(mono_usec) / 1_000_000;
-    Some(now_epoch.saturating_sub(age_secs as i64))
+    let age_usec = now_mono_usec.saturating_sub(mono_usec);
+    let login_usec = now_wall_usec.saturating_sub(age_usec);
+    Some(((login_usec + 500_000) / 1_000_000) as i64)
 }
 
 struct LogindInfo {
@@ -217,7 +224,7 @@ struct LogindInfo {
     locked_hint: bool,
 }
 
-fn query_logind_session(own_uid: u32, preferred_id: Option<&str>, now: i64) -> Option<LogindInfo> {
+fn query_logind_session(own_uid: u32, preferred_id: Option<&str>) -> Option<LogindInfo> {
     let uid_str = own_uid.to_string();
     let mut candidates = Vec::new();
     if let Some(id) = preferred_id {
@@ -243,6 +250,7 @@ fn query_logind_session(own_uid: u32, preferred_id: Option<&str>, now: i64) -> O
         }
     }
 
+    let mut fallback: Option<LogindInfo> = None;
     for id in candidates {
         let Ok(out) = crate::tools::command("loginctl")
             .args([
@@ -257,6 +265,10 @@ fn query_logind_session(own_uid: u32, preferred_id: Option<&str>, now: i64) -> O
                 "Class",
                 "-p",
                 "Type",
+                "-p",
+                "State",
+                "-p",
+                "Active",
                 "-p",
                 "TTY",
                 "-p",
@@ -288,6 +300,9 @@ fn query_logind_session(own_uid: u32, preferred_id: Option<&str>, now: i64) -> O
         if get("User") != Some(uid_str.as_str()) || get("Remote") == Some("yes") {
             continue;
         }
+        if get("State") == Some("closing") {
+            continue;
+        }
         let class = get("Class").unwrap_or("");
         if !class.starts_with("user") {
             continue;
@@ -306,15 +321,22 @@ fn query_logind_session(own_uid: u32, preferred_id: Option<&str>, now: i64) -> O
         let login_at = get("TimestampMonotonic")
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|&v| v > 0)
-            .and_then(|mono| monotonic_usec_to_epoch(mono, now));
-        return Some(LogindInfo {
+            .and_then(monotonic_usec_to_epoch);
+        let info = LogindInfo {
             id: sanitize_token(&id),
             tty: sanitize_token(&tty),
             login_at,
             locked_hint,
-        });
+        };
+        let is_active = get("Active") == Some("yes") || get("State") == Some("active");
+        if is_active {
+            return Some(info);
+        }
+        if fallback.is_none() {
+            fallback = Some(info);
+        }
     }
-    None
+    fallback
 }
 
 fn gnome_screensaver_locked() -> Option<bool> {
@@ -369,13 +391,11 @@ pub fn poll_local_session(own_uid: u32, own_user: &str, fallback_login: i64) -> 
 
     // Query logind first without preferring seat0.json so we always get the
     // real active session ID on this post (e.g. `c26`) rather than a stale one.
-    let logind = query_logind_session(own_uid, None, now);
+    let logind = query_logind_session(own_uid, None);
     let active_session_id = logind.as_ref().map(|l| l.id.as_str());
 
-    let seat42 = fs::read_to_string(SEAT42_FILE)
-        .ok()
-        .and_then(|txt| parse_seat42_json(&txt))
-        .filter(|s| seat42_matches_session(s, own_uid, active_session_id));
+    let seat42 =
+        read_seat42_with_retry().filter(|s| seat42_matches_session(s, own_uid, active_session_id));
 
     let login_at = logind
         .as_ref()
@@ -464,15 +484,37 @@ pub fn wtmp_latest_login(wtmp_path: &Path, own_user: &str, max_at: i64) -> Optio
     latest
 }
 
-/// Look up a session's logout (`DEAD_PROCESS` on matching `tty` or `BOOT_TIME` reboot)
-/// in the local `/var/log/wtmp` when recovering an unclosed session on the **same** host.
-pub fn wtmp_logout_time(wtmp_path: &Path, tty: &str, login_at: i64, max_at: i64) -> Option<i64> {
+/// Read and parse `/run/42-lock/seat0.json`, retrying once after 40ms if the
+/// file exists but was briefly empty/truncated during a non-atomic rewrite.
+fn read_seat42_with_retry() -> Option<Seat42State> {
+    let txt = fs::read_to_string(SEAT42_FILE).ok()?;
+    if let Some(parsed) = parse_seat42_json(&txt) {
+        return Some(parsed);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    let retry_txt = fs::read_to_string(SEAT42_FILE).ok()?;
+    parse_seat42_json(&retry_txt)
+}
+
+/// Look up a session's logout (`DEAD_PROCESS` matching `tty`/`display` & `own_user`,
+/// or `BOOT_TIME` reboot) in local `/var/log/wtmp` when recovering an unclosed
+/// session on the **same** host.
+pub fn wtmp_logout_time(
+    wtmp_path: &Path,
+    tty: &str,
+    own_user: &str,
+    login_at: i64,
+    max_at: i64,
+) -> Option<i64> {
     let mut f = File::open(wtmp_path).ok()?;
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes).ok()?;
     for rec in bytes.as_chunks::<UTMP_SIZE>().0 {
         let kind = i16::from_le_bytes(rec[0..2].try_into().ok()?);
         let line = c_field(&rec[8..40]);
+        let id = c_field(&rec[40..44]);
+        let user = c_field(&rec[44..76]);
+        let host = c_field(&rec[76..332]);
         let t = i64::from(i32::from_le_bytes(rec[340..344].try_into().ok()?));
         if t < login_at || t > max_at {
             continue;
@@ -480,7 +522,9 @@ pub fn wtmp_logout_time(wtmp_path: &Path, tty: &str, login_at: i64, max_at: i64)
         if kind == BOOT_TIME {
             return Some(t);
         }
-        if kind == DEAD_PROCESS && !tty.is_empty() && line == tty {
+        let tty_matches = !tty.is_empty() && (line == tty || id == tty || host == tty);
+        let user_matches = own_user.is_empty() || user.is_empty() || user == own_user;
+        if kind == DEAD_PROCESS && tty_matches && user_matches {
             return Some(t);
         }
     }
