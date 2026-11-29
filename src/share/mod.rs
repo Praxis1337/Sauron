@@ -863,7 +863,7 @@ async fn service_loop(
                     if seq == lookup_seq {
                         let _ = ev_tx.send(ShareEvent::PeerLookup(PeerLookupStatus::Failed(
                             format!(
-                                "No response from {host} — make sure BeauCold is open on that post."
+                                "No response from {host} — make sure Sauron is open on that post."
                             ),
                         )));
                     }

@@ -12,14 +12,14 @@ use crate::{
     layers::clean_canvas,
     theme::{alpha, boxed, button_paint, mix, pad, rgb, Btn, Colors},
 };
-use beaucold::{
-    cli::Tab,
-    share::{crypto::format_pin, format_bytes, TransferDirection, TransferState},
-};
 use iced::{
     alignment,
     widget::{button, canvas, column, container, row, Space, Stack},
     Alignment, Color, Length, Theme,
+};
+use sauron::{
+    cli::Tab,
+    share::{crypto::format_pin, format_bytes, TransferDirection, TransferState},
 };
 
 /// Fixed height shared by the three compact tool cards on Home so the Share

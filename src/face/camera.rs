@@ -1,6 +1,6 @@
 //! Infrared camera capture through V4L2, without OpenCV.
 //!
-//! Matches what `cv2.VideoCapture(path, cv2.CAP_V4L2)` does for BeauCold: ask
+//! Matches what `cv2.VideoCapture(path, cv2.CAP_V4L2)` does for Sauron: ask
 //! for 640x480 and accept the driver's nearest size (640x360 on common IR
 //! cameras), stream through mmap buffers, and turn each frame into 8-bit grey.
 use super::{round_even, Gray};

@@ -1,13 +1,13 @@
 //! Iced state & update handler for the Log Time tab.
 
-use crate::app::{App, LogTimeStep, Modal, Msg};
-use beaucold::logtime::{
+use crate::app::{App, LogTimeStep, Modal, Msg, TimelineView};
+use iced::Task;
+use sauron::logtime::{
     seat::current_unix_secs,
     store::{month_key, Store},
     watcher::ShutdownHandle,
     Snapshot,
 };
-use iced::Task;
 use std::time::Instant;
 
 pub struct LogTimeState {
@@ -17,17 +17,28 @@ pub struct LogTimeState {
     pub step_changed_at: Instant,
     /// When `week_start` last changed (for the Step 3 live bar morph animation).
     pub week_changed_at: Instant,
+    /// Selected Today timeline range (`None` = the session view).
+    pub timeline_view: Option<TimelineView>,
+    /// The week bar under the mouse, brightened while its tooltip shows.
+    pub hover_bar: Option<usize>,
+    /// The week start the chart is morphing away from (see `week_changed_at`).
+    pub week_from: u8,
+    /// The timeline range being slid away from, and when the switch happened.
+    pub view_from: TimelineView,
+    pub view_changed_at: Instant,
+    /// The stat card under the mouse (`0` Today, `1` week, `2` month).
+    pub hover_card: Option<u8>,
 }
 
 impl LogTimeState {
-    pub fn new(data_dir: &std::path::Path) -> Self {
+    pub fn new(data_dir: &std::path::Path, week_start: u8) -> Self {
         let now = current_unix_secs();
         let snap = match Store::open(data_dir) {
             Ok(store) => {
                 let archived = store.load_recent_archived(now);
                 let month = month_key(now);
                 let admin = store.load_admin_month_mins(&month);
-                beaucold::logtime::calc::compute_snapshot(
+                sauron::logtime::calc::compute_snapshot(
                     &archived,
                     None,
                     now,
@@ -43,6 +54,12 @@ impl LogTimeState {
             shutdown: None,
             step_changed_at: now_inst,
             week_changed_at: now_inst,
+            timeline_view: None,
+            hover_bar: None,
+            week_from: week_start % 7,
+            view_from: TimelineView::Session,
+            view_changed_at: now_inst,
+            hover_card: None,
         }
     }
 }
@@ -57,10 +74,25 @@ impl App {
             Msg::LogTimeSetWeekStart(day) => {
                 let d = day % 7;
                 if self.c.week_start != d {
+                    self.logtime.week_from = self.c.week_start;
                     self.c.week_start = d;
                     self.logtime.week_changed_at = Instant::now();
                     self.save();
                 }
+            }
+            Msg::LogTimeHoverBar(bar) => {
+                self.logtime.hover_bar = bar;
+            }
+            Msg::LogTimeTimelineView(view) => {
+                let current = self.logtime.timeline_view.unwrap_or(TimelineView::Session);
+                if current != view {
+                    self.logtime.view_from = current;
+                    self.logtime.view_changed_at = Instant::now();
+                }
+                self.logtime.timeline_view = Some(view);
+            }
+            Msg::LogTimeHoverCard(card) => {
+                self.logtime.hover_card = card;
             }
             Msg::LogTimeShowSetup => {
                 self.logtime.step_changed_at = Instant::now();

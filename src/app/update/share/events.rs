@@ -3,11 +3,11 @@
 
 use super::{RecentShareDone, SendPayload, ShareTransfer};
 use crate::app::{notify, App, Msg};
-use beaucold::share::{
+use iced::Task;
+use sauron::share::{
     transfer::free_space_bytes, PeerLookupStatus, ShareCmd, ShareEvent, TransferDirection,
     TransferState,
 };
-use iced::Task;
 use std::time::Instant;
 
 impl App {
@@ -69,7 +69,7 @@ impl App {
                 }
                 self.share.peers = peers;
                 if let Some(target) = self.share.looking_host.as_deref() {
-                    let target_short = beaucold::share::discovery::short_host(target);
+                    let target_short = sauron::share::discovery::short_host(target);
                     let looking_ip = self.share.looking_ip;
                     let found = self.share.peers.iter().any(|p| {
                         p.host.eq_ignore_ascii_case(target_short)
@@ -93,7 +93,7 @@ impl App {
             ShareEvent::PeerLookup(status) => {
                 match status {
                     PeerLookupStatus::Probing { host, ip } => {
-                        let target_short = beaucold::share::discovery::short_host(&host);
+                        let target_short = sauron::share::discovery::short_host(&host);
                         let already_found = self.share.peers.iter().any(|p| {
                             p.ip == ip
                                 || p.host.eq_ignore_ascii_case(target_short)
@@ -111,7 +111,7 @@ impl App {
                             self.share.looking_host = Some(host.clone());
                             self.share.looking_ip = Some(ip);
                             self.share.banner =
-                                Some((format!("Looking for BeauCold on {host}…"), false));
+                                Some((format!("Looking for Sauron on {host}…"), false));
                         }
                     }
                     PeerLookupStatus::Found { .. } => {
@@ -186,7 +186,7 @@ impl App {
                 };
                 let summary = format!(
                     "{peer_host} wants to send you {kind}: {name} ({})",
-                    beaucold::share::format_bytes(total_bytes)
+                    sauron::share::format_bytes(total_bytes)
                 );
                 self.share.transfers.insert(
                     0,

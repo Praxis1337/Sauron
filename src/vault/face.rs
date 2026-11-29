@@ -82,7 +82,7 @@ pub const MAX_FAILURES: u32 = 5;
 pub const PAUSED: &str = "Face unlock is paused after 5 failed tries. Unlock with your folder password once to turn it back on.";
 
 /// The count of failed face checks in a row, kept on disk so quitting and
-/// restarting BeauCold doesn't reset it.
+/// restarting Sauron doesn't reset it.
 fn failures_file(p: &AppPaths) -> PathBuf {
     p.face_dir.join("failures")
 }

@@ -10,12 +10,12 @@ use crate::{
     icons::{icon, Icon},
     theme::{alpha, boxed, button_paint, entry_paint, pad, rail, Btn, Colors},
 };
-use beaucold::share::{crypto::format_pin, format_bytes, transfer::free_space_bytes, PeerInfo};
 use iced::{
     alignment,
     widget::{button, column, container, row, scrollable, text_input, Column, Space},
     Alignment, Color, Length,
 };
+use sauron::share::{crypto::format_pin, format_bytes, transfer::free_space_bytes, PeerInfo};
 
 impl App {
     pub(super) fn share_peers_card(&self, k: Colors) -> El<'_> {
@@ -232,7 +232,7 @@ impl App {
                         strong("No other posts seen yet", 13, k.secondary),
                         label(
                             format!(
-                                "Open BeauCold → Share on another post (this post is {}).",
+                                "Open Sauron → Share on another post (this post is {}).",
                                 self.share.local_host
                             ),
                             12,
@@ -318,7 +318,7 @@ impl App {
         };
 
         let is_selected = self.share.selected_peers.contains(&peer.host);
-        let circle_label = beaucold::share::parse_post_coords(&peer.host)
+        let circle_label = sauron::share::parse_post_coords(&peer.host)
             .map(|(c, _, _)| format!("C{c}"))
             .unwrap_or_else(|| {
                 peer.user

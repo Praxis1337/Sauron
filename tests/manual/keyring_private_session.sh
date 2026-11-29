@@ -17,7 +17,7 @@ unset DISPLAY WAYLAND_DISPLAY GNOME_KEYRING_CONTROL SSH_AUTH_SOCK
 eval "$(printf 'throwaway-keyring-pass' | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null)"
 
 RS=("$REPO/target/debug/examples/face_check" keyring)
-V="$HOME/.local/share/beaucold/vault"; W="$HOME/other-vault"
+V="$HOME/.local/share/sauron/vault"; W="$HOME/other-vault"
 failed=0
 check() {
   if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2] got [$3]"; failed=1; fi

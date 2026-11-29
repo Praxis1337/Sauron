@@ -9,8 +9,8 @@ mod updates_settings;
 mod vault;
 
 use super::{off_runtime_result, on_window, system_theme, welcome, App, LogTimeStep, Modal, Msg};
-use beaucold::{cli::Tab, config::ThemeMode};
-use iced::{Size, Task};
+use iced::Task;
+use sauron::{cli::Tab, config::ThemeMode};
 use std::time::{Duration, Instant};
 
 impl App {
@@ -29,9 +29,20 @@ impl App {
                     self.welcome = None;
                 }
             }
+            Msg::WelcomeNext => {
+                if let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) {
+                    w.go(w.step + 1);
+                }
+            }
+            Msg::WelcomeBack => {
+                if let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) {
+                    w.go(w.step.saturating_sub(1));
+                }
+            }
             Msg::WelcomeDone => {
-                if !self.c.welcome_seen {
+                if !self.c.welcome_seen || !self.c.beta_intro_seen {
                     self.c.welcome_seen = true;
+                    self.c.beta_intro_seen = true;
                     self.save();
                 }
                 if let Some(w) = self.welcome.as_mut() {
@@ -73,25 +84,24 @@ impl App {
             Msg::NotificationFailed(false) => (),
             Msg::ShowWindow => {
                 self.focused = true;
-                return Task::batch([
-                    on_window(move |id| iced::window::minimize(id, false)),
-                    on_window(iced::window::gain_focus),
-                ]);
+                return super::show_window();
             }
+            // Closing the window keeps Sauron running in the background;
+            // only Settings → General → Turn off Sauron stops it.
             Msg::Background => {
                 self.focused = false;
-                return on_window(move |id| iced::window::minimize(id, true));
+                return super::hide_window();
             }
             Msg::Quit => {
                 if !self.update_busy && !self.busy {
                     if let Some(h) = &self.logtime.shutdown {
                         h.flush_checkpoint();
                     }
-                    // Plain-text copies of the detailed log don't outlive BeauCold.
-                    beaucold::vault::log::remove_exports();
+                    // Plain-text copies of the detailed log don't outlive Sauron.
+                    sauron::vault::log::remove_exports();
                     self.log(
                         "monitor_stopped",
-                        "BeauCold stopped; monitoring ends until it starts again.",
+                        "Sauron stopped; monitoring ends until it starts again.",
                     );
                     return on_window(iced::window::close);
                 }
@@ -109,7 +119,7 @@ impl App {
                 self.tab = t;
                 self.notice.clear();
                 self.share
-                    .send_cmd(beaucold::share::ShareCmd::SetVisible(t == Tab::Share));
+                    .send_cmd(sauron::share::ShareCmd::SetVisible(t == Tab::Share));
                 if t == Tab::LogTime && !self.c.logtime_setup_seen && self.modal.is_none() {
                     self.logtime.step_changed_at = Instant::now();
                     self.open(Modal::LogTimeSetup(LogTimeStep::HowItWorks));
@@ -124,7 +134,7 @@ impl App {
             Msg::OpenUrl(url) => {
                 return Task::perform(
                     off_runtime_result("open url", move || {
-                        let status = beaucold::tools::command("xdg-open")
+                        let status = sauron::tools::command("xdg-open")
                             .arg(url)
                             .status()
                             .map_err(|e| format!("Could not open {url}: {e}"))?;
@@ -143,12 +153,12 @@ impl App {
                 return self.update(Msg::WelcomeDone);
             }
             Msg::Close => {
-                // Not while an update installs: BeauCold restarts at its end.
+                // Not while an update installs: Sauron restarts at its end.
                 if !self.busy && !self.update_busy {
                     // Plain-text copies of the detailed log made for the
                     // text editor go with the log's sheet.
                     if matches!(self.modal, Some(Modal::DetailedLog)) {
-                        beaucold::vault::log::remove_exports();
+                        sauron::vault::log::remove_exports();
                     }
                     if matches!(self.modal, Some(Modal::LogTimeSetup(_)))
                         && !self.c.logtime_setup_seen
@@ -182,14 +192,12 @@ impl App {
             }
             Msg::ToggleMaximize => return on_window(iced::window::toggle_maximize),
             Msg::TrafficHover(v) => self.traffic_hover = v,
-            Msg::StartResize => self.resizing = true,
-            Msg::EndResize => self.resizing = false,
-            Msg::ResizeTo(point) => {
-                if self.resizing {
-                    // The grip sits in the bottom-right corner, so the cursor marks the new size.
-                    let size = Size::new((point.x + 4.).max(780.), (point.y + 4.).max(520.));
-                    return on_window(move |id| iced::window::resize(id, size));
-                }
+            Msg::StartResize => {
+                // The window manager runs the resize, like a framed window's
+                // corner: it sends sizes only as fast as the window can draw them.
+                return on_window(|id| {
+                    iced::window::drag_resize(id, iced::window::Direction::SouthEast)
+                });
             }
             Msg::Resized(size) => self.window_size = size,
             Msg::Status(area) => self.open(Modal::Status(area)),
@@ -352,6 +360,9 @@ impl App {
             | Msg::ShareSendSelected => return self.handle_share(msg),
             Msg::LogTimeUpdated(..)
             | Msg::LogTimeSetWeekStart(..)
+            | Msg::LogTimeTimelineView(..)
+            | Msg::LogTimeHoverBar(..)
+            | Msg::LogTimeHoverCard(..)
             | Msg::LogTimeShowSetup
             | Msg::LogTimeStepNext
             | Msg::LogTimeStepBack

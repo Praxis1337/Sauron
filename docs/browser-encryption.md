@@ -2,7 +2,7 @@
 
 > Back to [Documentation Index](README.md) · See also [Encrypted Vault](encrypted-vault.md)
 
-BeauCold includes a guided workflow to protect Linux browser profiles (passwords, cookies, history, sessions, and extensions) using the same `gocryptfs` vault, while making protected browsers feel native: clicking a browser in your app menu prompts to unlock, and closing the browser automatically locks its profile again.
+Sauron includes a guided workflow to protect Linux browser profiles (passwords, cookies, history, sessions, and extensions) using the same `gocryptfs` vault, while making protected browsers feel native: clicking a browser in your app menu prompts to unlock, and closing the browser automatically locks its profile again.
 
 ---
 
@@ -23,19 +23,19 @@ To keep encrypted profiles small and fast:
 
 When a browser is protected, [`src/browsers/launchers.rs`](../src/browsers/launchers.rs) synchronizes user `.desktop` entries in `~/.local/share/applications`:
 
-- **System-installed browsers**: Creates a user override `.desktop` entry tagged with `X-BeauCold-Launcher=true` whose `Exec=` invokes `beaucold --browser <id> %U`.
-- **User-installed browsers** (already in `~/.local/share/applications`): Wraps the existing `.desktop` file in place, storing the original `Exec=` and `DBusActivatable=` values in `X-BeauCold-Original-*` headers so unprotecting restores the file byte-for-byte.
+- **System-installed browsers**: Creates a user override `.desktop` entry tagged with `X-Sauron-Launcher=true` whose `Exec=` invokes `sauron --browser <id> %U`.
+- **User-installed browsers** (already in `~/.local/share/applications`): Wraps the existing `.desktop` file in place, storing the original `Exec=` and `DBusActivatable=` values in `X-Sauron-Original-*` headers so unprotecting restores the file byte-for-byte.
 - **Launch flow** ([`src/main.rs`](../src/main.rs) → `open_browser`):
   1. If the browser's encrypted folder(s) are already unlocked, launches the browser immediately.
-  2. If locked and BeauCold is running, forwards the request over the single-instance socket (`Msg::OpenBrowser`) so BeauCold prompts to unlock and then starts the browser.
-  3. If BeauCold is not running, starts BeauCold with `BEAUCOLD_OPEN_BROWSER` set so it unlocks and opens the browser right away.
+  2. If locked and Sauron is running, forwards the request over the single-instance socket (`Msg::OpenBrowser`) so Sauron prompts to unlock and then starts the browser.
+  3. If Sauron is not running, starts Sauron with `SAURON_OPEN_BROWSER` set so it unlocks and opens the browser right away.
 
 ---
 
 ## 3. Auto-Lock on Browser Close
 
 - While a protected browser's profile is unlocked, [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) runs `browser_watch` for that profile directory.
-- `browser_watch` checks `beaucold::browsers::users_of("/proc", &profile)` every 2 seconds.
+- `browser_watch` checks `sauron::browsers::users_of("/proc", &profile)` every 2 seconds.
 - When the browser transitions from running → no open file descriptors in its profile, `Msg::BrowserClosed` fires ([`src/app/update/browsers.rs`](../src/app/update/browsers.rs)) and automatically locks that browser's folder via `vault::lock_folder`.
 
 ---

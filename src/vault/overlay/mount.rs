@@ -222,7 +222,7 @@ pub(in crate::vault) fn unmount(path: &Path, tag: &str) -> Result<()> {
     Err(last_err)
 }
 
-/// Unmount BeauCold's own private staging view inside `vault_dir`. Desktop
+/// Unmount Sauron's own private staging view inside `vault_dir`. Desktop
 /// volume monitors (gvfs, tracker) briefly probe every new FUSE mount, so we
 /// retry with backoff and fall back to a lazy detach (`-z`) if a desktop
 /// daemon still holds a reference after all files were flushed.

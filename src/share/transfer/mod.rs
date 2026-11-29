@@ -2,7 +2,7 @@
 //!
 //! - [`protocol`]: encrypted frame types, offer/header/resume wire codecs, and
 //!   manifest hashing helpers.
-//! - [`fs`]: safe directory walking, path validation, `.beaucold-part-*`
+//! - [`fs`]: safe directory walking, path validation, `.sauron-part-*`
 //!   staging with `flock`, `gocryptfs` mount verification, and atomic
 //!   `RENAME_NOREPLACE` finalization.
 //! - [`sender`]: pipelined blocking disk reader and TCP sender tasks.
@@ -26,7 +26,7 @@ pub(super) const MAX_PATH_BYTES: usize = 1024;
 pub(super) const MAX_PATH_DEPTH: usize = 32;
 /// Reserve at least 32 MiB free on the destination filesystem when accepting.
 pub(super) const FREE_SPACE_HEADROOM: u64 = 32 * 1024 * 1024;
-/// Prune leftover interrupted `.beaucold-part-*` folders older than 24 hours.
+/// Prune leftover interrupted `.sauron-part-*` folders older than 24 hours.
 pub(super) const STALE_PART_AGE: Duration = Duration::from_secs(24 * 3600);
 /// Maximum time an incoming/outgoing offer waits for user Accept/Decline before expiring.
 pub(super) const OFFER_DECISION_TIMEOUT: Duration = Duration::from_secs(5 * 60);

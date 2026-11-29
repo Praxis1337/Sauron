@@ -798,7 +798,7 @@ impl canvas::Program<Msg> for Story {
                     );
                 }
 
-                // Center: BeauCold padlock that springs open when the key lands.
+                // Center: Sauron padlock that springs open when the key lands.
                 let open = if t < 3.3 {
                     0.
                 } else if t < 5.4 {
@@ -1256,7 +1256,7 @@ impl canvas::Program<Msg> for Story {
             }
             Scene::LogTimeLimits => {
                 let cycle = (self.t % 5.5) / 5.5;
-                let days = beaucold::logtime::WEEKDAY_NAMES;
+                let days = sauron::logtime::WEEKDAY_NAMES;
                 let bar_w = 34.;
                 let gap = 14.;
                 let total_w = 7. * bar_w + 6. * gap;
@@ -1352,7 +1352,7 @@ impl canvas::Program<Msg> for Story {
                 let ws = week_start % 7;
                 let tw = today_weekday % 7;
                 let days_since = ((tw + 7 - ws) % 7) as usize;
-                let days = beaucold::logtime::WEEKDAY_NAMES;
+                let days = sauron::logtime::WEEKDAY_NAMES;
                 let elapsed = since_change_ms as f32 / 1000.0;
 
                 let range_label = format!(

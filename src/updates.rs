@@ -6,14 +6,15 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
-/// BeauCold's public download host (Cloudflare R2): releases, and mirrored face models.
+/// Sauron's public download host (Cloudflare R2): releases, and mirrored face models.
 pub const HOST: &str = "https://pub-1f3576770af447e9a331ae414103bab0.r2.dev";
 const BASE: &str = HOST;
 /// The release download and the program inside it. CI still publishes the
-/// pre-rename files (`screenguard-linux-x86_64.tar.gz`, `SHA256SUMS`, `RELEASE`
-/// format 1) so copies installed before the rename keep updating.
-const ARCHIVE: &str = "beaucold-linux-x86_64.tar.gz";
-const MEMBER: &str = "beaucold";
+/// pre-rename files (`beaucold-linux-x86_64.tar.gz` + `RELEASE.v2` and
+/// `screenguard-linux-x86_64.tar.gz` + `RELEASE`) so copies installed before
+/// the renames keep updating seamlessly into Sauron.
+const ARCHIVE: &str = "sauron-linux-x86_64.tar.gz";
+const MEMBER: &str = "sauron";
 type Result<T> = std::result::Result<T, String>;
 #[derive(Clone, Debug)]
 pub struct Release {
@@ -100,6 +101,13 @@ fn file(path: &Path) -> Result<File> {
         .open(path)
         .map_err(|e| e.to_string())
 }
+/// Whether this is a released build (stamped by CI), not a local one. Only
+/// released builds update themselves and add themselves to the desktop
+/// (app list, favourites, start at login).
+pub fn is_released() -> bool {
+    released_build().is_ok()
+}
+
 /// Build number stamped by CI. Local builds have none and never self-update.
 fn released_build() -> Result<u64> {
     option_env!("SCREENGUARD_BUILD")
@@ -111,8 +119,8 @@ fn released_build() -> Result<u64> {
 /// Hex Ed25519 public key that release signatures must verify against. CI bakes
 /// it into every release build; local builds have none and never self-update.
 const UPDATE_KEY: Option<&str> = option_env!("BEAUCOLD_UPDATE_KEY");
-const RECORD: &str = "RELEASE.v2";
-const SIGNATURE: &str = "RELEASE.v2.sig";
+const RECORD: &str = "RELEASE.v3";
+const SIGNATURE: &str = "RELEASE.v3.sig";
 const META_RECORD: &str = "META.v1";
 const META_SIGNATURE: &str = "META.v1.sig";
 const MAX_NOTES_BYTES: u64 = 16 * 1024;
@@ -179,7 +187,7 @@ fn parse_signed(text: &str) -> Result<Signed> {
     else {
         return Err(invalid());
     };
-    if format != "beaucold-release 2" || name != ARCHIVE || unhex::<32>(sha256).is_none() {
+    if format != "sauron-release 3" || name != ARCHIVE || unhex::<32>(sha256).is_none() {
         return Err(invalid());
     }
     Ok(Signed {
@@ -438,7 +446,7 @@ fn unpack(archive: &Path, destination: &Path) -> Result<()> {
     }
     let status = tar.wait().map_err(|e| e.to_string())?;
     if !status.success() || !matches!(bytes, Ok(1..=LIMIT)) {
-        return Err("Could not unpack the BeauCold executable.".into());
+        return Err("Could not unpack the Sauron executable.".into());
     }
     output
         .set_permissions(fs::Permissions::from_mode(0o700))
@@ -473,8 +481,10 @@ fn replace_and_start(target: &Path, staged: &Path, running: &fs::Metadata) -> Re
     // The test copy is named `next`, so a current build answers "screenguard"
     // (see `cli::program_name`); either name is accepted.
     let named = |prefix: &[u8]| probe.stdout.starts_with(prefix);
-    if !probe.status.success() || !(named(b"beaucold ") || named(b"screenguard ")) {
-        return Err("The downloaded BeauCold executable failed its startup check.".into());
+    if !probe.status.success()
+        || !(named(b"sauron ") || named(b"beaucold ") || named(b"screenguard "))
+    {
+        return Err("The downloaded Sauron executable failed its startup check.".into());
     }
     let backup = staged.with_file_name("previous");
     fs::hard_link(target, &backup).map_err(|e| e.to_string())?;
@@ -484,7 +494,7 @@ fn replace_and_start(target: &Path, staged: &Path, running: &fs::Metadata) -> Re
             .arg("--settings")
             .env_remove("SCREENGUARD_LOGIN")
             // Wait for this copy to close rather than see it as a second one.
-            .env("BEAUCOLD_RESTART", "1")
+            .env("SAURON_RESTART", "1")
             .spawn()
     }) {
         fs::rename(&backup, target)
@@ -602,7 +612,9 @@ mod tests {
         let probe = Command::new(&staged).arg("--version").output().unwrap();
         let out = String::from_utf8_lossy(&probe.stdout);
         assert!(
-            out.starts_with("screenguard ") || out.starts_with("beaucold "),
+            out.starts_with("sauron ")
+                || out.starts_with("beaucold ")
+                || out.starts_with("screenguard "),
             "{out}"
         );
         println!(
@@ -627,7 +639,7 @@ mod tests {
 
     fn record(build: u64) -> String {
         format!(
-            "beaucold-release 2\nbuild {build}\ncommit {}\nversion 0.1.0\nsha256 {} {ARCHIVE}\n",
+            "sauron-release 3\nbuild {build}\ncommit {}\nversion 0.1.0\nsha256 {} {ARCHIVE}\n",
             "a".repeat(40),
             "b".repeat(64)
         )
@@ -732,7 +744,7 @@ mod tests {
         )
         .is_err());
         assert!(
-            parse_signed(&record(5).replace("beaucold-release 2", "beaucold-release 1")).is_err()
+            parse_signed(&record(5).replace("sauron-release 3", "beaucold-release 2")).is_err()
         );
         assert!(parse_signed(&record(5).replace(ARCHIVE, "other.tar.gz")).is_err());
         assert!(parse_signed(&format!("{}extra\n", record(5))).is_err());

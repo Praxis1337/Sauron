@@ -1,7 +1,7 @@
 //! In-memory UI state for Cluster Share (discovery peers, staged items,
 //! verified PIN cache, active transfers, and Home card status helpers).
 
-use beaucold::{
+use sauron::{
     config::Config,
     share::{
         transfer::{default_save_dir, snippet_preview, vault_share_dir},
@@ -112,8 +112,8 @@ impl ShareState {
         };
         Self {
             cmd: None,
-            local_host: beaucold::share::discovery::local_hostname(),
-            local_user: beaucold::logins::own_user(),
+            local_host: sauron::share::discovery::local_hostname(),
+            local_user: sauron::logins::own_user(),
             receiving: false,
             pin: String::new(),
             pin_copied_at: None,

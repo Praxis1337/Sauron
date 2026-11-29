@@ -8,9 +8,9 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use beaucold::audit::{AuditError, AuditLogger, DEFAULT_MAX_BYTES};
-use beaucold::cli::{parse_cli_args, CliAction, Tab};
-use beaucold::config::{AppPaths, Config, ConfigError, SecurityPreset, ThemeMode};
+use sauron::audit::{AuditError, AuditLogger, DEFAULT_MAX_BYTES};
+use sauron::cli::{parse_cli_args, CliAction, Tab};
+use sauron::config::{AppPaths, Config, ConfigError, SecurityPreset, ThemeMode};
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -66,20 +66,17 @@ fn config_paths_from_home() {
     let paths = AppPaths::from_home(home.clone());
 
     assert_eq!(paths.home_dir, home);
-    assert_eq!(paths.config_dir, home.join(".config/beaucold"));
-    assert_eq!(paths.data_dir, home.join(".local/share/beaucold"));
-    assert_eq!(paths.vault_dir, home.join(".local/share/beaucold/vault"));
+    assert_eq!(paths.config_dir, home.join(".config/sauron"));
+    assert_eq!(paths.data_dir, home.join(".local/share/sauron"));
+    assert_eq!(paths.vault_dir, home.join(".local/share/sauron/vault"));
     assert_eq!(
         paths.settings_file,
-        home.join(".config/beaucold/settings.ini")
+        home.join(".config/sauron/settings.ini")
     );
-    assert_eq!(
-        paths.audit_log,
-        home.join(".local/share/beaucold/audit.log")
-    );
+    assert_eq!(paths.audit_log, home.join(".local/share/sauron/audit.log"));
     assert_eq!(
         paths.manifest_file,
-        home.join(".local/share/beaucold/vault/manifest.ini")
+        home.join(".local/share/sauron/vault/manifest.ini")
     );
 }
 
@@ -385,7 +382,7 @@ fn audit_refuses_symlink_parent_and_ancestor() {
         logger2.log_event("EV", "det"),
         Err(AuditError::SymlinkDetected(_))
     ));
-    assert!(!share_target.join("beaucold").exists());
+    assert!(!share_target.join("sauron").exists());
 }
 
 #[test]
@@ -651,7 +648,7 @@ fn cli_parser_and_binary_execution() {
     assert!(parse_cli_args(["--logout".to_string()]).is_err());
 
     let tmp = TestDir::new("cli_bin");
-    let bin = env!("CARGO_BIN_EXE_beaucold");
+    let bin = env!("CARGO_BIN_EXE_sauron");
 
     // --version without DISPLAY, isolated HOME, must create no files
     let out_v = Command::new(bin)
@@ -659,11 +656,11 @@ fn cli_parser_and_binary_execution() {
         .env("HOME", tmp.path())
         .env_remove("DISPLAY")
         .output()
-        .expect("run beaucold --version");
+        .expect("run sauron --version");
     assert!(out_v.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out_v.stdout).trim(),
-        format!("beaucold {}", env!("CARGO_PKG_VERSION"))
+        format!("sauron {}", env!("CARGO_PKG_VERSION"))
     );
     assert!(!tmp.path().join(".config").exists());
     assert!(!tmp.path().join(".local").exists());
@@ -674,11 +671,11 @@ fn cli_parser_and_binary_execution() {
         .env("HOME", tmp.path())
         .env_remove("DISPLAY")
         .output()
-        .expect("run beaucold -V");
+        .expect("run sauron -V");
     assert!(out_short.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out_short.stdout).trim(),
-        format!("beaucold {}", env!("CARGO_PKG_VERSION"))
+        format!("sauron {}", env!("CARGO_PKG_VERSION"))
     );
 
     // Unknown flag exits 2 with stderr message
@@ -687,7 +684,7 @@ fn cli_parser_and_binary_execution() {
         .env("HOME", tmp.path())
         .env_remove("DISPLAY")
         .output()
-        .expect("run beaucold --bad-flag");
+        .expect("run sauron --bad-flag");
     assert_eq!(out_bad.status.code(), Some(2));
     let mut stderr_str = String::new();
     stderr_str.push_str(&String::from_utf8_lossy(&out_bad.stderr));
@@ -779,8 +776,8 @@ fn config_load_with_fallback_still_refuses_symlinks_and_non_files() {
     let tmp2 = TestDir::new("cfg_fb_sym_anc");
     let paths2 = AppPaths::from_home(tmp2.path().to_path_buf());
     let real_dot_cfg = tmp2.path().join("real_dot_cfg");
-    fs::create_dir_all(real_dot_cfg.join("beaucold")).unwrap();
-    fs::write(real_dot_cfg.join("beaucold/settings.ini"), b"theme=light\n").unwrap();
+    fs::create_dir_all(real_dot_cfg.join("sauron")).unwrap();
+    fs::write(real_dot_cfg.join("sauron/settings.ini"), b"theme=light\n").unwrap();
     symlink(&real_dot_cfg, tmp2.path().join(".config")).unwrap();
 
     assert!(matches!(

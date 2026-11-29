@@ -11,11 +11,11 @@
 //!
 //! The local disk (`/goinfre/<user>`) belongs to this computer only, the
 //! school may clear it, and administrators can read it: the backup is there
-//! to be uploaded somewhere or deleted, which BeauCold keeps reminding about.
+//! to be uploaded somewhere or deleted, which Sauron keeps reminding about.
 use super::*;
 
 /// The folder backups go in, inside the local disk folder.
-const BACKUPS: &str = "beaucold-backups";
+const BACKUPS: &str = "sauron-backups";
 /// The record, in a folder's vault store, of where its backup is.
 pub(super) const RECORD: &str = "backup-path";
 

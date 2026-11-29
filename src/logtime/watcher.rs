@@ -52,8 +52,8 @@ struct StoreHandle {
 
 impl ShutdownHandle {
     /// Flush an up-to-date open checkpoint to `$HOME` when the user quits the
-    /// BeauCold app (`Msg::Quit`) without logging out of their desktop session.
-    /// Restarting BeauCold in the same session resumes cleanly without a fake `LOGOUT`.
+    /// Sauron app (`Msg::Quit`) without logging out of their desktop session.
+    /// Restarting Sauron in the same session resumes cleanly without a fake `LOGOUT`.
     pub fn flush_checkpoint(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -135,7 +135,7 @@ pub fn watch(
                 Path::new(WTMP_PATH),
             );
 
-            // 2. Resume if BeauCold restarted inside the same session (whether still
+            // 2. Resume if Sauron restarted inside the same session (whether still
             //    open or prematurely closed by a manual SIGTERM), otherwise create new.
             let mut current = if let Some(mut resumed) = store
                 .load_resumable(&probe.host, &probe.session)

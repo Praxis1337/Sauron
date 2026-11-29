@@ -1,8 +1,8 @@
 //! The alert window: a small, always-on-top window centred on screen, so an
-//! alert reaches the person even when BeauCold is minimised or behind other
+//! alert reaches the person even when Sauron is minimised or behind other
 //! windows.
 //!
-//! The main app runs it as a separate process (`beaucold --alert dark|light`)
+//! The main app runs it as a separate process (`sauron --alert dark|light`)
 //! and writes the title on the first line of stdin and the details after it.
 //! The process exits with [`SHOW_ACTIVITY`] when the person asks to see the
 //! activity feed, and with 0 when they dismiss the alert.
@@ -10,13 +10,13 @@ use crate::{
     icons::{icon, Icon},
     theme::{self, button_paint, ui_font, Btn, Colors},
 };
-use beaucold::config::ThemeMode;
 use iced::{
     alignment,
     font::Weight,
     widget::{button, column, container, mouse_area, row, text, Column, Row, Space},
     window, Alignment, Element, Length, Size, Subscription, Task, Theme,
 };
+use sauron::config::ThemeMode;
 use std::{
     io::{Read, Write},
     path::Path,
@@ -72,13 +72,13 @@ impl Popup {
     }
 
     fn title(&self) -> String {
-        "BeauCold alert".into()
+        "Sauron alert".into()
     }
 
     fn theme(&self) -> Theme {
         let k = self.k;
         Theme::custom(
-            "BeauCold alert",
+            "Sauron alert",
             iced::theme::Palette {
                 background: k.group,
                 text: k.text,
@@ -142,7 +142,7 @@ impl Popup {
         let header = row![
             glyph,
             column![
-                text("BeauCold")
+                text("Sauron")
                     .size(15)
                     .color(k.text)
                     .font(ui_font(Weight::Semibold)),
@@ -271,16 +271,16 @@ fn height(title: &str, detail: &str) -> f32 {
     (170 + text).min(600) as f32
 }
 
-/// Entry point for `beaucold --alert <dark|light>`.
+/// Entry point for `sauron --alert <dark|light>`.
 pub fn run(mode: &str, button: &str) -> ExitCode {
     let mode = if mode == "dark" {
         ThemeMode::Dark
     } else {
         ThemeMode::Light
     };
-    if let Some(accent) = std::env::var("BEAUCOLD_ACCENT")
+    if let Some(accent) = std::env::var("SAURON_ACCENT")
         .ok()
-        .and_then(|v| beaucold::config::Accent::from_name(&v))
+        .and_then(|v| sauron::config::Accent::from_name(&v))
     {
         crate::theme::set_accent(accent);
     }
@@ -314,13 +314,13 @@ pub fn run(mode: &str, button: &str) -> ExitCode {
         level: window::Level::AlwaysOnTop,
         position: window::Position::Centered,
         icon: window::icon::from_rgba(
-            include_bytes!("../assets/beaucold-128.rgba").to_vec(),
+            include_bytes!("../assets/sauron-128.rgba").to_vec(),
             128,
             128,
         )
         .ok(),
         platform_specific: window::settings::PlatformSpecific {
-            application_id: "beaucold".into(),
+            application_id: "sauron".into(),
             ..Default::default()
         },
         ..Default::default()
@@ -376,7 +376,7 @@ pub fn show(
     let mut child = Process::new(program)
         .args(["--alert", if dark { "dark" } else { "light" }, button])
         .env_remove("SCREENGUARD_LOGIN")
-        .env("BEAUCOLD_ACCENT", crate::theme::accent().as_ini_str())
+        .env("SAURON_ACCENT", crate::theme::accent().as_ini_str())
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
@@ -446,7 +446,7 @@ mod tests {
         // A fresh file per run: rewriting a program that another test thread
         // may still hold open while it forks fails with "Text file busy".
         let fake = |code: i32| {
-            let path = dir.join(format!("beaucold-{code}"));
+            let path = dir.join(format!("sauron-{code}"));
             std::fs::write(
                 &path,
                 format!("#!/bin/sh\n[ \"$1\" = --alert ] || exit 3\nread title\n[ \"$title\" = Title ] || exit 4\nexit {code}\n"),

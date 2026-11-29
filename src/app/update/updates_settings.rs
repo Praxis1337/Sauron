@@ -4,13 +4,13 @@ use super::super::{
     running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
     PhoneStep, Setup, Switch, UnlockHow,
 };
-use beaucold::{
+use iced::Task;
+use sauron::{
     cli::Tab,
     config::{Config, SecurityPreset, ThemeMode},
     procs::Sharer,
     vault::{self, Mode, VaultOutcome},
 };
-use iced::Task;
 use std::{
     collections::BTreeSet,
     path::PathBuf,
@@ -89,7 +89,7 @@ impl App {
                     return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
-                                beaucold::updates::install_and_restart_with(&release, &stage)
+                                sauron::updates::install_and_restart_with(&release, &stage)
                             })
                             .await
                             .map_err(|e| e.to_string())?
@@ -102,7 +102,7 @@ impl App {
                 self.update_busy = false;
                 self.update_status = match result {
                     Ok(()) => {
-                        beaucold::vault::log::remove_exports();
+                        sauron::vault::log::remove_exports();
                         return on_window(iced::window::close);
                     }
                     Err(error) => error,
@@ -333,14 +333,26 @@ impl App {
                     }
                     Switch::ShareHideUser => {
                         self.c.share_hide_user = v;
-                        self.share
-                            .send_cmd(beaucold::share::ShareCmd::SetHideUser(v));
+                        self.share.send_cmd(sauron::share::ShareCmd::SetHideUser(v));
                         self.save();
                         return Task::none();
                     }
                     Switch::ShareAutoAccept => {
                         self.c.share_auto_accept = v;
                         self.save();
+                        return Task::none();
+                    }
+                    Switch::StartAtLogin => {
+                        self.c.start_at_login = v;
+                        self.save();
+                        if sauron::updates::is_released() {
+                            let home = self.p.home_dir.clone();
+                            let _ = std::thread::Builder::new()
+                                .name(sauron::THREAD_NAME.into())
+                                .spawn(move || {
+                                    let _ = sauron::desktop::set_autostart(&home, v);
+                                });
+                        }
                         return Task::none();
                     }
                 };

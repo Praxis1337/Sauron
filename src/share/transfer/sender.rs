@@ -455,7 +455,7 @@ async fn connect_and_handshake(
             let _ = tx_events.send(ShareEvent::TransferFailed {
                 id,
                 error: format!(
-                    "Could not reach {peer_host} — make sure BeauCold is open and Receive is on."
+                    "Could not reach {peer_host} — make sure Sauron is open and Receive is on."
                 ),
             });
             return None;

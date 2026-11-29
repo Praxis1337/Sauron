@@ -444,7 +444,7 @@ pub(super) fn glass_card_button<'a>(
 }
 
 /// The setting behind the switch named `id` (a `Switch`'s name).
-pub(super) fn switch_value(c: &beaucold::config::Config, id: &str) -> Option<bool> {
+pub(super) fn switch_value(c: &sauron::config::Config, id: &str) -> Option<bool> {
     Some(match id {
         "Monitoring" => c.monitoring,
         "Sessions" => c.watch_sessions,
@@ -470,7 +470,7 @@ pub(super) fn tilde_path(home: &Path, path: &Path) -> String {
 }
 
 /// Clean short name for Vault browser cards (`Zen Browser` -> `Zen`).
-pub(super) fn browser_title(b: &beaucold::browsers::Browser) -> &'static str {
+pub(super) fn browser_title(b: &sauron::browsers::Browser) -> &'static str {
     match b.id {
         "zen" => "Zen",
         _ => b.name,
@@ -673,7 +673,7 @@ pub(super) fn mouad_avatar() -> Option<image::Handle> {
 
 /// One browser row in the Vault split view: `(browser, folders, whole, protected, size)`.
 pub(super) type VaultBrowserSpec = (
-    &'static beaucold::browsers::Browser,
+    &'static sauron::browsers::Browser,
     Vec<PathBuf>,
     bool,
     bool,

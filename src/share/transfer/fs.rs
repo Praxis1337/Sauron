@@ -182,6 +182,7 @@ pub fn validate_rel_path(rel: &str) -> Result<PathBuf, String> {
                     || s == "."
                     || s == ".."
                     || s == STAGING_LOCK_FILE
+                    || s.starts_with(".sauron-part-")
                     || s.starts_with(".beaucold-part-")
                     || s.len() > 255
                 {
@@ -222,14 +223,14 @@ pub fn free_space_bytes(dir: &Path) -> Option<u64> {
 }
 
 /// Pick the best default folder for received transfers on 42/1337 posts:
-/// `/goinfre/$USER/BeauCold-Share` if `/goinfre/$USER` exists (typically 30+ GB free),
+/// `/goinfre/$USER/Sauron-Share` if `/goinfre/$USER` exists (typically 30+ GB free),
 /// otherwise `~/Downloads`.
 pub fn default_save_dir(home: &Path) -> PathBuf {
     if let Ok(user) = std::env::var("USER") {
         if !user.is_empty() && !user.contains('/') && !user.contains("..") {
             let goinfre_user = PathBuf::from("/goinfre").join(&user);
             if goinfre_user.is_dir() {
-                return goinfre_user.join("BeauCold-Share");
+                return goinfre_user.join("Sauron-Share");
             }
         }
     }
@@ -238,8 +239,14 @@ pub fn default_save_dir(home: &Path) -> PathBuf {
 
 /// Default Vault-encrypted folder inside `$HOME` for saving received Share files
 /// under `gocryptfs` when the user enables Vault encryption for Share.
+/// Keeps an existing pre-rename `~/BeauCold-Share` folder if present.
 pub fn vault_share_dir(home: &Path) -> PathBuf {
-    home.join("BeauCold-Share")
+    let legacy = home.join("BeauCold-Share");
+    if legacy.exists() {
+        legacy
+    } else {
+        home.join("Sauron-Share")
+    }
 }
 
 /// Scan a `.beaucold-part-<resume_id>` staging directory for existing partial or
@@ -503,7 +510,7 @@ pub(super) fn prune_stale_staging(save_dir: &Path) {
     for entry in rd.filter_map(Result::ok) {
         let name = entry.file_name();
         let Some(s) = name.to_str() else { continue };
-        if !s.starts_with(".beaucold-part-") {
+        if !s.starts_with(".sauron-part-") && !s.starts_with(".beaucold-part-") {
             continue;
         }
         let path = entry.path();

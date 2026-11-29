@@ -13,15 +13,18 @@ mod update;
 mod view;
 mod welcome;
 
-use helpers::{notify, on_window, system_theme};
+use helpers::{hide_window, notify, on_window, show_window, system_theme};
 
 use crate::theme::Colors;
 use banner::{check_updates, prepare_banner};
 #[cfg(test)]
 use banner::{render_banner_rgba, BANNER_HEIGHT, BANNER_WIDTH};
 #[cfg(test)]
-use beaucold::vault::VaultOutcome;
-use beaucold::{
+use iced::Subscription;
+use iced::{theme, Size, Task, Theme};
+#[cfg(test)]
+use sauron::vault::VaultOutcome;
+use sauron::{
     audit::AuditLogger,
     cli::Tab,
     config::{AppPaths, Config, ThemeMode},
@@ -29,9 +32,6 @@ use beaucold::{
     procs::Sharer,
     vault::{self, Mode},
 };
-#[cfg(test)]
-use iced::Subscription;
-use iced::{theme, Size, Task, Theme};
 #[cfg(test)]
 use std::time::Duration;
 use std::{
@@ -43,7 +43,9 @@ use std::{
 use subscriptions::browser_watch;
 use subscriptions::running_browsers;
 pub(crate) use types::{AreaStats, FeedItem};
-pub use types::{BrowserInfo, LogWriter, Msg, PhoneFill, Switch, UnlockHow, VaultPick};
+pub use types::{
+    BrowserInfo, LogWriter, Msg, PhoneFill, Switch, TimelineView, UnlockHow, VaultPick,
+};
 use types::{El, FaceCheck, Guide, LogTimeStep, Modal, PhoneRun, PhoneStep, Setup};
 pub(crate) use view::Detector;
 use zeroize::Zeroizing;
@@ -81,7 +83,7 @@ pub struct App {
     /// What Settings says about the detailed log.
     log_status: String,
     /// The detailed log, read back for the viewer.
-    log_report: Option<beaucold::manik::Report>,
+    log_report: Option<sauron::manik::Report>,
     /// Entries written since the detailed log was last viewed: the status
     /// dot turns red while there are any.
     log_unread: usize,
@@ -123,7 +125,7 @@ pub struct App {
     /// Checking for an update: only further checks and installs wait, so a
     /// slow network never holds up locking, unlocking or quitting.
     update_checking: bool,
-    update_release: Option<beaucold::updates::Release>,
+    update_release: Option<sauron::updates::Release>,
     /// Decoded hero banner image for `update_release`, cached with rounded top corners.
     update_banner: Option<iced::widget::image::Handle>,
     /// Show the update popup once nothing else is on screen.
@@ -151,7 +153,7 @@ pub struct App {
     /// The camera or microphone is in use right now (by anyone).
     camera_in_use: bool,
     microphone_in_use: bool,
-    /// The camera turned on only for BeauCold's own face check: no alert,
+    /// The camera turned on only for Sauron's own face check: no alert,
     /// and no "turned off" either.
     own_camera_use: bool,
     /// Programs that just set off a screenshot alert, so the running-program
@@ -182,7 +184,7 @@ pub struct App {
     /// Unseen alerts per area: remote access, suspicious actions, camera
     /// and screen.
     review: [u32; 3],
-    /// Where a running update is (`beaucold::updates::DOWNLOADING`…).
+    /// Where a running update is (`sauron::updates::DOWNLOADING`…).
     update_stage: std::sync::Arc<std::sync::atomic::AtomicU8>,
     /// Alerts per area today, and when the last one was.
     areas: [AreaStats; 3],
@@ -203,7 +205,6 @@ pub struct App {
     segment_moved: Option<(&'static str, usize, Instant)>,
     last_title_press: Option<Instant>,
     traffic_hover: bool,
-    resizing: bool,
     window_size: Size,
     /// What the person typed to confirm erasing the vault.
     erase_confirm: String,
@@ -269,8 +270,8 @@ impl App {
             .map(|path| format!("Using {}", path.display()))
             .unwrap_or_else(|e| e);
         let share = update::share::ShareState::new(&p.home_dir, &c);
-        let logtime = update::logtime::LogTimeState::new(&p.data_dir);
-        let show_welcome = !cfg!(test) && !c.welcome_seen;
+        let logtime = update::logtime::LogTimeState::new(&p.data_dir, c.week_start);
+        let show_welcome = !cfg!(test) && !c.beta_intro_seen;
         let mut app = Self {
             update_status: String::new(),
             update_busy: false,
@@ -316,7 +317,7 @@ impl App {
             session_generation: 0,
             sessions_unavailable: false,
             recent_logins: Vec::new(),
-            user_name: beaucold::logins::own_user(),
+            user_name: sauron::logins::own_user(),
             detailed_log: None,
             log_queue: Vec::new(),
             log_dropped: None,
@@ -365,7 +366,6 @@ impl App {
             segment_moved: None,
             last_title_press: None,
             traffic_hover: false,
-            resizing: false,
             window_size: Size::new(980., 640.),
             erase_confirm: String::new(),
             no_backup_asked: false,
@@ -398,18 +398,31 @@ impl App {
             && app.modal.is_none()
         {
             app.focused = false;
-            on_window(move |id| iced::window::minimize(id, true))
+            hide_window()
         } else {
             Task::none()
         };
         let check = Task::perform(async {}, |_| Msg::AutoCheckUpdates);
         let remind = Task::perform(async {}, |_| Msg::BackupReminder);
         app.sync_launchers();
+        // Released builds join the desktop: GNOME's app list, start at
+        // login and, once, the dock favourites. Local builds never do.
+        if !cfg!(test) && sauron::updates::is_released() {
+            let pin = !app.c.favorite_added;
+            if pin {
+                app.c.favorite_added = true;
+                app.save();
+            }
+            let (home, at_login) = (app.p.home_dir.clone(), app.c.start_at_login);
+            let _ = std::thread::Builder::new()
+                .name(sauron::THREAD_NAME.into())
+                .spawn(move || sauron::desktop::integrate(&home, at_login, pin));
+        }
         // Started by a browser's app menu entry with nothing running yet.
-        let pending = match std::env::var("BEAUCOLD_OPEN_BROWSER") {
+        let pending = match std::env::var("SAURON_OPEN_BROWSER") {
             Ok(request) => {
-                std::env::remove_var("BEAUCOLD_OPEN_BROWSER");
-                match beaucold::instance::decode_browser(&request) {
+                std::env::remove_var("SAURON_OPEN_BROWSER");
+                match sauron::instance::decode_browser(&request) {
                     Some((id, args)) => Task::perform(async {}, move |_| {
                         Msg::OpenBrowser(id.clone(), args.clone())
                     }),
@@ -424,11 +437,11 @@ impl App {
         let paths = app.p.clone();
         let secure_job = move || vault::face::secure_legacy_profile(&paths);
         // Debug builds only: open the browser setup at a step, for recording
-        // its animations (BEAUCOLD_PREVIEW=vault|browsers|choose|working|done).
+        // its animations (SAURON_PREVIEW=vault|browsers|choose|working|done).
         #[allow(unused_mut)]
         let mut preview = Task::none();
         #[cfg(debug_assertions)]
-        if let Ok(step) = std::env::var("BEAUCOLD_PREVIEW") {
+        if let Ok(step) = std::env::var("SAURON_PREVIEW") {
             let step = match step.as_str() {
                 "browsers" => Guide::Browsers,
                 "choose" => Guide::Choose,
@@ -441,7 +454,7 @@ impl App {
             app.modal = Some(Modal::BrowserSetup(step));
         }
         // Plain-text copies of the detailed log left by a crash.
-        beaucold::vault::log::remove_exports();
+        sauron::vault::log::remove_exports();
         let secure = Task::perform(
             off_runtime_result("face profile", secure_job),
             Msg::ProfileSecured,
@@ -455,15 +468,15 @@ impl App {
         )
     }
     pub fn title(&self) -> String {
-        "BeauCold".into()
+        "Sauron".into()
     }
     pub fn theme(&self) -> Theme {
         let k = Colors::new(self.appearance());
         Theme::custom(
             if k.dark {
-                "BeauCold dark"
+                "Sauron dark"
             } else {
-                "BeauCold light"
+                "Sauron light"
             },
             theme::Palette {
                 background: k.window,
@@ -488,7 +501,7 @@ async fn off_runtime<T: Send + 'static>(
 ) -> Result<T, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
-        .name(beaucold::THREAD_NAME.into())
+        .name(sauron::THREAD_NAME.into())
         .spawn(move || {
             let _ = tx.send(f());
         })

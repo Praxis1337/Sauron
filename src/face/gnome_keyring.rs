@@ -18,8 +18,10 @@ use std::collections::HashMap;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zeroize::Zeroizing;
 
-/// The label BeauCold's keyring is found by.
-pub const LABEL: &str = "BeauCold";
+/// The label Sauron's keyring is found by (plus the pre-rename BeauCold label
+/// so existing enrolled keyrings keep opening without re-enrollment).
+pub const LABEL: &str = "Sauron";
+pub const LEGACY_LABEL: &str = "BeauCold";
 const ALGORITHM: &str = "dh-ietf1024-sha256-aes128-cbc-pkcs7";
 const GNOME: &str = "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface";
 
@@ -156,9 +158,9 @@ impl Session {
 }
 
 /// The keyring service has no GNOME interface; use the default keyring.
-pub const UNSUPPORTED: &str = "This keyring can't hold a separately locked BeauCold keyring.";
+pub const UNSUPPORTED: &str = "This keyring can't hold a separately locked Sauron keyring.";
 
-/// Create BeauCold's keyring, protected by `password`. It starts unlocked.
+/// Create Sauron's keyring, protected by `password`. It starts unlocked.
 pub async fn create(password: &str) -> Result<OwnedObjectPath, String> {
     let session = Session::open().await?;
     let properties = HashMap::from([(
@@ -174,7 +176,7 @@ pub async fn create(password: &str) -> Result<OwnedObjectPath, String> {
     reply.body().deserialize().map_err(|e| e.to_string())
 }
 
-/// Unlock BeauCold's keyring with its password, without asking the person.
+/// Unlock Sauron's keyring with its password, without asking the person.
 pub async fn unlock(collection: &OwnedObjectPath, password: &str) -> Result<(), String> {
     let session = Session::open().await?;
     session
@@ -188,7 +190,7 @@ pub async fn unlock(collection: &OwnedObjectPath, password: &str) -> Result<(), 
             if e == UNSUPPORTED {
                 e
             } else {
-                format!("BeauCold's keyring didn't open ({e}).")
+                format!("Sauron's keyring didn't open ({e}).")
             }
         })
 }

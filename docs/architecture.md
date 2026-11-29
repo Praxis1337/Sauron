@@ -2,7 +2,7 @@
 
 > Back to [Documentation Index](README.md)
 
-BeauCold is structured as a **library crate (`beaucold`)** containing all core security, monitoring, encryption, and storage logic, paired with a **binary crate (`src/main.rs`)** that drives the desktop GUI (built with `iced 0.14`), always-on-top alert popups, and browser launcher shim.
+Sauron is structured as a **library crate (`sauron`)** containing all core security, monitoring, encryption, and storage logic, paired with a **binary crate (`src/main.rs`)** that drives the desktop GUI (built with `iced 0.14`), always-on-top alert popups, and browser launcher shim.
 
 ---
 
@@ -10,8 +10,8 @@ BeauCold is structured as a **library crate (`beaucold`)** containing all core s
 
 At startup, [`src/main.rs`](../src/main.rs) disables core dumps and `ptrace` attachment via `prctl(PR_SET_DUMPABLE, 0)` so folder passwords in memory cannot be read by other processes of the same user. It then dispatches into one of four modes:
 
-1. **Protected browser launcher (`beaucold --browser <id> [args...]`)** — Checks if the browser's encrypted profile is already unlocked; if so, launches the browser directly. If locked, asks the running BeauCold instance to unlock and open it (or starts BeauCold if not running).
-2. **Alert popup helper (`beaucold --alert <mode> [button]`)** — Runs a lightweight, always-on-top alert window ([`src/popup.rs`](../src/popup.rs)) spawned by the main GUI so alerts appear above full-screen or unfocused windows.
+1. **Protected browser launcher (`sauron --browser <id> [args...]`)** — Checks if the browser's encrypted profile is already unlocked; if so, launches the browser directly. If locked, asks the running Sauron instance to unlock and open it (or starts Sauron if not running).
+2. **Alert popup helper (`sauron --alert <mode> [button]`)** — Runs a lightweight, always-on-top alert window ([`src/popup.rs`](../src/popup.rs)) spawned by the main GUI so alerts appear above full-screen or unfocused windows.
 3. **Version output (`-v` / `--version`)** — Prints version and build metadata via [`src/cli.rs`](../src/cli.rs).
 4. **Main GUI (`run_gui`)** — Claims the single-instance lock ([`src/instance.rs`](../src/instance.rs)), resolves and migrates paths ([`src/config/paths.rs`](../src/config/paths.rs)), registers the desktop icon ([`src/desktop.rs`](../src/desktop.rs)), loads configuration ([`src/config/mod.rs`](../src/config/mod.rs)), and launches the transparent, borderless Iced window.
 
@@ -60,11 +60,11 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
 
 ## 3. Configuration & Desktop Integration
 
-Configuration is persisted atomically in `~/.config/beaucold/settings.ini` (migrated automatically from legacy `~/.config/screenguard` when no vault is currently mounted):
+Configuration is persisted atomically in `~/.config/sauron/settings.ini` (migrated automatically from legacy `~/.config/screenguard` when no vault is currently mounted):
 
 - **Hardened storage** — Refuses symlinks on both the directory and file, enforces `0700` directory and `0600` file permissions, and writes atomically via temp file + rename.
 - **Fallback recovery** — `Config::load_with_fallback` preserves valid keys and reports warnings if individual values are corrupted.
-- **Single-instance IPC** — [`src/instance.rs`](../src/instance.rs) uses a per-user Unix domain socket so launching BeauCold a second time raises the existing window or forwards `--browser` unlock requests.
+- **Single-instance IPC** — [`src/instance.rs`](../src/instance.rs) uses a per-user Unix domain socket so launching Sauron a second time raises the existing window or forwards `--browser` unlock requests.
 - **External tool isolation** — [`src/tools.rs`](../src/tools.rs) launches external binaries with a fixed `PATH` and sanitized environment, and enforces download size limits.
 
 ---
@@ -77,7 +77,7 @@ Configuration is persisted atomically in `~/.config/beaucold/settings.ini` (migr
 | [`src/lib.rs`](../src/lib.rs) | Library crate root and `THREAD_NAME` constant |
 | [`src/cli.rs`](../src/cli.rs) | CLI argument parser (`--gui`, `--settings`, `--version`) |
 | [`src/config/mod.rs`](../src/config/mod.rs) | `Config`, `ConfigError`, presets, custom port rules, load/save |
-| [`src/config/paths.rs`](../src/config/paths.rs) | `AppPaths` resolution and legacy `screenguard` → `beaucold` folder migration |
+| [`src/config/paths.rs`](../src/config/paths.rs) | `AppPaths` resolution and legacy `screenguard` → `sauron` folder migration |
 | [`src/config/types.rs`](../src/config/types.rs) | `ThemeMode`, `Accent`, `SecurityPreset`, `DEFAULT_VNC_LOG` |
 | [`src/config/storage.rs`](../src/config/storage.rs) | Symlink-safe directory/file checks and INI field parsers |
 | [`src/config/tests.rs`](../src/config/tests.rs) | Config unit tests |

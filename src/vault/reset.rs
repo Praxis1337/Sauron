@@ -2,7 +2,7 @@
 //! encrypted storage when the password is lost.
 use super::*;
 
-/// Every gocryptfs view BeauCold mounted for this account (source tagged
+/// Every gocryptfs view Sauron mounted for this account (source tagged
 /// `sg-…`): (mount point, tag).
 fn our_mounts() -> Result<Vec<(PathBuf, String)>> {
     let table = fs::read_to_string("/proc/self/mountinfo").map_err(err)?;
@@ -145,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_only_beaucold_gocryptfs_mounts() {
+    fn finds_only_sauron_gocryptfs_mounts() {
         let table = "\
 36 25 0:31 / /home/u/Private rw - fuse.gocryptfs sg-ab12 rw,user_id=1000,group_id=1000
 37 25 0:32 / /home/u/My\\040Files rw - fuse.gocryptfs sg-cd34 rw,user_id=1000,group_id=1000

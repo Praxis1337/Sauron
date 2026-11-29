@@ -11,11 +11,11 @@ use crate::{
     icons::{icon, Icon},
     theme::{alpha, bar_paint, boxed, button_paint, fill, pad, rail, Btn, Colors},
 };
-use beaucold::share::{format_bytes, format_eta, TransferDirection, TransferState};
 use iced::{
     widget::{button, column, container, progress_bar, row, scrollable, Column, Space},
     Alignment, Color, Length,
 };
+use sauron::share::{format_bytes, format_eta, TransferDirection, TransferState};
 
 impl App {
     pub(super) fn share_transfers_card(&self, k: Colors) -> El<'_> {

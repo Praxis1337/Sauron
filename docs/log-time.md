@@ -2,7 +2,7 @@
 
 > Back to [Documentation Index](README.md)
 
-Log Time tracks how long you are actively logged into campus workstations while cutting out intervals when your screen is locked, displaying **Today**, **This week** (with daily average and `Mon`–`Sun` bars), **This month**, and a segmented **Today** timeline (`In use` vs striped `Locked`), while keeping a clean on-disk `events.log` at `~/.local/share/beaucold/logtime/events.log` for calibration with school Intra numbers.
+Log Time tracks how long you are actively logged into campus workstations while cutting out intervals when your screen is locked, displaying **Today**, **This week** (with daily average and `Mon`–`Sun` bars), **This month**, and a segmented **Today** timeline (`In use` vs striped `Locked`), while keeping a clean on-disk `events.log` at `~/.local/share/sauron/logtime/events.log` for calibration with school Intra numbers.
 
 ---
 
@@ -11,12 +11,12 @@ Log Time tracks how long you are actively logged into campus workstations while 
 [`src/logtime/seat.rs`](../src/logtime/seat.rs) probes the active session using a layered priority order:
 
 1. **Session start (`login_at`)**:
-   - Queries `loginctl show-session <id> -p TimestampMonotonic` for the active local graphical session matching `getuid()` (`Remote=no`) and converts boot-monotonic microseconds to Unix epoch seconds via `clock_gettime(CLOCK_MONOTONIC)` — capturing the **exact login second** even if BeauCold started mid-session, with zero locale/date-parsing fragility.
-   - Falls back to `/var/log/wtmp` (`USER_PROCESS` on `:0`) or BeauCold's startup timestamp.
+   - Queries `loginctl show-session <id> -p TimestampMonotonic` for the active local graphical session matching `getuid()` (`Remote=no`) and converts boot-monotonic microseconds to Unix epoch seconds via `clock_gettime(CLOCK_MONOTONIC)` — capturing the **exact login second** even if Sauron started mid-session, with zero locale/date-parsing fragility.
+   - Falls back to `/var/log/wtmp` (`USER_PROCESS` on `:0`) or Sauron's startup timestamp.
 2. **Screen lock intervals (`locks`)**:
-   - **Tier 1 — Campus `42-lock` (`/run/42-lock/seat0.json`)**: Watched via `inotify` (`IN_CLOSE_WRITE | IN_MOVED_TO`) in [`src/logtime/watcher.rs`](../src/logtime/watcher.rs) plus a 2-second poll. Reads `"locked"` and the exact `"intervals": [[start, end], ...]` recorded by the campus lock supervisor so BeauCold's lock/unlock cuts match the post's supervisor to the second.
+   - **Tier 1 — Campus `42-lock` (`/run/42-lock/seat0.json`)**: Watched via `inotify` (`IN_CLOSE_WRITE | IN_MOVED_TO`) in [`src/logtime/watcher.rs`](../src/logtime/watcher.rs) plus a 2-second poll. Reads `"locked"` and the exact `"intervals": [[start, end], ...]` recorded by the campus lock supervisor so Sauron's lock/unlock cuts match the post's supervisor to the second.
    - **Tier 2 — Standard Linux (`LogindDbus`)**: Falls back automatically to `systemd-logind` (`LockedHint`) and `org.gnome.ScreenSaver.GetActive` over D-Bus on non-campus Linux desktops.
-   - **Tier 3 — Independent Heartbeat ("Plan B")**: Tracks active intervals purely from periodic heartbeats while BeauCold is running if neither `42-lock` nor `logind` is present.
+   - **Tier 3 — Independent Heartbeat ("Plan B")**: Tracks active intervals purely from periodic heartbeats while Sauron is running if neither `42-lock` nor `logind` is present.
 
 ---
 
@@ -31,19 +31,19 @@ On 42/1337 clusters, `$HOME` is an iSCSI XFS disk mounted on one workstation at 
 | **Walked away locked on Post A → Force-login on Post B** | `switch_while_locked` | Instant `fsync` on `LOCK` already recorded `[lock_start, None]` in `$HOME`; Post B closes Post A at `min(now, lock_start + 42m)`. Active time stopped at `lock_start` (exact to the second). |
 | **Power loss / Force-login on Post B while Post A was unlocked** | `switch_while_active` | Closed at Post A's last 20-second `fsync`'d `last_seen_at` checkpoint (bounded by `now`, within ≤ 20s). |
 
-> **Plan B Fallback Note:** If campus supervisor files ever change or cause discrepancies during testing, BeauCold can also run in pure **Plan B (always-on 1-minute heartbeat mode)** using the exact same `open/<host>-<session>.tsv` checkpoint and interval union engine, completely independent of school scripts.
+> **Plan B Fallback Note:** If campus supervisor files ever change or cause discrepancies during testing, Sauron can also run in pure **Plan B (always-on 1-minute heartbeat mode)** using the exact same `open/<host>-<session>.tsv` checkpoint and interval union engine, completely independent of school scripts.
 
 ---
 
 ## 3. Interval Math & School Calibration (`src/logtime/calc.rs`)
 
-All storage in `~/.local/share/beaucold/logtime/` (`0700`, symlink-safe) preserves **raw session and lock intervals** (`sessions/YYYY-MM.tsv` + `open/<host>-<session>.tsv` + human-readable `events.log`):
+All storage in `~/.local/share/sauron/logtime/` (`0700`, symlink-safe) preserves **raw session and lock intervals** (`sessions/YYYY-MM.tsv` + `open/<host>-<session>.tsv` + human-readable `events.log`):
 
 - **Midnight splitting**: Overnight sessions split cleanly across local `00:00:00` boundaries.
 - **Overlap union**: Active intervals from multiple posts are merged (`union`) so overlapping seconds during a post switch are never double-counted.
-- **Configurable week start & untracked past days**: Because weekly logtime windows vary per student (`Sun`–`Sat`, `Mon`–`Sun`, etc.), `Config::week_start` (`settings.ini` `week_start=mon..sun`) lets the user pick any weekday as the start of their week right from the `THIS WEEK` card. Past days in the current week where BeauCold had no recorded session (because the app wasn't active yet) are highlighted in a distinct amber outline (`DayStatus::Untracked`) rather than looking like future days, and are excluded from the daily average denominator.
+- **Configurable week start & untracked past days**: Because weekly logtime windows vary per student (`Sun`–`Sat`, `Mon`–`Sun`, etc.), `Config::week_start` (`settings.ini` `week_start=mon..sun`) lets the user pick any weekday as the start of their week right from the `THIS WEEK` card. Past days in the current week where Sauron had no recorded session (because the app wasn't active yet) are highlighted in a distinct amber outline (`DayStatus::Untracked`) rather than looking like future days, and are excluded from the daily average denominator.
 - **School Intra calibration**:
-  - `~/.local/share/beaucold/logtime/events.log` records every `LOGIN`, `LOCK`, `UNLOCK`, and `LOGOUT` on disk with ISO-8601 local timestamps, workstation hostname (`c2r9p5`), `LogoutKind`, and `active` / `locked` / `gross` durations, keeping the UI clean while preserving full auditability.
+  - `~/.local/share/sauron/logtime/events.log` records every `LOGIN`, `LOCK`, `UNLOCK`, and `LOGOUT` on disk with ISO-8601 local timestamps, workstation hostname (`c2r9p5`), `LogoutKind`, and `active` / `locked` / `gross` durations, keeping the UI clean while preserving full auditability.
 
 ---
 

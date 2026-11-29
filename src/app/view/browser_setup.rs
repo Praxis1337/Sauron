@@ -15,11 +15,6 @@ use crate::{
         Colors,
     },
 };
-use beaucold::{
-    cli::Tab,
-    config::{SecurityPreset, ThemeMode},
-    vault::{self, Mode},
-};
 use iced::{
     alignment,
     font::Weight,
@@ -29,6 +24,11 @@ use iced::{
         text_input, Column, Row, Space,
     },
     Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+};
+use sauron::{
+    cli::Tab,
+    config::{SecurityPreset, ThemeMode},
+    vault::{self, Mode},
 };
 use std::{path::Path, path::PathBuf, time::Instant};
 
@@ -134,7 +134,7 @@ impl App {
         let disk = self
             .p
             .local_disk
-            .join("beaucold-backups")
+            .join("sauron-backups")
             .display()
             .to_string();
         match step {
@@ -152,7 +152,7 @@ impl App {
                     .push(story(story::Scene::Browser))
                     .push(strong("Why protect your browser", 14, k.text))
                     .push(fact(Icon::Key, "What's inside", "Your saved passwords, logged-in sessions (cookies), history and autofill all live in the browser's profile folder. Whoever copies it can be you on every site.".into()))
-                    .push(fact(Icon::World, "Using it", "Open the browser as usual. If its profile is locked, BeauCold asks for your password or face first, then opens it. When you close the browser, its profile locks again and its cache is cleared.".into()))
+                    .push(fact(Icon::World, "Using it", "Open the browser as usual. If its profile is locked, Sauron asks for your password or face first, then opens it. When you close the browser, its profile locks again and its cache is cleared.".into()))
                     .push(fact(Icon::Trash, "Caches stay out", "Cached pages are left out of the encrypted copy (the browser rebuilds them), which keeps it small and fast, and they're deleted every time it locks.".into()))
                     .push(row![fill_w(), back, next("Next", true)].spacing(8));
             }
@@ -335,7 +335,7 @@ impl App {
                     .guide_open
                     .iter()
                     .filter_map(|(id, _)| {
-                        beaucold::browsers::BROWSERS
+                        sauron::browsers::BROWSERS
                             .iter()
                             .find(|b| b.id == *id)
                             .map(|b| b.name)
@@ -351,7 +351,7 @@ impl App {
                     Some(Ok(vault::SpacePlan::BackupAfter)) => (
                         Icon::Download,
                         "There's room for everything",
-                        format!("{names} will be encrypted in your home folder. The unencrypted original then moves to this computer's local disk as a backup, in {disk}. That backup is only on this computer, the school may clear it, and administrators can read it: upload it somewhere safe, then delete it. BeauCold reminds you until you do."),
+                        format!("{names} will be encrypted in your home folder. The unencrypted original then moves to this computer's local disk as a backup, in {disk}. That backup is only on this computer, the school may clear it, and administrators can read it: upload it somewhere safe, then delete it. Sauron reminds you until you do."),
                         true,
                     ),
                     Some(Ok(vault::SpacePlan::MoveFirst)) => (
@@ -434,7 +434,7 @@ impl App {
                 body = body
                     .push(story(story::Scene::Done))
                     .push(strong(format!("{names} protected"), 14, k.text))
-                    .push(fact(Icon::World, "Open them as usual", "From the dock, the app menu or a link. When a protected browser's data is locked, BeauCold asks for your password or face first.".into()))
+                    .push(fact(Icon::World, "Open them as usual", "From the dock, the app menu or a link. When a protected browser's data is locked, Sauron asks for your password or face first.".into()))
                     .push(fact(Icon::Lock, "Closing locks them", "When you close the browser, its data locks again and its cache is cleared.".into()));
                 for note in &self.guide_notes {
                     body = body.push(fact(Icon::AlertCircle, "Your backup", note.clone()));

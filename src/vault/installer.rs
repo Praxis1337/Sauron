@@ -1,7 +1,7 @@
 //! Find gocryptfs, and install the pinned, verified official release for this account.
 use super::*;
 
-/// Minimum gocryptfs version BeauCold recommends (`-passfile /dev/stdin`,
+/// Minimum gocryptfs version Sauron recommends (`-passfile /dev/stdin`,
 /// `-fsname`, `-passwd`, and modern crypto defaults). Older copies are offered
 /// the pinned release.
 pub const MIN_VERSION: (u32, u32, u32) = (1, 8, 0);
@@ -113,7 +113,7 @@ pub fn executable(p: &AppPaths) -> Result<PathBuf> {
     }
 }
 
-/// The gocryptfs release BeauCold installs: the official static build, whose
+/// The gocryptfs release Sauron installs: the official static build, whose
 /// tarball's GPG signature was checked before it was pinned in
 /// `assets/gocryptfs.tsv`. The executable inside is pinned too.
 pub const PINNED: GocryptfsVersion = GocryptfsVersion {
@@ -137,11 +137,11 @@ pub fn install_gocryptfs(p: &AppPaths) -> Result<String> {
     let spec = crate::face::models::parse_list(LIST, "tools")
         .into_iter()
         .next()
-        .ok_or("BeauCold has no gocryptfs release pinned")?;
+        .ok_or("Sauron has no gocryptfs release pinned")?;
     check_tree(p, true)?;
     let bin = bin_dir(p);
     let work = Temp::new(&bin)?;
-    // Downloaded from BeauCold's mirror or the official release, and accepted
+    // Downloaded from Sauron's mirror or the official release, and accepted
     // only if it is byte for byte the pinned tarball.
     crate::face::models::obtain_with(&work.0, &spec, crate::face::models::curl)?;
     let staged = work.0.join("gocryptfs");
@@ -255,7 +255,7 @@ fn offered(installed: Option<GocryptfsVersion>) -> Option<GocryptfsVersion> {
 }
 
 /// Check whether `gocryptfs` is installed, what version it is, and whether it
-/// is outdated or older than the release BeauCold can install.
+/// is outdated or older than the release Sauron can install.
 pub fn check_gocryptfs(p: &AppPaths) -> GocryptfsStatus {
     let path = match executable(p) {
         Ok(path) => path,

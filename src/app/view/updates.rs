@@ -15,11 +15,6 @@ use crate::{
         Colors,
     },
 };
-use beaucold::{
-    cli::Tab,
-    config::{SecurityPreset, ThemeMode},
-    vault::{self, Mode},
-};
 use iced::{
     alignment,
     font::Weight,
@@ -29,6 +24,11 @@ use iced::{
         text_input, Column, Row, Space,
     },
     Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+};
+use sauron::{
+    cli::Tab,
+    config::{SecurityPreset, ThemeMode},
+    vault::{self, Mode},
 };
 use std::{path::Path, path::PathBuf, time::Instant};
 
@@ -108,7 +108,7 @@ impl App {
     /// The update dialog without a release in hand: checking, up to date,
     /// or a check that failed.
     pub(super) fn update_check_sheet(&self, k: Colors) -> El<'_> {
-        let installed = beaucold::updates::installed();
+        let installed = sauron::updates::installed();
         let ring = |glyph: Icon, color: Color| -> El<'_> {
             container(icon(glyph, 28).color(color))
                 .width(64)
@@ -143,7 +143,7 @@ impl App {
             (
                 ring(Icon::Check, k.success),
                 "You're up to date.".into(),
-                format!("BeauCold {installed} is the newest version."),
+                format!("Sauron {installed} is the newest version."),
             )
         } else if failed {
             (
@@ -155,7 +155,7 @@ impl App {
             (
                 ring(Icon::Download, k.accent),
                 "Software update".into(),
-                format!("You have BeauCold {installed}."),
+                format!("You have Sauron {installed}."),
             )
         };
         let mut content = column![top, serif(title), centred(detail)]
@@ -213,7 +213,7 @@ impl App {
         let Some(release) = self.update_release.as_ref() else {
             return self.update_check_sheet(k);
         };
-        let installed = beaucold::updates::installed();
+        let installed = sauron::updates::installed();
         if self.update_busy {
             return self.update_progress(k, &release.version);
         }
@@ -313,7 +313,7 @@ impl App {
         column![
             self.update_hero(
                 "New version".into(),
-                format!("BeauCold {}", release.version),
+                format!("Sauron {}", release.version),
                 150.,
                 true,
             ),
@@ -324,7 +324,7 @@ impl App {
 
     /// The install's steps, the current one lit and moving.
     pub(super) fn update_progress(&self, k: Colors, version: &str) -> El<'_> {
-        use beaucold::updates::{INSTALLING, RESTARTING};
+        use sauron::updates::{INSTALLING, RESTARTING};
         let stage = self.update_stage.load(std::sync::atomic::Ordering::Relaxed);
         // Downloading checks the signature at its end, so both light together.
         let current = match stage {
@@ -336,7 +336,7 @@ impl App {
             "Downloading",
             "Signature checked",
             "Installing",
-            "Restarting BeauCold",
+            "Restarting Sauron",
         ];
         let mut steps = Column::new().spacing(4);
         for (i, name) in names.into_iter().enumerate() {
@@ -393,7 +393,7 @@ impl App {
                 column![
                     steps,
                     label(
-                        "Your folders stay as they are. BeauCold restarts by itself when it's done.",
+                        "Your folders stay as they are. Sauron restarts by itself when it's done.",
                         12,
                         k.secondary
                     ),

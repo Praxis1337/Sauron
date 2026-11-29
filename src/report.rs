@@ -1,4 +1,4 @@
-//! A text file with what a bug report needs: the BeauCold version, the
+//! A text file with what a bug report needs: the Sauron version, the
 //! system and desktop, which detectors work, the settings, and recent app
 //! activity. Never passwords, face data, keyring secrets or the detailed log.
 use crate::config::AppPaths;
@@ -92,7 +92,7 @@ fn env(name: &str) -> String {
 pub fn text(p: &AppPaths, status: &[String]) -> String {
     let mut out = String::new();
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S %z");
-    out.push_str(&format!("BeauCold bug report, {now}\n\n"));
+    out.push_str(&format!("Sauron bug report, {now}\n\n"));
     out.push_str("Check this file before you share it: the activity section lists\n");
     out.push_str("events from your post (program names, addresses, folder paths).\n\n");
     out.push_str("== Version\n");
@@ -118,7 +118,7 @@ pub fn text(p: &AppPaths, status: &[String]) -> String {
     out.push_str("== Settings\n");
     out.push_str(&tail(&p.settings_file, usize::MAX, 256 * 1024));
     out.push('\n');
-    out.push_str("== Activity (everything BeauCold recorded, oldest first)\n");
+    out.push_str("== Activity (everything Sauron recorded, oldest first)\n");
     for older in [p.audit_log.with_extension("log.1"), p.audit_log.clone()] {
         if older.exists() {
             out.push_str(&tail(&older, usize::MAX, ACTIVITY_BYTES));
@@ -131,7 +131,7 @@ pub fn text(p: &AppPaths, status: &[String]) -> String {
 /// where it is.
 pub fn save(p: &AppPaths, status: &[String]) -> Result<PathBuf, String> {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let path = downloads(&p.home_dir).join(format!("beaucold-bug-report-{stamp}.txt"));
+    let path = downloads(&p.home_dir).join(format!("sauron-bug-report-{stamp}.txt"));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)

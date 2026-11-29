@@ -1,6 +1,6 @@
-//! The welcome animation shown after an update: soft warm washes drifting
-//! over warm charcoal, drawn live (the same picture as
-//! design/welcome/render.py, without a video file).
+//! The beta intro shown once: soft warm washes drifting over warm charcoal,
+//! drawn live (the same picture as design/welcome/render.py, without a
+//! video file), with the story of Sauron told step by step on top.
 
 use iced::widget::image::Handle;
 use std::time::Instant;
@@ -14,6 +14,27 @@ pub struct Welcome {
     pub snapping: bool,
     /// The window as it was when Get started was pressed, sharp and blurred.
     pub snapshot: Option<(Handle, Handle)>,
+    /// The intro step on screen (`0` ..= [`LAST_STEP`]), the one just left,
+    /// and when the move happened. Steps only change on Next or Back.
+    pub step: u8,
+    pub prev: Option<u8>,
+    pub step_at: Instant,
+}
+
+/// The beta intro's steps: 0 beta, 1 community, 2–5 the four tools, 6 the
+/// closing invite.
+pub const LAST_STEP: u8 = 6;
+
+impl Welcome {
+    /// Move to `step`, so the one on screen fades out and the new one in.
+    pub fn go(&mut self, step: u8) {
+        let step = step.min(LAST_STEP);
+        if step != self.step {
+            self.prev = Some(self.step);
+            self.step = step;
+            self.step_at = Instant::now();
+        }
+    }
 }
 
 impl Welcome {
@@ -23,6 +44,9 @@ impl Welcome {
             leaving: None,
             snapping: false,
             snapshot: None,
+            step: 0,
+            prev: None,
+            step_at: Instant::now(),
         }
     }
 }

@@ -4,13 +4,13 @@ use super::super::{
     running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
     PhoneStep, Setup, Switch, UnlockHow,
 };
-use beaucold::{
+use iced::Task;
+use sauron::{
     cli::Tab,
     config::ThemeMode,
     procs::Sharer,
     vault::{self, Mode, VaultOutcome},
 };
-use iced::Task;
 use std::{
     collections::BTreeSet,
     path::PathBuf,
@@ -79,7 +79,7 @@ impl App {
                     Ok((credential, salt)) => {
                         self.error.clear();
                         self.start_phone(
-                            beaucold::phone::Job::Secret { credential, salt },
+                            sauron::phone::Job::Secret { credential, salt },
                             Some(fill),
                             salt,
                         );
@@ -91,10 +91,10 @@ impl App {
                 let Some(run) = self.phone.as_mut().filter(|r| r.id == id) else {
                     return Task::none();
                 };
-                use beaucold::phone::{Event, Stage};
+                use sauron::phone::{Event, Stage};
                 match event {
                     Event::Qr(text) => {
-                        run.qr = beaucold::phone::qr_modules(&text);
+                        run.qr = sauron::phone::qr_modules(&text);
                         if run.stage == Stage::Preparing {
                             run.stage = Stage::Qr;
                         }
@@ -186,7 +186,7 @@ impl App {
                 self.phone_enrolled = vault::phone::enrolled(&self.p);
                 match result {
                     Ok(()) => {
-                        let note = "Phone unlock is off. Also delete the BeauCold passkey from your phone's passwords.".to_string();
+                        let note = "Phone unlock is off. Also delete the Sauron passkey from your phone's passwords.".to_string();
                         self.log("phone_unlock", &note);
                         self.notice = note;
                         self.next();

@@ -15,11 +15,6 @@ use crate::{
         Colors,
     },
 };
-use beaucold::{
-    cli::Tab,
-    config::{SecurityPreset, ThemeMode},
-    vault::{self, Mode},
-};
 use iced::{
     alignment,
     font::Weight,
@@ -29,6 +24,11 @@ use iced::{
         text_input, Column, Row, Space,
     },
     Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+};
+use sauron::{
+    cli::Tab,
+    config::{SecurityPreset, ThemeMode},
+    vault::{self, Mode},
 };
 use std::{path::Path, path::PathBuf, time::Instant};
 
@@ -70,7 +70,7 @@ impl App {
                 setting(
                     k,
                     "Monitoring",
-                    Some("Watch for remote access while BeauCold runs.".into()),
+                    Some("Watch for remote access while Sauron runs.".into()),
                     switch(k, self.c.monitoring, 18, self.flip("Monitoring"), |v| {
                         Msg::Toggle(Switch::Monitoring, v)
                     }),
@@ -105,7 +105,7 @@ impl App {
                     Some(if self.screenshots_unavailable {
                         "Not available on this desktop (needs X11 with RECORD).".into()
                     } else {
-                        "Warn when a program takes a picture of your screen. X11 can't block screenshots, so BeauCold tells you instead.".into()
+                        "Warn when a program takes a picture of your screen. X11 can't block screenshots, so Sauron tells you instead.".into()
                     }),
                     switch(k, self.c.screenshot_alerts, 18, self.flip("Screenshots"), |v| {
                         Msg::Toggle(Switch::Screenshots, v)
@@ -349,7 +349,7 @@ impl App {
                 setting(
                     k,
                     "Detailed log",
-                    Some("Everything BeauCold noticed, in detail. Needs your folder password.".into()),
+                    Some("Everything Sauron noticed, in detail. Needs your folder password.".into()),
                     btn(
                         k,
                         Btn::Push,
@@ -368,18 +368,38 @@ impl App {
                 setting(
                     k,
                     "Logs for a bug report",
-                    Some("Saves BeauCold's version, system details and all its activity to a file in Downloads, and opens it in your text editor.".into()),
+                    Some("Saves Sauron's version, system details and all its activity to a file in Downloads, and opens it in your text editor.".into()),
                     btn(k, Btn::Push, Some(Icon::Download), "Save…", Some(Msg::BugReport)).into(),
                 ),
                 setting(
                     k,
-                    "Quit BeauCold",
-                    Some("Monitoring stops until you open it again.".into()),
+                    "Start at login",
+                    Some(if sauron::updates::is_released() {
+                        "Opens in the background when you log in to a post.".into()
+                    } else {
+                        "Released builds only; this is a local build.".into()
+                    }),
+                    if sauron::updates::is_released() {
+                        switch(
+                            k,
+                            self.c.start_at_login,
+                            18,
+                            self.flip(&format!("{:?}", Switch::StartAtLogin)),
+                            |v| Msg::Toggle(Switch::StartAtLogin, v),
+                        )
+                    } else {
+                        Space::new().width(0).into()
+                    },
+                ),
+                setting(
+                    k,
+                    "Turn off Sauron",
+                    Some("Closing the window keeps Sauron running in the background. Turning it off stops monitoring, Log time and Share until you open it again.".into()),
                     btn(
                         k,
                         Btn::Push,
                         Some(Icon::Power),
-                        "Quit",
+                        "Turn off",
                         (!self.busy).then_some(Msg::Quit),
                     )
                     .into(),
@@ -608,8 +628,8 @@ impl App {
                         solarian_avatar(),
                         "Solarian",
                         "Minister of Foreign Affairs",
-                        "@SolarianDuck · github.com/SolarianDuck",
-                        "https://github.com/SolarianDuck",
+                        "@SolarianDuck · github.com/SolarianStar",
+                        "https://github.com/SolarianStar",
                         true,
                     ),
                 ];
@@ -776,12 +796,12 @@ impl App {
             page_intro(
                 k,
                 "Settings",
-                "How BeauCold watches your post and protects your files.",
+                "How Sauron watches your post and protects your files.",
             ),
             container(nav).padding(pad(14., 0., 0., 0.)),
             Space::new().height(Length::Fill),
             container(label(
-                format!("BeauCold {}", env!("CARGO_PKG_VERSION")),
+                format!("Sauron {}", env!("CARGO_PKG_VERSION")),
                 11,
                 k.secondary
             ))

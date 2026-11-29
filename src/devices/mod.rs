@@ -2,7 +2,7 @@
 //!
 //! A webcam's light is usually wired to the camera, but some cameras let
 //! their firmware control it, and microphones have no light at all. So
-//! BeauCold watches the devices themselves:
+//! Sauron watches the devices themselves:
 //!
 //! - Camera: while a USB camera streams video, its streaming interface
 //!   switches away from alternate setting 0 (no bandwidth) to one that

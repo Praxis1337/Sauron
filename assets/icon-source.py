@@ -1,7 +1,7 @@
-"""BeauCold app icon: Community Orbit, in the Praxis club's ring style.
+"""Sauron app icon: Community Orbit, in the Praxis club's ring style.
 
-Render the 1024 px master: python3 assets/icon-source.py assets/beaucold-app-icon-v4.png
-Then beaucold.png (512 px) and beaucold-128.rgba (raw 128x128 RGBA) are resized from it."""
+Render the 1024 px master: python3 assets/icon-source.py assets/sauron-app-icon-v4.png
+Then sauron.png (512 px) and sauron-128.rgba (raw 128x128 RGBA) are resized from it."""
 import math, sys, random
 from PIL import Image, ImageDraw, ImageFilter
 N, K = 1024, 2          # master size, supersampling

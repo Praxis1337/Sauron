@@ -11,7 +11,6 @@ use crate::{
     layers::clean_canvas,
     theme::{alpha, boxed, button_paint, entry_paint, fill, pad, rail, Btn, Colors},
 };
-use beaucold::share::format_bytes;
 use iced::{
     alignment,
     widget::{
@@ -19,6 +18,7 @@ use iced::{
     },
     Alignment, Color, Length, Point, Rectangle, Renderer, Theme,
 };
+use sauron::share::format_bytes;
 
 /// Dashed rounded card outline for the drop zone.
 struct DashedBorder {
@@ -78,7 +78,7 @@ impl App {
     /// Share on the cluster: dashed drop zone above two equal-height cards
     /// (`POSTS NEARBY` and `TRANSFERS`).
     pub(in crate::app::view) fn share(&self, k: Colors) -> El<'_> {
-        let cluster_tag = beaucold::share::parse_post_coords(&self.share.local_host)
+        let cluster_tag = sauron::share::parse_post_coords(&self.share.local_host)
             .map(|(c, r, p)| format!("C{c} · R{r} · P{p}"))
             .unwrap_or_else(|| "LAN".into());
         let initial = self

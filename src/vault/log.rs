@@ -1,9 +1,9 @@
-//! The detailed log and its key in BeauCold's keyring.
+//! The detailed log and its key in Sauron's keyring.
 use super::*;
 use crate::{face::keyring, manik};
 use zeroize::Zeroize;
 
-/// The private folder the log lives in (`~/.local/share/beaucold`, mode 0700).
+/// The private folder the log lives in (`~/.local/share/sauron`, mode 0700).
 fn folder(p: &AppPaths) -> Result<&Path> {
     let dir = p.data_dir.as_path();
     match fs::DirBuilder::new()
@@ -43,10 +43,10 @@ pub fn open(p: &AppPaths) -> Result<(manik::Writer, Option<String>)> {
     let vault = face::vault_key(p)?;
     let (key, note) = match keyring::read_log_key(vault) {
         // The key is there, so a log was started: with no files left, it
-        // was deleted while BeauCold wasn't running. Say so in the new one.
+        // was deleted while Sauron wasn't running. Say so in the new one.
         Ok(bytes) if !manik::exists(dir) => (
             key_from(&bytes)?,
-            Some("The detailed log was deleted while BeauCold wasn't running: everything recorded before is gone. A new log was started.".to_string()),
+            Some("The detailed log was deleted while Sauron wasn't running: everything recorded before is gone. A new log was started.".to_string()),
         ),
         Ok(bytes) => (key_from(&bytes)?, None),
         Err(e) if e == keyring::NO_LOG_KEY => {
@@ -107,8 +107,8 @@ pub fn show_with_face(p: &AppPaths, audit: Option<&AuditLogger>) -> Result<manik
 }
 
 /// Write the log as plain text, for reading in a text editor, into the
-/// private folder in memory (`$XDG_RUNTIME_DIR/beaucold`, mode 0700), and
-/// return where. [`remove_exports`] deletes it when BeauCold quits.
+/// private folder in memory (`$XDG_RUNTIME_DIR/sauron`, mode 0700), and
+/// return where. [`remove_exports`] deletes it when Sauron quits.
 pub fn export_for_reading(report: &manik::Report) -> Result<PathBuf> {
     let dir = crate::instance::folder()?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");

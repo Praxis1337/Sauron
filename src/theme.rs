@@ -1,9 +1,9 @@
 //! macOS-inspired look: system colors, grouped lists, push buttons and switches.
-use beaucold::config::ThemeMode;
 use iced::{
     widget::{button, container, progress_bar, scrollable, text_input},
     Background, Border, Color, Theme,
 };
+use sauron::config::ThemeMode;
 
 /// Interface font: Apple's SF Pro when it is installed (it can't be bundled),
 /// otherwise the bundled Fira Sans.
@@ -12,7 +12,7 @@ static UI_FAMILY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new()
 pub fn choose_fonts() -> &'static str {
     UI_FAMILY.get_or_init(|| {
         let installed = |family: &str| {
-            beaucold::tools::command("fc-list")
+            sauron::tools::command("fc-list")
                 .args(["-q", family])
                 .status()
                 .is_ok_and(|s| s.success())
@@ -32,7 +32,7 @@ static SERIF_FAMILY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::ne
 pub fn serif_font() -> iced::Font {
     iced::Font::with_name(SERIF_FAMILY.get_or_init(|| {
         for candidate in ["Newsreader", "Source Serif 4", "Liberation Serif"] {
-            let found = beaucold::tools::command("fc-list")
+            let found = sauron::tools::command("fc-list")
                 .args(["-q", candidate])
                 .status()
                 .is_ok_and(|s| s.success());
@@ -96,17 +96,17 @@ pub struct Colors {
 static ACCENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Use `accent` from now on.
-pub fn set_accent(accent: beaucold::config::Accent) {
-    let i = beaucold::config::Accent::ALL
+pub fn set_accent(accent: sauron::config::Accent) {
+    let i = sauron::config::Accent::ALL
         .iter()
         .position(|a| *a == accent)
         .unwrap_or(0);
     ACCENT.store(i as u8, std::sync::atomic::Ordering::Relaxed);
 }
 
-pub fn accent() -> beaucold::config::Accent {
+pub fn accent() -> sauron::config::Accent {
     let i = ACCENT.load(std::sync::atomic::Ordering::Relaxed) as usize;
-    beaucold::config::Accent::ALL
+    sauron::config::Accent::ALL
         .get(i)
         .copied()
         .unwrap_or_default()
@@ -114,8 +114,8 @@ pub fn accent() -> beaucold::config::Accent {
 
 /// An accent's colour for dark and light mode: white text stays readable
 /// on both.
-pub fn accent_colors(accent: beaucold::config::Accent) -> (u32, u32) {
-    use beaucold::config::Accent;
+pub fn accent_colors(accent: sauron::config::Accent) -> (u32, u32) {
+    use sauron::config::Accent;
     match accent {
         Accent::Clay => (0xd97757, 0xc96442),
         Accent::Blue => (0x4a8cf0, 0x2f6fd6),

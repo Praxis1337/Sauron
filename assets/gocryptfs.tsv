@@ -1,5 +1,5 @@
-# The gocryptfs release BeauCold installs. Read by src/vault/installer.rs (built
-# into BeauCold) and by .github/workflows/publish.yml, which mirrors it to R2 at
+# The gocryptfs release Sauron installs. Read by src/vault/installer.rs (built
+# into Sauron) and by .github/workflows/publish.yml, which mirrors it to R2 at
 # tools/<sha256>/<file>. Before pinning, the tarball's GPG signature was checked
 # against the gocryptfs signing key FFF3 E014 44FE D7C3 16A3 545A 895F 5BC1 23A0 2740.
 # Columns, tab-separated: file, SHA-256, size in bytes, origin (official release).

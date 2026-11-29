@@ -14,7 +14,7 @@ pub mod yunet;
 
 /// Load an ONNX model for a fixed input shape. Shapes stored for intermediate
 /// tensors and outputs are dropped: YuNet records them for 640x640, while
-/// BeauCold (like OpenCV) runs it at the camera's own size.
+/// Sauron (like OpenCV) runs it at the camera's own size.
 pub(crate) fn load_model(
     bytes: &[u8],
     shape: [usize; 4],

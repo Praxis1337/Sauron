@@ -4,13 +4,13 @@ use super::super::{
     running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
     PhoneStep, Setup, Switch, UnlockHow,
 };
-use beaucold::{
+use iced::Task;
+use sauron::{
     cli::Tab,
     config::ThemeMode,
     procs::Sharer,
     vault::{self, Mode, VaultOutcome},
 };
-use iced::Task;
 use std::{
     collections::BTreeSet,
     path::PathBuf,
@@ -27,10 +27,7 @@ impl App {
                     Ok((writer, note)) => {
                         self.detailed_log = Some(writer);
                         self.log_status = "Recording.".into();
-                        self.record(
-                            "detailed_log",
-                            "BeauCold started; this run's entries follow.",
-                        );
+                        self.record("detailed_log", "Sauron started; this run's entries follow.");
                         for (kind, detail, when) in std::mem::take(&mut self.log_queue) {
                             self.record_at(&kind, &detail, when);
                         }
@@ -84,7 +81,7 @@ impl App {
                 self.busy = true;
                 return Task::perform(
                     off_runtime_result("detailed log", move || {
-                        beaucold::vault::log::remove_exports();
+                        sauron::vault::log::remove_exports();
                         writer
                             .lock()
                             .map_err(|_| "The detailed log is busy.".to_string())?
@@ -140,9 +137,7 @@ impl App {
                 ];
                 let paths = self.p.clone();
                 return Task::perform(
-                    off_runtime_result("bug report", move || {
-                        beaucold::report::save(&paths, &status)
-                    }),
+                    off_runtime_result("bug report", move || sauron::report::save(&paths, &status)),
                     Msg::BugReportSaved,
                 );
             }
@@ -155,7 +150,7 @@ impl App {
                     // Open it in the text editor, to read and check it.
                     return Task::perform(
                         off_runtime("show bug report", move || {
-                            let _ = beaucold::tools::command("xdg-open").arg(path).status();
+                            let _ = sauron::tools::command("xdg-open").arg(path).status();
                         }),
                         |_| Msg::Frame,
                     );
@@ -168,8 +163,8 @@ impl App {
                 };
                 return Task::perform(
                     off_runtime_result("detailed log", move || {
-                        let path = beaucold::vault::log::export_for_reading(&report)?;
-                        let status = beaucold::tools::command("xdg-open")
+                        let path = sauron::vault::log::export_for_reading(&report)?;
+                        let status = sauron::tools::command("xdg-open")
                             .arg(&path)
                             .status()
                             .map_err(|e| format!("Couldn't open a text editor: {e}"))?;
@@ -207,7 +202,7 @@ impl App {
                 let audit = self.audit.clone();
                 return Task::perform(
                     off_runtime_result("detailed log", move || {
-                        beaucold::vault::log::show_with_face(&paths, Some(&audit))
+                        sauron::vault::log::show_with_face(&paths, Some(&audit))
                     }),
                     Msg::LogShown,
                 );

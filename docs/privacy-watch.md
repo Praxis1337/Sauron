@@ -49,7 +49,7 @@ Three complementary watchers run together under `screenshot_watch`:
 
 When a detector fires:
 1. [`src/app/update/monitoring.rs`](../src/app/update/monitoring.rs) updates per-area statistics (`AreaStats`), logs to both the audit log and the encrypted detailed log, and calls `App::raise`.
-2. [`src/app/helpers.rs`](../src/app/helpers.rs) spawns an always-on-top alert window (`beaucold --alert ...` handled by [`src/popup.rs`](../src/popup.rs)) — one at a time, falling back to an in-app modal sheet if the popup fails — and optionally sends a desktop notification (`notify-send`).
+2. [`src/app/helpers.rs`](../src/app/helpers.rs) spawns an always-on-top alert window (`sauron --alert ...` handled by [`src/popup.rs`](../src/popup.rs)) — one at a time, falling back to an in-app modal sheet if the popup fails — and optionally sends a desktop notification (`notify-send`).
 
 ---
 

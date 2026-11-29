@@ -7,7 +7,7 @@
 //!   cargo run --example face_check -- keyring store|read|forget <vault>   (secret on stdin/stdout)
 //!   cargo run --example face_check -- enroll|verify <face-dir>   (live camera, models in <face-dir>/models)
 //!   cargo run --example face_check -- models <dir>   (download and verify the models only)
-use beaucold::face::{camera, clahe, keyring, normalize, sface, yunet, Gray};
+use sauron::face::{camera, clahe, keyring, normalize, sface, yunet, Gray};
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -88,7 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         ["models", dir] => {
-            let models = beaucold::face::models::load(Path::new(dir))?;
+            let models = sauron::face::models::load(Path::new(dir))?;
             println!(
                 "verified: detector {} bytes, recognizer {} bytes",
                 models.detector.len(),
@@ -102,7 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let start = std::time::Instant::now();
                 let mut hidden = false;
                 loop {
-                    let now = beaucold::face::session::camera_hidden();
+                    let now = sauron::face::session::camera_hidden();
                     if now != hidden {
                         hidden = now;
                         let state = if now { "camera hidden" } else { "camera shown" };
@@ -111,19 +111,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
             });
-            let models = beaucold::face::models::load(&dir.join("models"))?;
-            let profile = beaucold::face::session::enroll(&models)?;
+            let models = sauron::face::models::load(&dir.join("models"))?;
+            let profile = sauron::face::session::enroll(&models)?;
             std::fs::write(
                 dir.join("face.npy"),
-                beaucold::face::npy::encode_vector(&profile),
+                sauron::face::npy::encode_vector(&profile),
             )?;
             println!("enrolled");
         }
         ["verify", dir] => {
             let dir = Path::new(dir);
-            let models = beaucold::face::models::load(&dir.join("models"))?;
-            let profile = beaucold::face::npy::read_profile(&dir.join("face.npy"))?;
-            beaucold::face::session::verify(&models, &profile)?;
+            let models = sauron::face::models::load(&dir.join("models"))?;
+            let profile = sauron::face::npy::read_profile(&dir.join("face.npy"))?;
+            sauron::face::session::verify(&models, &profile)?;
             println!("matched");
         }
         ["keyring", "store", vault] => {

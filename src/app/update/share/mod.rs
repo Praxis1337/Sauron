@@ -11,7 +11,8 @@ mod vault_link;
 pub(in crate::app) use state::{RecentShareDone, SendPayload, ShareState, ShareTransfer};
 
 use crate::app::{off_runtime_result, App, Modal, Msg};
-use beaucold::{
+use iced::Task;
+use sauron::{
     share::{
         crypto::normalize_pin,
         transfer::{free_space_bytes, MAX_TEXT_BYTES},
@@ -19,7 +20,6 @@ use beaucold::{
     },
     vault::Mode,
 };
-use iced::Task;
 use std::{path::PathBuf, time::Instant};
 
 impl App {
@@ -29,7 +29,7 @@ impl App {
                 self.share.cmd = Some(tx);
                 self.sync_share_save_dir();
                 self.share
-                    .send_cmd(ShareCmd::SetVisible(self.tab == beaucold::cli::Tab::Share));
+                    .send_cmd(ShareCmd::SetVisible(self.tab == sauron::cli::Tab::Share));
                 self.share
                     .send_cmd(ShareCmd::SetHideUser(self.c.share_hide_user));
                 if self.share.receiving {
@@ -144,7 +144,7 @@ impl App {
                 self.share.pin_error = None;
             }
             Msg::ShareFileHovered(on) => {
-                if self.tab == beaucold::cli::Tab::Share && self.modal.is_none() {
+                if self.tab == sauron::cli::Tab::Share && self.modal.is_none() {
                     self.share.drag_hover = on;
                 } else if !on {
                     self.share.drag_hover = false;
@@ -152,7 +152,7 @@ impl App {
             }
             Msg::ShareFileDropped(path) => {
                 self.share.drag_hover = false;
-                if self.tab == beaucold::cli::Tab::Share && self.modal.is_none() {
+                if self.tab == sauron::cli::Tab::Share && self.modal.is_none() {
                     self.share.banner = None;
                     self.share.add_paths(vec![path]);
                 }
@@ -167,8 +167,7 @@ impl App {
                     self.share.looking_ip = None;
                     if self.share.send_cmd(ShareCmd::AddPeerHost(host.clone())) {
                         self.share.looking_host = Some(host.clone());
-                        self.share.banner =
-                            Some((format!("Looking for BeauCold on {host}…"), false));
+                        self.share.banner = Some((format!("Looking for Sauron on {host}…"), false));
                     } else {
                         self.share.looking_host = None;
                         self.share.banner = Some((
@@ -365,7 +364,7 @@ impl App {
                                 self.share.banner = Some((
                                     format!(
                                         "Only {} free in {} — pick a folder with more space first.",
-                                        beaucold::share::format_bytes(avail),
+                                        sauron::share::format_bytes(avail),
                                         save_dir.display()
                                     ),
                                     true,

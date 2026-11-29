@@ -1,12 +1,12 @@
 [package]
-name = "beaucold"
-version = "0.6.6-alpha.1"
+name = "sauron"
+version = "0.6.6-beta"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
 
 [[bin]]
-name = "beaucold"
+name = "sauron"
 path = "src/main.rs"
 
 [dependencies]
@@ -30,7 +30,7 @@ secret-service = { version = "=4.0.0", default-features = false, features = ["rt
 # Watches the session bus for programs asking GNOME for a screenshot.
 # Already used by secret-service, so it adds no new crates.
 zbus = { version = "=4.4.0", default-features = false, features = ["tokio"] }
-# BeauCold's own locked GNOME keyring: the Secret Service key exchange
+# Sauron's own locked GNOME keyring: the Secret Service key exchange
 # (1024-bit DH, HKDF-SHA256, AES-128-CBC) for sending its password over
 # D-Bus encrypted. All already used by secret-service; no new crates.
 num-bigint = "=0.4.8"

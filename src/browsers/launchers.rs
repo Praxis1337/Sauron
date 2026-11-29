@@ -5,8 +5,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Marks app menu entries BeauCold wrote, so it only ever removes its own.
-pub(super) const OURS: &str = "X-BeauCold-Launcher=true";
+/// Marks app menu entries Sauron wrote, so it only ever removes its own.
+pub(super) const OURS: &str = "X-Sauron-Launcher=true";
+const LEGACY_OURS: &str = "X-BeauCold-Launcher=true";
+
+/// Whether `entry` was written by Sauron (or pre-rename BeauCold).
+pub(super) fn is_ours(entry: &str) -> bool {
+    has_line(entry, OURS) || has_line(entry, LEGACY_OURS)
+}
 
 /// An app menu entry's text: a plain file of reasonable size only (never a
 /// pipe or device, which could block reading forever).
@@ -18,16 +24,17 @@ pub(super) fn read_entry(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
-/// Whether `entry` has exactly `line` (a key BeauCold added), not merely
+/// Whether `entry` has exactly `line` (a key Sauron added), not merely
 /// the text somewhere, in a comment say.
 pub(super) fn has_line(entry: &str, line: &str) -> bool {
     entry.lines().any(|l| l.trim_end() == line)
 }
 
-/// Whether `entry` was changed in place by BeauCold (for `id`, if given).
+/// Whether `entry` was changed in place by Sauron or pre-rename BeauCold (for `id`, if given).
 fn wrapped_for(entry: &str, id: Option<&str>) -> bool {
     entry.lines().any(|l| {
         l.strip_prefix(WRAPPED)
+            .or_else(|| l.strip_prefix(LEGACY_WRAPPED))
             .is_some_and(|got| id.is_none_or(|id| got.trim_end() == id))
     })
 }
@@ -130,14 +137,17 @@ pub fn launcher_through(system_entry: &str, program: &Path, id: &str) -> String 
     out
 }
 
-/// Marks a person's own entry that BeauCold changed, with the browser's id.
-const WRAPPED: &str = "X-BeauCold-Wrapped=";
+/// Marks a person's own entry that Sauron changed, with the browser's id.
+const WRAPPED: &str = "X-Sauron-Wrapped=";
+const LEGACY_WRAPPED: &str = "X-BeauCold-Wrapped=";
 /// The original `Exec=` (or `DBusActivatable=`) value, kept to put back.
-const ORIGINAL_EXEC: &str = "X-BeauCold-Original-Exec=";
-const ORIGINAL_DBUS: &str = "X-BeauCold-Original-DBusActivatable=";
+const ORIGINAL_EXEC: &str = "X-Sauron-Original-Exec=";
+const LEGACY_ORIGINAL_EXEC: &str = "X-BeauCold-Original-Exec=";
+const ORIGINAL_DBUS: &str = "X-Sauron-Original-DBusActivatable=";
+const LEGACY_ORIGINAL_DBUS: &str = "X-BeauCold-Original-DBusActivatable=";
 
 /// The person's own app menu entry changed in place to go through
-/// BeauCold; the original lines are kept beside it, to put back later.
+/// Sauron; the original lines are kept beside it, to put back later.
 pub fn wrap_entry(entry: &str, program: &Path, id: &str) -> String {
     if wrapped_for(entry, None) {
         return entry.to_owned();
@@ -164,18 +174,29 @@ pub fn wrap_entry(entry: &str, program: &Path, id: &str) -> String {
     out
 }
 
-/// An entry changed by [`wrap_entry`], exactly as it was before.
+/// An entry changed by [`wrap_entry`] (or pre-rename BeauCold), exactly as it was before.
 pub fn unwrap_entry(entry: &str) -> String {
     let mut out = String::new();
     for group in split_groups(entry) {
-        let had_original = group.iter().any(|l| l.starts_with(ORIGINAL_EXEC));
+        let had_original = group
+            .iter()
+            .any(|l| l.starts_with(ORIGINAL_EXEC) || l.starts_with(LEGACY_ORIGINAL_EXEC));
         for line in group {
-            if line.starts_with(WRAPPED) || (had_original && line.starts_with("Exec=")) {
+            if line.starts_with(WRAPPED)
+                || line.starts_with(LEGACY_WRAPPED)
+                || (had_original && line.starts_with("Exec="))
+            {
                 continue;
             }
-            if let Some(value) = line.strip_prefix(ORIGINAL_EXEC) {
+            if let Some(value) = line
+                .strip_prefix(ORIGINAL_EXEC)
+                .or_else(|| line.strip_prefix(LEGACY_ORIGINAL_EXEC))
+            {
                 out.push_str(&format!("Exec={value}\n"));
-            } else if let Some(value) = line.strip_prefix(ORIGINAL_DBUS) {
+            } else if let Some(value) = line
+                .strip_prefix(ORIGINAL_DBUS)
+                .or_else(|| line.strip_prefix(LEGACY_ORIGINAL_DBUS))
+            {
                 out.push_str(&format!("DBusActivatable={value}\n"));
             } else {
                 out.push_str(line);
@@ -321,7 +342,7 @@ pub fn sync_launchers(home: &Path, program: &Path, protected: impl Fn(&Browser) 
             .unwrap_or_default();
         // A new file of our own (never following a link someone left in
         // its place), then renamed over the entry.
-        let temporary = apps.join(format!(".{name}.{}.beaucold", std::process::id()));
+        let temporary = apps.join(format!(".{name}.{}.sauron", std::process::id()));
         let _ = fs::remove_file(&temporary);
         let written = fs::OpenOptions::new()
             .write(true)
@@ -350,7 +371,7 @@ pub fn sync_launchers(home: &Path, program: &Path, protected: impl Fn(&Browser) 
         .iter()
         .filter_map(|path| {
             let text = read_entry(path)?;
-            (!has_line(&text, OURS)).then(|| {
+            (!is_ours(&text)).then(|| {
                 let original = unwrap_entry(&text);
                 (path.clone(), text, original)
             })
@@ -415,7 +436,7 @@ pub fn sync_launchers(home: &Path, program: &Path, protected: impl Fn(&Browser) 
         for name in browser.launchers {
             let mine = apps.join(name);
             let text = read_entry(&mine);
-            let ours = text.as_deref().is_some_and(|t| has_line(t, OURS));
+            let ours = text.as_deref().is_some_and(is_ours);
             let theirs = text.is_some() && !ours;
             let system = SYSTEM_APPS
                 .iter()

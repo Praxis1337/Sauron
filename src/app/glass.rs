@@ -1,4 +1,4 @@
-//! BeauCold's card styles and page headings.
+//! Sauron's card styles and page headings.
 
 use super::Msg;
 use crate::theme::Colors;

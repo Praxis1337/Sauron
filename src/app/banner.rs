@@ -1,6 +1,6 @@
 use super::{off_runtime, off_runtime_result, App, Msg};
-use beaucold::vault;
 use iced::Task;
+use sauron::vault;
 
 /// Decode a verified release banner, center-crop it to 2x HiDPI (`880x252`),
 /// and round its top corners to match the update sheet's 18 px radius.
@@ -69,7 +69,7 @@ impl App {
 /// Run an update check off the UI thread.
 pub(super) fn check_updates(auto: bool) -> Task<Msg> {
     Task::perform(
-        off_runtime_result("update check", beaucold::updates::check),
+        off_runtime_result("update check", sauron::updates::check),
         move |result| Msg::UpdatesChecked(auto, result),
     )
 }

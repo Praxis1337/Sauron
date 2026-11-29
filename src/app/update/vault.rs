@@ -4,13 +4,13 @@ use super::super::{
     running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
     PhoneStep, Setup, Switch, UnlockHow,
 };
-use beaucold::{
+use iced::Task;
+use sauron::{
     cli::Tab,
     config::{Config, ThemeMode},
     procs::Sharer,
     vault::{self, Mode, VaultOutcome},
 };
-use iced::Task;
 use std::{
     collections::BTreeSet,
     path::PathBuf,
@@ -50,7 +50,7 @@ impl App {
                     let names: Vec<String> = busy
                         .iter()
                         .map(|(folder, users)| {
-                            match beaucold::browsers::for_profile(&self.p.home_dir, folder) {
+                            match sauron::browsers::for_profile(&self.p.home_dir, folder) {
                                 Some(b) => b.name.to_string(),
                                 None => {
                                     let mut programs: Vec<&str> =
@@ -129,7 +129,7 @@ impl App {
             Msg::OpenFolder(path) => {
                 return Task::perform(
                     off_runtime_result("open folder", move || {
-                        let status = beaucold::tools::command("xdg-open")
+                        let status = sauron::tools::command("xdg-open")
                             .arg(&path)
                             .status()
                             .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
@@ -192,7 +192,7 @@ impl App {
                     return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
-                                let status = beaucold::tools::command("xdg-open")
+                                let status = sauron::tools::command("xdg-open")
                                     .arg(&path)
                                     .status()
                                     .map_err(|e| {
@@ -408,7 +408,7 @@ impl App {
                         Ok(salt) => {
                             self.error.clear();
                             let user = self.user_name.clone();
-                            self.start_phone(beaucold::phone::Job::Pair { salt, user }, None, salt);
+                            self.start_phone(sauron::phone::Job::Pair { salt, user }, None, salt);
                         }
                         Err(e) => self.error = e,
                     }
@@ -497,7 +497,7 @@ impl App {
                     self.error.clear();
                     return Task::perform(
                         off_runtime_result("detailed log", move || {
-                            beaucold::vault::log::show(&paths, &pass)
+                            sauron::vault::log::show(&paths, &pass)
                         }),
                         Msg::LogShown,
                     );
@@ -641,8 +641,7 @@ impl App {
                             let names: Vec<String> = busy
                                 .iter()
                                 .map(|(folder, users)| {
-                                    match beaucold::browsers::for_profile(&self.p.home_dir, folder)
-                                    {
+                                    match sauron::browsers::for_profile(&self.p.home_dir, folder) {
                                         Some(b) => b.name.to_string(),
                                         None => {
                                             let mut programs: Vec<&str> =
@@ -726,7 +725,7 @@ impl App {
                             self.last_opened_how = attempted_how.or(Some(UnlockHow::Password));
                             if let Some((id, args)) = self.pending_browser.take() {
                                 if let Some(b) =
-                                    beaucold::browsers::BROWSERS.iter().find(|b| b.id == id)
+                                    sauron::browsers::BROWSERS.iter().find(|b| b.id == id)
                                 {
                                     launch_error = b.launch(&self.p.home_dir, &args).err();
                                 }
@@ -755,7 +754,7 @@ impl App {
                         // running: ask for the password for it now.
                         if !outcome.decrypted && self.modal.is_none() {
                             if let Some((id, _)) = &self.pending_browser {
-                                let name = beaucold::browsers::BROWSERS
+                                let name = sauron::browsers::BROWSERS
                                     .iter()
                                     .find(|b| b.id == *id)
                                     .map_or("the browser", |b| b.name);

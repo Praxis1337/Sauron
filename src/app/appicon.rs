@@ -5,14 +5,14 @@
 //! folders (system, the person's own, Flatpak). SVG-only icons aren't
 //! drawn: the caller shows its own glyph instead.
 
-use beaucold::browsers::Browser;
 use iced::widget::image::Handle;
+use sauron::browsers::Browser;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 /// Looked up once per browser: reading icon files on every frame would be
-/// wasteful, and the icons don't change while BeauCold runs.
+/// wasteful, and the icons don't change while Sauron runs.
 static CACHE: OnceLock<Mutex<HashMap<&'static str, Option<Handle>>>> = OnceLock::new();
 
 /// The browser's icon, if one can be found and read.

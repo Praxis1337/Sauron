@@ -1,6 +1,6 @@
-# BeauCold Documentation
+# Sauron Documentation
 
-Welcome to the technical and feature documentation for **BeauCold** (*Background Environment Audit Utility — Cold-State Edition*).
+Welcome to the technical and feature documentation for **Sauron** (*Background Environment Audit Utility — Cold-State Edition*).
 
 Each guide below explains how a feature works, its security and privacy model, and maps every part of the feature to the exact source files and tests in the codebase.
 

@@ -1,11 +1,11 @@
-use beaucold::{
+use iced::{Element, Size};
+use sauron::{
     cli::Tab,
     config::{SecurityPreset, ThemeMode},
     net_watch::Peer,
     procs::Scan,
     vault::{self, Mode, VaultOutcome},
 };
-use iced::{Element, Point, Size};
 use std::{collections::BTreeSet, path::PathBuf, time::Instant};
 
 pub(super) type El<'a> = Element<'a, Msg>;
@@ -24,9 +24,11 @@ pub enum Switch {
     Devices,
     ShareHideUser,
     ShareAutoAccept,
+    /// Start Sauron in the background at login (released builds).
+    StartAtLogin,
 }
 /// The detailed log's writer, shared so messages can carry it.
-pub type LogWriter = std::sync::Arc<std::sync::Mutex<beaucold::manik::Writer>>;
+pub type LogWriter = std::sync::Arc<std::sync::Mutex<sauron::manik::Writer>>;
 
 #[derive(Clone)]
 pub enum Msg {
@@ -51,9 +53,9 @@ pub enum Msg {
     Tick,
     Sessions(u64, Result<BTreeSet<String>, ()>),
     /// A login recorded in /var/log/wtmp, maybe already over.
-    Login(beaucold::logins::Login),
+    Login(sauron::logins::Login),
     /// Another account on a terminal, or running a watching tool.
-    Foreign(beaucold::foreign::Activity),
+    Foreign(sauron::foreign::Activity),
     Processes(u64, Result<Scan, ()>),
     Frame,
     Focus(bool),
@@ -78,7 +80,7 @@ pub enum Msg {
     BackupOpened(Result<(), String>),
     EncryptionRemoved(PathBuf, Result<String, String>),
     Background,
-    /// Another launch of BeauCold asked this copy to show its window.
+    /// Another launch of Sauron asked this copy to show its window.
     ShowWindow,
     WindowFocus(bool),
     NotificationFailed(bool),
@@ -92,7 +94,7 @@ pub enum Msg {
     /// a new release is found.
     AutoCheckUpdates,
     /// Result of a check; `true` when it ran in the background.
-    UpdatesChecked(bool, Result<Option<beaucold::updates::Release>, String>),
+    UpdatesChecked(bool, Result<Option<sauron::updates::Release>, String>),
     /// Close the update popup without installing.
     UpdateLater,
     DownloadUpdate,
@@ -112,7 +114,7 @@ pub enum Msg {
     PhoneUse(PhoneFill),
     PhoneCancel,
     /// Progress and the result from the phone, for run `u64`.
-    PhoneEvent(u64, beaucold::phone::Event),
+    PhoneEvent(u64, sauron::phone::Event),
     /// The password saved for phone unlock (or why not).
     PhoneSaved(Result<(), String>),
     /// Phone unlock stopped (or why not).
@@ -132,13 +134,15 @@ pub enum Msg {
     Minimize,
     ToggleMaximize,
     TrafficHover(bool),
+    /// Press on the corner grip: the window manager resizes the window.
     StartResize,
-    ResizeTo(Point),
-    EndResize,
     Resized(Size),
     SetTheme(ThemeMode),
     /// Leave the welcome screen.
     WelcomeDone,
+    /// The beta intro's next and previous steps.
+    WelcomeNext,
+    WelcomeBack,
     /// The window's snapshot, to blur the welcome screen out.
     WelcomeShot(iced::window::Screenshot),
     /// The snapshot, sharp and blurred (none if it couldn't be made).
@@ -152,15 +156,15 @@ pub enum Msg {
     /// Leave the status popup for Settings → Protection.
     StatusSettings,
     /// Use this colour for buttons, selections and highlights.
-    SetAccent(beaucold::config::Accent),
+    SetAccent(sauron::config::Accent),
     /// Mark current alerts as seen.
     Ack,
     /// Close an alert and show the activity feed.
     ShowActivity,
     /// News from the screenshot watcher.
-    Screenshot(beaucold::screenshots::Event),
+    Screenshot(sauron::screenshots::Event),
     /// The camera or microphone turned on or off.
-    Devices(beaucold::devices::Event),
+    Devices(sauron::devices::Event),
     /// New remote connections, or a connection table became (un)readable;
     /// `previous` is the tables' readability before this check.
     Network {
@@ -242,7 +246,7 @@ pub enum Msg {
     /// Open the detailed log, in full, in the text editor.
     LogInEditor,
     LogOpenedInEditor(Result<(), String>),
-    LogShown(Result<beaucold::manik::Report, String>),
+    LogShown(Result<sauron::manik::Report, String>),
     /// Ask to restore every folder and reset the vault.
     RemoveAllPrompt,
     /// Ask to erase all encrypted storage (forgotten password).
@@ -250,8 +254,8 @@ pub enum Msg {
     EraseText(String),
     Reset(Result<String, String>),
     /// Cluster LAN Share service connected.
-    ShareService(std::sync::Arc<tokio::sync::mpsc::UnboundedSender<beaucold::share::ShareCmd>>),
-    ShareEvent(beaucold::share::ShareEvent),
+    ShareService(std::sync::Arc<tokio::sync::mpsc::UnboundedSender<sauron::share::ShareCmd>>),
+    ShareEvent(sauron::share::ShareEvent),
     ShareToggleReceive(bool),
     ShareRotatePin,
     ShareCopyPin,
@@ -265,7 +269,7 @@ pub enum Msg {
     ShareAddHostChanged(String),
     ShareAddHostSubmit,
     ShareRefreshPeers,
-    ShareAskSend(beaucold::share::PeerInfo),
+    ShareAskSend(sauron::share::PeerInfo),
     SharePinChanged(String),
     SharePinCancel,
     ShareConfirmSend,
@@ -287,11 +291,17 @@ pub enum Msg {
     ShareSendSelected,
     /// Session active-time ("Log time") snapshot update.
     LogTimeUpdated(
-        Box<beaucold::logtime::Snapshot>,
-        beaucold::logtime::watcher::ShutdownHandle,
+        Box<sauron::logtime::Snapshot>,
+        sauron::logtime::watcher::ShutdownHandle,
     ),
     /// Set the first day of the week (`0` = Mon .. `6` = Sun) for Log time.
     LogTimeSetWeekStart(u8),
+    /// Switch the Today timeline between the session view and the full day.
+    LogTimeTimelineView(TimelineView),
+    /// The mouse entered (`Some`) or left (`None`) a bar of the week chart.
+    LogTimeHoverBar(Option<usize>),
+    /// The mouse entered (`Some`) or left (`None`) one of the three stat cards.
+    LogTimeHoverCard(Option<u8>),
     /// Open the Log time how-it-works / setup popup.
     LogTimeShowSetup,
     /// Advance to the next step in the Log time setup popup.
@@ -307,9 +317,18 @@ pub enum Msg {
 }
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "BeauCold({:?})", std::mem::discriminant(self))
+        write!(f, "Sauron({:?})", std::mem::discriminant(self))
     }
 }
+/// Which range the `TODAY` timeline bar shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimelineView {
+    /// Zoomed to today's session, from an hour before it started to now.
+    Session,
+    /// The whole day, `00:00` → `24:00`.
+    FullDay,
+}
+
 /// The steps of the face unlock setup sheet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Setup {
@@ -328,7 +347,7 @@ pub(super) enum Setup {
 /// background (sizing a profile reads every file in it), then only read.
 #[derive(Clone, Debug)]
 pub struct BrowserInfo {
-    pub(super) browser: &'static beaucold::browsers::Browser,
+    pub(super) browser: &'static sauron::browsers::Browser,
     /// Bytes in its profile; None when it has none yet.
     pub(super) size: Option<u64>,
     /// The encrypted folders holding its data (none: not protected).
@@ -375,7 +394,7 @@ pub(super) enum PhoneStep {
 pub(super) enum LogTimeStep {
     /// How active-time tracking and lock subtraction work.
     HowItWorks,
-    /// Honest limitations (no Intra backfill, needs BeauCold running).
+    /// Honest limitations (no Intra backfill, needs Sauron running).
     Limitations,
     /// Choose the first day of the 7-day Log time week.
     WeekStart,
@@ -408,13 +427,13 @@ pub enum PhoneFill {
 /// A request to the phone under way.
 pub(super) struct PhoneRun {
     pub(super) id: u64,
-    pub(super) job: beaucold::phone::Job,
+    pub(super) job: sauron::phone::Job,
     /// Pairing (the password typed then is saved once it worked), or
     /// filling a password field.
     pub(super) fill: Option<PhoneFill>,
     pub(super) salt: [u8; 32],
     pub(super) qr: Option<(usize, Vec<bool>)>,
-    pub(super) stage: beaucold::phone::Stage,
+    pub(super) stage: sauron::phone::Stage,
     pub(super) status: String,
 }
 
@@ -454,7 +473,7 @@ pub(super) enum Modal {
     /// A program took a picture of the screen.
     Screenshot(String),
     /// The camera or microphone turned on.
-    Device(beaucold::devices::Device, String),
+    Device(sauron::devices::Device, String),
     /// GNOME started recording the screen.
     Recording(String),
     Pass(Mode),

@@ -1,14 +1,14 @@
-//! Your phone as BeauCold's security key.
+//! Your phone as Sauron's security key.
 //!
-//! The phone holds a passkey for BeauCold. Pairing and every later use go
-//! through the "hybrid" passkey protocol: BeauCold shows a QR code, the phone
+//! The phone holds a passkey for Sauron. Pairing and every later use go
+//! through the "hybrid" passkey protocol: Sauron shows a QR code, the phone
 //! scans it, the two find each other over Bluetooth (so the phone must be
 //! nearby) and talk through an end-to-end encrypted tunnel relayed by the
 //! phone maker's server. Each time, you approve on the phone (fingerprint,
 //! face or screen lock).
 //!
 //! The passkey's PRF extension gives back the same 32-byte secret for the same
-//! salt, and only after that approval. BeauCold uses it as the key that
+//! salt, and only after that approval. Sauron uses it as the key that
 //! encrypts your folder password (see `vault::phone`), so the password is
 //! never stored anywhere it could be read without the phone.
 use std::time::Duration;
@@ -35,7 +35,7 @@ use zeroize::Zeroizing;
 /// The name the passkey is saved under on the phone.
 const RP_ID: &str = "praxis-13.github.io";
 const ORIGIN: &str = "https://praxis-13.github.io";
-const RP_NAME: &str = "BeauCold";
+const RP_NAME: &str = "Sauron";
 /// How long the phone has to answer each request.
 const TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -56,7 +56,7 @@ impl std::fmt::Debug for Paired {
 /// What to ask the phone for.
 #[derive(Clone, Debug)]
 pub enum Job {
-    /// Save a new BeauCold passkey and return its secret for `salt`.
+    /// Save a new Sauron passkey and return its secret for `salt`.
     Pair { salt: [u8; 32], user: String },
     /// The secret of an existing passkey for `salt`.
     Secret { credential: Vec<u8>, salt: [u8; 32] },
@@ -144,7 +144,7 @@ pub fn start(job: Job, send: impl Fn(Event) + Send + Sync + 'static) {
 }
 
 /// `job`, given up after a while so a phone that never answers doesn't hang
-/// BeauCold.
+/// Sauron.
 async fn within<T>(job: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
     tokio::time::timeout(TIMEOUT + Duration::from_secs(30), job)
         .await
@@ -155,7 +155,7 @@ async fn available() -> Result<(), String> {
     if libwebauthn::transport::hybrid::is_available().await {
         Ok(())
     } else {
-        Err("This computer has no Bluetooth that BeauCold can use, which phone unlock needs to find your phone.".into())
+        Err("This computer has no Bluetooth that Sauron can use, which phone unlock needs to find your phone.".into())
     }
 }
 
@@ -227,11 +227,7 @@ async fn pair(
         origin: ORIGIN.to_owned(),
         top_origin: None,
         relying_party: Ctap2PublicKeyCredentialRpEntity::new(RP_ID, RP_NAME),
-        user: Ctap2PublicKeyCredentialUserEntity::new(
-            &user_id,
-            user,
-            &format!("{user} (BeauCold)"),
-        ),
+        user: Ctap2PublicKeyCredentialUserEntity::new(&user_id, user, &format!("{user} (Sauron)")),
         resident_key: Some(ResidentKeyRequirement::Required),
         user_verification: UserVerificationRequirement::Required,
         algorithms: vec![Ctap2CredentialType::default()],
@@ -267,7 +263,7 @@ async fn pair(
         });
     }
     if prf.and_then(|p| p.enabled) != Some(true) {
-        return Err("Your phone saved the passkey but can't give BeauCold the secret it needs (the PRF feature). Phone unlock needs a recent Android or iOS 18 or later. Delete the BeauCold passkey from your phone.".into());
+        return Err("Your phone saved the passkey but can't give Sauron the secret it needs (the PRF feature). Phone unlock needs a recent Android or iOS 18 or later. Delete the Sauron passkey from your phone.".into());
     }
     // Some phones only turn the secret on when the passkey is made: ask for
     // it once more.
@@ -310,10 +306,11 @@ async fn secret(
         }),
         timeout: TIMEOUT,
     };
-    let response = channel
-        .webauthn_get_assertion(&request)
-        .await
-        .map_err(|e| format!("Your phone didn't approve ({e:?}). Use the phone you set up, with its BeauCold passkey."));
+    let response = channel.webauthn_get_assertion(&request).await.map_err(|e| {
+        format!(
+            "Your phone didn't approve ({e:?}). Use the phone you set up, with its Sauron passkey."
+        )
+    });
     channel.close().await;
     let results = response?
         .assertions

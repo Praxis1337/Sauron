@@ -12,15 +12,15 @@ use crate::{
     icons::{icon, Icon},
     theme::{alpha, boxed, button_paint, fill, pad, rgb, Btn, Colors},
 };
-use beaucold::{
-    cli::Tab,
-    logtime::{DayStatus, WEEKDAY_LETTERS},
-    vault,
-};
 use iced::{
     alignment,
     widget::{button, column, container, row, text, Column, Row, Space},
     Alignment, Color, Element, Length,
+};
+use sauron::{
+    cli::Tab,
+    logtime::{DayStatus, WEEKDAY_LETTERS},
+    vault,
 };
 use share_card::{single_line, HOME_TILE_HEIGHT};
 use std::path::Path;
@@ -258,8 +258,8 @@ impl App {
         };
         let snap = &self.logtime.snap;
         let week = snap.week_for(self.c.week_start);
-        let today_str = beaucold::logtime::format_hm(snap.today_secs, true);
-        let week_str = beaucold::logtime::format_hm(week.total_secs, true);
+        let today_str = sauron::logtime::format_hm(snap.today_secs, true);
+        let week_str = sauron::logtime::format_hm(week.total_secs, true);
         let today_sub: El<'_> = if snap.currently_locked {
             row![
                 dot(k.warning, 6.),
@@ -614,7 +614,7 @@ impl App {
                 row![
                     column![
                         strong("Your session", 15, k.text),
-                        label("What BeauCold keeps an eye on for you.", 12, k.secondary),
+                        label("What Sauron keeps an eye on for you.", 12, k.secondary),
                     ]
                     .spacing(2)
                     .width(Length::Fill),

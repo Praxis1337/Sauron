@@ -1,6 +1,6 @@
 # Maintainer Guide — Releases, Changelogs & Update Banners
 
-This guide explains how BeauCold releases are built, signed, published to Cloudflare R2, and shown in the in-app **Update available** popup and GitHub Releases.
+This guide explains how Sauron releases are built, signed, published to Cloudflare R2, and shown in the in-app **Update available** popup and GitHub Releases.
 
 ---
 
@@ -22,7 +22,7 @@ Before pushing a release to `main`:
 5. **Commit and push to `main`**:
    ```bash
    git add Cargo.toml Cargo.lock release/ ...
-   git commit -m "BeauCold 0.6.2-alpha: short summary"
+   git commit -m "Sauron 0.6.2-alpha: short summary"
    git push origin main
    ```
 
@@ -39,18 +39,18 @@ The work is split so the signing key is never on a machine that compiles code:
 ## 2. Writing "What's new" (`release/notes.txt`)
 
 Put user-facing release highlights in **`release/notes.txt`**. The same file powers **both**:
-- The **"What's new"** card inside BeauCold's in-app update popup.
+- The **"What's new"** card inside Sauron's in-app update popup.
 - The **`## What's new`** section at the top of the GitHub Release (above the per-commit changelog).
 
 ### Format rules
 - **One bullet per line.** Leading `- `, `* `, or `• ` prefixes are optional and stripped automatically.
 - **Comments and blank lines** (lines starting with `#`) are ignored.
-- **Limits:** max **16 KB** total; BeauCold displays up to **64 lines** in the scrollable popup box.
+- **Limits:** max **16 KB** total; Sauron displays up to **64 lines** in the scrollable popup box.
 - Keep lines short and user-facing (describe what changed for the person at the keyboard, not internal refactors).
 
 ### Example `release/notes.txt`
 ```text
-# BeauCold 0.6.1-alpha
+# Sauron 0.6.1-alpha
 - Browser encryption: protect your browser's passwords, history and cookies, set up in a few guided steps
 - Detectors were optimized: faster and lighter monitoring
 ```
@@ -64,7 +64,7 @@ If you push a quick fix without updating `release/notes.txt` (or after clearing 
 
 ## 3. Update Popup Banners (`release/banner.png`)
 
-BeauCold's update popup uses a **full-bleed hero banner** across the top of the `440 px` sheet (`440 × 126` logical px).
+Sauron's update popup uses a **full-bleed hero banner** across the top of the `440 px` sheet (`440 × 126` logical px).
 
 ### How to add or replace a banner
 Place **one** image file in `release/`:
@@ -75,21 +75,21 @@ Place **one** image file in `release/`:
 > Only keep **one** banner file in `release/` at a time. CI fails fast if multiple `release/banner.*` files exist so the wrong image is never shipped accidentally.
 
 ### Making the banner
-Banners so far follow one style: the indigo background with the ring and orbit from the app icon, the icon on the right, and on the left "BEAUCOLD · BY PRAXIS CLUB", the version in large type, a yellow underline, and two short lines about the release. Keep the text to what users notice; never describe how the logs are protected.
+Banners so far follow one style: the indigo background with the ring and orbit from the app icon, the icon on the right, and on the left "SAURON · BY PRAXIS CLUB", the version in large type, a yellow underline, and two short lines about the release. Keep the text to what users notice; never describe how the logs are protected.
 
 ### Image guidelines
 - **Recommended size:** **`880 × 252` px** (exact 2× HiDPI aspect ratio `3.49 : 1` for sharp rendering on scaled displays).
-- **Center-crop safe area:** BeauCold scales and center-crops (`cover`) any uploaded dimensions up to `4096 × 4096` px and rounds the top-left and top-right corners (`12 px` logical / `24 px` at 2×) automatically. Keep key logos or text away from the top 24 px corners and outer edges.
+- **Center-crop safe area:** Sauron scales and center-crops (`cover`) any uploaded dimensions up to `4096 × 4096` px and rounds the top-left and top-right corners (`12 px` logical / `24 px` at 2×) automatically. Keep key logos or text away from the top 24 px corners and outer edges.
 - **Maximum file size:** **1 MiB** (`1,048,576` bytes). CI rejects larger files.
 
 ### How to ship a release *without* a banner
-Delete `release/banner.*` (e.g. `git rm release/banner.png`) before pushing. When no banner is published, BeauCold automatically falls back to the centered **Snowflake** hero header.
+Delete `release/banner.*` (e.g. `git rm release/banner.png`) before pushing. When no banner is published, Sauron automatically falls back to the centered **Snowflake** hero header.
 
 ---
 
 ## 4. How Cloudflare R2 & Ed25519 Signing Work
 
-BeauCold never trusts unsigned files from R2—even if someone gained write access to the bucket, they could not swap the executable or inject a spoofed banner or phishing text into users' update popups.
+Sauron never trusts unsigned files from R2—even if someone gained write access to the bucket, they could not swap the executable or inject a spoofed banner or phishing text into users' update popups.
 
 ### Files published to R2 per build
 Every publish run uploads `dist/` to `s3://${R2_BUCKET}/builds/${GITHUB_SHA}/` and then updates `latest.txt`:
@@ -99,8 +99,8 @@ s3://${R2_BUCKET}/
 ├── latest.txt                                # "<build> <commit> <version>" (Cache-Control: no-store)
 ├── models/<sha256>/<model>.onnx              # Mirrored YuNet/SFace models (immutable)
 └── builds/<commit>/
-    ├── beaucold-linux-x86_64.tar.gz          # Current release archive
-    ├── beaucold-linux-x86_64.tar.gz.sha256
+    ├── sauron-linux-x86_64.tar.gz          # Current release archive
+    ├── sauron-linux-x86_64.tar.gz.sha256
     ├── RELEASE.v2                            # Signed release record (format 2, 5 fixed lines)
     ├── RELEASE.v2.sig                        # Ed25519 signature over RELEASE.v2
     ├── META.v1                               # Signed metadata record (notes + optional banner hashes)
@@ -115,13 +115,13 @@ s3://${R2_BUCKET}/
 
 ### Why `META.v1` is separate from `RELEASE.v2`
 Installed copies before `0.4.6-alpha` strictly expect `RELEASE.v2` to have **exactly 5 lines**. Keeping `RELEASE.v2` untouched and placing notes/banner hashes in `META.v1` + `META.v1.sig` guarantees:
-1. Older BeauCold installations continue updating cleanly without errors.
+1. Older Sauron installations continue updating cleanly without errors.
 2. Newer installations verify `RELEASE.v2` first, then verify `META.v1.sig` with the same baked-in Ed25519 public key, check that `META.v1`'s `build` and `commit` match, and verify the SHA-256 of `notes.txt` and `banner.*` before displaying them.
 3. Missing or invalid `META.v1` degrades gracefully (the update is still offered with empty notes and the fallback hero).
 
 ### Format of `META.v1`
 ```text
-beaucold-meta 1
+sauron-meta 1
 build 19
 commit <40-char git sha>
 notes <64-char sha256> notes.txt
@@ -137,19 +137,19 @@ Configure these under **Settings → Secrets and variables → Actions**:
 
 | Name | Kind | Purpose |
 | --- | --- | --- |
-| `BEAUCOLD_UPDATE_SIGNING_KEY` | Secret | Full contents of the Ed25519 private key (`beaucold-update.pem`) |
+| `BEAUCOLD_UPDATE_SIGNING_KEY` | Secret | Full contents of the Ed25519 private key (`sauron-update.pem`) |
 | `BEAUCOLD_UPDATE_PUBLIC_KEY` | Variable | 64-character lowercase hex Ed25519 public key baked into every release build |
 | `R2_ACCESS_KEY_ID` | Secret | Cloudflare R2 S3 API access key ID |
 | `R2_SECRET_ACCESS_KEY` | Secret | Cloudflare R2 S3 API secret access key |
 | `R2_ENDPOINT` | Variable | Cloudflare R2 S3 endpoint URL (`https://<account>.r2.cloudflarestorage.com`) |
 | `R2_BUCKET` | Variable | Cloudflare R2 bucket name |
 
-> **Keep an offline backup of `beaucold-update.pem`.** CI verifies on every run that the private secret matches `BEAUCOLD_UPDATE_PUBLIC_KEY`. If the private key is lost, already-installed copies cannot verify future updates and users must reinstall manually.
+> **Keep an offline backup of `sauron-update.pem`.** CI verifies on every run that the private secret matches `BEAUCOLD_UPDATE_PUBLIC_KEY`. If the private key is lost, already-installed copies cannot verify future updates and users must reinstall manually.
 
 ### Generating a signing keypair (one-time setup)
 ```bash
-openssl genpkey -algorithm ed25519 -out beaucold-update.pem
-openssl pkey -in beaucold-update.pem -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n'; echo
+openssl genpkey -algorithm ed25519 -out sauron-update.pem
+openssl pkey -in sauron-update.pem -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n'; echo
 ```
 
 ---
@@ -162,7 +162,7 @@ openssl pkey -in beaucold-update.pem -pubout -outform DER | tail -c 32 | od -An 
   ```
 - **Verify a real CI `dist/` artifact locally** (checks `RELEASE.v2`, signature, SHA-256, unpack, and `--version` probe):
   ```bash
-  BEAUCOLD_DIST=./dist BEAUCOLD_TEST_KEY=<64-hex-public-key> \
+  SAURON_DIST=./dist SAURON_TEST_KEY=<64-hex-public-key> \
     cargo test --lib accepts_publish_workflow_output -- --ignored --nocapture
   ```
 - **Note on local builds:** Builds compiled without `SCREENGUARD_BUILD` (the build number) and `BEAUCOLD_UPDATE_KEY` (the public key) refuse to self-update on purpose, so a published release never overwrites your development build.
@@ -183,7 +183,7 @@ Because releases are strictly ordered by monotonically increasing GitHub Actions
 
 Installed copies don't know or care which GitHub repository built them: they trust the **signing key** and read **`latest.txt` from R2**. Moving the code to a new or re-created repository keeps everyone updating, as long as these carry over:
 
-1. **The same signing key.** Set `BEAUCOLD_UPDATE_SIGNING_KEY` (secret) and `BEAUCOLD_UPDATE_PUBLIC_KEY` (variable) to the *same* values as before, from your offline backup of `beaucold-update.pem`. A new key means every installed copy refuses every future update.
+1. **The same signing key.** Set `BEAUCOLD_UPDATE_SIGNING_KEY` (secret) and `BEAUCOLD_UPDATE_PUBLIC_KEY` (variable) to the *same* values as before, from your offline backup of `sauron-update.pem`. A new key means every installed copy refuses every future update.
 2. **The same R2 bucket.** Set `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ENDPOINT` and `R2_BUCKET` again. Old builds stay in the bucket under `builds/<commit>/`; delete the ones you no longer want served.
 3. **Build numbers that keep going up.** ⚠️ The build number is the GitHub Actions `run_number`, and **a new repository starts again at 1**. Installed copies only accept a build number higher than their own, so they would ignore every release until the new repository's runs pass the last old build (the last one published here was **build 31** or higher; check `latest.txt` in R2). Before the first push to the new repository, add a fixed offset to the build number in `publish.yml` so the first new build is already higher.
 4. **Links.** Update the badge and clone URLs in `README.md` if the repository's owner or name changes.

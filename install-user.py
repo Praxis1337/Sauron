@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the release build and start BeauCold at each graphical login."""
+"""Install the release build and start Sauron at each graphical login."""
 import os
 from pathlib import Path
 import shutil
@@ -35,37 +35,44 @@ def exec_argument(path):
     return '"' + quoted.replace("\\", "\\\\").replace("%", "%%") + '"'
 
 
+def remove_legacy_binary(path):
+    if path.is_file() and not path.is_symlink():
+        path.unlink()
+        for folder in (path.parent, path.parent.parent):
+            try:
+                folder.rmdir()
+            except OSError:
+                break
+
+
 def main():
-    release = Path(__file__).resolve().parent / "target/release/beaucold"
-    binary = xdg_dir("XDG_DATA_HOME", ".local/share") / "beaucold-app/bin/beaucold"
-    legacy = xdg_dir("XDG_DATA_HOME", ".local/share") / "screenguard-app/bin/screenguard"
-    autostart = xdg_dir("XDG_CONFIG_HOME", ".config") / "autostart"
+    release = Path(__file__).resolve().parent / "target/release/sauron"
     data = xdg_dir("XDG_DATA_HOME", ".local/share")
-    icon = data / "icons/hicolor/512x512/apps/beaucold.png"
-    launcher = data / "applications/beaucold.desktop"
-    entry = autostart / "beaucold.desktop"
-    common = ("[Desktop Entry]\nType=Application\nName=BeauCold\n"
-              "Icon=beaucold\nStartupWMClass=beaucold\nTerminal=false\n")
+    binary = data / "sauron-app/bin/sauron"
+    legacy_beaucold = data / "beaucold-app/bin/beaucold"
+    legacy_screenguard = data / "screenguard-app/bin/screenguard"
+    autostart = xdg_dir("XDG_CONFIG_HOME", ".config") / "autostart"
+    icon = data / "icons/hicolor/512x512/apps/sauron.png"
+    launcher = data / "applications/sauron.desktop"
+    entry = autostart / "sauron.desktop"
+    common = ("[Desktop Entry]\nType=Application\nName=Sauron\n"
+              "Icon=sauron\nStartupWMClass=sauron\nTerminal=false\n")
     desktop = common + f"Exec=/usr/bin/env SCREENGUARD_LOGIN=1 {exec_argument(binary)} --gui\n"
     menu = (common + "Comment=Remote-access alerts and encrypted folders\n"
             "Categories=Utility;Security;\n"
             f"Exec={exec_argument(binary)} --gui\n")
     with release.open("rb") as source:
         atomic_install(binary, 0o755, lambda out: shutil.copyfileobj(source, out))
-    with (Path(__file__).resolve().parent / "assets/beaucold.png").open("rb") as source:
+    with (Path(__file__).resolve().parent / "assets/sauron.png").open("rb") as source:
         atomic_install(icon, 0o644, lambda out: shutil.copyfileobj(source, out))
     atomic_install(entry, 0o644, lambda out: out.write(desktop.encode()))
     atomic_install(launcher, 0o644, lambda out: out.write(menu.encode()))
-    # Remove the entry and program from before the rename so BeauCold does not
-    # start twice. A copy that is running now keeps running until sign-out.
+    # Remove pre-rename entries and binaries so Sauron does not start twice.
+    (autostart / "beaucold.desktop").unlink(missing_ok=True)
     (autostart / "screenguard-rust.desktop").unlink(missing_ok=True)
-    if legacy.is_file() and not legacy.is_symlink():
-        legacy.unlink()
-        for folder in (legacy.parent, legacy.parent.parent):
-            try:
-                folder.rmdir()
-            except OSError:
-                break
+    (data / "applications/beaucold.desktop").unlink(missing_ok=True)
+    remove_legacy_binary(legacy_beaucold)
+    remove_legacy_binary(legacy_screenguard)
     print(f"Installed {binary}\nSign-in entry {entry}\nLauncher {launcher}\nIcon {icon}")
 
 

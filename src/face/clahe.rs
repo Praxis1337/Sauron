@@ -1,6 +1,6 @@
 //! Contrast Limited Adaptive Histogram Equalization, ported from OpenCV's
 //! `CLAHE_Impl::apply` for 8-bit images so results match `cv2.createCLAHE`
-//! (clip limit 2.0, 8x8 tiles in BeauCold) bit for bit.
+//! (clip limit 2.0, 8x8 tiles in Sauron) bit for bit.
 use super::{round_even, Gray};
 
 const BINS: usize = 256;
