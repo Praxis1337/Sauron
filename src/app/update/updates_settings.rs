@@ -342,6 +342,19 @@ impl App {
                         self.save();
                         return Task::none();
                     }
+                    Switch::StartAtLogin => {
+                        self.c.start_at_login = v;
+                        self.save();
+                        if sauron::updates::is_released() {
+                            let home = self.p.home_dir.clone();
+                            let _ = std::thread::Builder::new()
+                                .name(sauron::THREAD_NAME.into())
+                                .spawn(move || {
+                                    let _ = sauron::desktop::set_autostart(&home, v);
+                                });
+                        }
+                        return Task::none();
+                    }
                 };
                 self.c.sync_preset_from_toggles();
                 self.save();

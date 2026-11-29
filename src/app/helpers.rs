@@ -587,6 +587,10 @@ impl App {
                 .segment_moved
                 .is_some_and(|(_, _, at)| at.elapsed() < Duration::from_millis(280))
             || (self.modal.is_some() && self.opened.elapsed() < Duration::from_millis(300))
+            // Log time: the week chart morphing to a new week start, and the
+            // timeline sliding between Session and Full day.
+            || self.logtime.week_changed_at.elapsed() < Duration::from_millis(320)
+            || self.logtime.view_changed_at.elapsed() < Duration::from_millis(360)
             || self
                 .feed
                 .front()
@@ -742,4 +746,20 @@ impl App {
 /// Act on Sauron's window (its only one).
 pub(super) fn on_window(f: impl Fn(iced::window::Id) -> Task<Msg> + Send + 'static) -> Task<Msg> {
     iced::window::oldest().and_then(f)
+}
+
+/// Put Sauron's window away completely, off the taskbar and dock. Sauron
+/// keeps running in the background: monitoring, Log time, Share and the
+/// vault carry on, and alerts still pop up in their own windows.
+pub(super) fn hide_window() -> Task<Msg> {
+    on_window(|id| iced::window::set_mode(id, iced::window::Mode::Hidden))
+}
+
+/// Bring Sauron's window back, hidden or minimized, and give it focus.
+pub(super) fn show_window() -> Task<Msg> {
+    Task::batch([
+        on_window(|id| iced::window::set_mode(id, iced::window::Mode::Windowed)),
+        on_window(|id| iced::window::minimize(id, false)),
+        on_window(iced::window::gain_focus),
+    ])
 }

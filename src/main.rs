@@ -106,7 +106,7 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
     };
     let window = iced::window::Settings {
         size: iced::Size::new(980., 640.),
-        min_size: Some(iced::Size::new(600., 480.)),
+        min_size: Some(iced::Size::new(780., 520.)),
         // Sauron draws its own macOS-style title bar.
         decorations: false,
         // See-through, so the window can have rounded corners like on macOS.

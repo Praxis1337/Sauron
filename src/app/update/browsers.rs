@@ -67,10 +67,7 @@ impl App {
                     self.open(Modal::Pass(Mode::Decrypt));
                     self.notice = format!("Unlock to open {}.", browser.name);
                 }
-                return Task::batch([
-                    on_window(move |id| iced::window::minimize(id, false)),
-                    on_window(iced::window::gain_focus),
-                ]);
+                return crate::app::show_window();
             }
             Msg::CloseUsers => {
                 sauron::browsers::close(&std::mem::take(&mut self.close_pids));

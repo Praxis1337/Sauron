@@ -460,8 +460,7 @@ impl App {
                             self.tab = Tab::Monitor;
                             self.tab_changed = Instant::now();
                             self.focused = true;
-                            commands.push(on_window(move |id| iced::window::minimize(id, false)));
-                            commands.push(on_window(iced::window::gain_focus));
+                            commands.push(crate::app::show_window());
                         }
                     }
                     Err(error) => {

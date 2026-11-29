@@ -51,6 +51,14 @@ pub struct Config {
     /// The startup welcome animation was shown once, so it is skipped on
     /// future launches.
     pub welcome_seen: bool,
+    /// The beta intro (what Sauron is, step by step) was shown once.
+    pub beta_intro_seen: bool,
+    /// Start Sauron in the background when this account logs in to a post
+    /// (released builds only).
+    pub start_at_login: bool,
+    /// Sauron was pinned to GNOME's favourites once; never again, so
+    /// unpinning it sticks (released builds only).
+    pub favorite_added: bool,
     /// Custom folder where received Cluster Share files are saved (`None` uses default).
     pub share_save_dir: Option<PathBuf>,
     /// Omit the student's login username from Cluster Share discovery beacons.
@@ -92,6 +100,9 @@ impl Default for Config {
             auto_alert_modal: true,
             browser_intro_seen: false,
             welcome_seen: false,
+            beta_intro_seen: false,
+            start_at_login: true,
+            favorite_added: false,
             share_save_dir: None,
             share_hide_user: false,
             share_auto_accept: false,
@@ -323,6 +334,9 @@ impl Config {
         let mut parsed_device_alerts: Option<bool> = None;
         let mut parsed_browser_intro_seen: Option<bool> = None;
         let mut parsed_welcome_seen: Option<bool> = None;
+        let mut parsed_beta_intro_seen: Option<bool> = None;
+        let mut parsed_start_at_login: Option<bool> = None;
+        let mut parsed_favorite_added: Option<bool> = None;
         let mut parsed_share_save_dir: Option<PathBuf> = None;
         let mut parsed_share_hide_user: Option<bool> = None;
         let mut parsed_share_auto_accept: Option<bool> = None;
@@ -459,6 +473,27 @@ impl Config {
                     Ok(v) => parsed_welcome_seen = Some(v),
                     Err(err) if lenient => {
                         warnings.push(format!("{err}; using default welcome_seen"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "beta_intro_seen" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_beta_intro_seen = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default beta_intro_seen"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "start_at_login" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_start_at_login = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default start_at_login"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "favorite_added" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_favorite_added = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default favorite_added"))
                     }
                     Err(err) => return Err(err),
                 },
@@ -630,6 +665,15 @@ impl Config {
         if let Some(v) = parsed_welcome_seen {
             cfg.welcome_seen = v;
         }
+        if let Some(v) = parsed_beta_intro_seen {
+            cfg.beta_intro_seen = v;
+        }
+        if let Some(v) = parsed_start_at_login {
+            cfg.start_at_login = v;
+        }
+        if let Some(v) = parsed_favorite_added {
+            cfg.favorite_added = v;
+        }
         if let Some(v) = parsed_share_save_dir {
             cfg.share_save_dir = Some(v);
         }
@@ -735,6 +779,9 @@ impl Config {
             format!("browser_intro_seen={}\n", self.browser_intro_seen).as_bytes(),
         );
         out.extend_from_slice(format!("welcome_seen={}\n", self.welcome_seen).as_bytes());
+        out.extend_from_slice(format!("beta_intro_seen={}\n", self.beta_intro_seen).as_bytes());
+        out.extend_from_slice(format!("start_at_login={}\n", self.start_at_login).as_bytes());
+        out.extend_from_slice(format!("favorite_added={}\n", self.favorite_added).as_bytes());
         if let Some(dir) = &self.share_save_dir {
             let s = dir
                 .to_str()

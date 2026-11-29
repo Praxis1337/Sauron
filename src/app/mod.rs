@@ -13,7 +13,7 @@ mod update;
 mod view;
 mod welcome;
 
-use helpers::{notify, on_window, system_theme};
+use helpers::{hide_window, notify, on_window, show_window, system_theme};
 
 use crate::theme::Colors;
 use banner::{check_updates, prepare_banner};
@@ -44,7 +44,7 @@ use subscriptions::browser_watch;
 use subscriptions::running_browsers;
 pub(crate) use types::{AreaStats, FeedItem};
 pub use types::{
-    BrowserInfo, LogWriter, Msg, PhoneFill, Switch, TimelineHalf, UnlockHow, VaultPick,
+    BrowserInfo, LogWriter, Msg, PhoneFill, Switch, TimelineView, UnlockHow, VaultPick,
 };
 use types::{El, FaceCheck, Guide, LogTimeStep, Modal, PhoneRun, PhoneStep, Setup};
 pub(crate) use view::Detector;
@@ -205,7 +205,6 @@ pub struct App {
     segment_moved: Option<(&'static str, usize, Instant)>,
     last_title_press: Option<Instant>,
     traffic_hover: bool,
-    resizing: bool,
     window_size: Size,
     /// What the person typed to confirm erasing the vault.
     erase_confirm: String,
@@ -271,8 +270,8 @@ impl App {
             .map(|path| format!("Using {}", path.display()))
             .unwrap_or_else(|e| e);
         let share = update::share::ShareState::new(&p.home_dir, &c);
-        let logtime = update::logtime::LogTimeState::new(&p.data_dir);
-        let show_welcome = !cfg!(test) && !c.welcome_seen;
+        let logtime = update::logtime::LogTimeState::new(&p.data_dir, c.week_start);
+        let show_welcome = !cfg!(test) && !c.beta_intro_seen;
         let mut app = Self {
             update_status: String::new(),
             update_busy: false,
@@ -367,7 +366,6 @@ impl App {
             segment_moved: None,
             last_title_press: None,
             traffic_hover: false,
-            resizing: false,
             window_size: Size::new(980., 640.),
             erase_confirm: String::new(),
             no_backup_asked: false,
@@ -400,13 +398,26 @@ impl App {
             && app.modal.is_none()
         {
             app.focused = false;
-            on_window(move |id| iced::window::minimize(id, true))
+            hide_window()
         } else {
             Task::none()
         };
         let check = Task::perform(async {}, |_| Msg::AutoCheckUpdates);
         let remind = Task::perform(async {}, |_| Msg::BackupReminder);
         app.sync_launchers();
+        // Released builds join the desktop: GNOME's app list, start at
+        // login and, once, the dock favourites. Local builds never do.
+        if !cfg!(test) && sauron::updates::is_released() {
+            let pin = !app.c.favorite_added;
+            if pin {
+                app.c.favorite_added = true;
+                app.save();
+            }
+            let (home, at_login) = (app.p.home_dir.clone(), app.c.start_at_login);
+            let _ = std::thread::Builder::new()
+                .name(sauron::THREAD_NAME.into())
+                .spawn(move || sauron::desktop::integrate(&home, at_login, pin));
+        }
         // Started by a browser's app menu entry with nothing running yet.
         let pending = match std::env::var("SAURON_OPEN_BROWSER") {
             Ok(request) => {

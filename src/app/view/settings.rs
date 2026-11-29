@@ -373,13 +373,33 @@ impl App {
                 ),
                 setting(
                     k,
-                    "Quit Sauron",
-                    Some("Monitoring stops until you open it again.".into()),
+                    "Start at login",
+                    Some(if sauron::updates::is_released() {
+                        "Opens in the background when you log in to a post.".into()
+                    } else {
+                        "Released builds only; this is a local build.".into()
+                    }),
+                    if sauron::updates::is_released() {
+                        switch(
+                            k,
+                            self.c.start_at_login,
+                            18,
+                            self.flip(&format!("{:?}", Switch::StartAtLogin)),
+                            |v| Msg::Toggle(Switch::StartAtLogin, v),
+                        )
+                    } else {
+                        Space::new().width(0).into()
+                    },
+                ),
+                setting(
+                    k,
+                    "Turn off Sauron",
+                    Some("Closing the window keeps Sauron running in the background. Turning it off stops monitoring, Log time and Share until you open it again.".into()),
                     btn(
                         k,
                         Btn::Push,
                         Some(Icon::Power),
-                        "Quit",
+                        "Turn off",
                         (!self.busy).then_some(Msg::Quit),
                     )
                     .into(),

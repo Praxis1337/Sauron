@@ -101,6 +101,13 @@ fn file(path: &Path) -> Result<File> {
         .open(path)
         .map_err(|e| e.to_string())
 }
+/// Whether this is a released build (stamped by CI), not a local one. Only
+/// released builds update themselves and add themselves to the desktop
+/// (app list, favourites, start at login).
+pub fn is_released() -> bool {
+    released_build().is_ok()
+}
+
 /// Build number stamped by CI. Local builds have none and never self-update.
 fn released_build() -> Result<u64> {
     option_env!("SCREENGUARD_BUILD")

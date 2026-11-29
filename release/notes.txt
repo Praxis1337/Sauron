@@ -1,7 +1,11 @@
-# User-facing "What's new" lines for Sauron 0.6.6-alpha.1: Log time accuracy fixes & setup guide.
+# User-facing "What's new" lines for Sauron 0.6.6-beta: redesigned Log time page & smoother window resizing.
 # Blank lines and "#" comments are ignored; see MAINTAINERS.md for details.
 
-- Log time accuracy & fixes: fixes session-start drift, prevents fake logouts or duplicate entries when restarting Sauron, improves same-host logout recovery, guards transient screen-lock reads, and aligns the 24-hour timeline ticks
-- Guided Log time setup: new animated 3-step first-time walkthrough explaining how tracking works, its limitations, and letting you choose when your week starts
-- Share cross-cluster lookup fix: stops Share from getting stuck on "Looking for…" after entering another cluster post, supports IPv4 and FQDN inputs cleanly, and times out gracefully if the post doesn't respond
-- Update dialog polish: renders custom banners cleanly without overlapping text and falls back to the dynamic version header when no banner is published
+- Welcome to the beta: a short step-by-step intro to Sauron, the community behind it and its four tools, shown once
+- Redesigned Log time: Today, This week and the month each get a card, and Today shows how far you are from your daily average
+- Clearer week chart: bars share one baseline with a dashed average line, days Sauron missed show as "off", and Week starts is a small dropdown
+- Hover a day in the week chart to see its time in use, time locked and how it compares to your average
+- Today's timeline zooms to your session or shows the full day, marks the current time, and lists your in-use and locked totals
+- Smooth motion: the week chart morphs when you change the week start and the timeline slides between Session and Full day
+- Runs in the background: closing the window keeps Sauron working, it starts when you log in, and it shows up in your app list and dock. Settings → General → Turn off stops it
+- Smoother window resizing: dragging the corner no longer lags behind your mouse

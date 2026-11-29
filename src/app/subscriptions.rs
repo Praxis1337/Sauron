@@ -156,19 +156,6 @@ impl App {
             } else {
                 Subscription::none()
             },
-            if self.resizing {
-                iced::event::listen_with(|e, _, _| match e {
-                    iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                        Some(Msg::ResizeTo(position))
-                    }
-                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(_)) => {
-                        Some(Msg::EndResize)
-                    }
-                    _ => None,
-                })
-            } else {
-                Subscription::none()
-            },
         ])
     }
 }

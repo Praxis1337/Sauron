@@ -1,4 +1,4 @@
-use iced::{Element, Point, Size};
+use iced::{Element, Size};
 use sauron::{
     cli::Tab,
     config::{SecurityPreset, ThemeMode},
@@ -24,6 +24,8 @@ pub enum Switch {
     Devices,
     ShareHideUser,
     ShareAutoAccept,
+    /// Start Sauron in the background at login (released builds).
+    StartAtLogin,
 }
 /// The detailed log's writer, shared so messages can carry it.
 pub type LogWriter = std::sync::Arc<std::sync::Mutex<sauron::manik::Writer>>;
@@ -132,13 +134,15 @@ pub enum Msg {
     Minimize,
     ToggleMaximize,
     TrafficHover(bool),
+    /// Press on the corner grip: the window manager resizes the window.
     StartResize,
-    ResizeTo(Point),
-    EndResize,
     Resized(Size),
     SetTheme(ThemeMode),
     /// Leave the welcome screen.
     WelcomeDone,
+    /// The beta intro's next and previous steps.
+    WelcomeNext,
+    WelcomeBack,
     /// The window's snapshot, to blur the welcome screen out.
     WelcomeShot(iced::window::Screenshot),
     /// The snapshot, sharp and blurred (none if it couldn't be made).
@@ -292,8 +296,12 @@ pub enum Msg {
     ),
     /// Set the first day of the week (`0` = Mon .. `6` = Sun) for Log time.
     LogTimeSetWeekStart(u8),
-    /// Switch the Today timeline between `08:00–20:00` (Day) and `20:00–08:00` (Night).
-    LogTimeTimelineHalf(TimelineHalf),
+    /// Switch the Today timeline between the session view and the full day.
+    LogTimeTimelineView(TimelineView),
+    /// The mouse entered (`Some`) or left (`None`) a bar of the week chart.
+    LogTimeHoverBar(Option<usize>),
+    /// The mouse entered (`Some`) or left (`None`) one of the three stat cards.
+    LogTimeHoverCard(Option<u8>),
     /// Open the Log time how-it-works / setup popup.
     LogTimeShowSetup,
     /// Advance to the next step in the Log time setup popup.
@@ -312,13 +320,13 @@ impl std::fmt::Debug for Msg {
         write!(f, "Sauron({:?})", std::mem::discriminant(self))
     }
 }
-/// Which 12-hour window the `TODAY` timeline bar currently displays.
+/// Which range the `TODAY` timeline bar shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TimelineHalf {
-    /// Daytime window: `08:00` → `20:00`.
-    Day,
-    /// Overnight window: `20:00` → `08:00`.
-    Night,
+pub enum TimelineView {
+    /// Zoomed to today's session, from an hour before it started to now.
+    Session,
+    /// The whole day, `00:00` → `24:00`.
+    FullDay,
 }
 
 /// The steps of the face unlock setup sheet.
