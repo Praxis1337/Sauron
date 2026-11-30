@@ -515,25 +515,25 @@ impl App {
                 Msg::Status(None),
             ),
         ];
-        let per_row = if self.content_width() < 520. {
-            1
-        } else if self.content_width() < 680. {
-            2
-        } else {
-            3
-        };
+        // Three across whenever they fit (every width the window allows): a
+        // two-across grid would leave the third alone on a row that a short
+        // window can't show.
+        let per_row = if self.content_width() < 520. { 1 } else { 3 };
         let tools = grid_of(tools, per_row);
+        // A short window gets tighter spacing, so the cards stay in view.
+        let short = self.window_size.height < 640.;
+        let (top, gap) = if short { (12., 16.) } else { (28., 28.) };
         column![
             text(greeting)
-                .size(40)
+                .size(if short { 34 } else { 40 })
                 .color(k.text)
                 .font(crate::theme::serif_font()),
-            container(label(sub, 14, k.secondary)).padding(pad(6., 0., 0., 1.)),
-            container(log_card).padding(pad(28., 0., 0., 0.)),
-            container(tools).padding(pad(14., 0., 0., 0.)),
+            container(label(sub, 14, k.secondary)).padding(pad(4., 0., 0., 1.)),
+            container(log_card).padding(pad(gap, 0., 0., 0.)),
+            container(tools).padding(pad(if short { 10. } else { 14. }, 0., 0., 0.)),
         ]
         .max_width(760)
-        .padding(pad(28., 20., 8., 20.))
+        .padding(pad(top, 20., 8., 20.))
         .into()
     }
 

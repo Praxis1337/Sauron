@@ -618,6 +618,15 @@ impl App {
             || self.busy
             || self.update_busy
             || self.update_checking
+            // The Updates row: its status rising in, the leave-Dev drawer
+            // sliding, and the Update button's pulse while it's on screen.
+            || self.update_anim_at.elapsed() < Duration::from_millis(350)
+            || self
+                .channel_ask
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(400))
+            || (self.tab == Tab::Settings
+                && self.settings_section == 0
+                && self.update_release.is_some())
             || self.phone.is_some()
             || matches!(self.modal, Some(Modal::PhoneSetup(_)))
             || self

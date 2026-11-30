@@ -12,10 +12,22 @@ use std::time::Instant;
 impl App {
     pub(super) fn handle_updates_settings(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::ChannelAsk(open) => {
+                let shown = matches!(self.channel_ask, Some((true, _)));
+                if open != shown {
+                    self.channel_ask = Some((open, Instant::now()));
+                }
+            }
+            Msg::ChannelConfirmStable => {
+                self.channel_ask = Some((false, Instant::now()));
+                return self.update(Msg::Toggle(Switch::DevBuilds, false));
+            }
             Msg::CheckUpdates => {
                 if self.update_busy || self.update_checking {
                     return Task::none();
                 }
+                self.update_failed = None;
+                self.update_anim_at = Instant::now();
                 self.update_checking = true;
                 self.update_release = None;
                 self.update_banner = None;
@@ -39,6 +51,12 @@ impl App {
             }
             Msg::UpdatesChecked(auto, result) => {
                 self.update_checking = false;
+                self.update_anim_at = Instant::now();
+                if let Err(error) = &result {
+                    if !auto {
+                        self.update_failed = Some(error.clone());
+                    }
+                }
                 if result.is_ok() {
                     self.update_checked_at = Some(Instant::now());
                 }
@@ -78,6 +96,8 @@ impl App {
                 }
                 if let Some(release) = self.update_release.clone() {
                     self.update_busy = true;
+                    self.update_failed = None;
+                    self.update_anim_at = Instant::now();
                     self.update_status = "Downloading and checking the signature…".into();
                     let stage = std::sync::Arc::clone(&self.update_stage);
                     return Task::perform(
@@ -94,6 +114,10 @@ impl App {
             }
             Msg::UpdateDownloaded(result) => {
                 self.update_busy = false;
+                self.update_anim_at = Instant::now();
+                if let Err(error) = &result {
+                    self.update_failed = Some(error.clone());
+                }
                 self.update_status = match result {
                     Ok(()) => {
                         sauron::vault::log::remove_exports();

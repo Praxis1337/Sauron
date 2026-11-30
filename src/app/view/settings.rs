@@ -359,33 +359,140 @@ impl App {
             stack_theme.then_some(self.settings_row_width()),
         );
         // Updates: the version running, its channel, and what the last check
-        // found. The details (notes, progress) are in the pop-up.
+        // found, all in place: checking spins, a ready update pulses, an
+        // install shows its progress along the row, and every new status
+        // line rises in.
         let released = sauron::updates::is_released();
         let dev_channel = self.c.update_channel == sauron::updates::Channel::Dev;
-        let update_text = if !released {
-            "Built on this post, so it doesn't update itself.".to_string()
-        } else if let Some(release) = &self.update_release {
-            format!("Version {} is ready.", release.version)
+        let dev_build = sauron::updates::built_channel() == sauron::updates::Channel::Dev;
+        let ready = self.update_release.is_some();
+        let stage = self.update_stage.load(std::sync::atomic::Ordering::Relaxed);
+        let (update_text, update_color) = if !released {
+            (
+                "Built on this post, so it doesn't update itself.".to_string(),
+                k.secondary,
+            )
+        } else if self.update_busy {
+            (
+                match stage {
+                    sauron::updates::DOWNLOADING => "Downloading and checking the signature…",
+                    sauron::updates::INSTALLING => "Installing…",
+                    _ => "Installed. Restarting Sauron…",
+                }
+                .to_string(),
+                k.secondary,
+            )
         } else if self.update_checking {
-            "Checking for updates…".to_string()
+            (
+                format!(
+                    "Checking the {} channel…",
+                    if dev_channel { "dev" } else { "stable" }
+                ),
+                k.secondary,
+            )
+        } else if let Some(error) = &self.update_failed {
+            (error.clone(), k.danger)
+        } else if let Some(release) = &self.update_release {
+            (
+                format!(
+                    "{}{} is ready · signed",
+                    if dev_build && !dev_channel {
+                        "Stable "
+                    } else {
+                        ""
+                    },
+                    release.version
+                ),
+                k.accent,
+            )
         } else if let Some(at) = self.update_checked_at {
-            match at.elapsed().as_secs() / 60 {
-                0 => "Up to date · checked just now".to_string(),
-                1 => "Up to date · checked 1 min ago".to_string(),
-                m if m < 60 => format!("Up to date · checked {m} min ago"),
-                m => format!("Up to date · checked {} h ago", m / 60),
-            }
+            (
+                match at.elapsed().as_secs() / 60 {
+                    0 => "Up to date · checked just now".to_string(),
+                    1 => "Up to date · checked 1 min ago".to_string(),
+                    m if m < 60 => format!("Up to date · checked {m} min ago"),
+                    m => format!("Up to date · checked {} h ago", m / 60),
+                },
+                k.secondary,
+            )
         } else {
-            "Signed releases only".to_string()
+            ("Signed releases only".to_string(), k.secondary)
         };
         let (tag, tag_color) = if !released {
             ("LOCAL", k.secondary)
-        } else if sauron::updates::built_channel() == sauron::updates::Channel::Dev {
+        } else if dev_build {
             ("DEV", k.accent)
         } else {
             ("STABLE", k.success)
         };
-        let version_row: El = row![
+        // The status line rises into place whenever it changes.
+        let rise = ease_out(since(self.update_anim_at, 0.3));
+        let status = container(label(update_text, 11, alpha(update_color, rise))).padding(pad(
+            (1. - rise) * 4.,
+            0.,
+            0.,
+            0.,
+        ));
+        let t = self.t();
+        let working = self.update_checking || self.update_busy;
+        let update_button: El = if working {
+            // Busy: a spinner and what's happening; nothing to press.
+            container(
+                row![
+                    spinner(k.secondary, 13., t),
+                    label(
+                        if self.update_checking {
+                            "Checking…"
+                        } else if stage == sauron::updates::RESTARTING {
+                            "Restarting"
+                        } else {
+                            "Installing…"
+                        },
+                        13,
+                        k.secondary,
+                    ),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 14])
+            .style(boxed(Color::TRANSPARENT, k.control_edge, 1., 8.))
+            .into()
+        } else if ready && released {
+            // Ready: the Update button, with a soft pulse around it.
+            let glow = 0.5 - 0.5 * (t * std::f32::consts::TAU / 2.2).cos();
+            row![
+                // The release notes, in the update pop-up.
+                btn(k, Btn::Plain, None, "What's new", Some(Msg::ShowUpdates)),
+                container(btn(
+                    k,
+                    Btn::Primary,
+                    Some(Icon::Download),
+                    "Update",
+                    Some(Msg::DownloadUpdate),
+                ))
+                .padding(3)
+                .style(boxed(
+                    Color::TRANSPARENT,
+                    alpha(k.accent, 0.28 * glow),
+                    3.,
+                    11.,
+                )),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            btn(
+                k,
+                Btn::Push,
+                Some(Icon::Refresh),
+                "Updates…",
+                released.then_some(Msg::CheckUpdates),
+            )
+            .into()
+        };
+        let mut version_col = column![row![
             column![
                 row![
                     label(
@@ -404,83 +511,135 @@ impl App {
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-                label(
-                    update_text,
-                    11,
-                    if self.update_release.is_some() && released {
-                        k.accent
-                    } else {
-                        k.secondary
-                    }
-                ),
+                status,
             ]
             .spacing(2)
             .width(Length::Fill),
-            btn(
+            update_button,
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .padding([8, 12])];
+        if self.update_busy {
+            // The install's progress, along the row's bottom edge.
+            version_col = version_col.push(container(self.working_bar(k)).padding([0, 12]));
+        }
+        let version_row: El = version_col.into();
+
+        // Leaving Dev from a dev build means an older version: the switch asks
+        // first, in a drawer that slides open under it.
+        let asking = matches!(self.channel_ask, Some((true, _)));
+        let stable_msg = if dev_build && dev_channel {
+            Msg::ChannelAsk(!asking)
+        } else {
+            Msg::Toggle(Switch::DevBuilds, false)
+        };
+        let fade = self.slid("channel").map_or(1., |(_, p)| ease_out(p));
+        let channel_switch: El = if released {
+            segmented(
                 k,
-                if self.update_release.is_some() {
-                    Btn::Primary
-                } else {
-                    Btn::Push
-                },
-                Some(Icon::Refresh),
-                if self.update_release.is_some() {
-                    "Update…"
-                } else {
-                    "Updates…"
-                },
-                Some(Msg::ShowUpdates),
-            ),
+                vec![
+                    ("Stable", stable_msg, !dev_channel),
+                    ("Dev", Msg::Toggle(Switch::DevBuilds, true), dev_channel),
+                ],
+                self.slid("channel"),
+                None,
+            )
+        } else {
+            Space::new().width(0).into()
+        };
+        let channel_text = if !released {
+            "Released builds only."
+        } else if dev_channel {
+            "Dev: the newest features from the dev branch, for testers. Less tested."
+        } else {
+            "Stable: tested releases. Choose Dev to get new features first."
+        };
+        // Laid out like every other setting (title, then its line right
+        // under it), the line fading in fresh when the channel changes.
+        let channel_row: El = row![
+            column![
+                label("Update channel", 13, k.text),
+                container(label(channel_text, 11, alpha(k.secondary, fade))).padding(pad(
+                    (1. - fade) * 3.,
+                    0.,
+                    0.,
+                    0.
+                )),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            channel_switch,
         ]
         .spacing(10)
         .align_y(Alignment::Center)
         .padding([8, 12])
         .into();
-        let channel_row = setting(
-            k,
-            "Update channel",
-            Some(if !released {
-                "Released builds only.".into()
-            } else if dev_channel {
-                "Dev: the newest features from the dev branch, for testers. Less tested.".into()
-            } else {
-                "Stable: tested releases. Choose Dev to get new features first.".into()
-            }),
-            if released {
-                segmented(
-                    k,
-                    vec![
-                        (
-                            "Stable",
-                            Msg::Toggle(Switch::DevBuilds, false),
-                            !dev_channel,
-                        ),
-                        ("Dev", Msg::Toggle(Switch::DevBuilds, true), dev_channel),
-                    ],
-                    self.slid("channel"),
-                    None,
+        let drawer: Option<El> = self.channel_ask.and_then(|(open, at)| {
+            let p = ease_out(since(at, 0.35));
+            let shown = if open { p } else { 1. - p };
+            (shown > 0.01).then(|| {
+                let warn_btn = button(
+                    text("Switch to Stable")
+                        .size(12)
+                        .font(ui_font(iced::font::Weight::Semibold))
+                        .color(Color::from_rgb8(0x2a, 0x21, 0x18)),
                 )
-            } else {
-                Space::new().width(0).into()
-            },
-        );
-        // Running a dev build: going back to stable means an older version.
-        let switch_back_note: Option<El> = (released
-            && sauron::updates::built_channel() == sauron::updates::Channel::Dev)
-            .then(|| {
+                .padding([6, 13])
+                .on_press(Msg::ChannelConfirmStable)
+                .style(move |_: &iced::Theme, status| button::Style {
+                    background: Some(
+                        if status == button::Status::Hovered {
+                            crate::theme::mix(k.warning, Color::WHITE, 0.12)
+                        } else {
+                            k.warning
+                        }
+                        .into(),
+                    ),
+                    border: iced::Border {
+                        radius: 8.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
                 container(
-                    container(label(
-                        "Going back to Stable installs the latest stable release, which is older than this dev build. Settings from newer dev builds may be reset.",
-                        11,
-                        k.warning,
-                    ))
-                    .padding([8, 10])
+                    container(
+                        column![
+                            row![
+                                icon(Icon::AlertTriangle, 14).color(alpha(k.warning, shown)),
+                                label(
+                                    "Going back to Stable installs the latest stable release, which is older than this dev build. Settings from newer dev builds may be reset.",
+                                    11,
+                                    alpha(k.warning, shown),
+                                )
+                                .width(Length::Fill),
+                            ]
+                            .spacing(8),
+                            row![
+                                Space::new().width(Length::Fill),
+                                btn(k, Btn::Push, None, "Stay on Dev", Some(Msg::ChannelAsk(false))),
+                                warn_btn,
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        ]
+                        .spacing(10),
+                    )
+                    .padding([10, 12])
                     .width(Length::Fill)
-                    .style(boxed(alpha(k.warning, 0.1), alpha(k.warning, 0.35), 1., 8.)),
+                    .style(boxed(
+                        alpha(k.warning, 0.1 * shown),
+                        alpha(k.warning, 0.35 * shown),
+                        1.,
+                        8.,
+                    )),
                 )
                 .padding(pad(0., 12., 10., 12.))
+                .max_height(130. * shown)
+                .clip(true)
                 .into()
-            });
+            })
+        });
         let general: Vec<El> = vec![
                 setting_wide(k, "Appearance", None, appearance, stack_theme),
                 setting_wide(
@@ -672,7 +831,7 @@ impl App {
                 let mut rows = general.into_iter();
                 let look = (&mut rows).take(2).collect();
                 let mut updates: Vec<El> = (&mut rows).take(2).collect();
-                updates.extend(switch_back_note);
+                updates.extend(drawer);
                 let running = (&mut rows).take(2).collect();
                 let help = rows.collect();
                 let stack_thanks = self.stack(110.);

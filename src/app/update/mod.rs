@@ -240,6 +240,8 @@ impl App {
                 return iced::clipboard::write(super::DISCORD_INVITE.to_owned());
             }
             Msg::CheckUpdates
+            | Msg::ChannelAsk(..)
+            | Msg::ChannelConfirmStable
             | Msg::ShowUpdates
             | Msg::AutoCheckUpdates
             | Msg::UpdatesChecked(..)

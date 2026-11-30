@@ -150,6 +150,10 @@ pub enum Msg {
     SetTheme(ThemeMode),
     /// Leave the welcome screen.
     WelcomeDone,
+    /// Open (`true`) or close the drawer that asks before leaving Dev builds.
+    ChannelAsk(bool),
+    /// Confirmed in that drawer: switch to the stable channel.
+    ChannelConfirmStable,
     /// The beta intro's next and previous steps.
     WelcomeNext,
     WelcomeBack,
