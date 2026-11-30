@@ -73,6 +73,33 @@ impl Drop for UnitTempDir {
 }
 
 #[test]
+fn update_channel_migrates_to_stable_and_preserves_later_opt_ins() {
+    use crate::updates::Channel;
+    let tmp = UnitTempDir::new("channel");
+    let paths = AppPaths::from_home(tmp.path.clone());
+    assert_eq!(
+        Config::load(&paths).unwrap().update_channel,
+        Channel::Stable
+    );
+    fs::create_dir_all(&paths.config_dir).unwrap();
+    for version in ["", "settings_version=1", "settings_version=2"] {
+        let old = format!("[Settings]\nupdate_channel=dev\n{version}\ntheme=light\n");
+        fs::write(&paths.settings_file, old).unwrap();
+        let (mut cfg, _) = Config::load_with_fallback(&paths).unwrap();
+        assert_eq!(cfg.update_channel, Channel::Stable);
+        assert_eq!(cfg.theme, ThemeMode::Light);
+        cfg.save_atomic(&paths).unwrap();
+        assert_eq!(
+            Config::load(&paths).unwrap().update_channel,
+            Channel::Stable
+        );
+        cfg.update_channel = Channel::Dev;
+        cfg.save_atomic(&paths).unwrap();
+        assert_eq!(Config::load(&paths).unwrap().update_channel, Channel::Dev);
+    }
+}
+
+#[test]
 fn unit_accent_saves_and_loads() {
     let tmp = UnitTempDir::new("accent");
     let paths = AppPaths::from_home(tmp.path.clone());

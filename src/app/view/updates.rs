@@ -122,7 +122,10 @@ impl App {
             (
                 ring(Icon::Check, k.success),
                 "You're up to date.".into(),
-                format!("Sauron {installed} is the newest version."),
+                format!(
+                    "The {} channel has no newer build for Sauron {installed}.",
+                    self.c.update_channel.name()
+                ),
             )
         } else if failed {
             (

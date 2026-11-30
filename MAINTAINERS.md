@@ -137,7 +137,8 @@ banner <64-char sha256> banner.png
 
 - **Two channels.** `main` publishes to `channels/stable.txt`, `dev` to `channels/dev.txt`. Each holds `<build> <commit> <version>` for the newest build, which `builds/<commit>/RELEASE.v4` describes and signs, *including its channel*: an updater refuses a record signed for another channel. Both branches run the same workflow, so `run_number` is one counter across both.
 - **Dev versions.** Dev builds report `<version>-dev.<build>`, e.g. `0.6.7-dev.42`, and show a DEV pill in Settings. Their "What's new" lists the commit subjects since the previous dev build.
-- **Switching back.** Turning *Dev builds* off moves a copy back to stable, even though the stable build number is lower: an updater accepts an older build only after its channel was switched, never otherwise.
+- **Channel defaults.** New installs and accounts upgrading from settings version 1 or 2 follow Stable, including those running a Dev build. Choosing Dev afterward saves the opt-in.
+- **Switching channels.** The updater offers the selected channel when its build number exceeds the installed build number. If the channel is behind, the installed copy waits for a higher build.
 - **First installs.** `channels/stable/sauron-linux-x86_64.tar.gz` and `channels/dev/sauron-linux-x86_64.tar.gz` (with `.sha256`) always hold each channel's newest download.
 - **Dev history.** `channels/dev-builds.txt` lists dev builds newest first; publishing keeps the newest 20 and deletes older dev builds unless a pointer names them.
 

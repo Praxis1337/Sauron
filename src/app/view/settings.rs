@@ -526,21 +526,17 @@ impl App {
         }
         let version_row: El = version_col.into();
 
-        // Leaving Dev from a dev build means an older version: the switch asks
-        // first, in a drawer that slides open under it.
-        let asking = matches!(self.channel_ask, Some((true, _)));
-        let stable_msg = if dev_build && dev_channel {
-            Msg::ChannelAsk(!asking)
-        } else {
-            Msg::Toggle(Switch::DevBuilds, false)
-        };
         let fade = self.slid("channel").map_or(1., |(_, p)| ease_out(p));
         let channel_switch: El = if released {
             segmented(
                 k,
                 vec![
-                    ("Stable", stable_msg, !dev_channel),
-                    ("Dev", Msg::Toggle(Switch::DevBuilds, true), dev_channel),
+                    (
+                        "Stable",
+                        Msg::Toggle(Switch::DevBuilds, false),
+                        !dev_channel,
+                    ),
+                    ("Dev", Msg::AskDevBuilds, dev_channel),
                 ],
                 self.slid("channel"),
                 None,
@@ -575,71 +571,41 @@ impl App {
         .align_y(Alignment::Center)
         .padding([8, 12])
         .into();
-        let drawer: Option<El> = self.channel_ask.and_then(|(open, at)| {
-            let p = ease_out(since(at, 0.35));
-            let shown = if open { p } else { 1. - p };
-            (shown > 0.01).then(|| {
-                let warn_btn = button(
-                    text("Switch to Stable")
-                        .size(12)
-                        .font(ui_font(iced::font::Weight::Semibold))
-                        .color(Color::from_rgb8(0x2a, 0x21, 0x18)),
-                )
-                .padding([6, 13])
-                .on_press(Msg::ChannelConfirmStable)
-                .style(move |_: &iced::Theme, status| button::Style {
-                    background: Some(
-                        if status == button::Status::Hovered {
-                            crate::theme::mix(k.warning, Color::WHITE, 0.12)
-                        } else {
-                            k.warning
-                        }
-                        .into(),
-                    ),
-                    border: iced::Border {
-                        radius: 8.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-                container(
-                    container(
-                        column![
-                            row![
-                                icon(Icon::AlertTriangle, 14).color(alpha(k.warning, shown)),
-                                label(
-                                    "Going back to Stable installs the latest stable release, which is older than this dev build. Settings from newer dev builds may be reset.",
-                                    11,
-                                    alpha(k.warning, shown),
-                                )
-                                .width(Length::Fill),
-                            ]
-                            .spacing(8),
-                            row![
-                                Space::new().width(Length::Fill),
-                                btn(k, Btn::Push, None, "Stay on Dev", Some(Msg::ChannelAsk(false))),
-                                warn_btn,
-                            ]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                        ]
-                        .spacing(10),
-                    )
-                    .padding([10, 12])
-                    .width(Length::Fill)
-                    .style(boxed(
-                        alpha(k.warning, 0.1 * shown),
-                        alpha(k.warning, 0.35 * shown),
-                        1.,
-                        8.,
-                    )),
-                )
-                .padding(pad(0., 12., 10., 12.))
-                .max_height(130. * shown)
-                .clip(true)
-                .into()
-            })
-        });
+        let channel_row = if released && self.confirm_dev_builds {
+            let warning = column![
+                row![
+                    icon(Icon::AlertTriangle, 16).color(k.warning),
+                    strong("Switch to Dev builds?", 13, k.text),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                label("Dev builds get less testing. Features may break or Sauron may crash.", 12, k.secondary),
+                label("If you switch back, Stable updates resume once Stable has a higher build number.", 12, k.secondary),
+                row![
+                    btn(k, Btn::Push, None, "Stay on Stable", Some(Msg::Toggle(Switch::DevBuilds, false))),
+                    btn(k, Btn::Primary, None, "Switch to Dev", Some(Msg::Toggle(Switch::DevBuilds, true))),
+                ]
+                .spacing(8)
+                .width(Length::Fill)
+                .wrap()
+                .align_x(alignment::Horizontal::Right),
+            ]
+            .spacing(6)
+            .padding(12);
+            column![
+                channel_row,
+                container(container(warning).width(Length::Fill).style(boxed(
+                    alpha(k.warning, 0.06),
+                    alpha(k.warning, 0.2),
+                    1.,
+                    8.,
+                )))
+                .padding(pad(0., 12., 12., 12.)),
+            ]
+            .into()
+        } else {
+            channel_row
+        };
         let general: Vec<El> = vec![
                 setting_wide(k, "Appearance", None, appearance, stack_theme),
                 setting_wide(
@@ -830,8 +796,7 @@ impl App {
             0 => {
                 let mut rows = general.into_iter();
                 let look = (&mut rows).take(2).collect();
-                let mut updates: Vec<El> = (&mut rows).take(2).collect();
-                updates.extend(drawer);
+                let updates: Vec<El> = (&mut rows).take(2).collect();
                 let running = (&mut rows).take(2).collect();
                 let help = rows.collect();
                 let stack_thanks = self.stack(110.);

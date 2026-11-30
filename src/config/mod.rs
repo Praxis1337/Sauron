@@ -73,7 +73,7 @@ pub struct Config {
     /// unpinning it sticks (released builds only).
     pub favorite_added: bool,
     /// Which releases this copy updates to: stable (from `main`) or dev
-    /// builds (from `dev`). Defaults to the channel the program came from.
+    /// builds (from `dev`). Defaults to Stable on every build.
     pub update_channel: crate::updates::Channel,
     /// Custom folder where received Cluster Share files are saved (`None` uses default).
     pub share_save_dir: Option<PathBuf>,
@@ -95,7 +95,7 @@ pub struct Config {
 }
 
 /// The settings file format; see `parse_ini_bytes_inner` for what changed.
-const SETTINGS_VERSION: u32 = 2;
+const SETTINGS_VERSION: u32 = 3;
 
 impl Default for Config {
     fn default() -> Self {
@@ -124,7 +124,7 @@ impl Default for Config {
             notice_accepted: false,
             start_at_login: true,
             favorite_added: false,
-            update_channel: crate::updates::built_channel(),
+            update_channel: crate::updates::Channel::Stable,
             share_save_dir: None,
             share_hide_user: false,
             share_auto_accept: false,
@@ -585,7 +585,7 @@ impl Config {
                 {
                     Some(v) => parsed_update_channel = Some(v),
                     None => warnings.push(format!(
-                        "line {line_num}: unknown update_channel; using this build's channel"
+                        "line {line_num}: unknown update_channel; using stable"
                     )),
                 },
                 "share_save_dir" => {
@@ -759,8 +759,8 @@ impl Config {
         // Before version 2 the Normal and Relaxed presets left SSH and RDP
         // off, and every file saved those switches. In such a file a preset
         // other than Custom decides them, so SSH and RDP turn on.
-        let preset_decides = settings_version < SETTINGS_VERSION
-            && parsed_preset.is_some_and(|p| p != SecurityPreset::Custom);
+        let preset_decides =
+            settings_version < 2 && parsed_preset.is_some_and(|p| p != SecurityPreset::Custom);
         if let Some(v) = parsed_watch_vnc.filter(|_| !preset_decides) {
             cfg.watch_vnc = v;
         }
@@ -808,7 +808,9 @@ impl Config {
         if let Some(v) = parsed_favorite_added {
             cfg.favorite_added = v;
         }
-        if let Some(v) = parsed_update_channel {
+        // Version 3 resets every previous channel preference to Stable.
+        // Later explicit choices are saved with the new settings version.
+        if let Some(v) = parsed_update_channel.filter(|_| settings_version >= 3) {
             cfg.update_channel = v;
         }
         if let Some(v) = parsed_share_save_dir {

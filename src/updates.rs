@@ -432,9 +432,7 @@ fn fetch_meta(key: &str, release: &mut Release, temp: &Work) {
     }
 }
 
-/// The newest build on `channel`, if it should be offered: newer than this
-/// one, or, after switching to another channel than this build's (dev back
-/// to stable), any build but this one, even an older one.
+/// Offer the selected channel only when its build number exceeds the installed one.
 pub fn check(channel: Channel) -> Result<Option<Release>> {
     if std::env::consts::ARCH != "x86_64" {
         return Err("Updates currently support Linux x86_64.".into());
@@ -452,7 +450,7 @@ pub fn check(channel: Channel) -> Result<Option<Release>> {
         &fs::read_to_string(path).map_err(|e| e.to_string())?,
         channel,
     )?;
-    if !offered(release.build, current, channel == built_channel()) {
+    if !offered(release.build, current) {
         return Ok(None);
     }
     // Only offer releases whose signature checks out.
@@ -461,14 +459,8 @@ pub fn check(channel: Channel) -> Result<Option<Release>> {
     Ok(Some(release))
 }
 
-/// Whether build `latest` is offered to a copy at build `current`: only a
-/// newer one on its own channel; any other one after a channel switch.
-fn offered(latest: u64, current: u64, own_channel: bool) -> bool {
-    if own_channel {
-        latest > current
-    } else {
-        latest != current
-    }
+fn offered(latest: u64, current: u64) -> bool {
+    latest > current
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -611,7 +603,9 @@ pub fn install_and_restart_with(
 ) -> Result<()> {
     use std::sync::atomic::Ordering::Relaxed;
     stage.store(DOWNLOADING, Relaxed);
-    released_build()?;
+    if !offered(release.build, released_build()?) {
+        return Err("The selected build is already installed or older.".into());
+    }
     let target = std::env::current_exe().map_err(|e| e.to_string())?;
     let running = fs::metadata("/proc/self/exe").map_err(|e| e.to_string())?;
     let parent = target.parent().ok_or("Missing installation directory")?;
@@ -862,13 +856,10 @@ mod tests {
     }
 
     #[test]
-    fn newer_builds_are_offered_and_older_ones_only_after_a_channel_switch() {
-        assert!(offered(10, 9, true));
-        assert!(!offered(9, 9, true));
-        assert!(!offered(8, 9, true));
-        // Switched from dev back to stable: the stable build is older.
-        assert!(offered(8, 9, false));
-        assert!(!offered(9, 9, false));
+    fn updates_require_a_higher_build_number() {
+        assert!(offered(10, 9));
+        assert!(!offered(9, 9));
+        assert!(!offered(8, 9));
     }
 
     #[test]

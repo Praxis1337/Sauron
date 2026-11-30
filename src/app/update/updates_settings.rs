@@ -12,15 +12,8 @@ use std::time::Instant;
 impl App {
     pub(super) fn handle_updates_settings(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
-            Msg::ChannelAsk(open) => {
-                let shown = matches!(self.channel_ask, Some((true, _)));
-                if open != shown {
-                    self.channel_ask = Some((open, Instant::now()));
-                }
-            }
-            Msg::ChannelConfirmStable => {
-                self.channel_ask = Some((false, Instant::now()));
-                return self.update(Msg::Toggle(Switch::DevBuilds, false));
+            Msg::AskDevBuilds => {
+                self.confirm_dev_builds = self.c.update_channel == sauron::updates::Channel::Stable;
             }
             Msg::CheckUpdates => {
                 if self.update_busy || self.update_checking {
@@ -49,8 +42,11 @@ impl App {
                 self.update_checking = true;
                 return check_updates(true, self.c.update_channel);
             }
-            Msg::UpdatesChecked(auto, result) => {
+            Msg::UpdatesChecked(auto, channel, result) => {
                 self.update_checking = false;
+                if channel != self.c.update_channel {
+                    return self.update(Msg::CheckUpdates);
+                }
                 self.update_anim_at = Instant::now();
                 if let Err(error) = &result {
                     if !auto {
@@ -392,8 +388,12 @@ impl App {
                         return Task::none();
                     }
                     Switch::DevBuilds => {
-                        let before =
-                            usize::from(self.c.update_channel == sauron::updates::Channel::Dev);
+                        let was_dev = self.c.update_channel == sauron::updates::Channel::Dev;
+                        let confirmed = std::mem::take(&mut self.confirm_dev_builds);
+                        if v == was_dev || (v && !confirmed) {
+                            return Task::none();
+                        }
+                        let before = usize::from(was_dev);
                         self.segment_moved = Some(("channel", before, Instant::now()));
                         self.c.update_channel = if v {
                             sauron::updates::Channel::Dev
@@ -406,6 +406,8 @@ impl App {
                         self.update_banner = None;
                         self.update_skipped = None;
                         self.update_status.clear();
+                        self.update_checked_at = None;
+                        self.update_prompt = false;
                         if sauron::updates::is_released() {
                             return self.update(Msg::CheckUpdates);
                         }

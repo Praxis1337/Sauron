@@ -136,12 +136,14 @@ impl App {
             }
             Msg::SettingsSection(i) => {
                 if self.settings_section != i {
+                    self.confirm_dev_builds = false;
                     self.section_changed = Instant::now();
                 }
                 self.settings_section = i;
             }
             Msg::Tab(t) => {
                 if self.tab != t {
+                    self.confirm_dev_builds = false;
                     self.tab_changed = Instant::now();
                 }
                 self.tab = t;
@@ -239,9 +241,8 @@ impl App {
                 self.discord_copied_at = Some(Instant::now());
                 return iced::clipboard::write(super::DISCORD_INVITE.to_owned());
             }
-            Msg::CheckUpdates
-            | Msg::ChannelAsk(..)
-            | Msg::ChannelConfirmStable
+            Msg::AskDevBuilds
+            | Msg::CheckUpdates
             | Msg::ShowUpdates
             | Msg::AutoCheckUpdates
             | Msg::UpdatesChecked(..)

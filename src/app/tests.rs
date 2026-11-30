@@ -498,6 +498,36 @@ fn a_login_already_over_still_alerts_once() {
 }
 
 #[test]
+fn dev_update_channel_requires_confirmation() {
+    use sauron::updates::Channel;
+    let home = std::env::temp_dir().join(format!("sauron-dev-confirm-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let config = Config {
+        update_channel: Channel::Stable,
+        ..Config::default()
+    };
+    let (mut app, _) = App::new((paths, config, Tab::Settings));
+    let _ = app.update(Msg::AskDevBuilds);
+    assert!(app.confirm_dev_builds);
+    assert_eq!(app.c.update_channel, Channel::Stable);
+    let _ = app.update(Msg::Toggle(Switch::DevBuilds, false));
+    assert!(!app.confirm_dev_builds);
+    let _ = app.update(Msg::Toggle(Switch::DevBuilds, true));
+    assert_eq!(app.c.update_channel, Channel::Stable);
+    let _ = app.update(Msg::AskDevBuilds);
+    let _ = app.update(Msg::Toggle(Switch::DevBuilds, true));
+    assert!(!app.confirm_dev_builds);
+    assert_eq!(Config::load(&app.p).unwrap().update_channel, Channel::Dev);
+    let _ = app.update(Msg::Toggle(Switch::DevBuilds, false));
+    assert_eq!(
+        Config::load(&app.p).unwrap().update_channel,
+        Channel::Stable
+    );
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn a_background_update_check_never_blocks_locking_or_quitting() {
     let home = std::env::temp_dir().join(format!("sg-update-check-{}", std::process::id()));
     std::fs::create_dir(&home).unwrap();
@@ -512,7 +542,7 @@ fn a_background_update_check_never_blocks_locking_or_quitting() {
     // A second check waits for the first; its result ends the check.
     let _ = app.update(Msg::CheckUpdates);
     assert!(app.update_status.is_empty() || !app.update_status.starts_with("Checking"));
-    let _ = app.update(Msg::UpdatesChecked(true, Ok(None)));
+    let _ = app.update(Msg::UpdatesChecked(true, app.c.update_channel, Ok(None)));
     assert!(!app.update_checking);
     std::fs::remove_dir_all(home).unwrap();
 }
@@ -1342,6 +1372,17 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
 
+    // A dev check finishes after the user selects stable.
+    app.c.update_channel = sauron::updates::Channel::Stable;
+    app.update_checking = true;
+    let _ = app.update(Msg::UpdatesChecked(
+        true,
+        sauron::updates::Channel::Dev,
+        Ok(None),
+    ));
+    assert!(app.update_checking);
+    assert!(app.update_checked_at.is_none());
+
     // 1. Release WITHOUT a banner on R2 -> `update_banner` is None (uses dynamic version hero).
     let no_banner = sauron::updates::Release {
         channel: sauron::updates::Channel::Stable,
@@ -1351,7 +1392,11 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
         notes: vec!["Fixes: cleaner update dialog".into()],
         banner: None,
     };
-    let _ = app.update(Msg::UpdatesChecked(false, Ok(Some(no_banner))));
+    let _ = app.update(Msg::UpdatesChecked(
+        false,
+        app.c.update_channel,
+        Ok(Some(no_banner)),
+    ));
     assert!(matches!(app.modal, Some(Modal::Update)));
     assert!(app.update_banner.is_none());
     let _ = app.view();
@@ -1372,7 +1417,11 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
         notes: vec!["New feature: custom banner shown cleanly".into()],
         banner: Some(png),
     };
-    let _ = app.update(Msg::UpdatesChecked(false, Ok(Some(with_banner))));
+    let _ = app.update(Msg::UpdatesChecked(
+        false,
+        app.c.update_channel,
+        Ok(Some(with_banner)),
+    ));
     assert!(matches!(app.modal, Some(Modal::Update)));
     assert!(app.update_banner.is_some());
     let _ = app.view();

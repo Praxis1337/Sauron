@@ -98,13 +98,18 @@ pub enum Msg {
     SaveIgnoreRule,
     DropIgnoreRule(String),
     CheckUpdates,
+    AskDevBuilds,
     /// Open the software update pop-up.
     ShowUpdates,
     /// Background check: on startup and every 30 minutes. Stays quiet unless
     /// a new release is found.
     AutoCheckUpdates,
     /// Result of a check; `true` when it ran in the background.
-    UpdatesChecked(bool, Result<Option<sauron::updates::Release>, String>),
+    UpdatesChecked(
+        bool,
+        sauron::updates::Channel,
+        Result<Option<sauron::updates::Release>, String>,
+    ),
     /// Close the update popup without installing.
     UpdateLater,
     DownloadUpdate,
@@ -150,10 +155,6 @@ pub enum Msg {
     SetTheme(ThemeMode),
     /// Leave the welcome screen.
     WelcomeDone,
-    /// Open (`true`) or close the drawer that asks before leaving Dev builds.
-    ChannelAsk(bool),
-    /// Confirmed in that drawer: switch to the stable channel.
-    ChannelConfirmStable,
     /// The beta intro's next and previous steps.
     WelcomeNext,
     WelcomeBack,

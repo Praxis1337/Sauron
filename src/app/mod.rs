@@ -131,15 +131,13 @@ pub struct App {
     /// Checking for an update: only further checks and installs wait, so a
     /// slow network never holds up locking, unlocking or quitting.
     update_checking: bool,
+    confirm_dev_builds: bool,
     /// When the last update check finished, for "checked 4 min ago".
     update_checked_at: Option<Instant>,
     /// When the Updates row's status last changed, so the new line rises in.
     update_anim_at: Instant,
     /// Why the last manual check or install failed, shown in the Updates row.
     update_failed: Option<String>,
-    /// The "leave Dev?" drawer under the channel switch: open or closing,
-    /// and since when (it slides open and shut).
-    channel_ask: Option<(bool, Instant)>,
     update_release: Option<sauron::updates::Release>,
     /// Decoded hero banner image for `update_release`, cached with rounded top corners.
     update_banner: Option<iced::widget::image::Handle>,
@@ -297,10 +295,10 @@ impl App {
             update_status: String::new(),
             update_busy: false,
             update_checking: false,
+            confirm_dev_builds: false,
             update_checked_at: None,
             update_anim_at: Instant::now(),
             update_failed: None,
-            channel_ask: None,
             update_release: None,
             update_banner: None,
             update_prompt: false,
