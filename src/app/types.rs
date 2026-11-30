@@ -197,8 +197,9 @@ pub enum Msg {
     },
     /// The alert window closed: whether to show the activity feed, or why it
     /// could not open.
-    /// What was chosen, and how many of the alerts in the window were seen.
-    AlertClosed(Result<(crate::popup::Choice, usize), String>),
+    /// What was chosen, and which alerts in the window (by the order they
+    /// were sent) were dealt with; `None` means all of them.
+    AlertClosed(Result<(crate::popup::Choice, Option<Vec<usize>>), String>),
     /// Open the unlock sheet and start the face check straight away.
     QuickFace,
     /// Open the guided face unlock setup.

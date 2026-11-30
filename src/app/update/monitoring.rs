@@ -465,7 +465,7 @@ impl App {
             }
             Msg::AlertClosed(result) => {
                 // The alert on show, then those sent to wait behind it.
-                let mut held: Vec<Modal> = self
+                let held: Vec<Modal> = self
                     .alert
                     .take()
                     .into_iter()
@@ -473,11 +473,19 @@ impl App {
                     .collect();
                 let mut commands = Vec::new();
                 match result {
-                    Ok((choice, seen)) => {
-                        // Any the window closed before reaching wait their turn again.
-                        let unseen = held.split_off(seen.min(held.len()));
-                        for m in unseen.into_iter().rev() {
-                            self.pending.push_front(m);
+                    Ok((choice, done)) => {
+                        // Any the window closed without dealing with wait
+                        // their turn again, in the order they came.
+                        if let Some(done) = done {
+                            let open: Vec<Modal> = held
+                                .into_iter()
+                                .enumerate()
+                                .filter(|(i, _)| !done.contains(i))
+                                .map(|(_, m)| m)
+                                .collect();
+                            for m in open.into_iter().rev() {
+                                self.pending.push_front(m);
+                            }
                         }
                         if choice == crate::popup::Choice::DismissAll {
                             self.pending.clear();

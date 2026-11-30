@@ -6,14 +6,14 @@
 //! (`sauron --alert dark|light <button> [kind]`) and writes the title on the
 //! first line of stdin and the details after it, then a line holding only
 //! [`END`]. It keeps stdin open and sends each later alert as one line (see
-//! [`send`]) while the window is up: they wait behind the first card ("1 of
-//! N", with the waiting cards peeking out), and Next slides the next one in
-//! without closing the window.
+//! [`send`]) while the window is up. One alert is a plain card; with more, a
+//! list slides open on its left: the person picks any alert to read it, and
+//! OK takes it off the list.
 //!
-//! On closing, the window prints `seen N` (how many of the alerts it was
-//! sent the person got through) and exits with [`SHOW_ACTIVITY`] when they
-//! asked to see the activity feed, [`DISMISS_ALL`] when they dismissed every
-//! alert, and 0 otherwise.
+//! On closing, the window prints `done` and the alerts the person dealt
+//! with, by their place in the order they were sent (0 is the first), and
+//! exits with [`SHOW_ACTIVITY`] when they asked to see the activity feed,
+//! [`DISMISS_ALL`] when they dismissed every alert, and 0 otherwise.
 use crate::{
     icons::{icon, Icon},
     theme::{self, alpha, button_paint, mix, ui_font, Btn, Colors},
@@ -21,8 +21,8 @@ use crate::{
 use iced::{
     alignment,
     font::Weight,
-    widget::{button, column, container, float, mouse_area, row, stack, text, Column, Space},
-    window, Alignment, Color, Element, Length, Size, Subscription, Task, Theme, Vector,
+    widget::{button, column, container, mouse_area, row, stack, text, Column, Space},
+    window, Alignment, Color, Element, Length, Padding, Size, Subscription, Task, Theme,
 };
 use sauron::config::ThemeMode;
 use std::{
@@ -31,15 +31,15 @@ use std::{
     path::Path,
     process::{ChildStdin, Command as Process, ExitCode, Stdio},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// Exit status meaning "show the activity feed".
 pub const SHOW_ACTIVITY: i32 = 10;
-/// Exit status meaning "dismiss this and every waiting alert".
+/// Exit status meaning "dismiss every alert".
 pub const DISMISS_ALL: i32 = 11;
 /// The line that ends the first alert's text on stdin; later alerts follow.
 pub const END: &str = "\u{1e}";
@@ -51,22 +51,38 @@ const MAX_WAITING: usize = 128;
 
 static ACTIVITY: AtomicBool = AtomicBool::new(false);
 static ALL: AtomicBool = AtomicBool::new(false);
-/// How many alerts the person got through, printed on exit.
-static SEEN: AtomicUsize = AtomicUsize::new(0);
+/// The alerts the person dealt with, by their place in the order sent.
+static DONE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// Alerts the main app sent while the window is up, not yet in the window.
 static INBOX: Mutex<VecDeque<Item>> = Mutex::new(VecDeque::new());
 
+/// What the person chose in the alert window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// OK: the alerts were dealt with one by one.
+    Ok,
+    /// Show the activity feed.
+    Activity,
+    /// Dismiss every alert.
+    DismissAll,
+}
+
 /// One alert in the window.
 struct Item {
+    /// Its place in the order the main app sent alerts (0 is the first).
+    idx: usize,
     kind: Kind,
     title: String,
     detail: String,
     /// The main button's text ("OK", or "Leave it running").
     button: String,
+    arrived: Instant,
+    /// Opened at least once (its dot stops pulsing and greys out).
+    seen: bool,
 }
 
 impl Item {
-    fn new(kind: &str, button: &str, title: &str, detail: &str) -> Option<Self> {
+    fn new(idx: usize, kind: &str, button: &str, title: &str, detail: &str) -> Option<Self> {
         let button: String = button
             .chars()
             .filter(|c| !c.is_control())
@@ -74,6 +90,7 @@ impl Item {
             .collect();
         let (title, detail) = (title.trim().to_owned(), detail.trim().to_owned());
         (!title.is_empty()).then(|| Item {
+            idx,
             kind: Kind::parse(kind),
             title,
             detail,
@@ -82,6 +99,8 @@ impl Item {
             } else {
                 button
             },
+            arrived: Instant::now(),
+            seen: false,
         })
     }
 }
@@ -122,13 +141,14 @@ fn alert_line(kind: &str, button: &str, title: &str, detail: &str) -> String {
     )
 }
 
-fn parse_alert_line(line: &str) -> Option<Item> {
+fn parse_alert_line(line: &str, idx: usize) -> Option<Item> {
     let mut f = line.trim_end_matches('\n').split('\t');
     if f.next()? != "alert" {
         return None;
     }
     let (kind, button, title, detail) = (f.next()?, f.next()?, f.next()?, f.next()?);
     Item::new(
+        idx,
         &unescape(kind),
         &unescape(button),
         &unescape(title),
@@ -136,19 +156,8 @@ fn parse_alert_line(line: &str) -> Option<Item> {
     )
 }
 
-/// What the person chose in the alert window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Choice {
-    /// OK (or Next): this alert is done.
-    Ok,
-    /// Show the activity feed.
-    Activity,
-    /// Dismiss this and every alert waiting behind it.
-    DismissAll,
-}
-
-/// The kind of alert, which gives the card its colour.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The kind of alert, which gives it its icon and label.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     Remote,
     Screen,
@@ -165,14 +174,6 @@ impl Kind {
             _ => Kind::Remote,
         }
     }
-    fn color(self) -> Color {
-        theme::rgb(match self {
-            Kind::Remote => 0xe8805a,
-            Kind::Screen => 0xe06c9f,
-            Kind::Device => 0xd9a25e,
-            Kind::Program => 0x9b7cf0,
-        })
-    }
     fn glyph(self) -> Icon {
         match self {
             Kind::Remote => Icon::Desktop,
@@ -181,32 +182,72 @@ impl Kind {
             Kind::Program => Icon::AlertTriangle,
         }
     }
+    fn label(self) -> &'static str {
+        match self {
+            Kind::Remote => "Remote access",
+            Kind::Screen => "Your screen",
+            Kind::Device => "Camera or mic",
+            Kind::Program => "Screen sharing",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    Dismiss,
+    /// OK on the alert on show.
+    Ok,
     Activity,
     DismissAll,
+    /// Show this alert (its place in the list).
+    Pick(usize),
+    /// Show the alert above (-1) or below (1) in the list.
+    Move(isize),
     Drag,
     Tick,
 }
 
+/// The window's width: room for the card with its list open.
+const WIDTH: f32 = 600.;
+/// The card's width on its own, and the list's width when open.
+const CARD: f32 = 410.;
+const RAIL: f32 = 190.;
+/// One row of the list, and how many rows it shows.
+const ROW: f32 = 44.;
+const MAX_ROWS: usize = 5;
+/// The box a list row's dot (and its pulsing ring) sits in.
+const DOT_BOX: f32 = 21.;
+/// The card's corner radius.
+const RADIUS: f32 = 16.;
+/// How long the card takes to leave, and a row to fold away.
+const LEAVE: f32 = 0.24;
+const FOLD: f32 = 0.22;
+
 struct Popup {
     k: Colors,
-    /// The alert on show first, then those waiting behind it.
-    items: VecDeque<Item>,
+    /// The alerts still open, in the order they came.
+    items: Vec<Item>,
+    /// The alert on show.
+    sel: usize,
     /// When the card arrived, for its entrance: reset on the first frame,
     /// since starting the window takes a moment and the entrance must not
     /// play out before it is on screen.
     opened: Instant,
     started: bool,
-    /// When the waiting count last changed (it bumps and flashes).
-    waiting_at: Instant,
-    /// Leaving: what was chosen, and since when (the card slides away).
+    /// When the list last opened or closed (it slides).
+    rail_at: Instant,
+    /// Where the list's marker set off from, and when.
+    marker_from: f32,
+    marker_at: Instant,
+    /// When the alert on show last changed (its side fades in).
+    shown_at: Instant,
+    /// The alert OK took off the list, and since when (its row folds away).
+    going: Option<(usize, Instant)>,
+    /// Leaving: what was chosen, and since when (the card fades away).
     leaving: Option<(Msg, Instant)>,
-    /// Asked to close: nothing more to count or do.
+    /// Asked to close: nothing more to do.
     closing: bool,
+    /// The window's height now: it grows to fit what it shows.
+    win_h: f32,
 }
 
 /// Act on the alert window (its only one).
@@ -214,28 +255,42 @@ fn on_window(f: impl Fn(window::Id) -> Task<Msg> + Send + 'static) -> Task<Msg> 
     window::oldest().and_then(f)
 }
 
-/// 0 → 1 over `span` seconds since `t`, eased out.
+/// 0 → 1 over `span` seconds since `t`, after `delay`, eased out.
 fn ease(t: Instant, delay: f32, span: f32) -> f32 {
     let x = ((t.elapsed().as_secs_f32() - delay) / span).clamp(0., 1.);
     1. - (1. - x).powi(3)
 }
 
-/// How long the card takes to leave before the window closes.
-const LEAVE: f32 = 0.28;
-/// Room below the card for the waiting cards to peek out.
-const STACK: f32 = 18.;
+/// "just now", "4 min ago", "2 h ago".
+fn when(t: Instant) -> String {
+    match t.elapsed().as_secs() / 60 {
+        0 => "just now".into(),
+        m if m < 60 => format!("{m} min ago"),
+        m => format!("{} h ago", m / 60),
+    }
+}
 
 impl Popup {
-    fn new((mode, first): (ThemeMode, Item)) -> (Self, Task<Msg>) {
+    fn new((mode, first, win_h): (ThemeMode, Item, f32)) -> (Self, Task<Msg>) {
         let now = Instant::now();
+        let long_ago = now.checked_sub(Duration::from_secs(10)).unwrap_or(now);
         let popup = Self {
             k: Colors::new(mode),
-            items: VecDeque::from([first]),
+            items: vec![Item {
+                seen: true,
+                ..first
+            }],
+            sel: 0,
             opened: now,
             started: false,
-            waiting_at: now - std::time::Duration::from_secs(5),
+            rail_at: long_ago,
+            marker_from: 0.,
+            marker_at: long_ago,
+            shown_at: long_ago,
+            going: None,
             leaving: None,
             closing: false,
+            win_h,
         };
         // The level given at creation is lost on some window managers (GNOME
         // on X11), so set it again on the open window. Focus may still be
@@ -266,211 +321,248 @@ impl Popup {
         )
     }
 
+    /// How far a row has folded away: 1 open, 0 gone.
+    fn fold(&self, item: &Item) -> f32 {
+        match self.going {
+            Some((idx, at)) if idx == item.idx => 1. - ease(at, 0., FOLD),
+            _ => 1.,
+        }
+    }
+
+    /// The top of row `i` in the list, as the rows above it stand now.
+    fn row_top(&self, i: usize) -> f32 {
+        self.items[..i.min(self.items.len())]
+            .iter()
+            .map(|it| ROW * self.fold(it))
+            .sum()
+    }
+
+    /// Where the marker beside the chosen row is drawn now.
+    fn marker_y(&self) -> f32 {
+        let to = self.row_top(self.sel);
+        self.marker_from + (to - self.marker_from) * ease(self.marker_at, 0., 0.3)
+    }
+
+    fn select(&mut self, i: usize) {
+        if i >= self.items.len().min(MAX_ROWS) || i == self.sel || self.going.is_some() {
+            return;
+        }
+        self.marker_from = self.marker_y();
+        self.marker_at = Instant::now();
+        self.sel = i;
+        self.items[i].seen = true;
+        self.shown_at = Instant::now();
+    }
+
+    /// The height the window needs for every alert it holds.
+    fn needed_height(&self) -> f32 {
+        let text = self
+            .items
+            .iter()
+            .map(|it| text_height(&it.title, &it.detail))
+            .fold(0., f32::max);
+        let rows = self.items.len().min(MAX_ROWS) as f32;
+        let more = if self.items.len() > MAX_ROWS { 20. } else { 0. };
+        let list = if self.items.len() > 1 {
+            52. + rows * ROW + more
+        } else {
+            0.
+        };
+        text.max(list).min(600.)
+    }
+
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        if self.closing {
+            return Task::none();
+        }
         match msg {
             Msg::Drag => on_window(window::drag),
-            Msg::Tick if self.closing => Task::none(),
-            Msg::Tick => {
-                if !self.started {
-                    self.started = true;
-                    self.opened = Instant::now();
-                }
-                let arrived: Vec<Item> = INBOX
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .drain(..)
-                    .collect();
-                if !arrived.is_empty() {
-                    self.items.extend(arrived);
-                    self.items.truncate(MAX_WAITING + 1);
-                    self.waiting_at = Instant::now();
-                }
-                // The card has slid away: show the next, or close with what
-                // was chosen.
-                let Some((choice, at)) = &self.leaving else {
-                    return Task::none();
-                };
-                if at.elapsed().as_secs_f32() < LEAVE {
-                    return Task::none();
-                }
-                let all = self.items.len();
-                match choice {
-                    Msg::Dismiss if all > 1 => {
-                        self.items.pop_front();
-                        SEEN.fetch_add(1, Ordering::Relaxed);
-                        self.leaving = None;
-                        self.opened = Instant::now();
-                        self.waiting_at = self.opened;
-                        let cur = &self.items[0];
-                        let size = Size::new(WIDTH, height(&cur.title, &cur.detail));
-                        return on_window(move |id| window::resize(id, size));
-                    }
-                    Msg::Activity => ACTIVITY.store(true, Ordering::Relaxed),
-                    Msg::DismissAll => ALL.store(true, Ordering::Relaxed),
-                    _ => {}
-                }
-                SEEN.fetch_add(all, Ordering::Relaxed);
-                self.closing = true;
-                on_window(window::close)
+            Msg::Pick(i) => {
+                self.select(i);
+                Task::none()
             }
-            Msg::Dismiss | Msg::Activity | Msg::DismissAll => {
+            Msg::Move(d) => {
+                let to = self.sel as isize + d;
+                if to >= 0 {
+                    self.select(to as usize);
+                }
+                Task::none()
+            }
+            Msg::Ok => {
+                if self.leaving.is_none() && self.going.is_none() {
+                    if self.items.len() > 1 {
+                        self.going = Some((self.items[self.sel].idx, Instant::now()));
+                    } else {
+                        self.leaving = Some((Msg::Ok, Instant::now()));
+                    }
+                }
+                Task::none()
+            }
+            Msg::Activity | Msg::DismissAll => {
                 if self.leaving.is_none() {
                     self.leaving = Some((msg, Instant::now()));
                 }
                 Task::none()
             }
+            Msg::Tick => self.tick(),
         }
     }
 
+    fn tick(&mut self) -> Task<Msg> {
+        if !self.started {
+            self.started = true;
+            self.opened = Instant::now();
+        }
+        let mut tasks = Vec::new();
+        // New alerts join the list; a second one opens it.
+        let arrived: Vec<Item> = INBOX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect();
+        if !arrived.is_empty() {
+            let was = self.items.len();
+            let room = (MAX_WAITING + 1).saturating_sub(was);
+            self.items.extend(arrived.into_iter().take(room));
+            if was == 1 && self.items.len() > 1 {
+                self.rail_at = Instant::now();
+            }
+        }
+        // OK took a row off the list: once folded away, show the next.
+        if let Some((idx, at)) = self.going {
+            if at.elapsed().as_secs_f32() >= FOLD {
+                self.items.retain(|it| it.idx != idx);
+                DONE.lock().unwrap_or_else(|e| e.into_inner()).push(idx);
+                self.going = None;
+                if self.items.len() == 1 {
+                    self.rail_at = Instant::now();
+                }
+                self.sel = self.sel.min(self.items.len() - 1);
+                self.items[self.sel].seen = true;
+                self.marker_from = self.row_top(self.sel);
+                self.shown_at = Instant::now();
+            }
+        }
+        // The card has faded away: close with what was chosen.
+        if let Some((choice, at)) = &self.leaving {
+            if at.elapsed().as_secs_f32() >= LEAVE {
+                let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+                match choice {
+                    Msg::Activity => ACTIVITY.store(true, Ordering::Relaxed),
+                    Msg::DismissAll => ALL.store(true, Ordering::Relaxed),
+                    _ => {}
+                }
+                done.extend(self.items.iter().map(|it| it.idx));
+                self.closing = true;
+                return on_window(window::close);
+            }
+        }
+        let need = self.needed_height();
+        if need > self.win_h + 0.5 {
+            self.win_h = need;
+            tasks.push(on_window(move |id| {
+                window::resize(id, Size::new(WIDTH, need))
+            }));
+        }
+        Task::batch(tasks)
+    }
+
     fn animating(&self) -> bool {
-        self.opened.elapsed().as_secs_f32() < 3.2
-            || self.waiting_at.elapsed().as_secs_f32() < 0.6
+        let busy = |t: Instant, s: f32| t.elapsed().as_secs_f32() < s;
+        busy(self.opened, 3.2)
+            || self.items.iter().any(|it| busy(it.arrived, 3.))
+            || busy(self.rail_at, 0.45)
+            || busy(self.marker_at, 0.35)
+            || busy(self.shown_at, 0.45)
+            || self.going.is_some()
             || self.leaving.is_some()
     }
 
     fn subscription(&self) -> Subscription<Msg> {
+        use iced::keyboard::{key::Named, Event::KeyPressed, Key};
         let keys = iced::event::listen_with(|e, _, _| match e {
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key:
-                    iced::keyboard::Key::Named(
-                        iced::keyboard::key::Named::Escape | iced::keyboard::key::Named::Enter,
-                    ),
-                ..
-            }) => Some(Msg::Dismiss),
+            iced::Event::Keyboard(KeyPressed { key, .. }) => match key {
+                Key::Named(Named::Escape | Named::Enter) => Some(Msg::Ok),
+                Key::Named(Named::ArrowUp) => Some(Msg::Move(-1)),
+                Key::Named(Named::ArrowDown) => Some(Msg::Move(1)),
+                _ => None,
+            },
             _ => None,
         });
-        // Smooth while something moves; otherwise a slow look at the count.
+        // Smooth while something moves; otherwise a slow look for new alerts
+        // (and the "4 min ago" times).
         let tick = if self.animating() {
             window::frames().map(|_| Msg::Tick)
         } else {
-            iced::time::every(std::time::Duration::from_millis(300)).map(|_| Msg::Tick)
+            iced::time::every(Duration::from_millis(300)).map(|_| Msg::Tick)
         };
         Subscription::batch([keys, tick])
     }
 
     fn view(&self) -> Element<'_, Msg> {
         let k = self.k;
-        let cur = &self.items[0];
-        let color = cur.kind.color();
+        let accent = k.accent;
+        let dark = k.dark;
+        let cur = &self.items[self.sel.min(self.items.len() - 1)];
         let total = self.items.len();
-        let waiting = total - 1;
-        // The entrance: the card settles down into place, its band sweeps
-        // across, then each part rises in after the last.
-        let enter = ease(self.opened, 0., 0.4);
-        let sweep = ease(self.opened, 0.08, 0.55);
-        let part = |i: f32| ease(self.opened, 0.12 + i * 0.09, 0.4);
+        // The card fades up into place, and fades down as it leaves.
+        let enter = ease(self.opened, 0., 0.36);
         let leave = self.leaving.as_ref().map_or(0., |(_, at)| {
             (at.elapsed().as_secs_f32() / LEAVE).clamp(0., 1.)
         });
         let shown = enter * (1. - leave);
-        let fade = |c: Color, p: f32| alpha(c, c.a * p * (1. - leave));
+        let fade = move |c: Color, p: f32| alpha(c, c.a * p * shown);
         let rise = |el: Element<'static, Msg>, p: f32| -> Element<'static, Msg> {
             container(el)
-                .padding(iced::Padding {
+                .padding(Padding {
                     top: (1. - p) * 6.,
-                    ..iced::Padding::ZERO
+                    ..Padding::ZERO
                 })
                 .into()
         };
+        let rail_p = {
+            let e = ease(self.rail_at, 0., 0.38);
+            if total > 1 {
+                e
+            } else {
+                1. - e
+            }
+        };
 
-        // Twice, a ring grows out of the icon and fades, then all is still.
-        let t = self.opened.elapsed().as_secs_f32() - 0.25;
-        let ring = (0. ..2.6).contains(&t).then(|| {
-            let ph = 1. - (1. - (t % 1.3) / 1.3).powi(2);
-            (1. + 0.9 * ph, 0.75 * (1. - ph))
-        });
-        let tile = container(icon(cur.kind.glyph(), 18).color(fade(color, part(0.))))
-            .width(40)
-            .height(40)
+        // The alert on show: on first opening its parts rise in one after
+        // another; picking another alert fades the side in again.
+        let show = ease(self.shown_at, 0., 0.34);
+        let part = |i: f32| ease(self.opened, 0.1 + i * 0.08, 0.4) * show;
+        let tile = container(icon(cur.kind.glyph(), 16).color(fade(accent, part(0.))))
+            .width(32)
+            .height(32)
             .align_x(alignment::Horizontal::Center)
             .align_y(alignment::Vertical::Center)
             .style(move |_: &Theme| container::Style {
-                background: Some(alpha(color, 0.16 * shown).into()),
+                background: Some(alpha(accent, 0.14 * shown).into()),
                 border: iced::Border {
-                    radius: 12.into(),
+                    radius: 9.into(),
                     ..Default::default()
                 },
                 ..Default::default()
             });
-        let mut glyph = stack![tile].width(40).height(40);
-        if let Some((scale, a)) = ring {
-            glyph = glyph.push(
-                float(
-                    container(Space::new().width(40).height(40)).style(move |_: &Theme| {
-                        container::Style {
-                            border: iced::Border {
-                                color: alpha(color, a * shown),
-                                width: 2.,
-                                radius: 12.into(),
-                            },
-                            ..Default::default()
-                        }
-                    }),
-                )
-                .scale(scale),
-            );
-        }
-        // The count bumps up and back when it changes.
-        let since = self.waiting_at.elapsed().as_secs_f32() / 0.35;
-        let bump = if since < 1. {
-            1. + 0.25 * (since * std::f32::consts::PI).sin()
-        } else {
-            1.
-        };
-        let flash = 1. - ease(self.waiting_at, 0., 0.6);
-        let count: Element<'_, Msg> = if waiting > 0 {
-            let pill = container(
-                text(format!("1 of {total}"))
-                    .size(12)
-                    .font(ui_font(Weight::Semibold))
-                    .color(fade(k.text, part(0.))),
-            )
-            .padding([3, 9])
-            .style(move |_: &Theme| container::Style {
-                background: Some(
-                    mix(
-                        if k.dark {
-                            theme::rgb(0x3a3936)
-                        } else {
-                            theme::rgb(0xece7dc)
-                        },
-                        color,
-                        0.45 * flash,
-                    )
-                    .into(),
-                ),
-                border: iced::Border {
-                    radius: 999.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
-            float(pill).scale(bump).into()
-        } else {
-            Space::new().into()
-        };
         let header = row![
-            glyph,
-            column![
-                text("Sauron")
-                    .size(15)
-                    .color(fade(k.text, part(0.)))
-                    .font(ui_font(Weight::Semibold)),
-                text("Something needs a look")
-                    .size(12)
-                    .color(fade(k.secondary, part(0.))),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            count,
+            tile,
+            text("Sauron")
+                .size(12)
+                .font(ui_font(Weight::Semibold))
+                .color(fade(k.text, part(0.))),
+            text(format!("·  {}  ·  {}", cur.kind.label(), when(cur.arrived)))
+                .size(12)
+                .color(fade(k.secondary, part(0.))),
         ]
-        .spacing(12)
+        .spacing(8)
         .align_y(Alignment::Center);
         let mut title = Column::new();
         for line in wrap(&cur.title, TITLE_WIDTH) {
             title = title.push(
                 text(line)
-                    .size(22)
+                    .size(23)
                     .color(fade(k.text, part(1.)))
                     .font(theme::serif_font()),
             );
@@ -479,30 +571,25 @@ impl Popup {
         for line in wrap(&cur.detail, DETAIL_WIDTH) {
             detail = detail.push(text(line).size(13).color(fade(k.secondary, part(2.))));
         }
-        let buttons_p = part(3.);
-        let main_label = if waiting > 0 {
-            "Next".to_string()
-        } else {
-            cur.button.clone()
-        };
-        let on_color = theme::rgb(0x1f1d1c);
+        let p3 = part(3.);
+        let on_accent = theme::rgb(0x1f1d1c);
         let primary = button(
-            text(main_label)
+            text(cur.button.clone())
                 .size(13)
                 .font(ui_font(Weight::Semibold))
-                .color(fade(on_color, buttons_p)),
+                .color(fade(on_accent, p3)),
         )
-        .on_press(Msg::Dismiss)
-        .padding([9, 16])
+        .on_press(Msg::Ok)
+        .padding([9, 18])
         .style(move |_: &Theme, status| button::Style {
             background: Some(
-                alpha(
+                fade(
                     if status == button::Status::Hovered {
-                        mix(color, Color::WHITE, 0.12)
+                        mix(accent, Color::WHITE, 0.1)
                     } else {
-                        color
+                        accent
                     },
-                    buttons_p * (1. - leave),
+                    p3,
                 )
                 .into(),
             ),
@@ -512,154 +599,227 @@ impl Popup {
             },
             ..Default::default()
         });
-        let activity = button(
-            row![
-                icon(Icon::List, 13).color(fade(k.text, buttons_p)),
-                text("Show activity")
-                    .size(13)
-                    .color(fade(k.text, buttons_p)),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .on_press(Msg::Activity)
-        .padding([9, 14])
-        .style(button_paint(k, Btn::Push));
+        let activity = button(text("Show activity").size(13).color(fade(k.text, p3)))
+            .on_press(Msg::Activity)
+            .padding([8, 14])
+            .style(button_paint(k, Btn::Push));
         let mut actions = row![primary, activity]
             .spacing(8)
             .align_y(Alignment::Center);
-        if waiting > 0 {
+        if total > 1 {
             actions = actions.push(Space::new().width(Length::Fill)).push(
-                button(
-                    text("Dismiss all")
-                        .size(12)
-                        .color(fade(k.secondary, buttons_p)),
-                )
-                .on_press(Msg::DismissAll)
-                .padding([8, 8])
-                .style(button_paint(k, Btn::Plain)),
+                button(text("Dismiss all").size(12).color(fade(k.secondary, p3)))
+                    .on_press(Msg::DismissAll)
+                    .padding([8, 4])
+                    .style(button_paint(k, Btn::Plain)),
             );
         }
-        let body = column![
+        let side = container(column![
             rise(header.into(), part(0.)),
-            Space::new().height(16),
+            Space::new().height(14),
             rise(title.into(), part(1.)),
             Space::new().height(6),
             rise(detail.into(), part(2.)),
             Space::new().height(Length::Fill),
-            rise(actions.into(), buttons_p),
-        ];
-        // The band along the top, in the alert's colour, sweeps in from the
-        // left: the card sits 4 px lower inside a container painted with the
-        // colour up to `sweep` and the card's edge colour after it.
-        let (group, edge) = (k.group, k.separator);
-        let inner = container(body)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(iced::Padding {
-                top: 24.,
-                right: 22.,
-                bottom: 20.,
-                left: 22.,
-            })
-            .style(move |_: &Theme| container::Style {
-                background: Some(alpha(group, shown).into()),
+            rise(actions.into(), p3),
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 19.,
+            right: 21.,
+            bottom: 17.,
+            left: 21.,
+        });
+
+        // The list, open while there is more than one alert.
+        let rail_bg = if dark {
+            theme::rgb(0x2b2a28)
+        } else {
+            theme::rgb(0xf3efe6)
+        };
+        let picked_bg = if dark {
+            theme::rgb(0x3a3936)
+        } else {
+            theme::rgb(0xe6e1d5)
+        };
+        let hover_bg = if dark {
+            theme::rgb(0x353432)
+        } else {
+            theme::rgb(0xece8de)
+        };
+        let mut rows = Column::new();
+        for (i, it) in self.items.iter().enumerate().take(MAX_ROWS) {
+            let f = self.fold(it);
+            let a = ease(it.arrived, 0., 0.3) * f;
+            let picked = i == self.sel;
+            // Unread alerts have a dot in the accent that pulses twice.
+            let dot_color = if it.seen { k.tertiary } else { accent };
+            let centred = |el: Element<'static, Msg>| -> Element<'static, Msg> {
+                container(el)
+                    .width(DOT_BOX)
+                    .height(DOT_BOX)
+                    .align_x(alignment::Horizontal::Center)
+                    .align_y(alignment::Vertical::Center)
+                    .into()
+            };
+            let dot = container(Space::new().width(7).height(7)).style(move |_: &Theme| {
+                container::Style {
+                    background: Some(fade(dot_color, a).into()),
+                    border: iced::Border {
+                        radius: 4.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            });
+            // The ring is always there (clear when still), so what is drawn
+            // keeps the same shape from frame to frame.
+            let t = it.arrived.elapsed().as_secs_f32() - 0.1;
+            let (size, ring_a) = if !it.seen && (0. ..2.4).contains(&t) {
+                let ph = 1. - (1. - (t % 1.2) / 1.2).powi(2);
+                (7. + 12. * ph, 0.6 * (1. - ph) * a)
+            } else {
+                (7., 0.)
+            };
+            let ring = container(Space::new().width(size).height(size)).style(move |_: &Theme| {
+                container::Style {
+                    border: iced::Border {
+                        color: fade(accent, ring_a),
+                        width: 1.5,
+                        radius: (size / 2.).into(),
+                    },
+                    ..Default::default()
+                }
+            });
+            let dot = stack![centred(dot.into()), centred(ring.into())]
+                .width(DOT_BOX)
+                .height(DOT_BOX);
+            let color = if picked || !it.seen {
+                k.text
+            } else {
+                k.secondary
+            };
+            // Fades out quickly as the row folds, before it overlaps the next.
+            let label = text(it.title.clone())
+                .size(12)
+                .color(fade(color, a * (f * 2. - 1.).max(0.)));
+            let cell = button(row![dot, label].spacing(3).align_y(Alignment::Center))
+                .on_press(Msg::Pick(i))
+                .width(Length::Fill)
+                .height(ROW * f)
+                .padding(Padding {
+                    top: 0.,
+                    right: 8.,
+                    bottom: 0.,
+                    left: 5. + (1. - ease(it.arrived, 0., 0.3)) * 10.,
+                })
+                .style(move |_: &Theme, status| button::Style {
+                    background: (picked || status == button::Status::Hovered)
+                        .then(|| fade(if picked { picked_bg } else { hover_bg }, f).into()),
+                    border: iced::Border {
+                        radius: 8.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            rows = rows.push(container(cell).height(ROW * f));
+        }
+        if total > MAX_ROWS {
+            rows = rows.push(
+                container(
+                    text(format!("+{} more", total - MAX_ROWS))
+                        .size(11)
+                        .color(fade(k.secondary, 1.)),
+                )
+                .padding([4, 12]),
+            );
+        }
+        let marker = container(container(Space::new().width(3).height(30)).style(
+            move |_: &Theme| container::Style {
+                background: Some(fade(accent, 1.).into()),
                 border: iced::Border {
-                    color: alpha(edge, shown),
+                    radius: 2.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ))
+        .padding(Padding {
+            top: self.marker_y() + 7.,
+            ..Padding::ZERO
+        });
+        let list = container(column![
+            container(
+                text(format!("{total} ALERTS"))
+                    .size(11)
+                    .font(ui_font(Weight::Semibold))
+                    .color(fade(k.secondary, 1.)),
+            )
+            .padding(Padding {
+                top: 0.,
+                right: 0.,
+                bottom: 8.,
+                left: 8.,
+            }),
+            stack![rows, marker],
+        ])
+        .width(RAIL)
+        .padding([14, 8]);
+        let rail = container(list)
+            .width((RAIL * rail_p).round())
+            .height(Length::Fill)
+            .clip(true)
+            .style(move |_: &Theme| container::Style {
+                background: Some(fade(rail_bg, 1.).into()),
+                border: iced::Border {
+                    radius: iced::border::Radius {
+                        top_left: RADIUS - 1.,
+                        top_right: 0.,
+                        bottom_right: 0.,
+                        bottom_left: RADIUS - 1.,
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        let edge = k.separator;
+        let line = container(Space::new().width(1).height(Length::Fill)).style(move |_: &Theme| {
+            container::Style {
+                background: Some(fade(edge, rail_p).into()),
+                ..Default::default()
+            }
+        });
+        let group = k.group;
+        let card = container(row![rail, line, side])
+            .width((CARD + (RAIL + 1.) * rail_p).round())
+            .height(Length::Fill)
+            .padding(1)
+            .style(move |_: &Theme| container::Style {
+                background: Some(fade(group, 1.).into()),
+                border: iced::Border {
+                    color: fade(edge, 1.),
                     width: 1.,
                     radius: RADIUS.into(),
                 },
                 ..Default::default()
             });
-        // The coloured line along the top sweeps in from the left. It is a
-        // layer of its own over the card (the card's shape, coloured only
-        // in its top few pixels), so a fading card never shows it through.
-        let tall = height(&cur.title, &cur.detail) - STACK;
-        let line = {
-            use iced::gradient::Linear;
-            let edge_at = (3.5 / tall).clamp(0.001, 0.5);
-            iced::Background::Gradient(
-                Linear::new(iced::Radians(std::f32::consts::PI))
-                    .add_stop(0., alpha(color, shown))
-                    .add_stop(edge_at, alpha(color, shown))
-                    .add_stop(edge_at + 0.001, Color::TRANSPARENT)
-                    .add_stop(1., Color::TRANSPARENT)
-                    .into(),
-            )
-        };
-        let swept = (sweep * 1000.).round() as u16;
-        let card = stack![
-            inner,
-            row![
-                container(Space::new().width(Length::Fill).height(Length::Fill))
-                    .width(Length::FillPortion(swept.max(1)))
-                    .style(move |_: &Theme| container::Style {
-                        background: Some(line),
-                        border: iced::Border {
-                            radius: RADIUS.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }),
-                Space::new()
-                    .width(Length::FillPortion(1000 - swept.min(999)))
-                    .height(Length::Fill),
-            ]
-            .height(Length::Fill),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill);
-        // Waiting alerts peek out below as narrower cards behind this one.
-        let peek = |inset: f32, drop: f32, shade: f32| -> Element<'_, Msg> {
-            let bg = mix(k.group, Color::BLACK, shade);
-            container(
-                container(Space::new().width(Length::Fill).height(Length::Fill)).style(
-                    move |_: &Theme| container::Style {
-                        background: Some(alpha(bg, shown).into()),
-                        border: iced::Border {
-                            color: alpha(edge, shown),
-                            width: 1.,
-                            radius: RADIUS.into(),
-                        },
-                        ..Default::default()
-                    },
-                ),
-            )
-            .padding(iced::Padding {
-                top: drop,
+        // Slightly smaller and lower while it arrives and leaves.
+        let inset = (1. - enter) * 6. + leave * 6.;
+        let drop = (1. - enter) * 10. + leave * 8.;
+        container(mouse_area(card).on_press(Msg::Drag))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(alignment::Horizontal::Center)
+            .padding(Padding {
+                top: inset + drop,
                 right: inset,
-                bottom: 0.,
+                bottom: (inset - drop).max(0.),
                 left: inset,
             })
             .into()
-        };
-        let mut layers = stack![].width(Length::Fill).height(Length::Fill);
-        if waiting > 1 {
-            layers = layers.push(peek(24., STACK, 0.12));
-        }
-        if waiting > 0 {
-            layers = layers.push(peek(12., STACK / 2., 0.06));
-        }
-        // The card drops in from above while growing to full size, and
-        // slides off to the left as it leaves.
-        let inset = (1. - enter) * 8.;
-        let card = container(card).padding(iced::Padding {
-            top: inset / 2.,
-            right: inset,
-            bottom: STACK + inset / 2.,
-            left: inset,
-        });
-        let (drop, slide) = ((1. - enter) * -18., leave * -60.);
-        layers = layers.push(float(card).translate(move |_, _| Vector::new(slide, drop)));
-        // Dragging anywhere outside the buttons moves the window.
-        mouse_area(layers).on_press(Msg::Drag).into()
     }
 }
-
-/// The window's width.
-const WIDTH: f32 = 380.;
-/// The card's corner radius.
-const RADIUS: f32 = 18.;
 
 /// Characters per line of the title (large serif) and of the detail.
 const TITLE_WIDTH: usize = 30;
@@ -701,10 +861,10 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// Window height for this much text, plus room for waiting cards to peek out.
-fn height(title: &str, detail: &str) -> f32 {
-    let text = wrap(title, TITLE_WIDTH).len() * 29 + wrap(detail, DETAIL_WIDTH).len() * 18;
-    (170 + text).min(600) as f32 + STACK
+/// The card's height for this much text, at least enough for its buttons.
+fn text_height(title: &str, detail: &str) -> f32 {
+    let lines = wrap(title, TITLE_WIDTH).len() * 29 + wrap(detail, DETAIL_WIDTH).len() * 18;
+    (170 + lines).clamp(250, 600) as f32
 }
 
 /// Read one line of at most [`MAX_INPUT`] bytes; `None` at the end.
@@ -728,8 +888,16 @@ fn read_alert() -> Option<(String, String)> {
             let _ = std::thread::Builder::new()
                 .name(sauron::THREAD_NAME.into())
                 .spawn(move || {
+                    // Each alert line has the next place in the order sent,
+                    // even one that can't be read, so the main app's count
+                    // and this one stay the same.
+                    let mut idx = 0;
                     while let Some(line) = read_line(&mut input) {
-                        if let Some(item) = parse_alert_line(&line) {
+                        if !line.starts_with("alert\t") {
+                            continue;
+                        }
+                        idx += 1;
+                        if let Some(item) = parse_alert_line(&line, idx) {
                             let mut inbox = INBOX.lock().unwrap_or_else(|e| e.into_inner());
                             if inbox.len() < MAX_WAITING {
                                 inbox.push_back(item);
@@ -763,11 +931,12 @@ pub fn run(mode: &str, button: &str, kind: &str) -> ExitCode {
         crate::theme::set_accent(accent);
     }
     let Some(first) =
-        read_alert().and_then(|(title, detail)| Item::new(kind, button, &title, &detail))
+        read_alert().and_then(|(title, detail)| Item::new(0, kind, button, &title, &detail))
     else {
         return ExitCode::FAILURE;
     };
-    let size = Size::new(WIDTH, height(&first.title, &first.detail));
+    let win_h = text_height(&first.title, &first.detail);
+    let size = Size::new(WIDTH, win_h);
     let window = window::Settings {
         size,
         resizable: false,
@@ -794,7 +963,7 @@ pub fn run(mode: &str, button: &str, kind: &str) -> ExitCode {
         default_text_size: iced::Pixels(13.),
         ..Default::default()
     };
-    let start = std::sync::Mutex::new(Some((mode, first)));
+    let start = std::sync::Mutex::new(Some((mode, first, win_h)));
     let run = iced::application(
         move || {
             let flags = start
@@ -818,7 +987,9 @@ pub fn run(mode: &str, button: &str, kind: &str) -> ExitCode {
     .window(window)
     .run();
     if run.is_ok() {
-        println!("seen {}", SEEN.load(Ordering::Relaxed));
+        let done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        let list: Vec<String> = done.iter().map(|i| i.to_string()).collect();
+        println!("done {}", list.join(" "));
     }
     match run {
         Ok(()) if ALL.load(Ordering::Relaxed) => ExitCode::from(DISMISS_ALL as u8),
@@ -867,13 +1038,14 @@ fn writeln_ok(stdin: &mut ChildStdin, line: &str) -> bool {
 
 /// Show an alert window from the main app and wait for it to close; later
 /// alerts go to it through `feed` while it is open. Gives what the person
-/// chose and how many of the alerts sent (this one first) they got through.
+/// chose and which of the alerts sent (0 is this one, then the later ones in
+/// order) they dealt with; `None` means all of them.
 pub fn show(
     program: &Path,
     dark: bool,
     alert: &Alert,
     feed: &Feed,
-) -> Result<(Choice, usize), String> {
+) -> Result<(Choice, Option<Vec<usize>>), String> {
     let mut child = Process::new(program)
         .args([
             "--alert",
@@ -917,15 +1089,19 @@ pub fn show(
     if !matches!(written, Some(Ok(()))) {
         return Err("Could not send the alert to its window.".into());
     }
-    // Without a count (an older window), everything sent counts as seen.
-    let seen = out
-        .lines()
-        .find_map(|l| l.strip_prefix("seen ")?.trim().parse().ok())
-        .unwrap_or(usize::MAX);
+    // Without the list (an older window), every alert sent counts as done.
+    let done = out.lines().find_map(|l| {
+        let rest = l.strip_prefix("done")?;
+        Some(
+            rest.split_whitespace()
+                .filter_map(|n| n.parse().ok())
+                .collect::<Vec<usize>>(),
+        )
+    });
     match status.code() {
-        Some(0) => Ok((Choice::Ok, seen)),
-        Some(SHOW_ACTIVITY) => Ok((Choice::Activity, seen)),
-        Some(DISMISS_ALL) => Ok((Choice::DismissAll, seen)),
+        Some(0) => Ok((Choice::Ok, done)),
+        Some(SHOW_ACTIVITY) => Ok((Choice::Activity, done)),
+        Some(DISMISS_ALL) => Ok((Choice::DismissAll, done)),
         _ => Err(format!("The alert window failed ({status}).")),
     }
 }
@@ -956,9 +1132,9 @@ mod tests {
 
     #[test]
     fn window_grows_with_the_text() {
-        let short = height("Someone signed in remotely", "Session c42.");
-        let long = height("Someone signed in remotely", &"word ".repeat(60));
-        assert!(short >= 200. && long > short && long <= 520. + STACK);
+        let short = text_height("Someone signed in remotely", "Session c42.");
+        let long = text_height("Someone signed in remotely", &"word ".repeat(60));
+        assert!(short >= 250. && long > short && long <= 600.);
     }
 
     const ALERT: Alert = Alert {
@@ -972,14 +1148,15 @@ mod tests {
     fn later_alerts_survive_the_trip_on_one_line() {
         let line = alert_line("screen", "OK", "A\ttab\\", "two\nlines");
         assert_eq!(line.matches('\n').count(), 1);
-        let item = parse_alert_line(&line).unwrap();
+        let item = parse_alert_line(&line, 3).unwrap();
+        assert_eq!(item.idx, 3);
         assert!(item.kind == Kind::Screen);
         assert_eq!(
             (item.title.as_str(), item.detail.as_str()),
             ("A\ttab\\", "two\nlines")
         );
-        assert!(parse_alert_line("waiting 3\n").is_none());
-        assert!(parse_alert_line("alert\tremote\tOK\t \tx\n").is_none());
+        assert!(parse_alert_line("waiting 3\n", 1).is_none());
+        assert!(parse_alert_line("alert\tremote\tOK\t \tx\n", 1).is_none());
     }
 
     #[test]
