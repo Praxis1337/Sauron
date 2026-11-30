@@ -157,10 +157,8 @@ fn unit_reports_like_the_shell_monitor() {
     fs::write(&tcp, format!("{header}{}\n", rows.join("\n"))).unwrap();
     fs::write(&tcp6, header).unwrap();
     fs::write(&log, "old line before Sauron started: viewer\n").unwrap();
-    let cfg = Config {
-        allow_crc_telemetry: true,
-        ..Config::default()
-    };
+    let cfg = Config::default();
+    assert!(cfg.allow_crc_telemetry);
     let mut watch = Watch::default();
     let t0 = Instant::now();
     let found = watch.poll_paths(&cfg, &tcp, &tcp6, &log, t0);
@@ -206,10 +204,7 @@ fn unit_not_found_resets_log_state_and_partial_buffer() {
     fs::write(&tcp6, "sl  local_address rem_address   st\n").unwrap();
     fs::write(&log, "").unwrap();
 
-    let cfg = Config {
-        allow_crc_telemetry: true,
-        ..Config::default()
-    };
+    let cfg = Config::default();
     let mut watch = Watch::default();
     let t0 = Instant::now();
     assert!(watch.poll_paths(&cfg, &tcp, &tcp6, &log, t0).is_empty());

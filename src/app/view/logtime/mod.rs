@@ -1,5 +1,5 @@
 //! The Log Time tab: Today / This week / month summary cards, the weekly bar
-//! chart with its average line, and the Today timeline (`In use` vs striped
+//! chart, and the Today timeline (`In use` vs striped
 //! `Locked`), zoomed to the session or showing the whole day.
 
 use super::{
@@ -16,10 +16,10 @@ use iced::{
     alignment, font, mouse,
     widget::{
         button,
-        canvas::{self, Frame, Geometry, LineDash, Path as CanvasPath, Stroke},
+        canvas::{self, Frame, Geometry, Path as CanvasPath, Stroke},
         column, container, mouse_area,
         overlay::menu,
-        pick_list, row, stack, text, tooltip, Row, Space,
+        pick_list, row, text, tooltip, Row, Space,
     },
     Alignment, Background, Border, Color, Event, Length, Point, Rectangle, Renderer, Shadow, Size,
     Theme,
@@ -29,8 +29,74 @@ use sauron::logtime::{
     WEEKDAY_NAMES,
 };
 
+/// How tightly the Log time page is laid out, so it always fits the window's
+/// height (the page doesn't scroll): roomy when there's space, then smaller
+/// type and spacing, then without secondary lines.
+#[derive(Clone, Copy)]
+struct Fit {
+    title: f32,
+    subtitle: bool,
+    top: f32,
+    gap: f32,
+    card_pad: [u16; 2],
+    big: f32,
+    card_sub: bool,
+    bar_max: f32,
+    day_dates: bool,
+    panel_pad: [u16; 2],
+    footer: bool,
+}
+
 impl App {
+    fn logtime_fit(&self) -> Fit {
+        let h = self.window_size.height;
+        if h >= FIT_FULL {
+            Fit {
+                title: 40.,
+                subtitle: true,
+                top: 28.,
+                gap: 14.,
+                card_pad: [16, 20],
+                big: 32.,
+                card_sub: true,
+                bar_max: 84.,
+                day_dates: true,
+                panel_pad: [16, 22],
+                footer: true,
+            }
+        } else if h >= FIT_COMPACT {
+            Fit {
+                title: 34.,
+                subtitle: true,
+                top: 14.,
+                gap: 10.,
+                card_pad: [12, 18],
+                big: 28.,
+                card_sub: true,
+                bar_max: 56.,
+                day_dates: true,
+                panel_pad: [12, 18],
+                footer: false,
+            }
+        } else {
+            Fit {
+                title: 30.,
+                subtitle: false,
+                top: 6.,
+                gap: 8.,
+                card_pad: [9, 16],
+                big: 24.,
+                card_sub: false,
+                bar_max: 38.,
+                day_dates: false,
+                panel_pad: [10, 16],
+                footer: false,
+            }
+        }
+    }
+
     pub(in crate::app::view) fn log_time(&self, k: Colors) -> El<'_> {
+        let fit = self.logtime_fit();
         let snap = &self.logtime.snap;
         let week = snap.week_for(self.c.week_start);
         let now = Local::now();
@@ -53,8 +119,8 @@ impl App {
             format_hm(snap.today_secs, true),
             today_sub,
             true,
-            0,
-            self.logtime.hover_card,
+            (0, self.logtime.hover_card),
+            fit,
         );
         let week_card = stat_card(
             k,
@@ -62,8 +128,8 @@ impl App {
             format_hm(week.total_secs, true),
             week_range(&week, today),
             false,
-            1,
-            self.logtime.hover_card,
+            (1, self.logtime.hover_card),
+            fit,
         );
         let month_card = stat_card(
             k,
@@ -71,8 +137,8 @@ impl App {
             format_hm(snap.month_secs, true),
             format!("{} 1 – today", now.format("%b")),
             false,
-            2,
-            self.logtime.hover_card,
+            (2, self.logtime.hover_card),
+            fit,
         );
 
         let top_cards: El<'_> = if self.content_width() < 560. {
@@ -89,42 +155,55 @@ impl App {
         // 3. TODAY timeline card.
         let today_timeline_card = self.today_card(k);
 
-        let header = row![
-            column![
-                text("Log time.").size(40).color(k.text).font(serif_font()),
+        let how = || -> El<'_> {
+            button(label("How it works", 12, k.secondary))
+                .padding([2, 6])
+                .on_press(Msg::LogTimeShowSetup)
+                .style(button_paint(k, Btn::Plain))
+                .into()
+        };
+        let mut title = column![text("Log time.")
+            .size(fit.title)
+            .color(k.text)
+            .font(serif_font())];
+        if fit.subtitle {
+            title = title.push(
                 container(label(
                     "Time your session was in use. Locked time doesn't count.",
                     14,
-                    k.secondary
+                    k.secondary,
                 ))
-                .padding(pad(6., 0., 0., 1.)),
-            ],
-            fill_w(),
-            status_pill,
-        ]
-        .align_y(Alignment::End)
-        .spacing(12);
+                .padding(pad(4., 0., 0., 1.)),
+            );
+        }
+        // Without the footer, "How it works" sits beside the status pill.
+        let mut header = row![title, fill_w()].align_y(Alignment::End).spacing(12);
+        if !fit.footer {
+            header = header.push(how());
+        }
+        header = header.push(status_pill);
 
-        let content = column![
+        let mut content = column![
             header,
-            container(top_cards).padding(pad(20., 0., 0., 0.)),
-            container(week_chart_card).padding(pad(14., 0., 0., 0.)),
-            container(today_timeline_card).padding(pad(14., 0., 0., 0.)),
-            container(
-                row![
-                    label("Counted on this post while Sauron runs.", 12, k.tertiary),
-                    fill_w(),
-                    button(label("How it works", 12, k.secondary))
-                        .padding([2, 6])
-                        .on_press(Msg::LogTimeShowSetup)
-                        .style(button_paint(k, Btn::Plain)),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .padding(pad(20., 0., 16., 2.)),
+            container(top_cards).padding(pad(fit.gap + 4., 0., 0., 0.)),
+            container(week_chart_card).padding(pad(fit.gap, 0., 0., 0.)),
+            container(today_timeline_card).padding(pad(fit.gap, 0., 0., 0.)),
         ]
         .max_width(760)
-        .padding(pad(28., 20., 16., 20.));
+        .padding(pad(fit.top, 20., 8., 20.));
+        if fit.footer {
+            content = content.push(
+                container(
+                    row![
+                        label("Counted on this post while Sauron runs.", 12, k.tertiary),
+                        fill_w(),
+                        how(),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .padding(pad(18., 0., 8., 2.)),
+            );
+        }
 
         container(content)
             .width(Length::Fill)
@@ -279,8 +358,8 @@ fn stat_card<'a>(
     big: String,
     sub: String,
     highlight: bool,
-    idx: u8,
-    hovered: Option<u8>,
+    (idx, hovered): (u8, Option<u8>),
+    fit: Fit,
 ) -> El<'a> {
     let is_hovered = hovered == Some(idx);
     let cap_color = if highlight {
@@ -288,16 +367,15 @@ fn stat_card<'a>(
     } else {
         k.secondary
     };
-    let body = container(
-        column![
-            strong(cap.to_uppercase(), 11, cap_color),
-            text(big).size(32).color(k.text).font(serif_font()),
-            label(sub, 12, k.secondary),
-        ]
-        .spacing(4),
-    )
-    .padding([16, 20])
-    .width(Length::Fill);
+    let mut lines = column![
+        strong(cap.to_uppercase(), 11, cap_color),
+        text(big).size(fit.big).color(k.text).font(serif_font()),
+    ]
+    .spacing(if fit.card_sub { 4 } else { 2 });
+    if fit.card_sub {
+        lines = lines.push(label(sub, 12, k.secondary));
+    }
+    let body = container(lines).padding(fit.card_pad).width(Length::Fill);
 
     let base = if k.dark {
         Color::from_rgb8(48, 48, 46)
@@ -345,9 +423,11 @@ fn format_day_bar_dur(secs: u64) -> String {
     }
 }
 
-const BAR_MAX_H: f32 = 84.;
 const BAR_VALUE_H: f32 = 22.;
-const BAR_AREA_H: f32 = BAR_MAX_H + BAR_VALUE_H;
+/// Window heights from which the page is laid out roomy, or compact; below
+/// the second it is tight (see [`Fit`]).
+const FIT_FULL: f32 = 760.;
+const FIT_COMPACT: f32 = 650.;
 
 /// The time the tallest bar stands for: the longest day or the average,
 /// and at least an hour.
@@ -363,12 +443,12 @@ fn week_max_secs(week: &WeekView) -> f32 {
 
 /// A week bar's height: tracked days in proportion, an "off" box for days
 /// Sauron missed, a thin stub for empty and upcoming days.
-fn slot_bar_h(slot: &WeekSlot, max_secs: f32) -> f32 {
+fn slot_bar_h(slot: &WeekSlot, max_secs: f32, bar_max: f32) -> f32 {
     match slot.status {
         DayStatus::Today | DayStatus::Counted if slot.active_secs > 0 => {
-            ((slot.active_secs as f32 / max_secs) * BAR_MAX_H).clamp(6., BAR_MAX_H)
+            ((slot.active_secs as f32 / max_secs) * bar_max).clamp(6., bar_max)
         }
-        DayStatus::Untracked => 28.,
+        DayStatus::Untracked => (bar_max / 3.).clamp(14., 28.),
         _ => 4.,
     }
 }
@@ -399,7 +479,10 @@ impl App {
             .position(|s| s.status == DayStatus::Today)
             .unwrap_or(0);
 
-        let mut bars = Row::new().spacing(12).height(BAR_AREA_H);
+        let fit = self.logtime_fit();
+        let bar_max = fit.bar_max;
+        let bar_area = bar_max + BAR_VALUE_H;
+        let mut bars = Row::new().spacing(12).height(bar_area);
         let mut days = Row::new().spacing(12);
 
         for (i, slot) in week.slots.iter().enumerate() {
@@ -408,8 +491,8 @@ impl App {
             let is_hovered = hovered == Some(i);
             let date_str = date.format("%b %-d").to_string();
             let h = lerp(
-                slot_bar_h(&from.slots[i], from_max),
-                slot_bar_h(slot, max_secs),
+                slot_bar_h(&from.slots[i], from_max, bar_max),
+                slot_bar_h(slot, max_secs, bar_max),
             );
             let bar = |h: f32, c: Color| -> El<'a> {
                 let c = if is_hovered {
@@ -503,36 +586,15 @@ impl App {
                 .on_exit(Msg::LogTimeHoverBar(None)),
             );
             days = days.push(
-                column![day_label, label(date_str, 11, k.tertiary)]
+                column![day_label]
+                    .push(fit.day_dates.then(|| label(date_str, 11, k.tertiary)))
                     .spacing(2)
                     .align_x(Alignment::Center)
                     .width(Length::Fill),
             );
         }
 
-        let chart: El<'a> = if week.avg_secs >= 60 {
-            let to_h = (week.avg_secs as f32 / max_secs) * BAR_MAX_H;
-            let avg_h = if from.avg_secs >= 60 {
-                lerp((from.avg_secs as f32 / from_max) * BAR_MAX_H, to_h)
-            } else {
-                to_h
-            };
-            stack![
-                clean_canvas(
-                    canvas::Canvas::new(AverageLine {
-                        k,
-                        y: BAR_AREA_H - avg_h,
-                        label: format!("avg {}", format_day_bar_dur(week.avg_secs)),
-                    })
-                    .width(Length::Fill)
-                    .height(Length::Fixed(BAR_AREA_H)),
-                ),
-                bars,
-            ]
-            .into()
-        } else {
-            bars.into()
-        };
+        let chart: El<'a> = bars.into();
 
         // The "not tracked" key sits in the header row so the card stays short.
         let untracked_key: El<'a> = if week.has_untracked_past {
@@ -577,7 +639,7 @@ impl App {
             k,
             16.,
             None,
-            container(body).padding([16, 22]).width(Length::Fill),
+            container(body).padding(fit.panel_pad).width(Length::Fill),
         )
     }
 }
@@ -665,6 +727,7 @@ fn session_window(
 
 impl App {
     fn today_card<'a>(&'a self, k: Colors) -> El<'a> {
+        let fit = self.logtime_fit();
         let snap = &self.logtime.snap;
         let first_start = snap.today_first_start;
         let in_use_secs = snap.today_secs;
@@ -805,58 +868,9 @@ impl App {
                 ]
                 .spacing(6),
             )
-            .padding([18, 22])
+            .padding(fit.panel_pad)
             .width(Length::Fill),
         )
-    }
-}
-
-/// The dashed daily-average line across the week chart, labelled at its right end.
-struct AverageLine {
-    k: Colors,
-    y: f32,
-    label: String,
-}
-
-impl canvas::Program<Msg> for AverageLine {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &(),
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let w = bounds.width;
-        let y = self.y.clamp(1., bounds.height - 1.).round() + 0.5;
-        let label_w = self.label.chars().count() as f32 * 6.2 + 12.;
-        let line_end = (w - label_w).max(0.);
-        frame.stroke(
-            &CanvasPath::line(Point::new(0., y), Point::new(line_end, y)),
-            Stroke {
-                line_dash: LineDash {
-                    segments: &[4., 4.],
-                    offset: 0,
-                },
-                ..Stroke::default()
-                    .with_color(alpha(self.k.secondary, 0.7))
-                    .with_width(1.)
-            },
-        );
-        frame.fill_text(canvas::Text {
-            content: self.label.clone(),
-            position: Point::new(w, y),
-            color: self.k.secondary,
-            size: 11.0.into(),
-            font: ui_font(font::Weight::Medium),
-            align_x: text::Alignment::Right,
-            align_y: alignment::Vertical::Center,
-            ..canvas::Text::default()
-        });
-        vec![frame.into_geometry()]
     }
 }
 

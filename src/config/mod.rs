@@ -109,7 +109,7 @@ impl Default for Config {
             watch_vnc: true,
             watch_ssh: true,
             allow_github_ssh: false,
-            allow_crc_telemetry: false,
+            allow_crc_telemetry: true,
             ignored_hosts: Default::default(),
             watch_rdp: true,
             watch_tools: true,
