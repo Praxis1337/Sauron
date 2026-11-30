@@ -347,3 +347,15 @@ fn unit_ui_prefs_window_size_clamps_and_roundtrips() {
     assert_eq!(clamped.ui.window_width, MIN_WINDOW_WIDTH);
     assert_eq!(clamped.ui.window_height, MIN_WINDOW_HEIGHT);
 }
+
+#[test]
+fn old_beta_completion_replays_until_current_revision_is_saved() {
+    let legacy = b"[Settings]\nwelcome_seen=true\nbeta_intro_seen=true\nnotice_accepted=true\n";
+    let mut cfg = Config::parse_ini_bytes(legacy).unwrap();
+    assert!(cfg.notice_accepted);
+    assert!(cfg.beta_intro_revision < BETA_INTRO_REVISION);
+    cfg.beta_intro_revision = BETA_INTRO_REVISION;
+    let next = Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap()).unwrap();
+    assert_eq!(next.beta_intro_revision, BETA_INTRO_REVISION);
+    assert!(next.notice_accepted);
+}

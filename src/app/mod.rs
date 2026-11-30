@@ -127,6 +127,8 @@ pub struct App {
     /// Checking for an update: only further checks and installs wait, so a
     /// slow network never holds up locking, unlocking or quitting.
     update_checking: bool,
+    /// When the last update check finished, for "checked 4 min ago".
+    update_checked_at: Option<Instant>,
     update_release: Option<sauron::updates::Release>,
     /// Decoded hero banner image for `update_release`, cached with rounded top corners.
     update_banner: Option<iced::widget::image::Handle>,
@@ -275,12 +277,16 @@ impl App {
             .unwrap_or_else(|e| e);
         let share = update::share::ShareState::new(&p.home_dir, &c);
         let logtime = update::logtime::LogTimeState::new(&p.data_dir, c.week_start);
-        let show_welcome = !cfg!(test) && !c.beta_intro_seen;
+        // The intro once; and its last step alone for anyone who saw the intro
+        // before it asked them to accept the notice.
+        let notice_only = c.beta_intro_revision >= sauron::config::BETA_INTRO_REVISION;
+        let show_welcome = !cfg!(test) && (!notice_only || !c.notice_accepted);
         let (win_w, win_h) = c.ui.clamped_window_size();
         let mut app = Self {
             update_status: String::new(),
             update_busy: false,
             update_checking: false,
+            update_checked_at: None,
             update_release: None,
             update_banner: None,
             update_prompt: false,
@@ -360,7 +366,13 @@ impl App {
             review: [0; 3],
             // Shown once on first launch (not in tests), then remembered in
             // settings.ini.
-            welcome: show_welcome.then(welcome::Welcome::new),
+            welcome: show_welcome.then(|| {
+                if notice_only {
+                    welcome::Welcome::notice_only()
+                } else {
+                    welcome::Welcome::new()
+                }
+            }),
             areas: Default::default(),
             update_stage: Default::default(),
             last_check: None,
@@ -401,15 +413,13 @@ impl App {
             app.error = e.clone();
             app.notice = e.clone();
         }
-        let startup = if std::env::var_os("SCREENGUARD_LOGIN").as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-            && app.modal.is_none()
-        {
-            app.focused = false;
-            hide_window()
-        } else {
-            Task::none()
-        };
+        let startup =
+            if sauron::cli::started_at_login() && app.modal.is_none() && app.welcome.is_none() {
+                app.focused = false;
+                hide_window()
+            } else {
+                Task::none()
+            };
         let check = Task::perform(async {}, |_| Msg::AutoCheckUpdates);
         let remind = Task::perform(async {}, |_| Msg::BackupReminder);
         app.sync_launchers();

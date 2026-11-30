@@ -22,6 +22,8 @@ use storage::{
     parse_theme, read_ini_bytes, trim_ascii_bytes,
 };
 
+pub const BETA_INTRO_REVISION: u32 = 2;
+
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,14 +61,20 @@ pub struct Config {
     /// The startup welcome animation was shown once, so it is skipped on
     /// future launches.
     pub welcome_seen: bool,
-    /// The beta intro (what Sauron is, step by step) was shown once.
-    pub beta_intro_seen: bool,
+    /// Latest beta welcome completed on this account (zero for a new install).
+    pub beta_intro_revision: u32,
+    /// The person ticked the intro's notice: they use Sauron as it is, at
+    /// their own responsibility (Vault passwords can't be recovered).
+    pub notice_accepted: bool,
     /// Start Sauron in the background when this account logs in to a post
     /// (released builds only).
     pub start_at_login: bool,
     /// Sauron was pinned to GNOME's favourites once; never again, so
     /// unpinning it sticks (released builds only).
     pub favorite_added: bool,
+    /// Which releases this copy updates to: stable (from `main`) or dev
+    /// builds (from `dev`). Defaults to the channel the program came from.
+    pub update_channel: crate::updates::Channel,
     /// Custom folder where received Cluster Share files are saved (`None` uses default).
     pub share_save_dir: Option<PathBuf>,
     /// Omit the student's login username from Cluster Share discovery beacons.
@@ -112,9 +120,11 @@ impl Default for Config {
             auto_alert_modal: false,
             browser_intro_seen: false,
             welcome_seen: false,
-            beta_intro_seen: false,
+            beta_intro_revision: 0,
+            notice_accepted: false,
             start_at_login: true,
             favorite_added: false,
+            update_channel: crate::updates::built_channel(),
             share_save_dir: None,
             share_hide_user: false,
             share_auto_accept: false,
@@ -349,9 +359,12 @@ impl Config {
         let mut parsed_device_alerts: Option<bool> = None;
         let mut parsed_browser_intro_seen: Option<bool> = None;
         let mut parsed_welcome_seen: Option<bool> = None;
-        let mut parsed_beta_intro_seen: Option<bool> = None;
+        let mut legacy_beta_intro_seen = false;
+        let mut beta_intro_revision = None;
+        let mut parsed_notice_accepted: Option<bool> = None;
         let mut parsed_start_at_login: Option<bool> = None;
         let mut parsed_favorite_added: Option<bool> = None;
+        let mut parsed_update_channel: Option<crate::updates::Channel> = None;
         let mut parsed_share_save_dir: Option<PathBuf> = None;
         let mut parsed_share_hide_user: Option<bool> = None;
         let mut parsed_share_auto_accept: Option<bool> = None;
@@ -534,9 +547,21 @@ impl Config {
                     Err(err) => return Err(err),
                 },
                 "beta_intro_seen" => match parse_bool(val_bytes, line_num) {
-                    Ok(v) => parsed_beta_intro_seen = Some(v),
+                    Ok(v) => legacy_beta_intro_seen = v,
                     Err(err) if lenient => {
                         warnings.push(format!("{err}; using default beta_intro_seen"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "beta_intro_revision" => {
+                    beta_intro_revision = std::str::from_utf8(val_bytes)
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u32>().ok());
+                }
+                "notice_accepted" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_notice_accepted = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default notice_accepted"))
                     }
                     Err(err) => return Err(err),
                 },
@@ -553,6 +578,15 @@ impl Config {
                         warnings.push(format!("{err}; using default favorite_added"))
                     }
                     Err(err) => return Err(err),
+                },
+                "update_channel" => match std::str::from_utf8(val_bytes)
+                    .ok()
+                    .and_then(|v| crate::updates::Channel::parse(v.trim()))
+                {
+                    Some(v) => parsed_update_channel = Some(v),
+                    None => warnings.push(format!(
+                        "line {line_num}: unknown update_channel; using this build's channel"
+                    )),
                 },
                 "share_save_dir" => {
                     let trimmed_val = trim_ascii_bytes(val_bytes);
@@ -764,14 +798,18 @@ impl Config {
         if let Some(v) = parsed_welcome_seen {
             cfg.welcome_seen = v;
         }
-        if let Some(v) = parsed_beta_intro_seen {
-            cfg.beta_intro_seen = v;
+        cfg.beta_intro_revision = beta_intro_revision.unwrap_or(u32::from(legacy_beta_intro_seen));
+        if let Some(v) = parsed_notice_accepted {
+            cfg.notice_accepted = v;
         }
         if let Some(v) = parsed_start_at_login {
             cfg.start_at_login = v;
         }
         if let Some(v) = parsed_favorite_added {
             cfg.favorite_added = v;
+        }
+        if let Some(v) = parsed_update_channel {
+            cfg.update_channel = v;
         }
         if let Some(v) = parsed_share_save_dir {
             cfg.share_save_dir = Some(v);
@@ -986,9 +1024,18 @@ impl Config {
             format!("browser_intro_seen={}\n", self.browser_intro_seen).as_bytes(),
         );
         out.extend_from_slice(format!("welcome_seen={}\n", self.welcome_seen).as_bytes());
-        out.extend_from_slice(format!("beta_intro_seen={}\n", self.beta_intro_seen).as_bytes());
+        out.extend_from_slice(
+            format!("beta_intro_seen={}\n", self.beta_intro_revision > 0).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!("beta_intro_revision={}\n", self.beta_intro_revision).as_bytes(),
+        );
+        out.extend_from_slice(format!("notice_accepted={}\n", self.notice_accepted).as_bytes());
         out.extend_from_slice(format!("start_at_login={}\n", self.start_at_login).as_bytes());
         out.extend_from_slice(format!("favorite_added={}\n", self.favorite_added).as_bytes());
+        out.extend_from_slice(
+            format!("update_channel={}\n", self.update_channel.name()).as_bytes(),
+        );
         if let Some(dir) = &self.share_save_dir {
             let s = dir
                 .to_str()

@@ -1,23 +1,15 @@
-#![allow(unused_imports)]
-use super::super::{
-    check_updates, halo, notify, off_runtime, off_runtime_result, on_window, prepare_banner,
-    running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
-    PhoneStep, Setup, Switch, UnlockHow,
-};
+use super::super::{halo, notify, App, Detector, Modal, Msg};
 use iced::Task;
 use sauron::{
     cli::Tab,
-    config::ThemeMode,
     net_watch::Peer,
     procs::Sharer,
-    vault::{self, Mode, VaultOutcome},
+    vault::{self},
 };
 use std::{
     collections::BTreeSet,
-    path::PathBuf,
     time::{Duration, Instant},
 };
-use zeroize::{Zeroize, Zeroizing};
 
 impl App {
     pub(super) fn handle_monitoring(&mut self, msg: Msg) -> Task<Msg> {

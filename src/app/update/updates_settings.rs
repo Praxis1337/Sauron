@@ -1,22 +1,13 @@
-#![allow(unused_imports)]
 use super::super::{
-    check_updates, halo, notify, off_runtime, off_runtime_result, on_window, prepare_banner,
-    running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
-    PhoneStep, Setup, Switch, UnlockHow,
+    check_updates, on_window, prepare_banner, system_theme, App, Modal, Msg, Switch,
 };
 use iced::Task;
 use sauron::{
     cli::Tab,
     config::{Config, SecurityPreset, ThemeMode},
-    procs::Sharer,
-    vault::{self, Mode, VaultOutcome},
+    vault::{self},
 };
-use std::{
-    collections::BTreeSet,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
-use zeroize::{Zeroize, Zeroizing};
+use std::time::Instant;
 
 impl App {
     pub(super) fn handle_updates_settings(&mut self, msg: Msg) -> Task<Msg> {
@@ -29,7 +20,7 @@ impl App {
                 self.update_release = None;
                 self.update_banner = None;
                 self.update_status = "Checking for updates…".into();
-                return check_updates(false);
+                return check_updates(false, self.c.update_channel);
             }
             Msg::ShowUpdates => {
                 self.open(Modal::Update);
@@ -44,10 +35,13 @@ impl App {
                     return Task::none();
                 }
                 self.update_checking = true;
-                return check_updates(true);
+                return check_updates(true, self.c.update_channel);
             }
             Msg::UpdatesChecked(auto, result) => {
                 self.update_checking = false;
+                if result.is_ok() {
+                    self.update_checked_at = Some(Instant::now());
+                }
                 match result {
                     Ok(Some(release)) => {
                         self.update_status = format!("Version {} is available", release.version);
@@ -371,6 +365,26 @@ impl App {
                     Switch::ShareAutoAccept => {
                         self.c.share_auto_accept = v;
                         self.save();
+                        return Task::none();
+                    }
+                    Switch::DevBuilds => {
+                        let before =
+                            usize::from(self.c.update_channel == sauron::updates::Channel::Dev);
+                        self.segment_moved = Some(("channel", before, Instant::now()));
+                        self.c.update_channel = if v {
+                            sauron::updates::Channel::Dev
+                        } else {
+                            sauron::updates::Channel::Stable
+                        };
+                        self.save();
+                        // What was found on the other channel no longer applies.
+                        self.update_release = None;
+                        self.update_banner = None;
+                        self.update_skipped = None;
+                        self.update_status.clear();
+                        if sauron::updates::is_released() {
+                            return self.update(Msg::CheckUpdates);
+                        }
                         return Task::none();
                     }
                     Switch::StartAtLogin => {

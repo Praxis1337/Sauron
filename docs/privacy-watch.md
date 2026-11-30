@@ -20,7 +20,7 @@ Detectors can be toggled individually or configured via presets in [`src/config/
 ## 2. Detector Modules
 
 ### Remote Connections (`src/net_watch/`)
-Polls `/proc/net/tcp` and `/proc/net/tcp6` every 150 ms on a background thread (via [`src/app/subscriptions.rs`](../src/app/subscriptions.rs)) and tails `x11vnc`'s log file:
+Polls `/proc/net/tcp` and `/proc/net/tcp6` every 500 ms on a background thread (via [`src/app/subscriptions.rs`](../src/app/subscriptions.rs)) and tails `x11vnc`'s log file:
 - Detects inbound and outbound connections on **VNC**, **SSH**, **RDP**, **remote-support tools**, and **user-defined custom ports**.
 - Normalizes IPv6 and IPv4-mapped addresses, deduplicates active peers, and pairs `x11vnc` log events within a 1-second window.
 - **GitHub SSH allowlist** ([`src/net_watch/github.rs`](../src/net_watch/github.rs)): When `allow_github_ssh` is enabled, outbound port-22 connections to GitHub's official `git` CIDR ranges (plus a TTL-cached DNS check rejecting private IPs) are skipped, while inbound port 22 always alerts.
@@ -31,7 +31,7 @@ Polls `/proc/net/tcp` and `/proc/net/tcp6` every 150 ms on a background thread (
 - **Foreign accounts** ([`src/foreign.rs`](../src/foreign.rs)): Watches for other accounts attached to a terminal or running monitoring/watching tools.
 
 ### Screen-Sharing & Watching Processes (`src/procs.rs`)
-- Runs a fast `/proc` scanner every 150 ms (with periodic full scans) and only emits updates to the GUI when the set of detected screen-sharing or remote-control programs changes.
+- Runs a fast `/proc` scanner every 500 ms (with periodic full scans) and only emits updates to the GUI when the set of detected screen-sharing or remote-control programs changes.
 
 ### Screenshots & Screen Recording (`src/screenshots/`)
 Three complementary watchers run together under `screenshot_watch`:

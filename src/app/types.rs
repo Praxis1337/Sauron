@@ -27,6 +27,8 @@ pub enum Switch {
     ShareAutoAccept,
     /// Start Sauron in the background at login (released builds).
     StartAtLogin,
+    /// Update to dev builds (from the `dev` branch) instead of stable ones.
+    DevBuilds,
 }
 /// The detailed log's writer, shared so messages can carry it.
 pub type LogWriter = std::sync::Arc<std::sync::Mutex<sauron::manik::Writer>>;
@@ -62,7 +64,9 @@ pub enum Msg {
     Focus(bool),
     Toggle(Switch, bool),
     Preset(SecurityPreset),
-    #[allow(dead_code)]
+    /// A sample alert. Settings no longer offers it; the tests use it to
+    /// send an alert through the whole pipeline.
+    #[cfg_attr(not(test), allow(dead_code))]
     Simulate,
     Close,
     Open(Mode),
@@ -149,6 +153,8 @@ pub enum Msg {
     /// The beta intro's next and previous steps.
     WelcomeNext,
     WelcomeBack,
+    /// Tick or untick the notice on the intro's last step.
+    WelcomeAgree,
     /// The window's snapshot, to blur the welcome screen out.
     WelcomeShot(iced::window::Screenshot),
     /// The snapshot, sharp and blurred (none if it couldn't be made).
@@ -539,12 +545,11 @@ impl AreaStats {
 }
 
 /// One line of the activity feed, kept in memory for this session. The
-/// page no longer lists it (the details belong in the detailed log), but
-/// it is kept for the tests and a future activity view.
-#[allow(dead_code)]
+/// page no longer lists it (the details belong in the detailed log); the
+/// app only uses when the newest one arrived, to animate.
 pub(crate) struct FeedItem {
-    pub(super) time: String,
+    /// What happened. Only the tests read it, to check what was recorded.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) text: String,
-    pub(super) alert: bool,
     pub(super) born: Instant,
 }

@@ -1323,6 +1323,7 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
 
     // 1. Release WITHOUT a banner on R2 -> `update_banner` is None (uses dynamic version hero).
     let no_banner = sauron::updates::Release {
+        channel: sauron::updates::Channel::Stable,
         build: 40,
         commit: "a".repeat(40),
         version: "0.6.7-alpha".into(),
@@ -1343,6 +1344,7 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
     )
     .unwrap();
     let with_banner = sauron::updates::Release {
+        channel: sauron::updates::Channel::Stable,
         build: 41,
         commit: "b".repeat(40),
         version: "0.6.8-alpha".into(),

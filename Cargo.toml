@@ -1,6 +1,6 @@
 [package]
 name = "sauron"
-version = "0.6.6-beta"
+version = "0.6.7-beta"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
@@ -59,3 +59,8 @@ qrcode = { version = "0.14", default-features = false }
 spake2 = "=0.4.0"
 socket2 = "=0.6.5"
 rand_core = { version = "=0.6.4", default-features = false, features = ["getrandom"] }
+
+# Release builds drop debugging symbols: a smaller program and download
+# (about 59 MB to 43 MB; 17.6 MB to 15.7 MB compressed).
+[profile.release]
+strip = "symbols"

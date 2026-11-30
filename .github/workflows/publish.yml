@@ -1,15 +1,25 @@
 name: Build and publish to R2
+# main publishes to the stable channel, dev to the dev channel. Both run
+# here so github.run_number is one counter: every build, stable or dev, has
+# its own number, and update order follows it.
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: publish-main
+  group: publish-${{ github.ref_name }}
   cancel-in-progress: false
 env:
   CARGO_TERM_COLOR: always
+  # The bridge: while "true", stable releases also go out under the old
+  # names (latest.txt, RELEASE.v3/v2/RELEASE, beaucold-/screenguard-
+  # downloads, a beaucold-meta header) so copies from before channels
+  # update to them. Set it to "false" in the release after the bridge:
+  # latest.txt then stays on the bridge for good, and old copies can only
+  # ever reach the bridge, which follows a channel from then on.
+  LEGACY_UPDATES: "true"
 jobs:
   # Code must be formatted with cargo fmt before it can be released. This
   # needs no compiling, so it finishes in seconds and gates the release.
@@ -38,7 +48,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
-      # Keeps compiled dependencies between runs; only BeauCold is rebuilt.
+      # Keeps compiled dependencies between runs; only Sauron is rebuilt.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Clippy
         run: cargo clippy --locked --all-targets
@@ -50,7 +60,8 @@ jobs:
     needs: fmt
     runs-on: ubuntu-22.04
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.channel.outputs.version }}
+      channel: ${{ steps.channel.outputs.channel }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -63,11 +74,29 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-      # Keeps compiled dependencies between runs; only BeauCold is rebuilt.
+      # Keeps compiled dependencies between runs; only Sauron is rebuilt.
       # Saved even when tests fail, so the next run still starts warm.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
+      - name: Pick the channel and version
+        id: channel
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/heads/main) channel=stable ;;
+            refs/heads/dev) channel=dev ;;
+            *) channel=none ;;  # Built and tested, never published.
+          esac
+          version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          if [[ "$channel" == dev ]]; then
+            # Dev builds name themselves after the version they lead to.
+            version="${version%%-*}-dev.$GITHUB_RUN_NUMBER"
+            echo "SAURON_VERSION=$version" >> "$GITHUB_ENV"
+          fi
+          echo "SAURON_CHANNEL=$channel" >> "$GITHUB_ENV"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Read the update public key
         # A release without the public key could never verify its next update.
         env:
@@ -82,28 +111,27 @@ jobs:
           echo "UPDATE_PUBLIC_KEY_HEX=$key" >> "$GITHUB_ENV"
       - name: Build
         env:
-          SCREENGUARD_BUILD: ${{ github.run_number }}
-        run: BEAUCOLD_UPDATE_KEY="$UPDATE_PUBLIC_KEY_HEX" cargo build --release --locked
+          SAURON_BUILD: ${{ github.run_number }}
+        run: SAURON_UPDATE_KEY="$UPDATE_PUBLIC_KEY_HEX" cargo build --release --locked
       # Tests run on the release build with the same settings, so they reuse
       # everything Build compiled instead of compiling it all again in debug.
       - name: Test
         env:
-          SCREENGUARD_BUILD: ${{ github.run_number }}
-        run: BEAUCOLD_UPDATE_KEY="$UPDATE_PUBLIC_KEY_HEX" cargo test --release --locked
+          SAURON_BUILD: ${{ github.run_number }}
+        run: SAURON_UPDATE_KEY="$UPDATE_PUBLIC_KEY_HEX" cargo test --release --locked
       - name: Package
-        id: version
         run: |
           set -euo pipefail
           mkdir -p dist legacy-beaucold legacy-screenguard
           tar -czf dist/sauron-linux-x86_64.tar.gz -C target/release sauron
-          # Copies installed before the Sauron rename update from the old file names
-          # and expect `beaucold` or `screenguard` inside: same program, old names.
-          cp target/release/sauron legacy-beaucold/beaucold
-          tar -czf dist/beaucold-linux-x86_64.tar.gz -C legacy-beaucold beaucold
-          cp target/release/sauron legacy-screenguard/screenguard
-          tar -czf dist/screenguard-linux-x86_64.tar.gz -C legacy-screenguard screenguard
-          version=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "sauron").version')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$SAURON_CHANNEL" == stable && "$LEGACY_UPDATES" == true ]]; then
+            # Copies installed before the Sauron rename update from the old file names
+            # and expect `beaucold` or `screenguard` inside: same program, old names.
+            cp target/release/sauron legacy-beaucold/beaucold
+            tar -czf dist/beaucold-linux-x86_64.tar.gz -C legacy-beaucold beaucold
+            cp target/release/sauron legacy-screenguard/screenguard
+            tar -czf dist/screenguard-linux-x86_64.tar.gz -C legacy-screenguard screenguard
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: packages
@@ -115,8 +143,8 @@ jobs:
   # code from the repository's dependencies, and uses no cache.
   publish:
     needs: build
-    # "Run workflow" can start this on any branch; only main is ever signed.
-    if: github.ref == 'refs/heads/main'
+    # "Run workflow" can start this on any branch; only main and dev are signed.
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -133,6 +161,7 @@ jobs:
           UPDATE_SIGNING_KEY: ${{ secrets.BEAUCOLD_UPDATE_SIGNING_KEY }}
           KEY_SAVED_AS_SECRET: ${{ secrets.BEAUCOLD_UPDATE_PUBLIC_KEY != '' }}
           VERSION: ${{ needs.build.outputs.version }}
+          CHANNEL: ${{ needs.build.outputs.channel }}
         run: |
           key=$(printf '%s' "$UPDATE_PUBLIC_KEY" | tr -d '[:space:]' | tr 'A-F' 'a-f')
           if [[ -z "$key" && "$KEY_SAVED_AS_SECRET" == "true" ]]; then
@@ -152,24 +181,50 @@ jobs:
             echo "::error::Unexpected version from the build job: $VERSION"
             exit 1
           fi
+          if [[ "$CHANNEL" != stable && "$CHANNEL" != dev ]]; then
+            echo "::error::Unexpected channel from the build job: $CHANNEL"
+            exit 1
+          fi
           echo "UPDATE_PUBLIC_KEY_HEX=$key" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "CHANNEL=$CHANNEL" >> "$GITHUB_ENV"
       - name: Checksums
         run: |
           set -euo pipefail
           cd dist
           sha256sum sauron-linux-x86_64.tar.gz > sauron-linux-x86_64.tar.gz.sha256
-          sha256sum beaucold-linux-x86_64.tar.gz > beaucold-linux-x86_64.tar.gz.sha256
-          # Older updaters accept exactly one line here, for the old file name.
-          sha256sum screenguard-linux-x86_64.tar.gz > SHA256SUMS
+          if [[ -f beaucold-linux-x86_64.tar.gz ]]; then
+            sha256sum beaucold-linux-x86_64.tar.gz > beaucold-linux-x86_64.tar.gz.sha256
+            # Older updaters accept exactly one line here, for the old file name.
+            sha256sum screenguard-linux-x86_64.tar.gz > SHA256SUMS
+          fi
       - name: Prepare release notes and banner
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_EC2_METADATA_DISABLED: 'true'
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
         run: |
           set -euo pipefail
-          # 1. Release notes: prefer release/notes.txt (ignoring # comments and blanks);
-          #    otherwise collect commit subjects since the previous build-* tag.
+          # 1. Release notes. Stable: release/notes.txt (ignoring # comments and
+          #    blanks), otherwise commit subjects since the previous build-* tag.
+          #    Dev: commit subjects since the previous dev build.
           cleaned="$RUNNER_TEMP/notes.txt"
           : > "$cleaned"
-          if [[ -f release/notes.txt ]]; then
+          if [[ "$CHANNEL" == dev ]]; then
+            previous=""
+            if aws s3 cp "s3://${R2_BUCKET}/channels/dev.txt" "$RUNNER_TEMP/dev.txt" --endpoint-url "$R2_ENDPOINT" >/dev/null 2>&1; then
+              previous=$(cut -d' ' -f2 "$RUNNER_TEMP/dev.txt")
+            fi
+            if [[ "$previous" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$previous^{commit}" 2>/dev/null \
+              && [[ "$previous" != "$GITHUB_SHA" ]]; then
+              git log --no-merges --format='%s' "$previous..$GITHUB_SHA" | head -n 64 > "$cleaned"
+            else
+              git log --no-merges --max-count=10 --format='%s' "$GITHUB_SHA" > "$cleaned"
+            fi
+          elif [[ -f release/notes.txt ]]; then
             sed 's/\r$//' release/notes.txt | grep -v '^[[:space:]]*$' | grep -v '^[[:space:]]*#' > "$cleaned" || true
           fi
           if [[ ! -s "$cleaned" ]]; then
@@ -189,8 +244,10 @@ jobs:
             cp "$cleaned" dist/notes.txt
           fi
 
-          # 2. Optional banner image: release/banner.{png,jpg,jpeg,webp} (max 1 MiB).
+          # 2. Optional banner image: release/banner.{png,jpg,jpeg,webp} (max 1 MiB),
+          #    for stable releases only.
           banners=()
+          if [[ "$CHANNEL" == dev ]]; then exit 0; fi
           for candidate in release/banner.png release/banner.jpg release/banner.jpeg release/banner.webp; do
             if [[ -f "$candidate" ]]; then
               banners+=("$candidate")
@@ -219,22 +276,33 @@ jobs:
         run: |
           set -euo pipefail
           version="$VERSION"
-          # RELEASE.v3 describes the sauron download (current updaters);
-          # RELEASE.v2 keeps format 2 for beaucold updaters;
-          # RELEASE keeps format 1 for screenguard updaters.
+          # RELEASE.v4 describes the sauron download and names its channel
+          # (current updaters). While LEGACY_UPDATES is on, stable releases also
+          # get RELEASE.v3 (Sauron before channels), RELEASE.v2 (beaucold
+          # updaters) and RELEASE (screenguard updaters).
           record() {
             local header="$1" format="$2" archive="$3" out="$4" hash
             hash=$(sha256sum "dist/$archive" | cut -d' ' -f1)
             printf '%s %s\nbuild %s\ncommit %s\nversion %s\nsha256 %s %s\n' \
               "$header" "$format" "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$version" "$hash" "$archive" > "dist/$out"
           }
-          record sauron-release 3 sauron-linux-x86_64.tar.gz RELEASE.v3
-          record beaucold-release 2 beaucold-linux-x86_64.tar.gz RELEASE.v2
-          record beaucold-release 1 screenguard-linux-x86_64.tar.gz RELEASE
+          hash=$(sha256sum dist/sauron-linux-x86_64.tar.gz | cut -d' ' -f1)
+          printf 'sauron-release 4\nchannel %s\nbuild %s\ncommit %s\nversion %s\nsha256 %s %s\n' \
+            "$CHANNEL" "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$version" "$hash" sauron-linux-x86_64.tar.gz > dist/RELEASE.v4
+          signed=(RELEASE.v4 META.v1)
+          meta_header='sauron-meta 1'
+          if [[ -f dist/beaucold-linux-x86_64.tar.gz ]]; then
+            record sauron-release 3 sauron-linux-x86_64.tar.gz RELEASE.v3
+            record beaucold-release 2 beaucold-linux-x86_64.tar.gz RELEASE.v2
+            record beaucold-release 1 screenguard-linux-x86_64.tar.gz RELEASE
+            signed+=(RELEASE.v3 RELEASE.v2 RELEASE)
+            # Updaters from before the bridge only read the old header.
+            meta_header='beaucold-meta 1'
+          fi
           # META.v1 signs optional release notes and banner without touching
-          # RELEASE.v2, so older updaters keep verifying and installing cleanly.
+          # the release records, so older updaters keep verifying cleanly.
           {
-            printf 'beaucold-meta 1\nbuild %s\ncommit %s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_SHA"
+            printf '%s\nbuild %s\ncommit %s\n' "$meta_header" "$GITHUB_RUN_NUMBER" "$GITHUB_SHA"
             if [[ -f dist/notes.txt ]]; then
               hash=$(sha256sum dist/notes.txt | cut -d' ' -f1)
               printf 'notes %s notes.txt\n' "$hash"
@@ -256,7 +324,7 @@ jobs:
             echo "::error::BEAUCOLD_UPDATE_SIGNING_KEY does not match BEAUCOLD_UPDATE_PUBLIC_KEY."
             exit 1
           fi
-          for name in RELEASE.v3 RELEASE.v2 RELEASE META.v1; do
+          for name in "${signed[@]}"; do
             openssl pkeyutl -sign -inkey "$key" -rawin -in "dist/$name" -out "$RUNNER_TEMP/sig.bin"
             od -An -v -tx1 "$RUNNER_TEMP/sig.bin" | tr -d ' \n' > "dist/$name.sig"
             test "$(wc -c < "dist/$name.sig")" -eq 128
@@ -270,11 +338,42 @@ jobs:
           R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
           R2_BUCKET: ${{ vars.R2_BUCKET }}
         run: |
-          aws s3 cp dist/ "s3://${R2_BUCKET}/builds/${GITHUB_SHA}/" --recursive --endpoint-url "$R2_ENDPOINT"
-          printf '%s %s %s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$VERSION" > latest.txt
-          aws s3 cp latest.txt "s3://${R2_BUCKET}/latest.txt" --cache-control "no-store" --content-type "text/plain" --endpoint-url "$R2_ENDPOINT"
+          set -euo pipefail
+          r2() { aws "$@" --endpoint-url "$R2_ENDPOINT"; }
+          r2 s3 cp dist/ "s3://${R2_BUCKET}/builds/${GITHUB_SHA}/" --recursive
+          printf '%s %s %s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$VERSION" > pointer.txt
+          # The channel's pointer names its newest build.
+          r2 s3 cp pointer.txt "s3://${R2_BUCKET}/channels/${CHANNEL}.txt" --cache-control "no-store" --content-type "text/plain"
+          # A fixed link to the channel's newest download, for first installs.
+          for name in sauron-linux-x86_64.tar.gz sauron-linux-x86_64.tar.gz.sha256; do
+            r2 s3 cp "dist/$name" "s3://${R2_BUCKET}/channels/${CHANNEL}/$name" --cache-control "no-store"
+          done
+          if [[ "$CHANNEL" == stable && "$LEGACY_UPDATES" == true ]]; then
+            # Copies from before channels read latest.txt (see LEGACY_UPDATES).
+            r2 s3 cp pointer.txt "s3://${R2_BUCKET}/latest.txt" --cache-control "no-store" --content-type "text/plain"
+          fi
+          if [[ "$CHANNEL" == dev ]]; then
+            # Keep the newest 20 dev builds; older ones are deleted unless a
+            # pointer still names them.
+            r2 s3 cp "s3://${R2_BUCKET}/channels/dev-builds.txt" history.txt >/dev/null 2>&1 || : > history.txt
+            { echo "$GITHUB_RUN_NUMBER $GITHUB_SHA"; grep -v " $GITHUB_SHA\$" history.txt || true; } > history.new
+            head -n 20 history.new > history.keep
+            r2 s3 cp history.keep "s3://${R2_BUCKET}/channels/dev-builds.txt" --cache-control "no-store" --content-type "text/plain"
+            pinned=""
+            for pointer in latest.txt channels/stable.txt channels/dev.txt; do
+              if r2 s3 cp "s3://${R2_BUCKET}/$pointer" p.txt >/dev/null 2>&1; then
+                pinned+=" $(cut -d' ' -f2 p.txt)"
+              fi
+            done
+            tail -n +21 history.new | while read -r _ sha; do
+              [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || continue
+              if [[ " $pinned " == *" $sha "* ]]; then continue; fi
+              echo "Removing old dev build $sha"
+              r2 s3 rm "s3://${R2_BUCKET}/builds/$sha/" --recursive
+            done
+          fi
       - name: Mirror face models and gocryptfs
-        # BeauCold downloads these from R2 first and the official origin second:
+        # Sauron downloads these from R2 first and the official origin second:
         # face models under models/, the pinned gocryptfs release under tools/.
         # Each is uploaded once, to a path named by its SHA-256, after its
         # checksum is verified here; later runs find it and skip it.
@@ -305,6 +404,7 @@ jobs:
           done
 
 
+  # Stable releases only; dev builds live on R2 and keep the releases page clean.
   github-release:
     name: Publish GitHub Release
     needs: [build, publish]
@@ -370,7 +470,7 @@ jobs:
                 fi
               done
             fi
-            echo "[Download Sauron for Linux x86_64]($downloads/sauron-linux-x86_64.tar.gz) · [SHA-256 checksum]($downloads/sauron-linux-x86_64.tar.gz.sha256) · [Signed release record]($downloads/RELEASE.v3) · [Signature]($downloads/RELEASE.v3.sig)"
+            echo "[Download Sauron for Linux x86_64]($downloads/sauron-linux-x86_64.tar.gz) · [SHA-256 checksum]($downloads/sauron-linux-x86_64.tar.gz.sha256) · [Signed release record]($downloads/RELEASE.v4) · [Signature]($downloads/RELEASE.v4.sig)"
           } > "$notes"
           # Versions like 0.2.0-alpha are published as pre-releases.
           prerelease=false

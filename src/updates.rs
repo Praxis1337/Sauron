@@ -9,15 +9,56 @@ use std::{
 /// Sauron's public download host (Cloudflare R2): releases, and mirrored face models.
 pub const HOST: &str = "https://pub-1f3576770af447e9a331ae414103bab0.r2.dev";
 const BASE: &str = HOST;
-/// The release download and the program inside it. CI still publishes the
-/// pre-rename files (`beaucold-linux-x86_64.tar.gz` + `RELEASE.v2` and
-/// `screenguard-linux-x86_64.tar.gz` + `RELEASE`) so copies installed before
-/// the renames keep updating seamlessly into Sauron.
+/// The release download and the program inside it.
+///
+/// Sauron follows a release channel: `channels/stable.txt` (built from
+/// `main`) or `channels/dev.txt` (built from `dev`), each naming the newest
+/// build, which is described by a signed `RELEASE.v4` that also names its
+/// channel. Copies from before channels (old Sauron, BeauCold, ScreenGuard)
+/// read `latest.txt` instead; it is frozen at the bridge release, the last
+/// one CI also published under the old file names, so they all land there
+/// and follow a channel from then on.
 const ARCHIVE: &str = "sauron-linux-x86_64.tar.gz";
 const MEMBER: &str = "sauron";
 type Result<T> = std::result::Result<T, String>;
+/// Which stream of releases a copy of Sauron follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    /// Releases built from `main`.
+    Stable,
+    /// Builds of the `dev` branch, for testers: newer, and less tested.
+    Dev,
+}
+
+impl Channel {
+    pub fn name(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Dev => "dev",
+        }
+    }
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "stable" => Some(Channel::Stable),
+            "dev" => Some(Channel::Dev),
+            _ => None,
+        }
+    }
+}
+
+/// The channel this program was built for: dev builds come from the `dev`
+/// branch; released builds from `main` and local builds count as stable.
+pub fn built_channel() -> Channel {
+    match option_env!("SAURON_CHANNEL") {
+        Some("dev") => Channel::Dev,
+        _ => Channel::Stable,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Release {
+    /// The channel this release was found on, and must be signed for.
+    pub channel: Channel,
     pub build: u64,
     pub commit: String,
     pub version: String,
@@ -28,11 +69,12 @@ pub struct Release {
     /// against the signed `META.v1` record.
     pub banner: Option<Vec<u8>>,
 }
-/// The version people see. The build number stays internal: it only orders releases.
+/// The version people see. The build number stays internal: it only orders
+/// releases. Dev builds are stamped with their own, e.g. `0.6.7-dev.42`.
 pub fn installed() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+    option_env!("SAURON_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
-fn parse(text: &str) -> Result<Release> {
+fn parse(text: &str, channel: Channel) -> Result<Release> {
     let fields: Vec<_> = text.split_whitespace().collect();
     if fields.len() != 3
         || fields[1].len() != 40
@@ -45,6 +87,7 @@ fn parse(text: &str) -> Result<Release> {
         return Err("Invalid release metadata".into());
     }
     Ok(Release {
+        channel,
         build: fields[0].parse().map_err(|_| "Invalid build number")?,
         commit: fields[1].into(),
         version: fields[2].into(),
@@ -110,7 +153,7 @@ pub fn is_released() -> bool {
 
 /// Build number stamped by CI. Local builds have none and never self-update.
 fn released_build() -> Result<u64> {
-    option_env!("SCREENGUARD_BUILD")
+    option_env!("SAURON_BUILD")
         .and_then(|s| s.parse::<u64>().ok())
         .ok_or_else(|| {
             "This is a local build. Updates are available for released builds only.".into()
@@ -118,9 +161,9 @@ fn released_build() -> Result<u64> {
 }
 /// Hex Ed25519 public key that release signatures must verify against. CI bakes
 /// it into every release build; local builds have none and never self-update.
-const UPDATE_KEY: Option<&str> = option_env!("BEAUCOLD_UPDATE_KEY");
-const RECORD: &str = "RELEASE.v3";
-const SIGNATURE: &str = "RELEASE.v3.sig";
+const UPDATE_KEY: Option<&str> = option_env!("SAURON_UPDATE_KEY");
+const RECORD: &str = "RELEASE.v4";
+const SIGNATURE: &str = "RELEASE.v4.sig";
 const META_RECORD: &str = "META.v1";
 const META_SIGNATURE: &str = "META.v1.sig";
 const MAX_NOTES_BYTES: u64 = 16 * 1024;
@@ -128,9 +171,11 @@ const MAX_BANNER_BYTES: u64 = 1024 * 1024;
 const MAX_NOTE_LINES: usize = 64;
 
 /// The signed description of one build. Signing the build number as well as the
-/// archive hash stops an attacker from offering an older signed build as new.
+/// archive hash stops an attacker from offering an older signed build as new,
+/// and signing the channel stops a dev build being passed off as stable.
 #[derive(Debug, PartialEq, Eq)]
 struct Signed {
+    channel: Channel,
     build: u64,
     commit: String,
     version: String,
@@ -164,7 +209,7 @@ fn verify_signature(key: &str, message: &[u8], signature: &str) -> Result<()> {
 fn parse_signed(text: &str) -> Result<Signed> {
     let invalid = || "Invalid signed release record".to_string();
     let lines: Vec<_> = text.lines().collect();
-    let [format, build, commit, version, hash] = lines[..] else {
+    let [format, channel, build, commit, version, hash] = lines[..] else {
         return Err(invalid());
     };
     let field = |line: &'_ str, key: &str| {
@@ -180,17 +225,22 @@ fn parse_signed(text: &str) -> Result<Signed> {
     let (Some(build), Some(commit), Some(version)) = (build, commit, version) else {
         return Err(invalid());
     };
-    let release = parse(&format!("{build} {commit} {version}"))?;
+    let channel = field(channel, "channel")
+        .as_deref()
+        .and_then(Channel::parse)
+        .ok_or_else(invalid)?;
+    let release = parse(&format!("{build} {commit} {version}"), channel)?;
     let mut digest = hash.split(' ');
     let (Some("sha256"), Some(sha256), Some(name), None) =
         (digest.next(), digest.next(), digest.next(), digest.next())
     else {
         return Err(invalid());
     };
-    if format != "sauron-release 3" || name != ARCHIVE || unhex::<32>(sha256).is_none() {
+    if format != "sauron-release 4" || name != ARCHIVE || unhex::<32>(sha256).is_none() {
         return Err(invalid());
     }
     Ok(Signed {
+        channel,
         build: release.build,
         commit: release.commit,
         version: release.version,
@@ -219,7 +269,8 @@ fn signed_release(key: &str, release: &Release, temp: &Work) -> Result<Signed> {
 }
 
 fn matches_channel(signed: &Signed, release: &Release) -> Result<()> {
-    if signed.build != release.build
+    if signed.channel != release.channel
+        || signed.build != release.build
         || signed.commit != release.commit
         || signed.version != release.version
     {
@@ -235,7 +286,7 @@ fn update_key() -> Result<&'static str> {
 }
 
 /// Optional signed metadata for a release: release notes and a hero banner.
-/// Signed separately from `RELEASE.v2` so older updaters keep working.
+/// Signed separately from the release record so older updaters keep working.
 #[derive(Debug, PartialEq, Eq)]
 struct SignedMeta {
     build: u64,
@@ -247,7 +298,8 @@ struct SignedMeta {
 fn parse_meta(text: &str) -> Result<SignedMeta> {
     let invalid = || "Invalid signed release metadata".to_string();
     let mut lines = text.lines();
-    if lines.next() != Some("beaucold-meta 1") {
+    // `beaucold-meta 1` is the same format under its pre-rename name.
+    if !matches!(lines.next(), Some("sauron-meta 1" | "beaucold-meta 1")) {
         return Err(invalid());
     }
     let build = lines
@@ -380,23 +432,43 @@ fn fetch_meta(key: &str, release: &mut Release, temp: &Work) {
     }
 }
 
-pub fn check() -> Result<Option<Release>> {
+/// The newest build on `channel`, if it should be offered: newer than this
+/// one, or, after switching to another channel than this build's (dev back
+/// to stable), any build but this one, even an older one.
+pub fn check(channel: Channel) -> Result<Option<Release>> {
     if std::env::consts::ARCH != "x86_64" {
         return Err("Updates currently support Linux x86_64.".into());
     }
     let current = released_build()?;
     let key = update_key()?;
     let temp = work(&std::env::temp_dir())?;
-    let path = temp.0.join("latest");
-    fetch(&format!("{BASE}/latest.txt"), file(&path)?, 4096)?;
-    let mut release = parse(&fs::read_to_string(path).map_err(|e| e.to_string())?)?;
-    if release.build <= current {
+    let path = temp.0.join("channel");
+    fetch(
+        &format!("{BASE}/channels/{}.txt", channel.name()),
+        file(&path)?,
+        4096,
+    )?;
+    let mut release = parse(
+        &fs::read_to_string(path).map_err(|e| e.to_string())?,
+        channel,
+    )?;
+    if !offered(release.build, current, channel == built_channel()) {
         return Ok(None);
     }
     // Only offer releases whose signature checks out.
     signed_release(key, &release, &temp)?;
     fetch_meta(key, &mut release, &temp);
     Ok(Some(release))
+}
+
+/// Whether build `latest` is offered to a copy at build `current`: only a
+/// newer one on its own channel; any other one after a channel switch.
+fn offered(latest: u64, current: u64, own_channel: bool) -> bool {
+    if own_channel {
+        latest > current
+    } else {
+        latest != current
+    }
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -492,6 +564,7 @@ fn replace_and_start(target: &Path, staged: &Path, running: &fs::Metadata) -> Re
     if let Err(error) = while_busy(|| {
         Command::new(target)
             .arg("--settings")
+            .env_remove("SAURON_LOGIN")
             .env_remove("SCREENGUARD_LOGIN")
             // Wait for this copy to close rather than see it as a second one.
             .env("SAURON_RESTART", "1")
@@ -560,7 +633,7 @@ mod tests {
     #[test]
     #[ignore = "downloads the current public release"]
     fn live_release_download() {
-        let release = check()
+        let release = check(Channel::Stable)
             .unwrap()
             .expect("A published release for this local build");
         let home = work(&std::env::temp_dir()).unwrap();
@@ -591,12 +664,12 @@ mod tests {
     }
 
     /// Checks real publish-workflow output with the updater's own code:
-    /// BEAUCOLD_DIST=<dist folder> BEAUCOLD_TEST_KEY=<public key hex>.
+    /// SAURON_DIST=<dist folder> SAURON_TEST_KEY=<public key hex>.
     #[test]
     #[ignore = "needs output from the publish workflow's Package and Sign steps"]
     fn accepts_publish_workflow_output() {
-        let dist = PathBuf::from(std::env::var_os("BEAUCOLD_DIST").expect("BEAUCOLD_DIST"));
-        let key = std::env::var("BEAUCOLD_TEST_KEY").expect("BEAUCOLD_TEST_KEY");
+        let dist = PathBuf::from(std::env::var_os("SAURON_DIST").expect("SAURON_DIST"));
+        let key = std::env::var("SAURON_TEST_KEY").expect("SAURON_TEST_KEY");
         let message = fs::read(dist.join(RECORD)).unwrap();
         verify_signature(
             &key,
@@ -627,7 +700,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_metadata_and_hashes_files() {
-        assert!(parse("1 ../../bad 0.1").is_err());
+        assert!(parse("1 ../../bad 0.1", Channel::Stable).is_err());
         let temp = work(&std::env::temp_dir()).unwrap();
         let path = temp.0.join("archive");
         fs::write(&path, b"abc").unwrap();
@@ -639,7 +712,7 @@ mod tests {
 
     fn record(build: u64) -> String {
         format!(
-            "sauron-release 3\nbuild {build}\ncommit {}\nversion 0.1.0\nsha256 {} {ARCHIVE}\n",
+            "sauron-release 4\nchannel stable\nbuild {build}\ncommit {}\nversion 0.1.0\nsha256 {} {ARCHIVE}\n",
             "a".repeat(40),
             "b".repeat(64)
         )
@@ -727,6 +800,7 @@ mod tests {
             (5, "b".repeat(64).as_str())
         );
         let channel = Release {
+            channel: Channel::Stable,
             build: 5,
             commit: "a".repeat(40),
             version: "0.1.0".into(),
@@ -743,9 +817,13 @@ mod tests {
             }
         )
         .is_err());
-        assert!(
-            parse_signed(&record(5).replace("sauron-release 3", "beaucold-release 2")).is_err()
-        );
+        assert!(parse_signed(&record(5).replace("sauron-release 4", "sauron-release 3")).is_err());
+        // A dev build cannot be offered on the stable channel, or the reverse.
+        let dev = parse_signed(&record(5).replace("channel stable", "channel dev")).unwrap();
+        assert_eq!(dev.channel, Channel::Dev);
+        assert!(matches_channel(&dev, &channel).is_err());
+        assert!(parse_signed(&record(5).replace("channel stable", "channel beta")).is_err());
+        assert!(parse_signed(&record(5).replace("channel stable\n", "")).is_err());
         assert!(parse_signed(&record(5).replace(ARCHIVE, "other.tar.gz")).is_err());
         assert!(parse_signed(&format!("{}extra\n", record(5))).is_err());
     }
@@ -781,6 +859,26 @@ mod tests {
         assert!(parse_meta(&full.replace("notes.txt", "other.txt")).is_err());
         assert!(parse_meta(&format!("{full}notes {h1} notes.txt\n")).is_err());
         assert!(parse_meta(&format!("{full}extra {h1} notes.txt\n")).is_err());
+    }
+
+    #[test]
+    fn newer_builds_are_offered_and_older_ones_only_after_a_channel_switch() {
+        assert!(offered(10, 9, true));
+        assert!(!offered(9, 9, true));
+        assert!(!offered(8, 9, true));
+        // Switched from dev back to stable: the stable build is older.
+        assert!(offered(8, 9, false));
+        assert!(!offered(9, 9, false));
+    }
+
+    #[test]
+    fn sauron_meta_is_read_like_the_pre_rename_header() {
+        let full = format!(
+            "sauron-meta 1\nbuild 19\ncommit {}\nnotes {} notes.txt\n",
+            "a".repeat(40),
+            "b".repeat(64)
+        );
+        assert_eq!(parse_meta(&full).unwrap().build, 19);
     }
 
     #[test]

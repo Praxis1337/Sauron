@@ -57,7 +57,7 @@ def main():
     entry = autostart / "sauron.desktop"
     common = ("[Desktop Entry]\nType=Application\nName=Sauron\n"
               "Icon=sauron\nStartupWMClass=sauron\nTerminal=false\n")
-    desktop = common + f"Exec=/usr/bin/env SCREENGUARD_LOGIN=1 {exec_argument(binary)} --gui\n"
+    desktop = common + f"Exec=/usr/bin/env SAURON_LOGIN=1 {exec_argument(binary)} --gui\n"
     menu = (common + "Comment=Remote-access alerts and encrypted folders\n"
             "Categories=Utility;Security;\n"
             f"Exec={exec_argument(binary)} --gui\n")

@@ -1,21 +1,15 @@
-#![allow(unused_imports, dead_code)]
-use super::super::{glass, App, Msg};
-use super::{
-    El, BAR, INSPECTOR, INSPECTOR_NARROW, MAX_CONTENT, SETTINGS_NAV, SIDEBAR, SIDEBAR_COMPACT,
-};
+use super::super::{glass, Msg};
+use super::El;
 use crate::{
     icons::{icon, Icon},
-    theme::{alpha, boxed, button_paint, entry_paint, fill, pad, rail, rgb, ui_font, Btn, Colors},
+    theme::{alpha, button_paint, entry_paint, fill, pad, rgb, ui_font, Btn, Colors},
 };
 use iced::{
     alignment,
     font::Weight,
     mouse,
-    widget::{
-        button, canvas, column, container, image, mouse_area, progress_bar, row, scrollable, text,
-        text_input, Column, Row, Space,
-    },
-    Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+    widget::{button, canvas, column, container, image, row, text, text_input, Column, Row, Space},
+    Alignment, Color, Length, Point, Rectangle, Renderer, Theme,
 };
 use std::{path::Path, path::PathBuf, time::Instant};
 

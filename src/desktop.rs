@@ -153,7 +153,7 @@ fn launcher_entry(program: &Path) -> Option<String> {
 /// The login entry: starts Sauron in the background (its window hidden).
 fn autostart_entry(program: &Path) -> Option<String> {
     Some(format!(
-        "{ENTRY_HEAD}Exec=/usr/bin/env SCREENGUARD_LOGIN=1 {} --gui\nX-GNOME-Autostart-enabled=true\n",
+        "{ENTRY_HEAD}Exec=/usr/bin/env SAURON_LOGIN=1 {} --gui\nX-GNOME-Autostart-enabled=true\n",
         exec_argument(program)?
     ))
 }
@@ -289,7 +289,7 @@ mod tests {
             .unwrap()
             .contains("50%%"));
         let login = autostart_entry(Path::new("/opt/sauron")).unwrap();
-        assert!(login.contains("Exec=/usr/bin/env SCREENGUARD_LOGIN=1 \"/opt/sauron\" --gui"));
+        assert!(login.contains("Exec=/usr/bin/env SAURON_LOGIN=1 \"/opt/sauron\" --gui"));
     }
 
     #[test]

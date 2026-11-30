@@ -375,6 +375,7 @@ pub fn show(
 ) -> Result<bool, String> {
     let mut child = Process::new(program)
         .args(["--alert", if dark { "dark" } else { "light" }, button])
+        .env_remove("SAURON_LOGIN")
         .env_remove("SCREENGUARD_LOGIN")
         .env("SAURON_ACCENT", crate::theme::accent().as_ini_str())
         .stdin(Stdio::piped())

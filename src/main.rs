@@ -52,7 +52,7 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
     let restarting = std::env::var_os("SAURON_RESTART").is_some()
         || std::env::var_os("BEAUCOLD_RESTART").is_some()
         || initial_tab == Tab::Settings;
-    let login = std::env::var_os("SCREENGUARD_LOGIN").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let login = sauron::cli::started_at_login();
     let wait = Duration::from_secs(if restarting { 15 } else { 0 });
     match sauron::instance::claim(wait, !login) {
         Ok(sauron::instance::Start::First) => (),

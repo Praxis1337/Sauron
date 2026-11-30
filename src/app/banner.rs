@@ -67,9 +67,9 @@ impl App {
 }
 
 /// Run an update check off the UI thread.
-pub(super) fn check_updates(auto: bool) -> Task<Msg> {
+pub(super) fn check_updates(auto: bool, channel: sauron::updates::Channel) -> Task<Msg> {
     Task::perform(
-        off_runtime_result("update check", sauron::updates::check),
+        off_runtime_result("update check", move || sauron::updates::check(channel)),
         move |result| Msg::UpdatesChecked(auto, result),
     )
 }

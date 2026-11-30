@@ -1,36 +1,19 @@
-#![allow(unused_imports)]
-use super::super::{
-    glass, halo, qr, story, App, FaceCheck, Guide, Modal, Msg, PhoneFill, PhoneRun, PhoneStep,
-    Setup, Switch, UnlockHow, VaultPick,
-};
-use super::{
-    widgets::*, Detector, El, BAR, INSPECTOR, INSPECTOR_NARROW, MAX_CONTENT, SETTINGS_NAV, SIDEBAR,
-    SIDEBAR_COMPACT,
-};
+use super::super::{glass, App, Msg, Switch};
+use super::{widgets::*, El, SETTINGS_NAV};
 use crate::{
     icons::{icon, Icon},
-    layers::Layers,
-    theme::{
-        alpha, bar_paint, boxed, button_paint, entry_paint, fill, pad, rail, rgb, ui_font, Btn,
-        Colors,
-    },
+    theme::{alpha, boxed, button_paint, fill, pad, rgb, ui_font, Btn, Colors},
 };
 use iced::{
     alignment,
     font::Weight,
-    mouse,
-    widget::{
-        button, canvas, column, container, image, mouse_area, progress_bar, row, scrollable, text,
-        text_input, Column, Row, Space,
-    },
-    Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+    widget::{button, column, container, image, row, text, Column, Row, Space},
+    Alignment, Color, Length,
 };
 use sauron::{
-    cli::Tab,
     config::{SecurityPreset, ThemeMode},
-    vault::{self, Mode},
+    vault::{self},
 };
-use std::{path::Path, path::PathBuf, time::Instant};
 
 impl App {
     // --------------------------------------------------------------- Settings
@@ -375,20 +358,129 @@ impl App {
             self.slid("theme"),
             stack_theme.then_some(self.settings_row_width()),
         );
-        // The details (versions, notes, progress) are in the pop-up, where
-        // long version numbers have room.
-        let (update_text, update_style) = if self.update_release.is_some() {
-            ("A new version is ready", Btn::Primary)
+        // Updates: the version running, its channel, and what the last check
+        // found. The details (notes, progress) are in the pop-up.
+        let released = sauron::updates::is_released();
+        let dev_channel = self.c.update_channel == sauron::updates::Channel::Dev;
+        let update_text = if !released {
+            "Built on this post, so it doesn't update itself.".to_string()
+        } else if let Some(release) = &self.update_release {
+            format!("Version {} is ready.", release.version)
+        } else if self.update_checking {
+            "Checking for updates…".to_string()
+        } else if let Some(at) = self.update_checked_at {
+            match at.elapsed().as_secs() / 60 {
+                0 => "Up to date · checked just now".to_string(),
+                1 => "Up to date · checked 1 min ago".to_string(),
+                m if m < 60 => format!("Up to date · checked {m} min ago"),
+                m => format!("Up to date · checked {} h ago", m / 60),
+            }
         } else {
-            ("Signed releases only", Btn::Push)
+            "Signed releases only".to_string()
         };
-        let update_buttons = btn(
+        let (tag, tag_color) = if !released {
+            ("LOCAL", k.secondary)
+        } else if sauron::updates::built_channel() == sauron::updates::Channel::Dev {
+            ("DEV", k.accent)
+        } else {
+            ("STABLE", k.success)
+        };
+        let version_row: El = row![
+            column![
+                row![
+                    label(
+                        format!("Sauron {}", sauron::updates::installed()),
+                        13,
+                        k.text
+                    ),
+                    container(strong(tag, 9, tag_color))
+                        .padding([1, 7])
+                        .style(boxed(
+                            alpha(tag_color, 0.12),
+                            alpha(tag_color, 0.4),
+                            1.,
+                            999.
+                        )),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                label(
+                    update_text,
+                    11,
+                    if self.update_release.is_some() && released {
+                        k.accent
+                    } else {
+                        k.secondary
+                    }
+                ),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            btn(
+                k,
+                if self.update_release.is_some() {
+                    Btn::Primary
+                } else {
+                    Btn::Push
+                },
+                Some(Icon::Refresh),
+                if self.update_release.is_some() {
+                    "Update…"
+                } else {
+                    "Updates…"
+                },
+                Some(Msg::ShowUpdates),
+            ),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .padding([8, 12])
+        .into();
+        let channel_row = setting(
             k,
-            update_style,
-            Some(Icon::Refresh),
-            "Updates…",
-            Some(Msg::ShowUpdates),
+            "Update channel",
+            Some(if !released {
+                "Released builds only.".into()
+            } else if dev_channel {
+                "Dev: the newest features from the dev branch, for testers. Less tested.".into()
+            } else {
+                "Stable: tested releases. Choose Dev to get new features first.".into()
+            }),
+            if released {
+                segmented(
+                    k,
+                    vec![
+                        (
+                            "Stable",
+                            Msg::Toggle(Switch::DevBuilds, false),
+                            !dev_channel,
+                        ),
+                        ("Dev", Msg::Toggle(Switch::DevBuilds, true), dev_channel),
+                    ],
+                    self.slid("channel"),
+                    None,
+                )
+            } else {
+                Space::new().width(0).into()
+            },
         );
+        // Running a dev build: going back to stable means an older version.
+        let switch_back_note: Option<El> = (released
+            && sauron::updates::built_channel() == sauron::updates::Channel::Dev)
+            .then(|| {
+                container(
+                    container(label(
+                        "Going back to Stable installs the latest stable release, which is older than this dev build. Settings from newer dev builds may be reset.",
+                        11,
+                        k.warning,
+                    ))
+                    .padding([8, 10])
+                    .width(Length::Fill)
+                    .style(boxed(alpha(k.warning, 0.1), alpha(k.warning, 0.35), 1., 8.)),
+                )
+                .padding(pad(0., 12., 10., 12.))
+                .into()
+            });
         let general: Vec<El> = vec![
                 setting_wide(k, "Appearance", None, appearance, stack_theme),
                 setting_wide(
@@ -398,11 +490,40 @@ impl App {
                     self.accent_swatches(k),
                     self.stack(6. * 18. + 5. * 8.),
                 ),
+                version_row,
+                channel_row,
                 setting(
                     k,
-                    "Software update",
-                    Some(update_text.into()),
-                    update_buttons.into(),
+                    "Start at login",
+                    Some(if released {
+                        "Opens in the background when you log in to a post.".into()
+                    } else {
+                        "Released builds only.".into()
+                    }),
+                    if released {
+                        switch(
+                            k,
+                            self.c.start_at_login,
+                            18,
+                            self.flip(&format!("{:?}", Switch::StartAtLogin)),
+                            |v| Msg::Toggle(Switch::StartAtLogin, v),
+                        )
+                    } else {
+                        Space::new().width(0).into()
+                    },
+                ),
+                setting(
+                    k,
+                    "Turn off Sauron",
+                    Some("Closing the window keeps Sauron running. Turning it off stops monitoring, Log time and Share until you open it again.".into()),
+                    btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Power),
+                        "Turn off",
+                        (!self.busy).then_some(Msg::Quit),
+                    )
+                    .into(),
                 ),
                 setting(
                     k,
@@ -422,39 +543,6 @@ impl App {
                     "Logs for a bug report",
                     Some("Saves Sauron's version, system details and all its activity to a file in Downloads, and opens it in your text editor.".into()),
                     btn(k, Btn::Push, Some(Icon::Download), "Save…", Some(Msg::BugReport)).into(),
-                ),
-                setting(
-                    k,
-                    "Start at login",
-                    Some(if sauron::updates::is_released() {
-                        "Opens in the background when you log in to a post.".into()
-                    } else {
-                        "Released builds only; this is a local build.".into()
-                    }),
-                    if sauron::updates::is_released() {
-                        switch(
-                            k,
-                            self.c.start_at_login,
-                            18,
-                            self.flip(&format!("{:?}", Switch::StartAtLogin)),
-                            |v| Msg::Toggle(Switch::StartAtLogin, v),
-                        )
-                    } else {
-                        Space::new().width(0).into()
-                    },
-                ),
-                setting(
-                    k,
-                    "Turn off Sauron",
-                    Some("Closing the window keeps Sauron running in the background. Turning it off stops monitoring, Log time and Share until you open it again.".into()),
-                    btn(
-                        k,
-                        Btn::Push,
-                        Some(Icon::Power),
-                        "Turn off",
-                        (!self.busy).then_some(Msg::Quit),
-                    )
-                    .into(),
                 ),
             ];
         let detector = |name: &str, detail: &str, on: bool, key: Switch| {
@@ -583,7 +671,9 @@ impl App {
             0 => {
                 let mut rows = general.into_iter();
                 let look = (&mut rows).take(2).collect();
-                let updates = (&mut rows).take(1).collect();
+                let mut updates: Vec<El> = (&mut rows).take(2).collect();
+                updates.extend(switch_back_note);
+                let running = (&mut rows).take(2).collect();
                 let help = rows.collect();
                 let stack_thanks = self.stack(110.);
                 let maintainer = |handle: Option<image::Handle>,
@@ -690,6 +780,7 @@ impl App {
                     vec![
                         ("Look", look),
                         ("Updates", updates),
+                        ("Running", running),
                         ("Help", help),
                         ("By Praxis Club", thanks),
                     ],
@@ -854,7 +945,7 @@ impl App {
             container(nav).padding(pad(14., 0., 0., 0.)),
             Space::new().height(Length::Fill),
             container(label(
-                format!("Sauron {}", env!("CARGO_PKG_VERSION")),
+                format!("Sauron {}", sauron::updates::installed()),
                 11,
                 k.secondary
             ))

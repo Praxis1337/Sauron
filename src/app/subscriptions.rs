@@ -3,6 +3,11 @@ use iced::Subscription;
 use sauron::{config::Config, net_watch::Watch, procs::Scan};
 use std::{path::PathBuf, time::Duration};
 
+/// How often the remote-connection and program checks look again. Half a
+/// second keeps alerts prompt (each also takes about a second to reach the
+/// screen) while letting Sauron sleep between looks.
+const SCAN_EVERY: Duration = Duration::from_millis(500);
+
 impl App {
     pub fn subscription(&self) -> Subscription<Msg> {
         Subscription::batch([
@@ -88,7 +93,7 @@ impl App {
                                             (scanner, last),
                                         ));
                                     }
-                                    tokio::time::sleep(Duration::from_millis(150)).await;
+                                    tokio::time::sleep(SCAN_EVERY).await;
                                 }
                             },
                         )
@@ -334,7 +339,7 @@ fn network_watch(
                                 (),
                             ));
                         }
-                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        tokio::time::sleep(SCAN_EVERY).await;
                     }
                 }
             })

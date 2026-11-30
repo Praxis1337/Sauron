@@ -34,7 +34,7 @@ pub use audio::{
     capture_owner, capture_owners, monitor_sources, recordings, stream_event, Recording,
 };
 use audio::{microphone_recordings, recording_user, Announcements};
-use opens::{direct_recorders, is_camera_node, is_capture_node, Opens};
+use opens::{direct_recorders, hidden_recorders, is_camera_node, is_capture_node, Opens};
 
 use std::{
     fs,
@@ -47,6 +47,22 @@ use std::{
 pub const FAST: Duration = Duration::from_millis(20);
 /// How often to look otherwise, in case a notification was missed.
 const SLOW: Duration = Duration::from_secs(1);
+/// While the audio server announces new recordings (`pactl subscribe`), it
+/// is also asked directly this often, in case an announcement was missed.
+const SERVER_CHECK: Duration = Duration::from_secs(10);
+/// While a camera or capture device is open, or a recording is on, the
+/// costlier checks (every program's open files, the audio server) run at
+/// most this often; the device's own state is still read every [`FAST`].
+const RECHECK: Duration = Duration::from_millis(250);
+/// After any camera open, whether a camera streams is checked every [`FAST`]
+/// for this long, whatever the count of open cameras says: the kernel merges
+/// back-to-back open notices, so with another program checking the cameras
+/// several times a second the count can reach zero while one still records.
+const WATCH_AFTER_OPEN: Duration = Duration::from_secs(1);
+/// A camera opened and closed again within this time (a program checking
+/// what cameras there are, which desktops do several times a second) isn't
+/// looked into further; one held open longer, or streaming, is.
+const LINGER: Duration = Duration::from_millis(300);
 /// How long a visible program must hold a camera open to count, for cameras
 /// that never change their alternate setting. Checking a camera holds it
 /// for a few milliseconds.
@@ -208,6 +224,15 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
             let mut held_since: Option<Instant> = None;
             let mut next_refresh = Instant::now();
             let mut next_slow = Instant::now();
+            // The last answers of the costlier checks, and when to ask again.
+            let mut camera_holders: Vec<User> = Vec::new();
+            let mut camera_opened_at: Option<Instant> = None;
+            let mut camera_watch_until: Option<Instant> = None;
+            let mut next_camera_check = Instant::now();
+            let mut server_users: Vec<User> = Vec::new();
+            let mut next_server_check = Instant::now();
+            let mut direct_users: Vec<User> = Vec::new();
+            let mut next_direct_check = Instant::now();
             while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
                 let now = Instant::now();
                 if now >= next_refresh {
@@ -215,7 +240,12 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                     next_refresh = now + Duration::from_secs(2);
                 }
                 // Wait for an open, a recording announcement, or the next look.
-                let fast = camera_open > 0 || capture_open > 0 || camera.on || microphone.on;
+                let watching_camera = camera_watch_until.is_some_and(|t| Instant::now() < t);
+                let fast = camera_open > 0
+                    || capture_open > 0
+                    || camera.on
+                    || microphone.on
+                    || watching_camera;
                 let mut fds = vec![libc::pollfd {
                     fd: opens.fd,
                     events: libc::POLLIN,
@@ -248,12 +278,12 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                     if is_camera_node(&name) {
                         camera_open = (camera_open + change).max(0);
                         if change > 0 {
-                            // Name it while it's surely still running.
-                            for user in camera_users(proc) {
-                                if !camera_seen.iter().any(|u| u.pid == user.pid) {
-                                    camera_seen.push(user);
-                                }
-                            }
+                            camera_watch_until = Some(now + WATCH_AFTER_OPEN);
+                        }
+                        if camera_open == 0 {
+                            camera_opened_at = None;
+                        } else if camera_opened_at.is_none() {
+                            camera_opened_at = Some(now);
                         }
                     } else if is_capture_node(&name) {
                         capture_open = (capture_open + change).max(0);
@@ -273,13 +303,23 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                 }
 
                 // Camera: streaming, or held open by a visible program.
-                if camera_open > 0 || camera.on || slow {
+                let watching_camera = camera_watch_until.is_some_and(|t| now < t);
+                if camera_open > 0 || camera.on || slow || watching_camera {
                     let streaming = camera_streaming(sys);
-                    let holders = if camera_open > 0 || streaming {
-                        camera_users(proc)
+                    // Who has it: looked for once it streams (the program is
+                    // surely still running) or has stayed open a moment, not
+                    // on every brief open.
+                    let lingering =
+                        camera_opened_at.is_some_and(|t| now.duration_since(t) >= LINGER);
+                    if streaming || lingering {
+                        if now >= next_camera_check {
+                            camera_holders = camera_users(proc);
+                            next_camera_check = now + RECHECK;
+                        }
                     } else {
-                        Vec::new()
-                    };
+                        camera_holders.clear();
+                    }
+                    let holders = camera_holders.clone();
                     for user in &holders {
                         if !camera_seen.iter().any(|u| u.pid == user.pid) {
                             camera_seen.push(user.clone());
@@ -324,19 +364,39 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                 if announcements.as_ref().is_some_and(|a| a.ended) {
                     announcements = None;
                 }
-                if !events.is_empty() || microphone.on || capture_open > 0 || slow {
-                    let recording = microphone_recordings();
-                    let mut users: Vec<User> = Vec::new();
+                // The audio server is asked when it announces something, often
+                // while a recording is on, and otherwise only as a safety net
+                // (every second if its announcements stopped).
+                let ask_server = !events.is_empty() || now >= next_server_check;
+                if ask_server {
+                    next_server_check = now
+                        + if microphone.on {
+                            RECHECK
+                        } else if announcements.is_none() {
+                            SLOW
+                        } else {
+                            SERVER_CHECK
+                        };
+                }
+                if ask_server || microphone.on || capture_open > 0 || slow {
+                    let recording = if ask_server {
+                        microphone_recordings()
+                    } else {
+                        None
+                    };
+                    if ask_server {
+                        server_users.clear();
+                    }
                     if let Some((streams, monitors)) = &recording {
                         for r in streams.iter().filter(|r| !monitors.contains(&r.source)) {
-                            users.push(recording_user(r));
+                            server_users.push(recording_user(r));
                         }
                         // A new stream already gone: it stopped before it
                         // could be named.
                         let gone = events
                             .iter()
                             .any(|(new, i)| *new && !streams.iter().any(|r| r.index == *i));
-                        if gone && users.is_empty() && !microphone.on {
+                        if gone && server_users.is_empty() && !microphone.on {
                             send(Event::On {
                                 device: Device::Microphone,
                                 users: Vec::new(),
@@ -345,8 +405,21 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                             send(Event::Off(Device::Microphone));
                         }
                     }
-                    if capture_open > 0 || slow {
-                        users.extend(direct_recorders(proc));
+                    let mut users = server_users.clone();
+                    // Programs recording straight from the sound card: every
+                    // program's open files while a capture device is open,
+                    // otherwise the kernel's cheap record of stream owners.
+                    if capture_open > 0 {
+                        if now >= next_direct_check {
+                            direct_users = direct_recorders(proc);
+                            next_direct_check = now + RECHECK;
+                        }
+                        users.extend(direct_users.iter().cloned());
+                    } else {
+                        direct_users.clear();
+                        if slow || microphone.on {
+                            users.extend(hidden_recorders());
+                        }
                     }
                     users.sort_by_key(|u| u.pid);
                     users.dedup_by_key(|u| u.pid);

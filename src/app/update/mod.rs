@@ -39,10 +39,32 @@ impl App {
                     w.go(w.step.saturating_sub(1));
                 }
             }
+            Msg::WelcomeAgree => {
+                if let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) {
+                    w.agreed = !w.agreed;
+                }
+            }
             Msg::WelcomeDone => {
-                if !self.c.welcome_seen || !self.c.beta_intro_seen {
+                // Skip and Esc lead to the last step: its notice has to be
+                // ticked before the intro closes.
+                let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) else {
+                    return Task::none();
+                };
+                if w.step < welcome::LAST_STEP {
+                    w.go(welcome::LAST_STEP);
+                    return Task::none();
+                }
+                if !w.agreed {
+                    return Task::none();
+                }
+                let revision = sauron::config::BETA_INTRO_REVISION;
+                if !self.c.welcome_seen
+                    || self.c.beta_intro_revision < revision
+                    || !self.c.notice_accepted
+                {
                     self.c.welcome_seen = true;
-                    self.c.beta_intro_seen = true;
+                    self.c.beta_intro_revision = self.c.beta_intro_revision.max(revision);
+                    self.c.notice_accepted = true;
                     self.save();
                 }
                 if let Some(w) = self.welcome.as_mut() {

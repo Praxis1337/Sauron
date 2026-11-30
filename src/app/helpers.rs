@@ -340,13 +340,11 @@ impl App {
         )
     }
     pub(super) fn entry(&mut self, msg: String) {
-        self.push_feed(msg, false);
+        self.push_feed(msg);
     }
-    pub(super) fn push_feed(&mut self, text: String, alert: bool) {
+    pub(super) fn push_feed(&mut self, text: String) {
         self.feed.push_front(FeedItem {
-            time: chrono::Local::now().format("%H:%M:%S").to_string(),
             text,
-            alert,
             born: Instant::now(),
         });
         self.feed.truncate(500);
@@ -354,7 +352,7 @@ impl App {
     /// Record a sign of being watched: feed, status orb and the detector tile.
     pub(super) fn alert(&mut self, detail: String, detector: Detector) {
         self.record("alert", &detail);
-        self.push_feed(detail.clone(), true);
+        self.push_feed(detail.clone());
         self.unseen += 1;
         self.last_alert = Some(detail);
         self.flash = Some((detector, Instant::now()));

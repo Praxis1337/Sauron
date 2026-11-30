@@ -1,0 +1,163 @@
+name: Clean up old releases
+# Deletes old builds from R2 and their GitHub Releases and build-* tags.
+# Started by hand only. By default it is a dry run that lists what it would
+# delete; type DELETE in "confirm" to delete for real. Nothing it deletes can
+# be brought back.
+#
+# It always keeps:
+# - every build a pointer names: latest.txt (where copies from before
+#   channels are held: the bridge), channels/stable.txt and channels/dev.txt;
+# - the newest 20 dev builds (channels/dev-builds.txt);
+# - any commit listed in "keep";
+# - any build uploaded in the last six hours (a publish may be running);
+# - everything in R2 outside builds/ (face models, gocryptfs, pointers).
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type DELETE to delete for real. Leave empty for a dry run.
+        required: false
+        default: ""
+      keep:
+        description: Extra commits (full 40-character hashes) to keep, separated by spaces.
+        required: false
+        default: ""
+      github:
+        description: Also delete the matching GitHub Releases and build-* tags.
+        type: boolean
+        required: false
+        default: true
+permissions:
+  contents: write
+concurrency:
+  group: cleanup
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find what to keep
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_EC2_METADATA_DISABLED: 'true'
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          EXTRA: ${{ inputs.keep }}
+        run: |
+          set -euo pipefail
+          r2() { aws "$@" --endpoint-url "$R2_ENDPOINT"; }
+          keep=()
+          pointer() {
+            local name="$1" required="$2" sha
+            if ! r2 s3 cp "s3://${R2_BUCKET}/$name" p.txt >/dev/null 2>&1; then
+              if [[ "$required" == yes ]]; then
+                echo "::error::$name is missing. Publish the bridge release first; without it, this could delete the build old copies update to."
+                exit 1
+              fi
+              echo "No $name yet."
+              return
+            fi
+            sha=$(cut -d' ' -f2 p.txt)
+            if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::$name does not name a commit: $(cat p.txt)"
+              exit 1
+            fi
+            echo "Keeping $sha ($name: $(cat p.txt))"
+            keep+=("$sha")
+          }
+          pointer latest.txt yes
+          pointer channels/stable.txt yes
+          pointer channels/dev.txt no
+          if r2 s3 cp "s3://${R2_BUCKET}/channels/dev-builds.txt" dev-builds.txt >/dev/null 2>&1; then
+            while read -r _ sha; do
+              if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then keep+=("$sha"); fi
+            done < <(head -n 20 dev-builds.txt)
+          fi
+          for sha in $EXTRA; do
+            if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::\"$sha\" in keep is not a full 40-character commit hash."
+              exit 1
+            fi
+            keep+=("$sha")
+          done
+          printf '%s\n' "${keep[@]}" | sort -u > keep.txt
+          echo "Builds kept:"
+          cat keep.txt
+      - name: Clean up R2 builds
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_EC2_METADATA_DISABLED: 'true'
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          r2() { aws "$@" --endpoint-url "$R2_ENDPOINT"; }
+          recent=$(date -u -d '6 hours ago' '+%Y-%m-%d %H:%M:%S')
+          {
+            echo "## R2 builds"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          r2 s3 ls "s3://${R2_BUCKET}/builds/" | awk '$1 == "PRE" {print $2}' | tr -d / | while read -r sha; do
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || continue
+            if grep -qx "$sha" keep.txt; then
+              echo "- keep \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            newest=$(r2 s3 ls "s3://${R2_BUCKET}/builds/$sha/" | awk '{print $1" "$2}' | sort | tail -n 1)
+            if [[ -n "$newest" && "$newest" > "$recent" ]]; then
+              echo "- keep \`$sha\` (uploaded $newest UTC, too recent)" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            if [[ "$CONFIRM" == DELETE ]]; then
+              r2 s3 rm "s3://${R2_BUCKET}/builds/$sha/" --recursive
+              echo "- **deleted** \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "Would delete builds/$sha/"
+              echo "- would delete \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+      - name: Clean up GitHub Releases and tags
+        if: inputs.github
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          {
+            echo
+            echo "## GitHub Releases and build-* tags"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          git tag --list 'build-[0-9]*' | while read -r tag; do
+            sha=$(git rev-list -n 1 "$tag")
+            if grep -qx "$sha" keep.txt; then
+              echo "- keep $tag (\`${sha:0:7}\`)" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            if [[ "$CONFIRM" == DELETE ]]; then
+              if gh release view "$tag" >/dev/null 2>&1; then
+                gh release delete "$tag" --cleanup-tag --yes
+              else
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag"
+              fi
+              echo "- **deleted** $tag (\`${sha:0:7}\`)" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "Would delete $tag (${sha:0:7})"
+              echo "- would delete $tag (\`${sha:0:7}\`)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          if [[ "$CONFIRM" != DELETE ]]; then
+            {
+              echo
+              echo "This was a dry run. Run it again with DELETE in \"confirm\" to delete the items above."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
