@@ -92,7 +92,7 @@ const SETTINGS_VERSION: u32 = 2;
 impl Default for Config {
     fn default() -> Self {
         Self {
-            preset: SecurityPreset::Normal,
+            preset: SecurityPreset::Relaxed,
             theme: ThemeMode::System,
             accent: Accent::Clay,
             monitoring: true,
@@ -109,7 +109,7 @@ impl Default for Config {
             screenshot_alerts: true,
             device_alerts: true,
             vnc_log: PathBuf::from(DEFAULT_VNC_LOG),
-            auto_alert_modal: true,
+            auto_alert_modal: false,
             browser_intro_seen: false,
             welcome_seen: false,
             beta_intro_seen: false,

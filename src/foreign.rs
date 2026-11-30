@@ -37,6 +37,8 @@ const TOOLS: &[&str] = &[
 pub enum Reason {
     /// Another account's process on one of this computer's terminals.
     Terminal,
+    /// Another account's non-interactive process spawned by `sshd` (no PTY).
+    Ssh,
     /// Another account running this watching tool.
     Tool(&'static str),
 }
@@ -66,6 +68,10 @@ impl Activity {
                 "{} is active on terminal {} of this computer (pid {}): {command}",
                 self.user, self.tty, self.pid
             ),
+            Reason::Ssh => format!(
+                "{} ran a command over SSH (pid {}): {command}",
+                self.user, self.pid
+            ),
             Reason::Tool(tool) => format!(
                 "{} is running {tool} (pid {}, terminal {}): {command}",
                 self.user, self.pid, self.tty
@@ -77,12 +83,11 @@ impl Activity {
         }
     }
 
-    /// For the plain audit log: who and where, without the command (it can
-    /// hold passwords or private addresses; it's kept in the encrypted
-    /// detailed log only).
+    /// Short summary without the full command line.
     pub fn audit(&self) -> String {
         let why = match &self.reason {
             Reason::Terminal => "process on a terminal".to_string(),
+            Reason::Ssh => "SSH command".to_string(),
             Reason::Tool(tool) => format!("watching tool: {tool}"),
         };
         format!(
@@ -91,10 +96,11 @@ impl Activity {
         )
     }
 
-    /// For the detailed log: everything, the full command included.
+    /// Full log line including the executed command (`cmd='...'`).
     pub fn record(&self) -> String {
         let why = match &self.reason {
             Reason::Terminal => "process on a terminal".to_string(),
+            Reason::Ssh => "SSH command".to_string(),
             Reason::Tool(tool) => format!("watching tool: {tool}"),
         };
         let note = self
@@ -214,10 +220,48 @@ const LOGIN_SCREEN: &str = "this account runs the login screen";
 /// Accounts that run the login screen.
 const DISPLAY_MANAGERS: &[&str] = &["lightdm", "gdm", "gdm3", "Debian-gdm", "sddm"];
 
+/// Process names of the OpenSSH server / per-session worker.
+const SSH_DAEMONS: &[&str] = &["sshd", "sshd-session"];
+
+fn is_ssh_descendant(pid: u32, tree: &HashMap<u32, (u32, String)>) -> bool {
+    let Some(&(mut cur, ref own_name)) = tree.get(&pid) else {
+        return false;
+    };
+    // Skip sshd / sshd-session workers themselves; report the commands they run.
+    if SSH_DAEMONS.contains(&own_name.as_str()) {
+        return false;
+    }
+    for _ in 0..32 {
+        if cur <= 1 {
+            return false;
+        }
+        let Some(&(ppid, ref parent_name)) = tree.get(&cur) else {
+            return false;
+        };
+        if SSH_DAEMONS.contains(&parent_name.as_str()) {
+            return true;
+        }
+        if ppid == cur {
+            return false;
+        }
+        cur = ppid;
+    }
+    false
+}
+
 pub fn scan(proc: &Path, own_uid: u32, names: &mut Names) -> Vec<Activity> {
-    let mut found = Vec::new();
+    struct ProcEntry {
+        pid: u32,
+        uid: u32,
+        tty: String,
+        name: String,
+    }
+
+    let mut entries = Vec::new();
+    let mut tree: HashMap<u32, (u32, String)> = HashMap::new();
     // Consoles a desktop runs on, from wherever its display server runs.
     let mut desktops = HashSet::new();
+
     for entry in fs::read_dir(proc).into_iter().flatten().flatten() {
         let Some(pid) = entry
             .file_name()
@@ -234,22 +278,44 @@ pub fn scan(proc: &Path, own_uid: u32, names: &mut Names) -> Vec<Activity> {
             continue;
         };
         // The name sits in parentheses and may hold spaces: read after it.
-        let tty_nr = stat
+        // Fields after `)`: 0=state, 1=ppid, 2=pgrp, 3=session, 4=tty_nr.
+        let mut after = stat
             .rsplit_once(')')
-            .and_then(|(_, rest)| rest.split_whitespace().nth(4))
+            .map(|(_, rest)| rest.split_whitespace());
+        let ppid = after
+            .as_mut()
+            .and_then(|it| it.nth(1))
+            .and_then(|p| p.parse::<u32>().ok())
+            .unwrap_or(0);
+        let tty_nr = after
+            .as_mut()
+            .and_then(|it| it.nth(2))
             .and_then(|t| t.parse::<i64>().ok())
             .unwrap_or(0);
         let tty = tty_name(tty_nr);
         let name = stat
             .split_once('(')
             .and_then(|(_, rest)| rest.rsplit_once(')'))
-            .map_or("", |(name, _)| name);
-        if DISPLAY_SERVERS.contains(&name) && tty.starts_with("tty") {
+            .map_or("", |(name, _)| name)
+            .to_string();
+        if DISPLAY_SERVERS.contains(&name.as_str()) && tty.starts_with("tty") {
             desktops.insert(tty.clone());
         }
+        tree.insert(pid, (ppid, name.clone()));
         if meta.uid() == own_uid {
             continue;
         }
+        entries.push(ProcEntry {
+            pid,
+            uid: meta.uid(),
+            tty,
+            name,
+        });
+    }
+
+    let mut found = Vec::new();
+    for entry in entries {
+        let dir = proc.join(entry.pid.to_string());
         let command = fs::read(dir.join("cmdline"))
             .map(|raw| {
                 String::from_utf8_lossy(&raw)
@@ -262,29 +328,33 @@ pub fn scan(proc: &Path, own_uid: u32, names: &mut Names) -> Vec<Activity> {
             })
             .unwrap_or_default();
         // Any terminal: SSH and terminal windows (pts) and the text
-        // consoles (Ctrl+Alt+F1…F6, tty).
-        let login_screen = DISPLAY_MANAGERS.contains(&names.get(meta.uid()).as_str());
+        // consoles (Ctrl+Alt+F1…F6, tty), plus non-interactive SSH children
+        // spawned by `sshd` without a PTY (`tty == "?"`).
+        let login_screen = DISPLAY_MANAGERS.contains(&names.get(entry.uid).as_str());
         // A watching tool first, on any terminal or none: on a console it
         // would otherwise count as quiet console activity. Its process name
         // too, for a command line made to look like something else.
-        let reason = if let Some(tool) = watching_tool(&command).or_else(|| watching_tool(name)) {
-            Reason::Tool(tool)
-        } else if tty.starts_with("pts/") || tty.starts_with("tty") {
-            Reason::Terminal
-        } else {
-            continue;
-        };
+        let reason =
+            if let Some(tool) = watching_tool(&command).or_else(|| watching_tool(&entry.name)) {
+                Reason::Tool(tool)
+            } else if entry.tty.starts_with("pts/") || entry.tty.starts_with("tty") {
+                Reason::Terminal
+            } else if is_ssh_descendant(entry.pid, &tree) {
+                Reason::Ssh
+            } else {
+                continue;
+            };
         let command = if command.is_empty() {
             // Like ps, show the name of a process without a command line.
-            format!("[{name}]")
+            format!("[{}]", entry.name)
         } else {
             command
         };
         found.push(Activity {
-            user: names.get(meta.uid()),
-            uid: meta.uid(),
-            pid,
-            tty,
+            user: names.get(entry.uid),
+            uid: entry.uid,
+            pid: entry.pid,
+            tty: entry.tty,
             command,
             reason,
             maybe_normal: login_screen.then_some(LOGIN_SCREEN),
@@ -336,7 +406,7 @@ pub fn watch(send: impl Fn(Activity) + Send + 'static) -> Result<Watcher, String
                     }
                 }
                 seen.retain(|key| current.contains(key));
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(Duration::from_millis(250));
             }
         })
         .map_err(|e| e.to_string())?;
@@ -454,6 +524,39 @@ mod tests {
             (other[2].reason.clone(), other[2].tty.as_str()),
             (Reason::Terminal, "tty3")
         );
+        fs::remove_dir_all(&proc).unwrap();
+    }
+
+    #[test]
+    fn catches_non_interactive_ssh_commands_without_pty() {
+        let proc = std::env::temp_dir().join(format!("bc-foreign-ssh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&proc);
+        let make = |pid: u32, ppid: u32, comm: &str, cmd: &str| {
+            let dir = proc.join(pid.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("stat"),
+                format!("{pid} ({comm}) S {ppid} 1 1 0 0 0"),
+            )
+            .unwrap();
+            fs::write(dir.join("cmdline"), cmd.replace(' ', "\0")).unwrap();
+        };
+        make(100, 1, "sshd", "/usr/sbin/sshd -D");
+        make(101, 100, "sshd", "sshd: bocal@notty");
+        make(102, 101, "bash", "bash -c whoami");
+        make(103, 102, "whoami", "whoami");
+        make(200, 1, "cron", "/usr/sbin/cron -f");
+
+        let mut names = Names::default();
+        let me = unsafe { libc::getuid() };
+        let other = scan(&proc, me + 1, &mut names);
+        let pids: Vec<u32> = other.iter().map(|a| a.pid).collect();
+        assert_eq!(pids, [102, 103]);
+        assert_eq!(other[0].reason, Reason::Ssh);
+        assert_eq!(other[0].tty, "?");
+        assert_eq!(other[0].command, "bash -c whoami");
+        assert!(other[0].record().contains("SSH command"));
+        assert!(other[0].record().contains("cmd='bash -c whoami'"));
         fs::remove_dir_all(&proc).unwrap();
     }
 }

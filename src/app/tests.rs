@@ -49,6 +49,7 @@ fn camera_and_microphone_alerts_can_be_left_running() {
     std::fs::create_dir_all(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = true;
     let user = |pid, program: &str| User {
         pid,
         uid: Some(1000),
@@ -144,6 +145,7 @@ fn screenshots_alert_once_and_respect_the_setting() {
     std::fs::create_dir_all(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = true;
     let shot = |pid| {
         Msg::Screenshot(Event::Shot(Shot {
             pid: Some(pid),
@@ -213,6 +215,7 @@ fn alerts_open_one_window_at_a_time_and_fall_back_to_the_sheet() {
     std::fs::create_dir(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = true;
     let _ = app.update(Msg::Simulate);
     let _ = app.update(Msg::Sessions(0, Ok(BTreeSet::from(["c1".into()]))));
     // The first alert has the window; the second waits, and the app stays usable.
@@ -353,8 +356,8 @@ fn another_accounts_shell_alerts_and_the_log_keeps_the_whole_command() {
     let plain = std::fs::read_to_string(&app.p.audit_log).unwrap_or_default();
     assert!(plain.contains("bocal"), "{plain}");
     assert!(
-        !plain.contains("curl"),
-        "the command stays out of the plain audit log"
+        plain.contains("curl") && plain.contains(&hash),
+        "audit.log keeps the full executed command: {plain}"
     );
     std::fs::remove_dir_all(home).unwrap();
 }
@@ -499,6 +502,7 @@ fn login_warning_survives_outage_without_repeating_or_acting_on_stale_results() 
     std::fs::create_dir(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = true;
     let sample = Msg::Sessions(0, Ok(BTreeSet::from(["c42".into()])));
     let _ = app.update(sample.clone());
     assert!(matches!(app.alert, Some(Modal::Session(_))));
@@ -590,7 +594,7 @@ fn master_switch_keeps_selected_detectors_and_vault_preferences() {
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
     let _ = app.update(Msg::Toggle(Switch::Monitoring, false));
     assert!(!app.active());
-    assert!(app.c.watch_vnc && app.c.auto_alert_modal);
+    assert!(app.c.watch_vnc && !app.c.auto_alert_modal);
     let _ = app.update(Msg::Background);
     assert!(!app.focused);
     let _ = app.update(Msg::Toggle(Switch::Monitoring, true));

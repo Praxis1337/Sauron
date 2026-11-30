@@ -117,8 +117,8 @@ impl Accent {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SecurityPreset {
-    Relaxed,
     #[default]
+    Relaxed,
     Normal,
     Strict,
     Custom,

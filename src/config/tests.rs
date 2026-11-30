@@ -198,6 +198,8 @@ fn unit_load_refuses_dangling_symlink() {
 fn unit_allow_github_ssh_defaults_false_and_roundtrips() {
     let def = Config::default();
     assert!(!def.allow_github_ssh);
+    assert!(!def.auto_alert_modal);
+    assert_eq!(def.preset, SecurityPreset::Relaxed);
     let cfg = Config {
         allow_github_ssh: true,
         ..def
@@ -205,7 +207,7 @@ fn unit_allow_github_ssh_defaults_false_and_roundtrips() {
     let saved = cfg.serialize_ini_bytes().unwrap();
     let loaded = Config::parse_ini_bytes(&saved).unwrap();
     assert!(loaded.allow_github_ssh);
-    assert_eq!(loaded.preset, SecurityPreset::Normal);
+    assert_eq!(loaded.preset, SecurityPreset::Relaxed);
 }
 
 #[test]
@@ -232,7 +234,7 @@ fn unit_share_settings_default_and_roundtrip() {
     assert!(loaded.share_hide_user);
     assert!(loaded.share_auto_accept);
     assert!(loaded.share_encrypt_vault);
-    assert_eq!(loaded.preset, SecurityPreset::Normal);
+    assert_eq!(loaded.preset, SecurityPreset::Relaxed);
 
     // Invalid relative path is rejected in strict mode and falls back in lenient mode.
     let bad = b"[Settings]\nshare_save_dir=relative/path\n";
@@ -318,7 +320,7 @@ fn unit_ignore_rules_cidr_matching_and_roundtrip() {
     let loaded = Config::parse_ini_bytes(&saved).unwrap();
     assert!(loaded.allow_crc_telemetry);
     assert_eq!(loaded.ignored_hosts, cfg.ignored_hosts);
-    assert_eq!(loaded.preset, SecurityPreset::Normal);
+    assert_eq!(loaded.preset, SecurityPreset::Relaxed);
 
     let bad = b"[Settings]\nignore_rule=not-an-ip School\n";
     assert!(Config::parse_ini_bytes(bad).is_err());

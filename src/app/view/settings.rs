@@ -407,7 +407,7 @@ impl App {
                 setting(
                     k,
                     "Audit log",
-                    Some("Plain log of all monitored connections (including ignored ones) and alerts.".into()),
+                    Some("Full log of all monitored connections (including ignored ones), SSH commands, and alerts.".into()),
                     btn(
                         k,
                         Btn::Push,
@@ -416,12 +416,6 @@ impl App {
                         Some(Msg::OpenAuditLog),
                     )
                     .into(),
-                ),
-                setting(
-                    k,
-                    "Test an alert",
-                    Some("Shows a sample alert, to check that alerts reach you.".into()),
-                    btn(k, Btn::Push, None, "Test", Some(Msg::Simulate)).into(),
                 ),
                 setting(
                     k,

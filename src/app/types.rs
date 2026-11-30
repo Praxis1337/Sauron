@@ -62,6 +62,7 @@ pub enum Msg {
     Focus(bool),
     Toggle(Switch, bool),
     Preset(SecurityPreset),
+    #[allow(dead_code)]
     Simulate,
     Close,
     Open(Mode),

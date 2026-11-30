@@ -67,8 +67,9 @@ impl App {
                 if !self.c.monitoring || !self.c.watch_sessions {
                     return Task::none();
                 }
-                // The log keeps the whole command; the alert a readable one.
-                self.log_split("foreign_activity", &activity.audit(), &activity.record());
+                // Keep the full command in audit.log (0600) and detailed log; alert gets the readable summary.
+                let record = activity.record();
+                self.log("foreign_activity", &record);
                 // Console (tty) activity goes to the detailed log only: the
                 // status dot turns red, with no alert or activity line.
                 let console = activity.reason == sauron::foreign::Reason::Terminal
