@@ -106,6 +106,10 @@ pub struct App {
     alert: Option<Modal>,
     /// The alert window can't open here, so alerts use the in-app sheet.
     alert_window_failed: bool,
+    /// Writes later alerts to the open alert window.
+    alert_feed: crate::popup::Feed,
+    /// Alerts sent to the open window, waiting behind `alert`.
+    alert_sent: VecDeque<Modal>,
     modal: Option<Modal>,
     opened: Instant,
     pass: Zeroizing<String>,
@@ -361,6 +365,8 @@ impl App {
             pending: VecDeque::new(),
             alert: None,
             alert_window_failed: false,
+            alert_feed: Default::default(),
+            alert_sent: VecDeque::new(),
             opened: Instant::now(),
             pass: Zeroizing::default(),
             again: Zeroizing::default(),

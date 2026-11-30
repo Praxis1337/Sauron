@@ -493,6 +493,15 @@ impl App {
             _ => "OK",
         }
     }
+    /// The alert window's colour: remote access, the screen, a device, a program.
+    pub(super) fn alert_kind(m: &Modal) -> &'static str {
+        match m {
+            Modal::Screenshot(..) | Modal::Recording(..) => "screen",
+            Modal::Device(..) => "device",
+            Modal::Program(..) => "program",
+            _ => "remote",
+        }
+    }
     /// Title and details of an alert, for its window or the in-app sheet.
     pub(super) fn alert_text(&self, m: &Modal) -> Option<(String, String)> {
         Some(match m {
@@ -559,8 +568,28 @@ impl App {
         };
         if busy {
             let repeat = matches!(&m, Modal::Threat(peer, _)
-                if self.pending.iter().any(|q| matches!(q, Modal::Threat(p, _) if p == peer)));
-            if !repeat && self.pending.len() < 128 {
+                if self.pending.iter().chain(&self.alert_sent)
+                    .any(|q| matches!(q, Modal::Threat(p, _) if p == peer)));
+            if repeat {
+                return Task::none();
+            }
+            // Straight into the open window, to wait behind the card on show
+            // ("1 of N"); Next slides it in without closing the window.
+            if self.alert.is_some() && !self.alert_window_failed && self.pending.is_empty() {
+                if let Some((title, detail)) = self.alert_text(&m) {
+                    let alert = crate::popup::Alert {
+                        title: &title,
+                        detail: &detail,
+                        button: Self::alert_button(&m),
+                        kind: Self::alert_kind(&m),
+                    };
+                    if crate::popup::send(&self.alert_feed, &alert) {
+                        self.alert_sent.push_back(m);
+                        return Task::none();
+                    }
+                }
+            }
+            if self.pending.len() < 128 {
                 self.pending.push_back(m);
             }
             return Task::none();
@@ -573,14 +602,22 @@ impl App {
             return Task::none();
         };
         let button = Self::alert_button(&m);
+        let kind = Self::alert_kind(&m);
         self.alert = Some(m);
         let dark = Colors::new(self.appearance()).dark;
+        let feed = self.alert_feed.clone();
         Task::perform(
             off_runtime_result("alert window", move || {
                 // The running program file, even after an update or reinstall
                 // replaced it on disk (its path then no longer leads to it).
                 let program = std::path::PathBuf::from("/proc/self/exe");
-                crate::popup::show(&program, dark, &title, &detail, button)
+                let alert = crate::popup::Alert {
+                    title: &title,
+                    detail: &detail,
+                    button,
+                    kind,
+                };
+                crate::popup::show(&program, dark, &alert, &feed)
             }),
             Msg::AlertClosed,
         )

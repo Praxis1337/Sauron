@@ -27,8 +27,9 @@ fn main() -> ExitCode {
         }
     }
     match &args[..] {
-        [flag, mode] if flag == "--alert" => return popup::run(mode, "OK"),
-        [flag, mode, button] if flag == "--alert" => return popup::run(mode, button),
+        [flag, mode] if flag == "--alert" => return popup::run(mode, "OK", ""),
+        [flag, mode, button] if flag == "--alert" => return popup::run(mode, button, ""),
+        [flag, mode, button, kind] if flag == "--alert" => return popup::run(mode, button, kind),
         _ => (),
     }
     match parse_cli_args(args) {

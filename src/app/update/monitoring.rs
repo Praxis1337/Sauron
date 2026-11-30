@@ -464,14 +464,28 @@ impl App {
                 }
             }
             Msg::AlertClosed(result) => {
-                let shown = self.alert.take();
+                // The alert on show, then those sent to wait behind it.
+                let mut held: Vec<Modal> = self
+                    .alert
+                    .take()
+                    .into_iter()
+                    .chain(self.alert_sent.drain(..))
+                    .collect();
                 let mut commands = Vec::new();
                 match result {
-                    Ok(show) => {
+                    Ok((choice, seen)) => {
+                        // Any the window closed before reaching wait their turn again.
+                        let unseen = held.split_off(seen.min(held.len()));
+                        for m in unseen.into_iter().rev() {
+                            self.pending.push_front(m);
+                        }
+                        if choice == crate::popup::Choice::DismissAll {
+                            self.pending.clear();
+                        }
                         if self.pending.is_empty() {
                             self.unseen = 0;
                         }
-                        if show {
+                        if choice == crate::popup::Choice::Activity {
                             self.tab = Tab::Monitor;
                             self.tab_changed = Instant::now();
                             self.focused = true;
@@ -483,7 +497,7 @@ impl App {
                         // access): show this and later alerts inside Sauron.
                         self.alert_window_failed = true;
                         self.log("alert_window_failed", &error);
-                        if let Some(m) = shown {
+                        for m in held.into_iter().rev() {
                             self.pending.push_front(m);
                         }
                     }

@@ -85,14 +85,14 @@ fn camera_and_microphone_alerts_can_be_left_running() {
     let _ = app.update(Msg::Devices(Event::Off(Device::Microphone)));
     assert!(app.feed[0].text.contains("microphone turned off"));
     // Nobody visible, and a use too short to name: both still reported.
-    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
     let _ = app.update(on(Device::Camera, vec![], false));
     assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.contains("can't see")));
-    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
     let _ = app.update(on(Device::Microphone, vec![], true));
     assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.contains("for a moment")));
     // Switched off: no more alerts, and the choice is saved.
-    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
     let _ = app.update(Msg::Toggle(Switch::Devices, false));
     let _ = app.update(on(Device::Microphone, vec![user(43, "arecord")], false));
     assert!(app.alert.is_none());
@@ -159,7 +159,7 @@ fn screenshots_alert_once_and_respect_the_setting() {
     assert!(matches!(&app.alert, Some(Modal::Screenshot(d)) if d.contains("xwd")));
     assert_eq!(app.unseen, 1);
     // The running-program scan finding the same program adds no window.
-    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
     let sharer = Sharer {
         pid: 41,
         uid: 1000,
@@ -222,13 +222,26 @@ fn alerts_open_one_window_at_a_time_and_fall_back_to_the_sheet() {
     assert!(matches!(app.alert, Some(Modal::Threat(..))));
     assert_eq!(app.pending.len(), 1);
     assert!(app.modal.is_none());
-    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
     assert!(matches!(app.alert, Some(Modal::Session(_))));
     assert!(app.pending.is_empty() && app.unseen > 0);
     // Show activity switches to the Monitor tab and marks alerts seen.
     app.tab = Tab::Settings;
-    let _ = app.update(Msg::AlertClosed(Ok(true)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Activity, 1))));
     assert!(app.alert.is_none() && app.tab == Tab::Monitor && app.unseen == 0);
+    // Alerts sent to the window that it closed before reaching wait their
+    // turn again; Dismiss all drops them.
+    app.c.auto_alert_modal = false;
+    app.alert = Some(Modal::Session("a".into()));
+    app.alert_sent.push_back(Modal::Session("b".into()));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
+    assert!(app.alert_sent.is_empty());
+    assert!(matches!(&app.pending.front(), Some(Modal::Session(s)) if s == "b"));
+    app.alert = Some(Modal::Session("c".into()));
+    app.alert_sent.push_back(Modal::Session("d".into()));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::DismissAll, 2))));
+    assert!(app.pending.is_empty() && app.alert_sent.is_empty());
+    app.c.auto_alert_modal = true;
     // If the window can't open, the alert appears inside Sauron instead.
     let _ = app.update(Msg::Simulate);
     let _ = app.update(Msg::AlertClosed(Err("no display".into())));
@@ -506,7 +519,7 @@ fn login_warning_survives_outage_without_repeating_or_acting_on_stale_results() 
     let sample = Msg::Sessions(0, Ok(BTreeSet::from(["c42".into()])));
     let _ = app.update(sample.clone());
     assert!(matches!(app.alert, Some(Modal::Session(_))));
-    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
     let _ = app.update(Msg::Sessions(0, Err(())));
     assert!(app.limited_coverage());
     let _ = app.update(sample.clone());
