@@ -1,6 +1,14 @@
-# User-facing "What's new" lines for Sauron 0.6.7-beta: update channels and dev builds.
+# User-facing "What's new" lines for Sauron 0.6.7-beta: update channels, a new alert pop-up & a clearer audit log.
 # Blank lines and "#" comments are ignored; see MAINTAINERS.md for details.
 
-- Dev builds: turn on Settings → General → Dev builds to get new features first, straight from the dev branch. Turn it off to go back to the latest stable release
-- Updates now follow a release channel, signed for that channel, so a dev build can never arrive as a stable update
+- Update channels: stay on Stable for tested releases, or switch to Dev in Settings → Updates to try new features first
+- A redesigned Updates section: see at a glance whether you're up to date, update in one click and read what's new before installing
+- A new alert pop-up: each kind of alert has its own colour and icon, so you can tell a remote connection from a screen recording at a glance
+- Several alerts at once now share one window: they stack behind each other with a "1 of N" counter, Next moves to the next one and Dismiss all clears them
+- Ignore connections you trust: add an IP or subnet with a label, and Sauron keeps it in the log without popups. School servers and school telemetry are ignored by default, and outgoing SSH to GitHub has a switch of its own
+- The audit log is a full record of monitored connections (including ignored ones), SSH commands and alerts. Open it from Settings → Help
+- Logs for a bug report: save Sauron's version, system details and activity to one file you can send to the team
+- Before you start: a short note on using Sauron at your own responsibility, and an invitation to tell us about the tools you need
+- Log time fits any window size without scrolling, and Home now fits small windows
+- Lighter on your computer: monitoring uses noticeably less CPU in the background, and the download is smaller
 - Copies of Sauron, BeauCold and ScreenGuard from before this release all update here first, keeping their encrypted folders, face unlock and settings
