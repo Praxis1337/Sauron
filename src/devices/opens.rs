@@ -135,8 +135,21 @@ pub(super) fn direct_recorders(proc: &Path) -> Vec<User> {
             users.push(program(pid));
         }
     }
-    // Hidden from this account (run as root, say): the kernel still names
-    // the capture stream's owner while it records.
+    for user in hidden_recorders() {
+        if !users.iter().any(|u| u.pid == user.pid) {
+            users.push(user);
+        }
+    }
+    users
+}
+
+/// Programs recording straight from the sound card, found by the kernel's
+/// own record of each capture stream's owner (`/proc/asound`), so even ones
+/// hidden from this account (run as root, say) are named. Reading a few
+/// small status files, it is cheap enough to do every second, unlike
+/// [`direct_recorders`], which looks through every program's open files.
+pub(super) fn hidden_recorders() -> Vec<User> {
+    let mut users: Vec<User> = Vec::new();
     for owner in capture_owners(Path::new("/proc/asound")) {
         let pid = process_of(owner);
         if !sound_server(Path::new("/proc"), pid) && !users.iter().any(|u| u.pid == pid) {

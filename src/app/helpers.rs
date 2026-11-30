@@ -100,6 +100,14 @@ impl App {
     pub(super) fn log(&mut self, event: &str, detail: &str) {
         self.log_split(event, detail, detail);
     }
+    /// Log an ignored/routine event to both `audit.log` and the detailed log
+    /// without incrementing `log_unread` or surfacing any alert/indicator.
+    pub(super) fn log_silent(&mut self, event: &str, detail: &str) {
+        if let Err(e) = self.audit.log_event(event, detail) {
+            self.notice = format!("Audit log: {e}");
+        }
+        self.record_at_inner(event, detail, chrono::Local::now(), false);
+    }
     /// Log with a shorter text for the plain audit log (`audit`) than for
     /// the encrypted detailed log (`detail`), for details such as other
     /// people's commands that must stay out of plain files.
@@ -119,7 +127,18 @@ impl App {
         detail: &str,
         when: chrono::DateTime<chrono::Local>,
     ) {
-        self.log_unread = self.log_unread.saturating_add(1);
+        self.record_at_inner(kind, detail, when, true);
+    }
+    fn record_at_inner(
+        &mut self,
+        kind: &str,
+        detail: &str,
+        when: chrono::DateTime<chrono::Local>,
+        mark_unread: bool,
+    ) {
+        if mark_unread {
+            self.log_unread = self.log_unread.saturating_add(1);
+        }
         let Some(writer) = &self.detailed_log else {
             if self.log_queue.len() < 1000 {
                 self.log_queue
@@ -321,13 +340,11 @@ impl App {
         )
     }
     pub(super) fn entry(&mut self, msg: String) {
-        self.push_feed(msg, false);
+        self.push_feed(msg);
     }
-    pub(super) fn push_feed(&mut self, text: String, alert: bool) {
+    pub(super) fn push_feed(&mut self, text: String) {
         self.feed.push_front(FeedItem {
-            time: chrono::Local::now().format("%H:%M:%S").to_string(),
             text,
-            alert,
             born: Instant::now(),
         });
         self.feed.truncate(500);
@@ -335,7 +352,7 @@ impl App {
     /// Record a sign of being watched: feed, status orb and the detector tile.
     pub(super) fn alert(&mut self, detail: String, detector: Detector) {
         self.record("alert", &detail);
-        self.push_feed(detail.clone(), true);
+        self.push_feed(detail.clone());
         self.unseen += 1;
         self.last_alert = Some(detail);
         self.flash = Some((detector, Instant::now()));
@@ -476,36 +493,46 @@ impl App {
             _ => "OK",
         }
     }
+    /// The alert window's colour: remote access, the screen, a device, a program.
+    pub(super) fn alert_kind(m: &Modal) -> &'static str {
+        match m {
+            Modal::Screenshot(..) | Modal::Recording(..) => "screen",
+            Modal::Device(..) => "device",
+            Modal::Program(..) => "program",
+            _ => "remote",
+        }
+    }
     /// Title and details of an alert, for its window or the in-app sheet.
     pub(super) fn alert_text(&self, m: &Modal) -> Option<(String, String)> {
         Some(match m {
             Modal::Threat(peer, time) => {
-                let endpoint = if peer.remote == 0 {
-                    format!("{} (server log)", peer.ip)
-                } else {
-                    std::net::SocketAddr::new(peer.ip, peer.remote).to_string()
-                };
                 let title = if peer.remote == 0 {
-                    "A VNC viewer connected"
+                    format!("{} viewer connected", peer.protocol)
                 } else if peer.outbound {
-                    "Your screen may be sent to someone"
+                    format!("Outbound {} connection", peer.protocol)
                 } else {
-                    "Someone connected to your computer"
+                    format!("Inbound {} connection", peer.protocol)
                 };
-                let rule = if peer.remote != 0 {
+                let rule = if peer.remote != 0 && !peer.outbound {
                     self.c.custom_ports.get(&peer.local).cloned()
                 } else {
                     None
                 }
                 .unwrap_or_else(|| peer.protocol.into());
-                let port = if peer.remote == 0 {
-                    String::new()
+                let endpoints = if peer.remote == 0 {
+                    format!("remote={} (x11vnc log)", peer.ip)
                 } else {
-                    format!(" · local port {}", peer.local)
+                    let local = std::net::SocketAddr::new(peer.local_ip, peer.local);
+                    let remote = std::net::SocketAddr::new(peer.ip, peer.remote);
+                    format!("local={local}\nremote={remote} · state={}", peer.state)
                 };
                 (
-                    title.into(),
-                    format!("{rule} · {endpoint}{port}\nDetected {time}"),
+                    title,
+                    format!(
+                        "{rule} · {} ({})\n{endpoints}\nDetected {time}",
+                        peer.direction(),
+                        peer.transport(),
+                    ),
                 )
             }
             Modal::Session(detail) => ("Someone signed in remotely".into(), detail.clone()),
@@ -541,8 +568,28 @@ impl App {
         };
         if busy {
             let repeat = matches!(&m, Modal::Threat(peer, _)
-                if self.pending.iter().any(|q| matches!(q, Modal::Threat(p, _) if p == peer)));
-            if !repeat && self.pending.len() < 128 {
+                if self.pending.iter().chain(&self.alert_sent)
+                    .any(|q| matches!(q, Modal::Threat(p, _) if p == peer)));
+            if repeat {
+                return Task::none();
+            }
+            // Straight into the open window, to wait behind the card on show
+            // ("1 of N"); Next slides it in without closing the window.
+            if self.alert.is_some() && !self.alert_window_failed && self.pending.is_empty() {
+                if let Some((title, detail)) = self.alert_text(&m) {
+                    let alert = crate::popup::Alert {
+                        title: &title,
+                        detail: &detail,
+                        button: Self::alert_button(&m),
+                        kind: Self::alert_kind(&m),
+                    };
+                    if crate::popup::send(&self.alert_feed, &alert) {
+                        self.alert_sent.push_back(m);
+                        return Task::none();
+                    }
+                }
+            }
+            if self.pending.len() < 128 {
                 self.pending.push_back(m);
             }
             return Task::none();
@@ -555,14 +602,22 @@ impl App {
             return Task::none();
         };
         let button = Self::alert_button(&m);
+        let kind = Self::alert_kind(&m);
         self.alert = Some(m);
         let dark = Colors::new(self.appearance()).dark;
+        let feed = self.alert_feed.clone();
         Task::perform(
             off_runtime_result("alert window", move || {
                 // The running program file, even after an update or reinstall
                 // replaced it on disk (its path then no longer leads to it).
                 let program = std::path::PathBuf::from("/proc/self/exe");
-                crate::popup::show(&program, dark, &title, &detail, button)
+                let alert = crate::popup::Alert {
+                    title: &title,
+                    detail: &detail,
+                    button,
+                    kind,
+                };
+                crate::popup::show(&program, dark, &alert, &feed)
             }),
             Msg::AlertClosed,
         )
@@ -600,6 +655,15 @@ impl App {
             || self.busy
             || self.update_busy
             || self.update_checking
+            // The Updates row: its status rising in, the leave-Dev drawer
+            // sliding, and the Update button's pulse while it's on screen.
+            || self.update_anim_at.elapsed() < Duration::from_millis(350)
+            || self
+                .channel_ask
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(400))
+            || (self.tab == Tab::Settings
+                && self.settings_section == 0
+                && self.update_release.is_some())
             || self.phone.is_some()
             || matches!(self.modal, Some(Modal::PhoneSetup(_)))
             || self

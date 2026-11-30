@@ -195,17 +195,19 @@ fn unit_load_refuses_dangling_symlink() {
 }
 
 #[test]
-fn unit_allow_github_ssh_defaults_true_and_roundtrips() {
+fn unit_allow_github_ssh_defaults_false_and_roundtrips() {
     let def = Config::default();
-    assert!(def.allow_github_ssh);
+    assert!(!def.allow_github_ssh);
+    assert!(!def.auto_alert_modal);
+    assert_eq!(def.preset, SecurityPreset::Relaxed);
     let cfg = Config {
-        allow_github_ssh: false,
+        allow_github_ssh: true,
         ..def
     };
     let saved = cfg.serialize_ini_bytes().unwrap();
     let loaded = Config::parse_ini_bytes(&saved).unwrap();
-    assert!(!loaded.allow_github_ssh);
-    assert_eq!(loaded.preset, SecurityPreset::Normal);
+    assert!(loaded.allow_github_ssh);
+    assert_eq!(loaded.preset, SecurityPreset::Relaxed);
 }
 
 #[test]
@@ -232,7 +234,7 @@ fn unit_share_settings_default_and_roundtrip() {
     assert!(loaded.share_hide_user);
     assert!(loaded.share_auto_accept);
     assert!(loaded.share_encrypt_vault);
-    assert_eq!(loaded.preset, SecurityPreset::Normal);
+    assert_eq!(loaded.preset, SecurityPreset::Relaxed);
 
     // Invalid relative path is rejected in strict mode and falls back in lenient mode.
     let bad = b"[Settings]\nshare_save_dir=relative/path\n";
@@ -287,4 +289,73 @@ fn unit_week_start_defaults_monday_and_roundtrips() {
     let (lenient, warnings) = Config::parse_ini_bytes_inner(invalid, true).unwrap();
     assert_eq!(lenient.week_start, 0);
     assert!(!warnings.is_empty());
+}
+
+#[test]
+fn unit_ignore_rules_cidr_matching_and_roundtrip() {
+    let mut cfg = Config::default();
+    assert!(cfg.allow_crc_telemetry);
+    assert!(cfg.ignored_hosts.is_empty());
+
+    cfg.allow_crc_telemetry = false;
+    cfg.ignored_hosts
+        .insert("10.23.1.3".into(), "School SSH".into());
+    cfg.ignored_hosts
+        .insert("10.23.2.0/24".into(), "School servers".into());
+
+    assert_eq!(
+        cfg.matching_ignore_label(std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 23, 1, 3))),
+        Some("School SSH".into())
+    );
+    assert_eq!(
+        cfg.matching_ignore_label(std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 23, 2, 42))),
+        Some("School servers".into())
+    );
+    assert_eq!(
+        cfg.matching_ignore_label(std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 23, 3, 1))),
+        None
+    );
+
+    let saved = cfg.serialize_ini_bytes().unwrap();
+    let loaded = Config::parse_ini_bytes(&saved).unwrap();
+    assert!(!loaded.allow_crc_telemetry);
+    assert_eq!(loaded.ignored_hosts, cfg.ignored_hosts);
+    assert_eq!(loaded.preset, SecurityPreset::Relaxed);
+
+    let bad = b"[Settings]\nignore_rule=not-an-ip School\n";
+    assert!(Config::parse_ini_bytes(bad).is_err());
+    let (lenient, warnings) = Config::parse_ini_bytes_inner(bad, true).unwrap();
+    assert!(lenient.ignored_hosts.is_empty());
+    assert!(!warnings.is_empty());
+}
+
+#[test]
+fn unit_ui_prefs_window_size_clamps_and_roundtrips() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.ui.clamped_window_size(), (980., 640.));
+
+    assert!(cfg.ui.set_window_size(1240.4, 810.6));
+    assert!(!cfg.ui.set_window_size(1240., 811.)); // already at rounded size
+    let saved = cfg.serialize_ini_bytes().unwrap();
+    let loaded = Config::parse_ini_bytes(&saved).unwrap();
+    assert_eq!(loaded.ui.window_width, 1240);
+    assert_eq!(loaded.ui.window_height, 811);
+
+    // Undersized values clamp up to minimum; legacy 0 falls back to default.
+    let small = b"[Settings]\nwindow_width=300\nwindow_height=200\n";
+    let clamped = Config::parse_ini_bytes(small).unwrap();
+    assert_eq!(clamped.ui.window_width, MIN_WINDOW_WIDTH);
+    assert_eq!(clamped.ui.window_height, MIN_WINDOW_HEIGHT);
+}
+
+#[test]
+fn old_beta_completion_replays_until_current_revision_is_saved() {
+    let legacy = b"[Settings]\nwelcome_seen=true\nbeta_intro_seen=true\nnotice_accepted=true\n";
+    let mut cfg = Config::parse_ini_bytes(legacy).unwrap();
+    assert!(cfg.notice_accepted);
+    assert!(cfg.beta_intro_revision < BETA_INTRO_REVISION);
+    cfg.beta_intro_revision = BETA_INTRO_REVISION;
+    let next = Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap()).unwrap();
+    assert_eq!(next.beta_intro_revision, BETA_INTRO_REVISION);
+    assert!(next.notice_accepted);
 }

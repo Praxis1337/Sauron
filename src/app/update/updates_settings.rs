@@ -1,35 +1,38 @@
-#![allow(unused_imports)]
 use super::super::{
-    check_updates, halo, notify, off_runtime, off_runtime_result, on_window, prepare_banner,
-    running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
-    PhoneStep, Setup, Switch, UnlockHow,
+    check_updates, on_window, prepare_banner, system_theme, App, Modal, Msg, Switch,
 };
 use iced::Task;
 use sauron::{
     cli::Tab,
     config::{Config, SecurityPreset, ThemeMode},
-    procs::Sharer,
-    vault::{self, Mode, VaultOutcome},
+    vault::{self},
 };
-use std::{
-    collections::BTreeSet,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
-use zeroize::{Zeroize, Zeroizing};
+use std::time::Instant;
 
 impl App {
     pub(super) fn handle_updates_settings(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::ChannelAsk(open) => {
+                let shown = matches!(self.channel_ask, Some((true, _)));
+                if open != shown {
+                    self.channel_ask = Some((open, Instant::now()));
+                }
+            }
+            Msg::ChannelConfirmStable => {
+                self.channel_ask = Some((false, Instant::now()));
+                return self.update(Msg::Toggle(Switch::DevBuilds, false));
+            }
             Msg::CheckUpdates => {
                 if self.update_busy || self.update_checking {
                     return Task::none();
                 }
+                self.update_failed = None;
+                self.update_anim_at = Instant::now();
                 self.update_checking = true;
                 self.update_release = None;
                 self.update_banner = None;
                 self.update_status = "Checking for updates…".into();
-                return check_updates(false);
+                return check_updates(false, self.c.update_channel);
             }
             Msg::ShowUpdates => {
                 self.open(Modal::Update);
@@ -44,10 +47,19 @@ impl App {
                     return Task::none();
                 }
                 self.update_checking = true;
-                return check_updates(true);
+                return check_updates(true, self.c.update_channel);
             }
             Msg::UpdatesChecked(auto, result) => {
                 self.update_checking = false;
+                self.update_anim_at = Instant::now();
+                if let Err(error) = &result {
+                    if !auto {
+                        self.update_failed = Some(error.clone());
+                    }
+                }
+                if result.is_ok() {
+                    self.update_checked_at = Some(Instant::now());
+                }
                 match result {
                     Ok(Some(release)) => {
                         self.update_status = format!("Version {} is available", release.version);
@@ -84,6 +96,8 @@ impl App {
                 }
                 if let Some(release) = self.update_release.clone() {
                     self.update_busy = true;
+                    self.update_failed = None;
+                    self.update_anim_at = Instant::now();
                     self.update_status = "Downloading and checking the signature…".into();
                     let stage = std::sync::Arc::clone(&self.update_stage);
                     return Task::perform(
@@ -100,6 +114,10 @@ impl App {
             }
             Msg::UpdateDownloaded(result) => {
                 self.update_busy = false;
+                self.update_anim_at = Instant::now();
+                if let Err(error) = &result {
+                    self.update_failed = Some(error.clone());
+                }
                 self.update_status = match result {
                     Ok(()) => {
                         sauron::vault::log::remove_exports();
@@ -110,6 +128,8 @@ impl App {
             }
             Msg::RulePort(v) => self.rule_port = v,
             Msg::RuleLabel(v) => self.rule_label = v,
+            Msg::IgnoreHost(v) => self.ignore_host = v,
+            Msg::IgnoreLabel(v) => self.ignore_label = v,
             Msg::InstallGocryptfs => {
                 if self.installing_helper || self.update_busy {
                     return Task::none();
@@ -292,6 +312,34 @@ impl App {
                 self.c.custom_ports.remove(&port);
                 self.save();
             }
+            Msg::SaveIgnoreRule => {
+                if let Some(target) =
+                    sauron::config::Config::normalize_ignore_target(&self.ignore_host)
+                {
+                    let lbl = self.ignore_label.trim();
+                    let label = if lbl.is_empty() {
+                        target.clone()
+                    } else if sauron::config::Config::valid_port_label(lbl) {
+                        lbl.to_string()
+                    } else {
+                        self.notice = "Label must be up to 128 characters on one line.".into();
+                        return Task::none();
+                    };
+                    self.c.ignored_hosts.insert(target, label);
+                    self.ignore_host.clear();
+                    self.ignore_label.clear();
+                    self.notice.clear();
+                    self.save();
+                    return Task::none();
+                }
+                self.notice =
+                    "Enter a valid IP address (e.g. 10.23.1.3) or subnet (e.g. 10.23.1.0/24)."
+                        .into();
+            }
+            Msg::DropIgnoreRule(target) => {
+                self.c.ignored_hosts.remove(&target);
+                self.save();
+            }
             Msg::Toggle(key, v) => {
                 self.flipped = Some((format!("{key:?}"), Instant::now()));
                 if matches!(key, Switch::Monitoring | Switch::Sessions) {
@@ -317,6 +365,7 @@ impl App {
                     Switch::Vnc => self.c.watch_vnc = v,
                     Switch::Ssh => self.c.watch_ssh = v,
                     Switch::GitHubSsh => self.c.allow_github_ssh = v,
+                    Switch::CrcTelemetry => self.c.allow_crc_telemetry = v,
                     Switch::Rdp => self.c.watch_rdp = v,
                     Switch::Tools => self.c.watch_tools = v,
                     Switch::Processes => self.c.watch_processes = v,
@@ -340,6 +389,26 @@ impl App {
                     Switch::ShareAutoAccept => {
                         self.c.share_auto_accept = v;
                         self.save();
+                        return Task::none();
+                    }
+                    Switch::DevBuilds => {
+                        let before =
+                            usize::from(self.c.update_channel == sauron::updates::Channel::Dev);
+                        self.segment_moved = Some(("channel", before, Instant::now()));
+                        self.c.update_channel = if v {
+                            sauron::updates::Channel::Dev
+                        } else {
+                            sauron::updates::Channel::Stable
+                        };
+                        self.save();
+                        // What was found on the other channel no longer applies.
+                        self.update_release = None;
+                        self.update_banner = None;
+                        self.update_skipped = None;
+                        self.update_status.clear();
+                        if sauron::updates::is_released() {
+                            return self.update(Msg::CheckUpdates);
+                        }
                         return Task::none();
                     }
                     Switch::StartAtLogin => {

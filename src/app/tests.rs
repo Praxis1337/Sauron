@@ -49,6 +49,7 @@ fn camera_and_microphone_alerts_can_be_left_running() {
     std::fs::create_dir_all(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = true;
     let user = |pid, program: &str| User {
         pid,
         uid: Some(1000),
@@ -84,14 +85,14 @@ fn camera_and_microphone_alerts_can_be_left_running() {
     let _ = app.update(Msg::Devices(Event::Off(Device::Microphone)));
     assert!(app.feed[0].text.contains("microphone turned off"));
     // Nobody visible, and a use too short to name: both still reported.
-    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
     let _ = app.update(on(Device::Camera, vec![], false));
     assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.contains("can't see")));
-    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
     let _ = app.update(on(Device::Microphone, vec![], true));
     assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.contains("for a moment")));
     // Switched off: no more alerts, and the choice is saved.
-    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
     let _ = app.update(Msg::Toggle(Switch::Devices, false));
     let _ = app.update(on(Device::Microphone, vec![user(43, "arecord")], false));
     assert!(app.alert.is_none());
@@ -144,6 +145,7 @@ fn screenshots_alert_once_and_respect_the_setting() {
     std::fs::create_dir_all(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = true;
     let shot = |pid| {
         Msg::Screenshot(Event::Shot(Shot {
             pid: Some(pid),
@@ -157,7 +159,7 @@ fn screenshots_alert_once_and_respect_the_setting() {
     assert!(matches!(&app.alert, Some(Modal::Screenshot(d)) if d.contains("xwd")));
     assert_eq!(app.unseen, 1);
     // The running-program scan finding the same program adds no window.
-    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
     let sharer = Sharer {
         pid: 41,
         uid: 1000,
@@ -213,19 +215,33 @@ fn alerts_open_one_window_at_a_time_and_fall_back_to_the_sheet() {
     std::fs::create_dir(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = true;
     let _ = app.update(Msg::Simulate);
     let _ = app.update(Msg::Sessions(0, Ok(BTreeSet::from(["c1".into()]))));
     // The first alert has the window; the second waits, and the app stays usable.
     assert!(matches!(app.alert, Some(Modal::Threat(..))));
     assert_eq!(app.pending.len(), 1);
     assert!(app.modal.is_none());
-    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
     assert!(matches!(app.alert, Some(Modal::Session(_))));
     assert!(app.pending.is_empty() && app.unseen > 0);
     // Show activity switches to the Monitor tab and marks alerts seen.
     app.tab = Tab::Settings;
-    let _ = app.update(Msg::AlertClosed(Ok(true)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Activity, 1))));
     assert!(app.alert.is_none() && app.tab == Tab::Monitor && app.unseen == 0);
+    // Alerts sent to the window that it closed before reaching wait their
+    // turn again; Dismiss all drops them.
+    app.c.auto_alert_modal = false;
+    app.alert = Some(Modal::Session("a".into()));
+    app.alert_sent.push_back(Modal::Session("b".into()));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
+    assert!(app.alert_sent.is_empty());
+    assert!(matches!(&app.pending.front(), Some(Modal::Session(s)) if s == "b"));
+    app.alert = Some(Modal::Session("c".into()));
+    app.alert_sent.push_back(Modal::Session("d".into()));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::DismissAll, 2))));
+    assert!(app.pending.is_empty() && app.alert_sent.is_empty());
+    app.c.auto_alert_modal = true;
     // If the window can't open, the alert appears inside Sauron instead.
     let _ = app.update(Msg::Simulate);
     let _ = app.update(Msg::AlertClosed(Err("no display".into())));
@@ -353,8 +369,8 @@ fn another_accounts_shell_alerts_and_the_log_keeps_the_whole_command() {
     let plain = std::fs::read_to_string(&app.p.audit_log).unwrap_or_default();
     assert!(plain.contains("bocal"), "{plain}");
     assert!(
-        !plain.contains("curl"),
-        "the command stays out of the plain audit log"
+        plain.contains("curl") && plain.contains(&hash),
+        "audit.log keeps the full executed command: {plain}"
     );
     std::fs::remove_dir_all(home).unwrap();
 }
@@ -499,10 +515,11 @@ fn login_warning_survives_outage_without_repeating_or_acting_on_stale_results() 
     std::fs::create_dir(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = true;
     let sample = Msg::Sessions(0, Ok(BTreeSet::from(["c42".into()])));
     let _ = app.update(sample.clone());
     assert!(matches!(app.alert, Some(Modal::Session(_))));
-    let _ = app.update(Msg::AlertClosed(Ok(false)));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
     let _ = app.update(Msg::Sessions(0, Err(())));
     assert!(app.limited_coverage());
     let _ = app.update(sample.clone());
@@ -590,7 +607,7 @@ fn master_switch_keeps_selected_detectors_and_vault_preferences() {
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
     let _ = app.update(Msg::Toggle(Switch::Monitoring, false));
     assert!(!app.active());
-    assert!(app.c.watch_vnc && app.c.auto_alert_modal);
+    assert!(app.c.watch_vnc && !app.c.auto_alert_modal);
     let _ = app.update(Msg::Background);
     assert!(!app.focused);
     let _ = app.update(Msg::Toggle(Switch::Monitoring, true));
@@ -1319,6 +1336,7 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
 
     // 1. Release WITHOUT a banner on R2 -> `update_banner` is None (uses dynamic version hero).
     let no_banner = sauron::updates::Release {
+        channel: sauron::updates::Channel::Stable,
         build: 40,
         commit: "a".repeat(40),
         version: "0.6.7-alpha".into(),
@@ -1339,6 +1357,7 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
     )
     .unwrap();
     let with_banner = sauron::updates::Release {
+        channel: sauron::updates::Channel::Stable,
         build: 41,
         commit: "b".repeat(40),
         version: "0.6.8-alpha".into(),
@@ -1435,6 +1454,104 @@ fn share_manual_lookup_banner_clears_on_discovery_or_timeout_error() {
         .banner
         .as_ref()
         .is_some_and(|(m, err)| *err && m.contains("No response from c9r9p9")));
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn ignored_connections_log_silently_without_popups_notifications_or_badges() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-ignore-silent-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Settings));
+
+    // Add a custom school server IP via the Settings ignore form.
+    let _ = app.update(Msg::IgnoreHost("10.23.1.3".into()));
+    let _ = app.update(Msg::IgnoreLabel("School SSH".into()));
+    let _ = app.update(Msg::SaveIgnoreRule);
+    assert_eq!(
+        app.c.ignored_hosts.get("10.23.1.3").map(String::as_str),
+        Some("School SSH")
+    );
+    assert_eq!(
+        Config::load(&paths)
+            .unwrap()
+            .ignored_hosts
+            .get("10.23.1.3")
+            .map(String::as_str),
+        Some("School SSH")
+    );
+
+    let ignored_peer = sauron::net_watch::Peer {
+        protocol: "SSH",
+        ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 23, 1, 3)),
+        remote: 41538,
+        local_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 12, 8, 2)),
+        local: 22,
+        outbound: false,
+        state: "ESTAB",
+    };
+
+    let unread_before = app.log_unread;
+    let _ = app.update(Msg::Network {
+        previous: [false, false],
+        peers: Vec::new(),
+        closed: Vec::new(),
+        ignored: vec![(ignored_peer.clone(), "School SSH".into())],
+        ignored_closed: vec![(ignored_peer, "School SSH".into())],
+        vnc_events: Vec::new(),
+    });
+
+    // Zero popups, zero alerts, zero review counts, zero unread dot increment!
+    assert_eq!(app.unseen, 0);
+    assert_eq!(app.review, [0, 0, 0]);
+    assert!(app.alert.is_none());
+    assert!(app.modal.is_none());
+    assert!(app.pending.is_empty());
+    assert_eq!(app.log_unread, unread_before);
+
+    // Both open and close were written to audit.log with full protocol/direction/state info.
+    let audit_txt = std::fs::read_to_string(&paths.audit_log).unwrap();
+    assert!(audit_txt.contains("ignored_connection: [ignored: School SSH] SSH INBOUND (TCP)"));
+    assert!(audit_txt.contains("local=10.12.8.2:22 remote=10.23.1.3:41538 state=ESTAB"));
+    assert!(audit_txt
+        .contains("ignored_connection_closed: [ignored: School SSH] CLOSED SSH INBOUND (TCP)"));
+
+    // Removing the rule updates Config cleanly.
+    let _ = app.update(Msg::DropIgnoreRule("10.23.1.3".into()));
+    assert!(!app.c.ignored_hosts.contains_key("10.23.1.3"));
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn resized_window_size_persists_on_background_and_restores_on_start() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-ui-size-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Home));
+
+    let _ = app.update(Msg::Resized(iced::Size::new(1280., 820.)));
+    assert_eq!(app.c.ui.window_width, 1280);
+    assert_eq!(app.c.ui.window_height, 820);
+    assert!(app.ui_dirty_at.is_some());
+
+    // Closing to background flushes the pending UX save immediately.
+    let _ = app.update(Msg::Background);
+    assert!(app.ui_dirty_at.is_none());
+
+    let loaded = Config::load(&paths).unwrap();
+    assert_eq!(loaded.ui.window_width, 1280);
+    assert_eq!(loaded.ui.window_height, 820);
+
+    let (restored, _) = App::new((paths, loaded, Tab::Home));
+    assert_eq!(restored.window_size, iced::Size::new(1280., 820.));
 
     std::fs::remove_dir_all(home).unwrap();
 }

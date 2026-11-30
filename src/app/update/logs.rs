@@ -1,22 +1,11 @@
-#![allow(unused_imports)]
-use super::super::{
-    check_updates, halo, notify, off_runtime, off_runtime_result, on_window, prepare_banner,
-    running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
-    PhoneStep, Setup, Switch, UnlockHow,
-};
+use super::super::{halo, off_runtime, off_runtime_result, App, FaceCheck, Modal, Msg};
 use iced::Task;
 use sauron::{
     cli::Tab,
-    config::ThemeMode,
-    procs::Sharer,
-    vault::{self, Mode, VaultOutcome},
+    vault::{self},
 };
-use std::{
-    collections::BTreeSet,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
-use zeroize::{Zeroize, Zeroizing};
+use std::time::Instant;
+use zeroize::Zeroize;
 
 impl App {
     pub(super) fn handle_logs(&mut self, msg: Msg) -> Task<Msg> {
@@ -62,6 +51,31 @@ impl App {
                 }
                 self.log_report = None;
                 self.open(Modal::DetailedLog);
+            }
+            Msg::OpenAuditLog => {
+                let path = self.p.audit_log.clone();
+                if !path.exists() {
+                    let _ = self
+                        .audit
+                        .log_event("audit_log_opened", "Audit log created.");
+                }
+                return Task::perform(
+                    off_runtime_result("audit log", move || {
+                        let status = sauron::tools::command("xdg-open")
+                            .arg(&path)
+                            .status()
+                            .map_err(|e| format!("Couldn't open a text editor: {e}"))?;
+                        if status.success() {
+                            Ok(())
+                        } else {
+                            Err(format!(
+                                "Couldn't open a text editor. The audit log is at {}.",
+                                path.display()
+                            ))
+                        }
+                    }),
+                    Msg::BackupOpened,
+                );
             }
             Msg::ClearLogAsk => {
                 if self.log_report.is_some() && matches!(self.modal, Some(Modal::DetailedLog)) {

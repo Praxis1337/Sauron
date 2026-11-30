@@ -345,37 +345,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3c1a368f70d6cf7302d78f8f7093da241fb8e8807c05cc9e51a125895a6d5b"
 
 [[package]]
-name = "sauron"
-version = "0.6.6-beta"
-dependencies = [
- "aes",
- "aes-gcm",
- "cbc",
- "chrono",
- "ed25519-dalek",
- "hkdf",
- "hmac",
- "iced",
- "image",
- "libc",
- "libwebauthn",
- "num-bigint",
- "qrcode",
- "rand_core 0.6.4",
- "secret-service",
- "serde",
- "serde_bytes",
- "sha2",
- "socket2",
- "spake2",
- "tokio",
- "tract-onnx",
- "x11rb",
- "zbus",
- "zeroize",
-]
-
-[[package]]
 name = "bit-set"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4338,6 +4307,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "sauron"
+version = "0.6.7-beta"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "cbc",
+ "chrono",
+ "ed25519-dalek",
+ "hkdf",
+ "hmac",
+ "iced",
+ "image",
+ "libc",
+ "libwebauthn",
+ "num-bigint",
+ "qrcode",
+ "rand_core 0.6.4",
+ "secret-service",
+ "serde",
+ "serde_bytes",
+ "sha2",
+ "socket2",
+ "spake2",
+ "tokio",
+ "tract-onnx",
+ "x11rb",
+ "zbus",
+ "zeroize",
 ]
 
 [[package]]

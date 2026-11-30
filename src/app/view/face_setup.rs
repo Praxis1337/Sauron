@@ -1,36 +1,15 @@
-#![allow(unused_imports)]
-use super::super::{
-    glass, halo, qr, story, App, FaceCheck, Guide, Modal, Msg, PhoneFill, PhoneRun, PhoneStep,
-    Setup, Switch, UnlockHow, VaultPick,
-};
-use super::{
-    widgets::*, Detector, El, BAR, INSPECTOR, INSPECTOR_NARROW, MAX_CONTENT, SETTINGS_NAV, SIDEBAR,
-    SIDEBAR_COMPACT,
-};
+use super::super::{halo, App, Msg, Setup};
+use super::{widgets::*, El};
 use crate::{
     icons::{icon, Icon},
-    layers::Layers,
-    theme::{
-        alpha, bar_paint, boxed, button_paint, entry_paint, fill, pad, rail, rgb, ui_font, Btn,
-        Colors,
-    },
+    theme::{bar_paint, boxed, fill, Btn, Colors},
 };
 use iced::{
     alignment,
-    font::Weight,
-    mouse,
-    widget::{
-        button, canvas, column, container, image, mouse_area, progress_bar, row, scrollable, text,
-        text_input, Column, Row, Space,
-    },
-    Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+    widget::{container, progress_bar, row, Column, Row, Space},
+    Alignment, Length,
 };
-use sauron::{
-    cli::Tab,
-    config::{SecurityPreset, ThemeMode},
-    vault::{self, Mode},
-};
-use std::{path::Path, path::PathBuf, time::Instant};
+use sauron::vault::{self};
 
 impl App {
     pub(super) fn face_setup(&self, k: Colors, step: Setup) -> El<'_> {

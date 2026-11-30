@@ -1,36 +1,19 @@
-#![allow(unused_imports)]
-use super::super::{
-    glass, halo, qr, story, welcome, App, FaceCheck, Guide, Modal, Msg, PhoneFill, PhoneRun,
-    PhoneStep, Setup, Switch, UnlockHow, VaultPick,
-};
-use super::{
-    widgets::*, Detector, El, BAR, INSPECTOR, INSPECTOR_NARROW, MAX_CONTENT, SETTINGS_NAV, SIDEBAR,
-    SIDEBAR_COMPACT, WINDOW_RADIUS,
-};
+use super::super::{welcome, App, Msg};
+use super::{widgets::*, El, WINDOW_RADIUS};
 use crate::{
     icons::{icon, Icon},
-    layers::{clean_canvas, Layers},
-    theme::{
-        alpha, bar_paint, boxed, button_paint, entry_paint, fill, pad, rail, rgb, ui_font, Btn,
-        Colors,
-    },
+    layers::clean_canvas,
+    theme::{bar_paint, fill, pad, ui_font},
 };
 use iced::{
     alignment,
     font::Weight,
     mouse,
     widget::{
-        button, canvas, column, container, image, mouse_area, progress_bar, row, scrollable, text,
-        text_input, Column, Row, Space,
+        button, canvas, column, container, image, progress_bar, row, text, Column, Row, Space,
     },
-    Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+    Alignment, Color, Length, Point, Rectangle, Renderer, Theme,
 };
-use sauron::{
-    cli::Tab,
-    config::{SecurityPreset, ThemeMode},
-    vault::{self, Mode},
-};
-use std::{path::Path, path::PathBuf, time::Instant};
 
 impl App {
     /// The welcome screen leaving: its snapshot melts into a blurred copy
@@ -234,7 +217,7 @@ impl App {
                 .padding(pad((1. - p) * 16., 0., 0., 0.))
                 .into()
         };
-        let col = |c: (u8, u8, u8), p: f32| Color::from_rgba8(c.0, c.1, c.2, p * alpha);
+        let col = move |c: (u8, u8, u8), p: f32| Color::from_rgba8(c.0, c.1, c.2, p * alpha);
         const TEXT: (u8, u8, u8) = (245, 240, 230);
         const SUB: (u8, u8, u8) = (200, 190, 176);
         const KICK: (u8, u8, u8) = (190, 172, 150);
@@ -426,12 +409,85 @@ impl App {
             _ => {
                 let (a, b, c) = (rise(0.2, 1.1), rise(0.9, 0.9), rise(1.4, 0.9));
                 let can = c > 0.5;
+                let agreed = self.welcome.as_ref().is_some_and(|w| w.agreed);
+                // The notice: Get started waits until it is ticked.
+                let peach = (240, 217, 196);
+                let tick_box = container(if agreed {
+                    El::from(icon(Icon::Check, 12).color(Color::from_rgba8(
+                        0x22,
+                        0x21,
+                        0x1f,
+                        c * alpha,
+                    )))
+                } else {
+                    Space::new().width(12).height(12).into()
+                })
+                .width(18)
+                .height(18)
+                .align_x(alignment::Horizontal::Center)
+                .align_y(alignment::Vertical::Center)
+                .style(move |_: &Theme| container::Style {
+                    background: agreed.then(|| col(peach, c).into()),
+                    border: iced::Border {
+                        color: col(peach, if agreed { c } else { 0.55 * c }),
+                        width: 1.5,
+                        radius: 5.into(),
+                    },
+                    ..Default::default()
+                });
+                let tick = button(
+                    row![
+                        tick_box,
+                        text("I understand, and I use Sauron as it is, at my own responsibility.")
+                            .size(14)
+                            .font(ui_font(Weight::Medium))
+                            .color(col(TEXT, c)),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .padding(pad(4., 0., 0., 0.))
+                .on_press_maybe(can.then_some(Msg::WelcomeAgree))
+                .style(|_: &Theme, _| button::Style::default());
+                let notice = container(
+                    column![
+                        row![
+                            icon(Icon::AlertTriangle, 16).color(col((0xe3, 0xb4, 0x7a), c)),
+                            text("Before you start")
+                                .size(13)
+                                .font(ui_font(Weight::Semibold))
+                                .color(col(peach, c)),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                        text(
+                            "Sauron is an application with tools the community requested. Some of those tools need to be used carefully. For example, the Vault encrypts the data you choose using gocryptfs: if you lose your password, we won't be able to help you. So you are using the application on your own responsibility. If you have questions, you can ask the team or check the source code."
+                        )
+                        .size(14)
+                        .line_height(1.5)
+                        .font(sans)
+                        .color(col((0xd6, 0xcc, 0xbe), c)),
+                        tick,
+                    ]
+                    .spacing(10),
+                )
+                .padding([16, 18])
+                .max_width(620)
+                .style(move |_: &Theme| container::Style {
+                    background: Some(Color::from_rgba8(20, 19, 18, 0.55 * c * alpha).into()),
+                    border: iced::Border {
+                        color: Color::from_rgba8(240, 217, 196, 0.22 * c * alpha),
+                        width: 1.,
+                        radius: 14.into(),
+                    },
+                    ..Default::default()
+                });
                 let buttons = row![
                     intro_primary(
                         "Get started",
                         false,
-                        c * alpha,
-                        can.then_some(Msg::WelcomeDone)
+                        c * alpha * if agreed { 1. } else { 0.4 },
+                        (can && agreed).then_some(Msg::WelcomeDone)
                     ),
                     intro_ghost(
                         "Request a feature",
@@ -450,15 +506,26 @@ impl App {
                         a,
                     ),
                     container(para(
-                        "Tell us what your post should do. If the community wants it, PRAXIS Club builds it.",
+                        "Tell us about a tool you need. If the community wants it, PRAXIS will build it.",
                         18.,
                         b,
                     ))
-                    .max_width(600)
+                    .max_width(680)
                     .into(),
-                    container(line(buttons.into(), c))
-                        .padding(pad(14., 0., 0., 0.))
+                    container(line(notice.into(), c))
+                        .padding(pad(6., 0., 0., 0.))
                         .into(),
+                    container(line(buttons.into(), c))
+                        .padding(pad(6., 0., 0., 0.))
+                        .into(),
+                    text(if agreed {
+                        ""
+                    } else {
+                        "Tick the box above to get started."
+                    })
+                    .size(12)
+                    .color(col((0xa3, 0x9a, 0x8d), c))
+                    .into(),
                 ])
             }
         }

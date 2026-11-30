@@ -27,8 +27,9 @@ fn main() -> ExitCode {
         }
     }
     match &args[..] {
-        [flag, mode] if flag == "--alert" => return popup::run(mode, "OK"),
-        [flag, mode, button] if flag == "--alert" => return popup::run(mode, button),
+        [flag, mode] if flag == "--alert" => return popup::run(mode, "OK", ""),
+        [flag, mode, button] if flag == "--alert" => return popup::run(mode, button, ""),
+        [flag, mode, button, kind] if flag == "--alert" => return popup::run(mode, button, kind),
         _ => (),
     }
     match parse_cli_args(args) {
@@ -52,7 +53,7 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
     let restarting = std::env::var_os("SAURON_RESTART").is_some()
         || std::env::var_os("BEAUCOLD_RESTART").is_some()
         || initial_tab == Tab::Settings;
-    let login = std::env::var_os("SCREENGUARD_LOGIN").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let login = sauron::cli::started_at_login();
     let wait = Duration::from_secs(if restarting { 15 } else { 0 });
     match sauron::instance::claim(wait, !login) {
         Ok(sauron::instance::Start::First) => (),
@@ -104,9 +105,13 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
             Config::default()
         }
     };
+    let (win_w, win_h) = config.ui.clamped_window_size();
     let window = iced::window::Settings {
-        size: iced::Size::new(980., 640.),
-        min_size: Some(iced::Size::new(780., 520.)),
+        size: iced::Size::new(win_w, win_h),
+        min_size: Some(iced::Size::new(
+            sauron::config::MIN_WINDOW_WIDTH as f32,
+            sauron::config::MIN_WINDOW_HEIGHT as f32,
+        )),
         // Sauron draws its own macOS-style title bar.
         decorations: false,
         // See-through, so the window can have rounded corners like on macOS.

@@ -26,7 +26,9 @@ Before pushing a release to `main`:
    git push origin main
    ```
 
-CI will then run `fmt`, `clippy`, `build --release --locked`, `test --release --locked`, package and Ed25519-sign the release, upload it to Cloudflare R2, update `latest.txt`, and create a GitHub Release tagged `build-<run_number>`.
+CI will then run `fmt`, `clippy`, `build --release --locked`, `test --release --locked`, package and Ed25519-sign the release, upload it to Cloudflare R2, update `channels/stable.txt`, and create a GitHub Release tagged `build-<run_number>`.
+
+Pushing to **`dev`** does the same for the **dev channel** (`channels/dev.txt`), without a GitHub Release: testers who turned on *Settings → General → Dev builds* get it within hours. Protect the `dev` branch on GitHub (changes through pull requests, merged by maintainers only), since every push to it ships to testers. See [Update channels](#update-channels-the-bridge-and-cleanup).
 
 The work is split so the signing key is never on a machine that compiles code:
 
@@ -131,6 +133,23 @@ banner <64-char sha256> banner.png
 
 ---
 
+## Update channels, the bridge and cleanup
+
+- **Two channels.** `main` publishes to `channels/stable.txt`, `dev` to `channels/dev.txt`. Each holds `<build> <commit> <version>` for the newest build, which `builds/<commit>/RELEASE.v4` describes and signs, *including its channel*: an updater refuses a record signed for another channel. Both branches run the same workflow, so `run_number` is one counter across both.
+- **Dev versions.** Dev builds report `<version>-dev.<build>`, e.g. `0.6.7-dev.42`, and show a DEV pill in Settings. Their "What's new" lists the commit subjects since the previous dev build.
+- **Switching back.** Turning *Dev builds* off moves a copy back to stable, even though the stable build number is lower: an updater accepts an older build only after its channel was switched, never otherwise.
+- **First installs.** `channels/stable/sauron-linux-x86_64.tar.gz` and `channels/dev/sauron-linux-x86_64.tar.gz` (with `.sha256`) always hold each channel's newest download.
+- **Dev history.** `channels/dev-builds.txt` lists dev builds newest first; publishing keeps the newest 20 and deletes older dev builds unless a pointer names them.
+
+### The bridge (0.6.7-beta)
+
+Copies from before channels (Sauron up to 0.6.6-beta, BeauCold, ScreenGuard) read `latest.txt` and the old files (`RELEASE.v3`, `RELEASE.v2`, `RELEASE`, the `beaucold-`/`screenguard-` downloads). While `LEGACY_UPDATES: "true"` at the top of `publish.yml`, stable releases still publish all of these, so 0.6.7-beta reaches every old copy. It moves their folders and settings over and follows a channel from then on.
+
+**After 0.6.7-beta is out and checked:**
+
+1. Set `LEGACY_UPDATES: "false"` in the next release. `latest.txt` then stays on the bridge for good: old copies can only ever update to it, and it updates them onward through `channels/stable.txt`. Never delete the bridge's build folder or point `latest.txt` anywhere else.
+2. Run **Actions → Clean up old releases** (`cleanup.yml`). It is a dry run unless you type `DELETE` in *confirm*. It deletes every R2 build folder and every GitHub Release and `build-*` tag except the builds named by `latest.txt`, `channels/stable.txt` or `channels/dev.txt`, the newest 20 dev builds, anything you list in *keep*, and anything uploaded in the last six hours. Nothing outside `builds/` is touched.
+
 ## 5. GitHub Actions Secrets & Variables
 
 Configure these under **Settings → Secrets and variables → Actions**:
@@ -165,7 +184,7 @@ openssl pkey -in sauron-update.pem -pubout -outform DER | tail -c 32 | od -An -v
   SAURON_DIST=./dist SAURON_TEST_KEY=<64-hex-public-key> \
     cargo test --lib accepts_publish_workflow_output -- --ignored --nocapture
   ```
-- **Note on local builds:** Builds compiled without `SCREENGUARD_BUILD` (the build number) and `BEAUCOLD_UPDATE_KEY` (the public key) refuse to self-update on purpose, so a published release never overwrites your development build.
+- **Note on local builds:** Builds compiled without `SAURON_BUILD` (the build number) and `SAURON_UPDATE_KEY` (the public key) refuse to self-update on purpose, so a published release never overwrites your development build. `SAURON_CHANNEL=dev` marks a dev build and `SAURON_VERSION` overrides the version it reports.
 - **Live tests** (real gocryptfs mounts, a throwaway keyring): see the `#[ignore]` reasons in `tests/m1_vault.rs`. The keyring tests refuse to run in your normal desktop session; run them inside `dbus-run-session` with a fresh `gnome-keyring-daemon --unlock` and `SCREENGUARD_TEST_KEYRING_HOME` set to the same folder as `HOME`.
 
 ---
@@ -175,7 +194,7 @@ openssl pkey -in sauron-update.pem -pubout -outform DER | tail -c 32 | od -An -v
 Because releases are strictly ordered by monotonically increasing GitHub Actions `run_number` (`release.build > current`):
 
 - **Recommended rollback:** Revert the bad commit(s) on `main`, update `release/notes.txt`, and push to `main`. CI publishes a newer build number signed with the same key, so users who already updated receive the fix automatically.
-- **Emergency stop (before users update):** In Cloudflare R2, overwrite `latest.txt` with the previous good `<build> <commit> <version>` line (with `Cache-Control: no-store`). Users still on older builds will stop seeing the bad release immediately. *(Note: users who already upgraded to the higher build number will only move forward once a higher build number is published via `main`.)*
+- **Emergency stop (before users update):** In Cloudflare R2, overwrite the channel's pointer (`channels/stable.txt` or `channels/dev.txt`) with the previous good `<build> <commit> <version>` line (with `Cache-Control: no-store`). Users still on older builds will stop seeing the bad release immediately. *(Note: users who already upgraded to the higher build number will only move forward once a higher build number is published via `main`.)*
 
 ---
 

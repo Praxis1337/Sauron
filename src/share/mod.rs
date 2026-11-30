@@ -330,11 +330,6 @@ struct ReceiverGate {
     last_activity: Instant,
 }
 
-/// Handle returned when starting the background Share service.
-pub struct ShareHandle {
-    pub cmd_tx: mpsc::UnboundedSender<ShareCmd>,
-}
-
 const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
 const PEER_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const BEACON_INTERVAL: Duration = Duration::from_secs(2);

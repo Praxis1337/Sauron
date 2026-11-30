@@ -1,21 +1,15 @@
-#![allow(unused_imports, dead_code)]
-use super::super::{glass, App, Msg};
-use super::{
-    El, BAR, INSPECTOR, INSPECTOR_NARROW, MAX_CONTENT, SETTINGS_NAV, SIDEBAR, SIDEBAR_COMPACT,
-};
+use super::super::{glass, Msg};
+use super::El;
 use crate::{
     icons::{icon, Icon},
-    theme::{alpha, boxed, button_paint, entry_paint, fill, pad, rail, rgb, ui_font, Btn, Colors},
+    theme::{alpha, button_paint, entry_paint, fill, pad, rgb, ui_font, Btn, Colors},
 };
 use iced::{
     alignment,
     font::Weight,
     mouse,
-    widget::{
-        button, canvas, column, container, image, mouse_area, progress_bar, row, scrollable, text,
-        text_input, Column, Row, Space,
-    },
-    Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
+    widget::{button, canvas, column, container, image, row, text, text_input, Column, Row, Space},
+    Alignment, Color, Length, Point, Rectangle, Renderer, Theme,
 };
 use std::{path::Path, path::PathBuf, time::Instant};
 
@@ -451,6 +445,7 @@ pub(super) fn switch_value(c: &sauron::config::Config, id: &str) -> Option<bool>
         "Vnc" => c.watch_vnc,
         "Ssh" => c.watch_ssh,
         "GitHubSsh" => c.allow_github_ssh,
+        "CrcTelemetry" => c.allow_crc_telemetry,
         "Rdp" => c.watch_rdp,
         "Tools" => c.watch_tools,
         "Processes" => c.watch_processes,
@@ -679,3 +674,52 @@ pub(super) type VaultBrowserSpec = (
     bool,
     Option<u64>,
 );
+
+/// A small turning arc, for "working on it" next to a label.
+pub(super) fn spinner<'a>(color: Color, size: f32, t: f32) -> El<'a> {
+    crate::layers::clean_canvas(
+        canvas::Canvas::new(Spinner { color, t })
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size)),
+    )
+}
+
+struct Spinner {
+    color: Color,
+    t: f32,
+}
+
+impl canvas::Program<Msg> for Spinner {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        use std::f32::consts::TAU;
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let r = bounds.width.min(bounds.height) / 2. - 1.5;
+        let center = Point::new(bounds.width / 2., bounds.height / 2.);
+        let start = (self.t * 1.1).fract() * TAU;
+        let arc = canvas::Path::new(|b| {
+            b.arc(canvas::path::Arc {
+                center,
+                radius: r,
+                start_angle: iced::Radians(start),
+                end_angle: iced::Radians(start + TAU * 0.72),
+            });
+        });
+        frame.stroke(
+            &arc,
+            canvas::Stroke::default()
+                .with_color(self.color)
+                .with_width(1.8)
+                .with_line_cap(canvas::LineCap::Round),
+        );
+        vec![frame.into_geometry()]
+    }
+}

@@ -19,6 +19,15 @@ pub enum CliAction {
 
 /// The name this program answers `--version` with.
 ///
+/// Whether Sauron was started by the login entry (`SAURON_LOGIN=1`, or
+/// `SCREENGUARD_LOGIN=1` in entries written before the rename), to start in
+/// the background.
+pub fn started_at_login() -> bool {
+    ["SAURON_LOGIN", "SCREENGUARD_LOGIN"]
+        .iter()
+        .any(|name| std::env::var_os(name).as_deref() == Some(std::ffi::OsStr::new("1")))
+}
+
 /// Normally `sauron`. Started as `beaucold` or `screenguard` (an install that
 /// began before the rename) or as `next` (the name older updaters give a
 /// downloaded update while they test it), it answers the matching legacy name

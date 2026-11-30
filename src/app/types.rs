@@ -16,6 +16,7 @@ pub enum Switch {
     Vnc,
     Ssh,
     GitHubSsh,
+    CrcTelemetry,
     Rdp,
     Tools,
     Processes,
@@ -26,6 +27,8 @@ pub enum Switch {
     ShareAutoAccept,
     /// Start Sauron in the background at login (released builds).
     StartAtLogin,
+    /// Update to dev builds (from the `dev` branch) instead of stable ones.
+    DevBuilds,
 }
 /// The detailed log's writer, shared so messages can carry it.
 pub type LogWriter = std::sync::Arc<std::sync::Mutex<sauron::manik::Writer>>;
@@ -61,6 +64,9 @@ pub enum Msg {
     Focus(bool),
     Toggle(Switch, bool),
     Preset(SecurityPreset),
+    /// A sample alert. Settings no longer offers it; the tests use it to
+    /// send an alert through the whole pipeline.
+    #[cfg_attr(not(test), allow(dead_code))]
     Simulate,
     Close,
     Open(Mode),
@@ -87,6 +93,10 @@ pub enum Msg {
     RulePort(String),
     RuleLabel(String),
     SaveRule,
+    IgnoreHost(String),
+    IgnoreLabel(String),
+    SaveIgnoreRule,
+    DropIgnoreRule(String),
     CheckUpdates,
     /// Open the software update pop-up.
     ShowUpdates,
@@ -140,9 +150,15 @@ pub enum Msg {
     SetTheme(ThemeMode),
     /// Leave the welcome screen.
     WelcomeDone,
+    /// Open (`true`) or close the drawer that asks before leaving Dev builds.
+    ChannelAsk(bool),
+    /// Confirmed in that drawer: switch to the stable channel.
+    ChannelConfirmStable,
     /// The beta intro's next and previous steps.
     WelcomeNext,
     WelcomeBack,
+    /// Tick or untick the notice on the intro's last step.
+    WelcomeAgree,
     /// The window's snapshot, to blur the welcome screen out.
     WelcomeShot(iced::window::Screenshot),
     /// The snapshot, sharp and blurred (none if it couldn't be made).
@@ -172,12 +188,17 @@ pub enum Msg {
         peers: Vec<Peer>,
         /// Connections that ended since the last check.
         closed: Vec<Peer>,
+        /// Ignored connections (`(peer, reason)`), logged silently with no alerts.
+        ignored: Vec<(Peer, String)>,
+        /// Ignored connections that ended since the last check, logged silently.
+        ignored_closed: Vec<(Peer, String)>,
         /// x11vnc log lines about viewers and passwords.
         vnc_events: Vec<String>,
     },
     /// The alert window closed: whether to show the activity feed, or why it
     /// could not open.
-    AlertClosed(Result<bool, String>),
+    /// What was chosen, and how many of the alerts in the window were seen.
+    AlertClosed(Result<(crate::popup::Choice, usize), String>),
     /// Open the unlock sheet and start the face check straight away.
     QuickFace,
     /// Open the guided face unlock setup.
@@ -196,7 +217,10 @@ pub enum Msg {
     /// Try opening the detailed log again (the keyring was locked).
     LogRetry,
     /// Settings: show the detailed log.
+    #[allow(dead_code)]
     ShowLog,
+    /// Open the plain audit log directly in the user's text editor.
+    OpenAuditLog,
     /// Open the detailed log with face unlock instead of the password.
     LogFace,
     /// The detailed log needs encrypted folders: go and set them up.
@@ -526,12 +550,11 @@ impl AreaStats {
 }
 
 /// One line of the activity feed, kept in memory for this session. The
-/// page no longer lists it (the details belong in the detailed log), but
-/// it is kept for the tests and a future activity view.
-#[allow(dead_code)]
+/// page no longer lists it (the details belong in the detailed log); the
+/// app only uses when the newest one arrived, to animate.
 pub(crate) struct FeedItem {
-    pub(super) time: String,
+    /// What happened. Only the tests read it, to check what was recorded.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) text: String,
-    pub(super) alert: bool,
     pub(super) born: Instant,
 }

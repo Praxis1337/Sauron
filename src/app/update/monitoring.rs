@@ -1,23 +1,15 @@
-#![allow(unused_imports)]
-use super::super::{
-    check_updates, halo, notify, off_runtime, off_runtime_result, on_window, prepare_banner,
-    running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
-    PhoneStep, Setup, Switch, UnlockHow,
-};
+use super::super::{halo, notify, App, Detector, Modal, Msg};
 use iced::Task;
 use sauron::{
     cli::Tab,
-    config::ThemeMode,
     net_watch::Peer,
     procs::Sharer,
-    vault::{self, Mode, VaultOutcome},
+    vault::{self},
 };
 use std::{
     collections::BTreeSet,
-    path::PathBuf,
     time::{Duration, Instant},
 };
-use zeroize::{Zeroize, Zeroizing};
 
 impl App {
     pub(super) fn handle_monitoring(&mut self, msg: Msg) -> Task<Msg> {
@@ -67,8 +59,9 @@ impl App {
                 if !self.c.monitoring || !self.c.watch_sessions {
                     return Task::none();
                 }
-                // The log keeps the whole command; the alert a readable one.
-                self.log_split("foreign_activity", &activity.audit(), &activity.record());
+                // Keep the full command in audit.log (0600) and detailed log; alert gets the readable summary.
+                let record = activity.record();
+                self.log("foreign_activity", &record);
                 // Console (tty) activity goes to the detailed log only: the
                 // status dot turns red, with no alert or activity line.
                 let console = activity.reason == sauron::foreign::Reason::Terminal
@@ -195,6 +188,13 @@ impl App {
                     }
                 }
                 if self
+                    .ui_dirty_at
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
+                {
+                    self.ui_dirty_at = None;
+                    self.save();
+                }
+                if self
                     .flash
                     .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(3))
                 {
@@ -209,6 +209,8 @@ impl App {
                 previous,
                 peers,
                 closed,
+                ignored,
+                ignored_closed,
                 vnc_events,
             } => {
                 if !self.c.monitoring || !self.tcp_enabled() {
@@ -230,8 +232,20 @@ impl App {
                 }
                 let mut notifications = Vec::new();
                 let mut windows = Vec::new();
+                for (peer, reason) in ignored {
+                    self.log_silent(
+                        "ignored_connection",
+                        &format!("[ignored: {reason}] {}", peer.detail()),
+                    );
+                }
+                for (peer, reason) in ignored_closed {
+                    self.log_silent(
+                        "ignored_connection_closed",
+                        &format!("[ignored: {reason}] {}", peer.closed_detail()),
+                    );
+                }
                 for peer in closed {
-                    self.log("connection_closed", &format!("Closed: {}", peer.detail()));
+                    self.log("connection_closed", &peer.closed_detail());
                 }
                 for line in vnc_events {
                     // A viewer connecting is already reported with its
@@ -278,6 +292,7 @@ impl App {
                     local_ip: [127, 0, 0, 1].into(),
                     local: 5900,
                     outbound: false,
+                    state: "ESTAB",
                 };
                 self.alert(format!("Test alert · {}", peer.detail()), Detector::Vnc);
                 return self.raise(Modal::Threat(
@@ -449,14 +464,28 @@ impl App {
                 }
             }
             Msg::AlertClosed(result) => {
-                let shown = self.alert.take();
+                // The alert on show, then those sent to wait behind it.
+                let mut held: Vec<Modal> = self
+                    .alert
+                    .take()
+                    .into_iter()
+                    .chain(self.alert_sent.drain(..))
+                    .collect();
                 let mut commands = Vec::new();
                 match result {
-                    Ok(show) => {
+                    Ok((choice, seen)) => {
+                        // Any the window closed before reaching wait their turn again.
+                        let unseen = held.split_off(seen.min(held.len()));
+                        for m in unseen.into_iter().rev() {
+                            self.pending.push_front(m);
+                        }
+                        if choice == crate::popup::Choice::DismissAll {
+                            self.pending.clear();
+                        }
                         if self.pending.is_empty() {
                             self.unseen = 0;
                         }
-                        if show {
+                        if choice == crate::popup::Choice::Activity {
                             self.tab = Tab::Monitor;
                             self.tab_changed = Instant::now();
                             self.focused = true;
@@ -468,7 +497,7 @@ impl App {
                         // access): show this and later alerts inside Sauron.
                         self.alert_window_failed = true;
                         self.log("alert_window_failed", &error);
-                        if let Some(m) = shown {
+                        for m in held.into_iter().rev() {
                             self.pending.push_front(m);
                         }
                     }

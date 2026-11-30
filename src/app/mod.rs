@@ -97,6 +97,8 @@ pub struct App {
     focused: bool,
     rule_port: String,
     rule_label: String,
+    ignore_host: String,
+    ignore_label: String,
     feed: VecDeque<FeedItem>,
     /// Alerts waiting for the alert window (or the in-app sheet).
     pending: VecDeque<Modal>,
@@ -104,6 +106,10 @@ pub struct App {
     alert: Option<Modal>,
     /// The alert window can't open here, so alerts use the in-app sheet.
     alert_window_failed: bool,
+    /// Writes later alerts to the open alert window.
+    alert_feed: crate::popup::Feed,
+    /// Alerts sent to the open window, waiting behind `alert`.
+    alert_sent: VecDeque<Modal>,
     modal: Option<Modal>,
     opened: Instant,
     pass: Zeroizing<String>,
@@ -125,6 +131,15 @@ pub struct App {
     /// Checking for an update: only further checks and installs wait, so a
     /// slow network never holds up locking, unlocking or quitting.
     update_checking: bool,
+    /// When the last update check finished, for "checked 4 min ago".
+    update_checked_at: Option<Instant>,
+    /// When the Updates row's status last changed, so the new line rises in.
+    update_anim_at: Instant,
+    /// Why the last manual check or install failed, shown in the Updates row.
+    update_failed: Option<String>,
+    /// The "leave Dev?" drawer under the channel switch: open or closing,
+    /// and since when (it slides open and shut).
+    channel_ask: Option<(bool, Instant)>,
     update_release: Option<sauron::updates::Release>,
     /// Decoded hero banner image for `update_release`, cached with rounded top corners.
     update_banner: Option<iced::widget::image::Handle>,
@@ -206,6 +221,8 @@ pub struct App {
     last_title_press: Option<Instant>,
     traffic_hover: bool,
     window_size: Size,
+    /// When UX state (`Config::ui`, e.g. window size) was last modified and awaits debounced save.
+    ui_dirty_at: Option<Instant>,
     /// What the person typed to confirm erasing the vault.
     erase_confirm: String,
     /// There was no room for a backup: encrypting again needs a typed DELETE.
@@ -271,11 +288,19 @@ impl App {
             .unwrap_or_else(|e| e);
         let share = update::share::ShareState::new(&p.home_dir, &c);
         let logtime = update::logtime::LogTimeState::new(&p.data_dir, c.week_start);
-        let show_welcome = !cfg!(test) && !c.beta_intro_seen;
+        // The intro once; and its last step alone for anyone who saw the intro
+        // before it asked them to accept the notice.
+        let notice_only = c.beta_intro_revision >= sauron::config::BETA_INTRO_REVISION;
+        let show_welcome = !cfg!(test) && (!notice_only || !c.notice_accepted);
+        let (win_w, win_h) = c.ui.clamped_window_size();
         let mut app = Self {
             update_status: String::new(),
             update_busy: false,
             update_checking: false,
+            update_checked_at: None,
+            update_anim_at: Instant::now(),
+            update_failed: None,
+            channel_ask: None,
             update_release: None,
             update_banner: None,
             update_prompt: false,
@@ -334,10 +359,14 @@ impl App {
             focused: true,
             rule_port: String::new(),
             rule_label: String::new(),
+            ignore_host: String::new(),
+            ignore_label: String::new(),
             feed: VecDeque::new(),
             pending: VecDeque::new(),
             alert: None,
             alert_window_failed: false,
+            alert_feed: Default::default(),
+            alert_sent: VecDeque::new(),
             opened: Instant::now(),
             pass: Zeroizing::default(),
             again: Zeroizing::default(),
@@ -353,7 +382,13 @@ impl App {
             review: [0; 3],
             // Shown once on first launch (not in tests), then remembered in
             // settings.ini.
-            welcome: show_welcome.then(welcome::Welcome::new),
+            welcome: show_welcome.then(|| {
+                if notice_only {
+                    welcome::Welcome::notice_only()
+                } else {
+                    welcome::Welcome::new()
+                }
+            }),
             areas: Default::default(),
             update_stage: Default::default(),
             last_check: None,
@@ -366,7 +401,8 @@ impl App {
             segment_moved: None,
             last_title_press: None,
             traffic_hover: false,
-            window_size: Size::new(980., 640.),
+            window_size: Size::new(win_w, win_h),
+            ui_dirty_at: None,
             erase_confirm: String::new(),
             no_backup_asked: false,
             backup_reminded: None,
@@ -393,15 +429,13 @@ impl App {
             app.error = e.clone();
             app.notice = e.clone();
         }
-        let startup = if std::env::var_os("SCREENGUARD_LOGIN").as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-            && app.modal.is_none()
-        {
-            app.focused = false;
-            hide_window()
-        } else {
-            Task::none()
-        };
+        let startup =
+            if sauron::cli::started_at_login() && app.modal.is_none() && app.welcome.is_none() {
+                app.focused = false;
+                hide_window()
+            } else {
+                Task::none()
+            };
         let check = Task::perform(async {}, |_| Msg::AutoCheckUpdates);
         let remind = Task::perform(async {}, |_| Msg::BackupReminder);
         app.sync_launchers();

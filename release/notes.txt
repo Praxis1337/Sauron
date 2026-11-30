@@ -1,11 +1,6 @@
-# User-facing "What's new" lines for Sauron 0.6.6-beta: redesigned Log time page & smoother window resizing.
+# User-facing "What's new" lines for Sauron 0.6.7-beta: update channels and dev builds.
 # Blank lines and "#" comments are ignored; see MAINTAINERS.md for details.
 
-- Welcome to the beta: a short step-by-step intro to Sauron, the community behind it and its four tools, shown once
-- Redesigned Log time: Today, This week and the month each get a card, and Today shows how far you are from your daily average
-- Clearer week chart: bars share one baseline with a dashed average line, days Sauron missed show as "off", and Week starts is a small dropdown
-- Hover a day in the week chart to see its time in use, time locked and how it compares to your average
-- Today's timeline zooms to your session or shows the full day, marks the current time, and lists your in-use and locked totals
-- Smooth motion: the week chart morphs when you change the week start and the timeline slides between Session and Full day
-- Runs in the background: closing the window keeps Sauron working, it starts when you log in, and it shows up in your app list and dock. Settings → General → Turn off stops it
-- Smoother window resizing: dragging the corner no longer lags behind your mouse
+- Dev builds: turn on Settings → General → Dev builds to get new features first, straight from the dev branch. Turn it off to go back to the latest stable release
+- Updates now follow a release channel, signed for that channel, so a dev build can never arrive as a stable update
+- Copies of Sauron, BeauCold and ScreenGuard from before this release all update here first, keeping their encrypted folders, face unlock and settings

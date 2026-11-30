@@ -81,18 +81,20 @@ fn config_paths_from_home() {
 }
 
 #[test]
-fn config_load_missing_returns_normal_defaults() {
+fn config_load_missing_returns_relaxed_defaults() {
     let tmp = TestDir::new("cfg_missing");
     let paths = AppPaths::from_home(tmp.path().to_path_buf());
 
     let cfg = Config::load(&paths).expect("load missing config");
-    assert_eq!(cfg.preset, SecurityPreset::Normal);
+    // Relaxed is the default preset since the audit system (72fbc7f).
+    assert_eq!(cfg.preset, SecurityPreset::Relaxed);
     assert_eq!(cfg.theme, ThemeMode::System);
     assert!(cfg.watch_vnc);
     // SSH and RDP are watched from the start, like every connection.
     assert!(cfg.watch_ssh);
     assert!(cfg.watch_rdp);
-    assert!(cfg.auto_alert_modal);
+    // Relaxed: everything is watched, but alerts don't open pop-up windows.
+    assert!(!cfg.auto_alert_modal);
     assert!(cfg.encrypt_dirs.is_empty());
     assert!(!paths.config_dir.exists());
     assert!(!paths.settings_file.exists());
@@ -221,7 +223,7 @@ fn config_refuses_symlinks_on_dir_and_file() {
 #[test]
 fn config_presets_and_sync_from_toggles() {
     let mut cfg = Config::default();
-    assert_eq!(cfg.preset, SecurityPreset::Normal);
+    assert_eq!(cfg.preset, SecurityPreset::Relaxed);
 
     cfg.apply_preset(SecurityPreset::Relaxed);
     assert!(cfg.watch_vnc && cfg.watch_ssh && cfg.watch_rdp);
@@ -729,9 +731,9 @@ encrypt_dirs=/tmp/keep_one;/tmp/keep_two
     assert_eq!(cfg2.theme, ThemeMode::Light);
     assert!(cfg2.watch_vnc);
     assert!(cfg2.watch_ssh);
-    // RDP is on by default too, so these settings are Normal's.
+    // RDP is on by default too; the preset keeps its default, Relaxed.
     assert!(cfg2.watch_rdp);
-    assert_eq!(cfg2.preset, SecurityPreset::Normal);
+    assert_eq!(cfg2.preset, SecurityPreset::Relaxed);
     assert_eq!(
         cfg2.encrypt_dirs,
         vec![

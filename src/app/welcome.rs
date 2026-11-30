@@ -19,6 +19,8 @@ pub struct Welcome {
     pub step: u8,
     pub prev: Option<u8>,
     pub step_at: Instant,
+    /// The notice on the last step is ticked; Get started waits for it.
+    pub agreed: bool,
 }
 
 /// The beta intro's steps: 0 beta, 1 community, 2–5 the four tools, 6 the
@@ -26,6 +28,15 @@ pub struct Welcome {
 pub const LAST_STEP: u8 = 6;
 
 impl Welcome {
+    /// Opened straight on the last step: for someone who saw the intro
+    /// before it had the notice, which they still need to accept once.
+    pub fn notice_only() -> Self {
+        Self {
+            step: LAST_STEP,
+            ..Self::new()
+        }
+    }
+
     /// Move to `step`, so the one on screen fades out and the new one in.
     pub fn go(&mut self, step: u8) {
         let step = step.min(LAST_STEP);
@@ -47,6 +58,7 @@ impl Welcome {
             step: 0,
             prev: None,
             step_at: Instant::now(),
+            agreed: false,
         }
     }
 }

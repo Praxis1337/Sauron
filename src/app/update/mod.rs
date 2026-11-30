@@ -39,10 +39,32 @@ impl App {
                     w.go(w.step.saturating_sub(1));
                 }
             }
+            Msg::WelcomeAgree => {
+                if let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) {
+                    w.agreed = !w.agreed;
+                }
+            }
             Msg::WelcomeDone => {
-                if !self.c.welcome_seen || !self.c.beta_intro_seen {
+                // Skip and Esc lead to the last step: its notice has to be
+                // ticked before the intro closes.
+                let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) else {
+                    return Task::none();
+                };
+                if w.step < welcome::LAST_STEP {
+                    w.go(welcome::LAST_STEP);
+                    return Task::none();
+                }
+                if !w.agreed {
+                    return Task::none();
+                }
+                let revision = sauron::config::BETA_INTRO_REVISION;
+                if !self.c.welcome_seen
+                    || self.c.beta_intro_revision < revision
+                    || !self.c.notice_accepted
+                {
                     self.c.welcome_seen = true;
-                    self.c.beta_intro_seen = true;
+                    self.c.beta_intro_revision = self.c.beta_intro_revision.max(revision);
+                    self.c.notice_accepted = true;
                     self.save();
                 }
                 if let Some(w) = self.welcome.as_mut() {
@@ -90,10 +112,16 @@ impl App {
             // only Settings → General → Turn off Sauron stops it.
             Msg::Background => {
                 self.focused = false;
+                if self.ui_dirty_at.take().is_some() {
+                    self.save();
+                }
                 return super::hide_window();
             }
             Msg::Quit => {
                 if !self.update_busy && !self.busy {
+                    if self.ui_dirty_at.take().is_some() {
+                        self.save();
+                    }
                     if let Some(h) = &self.logtime.shutdown {
                         h.flush_checkpoint();
                     }
@@ -199,7 +227,12 @@ impl App {
                     iced::window::drag_resize(id, iced::window::Direction::SouthEast)
                 });
             }
-            Msg::Resized(size) => self.window_size = size,
+            Msg::Resized(size) => {
+                self.window_size = size;
+                if self.c.ui.set_window_size(size.width, size.height) {
+                    self.ui_dirty_at = Some(Instant::now());
+                }
+            }
             Msg::Status(area) => self.open(Modal::Status(area)),
             Msg::ShowDiscord => self.open(Modal::Discord),
             Msg::CopyDiscordLink => {
@@ -207,6 +240,8 @@ impl App {
                 return iced::clipboard::write(super::DISCORD_INVITE.to_owned());
             }
             Msg::CheckUpdates
+            | Msg::ChannelAsk(..)
+            | Msg::ChannelConfirmStable
             | Msg::ShowUpdates
             | Msg::AutoCheckUpdates
             | Msg::UpdatesChecked(..)
@@ -221,6 +256,10 @@ impl App {
             | Msg::GocryptfsChecked(..)
             | Msg::SaveRule
             | Msg::DropRule(..)
+            | Msg::IgnoreHost(..)
+            | Msg::IgnoreLabel(..)
+            | Msg::SaveIgnoreRule
+            | Msg::DropIgnoreRule(..)
             | Msg::Toggle(..)
             | Msg::Preset(..)
             | Msg::StatusSettings
@@ -312,6 +351,7 @@ impl App {
             Msg::LogOpened(..)
             | Msg::LogRetry
             | Msg::ShowLog
+            | Msg::OpenAuditLog
             | Msg::ClearLogAsk
             | Msg::ClearLogCancel
             | Msg::ClearLog

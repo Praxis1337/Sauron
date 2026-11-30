@@ -1,22 +1,8 @@
-#![allow(unused_imports)]
-use super::super::{
-    check_updates, halo, notify, off_runtime, off_runtime_result, on_window, prepare_banner,
-    running_browsers, system_theme, App, Detector, FaceCheck, Guide, Modal, Msg, PhoneFill,
-    PhoneStep, Setup, Switch, UnlockHow,
-};
+use super::super::{off_runtime_result, App, Guide, Modal, Msg, PhoneFill, PhoneStep, UnlockHow};
 use iced::Task;
-use sauron::{
-    cli::Tab,
-    config::ThemeMode,
-    procs::Sharer,
-    vault::{self, Mode, VaultOutcome},
-};
-use std::{
-    collections::BTreeSet,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
-use zeroize::{Zeroize, Zeroizing};
+use sauron::vault::{self, Mode};
+use std::time::Instant;
+use zeroize::Zeroize;
 
 impl App {
     pub(super) fn handle_phone(&mut self, msg: Msg) -> Task<Msg> {
