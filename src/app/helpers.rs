@@ -100,6 +100,14 @@ impl App {
     pub(super) fn log(&mut self, event: &str, detail: &str) {
         self.log_split(event, detail, detail);
     }
+    /// Log an ignored/routine event to both `audit.log` and the detailed log
+    /// without incrementing `log_unread` or surfacing any alert/indicator.
+    pub(super) fn log_silent(&mut self, event: &str, detail: &str) {
+        if let Err(e) = self.audit.log_event(event, detail) {
+            self.notice = format!("Audit log: {e}");
+        }
+        self.record_at_inner(event, detail, chrono::Local::now(), false);
+    }
     /// Log with a shorter text for the plain audit log (`audit`) than for
     /// the encrypted detailed log (`detail`), for details such as other
     /// people's commands that must stay out of plain files.
@@ -119,7 +127,18 @@ impl App {
         detail: &str,
         when: chrono::DateTime<chrono::Local>,
     ) {
-        self.log_unread = self.log_unread.saturating_add(1);
+        self.record_at_inner(kind, detail, when, true);
+    }
+    fn record_at_inner(
+        &mut self,
+        kind: &str,
+        detail: &str,
+        when: chrono::DateTime<chrono::Local>,
+        mark_unread: bool,
+    ) {
+        if mark_unread {
+            self.log_unread = self.log_unread.saturating_add(1);
+        }
         let Some(writer) = &self.detailed_log else {
             if self.log_queue.len() < 1000 {
                 self.log_queue
@@ -480,32 +499,33 @@ impl App {
     pub(super) fn alert_text(&self, m: &Modal) -> Option<(String, String)> {
         Some(match m {
             Modal::Threat(peer, time) => {
-                let endpoint = if peer.remote == 0 {
-                    format!("{} (server log)", peer.ip)
-                } else {
-                    std::net::SocketAddr::new(peer.ip, peer.remote).to_string()
-                };
                 let title = if peer.remote == 0 {
-                    "A VNC viewer connected"
+                    format!("{} viewer connected", peer.protocol)
                 } else if peer.outbound {
-                    "Your screen may be sent to someone"
+                    format!("Outbound {} connection", peer.protocol)
                 } else {
-                    "Someone connected to your computer"
+                    format!("Inbound {} connection", peer.protocol)
                 };
-                let rule = if peer.remote != 0 {
+                let rule = if peer.remote != 0 && !peer.outbound {
                     self.c.custom_ports.get(&peer.local).cloned()
                 } else {
                     None
                 }
                 .unwrap_or_else(|| peer.protocol.into());
-                let port = if peer.remote == 0 {
-                    String::new()
+                let endpoints = if peer.remote == 0 {
+                    format!("remote={} (x11vnc log)", peer.ip)
                 } else {
-                    format!(" · local port {}", peer.local)
+                    let local = std::net::SocketAddr::new(peer.local_ip, peer.local);
+                    let remote = std::net::SocketAddr::new(peer.ip, peer.remote);
+                    format!("local={local}\nremote={remote} · state={}", peer.state)
                 };
                 (
-                    title.into(),
-                    format!("{rule} · {endpoint}{port}\nDetected {time}"),
+                    title,
+                    format!(
+                        "{rule} · {} ({})\n{endpoints}\nDetected {time}",
+                        peer.direction(),
+                        peer.transport(),
+                    ),
                 )
             }
             Modal::Session(detail) => ("Someone signed in remotely".into(), detail.clone()),

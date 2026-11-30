@@ -16,6 +16,7 @@ pub enum Switch {
     Vnc,
     Ssh,
     GitHubSsh,
+    CrcTelemetry,
     Rdp,
     Tools,
     Processes,
@@ -87,6 +88,10 @@ pub enum Msg {
     RulePort(String),
     RuleLabel(String),
     SaveRule,
+    IgnoreHost(String),
+    IgnoreLabel(String),
+    SaveIgnoreRule,
+    DropIgnoreRule(String),
     CheckUpdates,
     /// Open the software update pop-up.
     ShowUpdates,
@@ -172,6 +177,10 @@ pub enum Msg {
         peers: Vec<Peer>,
         /// Connections that ended since the last check.
         closed: Vec<Peer>,
+        /// Ignored connections (`(peer, reason)`), logged silently with no alerts.
+        ignored: Vec<(Peer, String)>,
+        /// Ignored connections that ended since the last check, logged silently.
+        ignored_closed: Vec<(Peer, String)>,
         /// x11vnc log lines about viewers and passwords.
         vnc_events: Vec<String>,
     },
@@ -196,7 +205,10 @@ pub enum Msg {
     /// Try opening the detailed log again (the keyring was locked).
     LogRetry,
     /// Settings: show the detailed log.
+    #[allow(dead_code)]
     ShowLog,
+    /// Open the plain audit log directly in the user's text editor.
+    OpenAuditLog,
     /// Open the detailed log with face unlock instead of the password.
     LogFace,
     /// The detailed log needs encrypted folders: go and set them up.

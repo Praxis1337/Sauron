@@ -5,7 +5,10 @@ mod tests;
 mod types;
 
 pub use paths::AppPaths;
-pub use types::{Accent, SecurityPreset, ThemeMode, DEFAULT_VNC_LOG};
+pub use types::{
+    Accent, SecurityPreset, ThemeMode, UiPrefs, DEFAULT_VNC_LOG, DEFAULT_WINDOW_HEIGHT,
+    DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+};
 
 use std::fmt;
 use std::fs::{self, OpenOptions, Permissions};
@@ -33,6 +36,11 @@ pub struct Config {
     pub watch_ssh: bool,
     /// Ignore outbound SSH connections to GitHub (port 22) when pushing or pulling repos.
     pub allow_github_ssh: bool,
+    /// Ignore routine 42-CRC telemetry connections (10.23.1.31:1337) while keeping them in logs.
+    pub allow_crc_telemetry: bool,
+    /// Ignored remote IP addresses or CIDR subnets (`"10.23.1.3"` or `"10.23.1.0/24"` -> label).
+    /// Matching connections are logged silently without popups or notifications.
+    pub ignored_hosts: std::collections::BTreeMap<String, String>,
     pub watch_rdp: bool,
     /// Classroom and remote-support tools (Veyon, Epoptes, NoMachine, TeamViewer, AnyDesk, RustDesk).
     pub watch_tools: bool,
@@ -73,6 +81,8 @@ pub struct Config {
     pub week_start: u8,
     /// The Log time first-time setup & limitations popup was shown once.
     pub logtime_setup_seen: bool,
+    /// Saved UX / window layout preferences (window size, etc.).
+    pub ui: UiPrefs,
     pub encrypt_dirs: Vec<PathBuf>,
 }
 
@@ -90,7 +100,9 @@ impl Default for Config {
             custom_ports: Default::default(),
             watch_vnc: true,
             watch_ssh: true,
-            allow_github_ssh: true,
+            allow_github_ssh: false,
+            allow_crc_telemetry: false,
+            ignored_hosts: Default::default(),
             watch_rdp: true,
             watch_tools: true,
             watch_processes: true,
@@ -109,6 +121,7 @@ impl Default for Config {
             share_encrypt_vault: false,
             week_start: 0,
             logtime_setup_seen: false,
+            ui: UiPrefs::default(),
             encrypt_dirs: Vec::new(),
         }
     }
@@ -326,6 +339,8 @@ impl Config {
         let mut settings_version: u32 = 1;
         let mut parsed_watch_ssh: Option<bool> = None;
         let mut parsed_allow_github_ssh: Option<bool> = None;
+        let mut parsed_allow_crc_telemetry: Option<bool> = None;
+        let mut ignored_hosts = std::collections::BTreeMap::new();
         let mut parsed_watch_rdp: Option<bool> = None;
         let mut parsed_auto_alert_modal: Option<bool> = None;
         let mut parsed_watch_tools: Option<bool> = None;
@@ -343,6 +358,8 @@ impl Config {
         let mut parsed_share_encrypt_vault: Option<bool> = None;
         let mut parsed_week_start: Option<u8> = None;
         let mut parsed_logtime_setup_seen: Option<bool> = None;
+        let mut parsed_window_width: Option<u32> = None;
+        let mut parsed_window_height: Option<u32> = None;
         let mut parsed_vnc_log: Option<PathBuf> = None;
         let mut parsed_encrypt_dirs: Option<Vec<PathBuf>> = None;
 
@@ -450,6 +467,46 @@ impl Config {
                     }
                     Err(err) => return Err(err),
                 },
+                "allow_crc_telemetry" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_allow_crc_telemetry = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default allow_crc_telemetry"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "ignore_rule" => {
+                    let rule = std::str::from_utf8(val_bytes)
+                        .ok()
+                        .map(str::trim)
+                        .and_then(|s| match s.split_once(' ') {
+                            Some((target, label)) => {
+                                let norm = Self::normalize_ignore_target(target)?;
+                                let lbl = label.trim();
+                                if Self::valid_port_label(lbl) {
+                                    Some((norm, lbl.to_string()))
+                                } else {
+                                    None
+                                }
+                            }
+                            None => {
+                                let norm = Self::normalize_ignore_target(s)?;
+                                Some((norm.clone(), norm))
+                            }
+                        });
+                    if let Some((target, label)) = rule {
+                        ignored_hosts.insert(target, label);
+                    } else {
+                        let err = ConfigError::Parse {
+                            line: line_num,
+                            message: "invalid ignore rule".into(),
+                        };
+                        if lenient {
+                            warnings.push(err.to_string());
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                }
                 "watch_rdp" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_watch_rdp = Some(v),
                     Err(err) if lenient => warnings.push(format!("{err}; using default watch_rdp")),
@@ -560,6 +617,44 @@ impl Config {
                     }
                     Err(err) => return Err(err),
                 },
+                "window_width" => {
+                    if let Some(v) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(|s| s.parse::<u32>().ok())
+                    {
+                        if v > 0 {
+                            parsed_window_width = Some(v);
+                        }
+                    } else if lenient {
+                        warnings.push(format!(
+                            "line {line_num}: invalid window_width; using default"
+                        ));
+                    } else {
+                        return Err(ConfigError::Parse {
+                            line: line_num,
+                            message: "invalid window_width".into(),
+                        });
+                    }
+                }
+                "window_height" => {
+                    if let Some(v) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(|s| s.parse::<u32>().ok())
+                    {
+                        if v > 0 {
+                            parsed_window_height = Some(v);
+                        }
+                    } else if lenient {
+                        warnings.push(format!(
+                            "line {line_num}: invalid window_height; using default"
+                        ));
+                    } else {
+                        return Err(ConfigError::Parse {
+                            line: line_num,
+                            message: "invalid window_height".into(),
+                        });
+                    }
+                }
                 "watch_processes" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_watch_processes = Some(v),
                     Err(err) if lenient => {
@@ -641,6 +736,10 @@ impl Config {
         if let Some(v) = parsed_allow_github_ssh {
             cfg.allow_github_ssh = v;
         }
+        if let Some(v) = parsed_allow_crc_telemetry {
+            cfg.allow_crc_telemetry = v;
+        }
+        cfg.ignored_hosts = ignored_hosts;
         if let Some(v) = parsed_watch_rdp.filter(|_| !preset_decides) {
             cfg.watch_rdp = v;
         }
@@ -692,6 +791,15 @@ impl Config {
         if let Some(v) = parsed_logtime_setup_seen {
             cfg.logtime_setup_seen = v;
         }
+        if let Some(w) = parsed_window_width {
+            cfg.ui.window_width = w;
+        }
+        if let Some(h) = parsed_window_height {
+            cfg.ui.window_height = h;
+        }
+        let (cw, ch) = cfg.ui.clamped_window_size();
+        cfg.ui.window_width = cw as u32;
+        cfg.ui.window_height = ch as u32;
         if let Some(v) = parsed_vnc_log {
             cfg.vnc_log = v;
         }
@@ -721,6 +829,87 @@ impl Config {
 
     pub fn valid_port_label(label: &str) -> bool {
         !label.trim().is_empty() && label.len() <= 128 && !label.chars().any(char::is_control)
+    }
+
+    /// Parse an IP address (`10.23.1.3`) or CIDR subnet (`10.23.1.0/24`).
+    pub fn parse_ip_or_cidr(s: &str) -> Option<(std::net::IpAddr, u8)> {
+        let s = s.trim();
+        if s.is_empty() || s.len() > 64 || s.chars().any(char::is_control) {
+            return None;
+        }
+        if let Some((addr_str, prefix_str)) = s.split_once('/') {
+            let ip: std::net::IpAddr = addr_str.trim().parse().ok()?;
+            let prefix: u8 = prefix_str.trim().parse().ok()?;
+            let max = match ip {
+                std::net::IpAddr::V4(_) => 32,
+                std::net::IpAddr::V6(_) => 128,
+            };
+            (prefix <= max).then_some((ip, prefix))
+        } else {
+            let ip: std::net::IpAddr = s.parse().ok()?;
+            let prefix = match ip {
+                std::net::IpAddr::V4(_) => 32,
+                std::net::IpAddr::V6(_) => 128,
+            };
+            Some((ip, prefix))
+        }
+    }
+
+    /// Normalize a valid IP or CIDR target into its canonical string form.
+    pub fn normalize_ignore_target(s: &str) -> Option<String> {
+        let (ip, prefix) = Self::parse_ip_or_cidr(s)?;
+        match ip {
+            std::net::IpAddr::V4(v4) if prefix == 32 => Some(v4.to_string()),
+            std::net::IpAddr::V4(v4) => Some(format!("{v4}/{prefix}")),
+            std::net::IpAddr::V6(v6) if prefix == 128 => Some(v6.to_string()),
+            std::net::IpAddr::V6(v6) => Some(format!("{v6}/{prefix}")),
+        }
+    }
+
+    /// True if `ip` matches an IP or CIDR target string (handles IPv4-mapped IPv6).
+    pub fn ip_matches_target(ip: std::net::IpAddr, target: &str) -> bool {
+        let Some((net, prefix)) = Self::parse_ip_or_cidr(target) else {
+            return false;
+        };
+        let norm = |addr: std::net::IpAddr| match addr {
+            std::net::IpAddr::V4(v4) => std::net::IpAddr::V4(v4),
+            std::net::IpAddr::V6(v6) => v6
+                .to_ipv4_mapped()
+                .map(std::net::IpAddr::V4)
+                .unwrap_or(std::net::IpAddr::V6(v6)),
+        };
+        match (norm(ip), norm(net)) {
+            (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) => {
+                if prefix == 0 {
+                    true
+                } else {
+                    let mask = u32::MAX << (32 - prefix);
+                    (u32::from(a) & mask) == (u32::from(b) & mask)
+                }
+            }
+            (std::net::IpAddr::V6(a), std::net::IpAddr::V6(b)) => {
+                if prefix == 0 {
+                    true
+                } else {
+                    let mask = u128::MAX << (128 - prefix);
+                    (u128::from(a) & mask) == (u128::from(b) & mask)
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Return the ignore rule label if `ip` matches any entry in `ignored_hosts`.
+    pub fn matching_ignore_label(&self, ip: std::net::IpAddr) -> Option<String> {
+        self.ignored_hosts.iter().find_map(|(target, label)| {
+            Self::ip_matches_target(ip, target).then(|| {
+                if label.trim().is_empty() {
+                    target.clone()
+                } else {
+                    label.clone()
+                }
+            })
+        })
     }
 
     /// Parse a weekday name or index (`0` = Mon .. `6` = Sun).
@@ -770,6 +959,24 @@ impl Config {
         out.extend_from_slice(format!("watch_vnc={}\n", self.watch_vnc).as_bytes());
         out.extend_from_slice(format!("watch_ssh={}\n", self.watch_ssh).as_bytes());
         out.extend_from_slice(format!("allow_github_ssh={}\n", self.allow_github_ssh).as_bytes());
+        out.extend_from_slice(
+            format!("allow_crc_telemetry={}\n", self.allow_crc_telemetry).as_bytes(),
+        );
+        for (target, label) in &self.ignored_hosts {
+            let Some(norm) = Self::normalize_ignore_target(target) else {
+                return Err(ConfigError::Parse {
+                    line: 0,
+                    message: "invalid ignore rule".into(),
+                });
+            };
+            if !Self::valid_port_label(label) {
+                return Err(ConfigError::Parse {
+                    line: 0,
+                    message: "invalid ignore rule".into(),
+                });
+            }
+            out.extend_from_slice(format!("ignore_rule={norm} {label}\n").as_bytes());
+        }
         out.extend_from_slice(format!("watch_rdp={}\n", self.watch_rdp).as_bytes());
         out.extend_from_slice(format!("watch_tools={}\n", self.watch_tools).as_bytes());
         out.extend_from_slice(format!("watch_processes={}\n", self.watch_processes).as_bytes());
@@ -804,6 +1011,9 @@ impl Config {
         out.extend_from_slice(
             format!("logtime_setup_seen={}\n", self.logtime_setup_seen).as_bytes(),
         );
+        let (win_w, win_h) = self.ui.clamped_window_size();
+        out.extend_from_slice(format!("window_width={}\n", win_w as u32).as_bytes());
+        out.extend_from_slice(format!("window_height={}\n", win_h as u32).as_bytes());
         let log = self
             .vnc_log
             .to_str()

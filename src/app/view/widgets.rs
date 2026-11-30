@@ -451,6 +451,7 @@ pub(super) fn switch_value(c: &sauron::config::Config, id: &str) -> Option<bool>
         "Vnc" => c.watch_vnc,
         "Ssh" => c.watch_ssh,
         "GitHubSsh" => c.allow_github_ssh,
+        "CrcTelemetry" => c.allow_crc_telemetry,
         "Rdp" => c.watch_rdp,
         "Tools" => c.watch_tools,
         "Processes" => c.watch_processes,

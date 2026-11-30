@@ -1438,3 +1438,101 @@ fn share_manual_lookup_banner_clears_on_discovery_or_timeout_error() {
 
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn ignored_connections_log_silently_without_popups_notifications_or_badges() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-ignore-silent-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Settings));
+
+    // Add a custom school server IP via the Settings ignore form.
+    let _ = app.update(Msg::IgnoreHost("10.23.1.3".into()));
+    let _ = app.update(Msg::IgnoreLabel("School SSH".into()));
+    let _ = app.update(Msg::SaveIgnoreRule);
+    assert_eq!(
+        app.c.ignored_hosts.get("10.23.1.3").map(String::as_str),
+        Some("School SSH")
+    );
+    assert_eq!(
+        Config::load(&paths)
+            .unwrap()
+            .ignored_hosts
+            .get("10.23.1.3")
+            .map(String::as_str),
+        Some("School SSH")
+    );
+
+    let ignored_peer = sauron::net_watch::Peer {
+        protocol: "SSH",
+        ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 23, 1, 3)),
+        remote: 41538,
+        local_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 12, 8, 2)),
+        local: 22,
+        outbound: false,
+        state: "ESTAB",
+    };
+
+    let unread_before = app.log_unread;
+    let _ = app.update(Msg::Network {
+        previous: [false, false],
+        peers: Vec::new(),
+        closed: Vec::new(),
+        ignored: vec![(ignored_peer.clone(), "School SSH".into())],
+        ignored_closed: vec![(ignored_peer, "School SSH".into())],
+        vnc_events: Vec::new(),
+    });
+
+    // Zero popups, zero alerts, zero review counts, zero unread dot increment!
+    assert_eq!(app.unseen, 0);
+    assert_eq!(app.review, [0, 0, 0]);
+    assert!(app.alert.is_none());
+    assert!(app.modal.is_none());
+    assert!(app.pending.is_empty());
+    assert_eq!(app.log_unread, unread_before);
+
+    // Both open and close were written to audit.log with full protocol/direction/state info.
+    let audit_txt = std::fs::read_to_string(&paths.audit_log).unwrap();
+    assert!(audit_txt.contains("ignored_connection: [ignored: School SSH] SSH INBOUND (TCP)"));
+    assert!(audit_txt.contains("local=10.12.8.2:22 remote=10.23.1.3:41538 state=ESTAB"));
+    assert!(audit_txt
+        .contains("ignored_connection_closed: [ignored: School SSH] CLOSED SSH INBOUND (TCP)"));
+
+    // Removing the rule updates Config cleanly.
+    let _ = app.update(Msg::DropIgnoreRule("10.23.1.3".into()));
+    assert!(!app.c.ignored_hosts.contains_key("10.23.1.3"));
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn resized_window_size_persists_on_background_and_restores_on_start() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-ui-size-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Home));
+
+    let _ = app.update(Msg::Resized(iced::Size::new(1280., 820.)));
+    assert_eq!(app.c.ui.window_width, 1280);
+    assert_eq!(app.c.ui.window_height, 820);
+    assert!(app.ui_dirty_at.is_some());
+
+    // Closing to background flushes the pending UX save immediately.
+    let _ = app.update(Msg::Background);
+    assert!(app.ui_dirty_at.is_none());
+
+    let loaded = Config::load(&paths).unwrap();
+    assert_eq!(loaded.ui.window_width, 1280);
+    assert_eq!(loaded.ui.window_height, 820);
+
+    let (restored, _) = App::new((paths, loaded, Tab::Home));
+    assert_eq!(restored.window_size, iced::Size::new(1280., 820.));
+
+    std::fs::remove_dir_all(home).unwrap();
+}

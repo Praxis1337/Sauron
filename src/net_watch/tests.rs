@@ -113,16 +113,28 @@ fn unit_peer_detail_shows_direction() {
         local_ip: [10, 0, 0, 5].into(),
         local: 40000,
         outbound: true,
+        state: "ESTAB",
     };
-    assert_eq!(peer.detail(), "Epoptes :40000 -> 192.0.2.9:789 (outgoing)");
+    assert_eq!(
+        peer.detail(),
+        "Epoptes OUTBOUND (TCP) · local=10.0.0.5:40000 remote=192.0.2.9:789 state=ESTAB"
+    );
     let inbound_peer = Peer {
         protocol: "VNC",
         remote: 51000,
         local: 5900,
         outbound: false,
+        state: "SYN-RECV",
         ..peer
     };
-    assert_eq!(inbound_peer.detail(), "VNC 192.0.2.9:51000 -> :5900");
+    assert_eq!(
+        inbound_peer.detail(),
+        "VNC INBOUND (TCP) · local=10.0.0.5:5900 remote=192.0.2.9:51000 state=SYN-RECV"
+    );
+    assert_eq!(
+        inbound_peer.closed_detail(),
+        "CLOSED VNC INBOUND (TCP) · local=10.0.0.5:5900 remote=192.0.2.9:51000"
+    );
 }
 
 #[test]
@@ -145,7 +157,10 @@ fn unit_reports_like_the_shell_monitor() {
     fs::write(&tcp, format!("{header}{}\n", rows.join("\n"))).unwrap();
     fs::write(&tcp6, header).unwrap();
     fs::write(&log, "old line before Sauron started: viewer\n").unwrap();
-    let cfg = Config::default();
+    let cfg = Config {
+        allow_crc_telemetry: true,
+        ..Config::default()
+    };
     let mut watch = Watch::default();
     let t0 = Instant::now();
     let found = watch.poll_paths(&cfg, &tcp, &tcp6, &log, t0);
@@ -191,7 +206,10 @@ fn unit_not_found_resets_log_state_and_partial_buffer() {
     fs::write(&tcp6, "sl  local_address rem_address   st\n").unwrap();
     fs::write(&log, "").unwrap();
 
-    let cfg = Config::default();
+    let cfg = Config {
+        allow_crc_telemetry: true,
+        ..Config::default()
+    };
     let mut watch = Watch::default();
     let t0 = Instant::now();
     assert!(watch.poll_paths(&cfg, &tcp, &tcp6, &log, t0).is_empty());
@@ -247,9 +265,19 @@ fn unit_github_ssh_skips_only_outbound_github_when_allowed() {
     fs::write(&log, "").unwrap();
 
     let t0 = Instant::now();
+    // By default, nothing is ignored: every GitHub outbound SSH connection alerts too.
+    let mut strict = Watch::default();
+    let cfg_warn = Config::default();
+    assert!(!cfg_warn.allow_github_ssh);
+    let all = strict.poll_paths(&cfg_warn, &tcp, &tcp6, &log, t0);
+    assert_eq!(all.len(), 5);
+
+    // When explicitly enabled, outbound GitHub SSH is ignored while inbound still alerts.
     let mut allowed = Watch::default();
-    let cfg_allow = Config::default();
-    assert!(cfg_allow.allow_github_ssh);
+    let cfg_allow = Config {
+        allow_github_ssh: true,
+        ..Config::default()
+    };
     let found = allowed.poll_paths(&cfg_allow, &tcp, &tcp6, &log, t0);
     let mut summary: Vec<(IpAddr, bool)> = found.iter().map(|p| (p.ip, p.outbound)).collect();
     summary.sort();
@@ -260,15 +288,6 @@ fn unit_github_ssh_skips_only_outbound_github_when_allowed() {
             (IpAddr::V4(Ipv4Addr::new(140, 82, 121, 4)), false),
         ]
     );
-
-    // When disabled, every GitHub outbound SSH connection alerts too.
-    let mut strict = Watch::default();
-    let cfg_warn = Config {
-        allow_github_ssh: false,
-        ..Config::default()
-    };
-    let all = strict.poll_paths(&cfg_warn, &tcp, &tcp6, &log, t0);
-    assert_eq!(all.len(), 5);
 }
 
 #[test]
@@ -314,4 +333,57 @@ fn unit_github_dns_cache_rejects_private_ips_and_respects_ttl() {
         Ipv6Addr::new(0x2a0a, 0xa440, 0, 1, 0, 0, 0, 1).into()
     ));
     assert!(!is_github_git_ip(lan_ip));
+}
+
+#[test]
+fn unit_ignored_connections_are_captured_for_silent_logging_without_alerting() {
+    let tmp = UnitTempDir::new("ignored");
+    let (tcp, tcp6, log) = (
+        tmp.path.join("tcp"),
+        tmp.path.join("tcp6"),
+        tmp.path.join("log"),
+    );
+    let header = "sl  local_address rem_address   st\n";
+    let rows = [
+        // 10.23.1.3 inbound SSH (matches custom school server rule)
+        "0: 0500000A:0016 0301170A:C738 01",
+        // 10.23.1.31 inbound 42-CRC telemetry (built-in toggle)
+        "1: 0500000A:0539 1F01170A:D000 01",
+        // 140.82.121.4 outbound SSH to GitHub (built-in toggle)
+        "2: 0500000A:C739 0479528C:0016 01",
+        // 10.23.1.99 inbound SSH (NOT ignored -> must alert!)
+        "3: 0500000A:0016 6301170A:C740 01",
+    ];
+    fs::write(&tcp, format!("{header}{}\n", rows.join("\n"))).unwrap();
+    fs::write(&tcp6, header).unwrap();
+    fs::write(&log, "").unwrap();
+
+    let mut cfg = Config {
+        allow_github_ssh: true,
+        allow_crc_telemetry: true,
+        ..Config::default()
+    };
+    cfg.ignored_hosts
+        .insert("10.23.1.3".into(), "School SSH".into());
+
+    let mut watch = Watch::default();
+    let t0 = Instant::now();
+    let alerted = watch.poll_paths(&cfg, &tcp, &tcp6, &log, t0);
+    assert_eq!(alerted.len(), 1);
+    assert_eq!(alerted[0].ip, IpAddr::V4(Ipv4Addr::new(10, 23, 1, 99)));
+    assert_eq!(alerted[0].state, "ESTAB");
+
+    // All three ignored connections are recorded in `watch.ignored`, never in `alerted`.
+    assert_eq!(watch.ignored.len(), 3);
+    let reasons: BTreeSet<String> = watch.ignored.iter().map(|(_, r)| r.clone()).collect();
+    assert!(reasons.contains("School SSH"));
+    assert!(reasons.contains("42-CRC telemetry"));
+    assert!(reasons.contains("GitHub SSH"));
+
+    // When ignored sockets close, they surface in `watch.ignored_closed` only.
+    fs::write(&tcp, header).unwrap();
+    let alerted2 = watch.poll_paths(&cfg, &tcp, &tcp6, &log, t0 + Duration::from_secs(1));
+    assert!(alerted2.is_empty());
+    assert_eq!(watch.closed.len(), 1);
+    assert_eq!(watch.ignored_closed.len(), 3);
 }

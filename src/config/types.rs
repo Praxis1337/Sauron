@@ -1,4 +1,60 @@
 pub const DEFAULT_VNC_LOG: &str = "/var/log/x11vnc.log";
+pub const DEFAULT_WINDOW_WIDTH: u32 = 980;
+pub const DEFAULT_WINDOW_HEIGHT: u32 = 640;
+pub const MIN_WINDOW_WIDTH: u32 = 780;
+pub const MIN_WINDOW_HEIGHT: u32 = 520;
+pub const MAX_WINDOW_WIDTH: u32 = 7680;
+pub const MAX_WINDOW_HEIGHT: u32 = 4320;
+
+/// Saved user-experience / window layout state (`settings.ini`), kept grouped
+/// so future UX preferences (last tab, panel layout, etc.) live in one place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiPrefs {
+    pub window_width: u32,
+    pub window_height: u32,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self {
+            window_width: DEFAULT_WINDOW_WIDTH,
+            window_height: DEFAULT_WINDOW_HEIGHT,
+        }
+    }
+}
+
+impl UiPrefs {
+    pub fn clamped_window_size(&self) -> (f32, f32) {
+        let w = if self.window_width == 0 {
+            DEFAULT_WINDOW_WIDTH
+        } else {
+            self.window_width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH)
+        };
+        let h = if self.window_height == 0 {
+            DEFAULT_WINDOW_HEIGHT
+        } else {
+            self.window_height
+                .clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT)
+        };
+        (w as f32, h as f32)
+    }
+
+    /// Update stored window dimensions from a live resize event; returns `true`
+    /// if the clamped integer size actually changed.
+    pub fn set_window_size(&mut self, width: f32, height: f32) -> bool {
+        if !width.is_finite() || !height.is_finite() {
+            return false;
+        }
+        let w = (width.round() as u32).clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
+        let h = (height.round() as u32).clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
+        if self.window_width == w && self.window_height == h {
+            return false;
+        }
+        self.window_width = w;
+        self.window_height = h;
+        true
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeMode {

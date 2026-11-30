@@ -104,9 +104,13 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
             Config::default()
         }
     };
+    let (win_w, win_h) = config.ui.clamped_window_size();
     let window = iced::window::Settings {
-        size: iced::Size::new(980., 640.),
-        min_size: Some(iced::Size::new(780., 520.)),
+        size: iced::Size::new(win_w, win_h),
+        min_size: Some(iced::Size::new(
+            sauron::config::MIN_WINDOW_WIDTH as f32,
+            sauron::config::MIN_WINDOW_HEIGHT as f32,
+        )),
         // Sauron draws its own macOS-style title bar.
         decorations: false,
         // See-through, so the window can have rounded corners like on macOS.

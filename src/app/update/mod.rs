@@ -90,10 +90,16 @@ impl App {
             // only Settings → General → Turn off Sauron stops it.
             Msg::Background => {
                 self.focused = false;
+                if self.ui_dirty_at.take().is_some() {
+                    self.save();
+                }
                 return super::hide_window();
             }
             Msg::Quit => {
                 if !self.update_busy && !self.busy {
+                    if self.ui_dirty_at.take().is_some() {
+                        self.save();
+                    }
                     if let Some(h) = &self.logtime.shutdown {
                         h.flush_checkpoint();
                     }
@@ -199,7 +205,12 @@ impl App {
                     iced::window::drag_resize(id, iced::window::Direction::SouthEast)
                 });
             }
-            Msg::Resized(size) => self.window_size = size,
+            Msg::Resized(size) => {
+                self.window_size = size;
+                if self.c.ui.set_window_size(size.width, size.height) {
+                    self.ui_dirty_at = Some(Instant::now());
+                }
+            }
             Msg::Status(area) => self.open(Modal::Status(area)),
             Msg::ShowDiscord => self.open(Modal::Discord),
             Msg::CopyDiscordLink => {
@@ -221,6 +232,10 @@ impl App {
             | Msg::GocryptfsChecked(..)
             | Msg::SaveRule
             | Msg::DropRule(..)
+            | Msg::IgnoreHost(..)
+            | Msg::IgnoreLabel(..)
+            | Msg::SaveIgnoreRule
+            | Msg::DropIgnoreRule(..)
             | Msg::Toggle(..)
             | Msg::Preset(..)
             | Msg::StatusSettings
@@ -312,6 +327,7 @@ impl App {
             Msg::LogOpened(..)
             | Msg::LogRetry
             | Msg::ShowLog
+            | Msg::OpenAuditLog
             | Msg::ClearLogAsk
             | Msg::ClearLogCancel
             | Msg::ClearLog

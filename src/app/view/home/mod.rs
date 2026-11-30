@@ -219,7 +219,14 @@ impl App {
                     "Resume checks",
                     Some(Msg::Toggle(Switch::Monitoring, true)),
                 )
-            });
+            })
+            .push(btn(
+                k,
+                Btn::Push,
+                Some(Icon::List),
+                "Audit log",
+                Some(Msg::OpenAuditLog),
+            ));
         let checked = match self.last_check.map(|t| t.elapsed().as_secs()) {
             Some(s) if s < 5 => "Last checked just now".to_string(),
             Some(s) => format!("Last checked {s}s ago"),

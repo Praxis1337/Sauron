@@ -63,6 +63,31 @@ impl App {
                 self.log_report = None;
                 self.open(Modal::DetailedLog);
             }
+            Msg::OpenAuditLog => {
+                let path = self.p.audit_log.clone();
+                if !path.exists() {
+                    let _ = self
+                        .audit
+                        .log_event("audit_log_opened", "Audit log created.");
+                }
+                return Task::perform(
+                    off_runtime_result("audit log", move || {
+                        let status = sauron::tools::command("xdg-open")
+                            .arg(&path)
+                            .status()
+                            .map_err(|e| format!("Couldn't open a text editor: {e}"))?;
+                        if status.success() {
+                            Ok(())
+                        } else {
+                            Err(format!(
+                                "Couldn't open a text editor. The audit log is at {}.",
+                                path.display()
+                            ))
+                        }
+                    }),
+                    Msg::BackupOpened,
+                );
+            }
             Msg::ClearLogAsk => {
                 if self.log_report.is_some() && matches!(self.modal, Some(Modal::DetailedLog)) {
                     self.log_confirm_clear = true;

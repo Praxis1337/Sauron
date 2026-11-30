@@ -20,27 +20,127 @@ const PAIRING_WINDOW: Duration = Duration::from_secs(1);
 const MAX_LOG_CHUNK: u64 = 65_536;
 const MAX_PARTIAL_LEN: usize = 65_536;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug)]
 pub struct Peer {
     pub protocol: &'static str,
     pub ip: IpAddr,
     pub remote: u16,
     pub local_ip: IpAddr,
     pub local: u16,
-    /// True when this machine opened the connection (reverse VNC, remote-support tools).
+    /// True when this machine opened the connection (reverse VNC, outbound SSH, remote-support tools).
     pub outbound: bool,
+    /// Kernel TCP socket state (`"ESTAB"`, `"SYN-SENT"`, `"TIME-WAIT"`, etc.) or `"LOG"` for x11vnc log events.
+    pub state: &'static str,
 }
 
 impl Peer {
-    pub fn detail(&self) -> String {
-        let remote = std::net::SocketAddr::new(self.ip, self.remote);
-        if self.remote == 0 {
-            format!("{}  {}  (x11vnc log)", self.protocol, self.ip)
-        } else if self.outbound {
-            format!("{} :{} -> {} (outgoing)", self.protocol, self.local, remote)
+    fn identity(&self) -> (&'static str, IpAddr, u16, IpAddr, u16, bool) {
+        (
+            self.protocol,
+            self.ip,
+            self.remote,
+            self.local_ip,
+            self.local,
+            self.outbound,
+        )
+    }
+
+    pub fn direction(&self) -> &'static str {
+        if self.outbound {
+            "OUTBOUND"
         } else {
-            format!("{} {} -> :{}", self.protocol, remote, self.local)
+            "INBOUND"
         }
+    }
+
+    pub fn transport(&self) -> &'static str {
+        if self.remote == 0 {
+            "x11vnc"
+        } else {
+            "TCP"
+        }
+    }
+
+    pub fn detail(&self) -> String {
+        if self.remote == 0 {
+            format!(
+                "{} {} ({}) · remote={} state={}",
+                self.protocol,
+                self.direction(),
+                self.transport(),
+                self.ip,
+                self.state
+            )
+        } else {
+            let local = std::net::SocketAddr::new(self.local_ip, self.local);
+            let remote = std::net::SocketAddr::new(self.ip, self.remote);
+            format!(
+                "{} {} ({}) · local={local} remote={remote} state={}",
+                self.protocol,
+                self.direction(),
+                self.transport(),
+                self.state
+            )
+        }
+    }
+
+    pub fn closed_detail(&self) -> String {
+        if self.remote == 0 {
+            format!(
+                "CLOSED {} {} ({}) · remote={}",
+                self.protocol,
+                self.direction(),
+                self.transport(),
+                self.ip
+            )
+        } else {
+            let local = std::net::SocketAddr::new(self.local_ip, self.local);
+            let remote = std::net::SocketAddr::new(self.ip, self.remote);
+            format!(
+                "CLOSED {} {} ({}) · local={local} remote={remote}",
+                self.protocol,
+                self.direction(),
+                self.transport()
+            )
+        }
+    }
+}
+
+impl PartialEq for Peer {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+
+impl Eq for Peer {}
+
+impl PartialOrd for Peer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Peer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.identity().cmp(&other.identity())
+    }
+}
+
+/// Decode Linux `/proc/net/tcp{,6}` hex socket state into a human-readable name.
+pub fn tcp_state_name(hex: &str) -> &'static str {
+    match hex {
+        "01" => "ESTAB",
+        "02" => "SYN-SENT",
+        "03" => "SYN-RECV",
+        "04" => "FIN-WAIT-1",
+        "05" => "FIN-WAIT-2",
+        "06" => "TIME-WAIT",
+        "07" => "CLOSE",
+        "08" => "CLOSE-WAIT",
+        "09" => "LAST-ACK",
+        "0A" => "LISTEN",
+        "0B" => "CLOSING",
+        _ => "UNKNOWN",
     }
 }
 
@@ -187,6 +287,8 @@ fn pop_valid(map: &mut BTreeMap<IpAddr, VecDeque<Instant>>, ip: IpAddr, now: Ins
 pub struct Watch {
     seen: BTreeSet<Peer>,
     tables: [BTreeSet<Peer>; 2],
+    ignored_seen: BTreeMap<Peer, String>,
+    ignored_tables: [BTreeMap<Peer, String>; 2],
     pub unavailable: [bool; 2],
     github: GitHubCache,
     unpaired_sockets: BTreeMap<IpAddr, VecDeque<Instant>>,
@@ -196,6 +298,10 @@ pub struct Watch {
     partial: String,
     /// Connections seen before and gone since the last poll.
     pub closed: Vec<Peer>,
+    /// Newly seen ignored connections (`(peer, reason)`), logged silently with no alerts.
+    pub ignored: Vec<(Peer, String)>,
+    /// Ignored connections that closed since the last poll, logged silently.
+    pub ignored_closed: Vec<(Peer, String)>,
     /// New x11vnc log lines about viewers and passwords since the last poll.
     pub vnc_events: Vec<String>,
 }
@@ -233,23 +339,26 @@ impl Watch {
         resolve_dns: bool,
     ) -> Vec<Peer> {
         let mut current_sockets = BTreeSet::new();
+        let mut current_ignored = BTreeMap::new();
         for (index, path) in [tcp, tcp6].into_iter().enumerate() {
             let table = &mut self.tables[index];
+            let ignored_table = &mut self.ignored_tables[index];
             if let Ok(data) = fs::read_to_string(path) {
                 self.unavailable[index] = false;
                 table.clear();
+                ignored_table.clear();
                 for line in data.lines().skip(1) {
                     let mut f = line.split_whitespace().skip(1);
                     // Every state but listening (0A): a connection that has
                     // just ended (TIME_WAIT) still shows who it was with.
-                    let (Some((local_ip, local)), Some((ip, remote)), Some(state)) = (
+                    let (Some((local_ip, local)), Some((ip, remote)), Some(state_hex)) = (
                         f.next().and_then(endpoint),
                         f.next().and_then(endpoint),
                         f.next(),
                     ) else {
                         continue;
                     };
-                    if state == "0A" || ip.is_unspecified() {
+                    if state_hex == "0A" || ip.is_unspecified() {
                         continue;
                     }
                     let (protocol, outbound) = match (inbound(c, local), outbound(c, remote)) {
@@ -257,33 +366,53 @@ impl Watch {
                         (None, Some(name)) => (name, true),
                         (None, None) => continue,
                     };
-                    if protocol == "42-CRC" && ip == CRC_TELEMETRY {
-                        continue;
-                    }
-                    if c.allow_github_ssh
-                        && protocol == "SSH"
-                        && outbound
-                        && self.github.matches(ip, now, resolve_dns)
-                    {
-                        continue;
-                    }
-                    table.insert(Peer {
+                    let peer = Peer {
                         protocol,
                         ip,
                         remote,
                         local_ip,
                         local,
                         outbound,
-                    });
+                        state: tcp_state_name(state_hex),
+                    };
+                    let ignore_reason =
+                        if c.allow_crc_telemetry && protocol == "42-CRC" && ip == CRC_TELEMETRY {
+                            Some("42-CRC telemetry".to_string())
+                        } else if c.allow_github_ssh
+                            && protocol == "SSH"
+                            && outbound
+                            && self.github.matches(ip, now, resolve_dns)
+                        {
+                            Some("GitHub SSH".to_string())
+                        } else {
+                            c.matching_ignore_label(ip)
+                        };
+                    if let Some(reason) = ignore_reason {
+                        ignored_table.insert(peer, reason);
+                    } else {
+                        table.insert(peer);
+                    }
                 }
             } else {
                 self.unavailable[index] = true;
             }
             current_sockets.extend(table.iter().cloned());
+            current_ignored.extend(ignored_table.iter().map(|(p, r)| (p.clone(), r.clone())));
         }
 
         let new_sockets: Vec<Peer> = current_sockets.difference(&self.seen).cloned().collect();
         self.closed = self.seen.difference(&current_sockets).cloned().collect();
+        self.ignored = current_ignored
+            .iter()
+            .filter(|(p, _)| !self.ignored_seen.contains_key(*p))
+            .map(|(p, r)| (p.clone(), r.clone()))
+            .collect();
+        self.ignored_closed = self
+            .ignored_seen
+            .iter()
+            .filter(|(p, _)| !current_ignored.contains_key(*p))
+            .map(|(p, r)| (p.clone(), r.clone()))
+            .collect();
         self.vnc_events.clear();
         let mut log_ips = Vec::new();
 
@@ -377,13 +506,19 @@ impl Watch {
                 local_ip: unspecified_for(ip),
                 local: 5900,
                 outbound: false,
+                state: "LOG",
             };
+            if let Some(reason) = c.matching_ignore_label(ip) {
+                self.ignored.push((peer, reason));
+                continue;
+            }
             self.unpaired_logs.entry(ip).or_default().push_back(now);
             events.push(peer);
         }
 
         self.started = true;
         self.seen = current_sockets;
+        self.ignored_seen = current_ignored;
         events
     }
 }

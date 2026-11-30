@@ -97,6 +97,8 @@ pub struct App {
     focused: bool,
     rule_port: String,
     rule_label: String,
+    ignore_host: String,
+    ignore_label: String,
     feed: VecDeque<FeedItem>,
     /// Alerts waiting for the alert window (or the in-app sheet).
     pending: VecDeque<Modal>,
@@ -206,6 +208,8 @@ pub struct App {
     last_title_press: Option<Instant>,
     traffic_hover: bool,
     window_size: Size,
+    /// When UX state (`Config::ui`, e.g. window size) was last modified and awaits debounced save.
+    ui_dirty_at: Option<Instant>,
     /// What the person typed to confirm erasing the vault.
     erase_confirm: String,
     /// There was no room for a backup: encrypting again needs a typed DELETE.
@@ -272,6 +276,7 @@ impl App {
         let share = update::share::ShareState::new(&p.home_dir, &c);
         let logtime = update::logtime::LogTimeState::new(&p.data_dir, c.week_start);
         let show_welcome = !cfg!(test) && !c.beta_intro_seen;
+        let (win_w, win_h) = c.ui.clamped_window_size();
         let mut app = Self {
             update_status: String::new(),
             update_busy: false,
@@ -334,6 +339,8 @@ impl App {
             focused: true,
             rule_port: String::new(),
             rule_label: String::new(),
+            ignore_host: String::new(),
+            ignore_label: String::new(),
             feed: VecDeque::new(),
             pending: VecDeque::new(),
             alert: None,
@@ -366,7 +373,8 @@ impl App {
             segment_moved: None,
             last_title_press: None,
             traffic_hover: false,
-            window_size: Size::new(980., 640.),
+            window_size: Size::new(win_w, win_h),
+            ui_dirty_at: None,
             erase_confirm: String::new(),
             no_backup_asked: false,
             backup_reminded: None,

@@ -195,6 +195,13 @@ impl App {
                     }
                 }
                 if self
+                    .ui_dirty_at
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
+                {
+                    self.ui_dirty_at = None;
+                    self.save();
+                }
+                if self
                     .flash
                     .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(3))
                 {
@@ -209,6 +216,8 @@ impl App {
                 previous,
                 peers,
                 closed,
+                ignored,
+                ignored_closed,
                 vnc_events,
             } => {
                 if !self.c.monitoring || !self.tcp_enabled() {
@@ -230,8 +239,20 @@ impl App {
                 }
                 let mut notifications = Vec::new();
                 let mut windows = Vec::new();
+                for (peer, reason) in ignored {
+                    self.log_silent(
+                        "ignored_connection",
+                        &format!("[ignored: {reason}] {}", peer.detail()),
+                    );
+                }
+                for (peer, reason) in ignored_closed {
+                    self.log_silent(
+                        "ignored_connection_closed",
+                        &format!("[ignored: {reason}] {}", peer.closed_detail()),
+                    );
+                }
                 for peer in closed {
-                    self.log("connection_closed", &format!("Closed: {}", peer.detail()));
+                    self.log("connection_closed", &peer.closed_detail());
                 }
                 for line in vnc_events {
                     // A viewer connecting is already reported with its
@@ -278,6 +299,7 @@ impl App {
                     local_ip: [127, 0, 0, 1].into(),
                     local: 5900,
                     outbound: false,
+                    state: "ESTAB",
                 };
                 self.alert(format!("Test alert · {}", peer.detail()), Detector::Vnc);
                 return self.raise(Modal::Threat(

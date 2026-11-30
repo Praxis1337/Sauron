@@ -85,14 +85,6 @@ impl App {
                 ),
                 setting(
                     k,
-                    "Allow GitHub SSH",
-                    Some("Ignore outgoing port 22 to GitHub (git push/pull).".into()),
-                    switch(k, self.c.allow_github_ssh, 18, self.flip("GitHubSsh"), |v| {
-                        Msg::Toggle(Switch::GitHubSsh, v)
-                    }),
-                ),
-                setting(
-                    k,
                     "Camera and microphone alerts",
                     Some("Warn when the camera or microphone turns on, even if its light stays off. You can leave it running.".into()),
                     switch(k, self.c.device_alerts, 18, self.flip("Devices"), |v| {
@@ -112,6 +104,72 @@ impl App {
                     }),
                 ),
             ];
+
+        let mut ignore_rows: Vec<El> = vec![
+            setting(
+                k,
+                "GitHub SSH",
+                Some("Keep outgoing SSH to GitHub in logs without popups or notifications.".into()),
+                switch(
+                    k,
+                    self.c.allow_github_ssh,
+                    18,
+                    self.flip("GitHubSsh"),
+                    |v| Msg::Toggle(Switch::GitHubSsh, v),
+                ),
+            ),
+            setting(
+                k,
+                "42-CRC telemetry (10.23.1.31)",
+                Some(
+                    "Keep routine school telemetry in logs without popups or notifications.".into(),
+                ),
+                switch(
+                    k,
+                    self.c.allow_crc_telemetry,
+                    18,
+                    self.flip("CrcTelemetry"),
+                    |v| Msg::Toggle(Switch::CrcTelemetry, v),
+                ),
+            ),
+        ];
+        for (target, name) in &self.c.ignored_hosts {
+            ignore_rows.push(setting(
+                k,
+                target,
+                Some(format!("{name} · logged silently")),
+                btn(
+                    k,
+                    Btn::Plain,
+                    Some(Icon::X),
+                    "",
+                    Some(Msg::DropIgnoreRule(target.clone())),
+                )
+                .padding([2, 4])
+                .into(),
+            ));
+        }
+        ignore_rows.push(
+            row![
+                field(k, "IP or subnet (e.g. 10.23.1.3)", &self.ignore_host)
+                    .on_input(Msg::IgnoreHost)
+                    .on_submit(Msg::SaveIgnoreRule),
+                field(k, "Label (e.g. School server)", &self.ignore_label)
+                    .on_input(Msg::IgnoreLabel)
+                    .on_submit(Msg::SaveIgnoreRule),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::Plus),
+                    "Ignore",
+                    Some(Msg::SaveIgnoreRule)
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .padding([8, 12])
+            .into(),
+        );
 
         let mut port_rows: Vec<El> = Vec::new();
         for (port, name) in &self.c.custom_ports {
@@ -348,14 +406,14 @@ impl App {
                 ),
                 setting(
                     k,
-                    "Detailed log",
-                    Some("Everything Sauron noticed, in detail. Needs your folder password.".into()),
+                    "Audit log",
+                    Some("Plain log of all monitored connections (including ignored ones) and alerts.".into()),
                     btn(
                         k,
                         Btn::Push,
                         Some(Icon::List),
                         "Open…",
-                        Some(Msg::ShowLog),
+                        Some(Msg::OpenAuditLog),
                     )
                     .into(),
                 ),
@@ -652,6 +710,7 @@ impl App {
                     vec![
                         ("Security level", level),
                         ("Detectors", detectors),
+                        ("Ignored connections", ignore_rows),
                         ("Custom TCP ports", port_rows),
                         ("Alerts", watching),
                     ],

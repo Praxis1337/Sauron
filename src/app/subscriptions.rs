@@ -271,6 +271,8 @@ fn network_watch(
         config.watch_vnc,
         config.watch_ssh,
         config.allow_github_ssh,
+        config.allow_crc_telemetry,
+        config.ignored_hosts.clone(),
         config.watch_rdp,
         config.watch_tools,
         config.custom_ports.clone(),
@@ -290,22 +292,43 @@ fn network_watch(
                             let previous = watch.unavailable;
                             let peers = watch.poll(&config);
                             let closed = std::mem::take(&mut watch.closed);
+                            let ignored = std::mem::take(&mut watch.ignored);
+                            let ignored_closed = std::mem::take(&mut watch.ignored_closed);
                             let vnc_events = std::mem::take(&mut watch.vnc_events);
                             (previous != watch.unavailable
                                 || !peers.is_empty()
                                 || !closed.is_empty()
+                                || !ignored.is_empty()
+                                || !ignored_closed.is_empty()
                                 || !vnc_events.is_empty())
-                            .then_some((previous, peers, closed, vnc_events))
+                            .then_some((
+                                previous,
+                                peers,
+                                closed,
+                                ignored,
+                                ignored_closed,
+                                vnc_events,
+                            ))
                         })
                         .await
                         .ok()
                         .flatten();
-                        if let Some((previous, peers, closed, vnc_events)) = found {
+                        if let Some((
+                            previous,
+                            peers,
+                            closed,
+                            ignored,
+                            ignored_closed,
+                            vnc_events,
+                        )) = found
+                        {
                             return Some((
                                 Msg::Network {
                                     previous,
                                     peers,
                                     closed,
+                                    ignored,
+                                    ignored_closed,
                                     vnc_events,
                                 },
                                 (),

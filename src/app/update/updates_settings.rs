@@ -110,6 +110,8 @@ impl App {
             }
             Msg::RulePort(v) => self.rule_port = v,
             Msg::RuleLabel(v) => self.rule_label = v,
+            Msg::IgnoreHost(v) => self.ignore_host = v,
+            Msg::IgnoreLabel(v) => self.ignore_label = v,
             Msg::InstallGocryptfs => {
                 if self.installing_helper || self.update_busy {
                     return Task::none();
@@ -292,6 +294,34 @@ impl App {
                 self.c.custom_ports.remove(&port);
                 self.save();
             }
+            Msg::SaveIgnoreRule => {
+                if let Some(target) =
+                    sauron::config::Config::normalize_ignore_target(&self.ignore_host)
+                {
+                    let lbl = self.ignore_label.trim();
+                    let label = if lbl.is_empty() {
+                        target.clone()
+                    } else if sauron::config::Config::valid_port_label(lbl) {
+                        lbl.to_string()
+                    } else {
+                        self.notice = "Label must be up to 128 characters on one line.".into();
+                        return Task::none();
+                    };
+                    self.c.ignored_hosts.insert(target, label);
+                    self.ignore_host.clear();
+                    self.ignore_label.clear();
+                    self.notice.clear();
+                    self.save();
+                    return Task::none();
+                }
+                self.notice =
+                    "Enter a valid IP address (e.g. 10.23.1.3) or subnet (e.g. 10.23.1.0/24)."
+                        .into();
+            }
+            Msg::DropIgnoreRule(target) => {
+                self.c.ignored_hosts.remove(&target);
+                self.save();
+            }
             Msg::Toggle(key, v) => {
                 self.flipped = Some((format!("{key:?}"), Instant::now()));
                 if matches!(key, Switch::Monitoring | Switch::Sessions) {
@@ -317,6 +347,7 @@ impl App {
                     Switch::Vnc => self.c.watch_vnc = v,
                     Switch::Ssh => self.c.watch_ssh = v,
                     Switch::GitHubSsh => self.c.allow_github_ssh = v,
+                    Switch::CrcTelemetry => self.c.allow_crc_telemetry = v,
                     Switch::Rdp => self.c.watch_rdp = v,
                     Switch::Tools => self.c.watch_tools = v,
                     Switch::Processes => self.c.watch_processes = v,
