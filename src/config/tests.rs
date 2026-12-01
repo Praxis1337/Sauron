@@ -386,3 +386,28 @@ fn old_beta_completion_replays_until_current_revision_is_saved() {
     assert_eq!(next.beta_intro_revision, BETA_INTRO_REVISION);
     assert!(next.notice_accepted);
 }
+
+#[test]
+fn unit_eye_comfort_settings_default_clamp_and_roundtrip() {
+    let mut cfg = Config::default();
+    assert!(!cfg.eye_comfort.dim_enabled);
+    assert_eq!(cfg.eye_comfort.interval_mins, 20);
+
+    cfg.eye_comfort.dim_enabled = true;
+    cfg.eye_comfort.dim_level = 45;
+    cfg.eye_comfort.tint = crate::eye_comfort::EyeTint::CoolBlue;
+    cfg.eye_comfort.tint_strength = 60;
+    cfg.eye_comfort.reminder_enabled = true;
+    cfg.eye_comfort.interval_mins = 30;
+
+    let saved = cfg.serialize_ini_bytes().unwrap();
+    let loaded = Config::parse_ini_bytes(&saved).unwrap();
+    assert_eq!(loaded.eye_comfort, cfg.eye_comfort);
+
+    // Out-of-range values clamp cleanly.
+    let raw = b"[Settings]\neye_dim_level=250\neye_tint_strength=200\neye_interval_mins=99\n";
+    let clamped = Config::parse_ini_bytes(raw).unwrap();
+    assert_eq!(clamped.eye_comfort.dim_level, 100);
+    assert_eq!(clamped.eye_comfort.tint_strength, 100);
+    assert_eq!(clamped.eye_comfort.interval_mins, 40);
+}

@@ -91,6 +91,8 @@ pub struct Config {
     pub logtime_setup_seen: bool,
     /// Saved UX / window layout preferences (window size, etc.).
     pub ui: UiPrefs,
+    /// Eyes Comfort dimming coat, color tint, and 20-20-20 reminder settings.
+    pub eye_comfort: crate::eye_comfort::EyeComfortConfig,
     pub encrypt_dirs: Vec<PathBuf>,
 }
 
@@ -132,6 +134,7 @@ impl Default for Config {
             week_start: 0,
             logtime_setup_seen: false,
             ui: UiPrefs::default(),
+            eye_comfort: crate::eye_comfort::EyeComfortConfig::default(),
             encrypt_dirs: Vec::new(),
         }
     }
@@ -373,6 +376,12 @@ impl Config {
         let mut parsed_logtime_setup_seen: Option<bool> = None;
         let mut parsed_window_width: Option<u32> = None;
         let mut parsed_window_height: Option<u32> = None;
+        let mut parsed_eye_dim_enabled: Option<bool> = None;
+        let mut parsed_eye_dim_level: Option<u8> = None;
+        let mut parsed_eye_tint: Option<crate::eye_comfort::EyeTint> = None;
+        let mut parsed_eye_tint_strength: Option<u8> = None;
+        let mut parsed_eye_reminder_enabled: Option<bool> = None;
+        let mut parsed_eye_interval_mins: Option<u16> = None;
         let mut parsed_vnc_log: Option<PathBuf> = None;
         let mut parsed_encrypt_dirs: Option<Vec<PathBuf>> = None;
 
@@ -689,6 +698,50 @@ impl Config {
                         });
                     }
                 }
+                "eye_dim_enabled" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_eye_dim_enabled = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default eye_dim_enabled"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "eye_dim_level" => {
+                    if let Some(v) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(|s| s.parse::<u8>().ok())
+                    {
+                        parsed_eye_dim_level = Some(v.min(100));
+                    }
+                }
+                "eye_tint" => {
+                    parsed_eye_tint = std::str::from_utf8(val_bytes)
+                        .ok()
+                        .and_then(crate::eye_comfort::EyeTint::from_name);
+                }
+                "eye_tint_strength" => {
+                    if let Some(v) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(|s| s.parse::<u8>().ok())
+                    {
+                        parsed_eye_tint_strength = Some(v.min(100));
+                    }
+                }
+                "eye_reminder_enabled" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_eye_reminder_enabled = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default eye_reminder_enabled"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "eye_interval_mins" => {
+                    if let Some(v) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(|s| s.parse::<u16>().ok())
+                    {
+                        parsed_eye_interval_mins =
+                            Some(crate::eye_comfort::normalize_interval(v));
+                    }
+                }
                 "watch_processes" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_watch_processes = Some(v),
                     Err(err) if lenient => {
@@ -840,6 +893,25 @@ impl Config {
         let (cw, ch) = cfg.ui.clamped_window_size();
         cfg.ui.window_width = cw as u32;
         cfg.ui.window_height = ch as u32;
+        if let Some(v) = parsed_eye_dim_enabled {
+            cfg.eye_comfort.dim_enabled = v;
+        }
+        if let Some(v) = parsed_eye_dim_level {
+            cfg.eye_comfort.dim_level = v;
+        }
+        if let Some(v) = parsed_eye_tint {
+            cfg.eye_comfort.tint = v;
+        }
+        if let Some(v) = parsed_eye_tint_strength {
+            cfg.eye_comfort.tint_strength = v;
+        }
+        if let Some(v) = parsed_eye_reminder_enabled {
+            cfg.eye_comfort.reminder_enabled = v;
+        }
+        if let Some(v) = parsed_eye_interval_mins {
+            cfg.eye_comfort.interval_mins = v;
+        }
+        cfg.eye_comfort.normalize();
         if let Some(v) = parsed_vnc_log {
             cfg.vnc_log = v;
         }
@@ -1063,6 +1135,36 @@ impl Config {
         let (win_w, win_h) = self.ui.clamped_window_size();
         out.extend_from_slice(format!("window_width={}\n", win_w as u32).as_bytes());
         out.extend_from_slice(format!("window_height={}\n", win_h as u32).as_bytes());
+        out.extend_from_slice(
+            format!("eye_dim_enabled={}\n", self.eye_comfort.dim_enabled).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!("eye_dim_level={}\n", self.eye_comfort.dim_level.min(100)).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!("eye_tint={}\n", self.eye_comfort.tint.as_ini_str()).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!(
+                "eye_tint_strength={}\n",
+                self.eye_comfort.tint_strength.min(100)
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(
+            format!(
+                "eye_reminder_enabled={}\n",
+                self.eye_comfort.reminder_enabled
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(
+            format!(
+                "eye_interval_mins={}\n",
+                crate::eye_comfort::normalize_interval(self.eye_comfort.interval_mins)
+            )
+            .as_bytes(),
+        );
         let log = self
             .vnc_log
             .to_str()

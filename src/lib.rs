@@ -7,6 +7,7 @@ pub mod cli;
 pub mod config;
 pub mod desktop;
 pub mod devices;
+pub mod eye_comfort;
 pub mod face;
 pub mod foreign;
 pub mod instance;
