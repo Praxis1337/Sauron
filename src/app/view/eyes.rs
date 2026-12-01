@@ -61,17 +61,27 @@ impl App {
             ]
             .spacing(3)
             .width(Length::Fill),
-            container(label(dim_badge, 11, if ec.dim_enabled { k.accent } else { k.tertiary }))
-                .padding([4, 10])
-                .style(fill(
-                    if ec.dim_enabled {
-                        alpha(k.accent, if k.dark { 0.16 } else { 0.12 })
-                    } else {
-                        k.track
-                    },
-                    999.,
-                )),
-            switch(k, ec.dim_enabled, 18, self.flip("eye_dim"), Msg::EyeDimToggle),
+            container(label(
+                dim_badge,
+                11,
+                if ec.dim_enabled { k.accent } else { k.tertiary }
+            ))
+            .padding([4, 10])
+            .style(fill(
+                if ec.dim_enabled {
+                    alpha(k.accent, if k.dark { 0.16 } else { 0.12 })
+                } else {
+                    k.track
+                },
+                999.,
+            )),
+            switch(
+                k,
+                ec.dim_enabled,
+                18,
+                self.flip("eye_dim"),
+                Msg::EyeDimToggle
+            ),
         ]
         .spacing(12)
         .align_y(Alignment::Center);
@@ -137,13 +147,7 @@ impl App {
             .spacing(16)
             .push(dim_header)
             .push(dim_slider_row)
-            .push(
-                column![
-                    strong("Color tint", 13, k.text),
-                    swatch_row,
-                ]
-                .spacing(8),
-            );
+            .push(column![strong("Color tint", 13, k.text), swatch_row,].spacing(8));
 
         if ec.tint != EyeTint::Neutral {
             dim_card_body = dim_card_body.push(
@@ -195,7 +199,10 @@ impl App {
                 )
                 .padding([6, 12])
                 .on_press(Msg::EyeInterval(*mins))
-                .style(button_paint(k, if active { Btn::Primary } else { Btn::Push })),
+                .style(button_paint(
+                    k,
+                    if active { Btn::Primary } else { Btn::Push },
+                )),
             );
         }
 
@@ -214,27 +221,29 @@ impl App {
         } else {
             0.0
         };
-        let bar_fill = container(
-            Space::new()
-                .width(Length::FillPortion(((progress_pct * 100.0).round() as u16).max(1)))
-                .height(6),
-        )
-        .style(fill(
-            if ec.reminder_enabled {
-                k.accent
-            } else {
-                k.track
-            },
-            999.,
-        ));
-        let rem_portion = (100u16).saturating_sub((progress_pct * 100.0).round() as u16);
-        let progress_bar = container(
-            row![bar_fill, Space::new().width(Length::FillPortion(rem_portion))]
-                .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(6)
-        .style(fill(k.track, 999.));
+        let done_portion = (progress_pct * 1000.0).round().clamp(0.0, 1000.0) as u16;
+        let rem_portion = 1000u16.saturating_sub(done_portion);
+        let progress_inner: El<'_> = if !ec.reminder_enabled || done_portion == 0 {
+            Space::new().width(Length::Fill).height(6).into()
+        } else if rem_portion == 0 {
+            container(Space::new().width(Length::Fill).height(6))
+                .width(Length::Fill)
+                .style(fill(k.accent, 999.))
+                .into()
+        } else {
+            row![
+                container(Space::new().width(Length::Fill).height(6))
+                    .width(Length::FillPortion(done_portion))
+                    .style(fill(k.accent, 999.)),
+                Space::new().width(Length::FillPortion(rem_portion)),
+            ]
+            .width(Length::Fill)
+            .into()
+        };
+        let progress_bar = container(progress_inner)
+            .width(Length::Fill)
+            .height(6)
+            .style(fill(k.track, 999.));
 
         let reminder_header = row![
             column![
@@ -276,12 +285,9 @@ impl App {
             ]
             .spacing(2),
             fill_w(),
-            column![
-                label("Break interval", 11, k.tertiary),
-                interval_pills,
-            ]
-            .spacing(5)
-            .align_x(Alignment::End),
+            column![label("Break interval", 11, k.tertiary), interval_pills,]
+                .spacing(5)
+                .align_x(Alignment::End),
         ]
         .spacing(16)
         .align_y(Alignment::Center);
@@ -294,9 +300,27 @@ impl App {
                 "Take break now",
                 (!self.eyes.timer.break_active).then_some(Msg::EyeTakeBreakNow),
             ),
-            btn(k, Btn::Push, None, "Postpone 30m", Some(Msg::EyePostpone(30))),
-            btn(k, Btn::Push, None, "Postpone 40m", Some(Msg::EyePostpone(40))),
-            btn(k, Btn::Push, Some(Icon::Refresh), "Reset", Some(Msg::EyeResetTimer)),
+            btn(
+                k,
+                Btn::Push,
+                None,
+                "Postpone 30m",
+                Some(Msg::EyePostpone(30))
+            ),
+            btn(
+                k,
+                Btn::Push,
+                None,
+                "Postpone 40m",
+                Some(Msg::EyePostpone(40))
+            ),
+            btn(
+                k,
+                Btn::Push,
+                Some(Icon::Refresh),
+                "Reset",
+                Some(Msg::EyeResetTimer)
+            ),
         ]
         .spacing(8)
         .align_y(Alignment::Center);

@@ -87,23 +87,29 @@ pub fn run(mode: &str) -> ExitCode {
         default_text_size: iced::Pixels(13.),
         ..Default::default()
     };
-    let res = iced::application(move || EyeBreakApp::new(dark), EyeBreakApp::update, EyeBreakApp::view)
-        .title(|_: &EyeBreakApp| "Sauron · Eye Break".into())
-        .theme(|app: &EyeBreakApp| {
+    let res = iced::application(
+        move || EyeBreakApp::new(dark),
+        EyeBreakApp::update,
+        EyeBreakApp::view,
+    )
+    .title(|_: &EyeBreakApp| "Sauron · Eye Break".into())
+    .theme(
+        |app: &EyeBreakApp| {
             if app.dark {
                 Theme::Dark
             } else {
                 Theme::Light
             }
-        })
-        .style(|_, theme: &Theme| iced::theme::Style {
-            background_color: Color::TRANSPARENT,
-            text_color: theme.palette().text,
-        })
-        .subscription(EyeBreakApp::subscription)
-        .settings(settings)
-        .window(win)
-        .run();
+        },
+    )
+    .style(|_, theme: &Theme| iced::theme::Style {
+        background_color: Color::TRANSPARENT,
+        text_color: theme.palette().text,
+    })
+    .subscription(EyeBreakApp::subscription)
+    .settings(settings)
+    .window(win)
+    .run();
     if res.is_err() {
         return ExitCode::from(1);
     }
@@ -180,9 +186,7 @@ impl EyeBreakApp {
                     .size(16)
                     .color(k.text)
                     .font(ui_font(Weight::Semibold)),
-                text("20-20-20 eye break")
-                    .size(12)
-                    .color(k.secondary),
+                text("20-20-20 eye break").size(12).color(k.secondary),
             ]
             .spacing(2)
             .width(Length::Fill),
@@ -206,13 +210,11 @@ impl EyeBreakApp {
         ]
         .align_y(Alignment::Center);
 
-        let bar = container(
-            container(Space::new().width(fill_w).height(6))
-                .style(fill(k.accent, 999.)),
-        )
-        .width(Length::Fill)
-        .height(6)
-        .style(fill(k.track, 999.));
+        let bar =
+            container(container(Space::new().width(fill_w).height(6)).style(fill(k.accent, 999.)))
+                .width(Length::Fill)
+                .height(6)
+                .style(fill(k.track, 999.));
 
         let postpone_btn = |label: &'static str, code: i32| -> Element<'_, BreakMsg> {
             button(

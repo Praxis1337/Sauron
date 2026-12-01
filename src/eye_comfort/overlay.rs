@@ -153,11 +153,7 @@ impl X11Overlay {
             };
             let mut atoms = Vec::with_capacity(values.len());
             for v in values {
-                if let Some(a) = conn
-                    .intern_atom(false, v)
-                    .ok()
-                    .and_then(|c| c.reply().ok())
-                {
+                if let Some(a) = conn.intern_atom(false, v).ok().and_then(|c| c.reply().ok()) {
                     atoms.push(a.atom);
                 }
             }
@@ -207,14 +203,8 @@ impl X11Overlay {
         {
             if let Ok(region) = conn.generate_id() {
                 if xfixes::create_region(&conn, region, &[]).is_ok() {
-                    let _ = xfixes::set_window_shape_region(
-                        &conn,
-                        win,
-                        shape::SK::INPUT,
-                        0,
-                        0,
-                        region,
-                    );
+                    let _ =
+                        xfixes::set_window_shape_region(&conn, win, shape::SK::INPUT, 0, 0, region);
                     let _ = xfixes::destroy_region(&conn, region);
                 }
             }

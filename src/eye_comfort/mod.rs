@@ -277,10 +277,10 @@ impl BreakTimer {
         }
         if self.paused_by_lock {
             self.paused_by_lock = false;
-            let rested_long_enough = self
-                .locked_since
-                .take()
-                .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(u64::from(BREAK_DURATION_SECS)));
+            let rested_long_enough = self.locked_since.take().is_some_and(|at| {
+                now.saturating_duration_since(at)
+                    >= Duration::from_secs(u64::from(BREAK_DURATION_SECS))
+            });
             if rested_long_enough {
                 self.reset(now);
             } else {

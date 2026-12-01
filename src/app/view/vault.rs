@@ -171,7 +171,10 @@ impl App {
                     .align_y(Alignment::Center),
                 )
                 .padding([4, 10])
-                .style(fill(alpha(k.success, if k.dark { 0.14 } else { 0.10 }), 999.)),
+                .style(fill(
+                    alpha(k.success, if k.dark { 0.14 } else { 0.10 }),
+                    999.,
+                )),
             );
         }
         header_actions = header_actions.push(lock_all);

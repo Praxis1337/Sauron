@@ -534,30 +534,30 @@ impl App {
         } else {
             "Dim screen & 20-20-20 breaks".to_string()
         };
-        let eye_badge = container(icon(Icon::Eye, 16).color(if ec.dim_enabled {
-            k.accent
-        } else {
-            k.text
-        }))
-        .width(34)
-        .height(34)
-        .align_x(alignment::Horizontal::Center)
-        .align_y(alignment::Vertical::Center)
-        .style(fill(
-            if ec.dim_enabled {
-                alpha(k.accent, 0.16)
-            } else if k.dark {
-                rgb(0x3a3936)
-            } else {
-                rgb(0xf3efe5)
-            },
-            10.,
-        ));
+        let eye_badge =
+            container(icon(Icon::Eye, 16).color(if ec.dim_enabled { k.accent } else { k.text }))
+                .width(34)
+                .height(34)
+                .align_x(alignment::Horizontal::Center)
+                .align_y(alignment::Vertical::Center)
+                .style(fill(
+                    if ec.dim_enabled {
+                        alpha(k.accent, 0.16)
+                    } else if k.dark {
+                        rgb(0x3a3936)
+                    } else {
+                        rgb(0xf3efe5)
+                    },
+                    10.,
+                ));
         let eye_link = button(
             row![
                 eye_badge,
-                column![strong("Eyes Comfort", 13, k.text), label(eye_sub, 11, k.tertiary)]
-                    .spacing(2),
+                column![
+                    strong("Eyes Comfort", 13, k.text),
+                    label(eye_sub, 11, k.tertiary)
+                ]
+                .spacing(2),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -585,7 +585,13 @@ impl App {
                     11,
                     k.secondary,
                 ),
-                switch(k, ec.dim_enabled, 16, self.flip("eye_dim"), Msg::EyeDimToggle),
+                switch(
+                    k,
+                    ec.dim_enabled,
+                    16,
+                    self.flip("eye_dim"),
+                    Msg::EyeDimToggle
+                ),
             ]
             .spacing(12)
             .align_y(Alignment::Center),

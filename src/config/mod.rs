@@ -738,8 +738,7 @@ impl Config {
                         .ok()
                         .and_then(|s| s.parse::<u16>().ok())
                     {
-                        parsed_eye_interval_mins =
-                            Some(crate::eye_comfort::normalize_interval(v));
+                        parsed_eye_interval_mins = Some(crate::eye_comfort::normalize_interval(v));
                     }
                 }
                 "watch_processes" => match parse_bool(val_bytes, line_num) {
