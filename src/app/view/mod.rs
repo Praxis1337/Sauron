@@ -5,6 +5,7 @@
 
 mod browser_setup;
 mod chrome;
+mod eyes;
 mod face_setup;
 mod home;
 mod logtime;
@@ -184,6 +185,7 @@ impl App {
             Tab::LogTime => self.log_time(k),
             Tab::Vault => self.split(k, self.vault(k), self.vault_inspector(k)),
             Tab::Share => self.share(k),
+            Tab::Eyes => self.eyes(k),
             Tab::Settings => self.settings_split(k),
         };
         // The empty strip along the top moves the window, like a title bar.

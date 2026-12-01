@@ -24,6 +24,7 @@ impl App {
             (Tab::LogTime, Icon::Activity, "Log time"),
             (Tab::Vault, Icon::Lock, "Vault"),
             (Tab::Share, Icon::Download, "Share"),
+            (Tab::Eyes, Icon::Eye, "Eyes"),
             (Tab::Settings, Icon::Settings, "Settings"),
         ] {
             let on = self.tab == tab;

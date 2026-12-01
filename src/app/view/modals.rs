@@ -17,7 +17,7 @@ impl App {
     pub(super) fn sheet(&self, k: Colors, m: &Modal) -> El<'_> {
         let alert = Self::is_alert(Some(m));
         let update = matches!(m, Modal::Update);
-        let status = matches!(m, Modal::Status(_) | Modal::Discord);
+        let status = matches!(m, Modal::Status(_) | Modal::Discord | Modal::EyeRuleInfo);
         let log = matches!(m, Modal::DetailedLog | Modal::BrowserSetup(_));
         let phone_sheet = matches!(m, Modal::PhoneSetup(_) | Modal::LogTimeSetup(_));
         let body = match (&self.phone, m) {
@@ -37,6 +37,7 @@ impl App {
                 Modal::Status(area) => self.status_sheet(k, *area),
                 Modal::Discord => self.discord_sheet(k),
                 Modal::LogTimeSetup(step) => self.logtime_setup(k, *step),
+                Modal::EyeRuleInfo => self.eye_rule_info_sheet(k),
                 _ => self.form(k, m),
             },
         };
@@ -1231,6 +1232,7 @@ impl App {
             | Modal::Status(_)
             | Modal::Discord
             | Modal::LogTimeSetup(_)
+            | Modal::EyeRuleInfo
             | Modal::Threat(..)
             | Modal::Session(_)
             | Modal::Foreign(_)
