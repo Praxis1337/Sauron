@@ -199,6 +199,9 @@ pub fn normalize_interval(mins: u16) -> u16 {
 pub struct BreakTimer {
     interval_mins: u16,
     remaining_secs: u32,
+    /// How long the current countdown is: the interval, or a postpone's
+    /// length (which can be longer), so progress starts from 0 either way.
+    total_secs: u32,
     last_tick: Instant,
     paused_by_lock: bool,
     locked_since: Option<Instant>,
@@ -212,6 +215,7 @@ impl BreakTimer {
         Self {
             interval_mins: mins,
             remaining_secs: u32::from(mins) * 60,
+            total_secs: u32::from(mins) * 60,
             last_tick: now,
             paused_by_lock: false,
             locked_since: None,
@@ -233,19 +237,21 @@ impl BreakTimer {
 
     /// Progress fraction (`0.0` = just started, `1.0` = break due).
     pub fn progress(&self) -> f32 {
-        let total = (u32::from(self.interval_mins) * 60).max(1) as f32;
+        let total = self.total_secs.max(1) as f32;
         (1.0 - (self.remaining_secs as f32 / total)).clamp(0.0, 1.0)
     }
 
     pub fn set_interval(&mut self, mins: u16, now: Instant) {
         self.interval_mins = normalize_interval(mins);
         self.remaining_secs = u32::from(self.interval_mins) * 60;
+        self.total_secs = self.remaining_secs;
         self.last_tick = now;
         self.break_active = false;
     }
 
     pub fn reset(&mut self, now: Instant) {
         self.remaining_secs = u32::from(self.interval_mins) * 60;
+        self.total_secs = self.remaining_secs;
         self.last_tick = now;
         self.break_active = false;
     }
@@ -254,6 +260,7 @@ impl BreakTimer {
     pub fn postpone_mins(&mut self, mins: u16, now: Instant) {
         let clamped = mins.clamp(1, 60);
         self.remaining_secs = u32::from(clamped) * 60;
+        self.total_secs = self.remaining_secs;
         self.last_tick = now;
         self.break_active = false;
     }
@@ -292,12 +299,17 @@ impl BreakTimer {
             self.last_tick = now;
             return false;
         }
-        let elapsed = now.saturating_duration_since(self.last_tick).as_secs() as u32;
+        let elapsed = now.saturating_duration_since(self.last_tick).as_secs();
         if elapsed == 0 {
             return false;
         }
-        self.last_tick = now;
-        self.remaining_secs = self.remaining_secs.saturating_sub(elapsed);
+        // Move on by whole seconds only, keeping the fraction for the next
+        // tick: setting it to `now` would drop it every time, and the
+        // countdown would fall behind the clock.
+        self.last_tick += Duration::from_secs(elapsed);
+        self.remaining_secs = self
+            .remaining_secs
+            .saturating_sub(u32::try_from(elapsed).unwrap_or(u32::MAX));
         if self.remaining_secs == 0 {
             self.break_active = true;
             return true;
@@ -391,6 +403,39 @@ mod tests {
         assert!(timer.advance(t0 + Duration::from_secs(2131), true, false));
         assert!(timer.break_active);
         assert_eq!(timer.remaining_secs(), 0);
+    }
+
+    #[test]
+    fn break_timer_keeps_up_with_the_clock_between_uneven_ticks() {
+        // Ticks a little late each time must not lose the fractions.
+        let t0 = Instant::now();
+        let mut timer = BreakTimer::new(20, t0);
+        for i in 1..=10u64 {
+            timer.advance(t0 + Duration::from_millis(1050 * i), true, false);
+        }
+        // 10.5 s have passed: 10 whole seconds counted, none lost.
+        assert_eq!(timer.remaining_secs(), 1190);
+        // A tick a hair early (0.999 s later) still counts its second next time.
+        let mut timer = BreakTimer::new(20, t0);
+        timer.advance(t0 + Duration::from_millis(999), true, false);
+        timer.advance(t0 + Duration::from_millis(2000), true, false);
+        assert_eq!(timer.remaining_secs(), 1198);
+    }
+
+    #[test]
+    fn progress_starts_from_zero_after_a_postpone_longer_than_the_interval() {
+        let t0 = Instant::now();
+        let mut timer = BreakTimer::new(20, t0);
+        timer.postpone_mins(40, t0);
+        assert_eq!(timer.progress(), 0.0);
+        // A minute into the 40: the bar moves at once, not after 20 minutes.
+        timer.advance(t0 + Duration::from_secs(60), true, false);
+        assert!((timer.progress() - 1. / 40.).abs() < 1e-4);
+        // Back to the interval after a reset.
+        timer.reset(t0 + Duration::from_secs(60));
+        assert_eq!(timer.progress(), 0.0);
+        timer.advance(t0 + Duration::from_secs(120), true, false);
+        assert!((timer.progress() - 1. / 20.).abs() < 1e-4);
     }
 
     #[test]

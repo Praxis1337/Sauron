@@ -12,6 +12,9 @@ use std::time::Instant;
 pub struct EyesState {
     pub overlay: OverlayHandle,
     pub timer: BreakTimer,
+    /// A break window is open: never open a second one (postponing or
+    /// turning reminders off while it's up doesn't close it).
+    pub popup_open: bool,
 }
 
 impl EyesState {
@@ -21,12 +24,19 @@ impl EyesState {
         Self {
             overlay,
             timer: BreakTimer::new(cfg.interval_mins, Instant::now()),
+            popup_open: false,
         }
     }
 }
 
 impl App {
     pub(super) fn sync_eye_overlay(&mut self) {
+        // "On" but drawing nothing (say, dimming at 0 and the tint at 0)
+        // would show the switch on next to an "Off" badge: it's off.
+        let ec = &mut self.c.eye_comfort;
+        if ec.dim_enabled && ec.overlay_argb().is_none() {
+            ec.dim_enabled = false;
+        }
         self.eyes.overlay.apply(self.c.eye_comfort.overlay_argb());
     }
 
@@ -44,6 +54,11 @@ impl App {
 
     fn launch_eye_break_popup(&mut self) -> Task<Msg> {
         self.eyes.timer.break_active = true;
+        // One break window at a time.
+        if self.eyes.popup_open {
+            return Task::none();
+        }
+        self.eyes.popup_open = true;
         if cfg!(test) {
             return Task::none();
         }
@@ -71,25 +86,20 @@ impl App {
             Msg::EyeDimLevel(level) => {
                 let clamped = level.min(100);
                 self.c.eye_comfort.dim_level = clamped;
-                // Sliding from 0 turns dimming on automatically; sliding all the way to 0 turns it off.
-                self.c.eye_comfort.dim_enabled = clamped > 0
-                    || (self.c.eye_comfort.tint != sauron::eye_comfort::EyeTint::Neutral
-                        && self.c.eye_comfort.tint_strength > 0);
+                // Sliding up from 0 turns the coat on; sliding all the way to
+                // 0 turns it off, tint and all (Home's slider shows 0 then).
+                self.c.eye_comfort.dim_enabled = clamped > 0;
                 self.sync_eye_overlay();
                 self.ui_dirty_at = Some(Instant::now());
             }
             Msg::EyeTint(tint) => {
                 self.c.eye_comfort.tint = tint;
-                if self.c.eye_comfort.dim_enabled {
-                    self.sync_eye_overlay();
-                }
+                self.sync_eye_overlay();
                 self.ui_dirty_at = Some(Instant::now());
             }
             Msg::EyeTintStrength(strength) => {
                 self.c.eye_comfort.tint_strength = strength.min(100);
-                if self.c.eye_comfort.dim_enabled {
-                    self.sync_eye_overlay();
-                }
+                self.sync_eye_overlay();
                 self.ui_dirty_at = Some(Instant::now());
             }
             Msg::EyeReminderToggle(on) => {
@@ -124,29 +134,37 @@ impl App {
                 self.eyes.timer.reset(Instant::now());
             }
             Msg::EyeTakeBreakNow => {
-                if !self.eyes.timer.break_active {
+                if !self.eyes.popup_open {
                     return self.launch_eye_break_popup();
                 }
             }
-            Msg::EyeBreakClosed(res) => match res {
-                Ok(EyeBreakChoice::Done) => {
-                    self.eyes.timer.reset(Instant::now());
-                }
-                Ok(EyeBreakChoice::Postpone(mins)) => {
-                    self.eyes.timer.postpone_mins(mins, Instant::now());
-                }
-                Err(_) => {
-                    self.eyes.timer.reset(Instant::now());
-                    return notify(vec![
-                        "20-20-20 Eye Break: look at something ~20 feet away for 20 seconds."
-                            .into(),
-                    ]);
-                }
-            },
+            Msg::EyeBreakClosed(res) => {
+                self.eyes.popup_open = false;
+                return self.eye_break_closed(res);
+            }
             Msg::EyeShowInfo => {
                 self.open(Modal::EyeRuleInfo);
             }
             _ => unreachable!(),
+        }
+        Task::none()
+    }
+
+    /// The break window closed with the person's choice.
+    fn eye_break_closed(&mut self, res: Result<EyeBreakChoice, String>) -> Task<Msg> {
+        match res {
+            Ok(EyeBreakChoice::Done) => {
+                self.eyes.timer.reset(Instant::now());
+            }
+            Ok(EyeBreakChoice::Postpone(mins)) => {
+                self.eyes.timer.postpone_mins(mins, Instant::now());
+            }
+            Err(_) => {
+                self.eyes.timer.reset(Instant::now());
+                return notify(vec![
+                    "20-20-20 Eye Break: look at something ~20 feet away for 20 seconds.".into(),
+                ]);
+            }
         }
         Task::none()
     }

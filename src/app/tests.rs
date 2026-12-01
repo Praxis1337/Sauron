@@ -1748,6 +1748,55 @@ fn eyes_comfort_controls_update_state_and_render_both_home_and_eyes_tab() {
 }
 
 #[test]
+fn eyes_coat_switch_badge_and_break_window_stay_consistent() {
+    use sauron::eye_comfort::EyeTint;
+    let home = std::env::temp_dir().join(format!(
+        "sauron-eyes-fixes-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+
+    // Home's slider at 0 turns the coat off, even with a tint picked.
+    let _ = app.update(Msg::EyeTint(EyeTint::WarmAmber));
+    let _ = app.update(Msg::EyeTintStrength(60));
+    let _ = app.update(Msg::EyeDimLevel(40));
+    assert!(app.c.eye_comfort.dim_enabled);
+    let _ = app.update(Msg::EyeDimLevel(0));
+    assert!(!app.c.eye_comfort.dim_enabled);
+    assert!(app.c.eye_comfort.overlay_argb().is_none());
+
+    // "On" but drawing nothing never sticks: the switch follows the badge.
+    app.c.eye_comfort.dim_enabled = true;
+    app.c.eye_comfort.dim_level = 0;
+    let _ = app.update(Msg::EyeTintStrength(0));
+    assert!(!app.c.eye_comfort.dim_enabled);
+    assert_eq!(app.c.eye_comfort.effective_opacity_pct(), 0);
+
+    // One break window at a time: postponing while it's open doesn't let a
+    // second one open.
+    let _ = app.update(Msg::EyeReminderToggle(true));
+    let _ = app.update(Msg::EyeTakeBreakNow);
+    assert!(app.eyes.popup_open && app.eyes.timer.break_active);
+    let _ = app.update(Msg::EyePostpone(30));
+    assert!(!app.eyes.timer.break_active);
+    let _ = app.update(Msg::EyeTakeBreakNow);
+    assert!(
+        !app.eyes.timer.break_active,
+        "a second break window must not open"
+    );
+    let _ = app.update(Msg::EyeBreakClosed(Ok(
+        crate::eye_popup::EyeBreakChoice::Done,
+    )));
+    assert!(!app.eyes.popup_open);
+    let _ = app.update(Msg::EyeTakeBreakNow);
+    assert!(app.eyes.popup_open);
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn bocal_subnet_is_ignored_by_default_and_can_be_re_enabled_in_settings() {
     let home = std::env::temp_dir().join(format!(
         "sauron-bocal-ignore-{}",

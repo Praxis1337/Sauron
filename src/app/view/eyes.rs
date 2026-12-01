@@ -298,28 +298,28 @@ impl App {
                 Btn::Primary,
                 Some(Icon::Eye),
                 "Take break now",
-                (!self.eyes.timer.break_active).then_some(Msg::EyeTakeBreakNow),
+                (!self.eyes.popup_open).then_some(Msg::EyeTakeBreakNow),
             ),
             btn(
                 k,
                 Btn::Push,
                 None,
                 "Postpone 30m",
-                Some(Msg::EyePostpone(30))
+                ec.reminder_enabled.then_some(Msg::EyePostpone(30))
             ),
             btn(
                 k,
                 Btn::Push,
                 None,
                 "Postpone 40m",
-                Some(Msg::EyePostpone(40))
+                ec.reminder_enabled.then_some(Msg::EyePostpone(40))
             ),
             btn(
                 k,
                 Btn::Push,
                 Some(Icon::Refresh),
                 "Reset",
-                Some(Msg::EyeResetTimer)
+                ec.reminder_enabled.then_some(Msg::EyeResetTimer)
             ),
         ]
         .spacing(8)

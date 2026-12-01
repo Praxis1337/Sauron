@@ -264,8 +264,16 @@ impl X11Overlay {
                 );
                 let _ = self.conn.clear_area(false, self.win, 0, 0, 0, 0);
                 let _ = self.conn.flush();
+                return;
             }
         }
+        // Raise it again on every check: a full-screen window, a menu or the
+        // unlock screen can end up above it, and nothing else brings it back.
+        let _ = self.conn.configure_window(
+            self.win,
+            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+        );
+        let _ = self.conn.flush();
     }
 
     fn hide(&mut self) {

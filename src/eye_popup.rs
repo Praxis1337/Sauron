@@ -15,7 +15,7 @@ use crate::{
 use iced::{
     alignment,
     font::Weight,
-    widget::{button, column, container, row, text, Space},
+    widget::{button, column, container, mouse_area, row, text, Space},
     window, Alignment, Color, Element, Length, Size, Subscription, Task, Theme,
 };
 use sauron::config::ThemeMode;
@@ -48,6 +48,7 @@ pub fn show(program: &Path, dark: bool) -> Result<EyeBreakChoice, String> {
     let mode = if dark { "dark" } else { "light" };
     let status = Process::new(program)
         .args(["--eye-break", mode])
+        .env("SAURON_ACCENT", crate::theme::accent().as_ini_str())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -67,6 +68,13 @@ pub fn show(program: &Path, dark: bool) -> Result<EyeBreakChoice, String> {
 pub fn run(mode: &str) -> ExitCode {
     EXIT_CODE.store(CODE_DONE, Ordering::SeqCst);
     let dark = mode != "light";
+    // The accent chosen in Settings, as the main app passes it.
+    if let Some(accent) = std::env::var("SAURON_ACCENT")
+        .ok()
+        .and_then(|v| sauron::config::Accent::from_name(&v))
+    {
+        crate::theme::set_accent(accent);
+    }
     let win = window::Settings {
         size: Size::new(380., 265.),
         resizable: false,
@@ -93,15 +101,7 @@ pub fn run(mode: &str) -> ExitCode {
         EyeBreakApp::view,
     )
     .title(|_: &EyeBreakApp| "Sauron · Eye Break".into())
-    .theme(
-        |app: &EyeBreakApp| {
-            if app.dark {
-                Theme::Dark
-            } else {
-                Theme::Light
-            }
-        },
-    )
+    .theme(EyeBreakApp::theme)
     .style(|_, theme: &Theme| iced::theme::Style {
         background_color: Color::TRANSPARENT,
         text_color: theme.palette().text,
@@ -126,6 +126,13 @@ struct EyeBreakApp {
 enum BreakMsg {
     Tick,
     Finish(i32),
+    /// Pressed on the window outside its buttons: move it.
+    Drag,
+}
+
+/// Act on the break window (its only one).
+fn on_window(f: impl Fn(window::Id) -> Task<BreakMsg> + Send + 'static) -> Task<BreakMsg> {
+    window::oldest().and_then(f)
 }
 
 impl EyeBreakApp {
@@ -136,7 +143,13 @@ impl EyeBreakApp {
                 started: Instant::now(),
                 remaining: BREAK_DURATION_SECS,
             },
-            Task::none(),
+            // The level given at creation is lost on some window managers
+            // (GNOME on X11), so set it again on the open window, and ask for
+            // focus (it may be refused; the window stays on top either way).
+            Task::batch([
+                on_window(|id| window::set_level(id, window::Level::AlwaysOnTop)),
+                on_window(window::gain_focus),
+            ]),
         )
     }
 
@@ -155,11 +168,44 @@ impl EyeBreakApp {
                 EXIT_CODE.store(code, Ordering::SeqCst);
                 window::latest().and_then(window::close)
             }
+            BreakMsg::Drag => on_window(window::drag),
         }
     }
 
+    /// Sauron's own colours, not iced's stock dark and light themes.
+    fn theme(&self) -> Theme {
+        let k = Colors::new(if self.dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        });
+        Theme::custom(
+            "Sauron eye break",
+            iced::theme::Palette {
+                background: k.group,
+                text: k.text,
+                primary: k.accent,
+                success: k.success,
+                warning: k.warning,
+                danger: k.danger,
+            },
+        )
+    }
+
     fn subscription(&self) -> Subscription<BreakMsg> {
-        iced::time::every(Duration::from_millis(250)).map(|_| BreakMsg::Tick)
+        use iced::keyboard::{key::Named, Event::KeyPressed, Key};
+        // Esc and Enter close it, like its ✕: the break counts as done.
+        let keys = iced::event::listen_with(|e, _, _| match e {
+            iced::Event::Keyboard(KeyPressed {
+                key: Key::Named(Named::Escape | Named::Enter),
+                ..
+            }) => Some(BreakMsg::Finish(CODE_DONE)),
+            _ => None,
+        });
+        Subscription::batch([
+            keys,
+            iced::time::every(Duration::from_millis(250)).map(|_| BreakMsg::Tick),
+        ])
     }
 
     fn view(&self) -> Element<'_, BreakMsg> {
@@ -271,6 +317,7 @@ impl EyeBreakApp {
             ..Default::default()
         });
 
-        card.into()
+        // Pressing anywhere outside the buttons moves the window.
+        mouse_area(card).on_press(BreakMsg::Drag).into()
     }
 }
