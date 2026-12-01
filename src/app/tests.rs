@@ -469,6 +469,7 @@ fn a_login_already_over_still_alerts_once() {
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
     app.c.auto_alert_modal = false;
+    app.c.allow_bocal = false;
     app.user_name = "me".into();
     let login = sauron::logins::Login {
         user: "bocal".into(),
@@ -1713,6 +1714,58 @@ fn eyes_comfort_controls_update_state_and_render_both_home_and_eyes_tab() {
     // Postponing updates remaining seconds cleanly.
     let _ = app.update(Msg::EyePostpone(40));
     assert_eq!(app.eyes.timer.remaining_secs(), 2400);
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn bocal_subnet_is_off_by_default_and_silences_alerts_when_enabled_in_settings() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-bocal-ignore-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Monitor));
+    assert!(!app.c.allow_bocal);
+    assert!(!app.c.allow_crc_telemetry);
+
+    // By default, Bocal sessions from 10.23.1.3 alert normally.
+    let mut sessions = BTreeSet::new();
+    sessions.insert("bocal (uid 1000) from 10.23.1.3, session 734".into());
+    let _ = app.update(Msg::Sessions(app.session_generation, Ok(sessions)));
+    assert_eq!(app.unseen, 1);
+
+    // Turning on the Bocal ignore toggle in Settings persists and silences Bocal events.
+    let _ = app.update(Msg::Toggle(Switch::Bocal, true));
+    assert!(app.c.allow_bocal);
+    assert!(Config::load(&paths).unwrap().allow_bocal);
+
+    let mut sessions2 = app.sessions.clone();
+    sessions2.insert("bocal (uid 1000) from 10.23.1.3, session 735".into());
+    let _ = app.update(Msg::Sessions(app.session_generation, Ok(sessions2)));
+    let _ = app.update(Msg::Foreign(sauron::foreign::Activity {
+        user: "bocal".into(),
+        uid: 1000,
+        pid: 4242,
+        tty: "?".into(),
+        command: "iperf3 -c 10.23.1.3 -p 5242".into(),
+        reason: sauron::foreign::Reason::Ssh,
+        maybe_normal: None,
+    }));
+    let _ = app.update(Msg::Foreign(sauron::foreign::Activity {
+        user: "root".into(),
+        uid: 0,
+        pid: 4243,
+        tty: "?".into(),
+        command: "run-parts --lsbsysinit /etc/update-motd.d".into(),
+        reason: sauron::foreign::Reason::Ssh,
+        maybe_normal: None,
+    }));
+    assert_eq!(app.unseen, 1);
+    let audit_txt = std::fs::read_to_string(&paths.audit_log).unwrap();
+    assert!(audit_txt.contains("ignored_remote_session: [ignored: Bocal (10.23.0.0/16)]"));
+    assert!(audit_txt.contains("ignored_foreign_activity: [ignored: Bocal (10.23.0.0/16)]"));
 
     std::fs::remove_dir_all(home).unwrap();
 }

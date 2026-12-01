@@ -125,7 +125,7 @@ impl App {
             } else {
                 Subscription::none()
             },
-            iced::time::every(Duration::from_millis(500)).map(|_| Msg::Tick),
+            iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick),
             iced::time::every(Duration::from_secs(30 * 60)).map(|_| Msg::AutoCheckUpdates),
             iced::event::listen_with(|e, _, _| match e {
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
@@ -277,6 +277,7 @@ fn network_watch(
         config.watch_ssh,
         config.allow_github_ssh,
         config.allow_crc_telemetry,
+        config.allow_bocal,
         config.ignored_hosts.clone(),
         config.watch_rdp,
         config.watch_tools,

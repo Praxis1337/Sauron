@@ -40,6 +40,8 @@ pub struct Config {
     pub allow_github_ssh: bool,
     /// Ignore routine 42-CRC telemetry connections (10.23.1.31:1337) while keeping them in logs.
     pub allow_crc_telemetry: bool,
+    /// Ignore routine Bocal (10.23.0.0/16) SSH connections, remote sessions, and checks while keeping them in logs.
+    pub allow_bocal: bool,
     /// Ignored remote IP addresses or CIDR subnets (`"10.23.1.3"` or `"10.23.1.0/24"` -> label).
     /// Matching connections are logged silently without popups or notifications.
     pub ignored_hosts: std::collections::BTreeMap<String, String>,
@@ -111,7 +113,8 @@ impl Default for Config {
             watch_vnc: true,
             watch_ssh: true,
             allow_github_ssh: false,
-            allow_crc_telemetry: true,
+            allow_crc_telemetry: false,
+            allow_bocal: false,
             ignored_hosts: Default::default(),
             watch_rdp: true,
             watch_tools: true,
@@ -353,6 +356,7 @@ impl Config {
         let mut parsed_watch_ssh: Option<bool> = None;
         let mut parsed_allow_github_ssh: Option<bool> = None;
         let mut parsed_allow_crc_telemetry: Option<bool> = None;
+        let mut parsed_allow_bocal: Option<bool> = None;
         let mut ignored_hosts = std::collections::BTreeMap::new();
         let mut parsed_watch_rdp: Option<bool> = None;
         let mut parsed_auto_alert_modal: Option<bool> = None;
@@ -493,6 +497,13 @@ impl Config {
                     Ok(v) => parsed_allow_crc_telemetry = Some(v),
                     Err(err) if lenient => {
                         warnings.push(format!("{err}; using default allow_crc_telemetry"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "allow_bocal" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_allow_bocal = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default allow_bocal"))
                     }
                     Err(err) => return Err(err),
                 },
@@ -825,6 +836,9 @@ impl Config {
         if let Some(v) = parsed_allow_crc_telemetry {
             cfg.allow_crc_telemetry = v;
         }
+        if let Some(v) = parsed_allow_bocal {
+            cfg.allow_bocal = v;
+        }
         cfg.ignored_hosts = ignored_hosts;
         if let Some(v) = parsed_watch_rdp.filter(|_| !preset_decides) {
             cfg.watch_rdp = v;
@@ -1010,6 +1024,14 @@ impl Config {
         }
     }
 
+    /// Campus Bocal management subnet (`10.23.0.0/16`).
+    pub const BOCAL_SUBNET: &'static str = "10.23.0.0/16";
+
+    /// True if `ip` belongs to the campus Bocal subnet (`10.23.0.0/16`).
+    pub fn is_bocal_ip(ip: std::net::IpAddr) -> bool {
+        Self::ip_matches_target(ip, Self::BOCAL_SUBNET)
+    }
+
     /// Return the ignore rule label if `ip` matches any entry in `ignored_hosts`.
     pub fn matching_ignore_label(&self, ip: std::net::IpAddr) -> Option<String> {
         self.ignored_hosts.iter().find_map(|(target, label)| {
@@ -1073,6 +1095,7 @@ impl Config {
         out.extend_from_slice(
             format!("allow_crc_telemetry={}\n", self.allow_crc_telemetry).as_bytes(),
         );
+        out.extend_from_slice(format!("allow_bocal={}\n", self.allow_bocal).as_bytes());
         for (target, label) in &self.ignored_hosts {
             let Some(norm) = Self::normalize_ignore_target(target) else {
                 return Err(ConfigError::Parse {

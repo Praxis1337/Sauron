@@ -378,6 +378,8 @@ impl Watch {
                     let ignore_reason =
                         if c.allow_crc_telemetry && protocol == "42-CRC" && ip == CRC_TELEMETRY {
                             Some("42-CRC telemetry".to_string())
+                        } else if c.allow_bocal && Config::is_bocal_ip(ip) {
+                            Some("Bocal (10.23.0.0/16)".to_string())
                         } else if c.allow_github_ssh
                             && protocol == "SSH"
                             && outbound

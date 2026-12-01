@@ -115,6 +115,17 @@ impl App {
                     |v| Msg::Toggle(Switch::CrcTelemetry, v),
                 ),
             ),
+            setting(
+                k,
+                "Bocal (10.23.0.0/16)",
+                Some(
+                    "Keep routine campus Bocal SSH, sessions, and checks in logs without alerts."
+                        .into(),
+                ),
+                switch(k, self.c.allow_bocal, 18, self.flip("Bocal"), |v| {
+                    Msg::Toggle(Switch::Bocal, v)
+                }),
+            ),
         ];
         for (target, name) in &self.c.ignored_hosts {
             ignore_rows.push(setting(

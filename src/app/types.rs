@@ -17,6 +17,7 @@ pub enum Switch {
     Ssh,
     GitHubSsh,
     CrcTelemetry,
+    Bocal,
     Rdp,
     Tools,
     Processes,
