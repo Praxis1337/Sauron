@@ -231,13 +231,28 @@ pub fn secure_legacy_profile(p: &AppPaths) -> Result<bool> {
     move_legacy_profile(p)
 }
 
-/// The enrolled profile's bytes, from the keyring.
+/// The enrolled profile's bytes, from the keyring (migrating a profile saved
+/// under a pre-rename vault key like `~/.local/share/beaucold/vault` or
+/// `~/.local/share/screenguard/vault` to the current key).
 fn profile_bytes(p: &AppPaths) -> Result<Zeroizing<Vec<u8>>> {
     move_legacy_profile(p)?;
     if !marker(p).is_file() {
         return Err(keyring::NO_PROFILE.into());
     }
-    keyring::read_profile(vault_key(p)?)
+    let vault = vault_key(p)?;
+    match keyring::read_profile(vault) {
+        Err(e) if e == keyring::NO_PROFILE => {
+            for old in legacy_vault_keys(p) {
+                if let Ok(found) = keyring::read_profile(&old) {
+                    store_profile(p, &found)?;
+                    let _ = keyring::forget_profile(&old);
+                    return Ok(found);
+                }
+            }
+            Err(e)
+        }
+        other => other,
+    }
 }
 
 /// The saved profile, checked the way the Python version checked it.
@@ -327,6 +342,10 @@ fn forget_face_unchecked(p: &AppPaths) -> Result<()> {
     wipe(&legacy_profile(p)).map_err(|e| format!("Could not remove the face profile: {e}"))?;
     keyring::forget_profile(vault_key(p)?)
         .map_err(|e| format!("Could not remove the face profile from the keyring: {e}"))?;
+    for old in legacy_vault_keys(p) {
+        keyring::forget_profile(&old)
+            .map_err(|e| format!("Could not remove the face profile from the keyring: {e}"))?;
+    }
     match fs::remove_file(marker(p)) {
         Ok(()) => (),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -376,13 +395,17 @@ pub(super) fn vault_key(p: &AppPaths) -> Result<&str> {
 /// password was saved, so there is nothing for face unlock to hand over.
 pub const PASSWORD_NOT_SAVED: &str = "Your face is enrolled, but face unlock isn't on yet: your folder password hasn't been saved. Choose Finish setup and enter it once.";
 
-/// The keyring key used before the rename (`~/.local/share/screenguard/vault`),
-/// when it differs from the current one.
-fn legacy_vault_key(p: &AppPaths) -> Option<String> {
-    let old = p.home_dir.join(".local/share/screenguard/vault");
-    (old != p.vault_dir)
-        .then(|| old.to_str().map(str::to_owned))
-        .flatten()
+/// Keyring keys used before the Sauron rename (newest first: BeauCold, then
+/// ScreenGuard), skipping any that match the current `p.vault_dir`.
+fn legacy_vault_keys(p: &AppPaths) -> Vec<String> {
+    [
+        p.home_dir.join(".local/share/beaucold/vault"),
+        p.home_dir.join(".local/share/screenguard/vault"),
+    ]
+    .into_iter()
+    .filter(|old| *old != p.vault_dir)
+    .filter_map(|old| old.to_str().map(str::to_owned))
+    .collect()
 }
 
 /// The saved password, moving one saved before the rename to the current key.
@@ -390,15 +413,16 @@ fn keyring_read(p: &AppPaths) -> Result<Zeroizing<String>> {
     let vault = vault_key(p)?;
     let mut bytes = match keyring::read(vault) {
         Err(e) if e == keyring::NOT_SET_UP => {
-            let Some(old) = legacy_vault_key(p) else {
-                return Err(e);
-            };
-            let Ok(found) = keyring::read(&old) else {
-                return Err(e);
-            };
-            keyring::store(vault, &found)?;
-            let _ = keyring::forget(&old);
-            found
+            let mut migrated = None;
+            for old in legacy_vault_keys(p) {
+                if let Ok(found) = keyring::read(&old) {
+                    keyring::store(vault, &found)?;
+                    let _ = keyring::forget(&old);
+                    migrated = Some(found);
+                    break;
+                }
+            }
+            migrated.ok_or(e)?
         }
         other => other?,
     };
@@ -410,20 +434,26 @@ fn keyring_read(p: &AppPaths) -> Result<Zeroizing<String>> {
         })
 }
 
-/// Whether a password is saved, under the current or the pre-rename key.
+/// Whether a password is saved, under the current or a pre-rename key.
 fn keyring_saved(p: &AppPaths) -> Result<()> {
     match keyring::saved(vault_key(p)?) {
-        Err(e) if e == keyring::NOT_SET_UP => match legacy_vault_key(p) {
-            Some(old) if keyring::saved(&old).is_ok() => Ok(()),
-            _ => Err(e),
-        },
+        Err(e) if e == keyring::NOT_SET_UP => {
+            if legacy_vault_keys(p)
+                .iter()
+                .any(|old| keyring::saved(old).is_ok())
+            {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
         other => other,
     }
 }
 
 fn keyring_forget(p: &AppPaths) -> Result<()> {
     keyring::forget(vault_key(p)?)?;
-    if let Some(old) = legacy_vault_key(p) {
+    for old in legacy_vault_keys(p) {
         keyring::forget(&old)?;
     }
     Ok(())
@@ -745,6 +775,35 @@ mod tests {
         assert!(enroll_with(&p, &eyes)
             .unwrap_err()
             .contains("already enrolled"));
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
+    fn migrates_beaucold_keyring_profile_and_password_after_rename() {
+        let p = paths("beaucold-rename");
+        fs::create_dir_all(&p.face_dir).unwrap();
+        mark_enrolled(&p).unwrap();
+
+        let old_vault = p
+            .home_dir
+            .join(".local/share/beaucold/vault")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let vec_bytes = npy::encode_vector(&unit(3));
+        keyring::store_profile(&old_vault, &vec_bytes).unwrap();
+        keyring::store(&old_vault, b"bound\nsecret-pass").unwrap();
+
+        // Reading the profile & saved password seamlessly migrates from beaucold -> sauron.
+        assert_eq!(reference(&p).unwrap(), unit(3));
+        assert!(keyring::read_profile(vault_key(&p).unwrap()).is_ok());
+        assert!(keyring::read_profile(&old_vault).is_err());
+
+        assert!(keyring_saved(&p).is_ok());
+        assert_eq!(&*keyring_read(&p).unwrap(), "bound\nsecret-pass");
+        assert!(keyring::read(vault_key(&p).unwrap()).is_ok());
+        assert!(keyring::read(&old_vault).is_err());
+
         fs::remove_dir_all(&p.home_dir).unwrap();
     }
 }
