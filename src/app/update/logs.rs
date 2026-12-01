@@ -157,10 +157,7 @@ impl App {
             }
             Msg::BugReportSaved(result) => match result {
                 Ok(path) => {
-                    self.notice = format!(
-                        "Bug report saved to {} and opened in your text editor. Check it before sharing: it lists events from your post.",
-                        path.display()
-                    );
+                    self.notice = format!("Opened bug report at {}.", path.display());
                     // Open it in the text editor, to read and check it.
                     return Task::perform(
                         off_runtime("show bug report", move || {

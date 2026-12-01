@@ -665,9 +665,9 @@ impl App {
                 ),
                 setting(
                     k,
-                    "Logs for a bug report",
-                    Some("Saves Sauron's version, system details and all its activity to a file in Downloads, and opens it in your text editor.".into()),
-                    btn(k, Btn::Push, Some(Icon::Download), "Save…", Some(Msg::BugReport)).into(),
+                    "Bug report",
+                    Some("System details, settings, and app diagnostics (without monitoring audits), kept in Sauron's folder.".into()),
+                    btn(k, Btn::Push, Some(Icon::List), "Open…", Some(Msg::BugReport)).into(),
                 ),
             ];
         let detector = |name: &str, detail: &str, on: bool, key: Switch| {
