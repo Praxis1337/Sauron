@@ -736,7 +736,6 @@ fn bar_tooltip_text(
                     ));
                 }
             }
-            body.push_str(" · Click to view timeline");
             (title, body)
         }
         DayStatus::Untracked => (title, "Not tracked: Sauron wasn't running".to_string()),
