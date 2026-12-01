@@ -6,8 +6,8 @@
 //!   Today's segmented timeline (`InUse` / `Locked`), and chronological `SessionEvent`s
 
 use super::{
-    DayBreakdown, EventKind, SegmentKind, SessionEvent, SessionRecord, Snapshot, Source,
-    TimelineSegment,
+    DayBreakdown, DayTimeline, EventKind, SegmentKind, SessionEvent, SessionRecord, Snapshot,
+    Source, TimelineSegment,
 };
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
 use std::{collections::BTreeSet, path::PathBuf};
@@ -188,12 +188,39 @@ pub fn compute_snapshot(
     // 2. Trailing 7 days (0 = today .. 6 = 6 days ago), powering any week_start (Mon..Sun)!
     let today_weekday = today.weekday().num_days_from_monday() as u8;
     let mut trailing_7_days = [(0u64, false); 7];
+    let mut trailing_7_timelines: [DayTimeline; 7] = Default::default();
+    let hosts_in_window = |lo: i64, hi: i64| -> Vec<String> {
+        let mut hosts = BTreeSet::new();
+        for rec in &all {
+            let re = rec.logout_at.unwrap_or(hi).max(rec.login_at);
+            if re > lo && rec.login_at < hi {
+                hosts.insert(rec.host.clone());
+            }
+        }
+        hosts.into_iter().collect()
+    };
     trailing_7_days[0] = (today_secs, today_gross_secs > 0 || current.is_some());
-    for (ago, slot) in trailing_7_days.iter_mut().enumerate().skip(1) {
+    trailing_7_timelines[0] = DayTimeline {
+        active_secs: today_secs,
+        locked_secs: today_locked_secs,
+        gross_secs: today_gross_secs,
+        first_start: today_first_start,
+        segments: today_segments.clone(),
+        hosts: hosts_in_window(today_start, today_end),
+    };
+    for ago in 1..7 {
         let day = today - Duration::days(ago as i64);
         if let Some((ds, de)) = local_day_bounds(day) {
-            let (act, _, grs, _, _) = day_timeline_and_totals(&all, ds, de);
-            *slot = (act, grs > 0);
+            let (act, lck, grs, first, segs) = day_timeline_and_totals(&all, ds, de);
+            trailing_7_days[ago] = (act, grs > 0);
+            trailing_7_timelines[ago] = DayTimeline {
+                active_secs: act,
+                locked_secs: lck,
+                gross_secs: grs,
+                first_start: first,
+                segments: segs,
+                hosts: hosts_in_window(ds, de),
+            };
         }
     }
 
@@ -261,6 +288,7 @@ pub fn compute_snapshot(
         current_source: current.map(|c| c.source).unwrap_or(Source::Heartbeat),
         today_weekday,
         trailing_7_days,
+        trailing_7_timelines,
         today_secs,
         today_locked_secs,
         today_gross_secs,

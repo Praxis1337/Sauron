@@ -190,6 +190,18 @@ pub struct DayBreakdown {
     pub hosts: Vec<String>,
 }
 
+/// Full per-day timeline data (`days_ago` = `0..=6`) so clicking a past day's
+/// bar in `THIS WEEK` shows its logged-in / locked segments and posts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DayTimeline {
+    pub active_secs: u64,
+    pub locked_secs: u64,
+    pub gross_secs: u64,
+    pub first_start: Option<i64>,
+    pub segments: Vec<TimelineSegment>,
+    pub hosts: Vec<String>,
+}
+
 /// Tracking state of a day inside the student's 7-day week window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DayStatus {
@@ -234,6 +246,8 @@ pub struct Snapshot {
     /// Trailing 7 days indexed by `days_ago` (`0` = today .. `6` = 6 days ago):
     /// `(active_secs, tracked_any_session)`.
     pub trailing_7_days: [(u64, bool); 7],
+    /// Full timelines for the trailing 7 days indexed by `days_ago` (`0` = today .. `6`).
+    pub trailing_7_timelines: [DayTimeline; 7],
     pub today_secs: u64,
     pub today_locked_secs: u64,
     pub today_gross_secs: u64,

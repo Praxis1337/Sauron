@@ -485,44 +485,72 @@ impl App {
         let mut bars = Row::new().spacing(12).height(bar_area);
         let mut days = Row::new().spacing(12);
 
+        let selected_ago = self.logtime.selected_days_ago;
         for (i, slot) in week.slots.iter().enumerate() {
             let name = WEEKDAY_NAMES[(slot.weekday % 7) as usize];
             let date = today + Duration::days(i as i64 - today_slot_idx as i64);
+            let days_ago = today_slot_idx
+                .checked_sub(i)
+                .and_then(|d| u8::try_from(d).ok());
+            let is_selected = match (slot.status, days_ago, selected_ago) {
+                (DayStatus::Counted, Some(ago), Some(sel)) => ago == sel,
+                (DayStatus::Today, _, None) => true,
+                _ => false,
+            };
             let is_hovered = hovered == Some(i);
             let date_str = date.format("%b %-d").to_string();
             let h = lerp(
                 slot_bar_h(&from.slots[i], from_max, bar_max),
                 slot_bar_h(slot, max_secs, bar_max),
             );
-            let bar = |h: f32, c: Color| -> El<'a> {
+            let bar = |h: f32, c: Color, ring: bool| -> El<'a> {
                 let c = if is_hovered {
                     mix(c, Color::WHITE, if k.dark { 0.16 } else { 0.12 })
                 } else {
                     c
                 };
-                container(Space::new().width(Length::Fill).height(h))
-                    .max_width(44)
-                    .style(fill(c, if h > 10. { 7. } else { 2. }))
-                    .into()
+                let radius = if h > 10. { 7. } else { 2. };
+                let inner = container(Space::new().width(Length::Fill).height(h)).max_width(44);
+                if ring {
+                    inner.style(boxed(c, k.accent, 2., radius)).into()
+                } else {
+                    inner.style(fill(c, radius)).into()
+                }
             };
 
             let (value, bar_box, day_label): (El<'a>, El<'a>, El<'a>) = match slot.status {
                 DayStatus::Today => (
                     strong(format_day_bar_dur(slot.active_secs), 12, k.accent).into(),
-                    bar(h, k.accent),
+                    bar(
+                        h,
+                        if selected_ago.is_some() {
+                            alpha(k.accent, 0.55)
+                        } else {
+                            k.accent
+                        },
+                        false,
+                    ),
                     strong(name, 13, k.accent).into(),
                 ),
                 DayStatus::Counted => (
-                    strong(format_day_bar_dur(slot.active_secs), 12, k.secondary).into(),
+                    strong(
+                        format_day_bar_dur(slot.active_secs),
+                        12,
+                        if is_selected { k.accent } else { k.secondary },
+                    )
+                    .into(),
                     bar(
                         h,
-                        if slot.active_secs == 0 {
+                        if is_selected {
+                            mix(counted_bar_color, k.accent, 0.55)
+                        } else if slot.active_secs == 0 {
                             k.track
                         } else {
                             counted_bar_color
                         },
+                        is_selected,
                     ),
-                    strong(name, 13, k.text).into(),
+                    strong(name, 13, if is_selected { k.accent } else { k.text }).into(),
                 ),
                 DayStatus::Untracked => (
                     label("off", 12, untracked_text).into(),
@@ -543,7 +571,7 @@ impl App {
                 ),
                 DayStatus::Upcoming => (
                     Space::new().into(),
-                    bar(h, k.track),
+                    bar(h, k.track, false),
                     label(name, 13, k.tertiary).into(),
                 ),
             };
@@ -575,19 +603,40 @@ impl App {
             .gap(6)
             .snap_within_viewport(true);
 
-            bars = bars.push(
-                mouse_area(
-                    container(bar_with_tip)
-                        .height(Length::Fill)
-                        .width(Length::Fill)
-                        .align_y(alignment::Vertical::Bottom),
-                )
-                .on_enter(Msg::LogTimeHoverBar(Some(i)))
-                .on_exit(Msg::LogTimeHoverBar(None)),
-            );
+            let click_msg = match (slot.status, days_ago) {
+                (DayStatus::Counted, Some(ago)) if (1..=6).contains(&ago) => {
+                    Some(Msg::LogTimeSelectDay(Some(ago)))
+                }
+                (DayStatus::Today, _) if selected_ago.is_some() => {
+                    Some(Msg::LogTimeSelectDay(None))
+                }
+                _ => None,
+            };
+            let mut area = mouse_area(
+                container(bar_with_tip)
+                    .height(Length::Fill)
+                    .width(Length::Fill)
+                    .align_y(alignment::Vertical::Bottom),
+            )
+            .on_enter(Msg::LogTimeHoverBar(Some(i)))
+            .on_exit(Msg::LogTimeHoverBar(None));
+            if let Some(msg) = click_msg {
+                area = area.on_press(msg).interaction(mouse::Interaction::Pointer);
+            }
+            bars = bars.push(area);
             days = days.push(
                 column![day_label]
-                    .push(fit.day_dates.then(|| label(date_str, 11, k.tertiary)))
+                    .push(fit.day_dates.then(|| {
+                        label(
+                            date_str,
+                            11,
+                            if is_selected && selected_ago.is_some() {
+                                k.accent
+                            } else {
+                                k.tertiary
+                            },
+                        )
+                    }))
                     .spacing(2)
                     .align_x(Alignment::Center)
                     .width(Length::Fill),
@@ -687,6 +736,7 @@ fn bar_tooltip_text(
                     ));
                 }
             }
+            body.push_str(" · Click to view timeline");
             (title, body)
         }
         DayStatus::Untracked => (title, "Not tracked: Sauron wasn't running".to_string()),
@@ -729,29 +779,82 @@ impl App {
     fn today_card<'a>(&'a self, k: Colors) -> El<'a> {
         let fit = self.logtime_fit();
         let snap = &self.logtime.snap;
-        let first_start = snap.today_first_start;
-        let in_use_secs = snap.today_secs;
-        let locked_secs = snap.today_locked_secs;
-        let segments = if snap.timeline_segments.is_empty() {
-            &snap.today_segments[..]
+        let selected_ago = self
+            .logtime
+            .selected_days_ago
+            .filter(|&a| (1..=6).contains(&a));
+        let now_dt = Local::now();
+        let now_ts = now_dt.timestamp();
+        let today = now_dt.date_naive();
+
+        let (
+            heading_text,
+            is_past_day,
+            target_date,
+            first_start,
+            in_use_secs,
+            locked_secs,
+            segments,
+            hosts,
+        ) = if let Some(ago) = selected_ago {
+            let date = today - Duration::days(i64::from(ago));
+            let day = &snap.trailing_7_timelines[ago as usize];
+            let heading = date.format("%a · %b %-d").to_string().to_uppercase();
+            (
+                heading,
+                true,
+                date,
+                day.first_start,
+                day.active_secs,
+                day.locked_secs,
+                &day.segments[..],
+                &day.hosts[..],
+            )
         } else {
-            &snap.timeline_segments[..]
+            let segs = if snap.timeline_segments.is_empty() {
+                &snap.today_segments[..]
+            } else {
+                &snap.timeline_segments[..]
+            };
+            (
+                "TODAY".to_string(),
+                false,
+                today,
+                snap.today_first_start,
+                snap.today_secs,
+                snap.today_locked_secs,
+                segs,
+                &snap.trailing_7_timelines[0].hosts[..],
+            )
         };
+
         let view = self.logtime.timeline_view.unwrap_or(TimelineView::Session);
         let view_from = self.logtime.view_from;
         let t = ease_in_out(since(self.logtime.view_changed_at, 0.34));
-        let now_dt = Local::now();
-        let now = now_dt.timestamp();
-        let today = now_dt.date_naive();
-        let day_midnight = local_hour_ts(today, 0)
-            .unwrap_or_else(|| now - (now_dt.num_seconds_from_midnight() as i64));
+        let day_midnight = local_hour_ts(target_date, 0)
+            .unwrap_or_else(|| now_ts - (now_dt.num_seconds_from_midnight() as i64));
+        let next_midnight =
+            local_hour_ts(target_date + Duration::days(1), 0).unwrap_or(day_midnight + 24 * 3600);
+        // For past days, anchor the Session window to that day's last segment
+        // and place the live "now" marker outside the window so it stays hidden.
+        let ref_end = if is_past_day {
+            segments
+                .iter()
+                .map(|s| s.end)
+                .max()
+                .unwrap_or(day_midnight + 12 * 3600)
+        } else {
+            now_ts
+        };
+        let canvas_now = if is_past_day {
+            next_midnight + 3600
+        } else {
+            now_ts
+        };
 
         let window = |v: TimelineView| match v {
-            TimelineView::Session => session_window(segments, first_start, now, day_midnight),
-            TimelineView::FullDay => (
-                day_midnight,
-                local_hour_ts(today + Duration::days(1), 0).unwrap_or(day_midnight + 24 * 3600),
-            ),
+            TimelineView::Session => session_window(segments, first_start, ref_end, day_midnight),
+            TimelineView::FullDay => (day_midnight, next_midnight),
         };
         // After a switch the window slides from the old range to the new one, so
         // the stretches and the now line glide into place.
@@ -792,14 +895,25 @@ impl App {
         .padding(3)
         .style(fill(picker_bg, 999.));
 
-        let top = row![caption(k, "TODAY"), fill_w(), range_switch].align_y(Alignment::Center);
+        let mut top = Row::new().spacing(8).align_y(Alignment::Center);
+        if is_past_day {
+            top = top.push(strong(heading_text, 11, k.accent)).push(
+                button(label("Back to Today", 11, k.secondary))
+                    .padding([3, 9])
+                    .on_press(Msg::LogTimeSelectDay(None))
+                    .style(button_paint(k, Btn::Push)),
+            );
+        } else {
+            top = top.push(caption(k, "TODAY"));
+        }
+        top = top.push(fill_w()).push(range_switch);
 
         let bar_canvas = clean_canvas(
             canvas::Canvas::new(TimelineProgram {
                 k,
                 win_start,
                 win_end,
-                now,
+                now: canvas_now,
                 segments: segments.to_vec(),
             })
             .width(Length::Fill)
@@ -826,7 +940,7 @@ impl App {
             );
         }
 
-        let legend = row![
+        let mut legend = row![
             row![
                 container(Space::new().width(11).height(11)).style(fill(k.accent, 3.)),
                 label(
@@ -854,6 +968,11 @@ impl App {
         ]
         .spacing(18)
         .align_y(Alignment::Center);
+        if is_past_day && !hosts.is_empty() {
+            legend = legend
+                .push(fill_w())
+                .push(label(hosts.join(", "), 11, k.tertiary));
+        }
 
         glass::panel(
             k,

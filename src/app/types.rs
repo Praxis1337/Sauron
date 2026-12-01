@@ -327,6 +327,8 @@ pub enum Msg {
     LogTimeSetWeekStart(u8),
     /// Switch the Today timeline between the session view and the full day.
     LogTimeTimelineView(TimelineView),
+    /// Select a past day in `THIS WEEK` (`Some(1..=6)` = `days_ago`, `None` = Today).
+    LogTimeSelectDay(Option<u8>),
     /// The mouse entered (`Some`) or left (`None`) a bar of the week chart.
     LogTimeHoverBar(Option<usize>),
     /// The mouse entered (`Some`) or left (`None`) one of the three stat cards.

@@ -1270,6 +1270,35 @@ fn logtime_view_renders_clean_cards_and_home_summary() {
     let _ = app.update(Msg::Tab(Tab::Home));
     let _ = app.view();
 
+    // Selecting a past day switches the timeline to that day and toggles back to Today.
+    let _ = app.update(Msg::Tab(Tab::LogTime));
+    app.logtime.snap.trailing_7_days[1] = (3 * 3600, true);
+    app.logtime.snap.trailing_7_timelines[1] = sauron::logtime::DayTimeline {
+        active_secs: 3 * 3600,
+        locked_secs: 20 * 60,
+        gross_secs: 3 * 3600 + 20 * 60,
+        first_start: Some(1_795_000_000),
+        segments: vec![
+            sauron::logtime::TimelineSegment {
+                start: 1_795_000_000,
+                end: 1_795_005_400,
+                kind: sauron::logtime::SegmentKind::InUse,
+            },
+            sauron::logtime::TimelineSegment {
+                start: 1_795_005_400,
+                end: 1_795_006_600,
+                kind: sauron::logtime::SegmentKind::Locked,
+            },
+        ],
+        hosts: vec!["c1r6p2".into()],
+    };
+    let _ = app.update(Msg::LogTimeSelectDay(Some(1)));
+    assert_eq!(app.logtime.selected_days_ago, Some(1));
+    let _ = app.view();
+    // Clicking the same day again returns to Today.
+    let _ = app.update(Msg::LogTimeSelectDay(Some(1)));
+    assert_eq!(app.logtime.selected_days_ago, None);
+
     std::fs::remove_dir_all(home).unwrap();
 }
 

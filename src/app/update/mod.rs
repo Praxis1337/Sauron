@@ -417,6 +417,7 @@ impl App {
             Msg::LogTimeUpdated(..)
             | Msg::LogTimeSetWeekStart(..)
             | Msg::LogTimeTimelineView(..)
+            | Msg::LogTimeSelectDay(..)
             | Msg::LogTimeHoverBar(..)
             | Msg::LogTimeHoverCard(..)
             | Msg::LogTimeShowSetup
