@@ -68,8 +68,13 @@ impl App {
     pub(super) fn handle_logtime(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::LogTimeUpdated(snap, handle) => {
+                let was_locked = self.logtime.snap.currently_locked;
+                let now_locked = snap.currently_locked;
                 self.logtime.snap = *snap;
                 self.logtime.shutdown = Some(handle);
+                if !was_locked && now_locked {
+                    self.clear_pass_grace();
+                }
             }
             Msg::LogTimeSetWeekStart(day) => {
                 let d = day % 7;

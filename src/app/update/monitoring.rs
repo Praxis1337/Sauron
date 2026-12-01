@@ -187,6 +187,7 @@ impl App {
                         self.camera_on = vault::face::camera_on();
                     }
                 }
+                self.expire_pass_grace();
                 if self
                     .ui_dirty_at
                     .is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
@@ -204,6 +205,7 @@ impl App {
                     // Watched continuously in the background.
                     self.last_check = Some(Instant::now());
                 }
+                return self.tick_eye_break();
             }
             Msg::Network {
                 previous,

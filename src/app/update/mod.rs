@@ -1,4 +1,5 @@
 mod browsers;
+pub(super) mod eyes;
 mod face;
 mod logs;
 pub(super) mod logtime;
@@ -119,6 +120,8 @@ impl App {
             }
             Msg::Quit => {
                 if !self.update_busy && !self.busy {
+                    self.clear_pass_grace();
+                    self.eyes.overlay.shutdown();
                     if self.ui_dirty_at.take().is_some() {
                         self.save();
                     }
@@ -241,6 +244,17 @@ impl App {
                 self.discord_copied_at = Some(Instant::now());
                 return iced::clipboard::write(super::DISCORD_INVITE.to_owned());
             }
+            Msg::EyeDimToggle(..)
+            | Msg::EyeDimLevel(..)
+            | Msg::EyeTint(..)
+            | Msg::EyeTintStrength(..)
+            | Msg::EyeReminderToggle(..)
+            | Msg::EyeInterval(..)
+            | Msg::EyePostpone(..)
+            | Msg::EyeResetTimer
+            | Msg::EyeTakeBreakNow
+            | Msg::EyeBreakClosed(..)
+            | Msg::EyeShowInfo => return self.handle_eyes(msg),
             Msg::AskDevBuilds
             | Msg::CheckUpdates
             | Msg::ShowUpdates
@@ -279,6 +293,7 @@ impl App {
             | Msg::Devices(..)
             | Msg::AlertClosed(..) => return self.handle_monitoring(msg),
             Msg::LockAll
+            | Msg::ClearPassGrace
             | Msg::LockItem(..)
             | Msg::ItemLocked(..)
             | Msg::OpenFolder(..)

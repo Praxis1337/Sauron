@@ -97,16 +97,16 @@ impl App {
         }
     }
 
-    pub(super) fn handle_share_toggle_vault_encrypt(&mut self, on: bool) {
+    pub(super) fn handle_share_toggle_vault_encrypt(&mut self, on: bool) -> Task<Msg> {
         if !self.share_vault_enabled() {
-            return;
+            return Task::none();
         }
         self.flipped = Some(("share_vault_encrypt".into(), Instant::now()));
         if !on {
             self.c.share_encrypt_vault = false;
             self.sync_share_save_dir();
             self.save();
-            return;
+            return Task::none();
         }
         let target = self.share_vault_dir();
         if self.vault_mount_for(&target).is_some() {
@@ -117,8 +117,31 @@ impl App {
                 self.notice =
                     "Vault encryption on for Share. Unlock your Vault to receive files.".into();
             }
-        } else {
+            Task::none()
+        } else if !self.busy {
+            if let Some(cached) = self.cached_pass() {
+                let paths = self.p.clone();
+                let audit = self.audit.clone();
+                self.busy = true;
+                self.error.clear();
+                return Task::perform(
+                    async move {
+                        let dir = target.clone();
+                        let result = tokio::task::spawn_blocking(move || {
+                            vault::enroll_and_unlock_folder(&paths, &dir, cached, Some(&audit))
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r);
+                        (target, result)
+                    },
+                    |(path, result)| Msg::ShareVaultEnrolled(path, result),
+                );
+            }
             self.open(Modal::ShareVaultEnroll(target));
+            Task::none()
+        } else {
+            Task::none()
         }
     }
 
@@ -132,6 +155,7 @@ impl App {
         let measure = self.refresh_browsers();
         match result {
             Ok(outcome) => {
+                self.commit_pending_grace();
                 if !self.c.encrypt_dirs.contains(&path) {
                     self.c.encrypt_dirs.push(path);
                 }
@@ -146,6 +170,7 @@ impl App {
                 self.next();
             }
             Err(e) => {
+                self.clear_pending_grace();
                 self.log("vault_error", &e);
                 self.error = e;
             }

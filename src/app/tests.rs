@@ -1612,3 +1612,107 @@ fn resized_window_size_persists_on_background_and_restores_on_start() {
 
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn password_grace_skips_unlock_prompt_within_3_min_but_never_bypasses_sensitive_actions() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-pass-grace-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+
+    // Arm the 3-minute grace window as if a typed password unlock succeeded.
+    app.pending_grace_pass = Some(Zeroizing::new("secret-pass".into()));
+    let _ = app.update(Msg::Done(Ok(VaultOutcome {
+        decrypted: true,
+        ..Default::default()
+    })));
+    assert!(app.pass_grace_remaining().is_some());
+
+    // Normal decrypt uses cached password directly without opening Modal::Pass.
+    let _ = app.update(Msg::Open(Mode::Decrypt));
+    assert!(app.busy);
+    assert!(app.modal.is_none());
+    app.busy = false;
+
+    // Sensitive actions ALWAYS open their password modal and NEVER bypass it.
+    let _ = app.update(Msg::ChangePassword);
+    assert!(matches!(app.modal, Some(Modal::ChangePassword)));
+    assert!(app.pass.is_empty() && app.current_password.is_empty());
+    let _ = app.update(Msg::Close);
+
+    let _ = app.update(Msg::FaceSettings);
+    assert!(matches!(app.modal, Some(Modal::FaceSettings)));
+    assert!(app.pass.is_empty());
+    let _ = app.update(Msg::Close);
+
+    let _ = app.update(Msg::PhoneRemove);
+    assert!(matches!(app.modal, Some(Modal::PhoneForget)));
+    assert!(app.pass.is_empty());
+    let _ = app.update(Msg::Close);
+
+    let _ = app.update(Msg::RemoveAllPrompt);
+    assert!(matches!(app.modal, Some(Modal::RemoveAll)));
+    assert!(app.pass.is_empty());
+    let _ = app.update(Msg::Close);
+
+    // Explicit LockAll clears the grace cache immediately.
+    let _ = app.update(Msg::LockAll);
+    assert!(app.pass_grace_remaining().is_none());
+
+    // Re-arm, then verify screen lock clears it immediately too.
+    app.arm_pass_grace(Zeroizing::new("secret-pass".into()));
+    assert!(app.pass_grace_remaining().is_some());
+    let mut snap = sauron::logtime::Snapshot::default();
+    snap.currently_locked = true;
+    let shutdown = sauron::logtime::watcher::ShutdownHandle::noop_for_tests();
+    let _ = app.update(Msg::LogTimeUpdated(Box::new(snap), shutdown));
+    assert!(app.pass_grace_remaining().is_none());
+
+    // Re-arm, then verify ClearPassGrace clears it manually.
+    app.arm_pass_grace(Zeroizing::new("secret-pass".into()));
+    let _ = app.update(Msg::ClearPassGrace);
+    assert!(app.pass_grace_remaining().is_none());
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn eyes_comfort_controls_update_state_and_render_both_home_and_eyes_tab() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-eyes-ui-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Home));
+
+    // Home slider turns dimming on and adjusts level cleanly.
+    let _ = app.update(Msg::EyeDimLevel(40));
+    assert!(app.c.eye_comfort.dim_enabled);
+    assert_eq!(app.c.eye_comfort.dim_level, 40);
+    let _ = app.view();
+
+    // Switch to Eyes tab, change tint, toggle 20-20-20 reminder, switch to 30m, open info sheet.
+    let _ = app.update(Msg::Tab(Tab::Eyes));
+    let _ = app.update(Msg::EyeTint(sauron::eye_comfort::EyeTint::CoolBlue));
+    let _ = app.update(Msg::EyeTintStrength(50));
+    let _ = app.update(Msg::EyeReminderToggle(true));
+    let _ = app.update(Msg::EyeInterval(30));
+    assert_eq!(app.eyes.timer.interval_mins(), 30);
+    assert_eq!(app.eyes.timer.remaining_secs(), 1800);
+    let _ = app.view();
+
+    let _ = app.update(Msg::EyeShowInfo);
+    assert!(matches!(app.modal, Some(Modal::EyeRuleInfo)));
+    let _ = app.view();
+    let _ = app.update(Msg::Close);
+
+    // Postponing updates remaining seconds cleanly.
+    let _ = app.update(Msg::EyePostpone(40));
+    assert_eq!(app.eyes.timer.remaining_secs(), 2400);
+
+    std::fs::remove_dir_all(home).unwrap();
+}

@@ -10,7 +10,7 @@ mod vault_link;
 
 pub(in crate::app) use state::{RecentShareDone, SendPayload, ShareState, ShareTransfer};
 
-use crate::app::{off_runtime_result, App, Modal, Msg};
+use crate::app::{off_runtime_result, App, Msg};
 use iced::Task;
 use sauron::{
     share::{
@@ -355,8 +355,7 @@ impl App {
                             "Unlock your Vault first so received files are saved encrypted.".into(),
                             true,
                         ));
-                        self.open(Modal::Pass(Mode::Decrypt));
-                        return Task::none();
+                        return self.update(Msg::Open(Mode::Decrypt));
                     }
                     if let Some(t) = self.share.transfers.iter().find(|t| t.id == id) {
                         if let Some(avail) = free_space_bytes(&save_dir) {
@@ -430,12 +429,14 @@ impl App {
                 }
             }
             Msg::ShareSaveDirChosen(res) => self.handle_share_save_dir_chosen(res),
-            Msg::ShareToggleVaultEncrypt(on) => self.handle_share_toggle_vault_encrypt(on),
+            Msg::ShareToggleVaultEncrypt(on) => {
+                return self.handle_share_toggle_vault_encrypt(on);
+            }
             Msg::ShareVaultEnrolled(path, result) => {
                 return self.handle_share_vault_enrolled(path, result);
             }
             Msg::ShareUnlockVault if !self.busy => {
-                self.open(Modal::Pass(Mode::Decrypt));
+                return self.update(Msg::Open(Mode::Decrypt));
             }
             _ => (),
         }

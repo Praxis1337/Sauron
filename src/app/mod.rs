@@ -52,6 +52,9 @@ use zeroize::Zeroizing;
 
 /// Community invite link for contributing, feature requests, and bug reports.
 pub(super) const DISCORD_INVITE: &str = "https://discord.gg/jwWfYKFNkX";
+/// Duration after a successful password entry during which everyday Vault
+/// unlocks do not re-prompt (sensitive security actions still require it).
+pub(super) const PASS_GRACE: std::time::Duration = std::time::Duration::from_secs(180);
 
 pub struct App {
     p: AppPaths,
@@ -235,6 +238,12 @@ pub struct App {
     /// Unlock method currently running, and the last one that succeeded.
     unlock_pending_how: Option<UnlockHow>,
     last_opened_how: Option<UnlockHow>,
+    /// In-memory 3-minute password grace cache (never persisted; zeroized on
+    /// expiry, LockAll, screen lock, password change, reset, or quit).
+    pass_grace: Option<(Zeroizing<String>, Instant)>,
+    /// Password currently being verified by an in-flight unlock/enroll;
+    /// committed into `pass_grace` only on success.
+    pending_grace_pass: Option<Zeroizing<String>>,
     /// Unencrypted backups still around, by folder; worked out with the
     /// vault state rather than on every redraw.
     backups: Vec<(PathBuf, PathBuf)>,
@@ -256,6 +265,8 @@ pub struct App {
     share: update::share::ShareState,
     /// Session active-time ("Log time") state and calibration notes.
     logtime: update::logtime::LogTimeState,
+    /// Eyes Comfort overlay handle and 20-20-20 break timer.
+    eyes: update::eyes::EyesState,
     /// When the Discord invite link was last copied (for the brief "Copied" label).
     discord_copied_at: Option<Instant>,
 }
@@ -286,6 +297,7 @@ impl App {
             .unwrap_or_else(|e| e);
         let share = update::share::ShareState::new(&p.home_dir, &c);
         let logtime = update::logtime::LogTimeState::new(&p.data_dir, c.week_start);
+        let eyes = update::eyes::EyesState::new(&c.eye_comfort);
         // The intro once; and its last step alone for anyone who saw the intro
         // before it asked them to accept the notice.
         let notice_only = c.beta_intro_revision >= sauron::config::BETA_INTRO_REVISION;
@@ -408,6 +420,8 @@ impl App {
             vault_selected: None,
             unlock_pending_how: None,
             last_opened_how: None,
+            pass_grace: None,
+            pending_grace_pass: None,
             backups: Vec::new(),
             close_pids: Vec::new(),
             pending_browser: None,
@@ -418,6 +432,7 @@ impl App {
             guide_folders: Vec::new(),
             share,
             logtime,
+            eyes,
             discord_copied_at: None,
         };
         // Repair deleted folders before anything shows the vault state.

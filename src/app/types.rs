@@ -42,6 +42,8 @@ pub enum Msg {
     QuickPhone,
     /// Lock every open folder (or open setup if new folders need a password).
     LockAll,
+    /// Clear the 3-minute in-memory password grace cache immediately.
+    ClearPassGrace,
     /// Lock a single unlocked item's folder(s) from the Vault inspector.
     LockItem(String, Vec<PathBuf>),
     ItemLocked(String, Result<(), String>),
@@ -340,6 +342,18 @@ pub enum Msg {
     ShowDiscord,
     /// Copy the PRAXIS Club Discord invite link to the clipboard.
     CopyDiscordLink,
+    /// Eyes Comfort: toggle dimming coat, adjust dimming/tint, and 20-20-20 reminder.
+    EyeDimToggle(bool),
+    EyeDimLevel(u8),
+    EyeTint(sauron::eye_comfort::EyeTint),
+    EyeTintStrength(u8),
+    EyeReminderToggle(bool),
+    EyeInterval(u16),
+    EyePostpone(u16),
+    EyeResetTimer,
+    EyeTakeBreakNow,
+    EyeBreakClosed(Result<crate::eye_popup::EyeBreakChoice, String>),
+    EyeShowInfo,
 }
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -517,6 +531,8 @@ pub(super) enum Modal {
     Discord,
     /// First-time Log time setup popup (how it works, limitations, week start).
     LogTimeSetup(LogTimeStep),
+    /// "How it works" explanation for the 20-20-20 rule and non-gamma dimming.
+    EyeRuleInfo,
 }
 
 /// How often an area raised an alert today, and when it last did.

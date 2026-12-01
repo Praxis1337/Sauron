@@ -149,6 +149,32 @@ impl App {
             "Lock all",
             (!self.open_dirs.is_empty() && !self.busy).then_some(Msg::LockAll),
         );
+        let mut header_actions = Row::new().spacing(8).align_y(Alignment::Center);
+        if let Some(rem) = self.pass_grace_remaining() {
+            let secs = rem.as_secs();
+            let text_label = if secs >= 60 {
+                format!("Session · {}m {:02}s", secs / 60, secs % 60)
+            } else {
+                format!("Session · {}s", secs.max(1))
+            };
+            header_actions = header_actions.push(
+                container(
+                    row![
+                        dot(k.success, 6.),
+                        label(text_label, 11, k.secondary),
+                        button(icon(Icon::X, 11).color(k.tertiary))
+                            .padding([2, 4])
+                            .on_press(Msg::ClearPassGrace)
+                            .style(button_paint(k, Btn::Plain)),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 10])
+                .style(fill(alpha(k.success, if k.dark { 0.14 } else { 0.10 }), 999.)),
+            );
+        }
+        header_actions = header_actions.push(lock_all);
         let mut page = Column::new().spacing(10).push(
             row![
                 container(page_intro(
@@ -157,7 +183,7 @@ impl App {
                     "Encrypted folders and browsers. Locked items can't be read without you.",
                 ))
                 .width(Length::Fill),
-                lock_all,
+                header_actions,
             ]
             .align_y(Alignment::Start),
         );

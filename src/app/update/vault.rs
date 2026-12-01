@@ -12,10 +12,17 @@ use zeroize::{Zeroize, Zeroizing};
 impl App {
     pub(super) fn handle_vault(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::ClearPassGrace => {
+                self.clear_pass_grace();
+                self.notice = "Password session cleared.".into();
+            }
             Msg::LockAll => {
                 if self.busy || self.update_busy {
                     return Task::none();
                 }
+                // Explicitly locking everything immediately ends the 3-minute
+                // password grace window so stepping away re-arms prompts.
+                self.clear_pass_grace();
                 if self.share.has_active_receive() && self.share_uses_vault() {
                     self.notice =
                         "Wait for the active encrypted Share transfer to finish (or cancel it) before locking your Vault."
@@ -224,7 +231,7 @@ impl App {
                             if count == 1 { "" } else { "s" },
                             path.display()
                         );
-                        self.open(Modal::Pass(Mode::Decrypt));
+                        return self.update(Msg::Open(Mode::Decrypt));
                     }
                     Err(error) => self.error = error,
                 }
@@ -269,7 +276,38 @@ impl App {
                 }
                 return measure;
             }
-            Msg::Open(m) => self.open(Modal::Pass(m)),
+            Msg::Open(m) => {
+                let grace_eligible = !self.busy
+                    && !self.update_busy
+                    && (m.decrypting()
+                        || (m == Mode::Encrypt
+                            && self.has_encrypted_folders()
+                            && self.needs_passphrase(m)));
+                if grace_eligible {
+                    if let Some(cached) = self.cached_pass() {
+                        // Reuse the 3-minute in-memory password session without re-prompting.
+                        self.busy = true;
+                        if m.decrypting() {
+                            self.unlock_pending_how = Some(UnlockHow::Password);
+                        }
+                        self.error.clear();
+                        let p = self.p.clone();
+                        let dirs = self.c.encrypt_dirs.clone();
+                        let audit = self.audit.clone();
+                        return Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    vault::execute_with(&p, m, &dirs, cached, Some(&audit), false)
+                                })
+                                .await
+                                .map_err(|e| e.to_string())?
+                            },
+                            Msg::Done,
+                        );
+                    }
+                }
+                self.open(Modal::Pass(m));
+            }
             // Wipe each previous value: assigning drops the old text unwiped.
             Msg::Pass(s) => {
                 self.pass.zeroize();
@@ -288,6 +326,7 @@ impl App {
                 self.busy = false;
                 match result {
                     Ok(()) => {
+                        self.clear_pass_grace();
                         self.notice = "Directory password changed.".into();
                         // The phone's record holds the old password: it
                         // can't be updated without the phone, so it goes.
@@ -328,6 +367,7 @@ impl App {
                 let measure = self.refresh_browsers();
                 match result {
                     Ok(message) => {
+                        self.clear_pass_grace();
                         if self.c.share_encrypt_vault && !self.share_vault_enabled() {
                             self.c.share_encrypt_vault = false;
                             self.sync_share_save_dir();
@@ -603,6 +643,7 @@ impl App {
                     let target = target.clone();
                     let paths = self.p.clone();
                     let pass = std::mem::take(&mut self.pass);
+                    self.pending_grace_pass = Some(Zeroizing::new((*pass).clone()));
                     let audit = self.audit.clone();
                     self.busy = true;
                     self.error.clear();
@@ -680,6 +721,9 @@ impl App {
                         let p = self.p.clone();
                         let dirs = self.c.encrypt_dirs.clone();
                         let pass = std::mem::take(&mut self.pass);
+                        if needs_pass && !pass.is_empty() {
+                            self.pending_grace_pass = Some(Zeroizing::new((*pass).clone()));
+                        }
                         let audit = self.audit.clone();
                         self.again.zeroize();
                         return Task::perform(
@@ -710,6 +754,7 @@ impl App {
                 let measure = self.refresh_browsers();
                 match result {
                     Ok(outcome) => {
+                        self.commit_pending_grace();
                         let mut launch_error = None;
                         let mut share_accept = Task::none();
                         if outcome.decrypted {
@@ -756,6 +801,7 @@ impl App {
                         return Task::batch([measure, share_accept]);
                     }
                     Err(e) => {
+                        self.clear_pending_grace();
                         self.log("vault_error", &e);
                         // Ask for a typed DELETE before going on without a backup.
                         self.no_backup_asked = e == vault::NO_BACKUP;

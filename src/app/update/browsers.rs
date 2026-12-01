@@ -51,6 +51,12 @@ impl App {
                 self.pending_browser = Some((id, args));
                 self.focused = true;
                 if !self.busy {
+                    if self.pass_grace_remaining().is_some() {
+                        return Task::batch([
+                            crate::app::show_window(),
+                            self.update(Msg::Open(Mode::Decrypt)),
+                        ]);
+                    }
                     self.open(Modal::Pass(Mode::Decrypt));
                     self.notice = format!("Unlock to open {}.", browser.name);
                 }
@@ -241,6 +247,11 @@ impl App {
                             self.error = "Close the browsers listed above first.".into();
                             return Task::none();
                         }
+                        if self.has_encrypted_folders() {
+                            if let Some(cached) = self.cached_pass() {
+                                return self.guide_run_with_pass(cached);
+                            }
+                        }
                         Guide::Password
                     }
                     Guide::Password => return self.guide_run(),
@@ -266,6 +277,7 @@ impl App {
                 let measure = self.refresh_browsers();
                 match result {
                     Ok(outcome) => {
+                        self.commit_pending_grace();
                         self.guide_notes = outcome.warnings;
                         let names = self.guide_names().join(" and ");
                         self.log("browsers_protected", &format!("Protected {names}."));
@@ -276,6 +288,7 @@ impl App {
                         self.modal = Some(Modal::BrowserSetup(Guide::Done));
                     }
                     Err(e) => {
+                        self.clear_pending_grace();
                         self.log("vault_error", &e);
                         self.error = e;
                         self.modal = Some(Modal::BrowserSetup(Guide::Password));

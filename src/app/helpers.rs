@@ -217,6 +217,65 @@ impl App {
             |found| Msg::GuideRunning(found.unwrap_or_default()),
         )
     }
+    /// Time left in the 3-minute in-memory password grace window, if active.
+    pub(super) fn pass_grace_remaining(&self) -> Option<Duration> {
+        let (_, at) = self.pass_grace.as_ref()?;
+        super::PASS_GRACE.checked_sub(at.elapsed())
+    }
+
+    /// Return a copy of the cached folder password if the 3-minute grace window
+    /// is still active; otherwise zeroize and clear any expired entry.
+    pub(super) fn cached_pass(&mut self) -> Option<Zeroizing<String>> {
+        if let Some((pass, at)) = &self.pass_grace {
+            if at.elapsed() < super::PASS_GRACE && !pass.is_empty() {
+                return Some(Zeroizing::new((**pass).clone()));
+            }
+        }
+        self.expire_pass_grace();
+        None
+    }
+
+    /// Proactively wipe an expired cached password from RAM.
+    pub(super) fn expire_pass_grace(&mut self) {
+        if let Some((_, at)) = &self.pass_grace {
+            if at.elapsed() >= super::PASS_GRACE {
+                if let Some((mut pw, _)) = self.pass_grace.take() {
+                    pw.zeroize();
+                }
+            }
+        }
+    }
+
+    /// Arm (or refresh) the 3-minute in-memory password grace window.
+    pub(super) fn arm_pass_grace(&mut self, pass: Zeroizing<String>) {
+        if let Some((mut old, _)) = self.pass_grace.take() {
+            old.zeroize();
+        }
+        if !pass.is_empty() {
+            self.pass_grace = Some((pass, Instant::now()));
+        }
+    }
+
+    /// Immediately zeroize and drop both active and pending cached passwords.
+    pub(super) fn clear_pass_grace(&mut self) {
+        if let Some((mut pw, _)) = self.pass_grace.take() {
+            pw.zeroize();
+        }
+        self.clear_pending_grace();
+    }
+
+    pub(super) fn clear_pending_grace(&mut self) {
+        if let Some(mut pw) = self.pending_grace_pass.take() {
+            pw.zeroize();
+        }
+    }
+
+    pub(super) fn commit_pending_grace(&mut self) {
+        if let Some(pw) = self.pending_grace_pass.take() {
+            self.arm_pass_grace(pw);
+        }
+    }
+
     /// Encrypt the chosen browsers (with any folders already set up), then
     /// open everything again with the same password, so the browsers work
     /// straight away.
@@ -230,6 +289,12 @@ impl App {
             self.error = "The passwords don't match.".into();
             return Task::none();
         }
+        let pass = std::mem::take(&mut self.pass);
+        self.again.zeroize();
+        self.guide_run_with_pass(pass)
+    }
+
+    pub(super) fn guide_run_with_pass(&mut self, pass: Zeroizing<String>) -> Task<Msg> {
         // Checked here, but added to the saved folder list only once they're
         // really encrypted (in GuideDone): a failed or cancelled setup leaves
         // nothing behind for a later Lock to encrypt.
@@ -267,8 +332,7 @@ impl App {
             }
         }
         let (p, audit) = (self.p.clone(), self.audit.clone());
-        let pass = std::mem::take(&mut self.pass);
-        self.again.zeroize();
+        self.pending_grace_pass = Some(Zeroizing::new((*pass).clone()));
         self.busy = true;
         self.modal = Some(Modal::BrowserSetup(Guide::Working));
         Task::perform(
