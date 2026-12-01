@@ -17,6 +17,7 @@ Each guide below explains how a feature works, its security and privacy model, a
 | **Browser Encryption** | [browser-encryption.md](browser-encryption.md) | Guided profile encryption for 11 Linux browsers, cache exclusion/cleanup, `.desktop` launcher wrapping, and automatic re-locking when a browser closes | [`src/browsers/`](../src/browsers/), [`src/app/update/browsers.rs`](../src/app/update/browsers.rs), [`src/app/view/browser_setup.rs`](../src/app/view/browser_setup.rs) |
 | **Unlock Methods** | [unlock-methods.md](unlock-methods.md) | Phone passkey unlock (FIDO2/CTAP2 hybrid QR + Bluetooth + PRF + AES-256-GCM) and legacy Face unlock (IR camera, YuNet/SFace ONNX, Secret Service keyring) | [`src/phone.rs`](../src/phone.rs), [`src/vault/phone.rs`](../src/vault/phone.rs), [`src/face/`](../src/face/), [`src/vault/face.rs`](../src/vault/face.rs) |
 | **Cluster Share** | [share.md](share.md) | Peer-to-peer LAN file, folder, and text transfer across cluster posts using SPAKE2 6-digit PIN auth, AES-256-GCM streaming, resume, and optional Vault destination | [`src/share/`](../src/share/), [`src/app/update/share/`](../src/app/update/share/), [`src/app/view/share/`](../src/app/view/share/), [`src/app/view/home/`](../src/app/view/home/) |
+| **Eyes Comfort** | [eyes-comfort.md](eyes-comfort.md) | Non-gamma X11 click-through screen dimming & color tints (capped at 78% opacity), Home quick slider, and lock-aware 20-20-20 eye-break reminder popup | [`src/eye_comfort/`](../src/eye_comfort/), [`src/eye_popup.rs`](../src/eye_popup.rs), [`src/app/update/eyes.rs`](../src/app/update/eyes.rs), [`src/app/view/eyes.rs`](../src/app/view/eyes.rs) |
 | **Logging & Auditing** | [logging-and-auditing.md](logging-and-auditing.md) | Plaintext hardened audit log, tamper-evident encrypted detailed log (`index.dat`), and sanitized bug report generation | [`src/audit.rs`](../src/audit.rs), [`src/manik/`](../src/manik/), [`src/vault/log.rs`](../src/vault/log.rs), [`src/report.rs`](../src/report.rs) |
 | **Signed Updates & Releases** | [updates-and-releases.md](updates-and-releases.md) | Ed25519-signed release verification, SHA-256 checks, atomic self-replacement, release notes & hero banners, and the CI/R2 publishing pipeline | [`src/updates.rs`](../src/updates.rs), [`src/app/banner.rs`](../src/app/banner.rs), [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) |
 
@@ -35,7 +36,7 @@ Each guide below explains how a feature works, its security and privacy model, a
 
 ```text
 src/
-├── main.rs                  # Binary entry point, CLI dispatch, --alert / --browser modes, Iced bootstrap
+├── main.rs                  # Binary entry point, CLI dispatch, --alert / --eye-break / --browser modes, Iced bootstrap
 ├── lib.rs                   # Library crate root exposing all core domain modules
 ├── app/                     # Iced GUI application (MVU: state, subscriptions, update/, view/)
 │   ├── mod.rs               # App struct, initialization (App::new), title, theme, view dispatch
@@ -54,8 +55,9 @@ src/
 ├── browsers/                # Browser registry, profile/cache sizing, .desktop launcher wrapping
 ├── vault/                   # gocryptfs overlay, backups, space estimation, installer, reset, phone/face/log keys
 ├── share/                   # LAN peer discovery, SPAKE2 + AES-256-GCM transport, resumable file/folder/text transfer
+├── eye_comfort/             # Non-gamma X11 click-through dimming/tint overlay & 20-20-20 break timer state machine
 ├── face/                    # Pure-Rust ONNX face pipeline (camera, CLAHE, YuNet, SFace, keyring)
 ├── manik/                   # Tamper-evident AES-256-CTR + HMAC-SHA256 encrypted detailed log
-└── audit.rs, cli.rs, desktop.rs, foreign.rs, icons.rs, instance.rs, layers.rs, logins.rs,
+└── audit.rs, cli.rs, desktop.rs, eye_popup.rs, foreign.rs, icons.rs, instance.rs, layers.rs, logins.rs,
     phone.rs, picker.rs, popup.rs, procs.rs, report.rs, sessions.rs, theme.rs, tools.rs, updates.rs
 ```

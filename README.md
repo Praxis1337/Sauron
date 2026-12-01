@@ -26,7 +26,11 @@ Open **Log time** to see how much time you've logged today, this week, and this 
 
 **Vault** uses **gocryptfs** to encrypt folders. Choose a supported browser in the guided setup and Sauron handles its profile directory for you. When you launch the browser through its protected shortcut, Sauron prompts you to unlock it. When you close it, Sauron locks the profile once the folder is free. While unlocked, your browser uses its usual path for history, cookies, and saved passwords. [Vault guide](docs/encrypted-vault.md) · [Browser setup](docs/browser-encryption.md)
 
-Unlock with your **vault password**, pair a **phone passkey** and approve the request on your phone, or set up **face unlock** on a post with a compatible infrared camera. Face unlock keeps a copy of the vault password in the desktop keyring. An administrator with root access can read unlocked files on a running post. If setup keeps an original backup on `/goinfre`, that backup is unencrypted. [Unlock methods](docs/unlock-methods.md) · [Backup and recovery](VAULT.md)
+Unlock with your **vault password**, pair a **phone passkey** and approve the request on your phone, or set up **face unlock** on a post with a compatible infrared camera. After typing your vault password, an in-memory **3-minute session grace period** lets you unlock folders and browsers without re-typing it (while sensitive actions like changing the password, managing Face/Phone unlock, or removing encryption always re-prompt). Face unlock keeps a copy of the vault password in the desktop keyring. An administrator with root access can read unlocked files on a running post. If setup keeps an original backup on `/goinfre`, that backup is unencrypted. [Unlock methods](docs/unlock-methods.md) · [Backup and recovery](VAULT.md)
+
+### Rest your eyes during long sessions
+
+Open **Eyes** (or use the quick dimming slider on **Home**) to soften screen glare with a click-through dimming coat and optional color tints (Warm, Candle, Cool blue, Soft sage, Rose) without touching hardware display gamma. Turn on the **20-20-20 eye-break reminder** (20, 30, or 40 minutes) for a gentle 20-second look-away countdown that pauses automatically when you lock your post. [Eyes Comfort guide](docs/eyes-comfort.md)
 
 ## Run Sauron
 
@@ -40,7 +44,7 @@ sha256sum -c sauron-linux-x86_64.tar.gz.sha256 &&
 
 ## Report a bug, request a feature, or contribute
 
-**Report bugs directly to the [PRAXIS Club Discord](https://discord.gg/jwWfYKFNkX).** Tell us your Sauron version, what you did, what you expected, and what happened on your post. If a log would help, open **Settings → Logs for a bug report → Save…** and review the file before sharing it.
+**Report bugs directly to the [PRAXIS Club Discord](https://discord.gg/jwWfYKFNkX).** Tell us your Sauron version, what you did, what you expected, and what happened on your post. If a log would help, open **Settings → Logs for a bug report → Open…** (saved at `~/.local/share/sauron/bug-report.txt`) and review the file before sharing it.
 
 **Feature requests belong in the same server.** Describe the task you're trying to do on campus. A concrete example from your row is enough to start a discussion.
 

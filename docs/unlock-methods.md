@@ -36,8 +36,9 @@ Face unlock runs completely in-process in Rust (no Python or OpenCV runtime depe
    - [`src/face/yunet.rs`](../src/face/yunet.rs) — YuNet ONNX face & landmark detection via `tract-onnx`.
    - [`src/face/sface.rs`](../src/face/sface.rs) — Landmark alignment crop (`112×112`) and SFace embedding extraction + cosine similarity matching.
    - [`src/face/npy.rs`](../src/face/npy.rs) — NumPy `.npy` reader/writer for backward compatibility with earlier face profiles.
-4. **Keyring storage** ([`src/face/keyring.rs`](../src/face/keyring.rs), [`src/face/gnome_keyring.rs`](../src/face/gnome_keyring.rs), [`src/face/session.rs`](../src/face/session.rs)):
+4. **Keyring storage & legacy migration** ([`src/face/keyring.rs`](../src/face/keyring.rs), [`src/face/gnome_keyring.rs`](../src/face/gnome_keyring.rs), [`src/face/session.rs`](../src/face/session.rs), [`src/vault/face.rs`](../src/vault/face.rs)):
    - Stores both the face profile and saved vault password in Secret Service / Sauron's own locked GNOME Keyring (using 1024-bit DH + HKDF-SHA256 + AES-128-CBC over D-Bus).
+   - Automatically migrates legacy `beaucold/vault` and `screenguard/vault` keyring items (both `face-profile` and `face-unlock`) into `sauron/vault` after folder/brand renames so existing enrollments continue working seamlessly.
    - Binds the stored password to the face profile hash (`src/vault/face.rs`) and enforces a shared failure limit across unlock/verification attempts.
 
 ---

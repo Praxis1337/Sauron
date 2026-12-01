@@ -27,6 +27,11 @@ Sauron encrypts user-selected folders **in place** using `gocryptfs` in forward 
 - **Unlocking** ([`src/vault/overlay/mount.rs`](../src/vault/overlay/mount.rs)): Mounts each registered cipher directory at its original path using `gocryptfs` tagged with `sg-<hash>` so Sauron can uniquely identify its own mounts in `/proc/self/mountinfo`.
 - **Locking** ([`src/vault/overlay/mount.rs`](../src/vault/overlay/mount.rs)): Performs a clean FUSE unmount (`fusermount3`/`fusermount`), detects busy folders (`in_use`) and refuses silent data loss if processes still hold files open, and re-applies directory guards (`reguard_locked`).
 - **Password rotation** ([`src/vault/overlay/password.rs`](../src/vault/overlay/password.rs)): Rewraps every enrolled directory's `gocryptfs.conf` master key using `gocryptfs -passwd` via staged copies (`rewrap_copy` + `finish_password_change`) so partial failures are recoverable.
+- **3-minute in-memory password grace period** ([`src/app/mod.rs`](../src/app/mod.rs), [`src/app/helpers.rs`](../src/app/helpers.rs)):
+  - After a typed vault password succeeds, Sauron caches it in RAM (`Zeroizing<String>`) for **3 minutes** so everyday unlocks (Vault folders, protected browsers, Share Vault) don't re-prompt repeatedly during the same session.
+  - **Never persisted** to disk or logs, and protected from core dumps/ptrace via `PR_SET_DUMPABLE = 0`.
+  - **Strictly bypassed for sensitive actions**: Changing the vault password, Face ID setup/settings/forget, Phone unlock pairing/removal, removing folder encryption, removing all encryption, erasing the vault, and deleting unencrypted backups **always** require re-entering the password.
+  - **Immediately zeroized** on clicking **Lock all**, locking your workstation screen, 3-minute timeout, password change, vault reset, quitting Sauron, or clicking `×` on the live `Session · Mm SSs` pill in the Vault header.
 
 ---
 

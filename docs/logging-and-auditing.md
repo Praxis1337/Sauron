@@ -37,8 +37,10 @@ Records every security event in full detail (including full commands, remote pee
 
 ## 3. Sanitized Bug Reports (`src/report.rs`)
 
-Users can generate a shareable diagnostic text file from Settings:
-- Includes Sauron version, OS/desktop environment, detector availability, active settings, and recent sanitized app activity.
+Users can open a shareable diagnostic text file from **Settings → General → Help → Logs for a bug report**:
+- **Location**: Refreshed in place at `~/.local/share/sauron/bug-report.txt` (mode `0600`, no duplicate downloads in `~/Downloads`) and opened in the desktop text editor.
+- Includes Sauron version, OS/desktop environment, detector availability, active settings, and app/vault/migration diagnostics.
+- **Excludes routine monitoring audits** (`remote_connection`, `ignored_connection`, `foreign_activity`, `screenshot`, `device_on/off`, etc.) since those already live in `audit.log`.
 - **Never** includes passwords, face profiles, keyring secrets, or the encrypted detailed log.
 
 ---
