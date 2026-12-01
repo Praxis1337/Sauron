@@ -158,9 +158,10 @@ fn unit_reports_like_the_shell_monitor() {
     fs::write(&tcp6, header).unwrap();
     fs::write(&log, "old line before Sauron started: viewer\n").unwrap();
     let mut cfg = Config::default();
-    assert!(!cfg.allow_crc_telemetry);
-    assert!(!cfg.allow_bocal);
-    cfg.allow_crc_telemetry = true;
+    assert!(cfg.allow_crc_telemetry);
+    assert!(cfg.allow_bocal);
+    // Test the non-Bocal-ignored shell monitor parity explicitly.
+    cfg.allow_bocal = false;
     let mut watch = Watch::default();
     let t0 = Instant::now();
     let found = watch.poll_paths(&cfg, &tcp, &tcp6, &log, t0);

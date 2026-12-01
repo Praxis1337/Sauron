@@ -321,12 +321,12 @@ fn unit_week_start_defaults_monday_and_roundtrips() {
 #[test]
 fn unit_ignore_rules_cidr_matching_and_roundtrip() {
     let mut cfg = Config::default();
-    assert!(!cfg.allow_crc_telemetry);
-    assert!(!cfg.allow_bocal);
+    assert!(cfg.allow_crc_telemetry);
+    assert!(cfg.allow_bocal);
     assert!(cfg.ignored_hosts.is_empty());
 
-    cfg.allow_crc_telemetry = true;
-    cfg.allow_bocal = true;
+    cfg.allow_crc_telemetry = false;
+    cfg.allow_bocal = false;
     cfg.ignored_hosts
         .insert("10.23.1.3".into(), "School SSH".into());
     cfg.ignored_hosts
@@ -347,8 +347,8 @@ fn unit_ignore_rules_cidr_matching_and_roundtrip() {
 
     let saved = cfg.serialize_ini_bytes().unwrap();
     let loaded = Config::parse_ini_bytes(&saved).unwrap();
-    assert!(loaded.allow_crc_telemetry);
-    assert!(loaded.allow_bocal);
+    assert!(!loaded.allow_crc_telemetry);
+    assert!(!loaded.allow_bocal);
     assert_eq!(loaded.ignored_hosts, cfg.ignored_hosts);
     assert_eq!(loaded.preset, SecurityPreset::Relaxed);
 
