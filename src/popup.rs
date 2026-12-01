@@ -21,7 +21,7 @@ use crate::{
 use iced::{
     alignment,
     font::Weight,
-    widget::{button, column, container, mouse_area, row, stack, text, Column, Space},
+    widget::{button, column, container, mouse_area, row, scrollable, stack, text, Column, Space},
     window, Alignment, Color, Element, Length, Padding, Size, Subscription, Task, Theme,
 };
 use sauron::config::ThemeMode;
@@ -211,15 +211,18 @@ const WIDTH: f32 = 600.;
 /// The card's width on its own, and the list's width when open.
 const CARD: f32 = 410.;
 const RAIL: f32 = 190.;
-/// One row of the list, and how many rows it shows.
+/// The list of alerts, so ↑ and ↓ can scroll it.
+static LIST: std::sync::LazyLock<iced::widget::Id> =
+    std::sync::LazyLock::new(|| iced::widget::Id::new("alerts"));
+/// One row of the list, and how many rows the window makes room for (more
+/// scroll).
 const ROW: f32 = 44.;
 const MAX_ROWS: usize = 5;
 /// The box a list row's dot (and its pulsing ring) sits in.
 const DOT_BOX: f32 = 21.;
 /// The card's corner radius.
 const RADIUS: f32 = 16.;
-/// How long the card takes to leave, and a row to fold away.
-const LEAVE: f32 = 0.24;
+/// How long a row takes to fold away.
 const FOLD: f32 = 0.22;
 
 struct Popup {
@@ -228,11 +231,6 @@ struct Popup {
     items: Vec<Item>,
     /// The alert on show.
     sel: usize,
-    /// When the card arrived, for its entrance: reset on the first frame,
-    /// since starting the window takes a moment and the entrance must not
-    /// play out before it is on screen.
-    opened: Instant,
-    started: bool,
     /// When the list last opened or closed (it slides).
     rail_at: Instant,
     /// Where the list's marker set off from, and when.
@@ -242,8 +240,6 @@ struct Popup {
     shown_at: Instant,
     /// The alert OK took off the list, and since when (its row folds away).
     going: Option<(usize, Instant)>,
-    /// Leaving: what was chosen, and since when (the card fades away).
-    leaving: Option<(Msg, Instant)>,
     /// Asked to close: nothing more to do.
     closing: bool,
     /// The window's height now: it grows to fit what it shows.
@@ -281,14 +277,11 @@ impl Popup {
                 ..first
             }],
             sel: 0,
-            opened: now,
-            started: false,
             rail_at: long_ago,
             marker_from: 0.,
             marker_at: long_ago,
             shown_at: long_ago,
             going: None,
-            leaving: None,
             closing: false,
             win_h,
         };
@@ -344,7 +337,7 @@ impl Popup {
     }
 
     fn select(&mut self, i: usize) {
-        if i >= self.items.len().min(MAX_ROWS) || i == self.sel || self.going.is_some() {
+        if i >= self.items.len() || i == self.sel || self.going.is_some() {
             return;
         }
         self.marker_from = self.marker_y();
@@ -362,9 +355,8 @@ impl Popup {
             .map(|it| text_height(&it.title, &it.detail))
             .fold(0., f32::max);
         let rows = self.items.len().min(MAX_ROWS) as f32;
-        let more = if self.items.len() > MAX_ROWS { 20. } else { 0. };
         let list = if self.items.len() > 1 {
-            52. + rows * ROW + more
+            52. + rows * ROW
         } else {
             0.
         };
@@ -383,36 +375,47 @@ impl Popup {
             }
             Msg::Move(d) => {
                 let to = self.sel as isize + d;
-                if to >= 0 {
-                    self.select(to as usize);
+                if to < 0 {
+                    return Task::none();
                 }
-                Task::none()
+                self.select(to as usize);
+                // Keep the chosen alert in view, with one row above it.
+                let y = (self.row_top(self.sel) - ROW).max(0.);
+                iced::widget::operation::scroll_to(
+                    LIST.clone(),
+                    iced::widget::operation::AbsoluteOffset { x: 0., y },
+                )
             }
             Msg::Ok => {
-                if self.leaving.is_none() && self.going.is_none() {
-                    if self.items.len() > 1 {
-                        self.going = Some((self.items[self.sel].idx, Instant::now()));
-                    } else {
-                        self.leaving = Some((Msg::Ok, Instant::now()));
-                    }
+                if self.going.is_some() {
+                    Task::none()
+                } else if self.items.len() > 1 {
+                    self.going = Some((self.items[self.sel].idx, Instant::now()));
+                    Task::none()
+                } else {
+                    self.finish(None)
                 }
-                Task::none()
             }
-            Msg::Activity | Msg::DismissAll => {
-                if self.leaving.is_none() {
-                    self.leaving = Some((msg, Instant::now()));
-                }
-                Task::none()
-            }
+            Msg::DismissAll => self.finish(Some(&ALL)),
+            Msg::Activity => self.finish(Some(&ACTIVITY)),
             Msg::Tick => self.tick(),
         }
     }
 
-    fn tick(&mut self) -> Task<Msg> {
-        if !self.started {
-            self.started = true;
-            self.opened = Instant::now();
+    /// Every alert left is done: close at once (no fade), noting what was
+    /// chosen in `flag` (Show activity, Dismiss all), if anything.
+    fn finish(&mut self, flag: Option<&AtomicBool>) -> Task<Msg> {
+        if let Some(flag) = flag {
+            flag.store(true, Ordering::Relaxed);
         }
+        DONE.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(self.items.iter().map(|it| it.idx));
+        self.closing = true;
+        on_window(window::close)
+    }
+
+    fn tick(&mut self) -> Task<Msg> {
         let mut tasks = Vec::new();
         // New alerts join the list; a second one opens it.
         let arrived: Vec<Item> = INBOX
@@ -443,20 +446,6 @@ impl Popup {
                 self.shown_at = Instant::now();
             }
         }
-        // The card has faded away: close with what was chosen.
-        if let Some((choice, at)) = &self.leaving {
-            if at.elapsed().as_secs_f32() >= LEAVE {
-                let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
-                match choice {
-                    Msg::Activity => ACTIVITY.store(true, Ordering::Relaxed),
-                    Msg::DismissAll => ALL.store(true, Ordering::Relaxed),
-                    _ => {}
-                }
-                done.extend(self.items.iter().map(|it| it.idx));
-                self.closing = true;
-                return on_window(window::close);
-            }
-        }
         let need = self.needed_height();
         if need > self.win_h + 0.5 {
             self.win_h = need;
@@ -469,13 +458,11 @@ impl Popup {
 
     fn animating(&self) -> bool {
         let busy = |t: Instant, s: f32| t.elapsed().as_secs_f32() < s;
-        busy(self.opened, 3.2)
-            || self.items.iter().any(|it| busy(it.arrived, 3.))
+        self.items.iter().any(|it| busy(it.arrived, 3.))
             || busy(self.rail_at, 0.45)
             || busy(self.marker_at, 0.35)
             || busy(self.shown_at, 0.45)
             || self.going.is_some()
-            || self.leaving.is_some()
     }
 
     fn subscription(&self) -> Subscription<Msg> {
@@ -505,13 +492,8 @@ impl Popup {
         let dark = k.dark;
         let cur = &self.items[self.sel.min(self.items.len() - 1)];
         let total = self.items.len();
-        // The card fades up into place, and fades down as it leaves.
-        let enter = ease(self.opened, 0., 0.36);
-        let leave = self.leaving.as_ref().map_or(0., |(_, at)| {
-            (at.elapsed().as_secs_f32() / LEAVE).clamp(0., 1.)
-        });
-        let shown = enter * (1. - leave);
-        let fade = move |c: Color, p: f32| alpha(c, c.a * p * shown);
+        // The card appears and closes at once; only what's inside moves.
+        let fade = move |c: Color, p: f32| alpha(c, c.a * p);
         let rise = |el: Element<'static, Msg>, p: f32| -> Element<'static, Msg> {
             container(el)
                 .padding(Padding {
@@ -529,17 +511,16 @@ impl Popup {
             }
         };
 
-        // The alert on show: on first opening its parts rise in one after
-        // another; picking another alert fades the side in again.
+        // Picking another alert fades its side in.
         let show = ease(self.shown_at, 0., 0.34);
-        let part = |i: f32| ease(self.opened, 0.1 + i * 0.08, 0.4) * show;
+        let part = |_: f32| show;
         let tile = container(icon(cur.kind.glyph(), 16).color(fade(accent, part(0.))))
             .width(32)
             .height(32)
             .align_x(alignment::Horizontal::Center)
             .align_y(alignment::Vertical::Center)
             .style(move |_: &Theme| container::Style {
-                background: Some(alpha(accent, 0.14 * shown).into()),
+                background: Some(alpha(accent, 0.14).into()),
                 border: iced::Border {
                     radius: 9.into(),
                     ..Default::default()
@@ -649,7 +630,7 @@ impl Popup {
             theme::rgb(0xece8de)
         };
         let mut rows = Column::new();
-        for (i, it) in self.items.iter().enumerate().take(MAX_ROWS) {
+        for (i, it) in self.items.iter().enumerate() {
             let f = self.fold(it);
             let a = ease(it.arrived, 0., 0.3) * f;
             let picked = i == self.sel;
@@ -725,16 +706,6 @@ impl Popup {
                 });
             rows = rows.push(container(cell).height(ROW * f));
         }
-        if total > MAX_ROWS {
-            rows = rows.push(
-                container(
-                    text(format!("+{} more", total - MAX_ROWS))
-                        .size(11)
-                        .color(fade(k.secondary, 1.)),
-                )
-                .padding([4, 12]),
-            );
-        }
         let marker = container(container(Space::new().width(3).height(30)).style(
             move |_: &Theme| container::Style {
                 background: Some(fade(accent, 1.).into()),
@@ -762,8 +733,17 @@ impl Popup {
                 bottom: 8.,
                 left: 8.,
             }),
-            stack![rows, marker],
+            // Every alert, scrolling past the first few; the marker
+            // scrolls with its row.
+            scrollable(stack![rows, marker])
+                .id(LIST.clone())
+                .height(Length::Fill)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new().width(3).scroller_width(3),
+                ))
+                .style(theme::rail(k)),
         ])
+        .height(Length::Fill)
         .width(RAIL)
         .padding([14, 8]);
         let rail = container(list)
@@ -804,19 +784,10 @@ impl Popup {
                 },
                 ..Default::default()
             });
-        // Slightly smaller and lower while it arrives and leaves.
-        let inset = (1. - enter) * 6. + leave * 6.;
-        let drop = (1. - enter) * 10. + leave * 8.;
         container(mouse_area(card).on_press(Msg::Drag))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(alignment::Horizontal::Center)
-            .padding(Padding {
-                top: inset + drop,
-                right: inset,
-                bottom: (inset - drop).max(0.),
-                left: inset,
-            })
             .into()
     }
 }
