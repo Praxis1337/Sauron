@@ -44,7 +44,7 @@ serde = "1"
 # Reads the X screen and monitor sizes to recognise screen-capture buffers,
 # and watches for screenshots (RECORD, X-Resource, MIT-SHM).
 # Already used by the windowing library, so it adds no new crates.
-x11rb = { version = "=0.13.2", default-features = false, features = ["randr", "record", "res", "shape", "shm", "xfixes"] }
+x11rb = { version = "=0.13.2", default-features = false, features = ["randr", "record", "res", "screensaver", "shape", "shm", "xfixes"] }
 # Phone unlock: your phone as a security key (QR code + Bluetooth, the
 # "hybrid" passkey protocol), and its PRF secret to unlock the folder
 # password. Needs Rust 1.88.

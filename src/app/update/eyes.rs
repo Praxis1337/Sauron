@@ -2,19 +2,21 @@
 
 use crate::{
     app::{notify, off_runtime_result, App, Modal, Msg},
-    eye_popup::{self, EyeBreakChoice},
+    eye_popup::{self, EyeBreakChoice, WarningChoice},
     theme::Colors,
 };
 use iced::Task;
-use sauron::eye_comfort::{overlay::OverlayHandle, BreakTimer, EyeComfortConfig};
+use sauron::eye_comfort::{idle::IdleClock, overlay::OverlayHandle, BreakTimer, EyeComfortConfig};
 use std::time::Instant;
 
 pub struct EyesState {
     pub overlay: OverlayHandle,
     pub timer: BreakTimer,
-    /// A break window is open: never open a second one (postponing or
-    /// turning reminders off while it's up doesn't close it).
+    /// A break window (or the note before it) is open: never open a second
+    /// one (postponing or turning reminders off while it's up doesn't close it).
     pub popup_open: bool,
+    /// Time since the last keyboard or mouse input.
+    pub idle: IdleClock,
 }
 
 impl EyesState {
@@ -25,6 +27,7 @@ impl EyesState {
             overlay,
             timer: BreakTimer::new(cfg.interval_mins, Instant::now()),
             popup_open: false,
+            idle: IdleClock::default(),
         }
     }
 }
@@ -40,16 +43,50 @@ impl App {
         self.eyes.overlay.apply(self.c.eye_comfort.overlay_argb());
     }
 
-    pub(super) fn tick_eye_break(&mut self) -> Task<Msg> {
-        let due = self.eyes.timer.advance(
-            Instant::now(),
-            self.c.eye_comfort.reminder_enabled,
-            self.logtime.snap.currently_locked,
-        );
+    pub(in crate::app) fn tick_eye_break(&mut self) -> Task<Msg> {
+        let now = Instant::now();
+        let enabled = self.c.eye_comfort.reminder_enabled;
+        let locked = self.logtime.snap.currently_locked;
+        // 20 s away from the keyboard and mouse was a break already. Not
+        // during a call (camera or mic on): you're still looking at the screen.
+        if enabled && !locked {
+            let in_call = self.camera_in_use || self.microphone_in_use;
+            let idle = if in_call {
+                std::time::Duration::ZERO
+            } else {
+                self.eyes.idle.idle()
+            };
+            self.eyes.timer.note_idle(idle, now);
+        }
+        let due = self.eyes.timer.advance(now, enabled, locked);
         if due {
             return self.launch_eye_break_popup();
         }
+        if enabled && !locked && self.eyes.timer.warning_due() {
+            return self.launch_eye_warning();
+        }
         Task::none()
+    }
+
+    /// The small note 30 seconds before a break. The countdown waits on it:
+    /// when it closes the break starts, or is snoozed.
+    fn launch_eye_warning(&mut self) -> Task<Msg> {
+        if self.eyes.popup_open {
+            return Task::none();
+        }
+        self.eyes.timer.break_active = true;
+        self.eyes.popup_open = true;
+        if cfg!(test) {
+            return Task::none();
+        }
+        let dark = Colors::new(self.appearance()).dark;
+        Task::perform(
+            off_runtime_result("eye break note", move || {
+                let program = std::path::PathBuf::from("/proc/self/exe");
+                eye_popup::show_warning(&program, dark)
+            }),
+            Msg::EyeWarningClosed,
+        )
     }
 
     fn launch_eye_break_popup(&mut self) -> Task<Msg> {
@@ -141,6 +178,23 @@ impl App {
             Msg::EyeBreakClosed(res) => {
                 self.eyes.popup_open = false;
                 return self.eye_break_closed(res);
+            }
+            Msg::EyeWarningClosed(res) => {
+                self.eyes.popup_open = false;
+                let now = Instant::now();
+                // Reminders turned off meanwhile: no break after all.
+                if !self.c.eye_comfort.reminder_enabled {
+                    self.eyes.timer.reset(now);
+                    return Task::none();
+                }
+                match res {
+                    Ok(WarningChoice::Snooze(mins)) => {
+                        self.eyes.timer.postpone_mins(mins, now);
+                    }
+                    // Time's up or "Start now" (or the note couldn't show):
+                    // the break itself.
+                    Ok(WarningChoice::Start) | Err(_) => return self.launch_eye_break_popup(),
+                }
             }
             Msg::EyeShowInfo => {
                 self.open(Modal::EyeRuleInfo);

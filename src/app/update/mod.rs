@@ -254,6 +254,7 @@ impl App {
             | Msg::EyeResetTimer
             | Msg::EyeTakeBreakNow
             | Msg::EyeBreakClosed(..)
+            | Msg::EyeWarningClosed(..)
             | Msg::EyeShowInfo => return self.handle_eyes(msg),
             Msg::AskDevBuilds
             | Msg::CheckUpdates

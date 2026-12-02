@@ -2550,3 +2550,59 @@ fn medium_fixes_occupied_grace_outgoing_share_send_change_busy_and_ui_labels() {
 
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn a_note_comes_30_s_before_the_break_and_can_snooze_or_start_it() {
+    use crate::eye_popup::WarningChoice;
+    use std::time::Duration;
+    let home = std::env::temp_dir().join(format!(
+        "sauron-eyes-warn-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Eyes));
+    app.c.eye_comfort.reminder_enabled = true;
+    app.logtime.snap.currently_locked = false;
+
+    // 35 s into a 1-minute countdown: 25 s left, so the note shows (once),
+    // and the countdown waits on it.
+    let soon = || std::time::Instant::now() - Duration::from_secs(35);
+    app.eyes.timer.postpone_mins(1, soon());
+    let _ = app.tick_eye_break();
+    assert!(app.eyes.popup_open && app.eyes.timer.break_active);
+    let waiting = app.eyes.timer.remaining_secs();
+    let _ = app.tick_eye_break();
+    assert_eq!(
+        app.eyes.timer.remaining_secs(),
+        waiting,
+        "it waits on the note"
+    );
+    let _ = app.view();
+
+    // "Snooze 10 min".
+    let _ = app.update(Msg::EyeWarningClosed(Ok(WarningChoice::Snooze(10))));
+    assert!(!app.eyes.popup_open && !app.eyes.timer.break_active);
+    assert_eq!(app.eyes.timer.remaining_secs(), 600);
+
+    // Time's up (or "Start now"): the break window opens.
+    app.eyes.timer.postpone_mins(1, soon());
+    let _ = app.tick_eye_break();
+    assert!(app.eyes.popup_open);
+    let _ = app.update(Msg::EyeWarningClosed(Ok(WarningChoice::Start)));
+    assert!(app.eyes.popup_open && app.eyes.timer.break_active);
+    let _ = app.update(Msg::EyeBreakClosed(Ok(
+        crate::eye_popup::EyeBreakChoice::Done,
+    )));
+    assert!(!app.eyes.popup_open);
+    assert_eq!(app.eyes.timer.remaining_secs(), 20 * 60);
+
+    // Reminders turned off while the note was up: no break follows.
+    app.eyes.timer.postpone_mins(1, soon());
+    let _ = app.tick_eye_break();
+    assert!(app.eyes.popup_open);
+    app.c.eye_comfort.reminder_enabled = false;
+    let _ = app.update(Msg::EyeWarningClosed(Ok(WarningChoice::Start)));
+    assert!(!app.eyes.popup_open && !app.eyes.timer.break_active);
+    std::fs::remove_dir_all(home).unwrap();
+}

@@ -365,6 +365,8 @@ pub enum Msg {
     EyeResetTimer,
     EyeTakeBreakNow,
     EyeBreakClosed(Result<crate::eye_popup::EyeBreakChoice, String>),
+    /// The note shown 30 seconds before a break closed.
+    EyeWarningClosed(Result<crate::eye_popup::WarningChoice, String>),
     EyeShowInfo,
 }
 impl std::fmt::Debug for Msg {

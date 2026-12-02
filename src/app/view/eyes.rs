@@ -208,10 +208,15 @@ impl App {
 
         let countdown_text = if !ec.reminder_enabled {
             "Off".to_string()
+        } else if self.eyes.timer.break_active && self.eyes.timer.remaining_secs() > 0 {
+            // The note before the break is up.
+            "Break soon".to_string()
         } else if self.eyes.timer.break_active {
             "Break in progress".to_string()
         } else if self.eyes.timer.paused_by_lock() {
             "Paused · locked".to_string()
+        } else if self.eyes.timer.away() {
+            "Away · counts as a break".to_string()
         } else {
             format_countdown(self.eyes.timer.remaining_secs())
         };

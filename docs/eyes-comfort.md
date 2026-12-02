@@ -38,12 +38,14 @@
 
 Every **20 minutes** (configurable to **20**, **30**, or **40 min**), look away from the screen for **20 seconds** at an object roughly **20 feet (~6+ meters) away** to relax your eye focusing muscles and restore blinking.
 
+- **A note 30 seconds before** (`sauron --eye-break dark|light warn` in [`src/eye_popup.rs`](../src/eye_popup.rs)): a small card in the top-right corner says "Eye break in 30 s", with **Snooze 10 min** and **Start now**. It is an override-redirect window, drawn over everything without the window manager, so it never takes the keyboard from what you're typing. The countdown waits on it; when the 30 s are up (or on **Start now**) the break window opens.
 - **Always-on-top break popup** (`sauron --eye-break dark|light` in [`src/eye_popup.rs`](../src/eye_popup.rs)):
   - Runs as a separate lightweight centered window so reminders reach you even when Sauron is minimized or in the background.
   - Displays a live **20-second countdown** and progress bar that auto-closes when finished and resets the next cycle.
   - Offers quick postpone buttons (**+10m**, **30m**, **40m**) and **Done**.
   - Falls back to `notify-send` if spawning the popup fails.
 - **Lock-aware auto-pause**: Reuses Sauron's `Log time` screen-lock state (`currently_locked`). Locking your workstation pauses the countdown; staying locked for 20+ seconds automatically resets the timer on unlock.
+- **Time away counts as a break** ([`src/eye_comfort/idle.rs`](../src/eye_comfort/idle.rs), `BreakTimer::note_idle`): 20 seconds or more with no keyboard or mouse input (from the X server's MIT-SCREEN-SAVER extension) was a 20-20-20 break already, so the countdown starts over and stays full while you're away; the Eyes tab shows "Away · counts as a break". Not during a call (camera or microphone in use), since you're still looking at the screen. Where the idle time can't be read, nothing changes.
 - **In-app controls**: Live countdown, full-width progress bar, **Take break now**, **Postpone 30m**, **Postpone 40m**, **Reset**, and a **How it works** info sheet explaining the 20-20-20 rule.
 
 ---
@@ -66,7 +68,8 @@ All Eyes Comfort preferences are saved atomically in `~/.config/sauron/settings.
 | --- | --- |
 | [`src/eye_comfort/mod.rs`](../src/eye_comfort/mod.rs) | `EyeTint`, `EyeComfortConfig`, premultiplied ARGB safety clamping (`MAX_DIM_ALPHA`, `MAX_COMBINED_ALPHA`), `BreakTimer` state machine, unit tests |
 | [`src/eye_comfort/overlay.rs`](../src/eye_comfort/overlay.rs) | Dedicated X11 click-through 32-bit ARGB overlay thread (`OverlayHandle`) |
-| [`src/eye_popup.rs`](../src/eye_popup.rs) | Standalone `--eye-break` always-on-top 20-second break countdown window |
+| [`src/eye_comfort/idle.rs`](../src/eye_comfort/idle.rs) | Time since the last keyboard or mouse input (`IdleClock`) |
+| [`src/eye_popup.rs`](../src/eye_popup.rs) | Standalone `--eye-break` always-on-top 20-second break countdown window, and the `warn` note 30 seconds before |
 | [`src/app/update/eyes.rs`](../src/app/update/eyes.rs) | `EyesState`, dimming/tint/timer message handlers, and break popup lifecycle |
 | [`src/app/view/eyes.rs`](../src/app/view/eyes.rs) | `Eyes` tab UI, progress bar, tint swatches, and `Modal::EyeRuleInfo` ("How it works" sheet) |
 | [`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs) | Home dashboard quick Eyes Comfort strip with live dimming slider and toggle |

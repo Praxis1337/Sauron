@@ -50,6 +50,9 @@ fn main() -> ExitCode {
         [flag, mode, button] if flag == "--alert" => return popup::run(mode, button, ""),
         [flag, mode, button, kind] if flag == "--alert" => return popup::run(mode, button, kind),
         [flag, mode] if flag == "--eye-break" => return eye_popup::run(mode),
+        [flag, mode, phase] if flag == "--eye-break" && phase == "warn" => {
+            return eye_popup::run_warning(mode)
+        }
         _ => (),
     }
     match parse_cli_args(args) {
