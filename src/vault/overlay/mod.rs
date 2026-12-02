@@ -7,21 +7,21 @@ mod sync;
 mod tests;
 
 pub use mount::{
-    clear_locked_folder, in_use, lock_folder, occupied_entries, occupied_path, unlocked_dirs,
-    OCCUPIED, STILL_OPEN,
+    clear_locked_folder, in_use, in_use_in, lock_folder, occupied_entries, occupied_path,
+    unlocked_dirs, OCCUPIED, STILL_OPEN,
 };
 pub(super) use mount::{
-    enroll_and_unlock, guard, lock, locked_count, reguard_locked, unlock, unmount,
+    enroll_and_unlock, guard, is_mounted, lock, locked_count, reguard_locked, unlock, unmount,
 };
 pub use password::change_password;
 pub(super) use password::{finish_password_change, rewrap_copy};
-pub(super) use sync::sync_contents;
 pub use sync::{removal_paths, remove_encryption};
+pub(super) use sync::{remove_encryption_locked, sync_contents};
 
 use super::*;
-use mount::{crypt, mounted, unmount_view};
 #[cfg(test)]
-use mount::{gocryptfs_error, occupied_error};
+use mount::{clear_locked_folder_checked, gocryptfs_error, occupied_error};
+use mount::{crypt, mounted, unmount_view};
 #[cfg(test)]
 use sync::{exchange, sync_files, SyncMode};
 use sync::{finish_import, import};

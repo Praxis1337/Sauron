@@ -70,6 +70,6 @@ impl App {
 pub(super) fn check_updates(auto: bool, channel: sauron::updates::Channel) -> Task<Msg> {
     Task::perform(
         off_runtime_result("update check", move || sauron::updates::check(channel)),
-        move |result| Msg::UpdatesChecked(auto, result),
+        move |result| Msg::UpdatesChecked(auto, channel, result),
     )
 }

@@ -264,7 +264,7 @@ pub fn watch(
     let wake = Arc::new(Wake::new());
     let thread_wake = Arc::clone(&wake);
     std::thread::Builder::new()
-        .name(sauron::THREAD_NAME.into())
+        .name("sauron-sessions".into())
         .spawn(move || {
             let mut files = SessionFiles::new();
             while !thread_wake.stopped() {

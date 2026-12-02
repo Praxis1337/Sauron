@@ -85,14 +85,14 @@ fn camera_and_microphone_alerts_can_be_left_running() {
     let _ = app.update(Msg::Devices(Event::Off(Device::Microphone)));
     assert!(app.feed[0].text.contains("microphone turned off"));
     // Nobody visible, and a use too short to name: both still reported.
-    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
     let _ = app.update(on(Device::Camera, vec![], false));
     assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.contains("can't see")));
-    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
     let _ = app.update(on(Device::Microphone, vec![], true));
     assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.contains("for a moment")));
     // Switched off: no more alerts, and the choice is saved.
-    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
     let _ = app.update(Msg::Toggle(Switch::Devices, false));
     let _ = app.update(on(Device::Microphone, vec![user(43, "arecord")], false));
     assert!(app.alert.is_none());
@@ -159,7 +159,7 @@ fn screenshots_alert_once_and_respect_the_setting() {
     assert!(matches!(&app.alert, Some(Modal::Screenshot(d)) if d.contains("xwd")));
     assert_eq!(app.unseen, 1);
     // The running-program scan finding the same program adds no window.
-    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
     let sharer = Sharer {
         pid: 41,
         uid: 1000,
@@ -222,24 +222,32 @@ fn alerts_open_one_window_at_a_time_and_fall_back_to_the_sheet() {
     assert!(matches!(app.alert, Some(Modal::Threat(..))));
     assert_eq!(app.pending.len(), 1);
     assert!(app.modal.is_none());
-    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
     assert!(matches!(app.alert, Some(Modal::Session(_))));
     assert!(app.pending.is_empty() && app.unseen > 0);
     // Show activity switches to the Monitor tab and marks alerts seen.
     app.tab = Tab::Settings;
-    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Activity, 1))));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Activity, None))));
     assert!(app.alert.is_none() && app.tab == Tab::Monitor && app.unseen == 0);
-    // Alerts sent to the window that it closed before reaching wait their
-    // turn again; Dismiss all drops them.
+    // Alerts sent to the window that it closed without dealing with wait
+    // their turn again; Dismiss all drops them.
     app.c.auto_alert_modal = false;
     app.alert = Some(Modal::Session("a".into()));
     app.alert_sent.push_back(Modal::Session("b".into()));
-    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
+    app.alert_sent.push_back(Modal::Session("c".into()));
+    let _ = app.update(Msg::AlertClosed(Ok((
+        crate::popup::Choice::Ok,
+        Some(vec![0, 2]),
+    ))));
     assert!(app.alert_sent.is_empty());
     assert!(matches!(&app.pending.front(), Some(Modal::Session(s)) if s == "b"));
+    assert_eq!(app.pending.len(), 1);
     app.alert = Some(Modal::Session("c".into()));
     app.alert_sent.push_back(Modal::Session("d".into()));
-    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::DismissAll, 2))));
+    let _ = app.update(Msg::AlertClosed(Ok((
+        crate::popup::Choice::DismissAll,
+        Some(vec![0, 1]),
+    ))));
     assert!(app.pending.is_empty() && app.alert_sent.is_empty());
     app.c.auto_alert_modal = true;
     // If the window can't open, the alert appears inside Sauron instead.
@@ -461,6 +469,7 @@ fn a_login_already_over_still_alerts_once() {
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
     app.c.auto_alert_modal = false;
+    app.c.allow_bocal = false;
     app.user_name = "me".into();
     let login = sauron::logins::Login {
         user: "bocal".into(),
@@ -490,6 +499,36 @@ fn a_login_already_over_still_alerts_once() {
 }
 
 #[test]
+fn dev_update_channel_requires_confirmation() {
+    use sauron::updates::Channel;
+    let home = std::env::temp_dir().join(format!("sauron-dev-confirm-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let config = Config {
+        update_channel: Channel::Stable,
+        ..Config::default()
+    };
+    let (mut app, _) = App::new((paths, config, Tab::Settings));
+    let _ = app.update(Msg::AskDevBuilds);
+    assert!(app.confirm_dev_builds);
+    assert_eq!(app.c.update_channel, Channel::Stable);
+    let _ = app.update(Msg::Toggle(Switch::DevBuilds, false));
+    assert!(!app.confirm_dev_builds);
+    let _ = app.update(Msg::Toggle(Switch::DevBuilds, true));
+    assert_eq!(app.c.update_channel, Channel::Stable);
+    let _ = app.update(Msg::AskDevBuilds);
+    let _ = app.update(Msg::Toggle(Switch::DevBuilds, true));
+    assert!(!app.confirm_dev_builds);
+    assert_eq!(Config::load(&app.p).unwrap().update_channel, Channel::Dev);
+    let _ = app.update(Msg::Toggle(Switch::DevBuilds, false));
+    assert_eq!(
+        Config::load(&app.p).unwrap().update_channel,
+        Channel::Stable
+    );
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn a_background_update_check_never_blocks_locking_or_quitting() {
     let home = std::env::temp_dir().join(format!("sg-update-check-{}", std::process::id()));
     std::fs::create_dir(&home).unwrap();
@@ -504,7 +543,7 @@ fn a_background_update_check_never_blocks_locking_or_quitting() {
     // A second check waits for the first; its result ends the check.
     let _ = app.update(Msg::CheckUpdates);
     assert!(app.update_status.is_empty() || !app.update_status.starts_with("Checking"));
-    let _ = app.update(Msg::UpdatesChecked(true, Ok(None)));
+    let _ = app.update(Msg::UpdatesChecked(true, app.c.update_channel, Ok(None)));
     assert!(!app.update_checking);
     std::fs::remove_dir_all(home).unwrap();
 }
@@ -519,7 +558,7 @@ fn login_warning_survives_outage_without_repeating_or_acting_on_stale_results() 
     let sample = Msg::Sessions(0, Ok(BTreeSet::from(["c42".into()])));
     let _ = app.update(sample.clone());
     assert!(matches!(app.alert, Some(Modal::Session(_))));
-    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, 1))));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
     let _ = app.update(Msg::Sessions(0, Err(())));
     assert!(app.limited_coverage());
     let _ = app.update(sample.clone());
@@ -1231,6 +1270,35 @@ fn logtime_view_renders_clean_cards_and_home_summary() {
     let _ = app.update(Msg::Tab(Tab::Home));
     let _ = app.view();
 
+    // Selecting a past day switches the timeline to that day and toggles back to Today.
+    let _ = app.update(Msg::Tab(Tab::LogTime));
+    app.logtime.snap.trailing_7_days[1] = (3 * 3600, true);
+    app.logtime.snap.trailing_7_timelines[1] = sauron::logtime::DayTimeline {
+        active_secs: 3 * 3600,
+        locked_secs: 20 * 60,
+        gross_secs: 3 * 3600 + 20 * 60,
+        first_start: Some(1_795_000_000),
+        segments: vec![
+            sauron::logtime::TimelineSegment {
+                start: 1_795_000_000,
+                end: 1_795_005_400,
+                kind: sauron::logtime::SegmentKind::InUse,
+            },
+            sauron::logtime::TimelineSegment {
+                start: 1_795_005_400,
+                end: 1_795_006_600,
+                kind: sauron::logtime::SegmentKind::Locked,
+            },
+        ],
+        hosts: vec!["c1r6p2".into()],
+    };
+    let _ = app.update(Msg::LogTimeSelectDay(Some(1)));
+    assert_eq!(app.logtime.selected_days_ago, Some(1));
+    let _ = app.view();
+    // Clicking the same day again returns to Today.
+    let _ = app.update(Msg::LogTimeSelectDay(Some(1)));
+    assert_eq!(app.logtime.selected_days_ago, None);
+
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -1334,6 +1402,17 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
 
+    // A dev check finishes after the user selects stable.
+    app.c.update_channel = sauron::updates::Channel::Stable;
+    app.update_checking = true;
+    let _ = app.update(Msg::UpdatesChecked(
+        true,
+        sauron::updates::Channel::Dev,
+        Ok(None),
+    ));
+    assert!(app.update_checking);
+    assert!(app.update_checked_at.is_none());
+
     // 1. Release WITHOUT a banner on R2 -> `update_banner` is None (uses dynamic version hero).
     let no_banner = sauron::updates::Release {
         channel: sauron::updates::Channel::Stable,
@@ -1343,7 +1422,11 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
         notes: vec!["Fixes: cleaner update dialog".into()],
         banner: None,
     };
-    let _ = app.update(Msg::UpdatesChecked(false, Ok(Some(no_banner))));
+    let _ = app.update(Msg::UpdatesChecked(
+        false,
+        app.c.update_channel,
+        Ok(Some(no_banner)),
+    ));
     assert!(matches!(app.modal, Some(Modal::Update)));
     assert!(app.update_banner.is_none());
     let _ = app.view();
@@ -1364,7 +1447,11 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
         notes: vec!["New feature: custom banner shown cleanly".into()],
         banner: Some(png),
     };
-    let _ = app.update(Msg::UpdatesChecked(false, Ok(Some(with_banner))));
+    let _ = app.update(Msg::UpdatesChecked(
+        false,
+        app.c.update_channel,
+        Ok(Some(with_banner)),
+    ));
     assert!(matches!(app.modal, Some(Modal::Update)));
     assert!(app.update_banner.is_some());
     let _ = app.view();
@@ -1553,5 +1640,1067 @@ fn resized_window_size_persists_on_background_and_restores_on_start() {
     let (restored, _) = App::new((paths, loaded, Tab::Home));
     assert_eq!(restored.window_size, iced::Size::new(1280., 820.));
 
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn password_grace_skips_unlock_prompt_within_3_min_but_never_bypasses_sensitive_actions() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-pass-grace-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+
+    // Arm the 3-minute grace window as if a typed password unlock succeeded.
+    app.pending_grace_pass = Some(Zeroizing::new("secret-pass".into()));
+    let _ = app.update(Msg::Done(Ok(VaultOutcome {
+        decrypted: true,
+        ..Default::default()
+    })));
+    assert!(app.pass_grace_remaining().is_some());
+
+    // Normal decrypt uses cached password directly without opening Modal::Pass.
+    let _ = app.update(Msg::Open(Mode::Decrypt));
+    assert!(app.busy);
+    assert!(app.modal.is_none());
+    app.busy = false;
+
+    // Sensitive actions ALWAYS open their password modal and NEVER bypass it.
+    let _ = app.update(Msg::ChangePassword);
+    assert!(matches!(app.modal, Some(Modal::ChangePassword)));
+    assert!(app.pass.is_empty() && app.current_password.is_empty());
+    let _ = app.update(Msg::Close);
+
+    let _ = app.update(Msg::FaceSettings);
+    assert!(matches!(app.modal, Some(Modal::FaceSettings)));
+    assert!(app.pass.is_empty());
+    let _ = app.update(Msg::Close);
+
+    let _ = app.update(Msg::PhoneRemove);
+    assert!(matches!(app.modal, Some(Modal::PhoneForget)));
+    assert!(app.pass.is_empty());
+    let _ = app.update(Msg::Close);
+
+    let _ = app.update(Msg::RemoveAllPrompt);
+    assert!(matches!(app.modal, Some(Modal::RemoveAll)));
+    assert!(app.pass.is_empty());
+    let _ = app.update(Msg::Close);
+
+    // Explicit LockAll clears the grace cache immediately.
+    let _ = app.update(Msg::LockAll);
+    assert!(app.pass_grace_remaining().is_none());
+
+    // Re-arm, then verify screen lock clears it immediately too.
+    app.arm_pass_grace(Zeroizing::new("secret-pass".into()));
+    assert!(app.pass_grace_remaining().is_some());
+    let mut snap = sauron::logtime::Snapshot::default();
+    snap.currently_locked = true;
+    let shutdown = sauron::logtime::watcher::ShutdownHandle::noop_for_tests();
+    let _ = app.update(Msg::LogTimeUpdated(Box::new(snap), shutdown));
+    assert!(app.pass_grace_remaining().is_none());
+
+    // Re-arm, then verify ClearPassGrace clears it manually.
+    app.arm_pass_grace(Zeroizing::new("secret-pass".into()));
+    let _ = app.update(Msg::ClearPassGrace);
+    assert!(app.pass_grace_remaining().is_none());
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn eyes_comfort_controls_update_state_and_render_both_home_and_eyes_tab() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-eyes-ui-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Home));
+
+    // Home slider turns dimming on and adjusts level cleanly.
+    let _ = app.update(Msg::EyeDimLevel(40));
+    assert!(app.c.eye_comfort.dim_enabled);
+    assert_eq!(app.c.eye_comfort.dim_level, 40);
+    let _ = app.view();
+
+    // Switch to Eyes tab, change tint, toggle 20-20-20 reminder, switch to 30m, open info sheet.
+    let _ = app.update(Msg::Tab(Tab::Eyes));
+    let _ = app.update(Msg::EyeTint(sauron::eye_comfort::EyeTint::CoolBlue));
+    let _ = app.update(Msg::EyeTintStrength(50));
+    let _ = app.update(Msg::EyeReminderToggle(true));
+    let _ = app.update(Msg::EyeInterval(30));
+    assert_eq!(app.eyes.timer.interval_mins(), 30);
+    assert_eq!(app.eyes.timer.remaining_secs(), 1800);
+    let _ = app.view();
+
+    let _ = app.update(Msg::EyeShowInfo);
+    assert!(matches!(app.modal, Some(Modal::EyeRuleInfo)));
+    let _ = app.view();
+    let _ = app.update(Msg::Close);
+
+    // Postponing updates remaining seconds cleanly.
+    let _ = app.update(Msg::EyePostpone(40));
+    assert_eq!(app.eyes.timer.remaining_secs(), 2400);
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn eyes_coat_switch_badge_and_break_window_stay_consistent() {
+    use sauron::eye_comfort::EyeTint;
+    let home = std::env::temp_dir().join(format!(
+        "sauron-eyes-fixes-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+
+    // Home's slider at 0 turns the coat off, even with a tint picked.
+    let _ = app.update(Msg::EyeTint(EyeTint::WarmAmber));
+    let _ = app.update(Msg::EyeTintStrength(60));
+    let _ = app.update(Msg::EyeDimLevel(40));
+    assert!(app.c.eye_comfort.dim_enabled);
+    let _ = app.update(Msg::EyeDimLevel(0));
+    assert!(!app.c.eye_comfort.dim_enabled);
+    assert!(app.c.eye_comfort.overlay_argb().is_none());
+
+    // "On" but drawing nothing never sticks: the switch follows the badge.
+    app.c.eye_comfort.dim_enabled = true;
+    app.c.eye_comfort.dim_level = 0;
+    let _ = app.update(Msg::EyeTintStrength(0));
+    assert!(!app.c.eye_comfort.dim_enabled);
+    assert_eq!(app.c.eye_comfort.effective_opacity_pct(), 0);
+
+    // One break window at a time: postponing while it's open doesn't let a
+    // second one open.
+    let _ = app.update(Msg::EyeReminderToggle(true));
+    let _ = app.update(Msg::EyeTakeBreakNow);
+    assert!(app.eyes.popup_open && app.eyes.timer.break_active);
+    let _ = app.update(Msg::EyePostpone(30));
+    assert!(!app.eyes.timer.break_active);
+    let _ = app.update(Msg::EyeTakeBreakNow);
+    assert!(
+        !app.eyes.timer.break_active,
+        "a second break window must not open"
+    );
+    let _ = app.update(Msg::EyeBreakClosed(Ok(
+        crate::eye_popup::EyeBreakChoice::Done,
+    )));
+    assert!(!app.eyes.popup_open);
+    let _ = app.update(Msg::EyeTakeBreakNow);
+    assert!(app.eyes.popup_open);
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn bocal_subnet_is_ignored_by_default_and_can_be_re_enabled_in_settings() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-bocal-ignore-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Monitor));
+    assert!(app.c.allow_bocal);
+    assert!(app.c.allow_crc_telemetry);
+
+    // By default, Bocal sessions from 10.23.1.3 and routine Bocal/MOTD SSH commands stay silent.
+    let mut sessions = BTreeSet::new();
+    sessions.insert("bocal (uid 1000) from 10.23.1.3, session 734".into());
+    let _ = app.update(Msg::Sessions(app.session_generation, Ok(sessions)));
+    let _ = app.update(Msg::Foreign(sauron::foreign::Activity {
+        user: "bocal".into(),
+        uid: 1000,
+        pid: 4242,
+        tty: "?".into(),
+        command: "iperf3 -c 10.23.1.3 -p 5242".into(),
+        reason: sauron::foreign::Reason::Ssh,
+        maybe_normal: None,
+    }));
+    let _ = app.update(Msg::Foreign(sauron::foreign::Activity {
+        user: "root".into(),
+        uid: 0,
+        pid: 4243,
+        tty: "?".into(),
+        command: "run-parts --lsbsysinit /etc/update-motd.d".into(),
+        reason: sauron::foreign::Reason::Ssh,
+        maybe_normal: None,
+    }));
+    assert_eq!(app.unseen, 0);
+    let audit_txt = std::fs::read_to_string(&paths.audit_log).unwrap();
+    assert!(audit_txt.contains("ignored_remote_session: [ignored: Bocal (10.23.0.0/16)]"));
+    assert!(audit_txt.contains("ignored_foreign_activity: [ignored: Bocal (10.23.0.0/16)]"));
+
+    // Turning off the Bocal ignore toggle in Settings persists and re-enables alerts.
+    let _ = app.update(Msg::Toggle(Switch::Bocal, false));
+    assert!(!app.c.allow_bocal);
+    assert!(!Config::load(&paths).unwrap().allow_bocal);
+
+    let mut sessions2 = app.sessions.clone();
+    sessions2.insert("bocal (uid 1000) from 10.23.1.3, session 735".into());
+    let _ = app.update(Msg::Sessions(app.session_generation, Ok(sessions2)));
+    assert_eq!(app.unseen, 1);
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn unlocking_one_vault_item_asks_for_it_alone_and_forgets_it_when_closed() {
+    let home = std::env::temp_dir().join(format!("sg-unlock-one-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    app.modal = None;
+    let docs = home.join("Documents");
+
+    // The password sheet opens for that item only, and says so.
+    let _ = app.update(Msg::UnlockItem(
+        "Documents".into(),
+        vec![docs.clone()],
+        UnlockHow::Password,
+    ));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(
+        app.unlock_only,
+        Some(("Documents".to_string(), vec![docs.clone()]))
+    );
+    let _ = app.view();
+
+    // Closing it forgets the item: the next unlock opens everything.
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
+    assert_eq!(app.unlock_only, None);
+
+    // Phone not set up: its setup opens instead, and nothing is remembered.
+    let _ = app.update(Msg::UnlockItem(
+        "Documents".into(),
+        vec![docs.clone()],
+        UnlockHow::Phone,
+    ));
+    assert!(!matches!(app.modal, Some(Modal::Pass(_))));
+    assert_eq!(app.unlock_only, None);
+    app.next();
+
+    // Within the 3-minute password session it unlocks at once, for that
+    // item, and says the others stay locked.
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+    let _ = app.update(Msg::UnlockItem(
+        "Documents".into(),
+        vec![docs.clone()],
+        UnlockHow::Password,
+    ));
+    assert!(app.busy && app.modal.is_none());
+    assert_eq!(
+        app.unlock_only,
+        Some(("Documents".to_string(), vec![docs.clone()]))
+    );
+    let _ = app.update(Msg::Done(Ok(sauron::vault::VaultOutcome {
+        decrypted: true,
+        ..Default::default()
+    })));
+    assert!(!app.busy);
+    assert_eq!(
+        app.notice,
+        "Documents unlocked. Your other items stay locked."
+    );
+    assert_eq!(app.unlock_only, None);
+
+    // A failure with no sheet open forgets the item too: the next unlock,
+    // from anywhere, opens everything.
+    let _ = app.update(Msg::UnlockItem(
+        "Documents".into(),
+        vec![docs],
+        UnlockHow::Password,
+    ));
+    assert!(app.busy);
+    let _ = app.update(Msg::Done(Err("Wrong password.".into())));
+    assert_eq!(app.unlock_only, None);
+    // With no sheet open the error shows in the status line, and the
+    // remembered password that failed is forgotten.
+    assert_eq!(app.notice, "Wrong password.");
+    assert!(app.pass_grace.is_none());
+
+    // Another sheet opened over an item's unlock (a browser asking to be
+    // unlocked, say) is for everything, not that item.
+    let _ = app.update(Msg::UnlockItem(
+        "Documents".into(),
+        vec![home.join("Documents")],
+        UnlockHow::Password,
+    ));
+    assert!(app.unlock_only.is_some());
+    let _ = app.update(Msg::Open(Mode::Decrypt));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(app.unlock_only, None);
+    app.next();
+
+    // A browser closing locks its folder as a vault action: nothing else
+    // runs meanwhile, and it ends either way.
+    let profile = home.join(".mozilla");
+    app.open_dirs.insert(profile.clone());
+    let _ = app.update(Msg::BrowserClosed(profile.clone()));
+    assert!(app.busy);
+    let _ = app.update(Msg::BrowserLocked(profile, Err("busy".into())));
+    assert!(!app.busy);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn removing_encryption_separately_works_for_locked_items_and_picker() {
+    use sha2::Digest;
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = std::env::temp_dir().join(format!(
+        "sg-unprotect-one-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    std::fs::create_dir_all(&paths.vault_dir).unwrap();
+    std::fs::set_permissions(&paths.vault_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let alpha = home.join("Alpha");
+    let beta = home.join("Beta");
+    let register = |dir: &PathBuf| {
+        std::fs::create_dir_all(dir).unwrap();
+        let digest = sha2::Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        let store = paths.vault_dir.join(format!("sg-{digest:x}"));
+        std::fs::create_dir_all(store.join("cipher")).unwrap();
+        std::fs::write(store.join("path"), dir.as_os_str().as_encoded_bytes()).unwrap();
+        std::fs::write(store.join("mount-id"), "1:1").unwrap();
+        std::fs::write(store.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+        store
+    };
+    let alpha_store = register(&alpha);
+    let beta_store = register(&beta);
+
+    let cfg = Config {
+        encrypt_dirs: vec![alpha.clone(), beta.clone()],
+        ..Config::default()
+    };
+    cfg.save_atomic(&paths).unwrap();
+    let (mut app, _) = App::new((paths.clone(), cfg, Tab::Vault));
+    app.modal = None;
+    // Alpha is locked; Beta is unlocked.
+    app.open_dirs.insert(beta.clone());
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+
+    // Unprotecting a locked item opens its own confirmation sheet and still
+    // requires entering the password (never bypassed by the 3-min grace cache).
+    let _ = app.update(Msg::UnprotectItem("Alpha".into(), vec![alpha.clone()]));
+    assert!(matches!(
+        &app.modal,
+        Some(Modal::RemoveEncryption(name, dirs)) if name == "Alpha" && dirs == &vec![alpha.clone()]
+    ));
+    let _ = app.view();
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy && app.error == "Enter your current directory password.");
+    app.next();
+
+    // Settings -> "Choose…" opens the multi-item picker; toggling items builds
+    // the exact confirmation list.
+    let _ = app.update(Msg::RemoveSelectPrompt);
+    assert!(matches!(app.modal, Some(Modal::RemoveSelect)));
+    let _ = app.view();
+    let _ = app.update(Msg::RemoveSelectConfirm);
+    assert!(matches!(app.modal, Some(Modal::RemoveSelect)));
+    assert!(!app.error.is_empty());
+
+    let _ = app.update(Msg::RemoveSelectToggle(
+        VaultPick::Folder(alpha.clone()),
+        true,
+    ));
+    let _ = app.update(Msg::RemoveSelectToggle(
+        VaultPick::Folder(beta.clone()),
+        true,
+    ));
+    let _ = app.update(Msg::RemoveSelectToggle(
+        VaultPick::Folder(beta.clone()),
+        false,
+    ));
+    let _ = app.update(Msg::RemoveSelectConfirm);
+    assert!(matches!(
+        &app.modal,
+        Some(Modal::RemoveEncryption(name, dirs)) if name == "Alpha" && dirs == &vec![alpha.clone()]
+    ));
+
+    // Partial failure when removing 2 folders prunes the already-restored one
+    // from the open modal so retrying only resumes the remaining folder.
+    let _ = app.update(Msg::UnprotectItem(
+        "Alpha and Beta".into(),
+        vec![alpha.clone(), beta.clone()],
+    ));
+    std::fs::remove_dir_all(&alpha_store).unwrap();
+    let _ = app.update(Msg::EncryptionRemoved(
+        vec![alpha.clone(), beta.clone()],
+        Err("Disk full. 1 of 2 folders were already restored.".into()),
+    ));
+    assert!(matches!(
+        &app.modal,
+        Some(Modal::RemoveEncryption(_, dirs)) if dirs == &vec![beta.clone()]
+    ));
+
+    // Removing the last encrypted item clears the 3-minute password grace.
+    std::fs::remove_dir_all(&beta_store).unwrap();
+    let mut cfg = Config::load(&paths).unwrap();
+    cfg.encrypt_dirs.clear();
+    cfg.save_atomic(&paths).unwrap();
+    let _ = app.update(Msg::EncryptionRemoved(
+        vec![beta.clone()],
+        Ok("Encryption removed.".into()),
+    ));
+    assert!(app.modal.is_none());
+    assert!(app.c.encrypt_dirs.is_empty());
+    assert!(app.pass_grace.is_none());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn browser_and_share_unlocks_scope_to_their_own_folders() {
+    use sauron::share::ShareEvent;
+    use sha2::Digest;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = std::env::temp_dir().join(format!(
+        "sg-scoped-unlock-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    std::fs::create_dir_all(&paths.vault_dir).unwrap();
+    std::fs::set_permissions(&paths.vault_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let zen = home.join(".zen");
+    let docs = home.join("Documents");
+    let share_dir = home.join("Sauron-Share");
+    for dir in [&zen, &docs, &share_dir] {
+        std::fs::create_dir_all(dir).unwrap();
+        let digest = sha2::Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        let store = paths.vault_dir.join(format!("sg-{digest:x}"));
+        std::fs::create_dir_all(store.join("cipher")).unwrap();
+        std::fs::write(store.join("path"), dir.as_os_str().as_encoded_bytes()).unwrap();
+        std::fs::write(store.join("mount-id"), "1:1").unwrap();
+        std::fs::write(store.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+    }
+
+    let cfg = Config {
+        encrypt_dirs: vec![zen.clone(), docs.clone(), share_dir.clone()],
+        share_encrypt_vault: true,
+        ..Config::default()
+    };
+    cfg.save_atomic(&paths).unwrap();
+    let (mut app, _) = App::new((paths, cfg, Tab::Vault));
+    app.modal = None;
+    app.helper_ready = true;
+    app.refresh_vault();
+
+    // Opening a locked browser asks only for that browser's folders.
+    let _ = app.update(Msg::OpenBrowser("zen".into(), Vec::new()));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(app.unlock_only, Some(("Zen".into(), vec![zen.clone()])));
+    assert_eq!(app.notice, "Unlock to open Zen Browser.");
+    let _ = app.view();
+    let _ = app.update(Msg::Close);
+    app.pending_browser = None;
+
+    // With the 3-minute password session active, opening Zen starts an
+    // immediate unlock scoped to Zen alone.
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+    let _ = app.update(Msg::OpenBrowser("zen".into(), Vec::new()));
+    assert!(app.busy && app.modal.is_none());
+    assert_eq!(app.unlock_only, Some(("Zen".into(), vec![zen.clone()])));
+    app.busy = false;
+    app.clear_pass_grace();
+    app.unlock_only = None;
+
+    // A pending browser waiting while another operation finishes re-prompts
+    // scoped only to that browser's folders (without opening everything).
+    app.pending_browser = Some(("zen".into(), Vec::new()));
+    app.unlock_only = Some(("Documents".into(), vec![docs.clone()]));
+    let _ = app.update(Msg::Done(Ok(VaultOutcome {
+        decrypted: true,
+        ..Default::default()
+    })));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(app.unlock_only, Some(("Zen".into(), vec![zen.clone()])));
+    assert_eq!(app.notice, "Unlock to open Zen Browser.");
+    let _ = app.update(Msg::Close);
+    app.pending_browser = None;
+
+    // ShareUnlockVault unlocks only the Share vault mountpoint.
+    let _ = app.update(Msg::ShareUnlockVault);
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(
+        app.unlock_only,
+        Some(("Sauron-Share".into(), vec![share_dir.clone()]))
+    );
+    let _ = app.update(Msg::Close);
+
+    // ShareAccept while locked scopes unlock to the Share vault folder,
+    // both with the password sheet and with the 3-minute session.
+    let _ = app.update(Msg::ShareEvent(ShareEvent::IncomingOffer {
+        id: 2,
+        peer_host: "c2r9p3".into(),
+        peer_ip: IpAddr::V4(Ipv4Addr::new(10, 12, 9, 3)),
+        name: "secret.pdf".into(),
+        is_dir: false,
+        is_text: false,
+        file_count: 1,
+        total_bytes: 1024,
+        paired: false,
+    }));
+    let _ = app.update(Msg::ShareAccept(2));
+    assert_eq!(app.share.pending_vault_accept, Some(2));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(
+        app.unlock_only,
+        Some(("Sauron-Share".into(), vec![share_dir.clone()]))
+    );
+    let _ = app.update(Msg::Close);
+
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+    let _ = app.update(Msg::ShareAccept(2));
+    assert!(app.busy && app.modal.is_none());
+    assert_eq!(
+        app.unlock_only,
+        Some(("Sauron-Share".into(), vec![share_dir]))
+    );
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn clear_folder_requires_password_or_grace_and_reopens_scoped_unlock() {
+    let home = std::env::temp_dir().join(format!(
+        "sg-clear-ui-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    app.modal = None;
+
+    let docs = home.join("Docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    let _ = app.update(Msg::ClearFolderAsk(docs.clone()));
+    assert!(matches!(app.modal, Some(Modal::ClearFolder(ref p, _)) if p == &docs));
+    let _ = app.view();
+
+    // Without password or 3-minute grace, Confirm refuses.
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy && app.error == "Enter your current folder password.");
+
+    // Typing a password lets Confirm start clearing.
+    let _ = app.update(Msg::Pass("pw".into()));
+    let _ = app.update(Msg::Confirm);
+    assert!(app.busy && app.error.is_empty());
+    app.busy = false;
+    app.pending_grace_pass = None;
+
+    // After clearing finishes without an active grace session, it opens the
+    // password sheet scoped ONLY to that one folder.
+    let _ = app.update(Msg::FolderCleared(docs.clone(), Ok(2)));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(app.unlock_only, Some(("Docs".into(), vec![docs.clone()])));
+    assert!(app.notice.contains("Deleted 2 items"));
+    let _ = app.update(Msg::Close);
+
+    // With an active 3-minute session, Confirm uses it directly and FolderCleared
+    // immediately kicks off a scoped unlock for that one folder alone.
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+    let _ = app.update(Msg::ClearFolderAsk(docs.clone()));
+    let _ = app.view();
+    let _ = app.update(Msg::Confirm);
+    assert!(app.busy && app.error.is_empty());
+    let _ = app.update(Msg::FolderCleared(docs.clone(), Ok(1)));
+    assert!(app.busy && app.modal.is_none());
+    assert_eq!(app.unlock_only, Some(("Docs".into(), vec![docs])));
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn directory_setup_and_encrypt_folder_add_without_relocking_existing_vault() {
+    use sha2::Digest;
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = std::env::temp_dir().join(format!(
+        "sg-encrypt-add-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    std::fs::create_dir_all(&paths.vault_dir).unwrap();
+    std::fs::set_permissions(&paths.vault_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let alpha = home.join("Alpha");
+    let beta = home.join("Beta");
+    std::fs::create_dir_all(&alpha).unwrap();
+    std::fs::create_dir_all(&beta).unwrap();
+    std::fs::write(alpha.join("note"), b"alpha").unwrap();
+    std::fs::write(beta.join("note"), b"beta").unwrap();
+
+    // Alpha is already encrypted in the gocryptfs vault; Beta is newly added & unmanaged.
+    let digest = sha2::Sha256::digest(alpha.as_os_str().as_encoded_bytes());
+    let store = paths.vault_dir.join(format!("sg-{digest:x}"));
+    std::fs::create_dir_all(store.join("cipher")).unwrap();
+    std::fs::write(store.join("path"), alpha.as_os_str().as_encoded_bytes()).unwrap();
+    std::fs::write(store.join("mount-id"), "1:1").unwrap();
+    std::fs::write(store.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+
+    let cfg = Config {
+        encrypt_dirs: vec![alpha.clone(), beta.clone()],
+        ..Config::default()
+    };
+    let (mut app, _) = App::new((paths, cfg, Tab::Vault));
+    app.modal = None;
+    app.refresh_vault();
+
+    // directory_setup checks legacy_vault, NOT count != Ok(0):
+    // with Alpha locked (count == Ok(1)) and Beta unmanaged, it opens Encrypt.
+    assert_eq!(app.count, Ok(1));
+    assert!(!app.legacy_vault);
+    app.directory_setup();
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Encrypt))));
+    app.next();
+
+    // With a legacy vault present, directory_setup still asks to Decrypt first.
+    app.legacy_vault = true;
+    app.directory_setup();
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    app.legacy_vault = false;
+    app.next();
+
+    // folders_to_add selects only unmanaged Beta when the vault already has Alpha.
+    assert_eq!(app.folders_to_add(), vec![beta.clone()]);
+
+    // Even when Alpha is open and held in use by another process, encrypting Beta
+    // via the password sheet or the 3-minute session routes through add_folders
+    // (not blocked on Alpha).
+    app.open_dirs.insert(alpha.clone());
+    let mut alpha_holder = std::process::Command::new("sleep")
+        .arg("10")
+        .stdin(std::process::Stdio::from(
+            std::fs::File::open(alpha.join("note")).unwrap(),
+        ))
+        .spawn()
+        .unwrap();
+
+    let _ = app.update(Msg::Open(Mode::Encrypt));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Encrypt))));
+    let _ = app.update(Msg::Pass("pw".into()));
+    let _ = app.update(Msg::Again("pw".into()));
+    let _ = app.update(Msg::Confirm);
+    assert!(app.busy && app.error.is_empty());
+    app.busy = false;
+    app.next();
+
+    // Same via the 3-minute password session.
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+    let _ = app.update(Msg::Open(Mode::Encrypt));
+    assert!(app.busy && app.modal.is_none() && app.error.is_empty());
+    app.busy = false;
+
+    // A file open in the new unmanaged folder Beta itself DOES block encrypting Beta.
+    let mut beta_holder = std::process::Command::new("sleep")
+        .arg("10")
+        .stdin(std::process::Stdio::from(
+            std::fs::File::open(beta.join("note")).unwrap(),
+        ))
+        .spawn()
+        .unwrap();
+    let _ = app.update(Msg::Open(Mode::Encrypt));
+    let blocked_grace = !app.busy
+        && matches!(app.modal, Some(Modal::Pass(Mode::Encrypt)))
+        && app.error.starts_with("Close ");
+    let _ = beta_holder.kill();
+    let _ = beta_holder.wait();
+    let _ = alpha_holder.kill();
+    let _ = alpha_holder.wait();
+    assert!(
+        blocked_grace,
+        "expected Beta in-use error, got: {}",
+        app.error
+    );
+    app.next();
+
+    // When all folders are managed, folders_to_add is empty so Lock behavior stays intact.
+    app.c.encrypt_dirs.retain(|d| d != &beta);
+    assert!(app.folders_to_add().is_empty());
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn password_changed_clears_face_password_and_phone_hides_when_unenrolled() {
+    let home = std::env::temp_dir().join(format!(
+        "sg-pass-face-phone-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    std::fs::create_dir_all(&paths.vault_dir).unwrap();
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Settings));
+    app.modal = None;
+
+    // Simulate both phone and face unlock enrolled.
+    let phone_record = paths.vault_dir.join("phone-key");
+    std::fs::write(&phone_record, "sauron-phone 1\n").unwrap();
+    app.refresh_vault();
+    assert!(app.phone_enrolled);
+    app.face_enrolled = true;
+    app.face_forget_override = Some(Ok(()));
+
+    app.open(Modal::ChangePassword);
+    let _ = app.update(Msg::PasswordChanged(Ok(())));
+    assert!(!app.phone_enrolled && !phone_record.exists());
+    assert!(
+        app.notice.contains("Phone unlock was turned off"),
+        "{}",
+        app.notice
+    );
+    assert!(
+        app.notice
+            .contains("Face unlock's saved password was cleared"),
+        "{}",
+        app.notice
+    );
+
+    // If clearing the face keyring fails, the notice reports that error too.
+    app.face_enrolled = true;
+    app.face_forget_override = Some(Err("keyring locked".into()));
+    let _ = app.update(Msg::PasswordChanged(Ok(())));
+    assert!(
+        app.notice
+            .contains("Face unlock's saved password could not be cleared: keyring locked"),
+        "{}",
+        app.notice
+    );
+
+    // Once phone-key is gone (e.g. after a folder-set change), refresh_vault sets
+    // phone_enrolled = false so no "Use phone" button is offered for a broken pairing.
+    app.refresh_vault();
+    assert!(!app.phone_enrolled);
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn medium_fixes_occupied_grace_outgoing_share_send_change_busy_and_ui_labels() {
+    use sauron::share::{PeerInfo, TransferDirection, TransferState};
+    use sha2::Digest;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = std::env::temp_dir().join(format!(
+        "sg-medium-ui-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    std::fs::create_dir_all(&paths.vault_dir).unwrap();
+    std::fs::set_permissions(&paths.vault_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let alpha = home.join("Alpha");
+    let beta = home.join("Beta");
+    let gamma = home.join("Gamma");
+    for dir in [&alpha, &beta, &gamma] {
+        std::fs::create_dir_all(dir).unwrap();
+        let digest = sha2::Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        let store = paths.vault_dir.join(format!("sg-{digest:x}"));
+        std::fs::create_dir_all(store.join("cipher")).unwrap();
+        std::fs::write(store.join("path"), dir.as_os_str().as_encoded_bytes()).unwrap();
+        std::fs::write(store.join("mount-id"), "1:1").unwrap();
+        std::fs::write(store.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+    }
+
+    let cfg = Config {
+        encrypt_dirs: vec![alpha.clone(), beta.clone(), gamma.clone()],
+        ..Config::default()
+    };
+    let (mut app, _) = App::new((paths, cfg, Tab::Vault));
+    app.modal = None;
+    app.helper_ready = true;
+    app.refresh_vault();
+
+    // #6: 3-minute-session unlock that fails with OCCUPIED opens Modal::Pass(Decrypt)
+    // keeping unlock_only (and the active grace session) so "Clear folder…" is one click away.
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+    let _ = app.update(Msg::UnlockItem(
+        "Alpha".into(),
+        vec![alpha.clone()],
+        UnlockHow::Password,
+    ));
+    assert!(app.busy && app.modal.is_none());
+    let occ_err = format!("{}{}", vault::OCCUPIED, alpha.display());
+    let _ = app.update(Msg::Done(Err(occ_err.clone())));
+    assert!(!app.busy);
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(app.unlock_only, Some(("Alpha".into(), vec![alpha.clone()])));
+    assert_eq!(app.error, occ_err);
+    assert!(app.pass_grace_remaining().is_some());
+    // Busy password sheet with unlock_only renders cleanly (singular busy text).
+    app.busy = true;
+    let _ = app.view();
+    app.busy = false;
+    app.next();
+
+    // #7: Outgoing Share Send reading from Alpha blocks LockAll, LockItem(Alpha),
+    // and RemoveEncryption(Alpha), while leaving unrelated Beta unblocked.
+    app.open_dirs.insert(alpha.clone());
+    app.open_dirs.insert(beta.clone());
+    let peer = PeerInfo {
+        host: "c2r9p3".into(),
+        user: "peer".into(),
+        ip: IpAddr::V4(Ipv4Addr::new(10, 12, 9, 3)),
+        tcp_port: 4242,
+        relation: "same row".into(),
+        receiving: true,
+    };
+    app.share.retry_specs.insert(
+        7,
+        (
+            peer,
+            crate::app::update::share::SendPayload::Files(vec![alpha.join("report.pdf")]),
+        ),
+    );
+    app.share
+        .transfers
+        .push(crate::app::update::share::ShareTransfer {
+            id: 7,
+            direction: TransferDirection::Send,
+            peer_host: "c2r9p3".into(),
+            name: "report.pdf".into(),
+            is_dir: false,
+            is_text: false,
+            file_count: 1,
+            total_bytes: 2048,
+            state: TransferState::Active {
+                done_bytes: 512,
+                bytes_per_sec: 1024,
+            },
+        });
+
+    let _ = app.update(Msg::LockAll);
+    assert!(!app.busy);
+    assert!(app.notice.contains("Share transfer"), "{}", app.notice);
+
+    app.notice.clear();
+    let _ = app.update(Msg::LockItem("Alpha".into(), vec![alpha.clone()]));
+    assert!(!app.busy);
+    let banner = app.banner.clone().expect("a banner says why");
+    assert!(
+        !banner.ok && banner.text.contains("Share transfer"),
+        "{}",
+        banner.text
+    );
+
+    // Unrelated Beta is NOT blocked by an outgoing send from Alpha.
+    let _ = app.update(Msg::LockItem("Beta".into(), vec![beta.clone()]));
+    assert!(app.busy);
+    app.busy = false;
+
+    // RemoveEncryption on Alpha is also blocked while sending from Alpha.
+    let _ = app.update(Msg::UnprotectItem("Alpha".into(), vec![alpha.clone()]));
+    let _ = app.update(Msg::Pass("pw".into()));
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy);
+    assert!(app.error.contains("Share transfer"), "{}", app.error);
+    app.next();
+
+    // Once the outgoing transfer finishes, Alpha is no longer blocked.
+    app.share.transfers[0].state = TransferState::Done {
+        saved_to: None,
+        received_text: None,
+    };
+    assert!(!app.share_transfer_uses(std::slice::from_ref(&alpha)));
+
+    // #8: Settings -> Encryption -> "Change…" is disabled while busy.
+    app.tab = Tab::Settings;
+    app.settings_section = 1;
+    app.busy = true;
+    let _ = app.view();
+    let _ = app.update(Msg::ChangePassword);
+    assert!(app.modal.is_none());
+    app.busy = false;
+    let _ = app.update(Msg::ChangePassword);
+    assert!(matches!(app.modal, Some(Modal::ChangePassword)));
+    app.next();
+
+    // #11: Home/Monitor show "X of N open", and Vault folder inspector renders cleanly.
+    app.open_dirs.clear();
+    app.count = Ok(3);
+    assert_eq!(app.vault_open_label(), None);
+    app.open_dirs.insert(alpha.clone());
+    app.count = Ok(2);
+    assert_eq!(app.vault_open_label().as_deref(), Some("1 of 3 open"));
+    app.tab = Tab::Home;
+    let _ = app.view();
+    app.tab = Tab::Monitor;
+    let _ = app.view();
+    app.tab = Tab::Vault;
+    app.vault_selected = Some(VaultPick::Folder(alpha));
+    let _ = app.view();
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_note_comes_30_s_before_the_break_and_can_snooze_or_start_it() {
+    use crate::eye_popup::WarningChoice;
+    use std::time::Duration;
+    let home = std::env::temp_dir().join(format!(
+        "sauron-eyes-warn-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Eyes));
+    app.c.eye_comfort.reminder_enabled = true;
+    app.logtime.snap.currently_locked = false;
+
+    // 35 s into a 1-minute countdown: 25 s left, so the note shows (once),
+    // and the countdown waits on it.
+    let soon = || std::time::Instant::now() - Duration::from_secs(35);
+    app.eyes.timer.postpone_mins(1, soon());
+    let _ = app.tick_eye_break();
+    assert!(app.eyes.popup_open && app.eyes.timer.break_active);
+    let waiting = app.eyes.timer.remaining_secs();
+    let _ = app.tick_eye_break();
+    assert_eq!(
+        app.eyes.timer.remaining_secs(),
+        waiting,
+        "it waits on the note"
+    );
+    let _ = app.view();
+
+    // "Snooze 10 min".
+    let _ = app.update(Msg::EyeWarningClosed(Ok(WarningChoice::Snooze(10))));
+    assert!(!app.eyes.popup_open && !app.eyes.timer.break_active);
+    assert_eq!(app.eyes.timer.remaining_secs(), 600);
+
+    // Time's up (or "Start now"): the break window opens.
+    app.eyes.timer.postpone_mins(1, soon());
+    let _ = app.tick_eye_break();
+    assert!(app.eyes.popup_open);
+    let _ = app.update(Msg::EyeWarningClosed(Ok(WarningChoice::Start)));
+    assert!(app.eyes.popup_open && app.eyes.timer.break_active);
+    let _ = app.update(Msg::EyeBreakClosed(Ok(
+        crate::eye_popup::EyeBreakChoice::Done,
+    )));
+    assert!(!app.eyes.popup_open);
+    assert_eq!(app.eyes.timer.remaining_secs(), 20 * 60);
+
+    // Reminders turned off while the note was up: no break follows.
+    app.eyes.timer.postpone_mins(1, soon());
+    let _ = app.tick_eye_break();
+    assert!(app.eyes.popup_open);
+    app.c.eye_comfort.reminder_enabled = false;
+    let _ = app.update(Msg::EyeWarningClosed(Ok(WarningChoice::Start)));
+    assert!(!app.eyes.popup_open && !app.eyes.timer.break_active);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn locking_an_item_says_what_happened_and_waits_for_programs_using_it() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-lock-feedback-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    app.modal = None;
+    let docs = home.join("Documents");
+
+    // While it locks: busy, and its badge says "Locking…".
+    let _ = app.update(Msg::LockItem("Documents".into(), vec![docs.clone()]));
+    assert!(app.busy);
+    assert_eq!(app.locking, vec![docs.clone()]);
+    let _ = app.view();
+
+    // Done: a green banner that fades, and the badge is back.
+    let _ = app.update(Msg::ItemLocked(
+        "Documents".into(),
+        vec![docs.clone()],
+        Ok(()),
+    ));
+    assert!(!app.busy && app.locking.is_empty());
+    let b = app.banner.clone().expect("a banner");
+    assert!(b.ok && b.visible() && b.retry.is_none());
+    assert_eq!(b.title, "Documents locked");
+    let _ = app.view();
+
+    // Failed: a red banner that stays, with "Try again".
+    let _ = app.update(Msg::ItemLocked(
+        "Documents".into(),
+        vec![docs.clone()],
+        Err("No space left.".into()),
+    ));
+    let b = app.banner.clone().expect("a banner");
+    assert!(!b.ok && b.visible());
+    assert!(matches!(b.retry, Some(Msg::LockItem(..))));
+    let _ = app.view();
+    let _ = app.update(Msg::DismissBanner);
+    assert!(app.banner.is_none());
+
+    // A browser that closed but couldn't lock is said loudly too.
+    let profile = home.join(".mozilla");
+    app.open_dirs.insert(profile.clone());
+    let _ = app.update(Msg::BrowserLocked(profile, Err("busy".into())));
+    let b = app.banner.clone().expect("a banner");
+    assert!(!b.ok && b.title.contains("couldn't be locked"));
+
+    // The "in use" sheet: once nothing uses the item any more, it closes
+    // and locks it by itself.
+    app.open(Modal::LockBusy("Documents".into(), vec![docs.clone()]));
+    app.lock_busy_users = vec![(4242, "code".into())];
+    let _ = app.view();
+    // "Close them and lock" starts closing (and keeps looking).
+    let _ = app.update(Msg::Confirm);
+    assert!(app.lock_busy_closing.is_some());
+    assert!(matches!(app.modal, Some(Modal::LockBusy(..))));
+    let _ = app.view();
+    let _ = app.update(Msg::LockBusyCheck);
+    assert!(app.modal.is_none(), "nothing uses it now: the sheet closes");
+    assert!(app.busy && app.locking == vec![docs]);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn the_intro_shows_whats_coming_after_the_tools_and_before_the_notice() {
+    use super::welcome::{Welcome, COMING_STEP, LAST_STEP};
+    let home = std::env::temp_dir().join(format!(
+        "sauron-intro-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+    app.welcome = Some(Welcome::new());
+    // Every step draws, the new one included, going forward and back.
+    for _ in 0..LAST_STEP {
+        let _ = app.view();
+        let _ = app.update(Msg::WelcomeNext);
+    }
+    let _ = app.view();
+    assert_eq!(app.welcome.as_ref().unwrap().step, LAST_STEP);
+    let _ = app.update(Msg::WelcomeBack);
+    assert_eq!(app.welcome.as_ref().unwrap().step, COMING_STEP);
+    assert_eq!(COMING_STEP + 1, LAST_STEP, "the closing notice stays last");
+    let _ = app.view();
+    // Someone who only needs to accept the notice lands on it, not on the ideas.
+    assert_eq!(Welcome::notice_only().step, LAST_STEP);
     std::fs::remove_dir_all(home).unwrap();
 }

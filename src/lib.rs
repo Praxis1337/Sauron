@@ -1,4 +1,6 @@
-/// The name every background thread gets.
+/// The name short-lived background threads get; the long-running watchers
+/// each have their own (`sauron-devices`, `sauron-shots`, …) so `top -H`
+/// shows which one is busy.
 pub const THREAD_NAME: &str = "worker";
 
 pub mod audit;
@@ -7,6 +9,7 @@ pub mod cli;
 pub mod config;
 pub mod desktop;
 pub mod devices;
+pub mod eye_comfort;
 pub mod face;
 pub mod foreign;
 pub mod instance;

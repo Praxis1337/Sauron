@@ -141,7 +141,21 @@ impl App {
             Some(Modal::Pass(m)) if self.busy => Some(*m),
             _ => None,
         };
+        // While one item unlocks, only it shows "Unlocking…".
+        let unlocking = |folders: &[PathBuf]| {
+            self.unlock_only
+                .as_ref()
+                .is_none_or(|(_, only)| folders.iter().any(|f| only.contains(f)))
+        };
 
+        let unlock_all = btn(
+            k,
+            Btn::Push,
+            Some(Icon::LockOpen),
+            "Unlock all",
+            (matches!(self.count, Ok(n) if n > 0) && !self.busy)
+                .then_some(Msg::Open(Mode::Decrypt)),
+        );
         let lock_all = btn(
             k,
             Btn::Push,
@@ -149,6 +163,35 @@ impl App {
             "Lock all",
             (!self.open_dirs.is_empty() && !self.busy).then_some(Msg::LockAll),
         );
+        let mut header_actions = Row::new().spacing(8).align_y(Alignment::Center);
+        if let Some(rem) = self.pass_grace_remaining() {
+            let secs = rem.as_secs();
+            let text_label = if secs >= 60 {
+                format!("Session · {}m {:02}s", secs / 60, secs % 60)
+            } else {
+                format!("Session · {}s", secs.max(1))
+            };
+            header_actions = header_actions.push(
+                container(
+                    row![
+                        dot(k.success, 6.),
+                        label(text_label, 11, k.secondary),
+                        button(icon(Icon::X, 11).color(k.tertiary))
+                            .padding([2, 4])
+                            .on_press(Msg::ClearPassGrace)
+                            .style(button_paint(k, Btn::Plain)),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 10])
+                .style(fill(
+                    alpha(k.success, if k.dark { 0.14 } else { 0.10 }),
+                    999.,
+                )),
+            );
+        }
+        header_actions = header_actions.push(unlock_all).push(lock_all);
         let mut page = Column::new().spacing(10).push(
             row![
                 container(page_intro(
@@ -157,10 +200,13 @@ impl App {
                     "Encrypted folders and browsers. Locked items can't be read without you.",
                 ))
                 .width(Length::Fill),
-                lock_all,
+                header_actions,
             ]
             .align_y(Alignment::Start),
         );
+        if let Some(b) = self.banner.as_ref().filter(|b| b.visible()) {
+            page = page.push(self.vault_banner(k, b));
+        }
 
         if !browsers.is_empty() {
             page = page.push(container(caption(k, "Browsers")).padding(pad(10., 0., 0., 0.)));
@@ -186,9 +232,11 @@ impl App {
                     "Locks when you close it".to_string()
                 };
 
+                let locking = b_folders.iter().any(|f| self.locking.contains(f));
                 let (pill_state, pill_text) = match op {
+                    _ if locking => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Encrypt) if *protected => (BadgeState::Locked, "Locking…"),
-                    Some(Mode::Decrypt | Mode::Startup) if *protected => {
+                    Some(Mode::Decrypt | Mode::Startup) if *protected && unlocking(b_folders) => {
                         (BadgeState::Unlocked, "Unlocking…")
                     }
                     _ if !protected => (BadgeState::Neutral, "Unprotected"),
@@ -254,9 +302,13 @@ impl App {
                     mono(tilde_path(&self.p.home_dir, dir), k.secondary).into()
                 };
 
+                let locking = self.locking.contains(dir);
                 let (pill_state, pill_text) = match op {
+                    _ if locking => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Encrypt) => (BadgeState::Locked, "Locking…"),
-                    Some(Mode::Decrypt | Mode::Startup) if is_managed => {
+                    Some(Mode::Decrypt | Mode::Startup)
+                        if is_managed && unlocking(std::slice::from_ref(dir)) =>
+                    {
                         (BadgeState::Unlocked, "Unlocking…")
                     }
                     _ if !is_managed => (BadgeState::Neutral, "Not encrypted"),
@@ -571,24 +623,64 @@ impl App {
                 .into()
         };
 
-        let locked_actions = || -> El<'a> {
-            let face_msg = (!self.busy).then_some(if self.face_enrolled {
-                Msg::QuickFace
+        // Unlocks only this item (a browser: all its folders); the others
+        // stay locked. "Unlock all" at the top opens everything.
+        let locked_actions = |name: String, folders: Vec<PathBuf>| -> El<'a> {
+            let unlock = |how: UnlockHow| {
+                (!self.busy).then(|| Msg::UnlockItem(name.clone(), folders.clone(), how))
+            };
+            let face_msg = if self.face_enrolled {
+                unlock(UnlockHow::Face)
             } else {
-                Msg::FaceSetup
-            });
+                (!self.busy).then_some(Msg::FaceSetup)
+            };
+            let phone_text = if name.chars().count() <= 14 {
+                format!("Unlock {name} with phone")
+            } else {
+                "Unlock with phone".to_string()
+            };
             column![
+                row![
+                    icon(Icon::InfoCircle, 13).color(k.secondary),
+                    label(
+                        format!("Only {name} opens. The others stay locked."),
+                        12,
+                        k.secondary
+                    )
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
                 primary_pill(
                     Some(mini_glyph(MiniKind::Phone, 18., Color::WHITE)),
-                    "Unlock with phone".into(),
-                    (!self.busy).then_some(Msg::QuickPhone),
+                    phone_text,
+                    unlock(UnlockHow::Phone),
                 ),
                 secondary_pair(
                     "Use face",
                     face_msg,
                     "Use password",
-                    (!self.busy).then_some(Msg::Open(Mode::Decrypt)),
+                    unlock(UnlockHow::Password)
                 ),
+                button(
+                    container(
+                        row![
+                            icon(Icon::LockOpen, 13).color(k.secondary),
+                            label("Remove encryption…", 13, k.secondary)
+                                .font(ui_font(Weight::Medium)),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Center),
+                )
+                .width(Length::Fill)
+                .padding([8, 12])
+                .on_press_maybe(
+                    (!self.busy).then(|| Msg::UnprotectItem(name.clone(), folders.clone())),
+                )
+                .style(button_paint(k, Btn::Plain)),
             ]
             .spacing(10)
             .into()
@@ -653,9 +745,6 @@ impl App {
                 ]
                 .spacing(12);
 
-                let remove_idx = b_folders.first().and_then(|first| {
-                    self.c.encrypt_dirs.iter().position(|d| d == first)
-                });
                 let bottom: El = if !protected {
                     column![
                         primary_pill(
@@ -688,19 +777,26 @@ impl App {
                                 .then_some(Msg::OpenBrowser(browser.id.to_owned(), Vec::new())),
                         ),
                         secondary_pair(
-                            "Lock now",
+                            if b_folders.iter().any(|f| self.locking.contains(f)) {
+                                "Locking…"
+                            } else {
+                                "Lock now"
+                            },
                             (!self.busy).then_some(Msg::LockItem(
+                                browser_title(browser).to_owned(),
+                                b_folders.clone(),
+                            )),
+                            "Unprotect…",
+                            (!self.busy).then(|| Msg::UnprotectItem(
                                 browser_title(browser).to_owned(),
                                 b_folders,
                             )),
-                            "Unprotect…",
-                            (!self.busy).then_some(()).and(remove_idx.map(Msg::Remove)),
                         ),
                     ]
                     .spacing(10)
                     .into()
                 } else {
-                    locked_actions()
+                    locked_actions(browser_title(browser).to_owned(), b_folders)
                 };
 
                 column![header, grid, Space::new().height(Length::Fill), bottom]
@@ -770,7 +866,7 @@ impl App {
                                 "Not yet".into()
                             }
                         ),
-                        meta_tile("On close", "When you lock all".into()),
+                        meta_tile("On close", format!("Lock {title_str} or Lock all")),
                     ]
                     .spacing(12)
                     .height(82),
@@ -803,7 +899,11 @@ impl App {
                     column![
                         primary_pill(
                             Some(icon(Icon::Lock, 16).color(Color::WHITE).into()),
-                            format!("Lock {title_str}"),
+                            if self.locking.contains(&dir) {
+                                format!("Locking {title_str}…")
+                            } else {
+                                format!("Lock {title_str}")
+                            },
                             (!self.busy).then_some(Msg::LockItem(
                                 title_str.clone(),
                                 vec![dir.clone()],
@@ -811,15 +911,16 @@ impl App {
                         ),
                         secondary_pair(
                             "Show in Files",
-                            Some(Msg::OpenFolder(dir)),
+                            Some(Msg::OpenFolder(dir.clone())),
                             "Unprotect…",
-                            (!self.busy).then_some(()).and(idx.map(Msg::Remove)),
+                            (!self.busy)
+                                .then(|| Msg::UnprotectItem(title_str.clone(), vec![dir])),
                         ),
                     ]
                     .spacing(10)
                     .into()
                 } else {
-                    locked_actions()
+                    locked_actions(title_str, vec![dir])
                 };
 
                 column![header, grid, Space::new().height(Length::Fill), bottom]
@@ -865,4 +966,52 @@ fn short_meta_path(path: &str, max_chars: usize) -> String {
     let prefix: String = chars[..head].iter().collect();
     let suffix: String = chars[chars.len() - tail..].iter().collect();
     format!("{prefix}…{suffix}")
+}
+
+impl App {
+    /// What a lock (or other vault action) did, under the Vault header:
+    /// green and fading for a success, red and staying (with "Try again")
+    /// for a failure.
+    fn vault_banner<'a>(&'a self, k: Colors, b: &'a super::super::Banner) -> El<'a> {
+        let tone = if b.ok { k.success } else { k.danger };
+        let glyph = if b.ok { Icon::Check } else { Icon::AlertCircle };
+        let mut line = row![
+            container(icon(glyph, 14).color(tone))
+                .width(26)
+                .height(26)
+                .align_x(alignment::Horizontal::Center)
+                .align_y(alignment::Vertical::Center)
+                .style(fill(alpha(tone, 0.18), 8.)),
+            column![
+                strong(&b.title, 13, k.text),
+                label(&b.text, 12, k.secondary).wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(1)
+            .width(Length::Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if let Some(retry) = &b.retry {
+            line = line.push(btn(k, Btn::Push, None, "Try again", Some(retry.clone())));
+        }
+        line = line.push(
+            button(icon(Icon::X, 12).color(k.tertiary))
+                .padding([4, 6])
+                .on_press(Msg::DismissBanner)
+                .style(button_paint(k, Btn::Plain)),
+        );
+        container(container(line).padding([9, 12]))
+            .width(Length::Fill)
+            .clip(true)
+            .style(move |_: &Theme| container::Style {
+                background: Some(alpha(tone, 0.10).into()),
+                border: iced::Border {
+                    color: alpha(tone, 0.38),
+                    width: 1.,
+                    radius: 12.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+    }
 }

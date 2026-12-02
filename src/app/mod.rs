@@ -43,15 +43,18 @@ use std::{
 use subscriptions::browser_watch;
 use subscriptions::running_browsers;
 pub(crate) use types::{AreaStats, FeedItem};
+use types::{Banner, El, FaceCheck, Guide, LogTimeStep, Modal, PhoneRun, PhoneStep, Setup};
 pub use types::{
     BrowserInfo, LogWriter, Msg, PhoneFill, Switch, TimelineView, UnlockHow, VaultPick,
 };
-use types::{El, FaceCheck, Guide, LogTimeStep, Modal, PhoneRun, PhoneStep, Setup};
 pub(crate) use view::Detector;
 use zeroize::Zeroizing;
 
 /// Community invite link for contributing, feature requests, and bug reports.
 pub(super) const DISCORD_INVITE: &str = "https://discord.gg/jwWfYKFNkX";
+/// Duration after a successful password entry during which everyday Vault
+/// unlocks do not re-prompt (sensitive security actions still require it).
+pub(super) const PASS_GRACE: std::time::Duration = std::time::Duration::from_secs(180);
 
 pub struct App {
     p: AppPaths,
@@ -131,15 +134,13 @@ pub struct App {
     /// Checking for an update: only further checks and installs wait, so a
     /// slow network never holds up locking, unlocking or quitting.
     update_checking: bool,
+    confirm_dev_builds: bool,
     /// When the last update check finished, for "checked 4 min ago".
     update_checked_at: Option<Instant>,
     /// When the Updates row's status last changed, so the new line rises in.
     update_anim_at: Instant,
     /// Why the last manual check or install failed, shown in the Updates row.
     update_failed: Option<String>,
-    /// The "leave Dev?" drawer under the channel switch: open or closing,
-    /// and since when (it slides open and shut).
-    channel_ask: Option<(bool, Instant)>,
     update_release: Option<sauron::updates::Release>,
     /// Decoded hero banner image for `update_release`, cached with rounded top corners.
     update_banner: Option<iced::widget::image::Handle>,
@@ -150,6 +151,8 @@ pub struct App {
     helper_ready: bool,
     setup_pending: bool,
     face_enrolled: bool,
+    #[cfg(test)]
+    face_forget_override: Option<Result<(), String>>,
     /// Phone unlock is set up.
     phone_enrolled: bool,
     /// Talking to the phone right now.
@@ -237,11 +240,33 @@ pub struct App {
     /// Unlock method currently running, and the last one that succeeded.
     unlock_pending_how: Option<UnlockHow>,
     last_opened_how: Option<UnlockHow>,
+    /// The one Vault item being unlocked (its name and folders), when
+    /// unlocking from its inspector; `None` unlocks everything.
+    unlock_only: Option<(String, Vec<PathBuf>)>,
+    /// An item's unlock is starting: opening its sheet keeps `unlock_only`
+    /// (any other sheet opened forgets it).
+    unlock_item_starting: bool,
+    /// An old-style vault is present (checked with the vault state).
+    legacy_vault: bool,
+    /// In-memory 3-minute password grace cache (never persisted; zeroized on
+    /// expiry, LockAll, screen lock, password change, reset, or quit).
+    pass_grace: Option<(Zeroizing<String>, Instant)>,
+    /// Password currently being verified by an in-flight unlock/enroll;
+    /// committed into `pass_grace` only on success.
+    pending_grace_pass: Option<Zeroizing<String>>,
     /// Unencrypted backups still around, by folder; worked out with the
     /// vault state rather than on every redraw.
     backups: Vec<(PathBuf, PathBuf)>,
     /// Programs found keeping folders from locking, to close on request.
     close_pids: Vec<u32>,
+    /// The Vault page's banner (results of locking and other vault actions).
+    banner: Option<Banner>,
+    /// Folders being locked right now (their "Locking…" badges).
+    locking: Vec<PathBuf>,
+    /// The "in use" sheet: who uses the item, and since when Sauron has
+    /// been closing them (`None` until "Close … and lock").
+    lock_busy_users: Vec<(u32, String)>,
+    lock_busy_closing: Option<Instant>,
     /// A browser to open once its profile is unlocked.
     pending_browser: Option<(String, Vec<String>)>,
     /// Browser setup: the chosen browsers, what encrypting them would do
@@ -254,10 +279,14 @@ pub struct App {
     guide_notes: Vec<String>,
     /// Folders chosen by hand in the setup, protected with the browsers.
     guide_folders: Vec<PathBuf>,
+    /// Protected items selected in the selective encryption-removal picker.
+    remove_picked: BTreeSet<VaultPick>,
     /// Cluster LAN Share state (discovery, PIN, staged files, transfers).
     share: update::share::ShareState,
     /// Session active-time ("Log time") state and calibration notes.
     logtime: update::logtime::LogTimeState,
+    /// Eyes Comfort overlay handle and 20-20-20 break timer.
+    eyes: update::eyes::EyesState,
     /// When the Discord invite link was last copied (for the brief "Copied" label).
     discord_copied_at: Option<Instant>,
 }
@@ -265,7 +294,14 @@ pub struct App {
 impl App {
     pub fn new((p, mut c, tab): (AppPaths, Config, Tab)) -> (Self, Task<Msg>) {
         crate::theme::set_accent(c.accent);
-        for path in vault::removal_paths(&p).unwrap_or_default() {
+        // Every encrypted folder is listed, even one a crash or a reset
+        // settings file left out, so it can be seen, opened and locked.
+        let registered = vault::registered_folders(&p).unwrap_or_default();
+        for path in vault::removal_paths(&p)
+            .unwrap_or_default()
+            .into_iter()
+            .chain(registered)
+        {
             if !c.encrypt_dirs.contains(&path) {
                 c.encrypt_dirs.push(path);
             }
@@ -288,6 +324,7 @@ impl App {
             .unwrap_or_else(|e| e);
         let share = update::share::ShareState::new(&p.home_dir, &c);
         let logtime = update::logtime::LogTimeState::new(&p.data_dir, c.week_start);
+        let eyes = update::eyes::EyesState::new(&c.eye_comfort);
         // The intro once; and its last step alone for anyone who saw the intro
         // before it asked them to accept the notice.
         let notice_only = c.beta_intro_revision >= sauron::config::BETA_INTRO_REVISION;
@@ -297,10 +334,10 @@ impl App {
             update_status: String::new(),
             update_busy: false,
             update_checking: false,
+            confirm_dev_builds: false,
             update_checked_at: None,
             update_anim_at: Instant::now(),
             update_failed: None,
-            channel_ask: None,
             update_release: None,
             update_banner: None,
             update_prompt: false,
@@ -316,6 +353,8 @@ impl App {
             helper_check: 0,
             setup_pending: false,
             face_enrolled,
+            #[cfg(test)]
+            face_forget_override: None,
             phone_enrolled: vault::phone::enrolled(&p),
             phone: None,
             phone_runs: 0,
@@ -410,16 +449,27 @@ impl App {
             vault_selected: None,
             unlock_pending_how: None,
             last_opened_how: None,
+            unlock_only: None,
+            unlock_item_starting: false,
+            legacy_vault: false,
+            pass_grace: None,
+            pending_grace_pass: None,
             backups: Vec::new(),
             close_pids: Vec::new(),
+            banner: None,
+            locking: Vec::new(),
+            lock_busy_users: Vec::new(),
+            lock_busy_closing: None,
             pending_browser: None,
             guide_picked: BTreeSet::new(),
             guide_plan: None,
             guide_open: Vec::new(),
             guide_notes: Vec::new(),
             guide_folders: Vec::new(),
+            remove_picked: BTreeSet::new(),
             share,
             logtime,
+            eyes,
             discord_copied_at: None,
         };
         // Repair deleted folders before anything shows the vault state.
@@ -429,13 +479,14 @@ impl App {
             app.error = e.clone();
             app.notice = e.clone();
         }
-        let startup =
-            if sauron::cli::started_at_login() && app.modal.is_none() && app.welcome.is_none() {
-                app.focused = false;
-                hide_window()
-            } else {
-                Task::none()
-            };
+        // Started at login: stay in the background, even with the unlock
+        // prompt or welcome waiting; they show when the window is opened.
+        let startup = if sauron::cli::started_at_login() {
+            app.focused = false;
+            hide_window()
+        } else {
+            Task::none()
+        };
         let check = Task::perform(async {}, |_| Msg::AutoCheckUpdates);
         let remind = Task::perform(async {}, |_| Msg::BackupReminder);
         app.sync_launchers();

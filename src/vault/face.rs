@@ -231,13 +231,28 @@ pub fn secure_legacy_profile(p: &AppPaths) -> Result<bool> {
     move_legacy_profile(p)
 }
 
-/// The enrolled profile's bytes, from the keyring.
+/// The enrolled profile's bytes, from the keyring (migrating a profile saved
+/// under a pre-rename vault key like `~/.local/share/beaucold/vault` or
+/// `~/.local/share/screenguard/vault` to the current key).
 fn profile_bytes(p: &AppPaths) -> Result<Zeroizing<Vec<u8>>> {
     move_legacy_profile(p)?;
     if !marker(p).is_file() {
         return Err(keyring::NO_PROFILE.into());
     }
-    keyring::read_profile(vault_key(p)?)
+    let vault = vault_key(p)?;
+    match keyring::read_profile(vault) {
+        Err(e) if e == keyring::NO_PROFILE => {
+            for old in legacy_vault_keys(p) {
+                if let Ok(found) = keyring::read_profile(&old) {
+                    store_profile(p, &found)?;
+                    let _ = keyring::forget_profile(&old);
+                    return Ok(found);
+                }
+            }
+            Err(e)
+        }
+        other => other,
+    }
 }
 
 /// The saved profile, checked the way the Python version checked it.
@@ -327,6 +342,10 @@ fn forget_face_unchecked(p: &AppPaths) -> Result<()> {
     wipe(&legacy_profile(p)).map_err(|e| format!("Could not remove the face profile: {e}"))?;
     keyring::forget_profile(vault_key(p)?)
         .map_err(|e| format!("Could not remove the face profile from the keyring: {e}"))?;
+    for old in legacy_vault_keys(p) {
+        keyring::forget_profile(&old)
+            .map_err(|e| format!("Could not remove the face profile from the keyring: {e}"))?;
+    }
     match fs::remove_file(marker(p)) {
         Ok(()) => (),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -376,13 +395,17 @@ pub(super) fn vault_key(p: &AppPaths) -> Result<&str> {
 /// password was saved, so there is nothing for face unlock to hand over.
 pub const PASSWORD_NOT_SAVED: &str = "Your face is enrolled, but face unlock isn't on yet: your folder password hasn't been saved. Choose Finish setup and enter it once.";
 
-/// The keyring key used before the rename (`~/.local/share/screenguard/vault`),
-/// when it differs from the current one.
-fn legacy_vault_key(p: &AppPaths) -> Option<String> {
-    let old = p.home_dir.join(".local/share/screenguard/vault");
-    (old != p.vault_dir)
-        .then(|| old.to_str().map(str::to_owned))
-        .flatten()
+/// Keyring keys used before the Sauron rename (newest first: BeauCold, then
+/// ScreenGuard), skipping any that match the current `p.vault_dir`.
+fn legacy_vault_keys(p: &AppPaths) -> Vec<String> {
+    [
+        p.home_dir.join(".local/share/beaucold/vault"),
+        p.home_dir.join(".local/share/screenguard/vault"),
+    ]
+    .into_iter()
+    .filter(|old| *old != p.vault_dir)
+    .filter_map(|old| old.to_str().map(str::to_owned))
+    .collect()
 }
 
 /// The saved password, moving one saved before the rename to the current key.
@@ -390,15 +413,16 @@ fn keyring_read(p: &AppPaths) -> Result<Zeroizing<String>> {
     let vault = vault_key(p)?;
     let mut bytes = match keyring::read(vault) {
         Err(e) if e == keyring::NOT_SET_UP => {
-            let Some(old) = legacy_vault_key(p) else {
-                return Err(e);
-            };
-            let Ok(found) = keyring::read(&old) else {
-                return Err(e);
-            };
-            keyring::store(vault, &found)?;
-            let _ = keyring::forget(&old);
-            found
+            let mut migrated = None;
+            for old in legacy_vault_keys(p) {
+                if let Ok(found) = keyring::read(&old) {
+                    keyring::store(vault, &found)?;
+                    let _ = keyring::forget(&old);
+                    migrated = Some(found);
+                    break;
+                }
+            }
+            migrated.ok_or(e)?
         }
         other => other?,
     };
@@ -410,20 +434,26 @@ fn keyring_read(p: &AppPaths) -> Result<Zeroizing<String>> {
         })
 }
 
-/// Whether a password is saved, under the current or the pre-rename key.
+/// Whether a password is saved, under the current or a pre-rename key.
 fn keyring_saved(p: &AppPaths) -> Result<()> {
     match keyring::saved(vault_key(p)?) {
-        Err(e) if e == keyring::NOT_SET_UP => match legacy_vault_key(p) {
-            Some(old) if keyring::saved(&old).is_ok() => Ok(()),
-            _ => Err(e),
-        },
+        Err(e) if e == keyring::NOT_SET_UP => {
+            if legacy_vault_keys(p)
+                .iter()
+                .any(|old| keyring::saved(old).is_ok())
+            {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
         other => other,
     }
 }
 
 fn keyring_forget(p: &AppPaths) -> Result<()> {
     keyring::forget(vault_key(p)?)?;
-    if let Some(old) = legacy_vault_key(p) {
+    for old in legacy_vault_keys(p) {
         keyring::forget(&old)?;
     }
     Ok(())
@@ -464,6 +494,45 @@ pub fn forget(p: &AppPaths, pass: &str) -> Result<()> {
 pub(crate) fn forget_unchecked(p: &AppPaths) -> Result<()> {
     let _lock = operation_lock(p)?;
     keyring_forget(p)
+}
+
+/// After the folder password changed, the saved keyring entry holds the old
+/// one: remove it so face unlock asks to be enabled again with the new password.
+pub fn forget_after_password_change(p: &AppPaths) -> Result<()> {
+    forget_unchecked(p)
+}
+
+/// Update the saved face-unlock keyring binding after the encrypted folder set
+/// changes using a verified `pass`, so face unlock keeps working without
+/// re-enabling. Does nothing when no face is enrolled or no password is saved.
+pub(super) fn rebind_if_saved(p: &AppPaths, pass: &str) -> Result<bool> {
+    if !enrolled(p) {
+        return Ok(false);
+    }
+    let _lock = operation_lock(p)?;
+    let dirs = directories(p)?;
+    match keyring_saved(p) {
+        Ok(()) => (),
+        Err(e) if e == keyring::NOT_SET_UP => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let existing = match keyring_read(p) {
+        Ok(v) => v,
+        Err(e) if e == keyring::NOT_SET_UP => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let Some((_, saved_pass)) = existing.split_once('\n') else {
+        return Ok(false);
+    };
+    if saved_pass != pass {
+        return Ok(false);
+    }
+    let bound = binding(p, &dirs)?;
+    let mut value = Zeroizing::new(bound);
+    value.push('\n');
+    value.push_str(pass);
+    keyring::store(vault_key(p)?, value.as_bytes())?;
+    Ok(true)
 }
 
 /// Look for the enrolled face, counting failed checks: after
@@ -529,11 +598,22 @@ pub fn confirm_owner_with(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes
     Ok(())
 }
 
-pub fn unlock(p: &AppPaths, audit: Option<&AuditLogger>) -> Result<VaultOutcome> {
-    unlock_with(p, audit, &CAMERA)
+/// Unlock every encrypted folder, or only those in `only`, once the face
+/// matches.
+pub fn unlock(
+    p: &AppPaths,
+    audit: Option<&AuditLogger>,
+    only: Option<&[PathBuf]>,
+) -> Result<VaultOutcome> {
+    unlock_with(p, audit, &CAMERA, only)
 }
 
-pub fn unlock_with(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes) -> Result<VaultOutcome> {
+pub fn unlock_with(
+    p: &AppPaths,
+    audit: Option<&AuditLogger>,
+    eyes: &Eyes,
+    only: Option<&[PathBuf]>,
+) -> Result<VaultOutcome> {
     let _lock = operation_lock(p)?;
     if failures(p) >= MAX_FAILURES {
         return Err(PAUSED.into());
@@ -558,7 +638,7 @@ pub fn unlock_with(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes) -> Re
     if saved != bound || binding(p, &dirs)? != bound {
         return Err("The face profile, directory set or password changed. Set up face unlock again in Settings.".into());
     }
-    overlay::unlock(p, pass)?;
+    overlay::unlock(p, pass, only)?;
     let mut outcome = VaultOutcome {
         decrypted: true,
         ..Default::default()
@@ -567,7 +647,7 @@ pub fn unlock_with(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes) -> Re
         audit,
         &mut outcome,
         "VAULT_UNLOCKED",
-        "Vault mounts opened using face unlock",
+        &super::opened_note(only, " using face unlock"),
     );
     Ok(outcome)
 }
@@ -746,5 +826,295 @@ mod tests {
             .unwrap_err()
             .contains("already enrolled"));
         fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
+    fn migrates_beaucold_keyring_profile_and_password_after_rename() {
+        let p = paths("beaucold-rename");
+        fs::create_dir_all(&p.face_dir).unwrap();
+        mark_enrolled(&p).unwrap();
+
+        let old_vault = p
+            .home_dir
+            .join(".local/share/beaucold/vault")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let vec_bytes = npy::encode_vector(&unit(3));
+        keyring::store_profile(&old_vault, &vec_bytes).unwrap();
+        keyring::store(&old_vault, b"bound\nsecret-pass").unwrap();
+
+        // Reading the profile & saved password seamlessly migrates from beaucold -> sauron.
+        assert_eq!(reference(&p).unwrap(), unit(3));
+        assert!(keyring::read_profile(vault_key(&p).unwrap()).is_ok());
+        assert!(keyring::read_profile(&old_vault).is_err());
+
+        assert!(keyring_saved(&p).is_ok());
+        assert_eq!(&*keyring_read(&p).unwrap(), "bound\nsecret-pass");
+        assert!(keyring::read(vault_key(&p).unwrap()).is_ok());
+        assert!(keyring::read(&old_vault).is_err());
+
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
+    fn rebind_if_saved_updates_binding_and_forget_after_password_change_clears_secret() {
+        fn matches(_: &AppPaths, _: &[f32]) -> Result<()> {
+            Ok(())
+        }
+        let seen = Eyes {
+            enroll: |_| Ok(unit(1)),
+            verify: matches,
+        };
+        let p = paths("rebind");
+        private_tree(&p).unwrap();
+        save_profile(&p, &unit(1)).unwrap();
+
+        let register = |dir: &Path, conf: &[u8]| {
+            fs::create_dir_all(dir).unwrap();
+            let s = overlay::store(&p, dir);
+            fs::create_dir_all(s.join("cipher")).unwrap();
+            fs::write(s.join("path"), dir.as_os_str().as_bytes()).unwrap();
+            fs::write(s.join("mount-id"), b"1:1").unwrap();
+            fs::write(s.join("cipher/gocryptfs.conf"), conf).unwrap();
+            s
+        };
+
+        let alpha = p.home_dir.join("Alpha");
+        let beta = p.home_dir.join("Beta");
+        register(&alpha, b"conf-a");
+
+        // No password saved yet: rebind is a safe no-op.
+        assert!(!rebind_if_saved(&p, "secret").unwrap());
+
+        // Save binding for [Alpha].
+        let mut value = binding(&p, &directories(&p).unwrap()).unwrap();
+        value.push_str("\nsecret");
+        keyring::store(vault_key(&p).unwrap(), value.as_bytes()).unwrap();
+        confirm_owner_with(&p, None, &seen).unwrap();
+
+        // Adding Beta changes the folder set, breaking the old binding until re-bound.
+        let beta_store = register(&beta, b"conf-b");
+        assert_eq!(
+            confirm_owner_with(&p, None, &seen).unwrap_err(),
+            PASSWORD_NOT_SAVED
+        );
+        // A mismatched password never overwrites the keyring entry.
+        assert!(!rebind_if_saved(&p, "wrong").unwrap());
+        assert_eq!(
+            confirm_owner_with(&p, None, &seen).unwrap_err(),
+            PASSWORD_NOT_SAVED
+        );
+        // With the verified password, rebind updates the binding so face check succeeds again.
+        assert!(rebind_if_saved(&p, "secret").unwrap());
+        confirm_owner_with(&p, None, &seen).unwrap();
+
+        // Removing Beta and re-binding keeps face check working for [Alpha].
+        fs::remove_dir_all(&beta_store).unwrap();
+        assert_eq!(
+            confirm_owner_with(&p, None, &seen).unwrap_err(),
+            PASSWORD_NOT_SAVED
+        );
+        assert!(rebind_if_saved(&p, "secret").unwrap());
+        confirm_owner_with(&p, None, &seen).unwrap();
+
+        // Password change forgets the saved face password while keeping the face profile enrolled.
+        forget_after_password_change(&p).unwrap();
+        assert!(enrolled(&p));
+        assert_eq!(
+            confirm_owner_with(&p, None, &seen).unwrap_err(),
+            PASSWORD_NOT_SAVED
+        );
+
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires gocryptfs and a usable /dev/fuse"]
+    fn live_face_and_phone_follow_folder_set_changes() {
+        struct LiveCleanup(PathBuf);
+        impl Drop for LiveCleanup {
+            fn drop(&mut self) {
+                if let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") {
+                    let mut ours: Vec<PathBuf> = mounts
+                        .lines()
+                        .filter_map(|line| line.split_whitespace().nth(4))
+                        .map(|m| {
+                            PathBuf::from(
+                                m.replace("\\040", " ")
+                                    .replace("\\011", "\t")
+                                    .replace("\\012", "\n")
+                                    .replace("\\134", "\\"),
+                            )
+                        })
+                        .filter(|m| m.starts_with(&self.0))
+                        .collect();
+                    ours.sort_by_key(|m| std::cmp::Reverse(m.components().count()));
+                    for m in ours {
+                        let ok = Command::new("fusermount3")
+                            .args(["-u", "--"])
+                            .arg(&m)
+                            .status()
+                            .is_ok_and(|s| s.success());
+                        if !ok {
+                            let _ = Command::new("fusermount3")
+                                .args(["-uz", "--"])
+                                .arg(&m)
+                                .status();
+                        }
+                    }
+                }
+                fn chmod_tree(dir: &Path) {
+                    if let Ok(meta) = fs::symlink_metadata(dir) {
+                        if meta.is_dir() {
+                            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+                            if let Ok(rd) = fs::read_dir(dir) {
+                                for e in rd.flatten() {
+                                    if e.file_type().is_ok_and(|t| t.is_dir()) {
+                                        chmod_tree(&e.path());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                chmod_tree(&self.0);
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn matches(_: &AppPaths, _: &[f32]) -> Result<()> {
+            Ok(())
+        }
+        let seen = Eyes {
+            enroll: |_| Ok(unit(4)),
+            verify: matches,
+        };
+
+        let home = PathBuf::from("/tmp").join(format!("sg_live_face_phone_{}", unique()));
+        fs::create_dir_all(&home).unwrap();
+        let _cleanup = LiveCleanup(home.clone());
+        let mut p = AppPaths::from_home(home.clone());
+        p.local_disk = home.join("goinfre");
+        fs::create_dir(&p.local_disk).unwrap();
+
+        let source = std::env::var_os("SAURON_TEST_GOCRYPTFS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").unwrap())
+                    .join(".local/share/sauron/bin/gocryptfs")
+            });
+        let bin = p.data_dir.join("bin");
+        for dir in [
+            home.join(".local"),
+            home.join(".local/share"),
+            p.data_dir.clone(),
+            bin.clone(),
+        ] {
+            let _ = fs::create_dir(&dir);
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::copy(&source, bin.join("gocryptfs")).unwrap();
+        fs::set_permissions(bin.join("gocryptfs"), fs::Permissions::from_mode(0o700)).unwrap();
+        private_tree(&p).unwrap();
+
+        let pw = |s: &str| Zeroizing::new(s.to_string());
+        let (alpha, beta, gamma, share_dir) = (
+            home.join("Alpha"),
+            home.join("Beta"),
+            home.join("Gamma"),
+            home.join("Sauron-Share"),
+        );
+        for (d, txt) in [(&alpha, "a"), (&beta, "b"), (&gamma, "g")] {
+            fs::create_dir(d).unwrap();
+            fs::write(d.join("note"), txt).unwrap();
+        }
+        execute(
+            &p,
+            Mode::Encrypt,
+            &[alpha.clone(), beta.clone()],
+            pw("test"),
+            None,
+        )
+        .unwrap();
+
+        // Enable both face unlock (in-memory keyring) and phone unlock.
+        enroll_with(&p, &seen).unwrap();
+        enable_with(&p, "test", &seen).unwrap();
+        let pair_phone = |pass: &str| {
+            let salt = phone::new_salt().unwrap();
+            phone::set_up(&p, pass, b"cred-1", salt, &[7u8; 32]).unwrap();
+            assert!(phone::enrolled(&p));
+        };
+        pair_phone("test");
+        assert!(
+            unlock_with(&p, None, &seen, Some(std::slice::from_ref(&alpha)))
+                .unwrap()
+                .decrypted
+        );
+        execute(&p, Mode::Encrypt, &[], pw(""), None).unwrap();
+
+        // 1. add_folders(Gamma): face re-binds and keeps working; phone record is deleted with notice.
+        let out = add_folders(&p, std::slice::from_ref(&gamma), pw("test"), None, false).unwrap();
+        assert!(
+            out.warnings
+                .iter()
+                .any(|w| w.contains("Folder set changed: pair your phone again in Settings")),
+            "{:?}",
+            out.warnings
+        );
+        assert!(!phone::enrolled(&p));
+        execute(&p, Mode::Encrypt, &[], pw(""), None).unwrap();
+        assert!(
+            unlock_with(&p, None, &seen, Some(std::slice::from_ref(&gamma)))
+                .unwrap()
+                .decrypted
+        );
+        assert_eq!(fs::read(gamma.join("note")).unwrap(), b"g");
+        execute(&p, Mode::Encrypt, &[], pw(""), None).unwrap();
+
+        // 2. enroll_and_unlock_folder (Share): face re-binds; phone record deleted with notice.
+        pair_phone("test");
+        let out = enroll_and_unlock_folder(&p, &share_dir, pw("test"), None).unwrap();
+        assert!(
+            out.warnings
+                .iter()
+                .any(|w| w.contains("Folder set changed: pair your phone again in Settings")),
+            "{:?}",
+            out.warnings
+        );
+        assert!(!phone::enrolled(&p));
+        execute(&p, Mode::Encrypt, &[], pw(""), None).unwrap();
+        assert!(
+            unlock_with(&p, None, &seen, Some(std::slice::from_ref(&share_dir)))
+                .unwrap()
+                .decrypted
+        );
+        execute(&p, Mode::Encrypt, &[], pw(""), None).unwrap();
+
+        // 3. remove_items(Gamma): face re-binds for remaining folders; phone record deleted with notice.
+        pair_phone("test");
+        let msg = remove_items(&p, std::slice::from_ref(&gamma), "test").unwrap();
+        assert!(
+            msg.contains("Folder set changed: pair your phone again in Settings"),
+            "{msg}"
+        );
+        assert!(!phone::enrolled(&p));
+        assert!(
+            unlock_with(&p, None, &seen, Some(std::slice::from_ref(&alpha)))
+                .unwrap()
+                .decrypted
+        );
+        assert_eq!(fs::read(alpha.join("note")).unwrap(), b"a");
+        execute(&p, Mode::Encrypt, &[], pw(""), None).unwrap();
+
+        // 4. Password change + forget_after_password_change clears face password.
+        change_password(&p, "test", "newpass").unwrap();
+        forget_after_password_change(&p).unwrap();
+        assert!(enrolled(&p));
+        assert_eq!(
+            unlock_with(&p, None, &seen, None).unwrap_err(),
+            PASSWORD_NOT_SAVED
+        );
     }
 }

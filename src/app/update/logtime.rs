@@ -28,6 +28,8 @@ pub struct LogTimeState {
     pub view_changed_at: Instant,
     /// The stat card under the mouse (`0` Today, `1` week, `2` month).
     pub hover_card: Option<u8>,
+    /// Selected past day to inspect in the timeline (`Some(1..=6)` = `days_ago`, `None` = Today).
+    pub selected_days_ago: Option<u8>,
 }
 
 impl LogTimeState {
@@ -60,6 +62,7 @@ impl LogTimeState {
             view_from: TimelineView::Session,
             view_changed_at: now_inst,
             hover_card: None,
+            selected_days_ago: None,
         }
     }
 }
@@ -68,8 +71,13 @@ impl App {
     pub(super) fn handle_logtime(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::LogTimeUpdated(snap, handle) => {
+                let was_locked = self.logtime.snap.currently_locked;
+                let now_locked = snap.currently_locked;
                 self.logtime.snap = *snap;
                 self.logtime.shutdown = Some(handle);
+                if !was_locked && now_locked {
+                    self.clear_pass_grace();
+                }
             }
             Msg::LogTimeSetWeekStart(day) => {
                 let d = day % 7;
@@ -90,6 +98,18 @@ impl App {
                     self.logtime.view_changed_at = Instant::now();
                 }
                 self.logtime.timeline_view = Some(view);
+            }
+            Msg::LogTimeSelectDay(day) => {
+                let next = day.filter(|&a| (1..=6).contains(&a));
+                // Clicking the already-selected past day toggles back to Today.
+                self.logtime.selected_days_ago = if self.logtime.selected_days_ago == next {
+                    None
+                } else {
+                    next
+                };
+                self.logtime.view_from =
+                    self.logtime.timeline_view.unwrap_or(TimelineView::Session);
+                self.logtime.view_changed_at = Instant::now();
             }
             Msg::LogTimeHoverCard(card) => {
                 self.logtime.hover_card = card;

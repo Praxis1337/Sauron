@@ -28,12 +28,11 @@ mod opens;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-use audio::sound_server;
 pub use audio::{
     capture_owner, capture_owners, monitor_sources, recordings, stream_event, Recording,
 };
 use audio::{microphone_recordings, recording_user, Announcements};
+use audio::{process_of, sound_server};
 use opens::{direct_recorders, hidden_recorders, is_camera_node, is_capture_node, Opens};
 
 use std::{
@@ -43,8 +42,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How often to look while a camera or capture device is open.
+/// How often to look while a camera is open or on (the kernel merges
+/// back-to-back camera opens, so streaming is read this often).
 pub const FAST: Duration = Duration::from_millis(20);
+/// How often to look while only the microphone side is busy (a capture
+/// device open, or a recording on): its checks run at most every
+/// [`RECHECK`], so waking more often would only spin.
+const MIC_WAIT: Duration = Duration::from_millis(250);
 /// How often to look otherwise, in case a notification was missed.
 const SLOW: Duration = Duration::from_secs(1);
 /// While the audio server announces new recordings (`pactl subscribe`), it
@@ -54,6 +58,15 @@ const SERVER_CHECK: Duration = Duration::from_secs(10);
 /// costlier checks (every program's open files, the audio server) run at
 /// most this often; the device's own state is still read every [`FAST`].
 const RECHECK: Duration = Duration::from_millis(250);
+/// While a recording is on, how often the audio server is asked who records
+/// (two `pactl` runs) and every program's open files are looked through.
+/// Its announcements still bring new recordings at once.
+const MIC_RECHECK: Duration = Duration::from_secs(1);
+/// How long to wait before starting `pactl subscribe` again after it ended.
+const RESUBSCRIBE: Duration = Duration::from_secs(10);
+/// A camera counted open this long with no holder found and nothing
+/// streaming was a missed close: the count starts again from zero.
+const CAMERA_STALE: Duration = Duration::from_secs(5);
 /// After any camera open, whether a camera streams is checked every [`FAST`]
 /// for this long, whatever the count of open cameras says: the kernel merges
 /// back-to-back open notices, so with another program checking the cameras
@@ -212,7 +225,7 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopped = std::sync::Arc::clone(&stop);
     std::thread::Builder::new()
-        .name(crate::THREAD_NAME.into())
+        .name("sauron-devices".into())
         .spawn(move || {
             let (sys, proc) = (Path::new("/sys"), Path::new("/proc"));
             let mut announcements = Announcements::start();
@@ -233,6 +246,7 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
             let mut next_server_check = Instant::now();
             let mut direct_users: Vec<User> = Vec::new();
             let mut next_direct_check = Instant::now();
+            let mut next_subscribe = Instant::now() + RESUBSCRIBE;
             while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
                 let now = Instant::now();
                 if now >= next_refresh {
@@ -241,11 +255,8 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                 }
                 // Wait for an open, a recording announcement, or the next look.
                 let watching_camera = camera_watch_until.is_some_and(|t| Instant::now() < t);
-                let fast = camera_open > 0
-                    || capture_open > 0
-                    || camera.on
-                    || microphone.on
-                    || watching_camera;
+                let fast = camera_open > 0 || camera.on || watching_camera;
+                let mic_busy = capture_open > 0 || microphone.on;
                 let mut fds = vec![libc::pollfd {
                     fd: opens.fd,
                     events: libc::POLLIN,
@@ -260,6 +271,8 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                 }
                 let wait = if fast {
                     FAST
+                } else if mic_busy {
+                    MIC_WAIT
                 } else {
                     SLOW.min(Duration::from_millis(250))
                 };
@@ -357,6 +370,22 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                     if camera_open == 0 && !streaming {
                         camera_seen.clear();
                     }
+                    // A close the kernel never reported (merged notices, a
+                    // full queue, a camera unplugged while open) would keep
+                    // this loop fast for good: forget a count nothing backs.
+                    let stale =
+                        camera_opened_at.is_some_and(|t| now.duration_since(t) >= CAMERA_STALE);
+                    if stale && !streaming && !camera.on && camera_holders.is_empty() {
+                        camera_open = 0;
+                        camera_opened_at = None;
+                        camera_seen.clear();
+                    }
+                }
+                // The same for capture devices: the kernel lists every open
+                // capture stream, so a count with none behind it is reset.
+                if slow && capture_open > 0 && capture_owners(Path::new("/proc/asound")).is_empty()
+                {
+                    capture_open = 0;
                 }
 
                 // Microphone: announcements, or a direct recorder.
@@ -371,9 +400,9 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                 if ask_server {
                     next_server_check = now
                         + if microphone.on {
-                            RECHECK
+                            MIC_RECHECK
                         } else if announcements.is_none() {
-                            SLOW
+                            Duration::from_secs(5)
                         } else {
                             SERVER_CHECK
                         };
@@ -411,8 +440,17 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                     // otherwise the kernel's cheap record of stream owners.
                     if capture_open > 0 {
                         if now >= next_direct_check {
-                            direct_users = direct_recorders(proc);
-                            next_direct_check = now + RECHECK;
+                            // Only the sound server holding the device (as it
+                            // does for every recording through it): the
+                            // audio server's answer already names who records.
+                            let owners = capture_owners(Path::new("/proc/asound"));
+                            direct_users =
+                                if owners.iter().all(|&o| sound_server(proc, process_of(o))) {
+                                    Vec::new()
+                                } else {
+                                    direct_recorders(proc)
+                                };
+                            next_direct_check = now + MIC_RECHECK;
                         }
                         users.extend(direct_users.iter().cloned());
                     } else {
@@ -442,9 +480,11 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                         send(Event::Off(Device::Microphone));
                     }
                 }
-                // The audio server restarted: listen again.
-                if announcements.is_none() && slow {
+                // The audio server restarted: listen again, though not every
+                // second if it keeps failing.
+                if announcements.is_none() && now >= next_subscribe {
                     announcements = Announcements::start();
+                    next_subscribe = now + RESUBSCRIBE;
                 }
             }
         })

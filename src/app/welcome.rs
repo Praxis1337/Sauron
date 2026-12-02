@@ -23,9 +23,12 @@ pub struct Welcome {
     pub agreed: bool,
 }
 
-/// The beta intro's steps: 0 beta, 1 community, 2–5 the four tools, 6 the
-/// closing invite.
-pub const LAST_STEP: u8 = 6;
+/// The beta intro's steps: 0 beta, 1 community, 2–5 the four tools, 6 what's
+/// coming next, 7 the closing invite.
+pub const LAST_STEP: u8 = 7;
+
+/// The step showing what's coming next, after the tools.
+pub const COMING_STEP: u8 = 6;
 
 impl Welcome {
     /// Opened straight on the last step: for someone who saw the intro

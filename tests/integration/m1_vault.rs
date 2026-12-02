@@ -364,6 +364,30 @@ fn user_install_and_mount_roundtrip() {
     roundtrip(true);
 }
 
+/// Give the test home this account's gocryptfs (`SAURON_TEST_GOCRYPTFS`,
+/// else Sauron's own copy), where Sauron looks for it.
+fn use_installed_gocryptfs(p: &AppPaths) {
+    let source = std::env::var_os("SAURON_TEST_GOCRYPTFS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap())
+                .join(".local/share/sauron/bin/gocryptfs")
+        });
+    let bin = p.data_dir.join("bin");
+    for dir in [
+        p.home_dir.join(".local"),
+        p.home_dir.join(".local/share"),
+        p.data_dir.clone(),
+        bin.clone(),
+    ] {
+        let _ = fs::create_dir(&dir);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::copy(&source, bin.join("gocryptfs")).expect("copy gocryptfs for the test");
+    fs::set_permissions(bin.join("gocryptfs"), fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(vault::gocryptfs_path(&p).unwrap(), bin.join("gocryptfs"));
+}
+
 fn roundtrip(install: bool) {
     // Keep the fixture for recovery if a live mount fails.
     let tmp = std::mem::ManuallyDrop::new(TestDir::new("live-fuse"));
@@ -372,6 +396,9 @@ fn roundtrip(install: bool) {
     p.local_disk = tmp.path.join("goinfre");
     fs::create_dir(&p.local_disk).unwrap();
     eprintln!("gocryptfs test home: {}", p.home_dir.display());
+    if !install {
+        use_installed_gocryptfs(&p);
+    }
     if install {
         vault::install_gocryptfs(&p).unwrap();
         assert_eq!(
@@ -559,7 +586,7 @@ fn face_unlock_keyring_roundtrip() {
     lock("test password");
 
     // Enrolled but the password step not done yet: say so, without the camera.
-    let e = vault::face::unlock_with(&p, None, &stranger).unwrap_err();
+    let e = vault::face::unlock_with(&p, None, &stranger, None).unwrap_err();
     assert_eq!(e, vault::face::PASSWORD_NOT_SAVED);
 
     assert!(vault::face::enable_with(&p, "incorrect", &seen).is_err());
@@ -573,23 +600,31 @@ fn face_unlock_keyring_roundtrip() {
     let saved = sauron::face::keyring::read(&current).unwrap();
     sauron::face::keyring::forget(&current).unwrap();
     sauron::face::keyring::store(old, &saved).unwrap();
-    assert!(vault::face::unlock_with(&p, None, &seen).unwrap().decrypted);
+    assert!(
+        vault::face::unlock_with(&p, None, &seen, None)
+            .unwrap()
+            .decrypted
+    );
     assert_eq!(*sauron::face::keyring::read(&current).unwrap(), *saved);
     assert!(
         sauron::face::keyring::read(old).is_err(),
         "old entry removed"
     );
     lock("");
-    assert!(vault::face::unlock_with(&p, None, &stranger).is_err());
+    assert!(vault::face::unlock_with(&p, None, &stranger, None).is_err());
     assert_eq!(vault::count(&p), Ok(1));
     // A different (valid) profile no longer matches the saved binding.
     let mut other = profile();
     other.swap(0, 1);
     sauron::face::keyring::store_profile(vault_key, &sauron::face::npy::encode_vector(&other))
         .unwrap();
-    assert!(vault::face::unlock_with(&p, None, &seen).is_err());
+    assert!(vault::face::unlock_with(&p, None, &seen, None).is_err());
     sauron::face::keyring::store_profile(vault_key, &enrolled).unwrap();
-    assert!(vault::face::unlock_with(&p, None, &seen).unwrap().decrypted);
+    assert!(
+        vault::face::unlock_with(&p, None, &seen, None)
+            .unwrap()
+            .decrypted
+    );
     assert_eq!(fs::read(dir.join("document")).unwrap(), b"latest");
     lock("");
     // Someone at the unlocked desk without the folder password can't turn
@@ -599,27 +634,35 @@ fn face_unlock_keyring_roundtrip() {
         assert!(vault::face::forget_face(&p, guess).is_err());
     }
     assert!(vault::face::enrolled(&p));
-    assert!(vault::face::unlock_with(&p, None, &seen).unwrap().decrypted);
+    assert!(
+        vault::face::unlock_with(&p, None, &seen, None)
+            .unwrap()
+            .decrypted
+    );
     lock("");
     vault::face::forget(&p, "test password").unwrap();
-    assert!(vault::face::unlock_with(&p, None, &seen).is_err());
+    assert!(vault::face::unlock_with(&p, None, &seen, None).is_err());
     vault::face::enable_with(&p, "test password", &seen).unwrap();
     vault::face::forget_face(&p, "test password").unwrap();
     assert!(!vault::face::enrolled(&p));
-    assert!(vault::face::unlock_with(&p, None, &seen).is_err());
+    assert!(vault::face::unlock_with(&p, None, &seen, None).is_err());
     vault::face::enroll_with(&p, &seen).unwrap();
     // Even an identical new profile needs fresh keyring authorization.
-    assert!(vault::face::unlock_with(&p, None, &seen).is_err());
+    assert!(vault::face::unlock_with(&p, None, &seen, None).is_err());
     vault::face::enable_with(&p, "test password", &seen).unwrap();
-    assert!(vault::face::unlock_with(&p, None, &seen).unwrap().decrypted);
+    assert!(
+        vault::face::unlock_with(&p, None, &seen, None)
+            .unwrap()
+            .decrypted
+    );
     lock("");
     // Five failed face checks in a row pause face unlock, even for the right
     // face, until the folder password is used once.
     for _ in 0..vault::face::MAX_FAILURES {
-        assert!(vault::face::unlock_with(&p, None, &stranger).is_err());
+        assert!(vault::face::unlock_with(&p, None, &stranger, None).is_err());
     }
     assert_eq!(
-        vault::face::unlock_with(&p, None, &seen).unwrap_err(),
+        vault::face::unlock_with(&p, None, &seen, None).unwrap_err(),
         vault::face::PAUSED
     );
     vault::execute(
@@ -631,7 +674,11 @@ fn face_unlock_keyring_roundtrip() {
     )
     .unwrap();
     lock("");
-    assert!(vault::face::unlock_with(&p, None, &seen).unwrap().decrypted);
+    assert!(
+        vault::face::unlock_with(&p, None, &seen, None)
+            .unwrap()
+            .decrypted
+    );
     lock("");
     assert_eq!(vault::count(&p), Ok(1));
 }
@@ -805,4 +852,456 @@ fn the_detailed_log_key_lives_in_the_real_keyring() {
     fs::write(&file, kept).unwrap();
     let report = sauron::manik::read(&p.data_dir, &key);
     assert!(!report.problems.is_empty());
+}
+
+#[test]
+fn adding_folders_checks_the_choice_before_touching_anything() {
+    let tmp = TestDir::new("add_folders");
+    let home = tmp.path().join("home");
+    let outer = home.join("Private");
+    let inner = outer.join("Nested");
+    fs::create_dir_all(&inner).unwrap();
+    fs::write(inner.join("note"), b"keep").unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let pass = || Zeroizing::new("correct horse".to_string());
+
+    let e = vault::add_folders(&paths, &[outer.clone(), inner.clone()], pass(), None, false)
+        .unwrap_err();
+    assert_eq!(e, "Overlapping directory selections.");
+    let e = vault::add_folders(&paths, &[inner.clone()], Zeroizing::default(), None, false)
+        .unwrap_err();
+    assert_eq!(e, "Enter your folder password.");
+    // Nothing was encrypted or moved.
+    assert!(vault::registered_folders(&paths).unwrap().is_empty());
+    assert_eq!(fs::read(inner.join("note")).unwrap(), b"keep");
+}
+
+/// Unlocking one item and adding folders, on real gocryptfs mounts: only
+/// what was asked for opens, a wrong password opens nothing, and adding a
+/// folder never closes one in use.
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_unlock_one_item_and_add_folders_beside_open_ones() {
+    let tmp = std::mem::ManuallyDrop::new(TestDir::new("live-one"));
+    let mut p = AppPaths::from_home(tmp.path.clone());
+    p.local_disk = tmp.path.join("goinfre");
+    fs::create_dir(&p.local_disk).unwrap();
+    eprintln!("gocryptfs test home: {}", p.home_dir.display());
+    use_installed_gocryptfs(&p);
+
+    let pw = |s: &str| Zeroizing::new(s.to_string());
+    let (a, b, c) = (
+        p.home_dir.join("Alpha"),
+        p.home_dir.join("Beta"),
+        p.home_dir.join("Gamma"),
+    );
+    for (dir, text) in [(&a, "alpha"), (&b, "beta"), (&c, "gamma")] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("note"), text).unwrap();
+    }
+    let open = |p: &AppPaths| vault::unlocked_dirs(p).unwrap();
+    let set = |dirs: &[&PathBuf]| {
+        dirs.iter()
+            .map(|d| (*d).clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+
+    // Two folders, both locked.
+    vault::execute(&p, Mode::Encrypt, &[a.clone(), b.clone()], pw("test"), None).unwrap();
+    assert_eq!(vault::count(&p), Ok(2));
+    assert!(open(&p).is_empty());
+
+    // A wrong password opens nothing.
+    assert!(vault::unlock_only(&p, std::slice::from_ref(&a), pw("wrong"), None).is_err());
+    assert!(open(&p).is_empty());
+    assert!(fs::read(a.join("note")).is_err());
+
+    // A folder that isn't encrypted is refused, and nothing opens.
+    assert_eq!(
+        vault::unlock_only(&p, std::slice::from_ref(&c), pw("test"), None).unwrap_err(),
+        "That folder isn't encrypted."
+    );
+    assert!(open(&p).is_empty());
+
+    // The right password opens only Alpha; Beta stays locked.
+    let outcome = vault::unlock_only(&p, std::slice::from_ref(&a), pw("test"), None).unwrap();
+    assert!(outcome.decrypted);
+    assert_eq!(open(&p), set(&[&a]));
+    assert_eq!(fs::read(a.join("note")).unwrap(), b"alpha");
+    assert!(fs::read(b.join("note")).is_err(), "Beta is still locked");
+    assert_eq!(vault::count(&p), Ok(1));
+    // Asking again for an open folder is fine and changes nothing.
+    vault::unlock_only(&p, std::slice::from_ref(&a), pw("test"), None).unwrap();
+    assert_eq!(open(&p), set(&[&a]));
+
+    // Alpha is in use (a browser, say) while Gamma is added.
+    let held = fs::File::open(a.join("note")).unwrap();
+    // A wrong password adds nothing and leaves Gamma's files where they are.
+    assert!(vault::add_folders(&p, std::slice::from_ref(&c), pw("wrong"), None, false).is_err());
+    assert_eq!(fs::read(c.join("note")).unwrap(), b"gamma");
+    assert_eq!(vault::registered_folders(&p).unwrap().len(), 2);
+    assert_eq!(open(&p), set(&[&a]));
+    // The right one encrypts Gamma and opens it; Alpha stays open, Beta locked.
+    let outcome =
+        vault::add_folders(&p, std::slice::from_ref(&c), pw("test"), None, false).unwrap();
+    assert!(outcome.encrypted && outcome.decrypted);
+    assert_eq!(open(&p), set(&[&a, &c]));
+    assert_eq!(fs::read(c.join("note")).unwrap(), b"gamma");
+    assert_eq!(fs::read(a.join("note")).unwrap(), b"alpha");
+    assert!(fs::read(b.join("note")).is_err(), "Beta is still locked");
+    assert!(
+        vault::retained_backup(&p, &c).is_some(),
+        "Gamma's original is backed up"
+    );
+    // Adding an already encrypted folder just opens it.
+    vault::add_folders(&p, std::slice::from_ref(&b), pw("test"), None, false).unwrap();
+    assert_eq!(open(&p), set(&[&a, &b, &c]));
+    assert_eq!(fs::read(b.join("note")).unwrap(), b"beta");
+
+    // Locking everything waits for Alpha to be closed, then works.
+    assert!(vault::execute(&p, Mode::Encrypt, &[], pw(""), None).is_err());
+    drop(held);
+    vault::execute(&p, Mode::Encrypt, &[], pw(""), None).unwrap();
+    assert!(open(&p).is_empty());
+    assert_eq!(vault::count(&p), Ok(3));
+    // Locking an item that's already locked is fine and leaves it locked.
+    vault::lock_folder(&p, &a).unwrap();
+    assert!(fs::read_dir(&a).is_err(), "Alpha stays closed");
+    assert_eq!(vault::count(&p), Ok(3));
+
+    // A folder whose gocryptfs crashed still counts as open (the others
+    // aren't hidden), and locking closes it.
+    vault::unlock_only(&p, &[a.clone(), b.clone()], pw("test"), None).unwrap();
+    assert_eq!(open(&p), set(&[&a, &b]));
+    let killed = Command::new("pkill")
+        .args(["-9", "-f", &format!("gocryptfs.*{}$", a.display())])
+        .status()
+        .unwrap();
+    assert!(killed.success(), "Alpha's gocryptfs was stopped");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(fs::read_dir(&a).is_err(), "Alpha's mount is dead");
+    assert_eq!(open(&p), set(&[&a, &b]));
+    vault::execute(&p, Mode::Encrypt, &[], pw(""), None).unwrap();
+    assert!(open(&p).is_empty());
+    assert_eq!(vault::count(&p), Ok(3));
+    // Everything opens again with the same password, every file intact.
+    vault::execute(&p, Mode::Decrypt, &[], pw("test"), None).unwrap();
+    for (dir, text) in [(&a, "alpha"), (&b, "beta"), (&c, "gamma")] {
+        assert_eq!(fs::read(dir.join("note")).unwrap(), text.as_bytes());
+    }
+    vault::execute(&p, Mode::Encrypt, &[], pw(""), None).unwrap();
+    assert!(open(&p).is_empty());
+    // Taking the encryption off gives every folder back as it was.
+    for (dir, text) in [(&a, "alpha"), (&b, "beta"), (&c, "gamma")] {
+        vault::remove_encryption(&p, dir, "test").unwrap();
+        assert_eq!(fs::read(dir.join("note")).unwrap(), text.as_bytes());
+    }
+    assert_eq!(vault::count(&p), Ok(0));
+    assert!(vault::registered_folders(&p).unwrap().is_empty());
+    drop(std::mem::ManuallyDrop::into_inner(tmp));
+}
+
+#[test]
+fn removing_selected_items_validates_before_touching_anything() {
+    let tmp = TestDir::new("remove-items");
+    let home = tmp.path().join("home");
+    let docs = home.join("Docs");
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(docs.join("keep"), b"safe").unwrap();
+    let paths = AppPaths::from_home(home);
+
+    assert_eq!(
+        vault::remove_items(&paths, &[], "pw").unwrap_err(),
+        "Choose at least one encrypted folder first."
+    );
+    assert_eq!(
+        vault::remove_items(&paths, std::slice::from_ref(&docs), "").unwrap_err(),
+        "Enter your current directory password."
+    );
+    assert_eq!(
+        vault::remove_items(&paths, std::slice::from_ref(&docs), "pw").unwrap_err(),
+        "One of the selected folders isn't encrypted."
+    );
+    assert_eq!(fs::read(docs.join("keep")).unwrap(), b"safe");
+}
+
+/// Remove encryption from specific items (locked or unlocked) while other
+/// encrypted folders stay open and in use on real gocryptfs mounts.
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_remove_encryption_separately_keeps_other_items_untouched() {
+    let tmp = std::mem::ManuallyDrop::new(TestDir::new("live-remove-some"));
+    let mut p = AppPaths::from_home(tmp.path.clone());
+    p.local_disk = tmp.path.join("goinfre");
+    fs::create_dir(&p.local_disk).unwrap();
+    eprintln!("gocryptfs test home: {}", p.home_dir.display());
+    use_installed_gocryptfs(&p);
+
+    let pw = |s: &str| Zeroizing::new(s.to_string());
+    let (a, b, c) = (
+        p.home_dir.join("Alpha"),
+        p.home_dir.join("Beta"),
+        p.home_dir.join("Gamma"),
+    );
+    for (dir, text) in [(&a, "alpha"), (&b, "beta"), (&c, "gamma")] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("note"), text).unwrap();
+    }
+    let open = |p: &AppPaths| vault::unlocked_dirs(p).unwrap();
+    let set = |dirs: &[&PathBuf]| {
+        dirs.iter()
+            .map(|d| (*d).clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+
+    vault::execute(
+        &p,
+        Mode::Encrypt,
+        &[a.clone(), b.clone(), c.clone()],
+        pw("test"),
+        None,
+    )
+    .unwrap();
+    let config = sauron::config::Config {
+        encrypt_dirs: vec![a.clone(), b.clone(), c.clone()],
+        ..Default::default()
+    };
+    config.save_atomic(&p).unwrap();
+
+    // Open Alpha and Beta; leave Gamma locked, and keep Beta actively open.
+    vault::unlock_only(&p, &[a.clone(), b.clone()], pw("test"), None).unwrap();
+    let held = fs::File::open(b.join("note")).unwrap();
+    assert_eq!(open(&p), set(&[&a, &b]));
+
+    // A wrong password must not unmount Alpha or unlock Gamma.
+    assert!(vault::remove_items(&p, &[a.clone(), c.clone()], "wrong").is_err());
+    assert_eq!(open(&p), set(&[&a, &b]));
+    assert_eq!(fs::read(a.join("note")).unwrap(), b"alpha");
+    assert!(fs::read(c.join("note")).is_err(), "Gamma stays locked");
+
+    // Removing encryption from Alpha (open) and Gamma (locked) together leaves
+    // Beta open, encrypted, and untouched.
+    let msg = vault::remove_items(&p, &[a.clone(), c.clone()], "test").unwrap();
+    assert!(
+        msg.contains("Your other encrypted items stay protected"),
+        "{msg}"
+    );
+    assert_eq!(fs::read(a.join("note")).unwrap(), b"alpha");
+    assert_eq!(fs::read(c.join("note")).unwrap(), b"gamma");
+    assert!(!vault::managed(&p, &a) && !vault::managed(&p, &c));
+    assert!(vault::managed(&p, &b));
+    assert_eq!(open(&p), set(&[&b]));
+    assert_eq!(fs::read(b.join("note")).unwrap(), b"beta");
+    assert_eq!(
+        sauron::config::Config::load(&p).unwrap().encrypt_dirs,
+        vec![b.clone()]
+    );
+
+    // Removing the last item fails while Beta is held open, then succeeds once closed.
+    assert!(vault::remove_items(&p, std::slice::from_ref(&b), "test").is_err());
+    assert!(vault::managed(&p, &b));
+    drop(held);
+    vault::remove_items(&p, std::slice::from_ref(&b), "test").unwrap();
+    assert_eq!(fs::read(b.join("note")).unwrap(), b"beta");
+    assert_eq!(vault::count(&p), Ok(0));
+    assert!(vault::registered_folders(&p).unwrap().is_empty());
+    drop(std::mem::ManuallyDrop::into_inner(tmp));
+}
+
+struct LiveTestHome {
+    root: PathBuf,
+}
+
+impl LiveTestHome {
+    fn new(name: &str) -> (Self, AppPaths) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = PathBuf::from("/tmp").join(format!(
+            "sg_live_{name}_{}_{nanos}_{seq}",
+            std::process::id(),
+        ));
+        fs::create_dir_all(&root).expect("create /tmp live test home");
+        let mut p = AppPaths::from_home(root.clone());
+        p.local_disk = root.join("goinfre");
+        fs::create_dir(&p.local_disk).unwrap();
+        use_installed_gocryptfs(&p);
+        (Self { root }, p)
+    }
+}
+
+impl Drop for LiveTestHome {
+    fn drop(&mut self) {
+        if let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") {
+            let mut ours: Vec<PathBuf> = mounts
+                .lines()
+                .filter_map(|line| line.split_whitespace().nth(4))
+                .map(|m| {
+                    PathBuf::from(
+                        m.replace("\\040", " ")
+                            .replace("\\011", "\t")
+                            .replace("\\012", "\n")
+                            .replace("\\134", "\\"),
+                    )
+                })
+                .filter(|m| m.starts_with(&self.root))
+                .collect();
+            ours.sort_by_key(|m| std::cmp::Reverse(m.components().count()));
+            for m in ours {
+                let ok = Command::new("fusermount3")
+                    .args(["-u", "--"])
+                    .arg(&m)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !ok {
+                    let _ = Command::new("fusermount3")
+                        .args(["-uz", "--"])
+                        .arg(&m)
+                        .status();
+                }
+            }
+        }
+        fn chmod_tree(dir: &Path) {
+            if let Ok(meta) = fs::symlink_metadata(dir) {
+                if meta.is_dir() {
+                    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+                    if let Ok(rd) = fs::read_dir(dir) {
+                        for e in rd.flatten() {
+                            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                                chmod_tree(&e.path());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        chmod_tree(&self.root);
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn store_dir_for(p: &AppPaths, path: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    p.vault_dir.join(format!(
+        "sg-{:x}",
+        Sha256::digest(path.as_os_str().as_encoded_bytes())
+    ))
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_clear_locked_folder_safety() {
+    let (_guard, p) = LiveTestHome::new("clear-safety");
+    let pw = |s: &str| Zeroizing::new(s.to_string());
+
+    // 1. Encrypt and lock Docs with real gocryptfs.
+    let docs = p.home_dir.join("Docs");
+    fs::create_dir(&docs).unwrap();
+    fs::write(docs.join("secret.txt"), b"encrypted-copy").unwrap();
+    vault::execute(
+        &p,
+        Mode::Encrypt,
+        std::slice::from_ref(&docs),
+        pw("test"),
+        None,
+    )
+    .unwrap();
+    let docs_store = store_dir_for(&p, &docs);
+    assert!(docs_store.join("imported").is_file());
+
+    // Simulate mid-restore (`restore-record` exists) with files present at `docs`.
+    fs::set_permissions(&docs, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(docs.join("restored.txt"), b"mid-restore-data").unwrap();
+    fs::write(docs_store.join("restore-record"), b"2:2").unwrap();
+    assert!(
+        vault::clear_locked_folder(&p, &docs, "test").is_err(),
+        "clearing must be refused mid-restore even with the right password"
+    );
+    assert_eq!(
+        fs::read(docs.join("restored.txt")).unwrap(),
+        b"mid-restore-data"
+    );
+    fs::remove_file(docs_store.join("restore-record")).unwrap();
+
+    // 2. Unimported folder (valid real gocryptfs cipher in store, but no `imported` marker).
+    let unimported = p.home_dir.join("Unimported");
+    fs::create_dir(&unimported).unwrap();
+    fs::write(unimported.join("original.txt"), b"never-swapped").unwrap();
+    let unimp_store = store_dir_for(&p, &unimported);
+    fs::create_dir_all(unimp_store.join("cipher")).unwrap();
+    fs::copy(
+        docs_store.join("cipher/gocryptfs.conf"),
+        unimp_store.join("cipher/gocryptfs.conf"),
+    )
+    .unwrap();
+    fs::write(
+        unimp_store.join("path"),
+        unimported.as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+    fs::write(unimp_store.join("mount-id"), b"999999:999999").unwrap();
+    assert!(!unimp_store.join("imported").exists());
+    assert!(
+        vault::clear_locked_folder(&p, &unimported, "test").is_err(),
+        "an unimported folder must never be cleared even with the right password"
+    );
+    assert_eq!(
+        fs::read(unimported.join("original.txt")).unwrap(),
+        b"never-swapped"
+    );
+
+    // 3. Password is required: empty or wrong password refuses and leaves stray files intact.
+    let ro = docs.join("stray-ro");
+    fs::create_dir(&ro).unwrap();
+    fs::write(ro.join("junk.txt"), b"junk").unwrap();
+    fs::set_permissions(&ro, fs::Permissions::from_mode(0o500)).unwrap();
+    // Simulate OCCUPIED unlock leaving `docs` guarded (0o000).
+    let occupied_err = vault::unlock_only(&p, std::slice::from_ref(&docs), pw("test"), None)
+        .expect_err("occupied mount point must fail to unlock");
+    assert_eq!(vault::occupied_path(&occupied_err), Some(docs.clone()));
+    assert!(vault::clear_locked_folder(&p, &docs, "").is_err());
+    assert!(vault::clear_locked_folder(&p, &docs, "wrong").is_err());
+
+    // 3b. A submount inside the locked folder causes removable_tree to refuse clearing.
+    fs::set_permissions(&docs, fs::Permissions::from_mode(0o700)).unwrap();
+    let submount = docs.join("nested-mount");
+    fs::create_dir(&submount).unwrap();
+    let mut child = Command::new(vault::gocryptfs_path(&p).unwrap())
+        .args(["-q", "--"])
+        .arg(docs_store.join("cipher"))
+        .arg(&submount)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        writeln!(child.stdin.as_mut().unwrap(), "test").unwrap();
+    }
+    assert!(child.wait().unwrap().success());
+    let submount_err = vault::clear_locked_folder(&p, &docs, "test")
+        .expect_err("clear_locked_folder must refuse when a submount is inside");
+    assert!(submount_err.contains("mount point"), "{submount_err}");
+    assert!(docs.join("restored.txt").exists());
+    assert!(Command::new("fusermount3")
+        .args(["-u", "--"])
+        .arg(&submount)
+        .status()
+        .unwrap()
+        .success());
+    fs::remove_dir(&submount).unwrap();
+    fs::set_permissions(&docs, fs::Permissions::from_mode(0o000)).unwrap();
+
+    // 4. Right password clears stray files (including 0o500 subdir inside 0o000 mount point),
+    // and Docs unlocks with its original encrypted data intact.
+    let removed = vault::clear_locked_folder(&p, &docs, "test").unwrap();
+    assert_eq!(removed, 2);
+    vault::unlock_only(&p, std::slice::from_ref(&docs), pw("test"), None).unwrap();
+    assert_eq!(
+        fs::read(docs.join("secret.txt")).unwrap(),
+        b"encrypted-copy"
+    );
+    assert!(!docs.join("restored.txt").exists());
+    assert!(!docs.join("stray-ro").exists());
 }

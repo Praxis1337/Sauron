@@ -79,10 +79,13 @@ fn unit_endpoint_rejects_malformed_hex_lengths_and_signs() {
 fn unit_classifies_inbound_listeners_and_outbound_screen_senders() {
     let c = Config::default();
     assert_eq!(inbound(&c, 5901), Some("VNC"));
-    assert_eq!(inbound(&c, 11100), Some("Veyon"));
+    // RDP, Veyon and Epoptes aren't on these Linux posts.
+    assert_eq!(inbound(&c, 3389), None);
+    assert_eq!(inbound(&c, 11100), None);
+    assert_eq!(outbound(&c, 789), None);
     assert_eq!(inbound(&c, 4000), Some("NoMachine"));
     // Watched in both directions, as the shell monitor does.
-    for port in [22, 3389, 4242, 1337, 6568, 7070, 21117, 5900] {
+    for port in [22, 4242, 1337, 6568, 7070, 21117, 5900] {
         assert!(inbound(&c, port).is_some(), "{port} in");
         assert!(outbound(&c, port).is_some(), "{port} out");
     }
@@ -91,7 +94,6 @@ fn unit_classifies_inbound_listeners_and_outbound_screen_senders() {
     assert_eq!(inbound(&c, 1337), Some("42-CRC"));
     assert_eq!(outbound(&c, 6568), Some("AnyDesk"));
     assert_eq!(outbound(&c, 5500), Some("Reverse VNC"));
-    assert_eq!(outbound(&c, 789), Some("Epoptes"));
     assert_eq!(outbound(&c, 5938), Some("TeamViewer"));
     assert_eq!(inbound(&c, 443), None);
     let off = Config {
@@ -99,17 +101,17 @@ fn unit_classifies_inbound_listeners_and_outbound_screen_senders() {
         watch_vnc: false,
         ..Config::default()
     };
-    assert_eq!(inbound(&off, 11100), None);
-    assert_eq!(outbound(&off, 789), None);
+    assert_eq!(inbound(&off, 4000), None);
+    assert_eq!(outbound(&off, 5938), None);
     assert_eq!(outbound(&off, 5500), None);
 }
 
 #[test]
 fn unit_peer_detail_shows_direction() {
     let peer = Peer {
-        protocol: "Epoptes",
+        protocol: "TeamViewer",
         ip: [192, 0, 2, 9].into(),
-        remote: 789,
+        remote: 5938,
         local_ip: [10, 0, 0, 5].into(),
         local: 40000,
         outbound: true,
@@ -117,7 +119,7 @@ fn unit_peer_detail_shows_direction() {
     };
     assert_eq!(
         peer.detail(),
-        "Epoptes OUTBOUND (TCP) · local=10.0.0.5:40000 remote=192.0.2.9:789 state=ESTAB"
+        "TeamViewer OUTBOUND (TCP) · local=10.0.0.5:40000 remote=192.0.2.9:5938 state=ESTAB"
     );
     let inbound_peer = Peer {
         protocol: "VNC",
@@ -157,8 +159,11 @@ fn unit_reports_like_the_shell_monitor() {
     fs::write(&tcp, format!("{header}{}\n", rows.join("\n"))).unwrap();
     fs::write(&tcp6, header).unwrap();
     fs::write(&log, "old line before Sauron started: viewer\n").unwrap();
-    let cfg = Config::default();
+    let mut cfg = Config::default();
     assert!(cfg.allow_crc_telemetry);
+    assert!(cfg.allow_bocal);
+    // Test the non-Bocal-ignored shell monitor parity explicitly.
+    cfg.allow_bocal = false;
     let mut watch = Watch::default();
     let t0 = Instant::now();
     let found = watch.poll_paths(&cfg, &tcp, &tcp6, &log, t0);
@@ -356,6 +361,7 @@ fn unit_ignored_connections_are_captured_for_silent_logging_without_alerting() {
     let mut cfg = Config {
         allow_github_ssh: true,
         allow_crc_telemetry: true,
+        allow_bocal: false,
         ..Config::default()
     };
     cfg.ignored_hosts

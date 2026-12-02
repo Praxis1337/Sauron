@@ -6,11 +6,17 @@ On any x86-64 distribution, Settings → Encrypted directories → Install gocry
 
 ## First import
 
-Close applications using the selected folder, keep writers stopped through import, and add the directories in setup, enter and confirm the directory password, then confirm the import. Use the same vault passphrase when adding more folders. Sauron passes the secret through a pipe. It copies the source into a private mounted view, syncs it, remounts the encrypted data and checks the directory using rsync checksum and metadata comparison. After verification it exchanges the original directory with an empty mount point. The original inode and its data remain in a private sibling backup directory. A process with an older open file descriptor can still write to the backup.
+Close applications using the selected folder, keep writers stopped through import, and add the directories in setup, enter and confirm the directory password, then confirm the import. Use the same vault passphrase when adding more folders. Sauron passes the secret through a pipe. It copies the source into a private mounted view, syncs it, remounts the encrypted data and checks the directory using rsync checksum and metadata comparison. After verification it exchanges the original directory with an empty mount point. The original inode and its data remain in a private sibling backup directory. Sauron refuses to start while any program has files open in the folder, because what it wrote after the copy would be lost.
 
-Unlock the vault and inspect the mounted files before deciding whether to delete the plaintext backup yourself. The Encrypted Directories tab shows the backup path. During this period a plaintext copy exists on disk. Logging out does not lock the directories for you; a mount may stay active depending on session cleanup. Use Lock directories when you want to verify the plaintext views have closed. Files placed in the empty folder while locked must be moved elsewhere before unlocking.
+Unlock the vault and inspect the mounted files before deciding whether to delete the plaintext backup yourself. The Encrypted Directories tab shows the backup path. During this period a plaintext copy exists on disk. Logging out does not lock the directories for you; a mount may stay active depending on session cleanup. Use Lock directories when you want to verify the plaintext views have closed. Files placed in the empty folder while locked stop it from unlocking: Sauron offers **Clear folder…**, which asks for your password and deletes only those stray files (move them elsewhere first if you need them), then unlocks that folder.
 
-If the process is interrupted, leave both the cipher directory and the original folder in place. Retry the operation. Registered imports verify the recorded directory identities before completing the exchange. A pre-registration interruption can leave a private .import-* working directory in vault storage; review it separately. An unsuccessful import leaves the original data available. Never recursively delete a staging directory with a mounted view.
+## One item at a time
+
+Each folder, and each browser with its profile folders, is its own item. In the Vault page, select a locked item and unlock it with your phone, face or password: only that item opens, and the password sheet says so. **Unlock all** opens everything, like the prompt at startup. **Lock <item>** locks one item and **Lock all** locks everything; a browser locks again by itself when it closes. Opening a locked browser from the app menu unlocks only that browser, and Share unlocks only its own folder.
+
+Adding folders never relocks the others: the setup guide and **Encrypt folder…** check your password against every encrypted folder, then encrypt and open only the new ones. A browser you have open stays open, and locked items don't need unlocking first.
+
+If the process is interrupted, leave both the cipher directory and the original folder in place. Retry the operation. If the folder was already emptied into its local-disk backup when it stopped, retrying picks up from that backup; it never starts over with an empty folder. Registered imports verify the recorded directory identities before completing the exchange. A pre-registration interruption can leave a private .import-* working directory in vault storage; review it separately. An unsuccessful import leaves the original data available. Never recursively delete a staging directory with a mounted view.
 
 ## Deleted folders
 
@@ -30,7 +36,7 @@ Unlocking with an old manifest present runs the previous format's recovery reade
 
 On a FUSE-enabled workstation, run the disposable round-trip regression:
 
-    cargo test --offline --test m1_vault real_mount_same_path_roundtrip -- --ignored --nocapture
+    cargo test --offline --test integration m1_vault::real_mount_same_path_roundtrip -- --ignored --nocapture
 
 The test exercises import, wrong-password rejection, unlocking at the original path, a write through the mount, busy-unmount refusal and reopening after lock. It prints its temporary directory for recovery if interrupted.
 
@@ -38,7 +44,7 @@ The test exercises import, wrong-password rejection, unlocking at the original p
 
 After setup, open **Encrypted Directories → Open original backup** to inspect the original files in your file manager. This hidden sibling folder is an unencrypted snapshot from setup. After checking the current files in the unlocked directory, copy the snapshot to your backup destination or delete the snapshot in your file manager. A copy moved to the trash stays readable until you empty it.
 
-Choose **Remove encryption** next to an enrolled directory and enter its current password. Close applications using that directory first. Sauron restores the current encrypted contents at the original path, checks the restored files, removes the selection from settings and deletes that directory’s cipher storage. Each directory can be removed independently. Any retained first-import backup stays at the path displayed by Sauron.
+Choose **Remove encryption…** on an item, or **Settings → Encryption → Remove encryption from items** to pick several, and enter your current password. Every other item stays encrypted, open or locked as it was. Close applications using that directory first. Sauron restores the current encrypted contents at the original path, checks the restored files, removes the selection from settings and deletes that directory’s cipher storage. Each directory can be removed independently. Any retained first-import backup stays at the path displayed by Sauron.
 
 Sauron estimates the space and file entries for all new selections on the cipher filesystem before starting an import. Removal checks the filesystem containing the original folder because the verified plaintext copy must fit alongside the encrypted data. Available space can change during a copy, and account quotas can be lower than the filesystem estimate.
 
@@ -59,4 +65,4 @@ Face unlock runs entirely inside Sauron: no Python, OpenCV or other packages are
 
 At startup or under **Encrypted Directories → Unlock directories**, choose **Unlock with face**. A successful camera check lets Sauron retrieve your saved password from the desktop Secret Service keyring (GNOME Keyring, KWallet and other Secret Service providers). A locked keyring may ask for its own password; if the keyring does not answer within two minutes, Sauron stops waiting and asks for your directory password instead. Other applications with access to your unlocked keyring may also read the saved credential. This option is for convenience within your signed-in account.
 
-Use your ordinary directory password whenever the camera or keyring is unavailable. Run face setup again after changing the face profile, directory password, or protected directory set. To replace your face profile, choose **Forget face** and confirm. Sauron deletes the local profile and clears its saved keyring password. You can then enroll again. **Forget saved password** removes the Sauron credential from the default keyring and keeps your independently enrolled camera profile.
+Use your ordinary directory password whenever the camera or keyring is unavailable. Adding or removing protected folders keeps face unlock working (Sauron updates it with the password you used); run face setup again after changing the face profile or the directory password. Phone unlock has to be paired again after the folder set changes, and Sauron tells you when. To replace your face profile, choose **Forget face** and confirm. Sauron deletes the local profile and clears its saved keyring password. You can then enroll again. **Forget saved password** removes the Sauron credential from the default keyring and keeps your independently enrolled camera profile.

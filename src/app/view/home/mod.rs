@@ -14,7 +14,7 @@ use crate::{
 };
 use iced::{
     alignment,
-    widget::{button, column, container, row, text, Column, Row, Space},
+    widget::{button, column, container, row, slider, text, Column, Row, Space},
     Alignment, Color, Element, Length,
 };
 use sauron::{
@@ -49,7 +49,7 @@ impl App {
         let c = &self.c;
         let on = c.monitoring
             && match area {
-                0 => c.watch_vnc || c.watch_rdp || c.watch_ssh || c.watch_tools || c.watch_sessions,
+                0 => c.watch_vnc || c.watch_ssh || c.watch_tools || c.watch_sessions,
                 1 => c.watch_processes,
                 _ => c.device_alerts || c.screenshot_alerts,
             };
@@ -110,8 +110,8 @@ impl App {
             .iter()
             .any(|d| vault::managed(&self.p, d));
         let open = self.open_dirs.len();
-        let files = if open > 0 {
-            (format!("{open} open"), k.warning)
+        let files = if let Some(label) = self.vault_open_label() {
+            (label, k.warning)
         } else if managed {
             ("All locked".to_string(), k.success)
         } else {
@@ -386,8 +386,8 @@ impl App {
             .count();
         let managed = managed_count > 0;
         let open = self.open_dirs.len();
-        let vault_state = if open > 0 {
-            (format!("{open} open"), k.warning)
+        let vault_state = if let Some(label) = self.vault_open_label() {
+            (label, k.warning)
         } else if managed {
             ("All locked".to_string(), k.success)
         } else {
@@ -520,6 +520,86 @@ impl App {
         // window can't show.
         let per_row = if self.content_width() < 520. { 1 } else { 3 };
         let tools = grid_of(tools, per_row);
+        // Eyes Comfort quick strip: live dimming slider right on Home + jump to Eyes page.
+        let ec = &self.c.eye_comfort;
+        let eye_sub = if ec.reminder_enabled {
+            let mins = (self.eyes.timer.remaining_secs() + 59) / 60;
+            if ec.dim_enabled {
+                format!("{} · Break in {mins}m", ec.tint.label())
+            } else {
+                format!("Off · Break in {mins}m")
+            }
+        } else if ec.dim_enabled {
+            format!("{} · {}% coat", ec.tint.label(), ec.effective_opacity_pct())
+        } else {
+            "Dim screen & 20-20-20 breaks".to_string()
+        };
+        let eye_badge =
+            container(icon(Icon::Eye, 16).color(if ec.dim_enabled { k.accent } else { k.text }))
+                .width(34)
+                .height(34)
+                .align_x(alignment::Horizontal::Center)
+                .align_y(alignment::Vertical::Center)
+                .style(fill(
+                    if ec.dim_enabled {
+                        alpha(k.accent, 0.16)
+                    } else if k.dark {
+                        rgb(0x3a3936)
+                    } else {
+                        rgb(0xf3efe5)
+                    },
+                    10.,
+                ));
+        let eye_link = button(
+            row![
+                eye_badge,
+                column![
+                    strong("Eyes Comfort", 13, k.text),
+                    label(eye_sub, 11, k.tertiary)
+                ]
+                .spacing(2),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .padding([2, 6])
+        .on_press(Msg::Tab(Tab::Eyes))
+        .style(button_paint(k, Btn::Plain));
+        let eye_strip = container(
+            row![
+                eye_link,
+                Space::new().width(8),
+                slider(
+                    0..=100,
+                    if ec.dim_enabled { ec.dim_level } else { 0 },
+                    Msg::EyeDimLevel
+                )
+                .width(Length::Fill)
+                .step(1u8),
+                label(
+                    if ec.dim_enabled {
+                        format!("{}%", ec.dim_level)
+                    } else {
+                        "Off".into()
+                    },
+                    11,
+                    k.secondary,
+                ),
+                switch(
+                    k,
+                    ec.dim_enabled,
+                    16,
+                    self.flip("eye_dim"),
+                    Msg::EyeDimToggle
+                ),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([12, 16])
+        .style(boxed(k.group, k.separator, 1., 14.));
+
         // A short window gets tighter spacing, so the cards stay in view.
         let short = self.window_size.height < 640.;
         let (top, gap) = if short { (12., 16.) } else { (28., 28.) };
@@ -531,6 +611,7 @@ impl App {
             container(label(sub, 14, k.secondary)).padding(pad(4., 0., 0., 1.)),
             container(log_card).padding(pad(gap, 0., 0., 0.)),
             container(tools).padding(pad(if short { 10. } else { 14. }, 0., 0., 0.)),
+            container(eye_strip).padding(pad(if short { 10. } else { 14. }, 0., 0., 0.)),
         ]
         .max_width(760)
         .padding(pad(top, 20., 8., 20.))

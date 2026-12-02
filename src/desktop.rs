@@ -245,6 +245,23 @@ fn pin_favorite() {
     }
 }
 
+/// Remove pre-rename desktop entries so BeauCold / ScreenGuard don't linger
+/// in the app list or launch a second copy at login.
+fn remove_legacy_entries(home: &Path) {
+    let apps = data_home(home).join("applications");
+    let auto = config_home(home).join("autostart");
+    for path in [
+        apps.join("beaucold.desktop"),
+        apps.join("screenguard.desktop"),
+        apps.join("screenguard-rust.desktop"),
+        auto.join("beaucold.desktop"),
+        auto.join("screenguard.desktop"),
+        auto.join("screenguard-rust.desktop"),
+    ] {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// Make a released Sauron part of the desktop: listed in GNOME's apps
 /// (pointing at this program file, refreshed each start in case it moved),
 /// started at login if `start_at_login`, and pinned to the favourites when
@@ -257,6 +274,7 @@ pub fn integrate(home: &Path, start_at_login: bool, pin: bool) {
     let listed = launcher_entry(&program)
         .is_some_and(|entry| place_text(&launcher_path(home), &entry).is_ok());
     let _ = set_autostart(home, start_at_login);
+    remove_legacy_entries(home);
     // GNOME only keeps favourites it can find in the app list.
     if pin && listed {
         pin_favorite();

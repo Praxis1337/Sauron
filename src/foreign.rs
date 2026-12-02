@@ -223,22 +223,22 @@ const DISPLAY_MANAGERS: &[&str] = &["lightdm", "gdm", "gdm3", "Debian-gdm", "sdd
 /// Process names of the OpenSSH server / per-session worker.
 const SSH_DAEMONS: &[&str] = &["sshd", "sshd-session"];
 
-fn is_ssh_descendant(pid: u32, tree: &HashMap<u32, (u32, String)>) -> bool {
-    let Some(&(mut cur, ref own_name)) = tree.get(&pid) else {
+fn is_ssh_descendant(pid: u32, tree: &HashMap<u32, (u32, bool)>) -> bool {
+    let Some(&(mut cur, is_own_sshd)) = tree.get(&pid) else {
         return false;
     };
     // Skip sshd / sshd-session workers themselves; report the commands they run.
-    if SSH_DAEMONS.contains(&own_name.as_str()) {
+    if is_own_sshd {
         return false;
     }
     for _ in 0..32 {
         if cur <= 1 {
             return false;
         }
-        let Some(&(ppid, ref parent_name)) = tree.get(&cur) else {
+        let Some(&(ppid, is_parent_sshd)) = tree.get(&cur) else {
             return false;
         };
-        if SSH_DAEMONS.contains(&parent_name.as_str()) {
+        if is_parent_sshd {
             return true;
         }
         if ppid == cur {
@@ -249,16 +249,36 @@ fn is_ssh_descendant(pid: u32, tree: &HashMap<u32, (u32, String)>) -> bool {
     false
 }
 
+/// Cached benign process identity `(starttime, ppid, comm)` so unchanged
+/// long-lived daemons and kernel threads don't re-read `/proc/<pid>/cmdline`
+/// on every 250 ms poll.
+#[derive(Default)]
+struct ScanCache {
+    benign: HashMap<u32, (u64, u32, String)>,
+}
+
 pub fn scan(proc: &Path, own_uid: u32, names: &mut Names) -> Vec<Activity> {
+    scan_with_cache(proc, own_uid, names, &mut ScanCache::default())
+}
+
+fn scan_with_cache(
+    proc: &Path,
+    own_uid: u32,
+    names: &mut Names,
+    cache: &mut ScanCache,
+) -> Vec<Activity> {
     struct ProcEntry {
         pid: u32,
         uid: u32,
+        ppid: u32,
+        starttime: u64,
         tty: String,
         name: String,
     }
 
     let mut entries = Vec::new();
-    let mut tree: HashMap<u32, (u32, String)> = HashMap::new();
+    let mut tree: HashMap<u32, (u32, bool)> = HashMap::new();
+    let mut alive: HashSet<u32> = HashSet::new();
     // Consoles a desktop runs on, from wherever its display server runs.
     let mut desktops = HashSet::new();
 
@@ -270,15 +290,13 @@ pub fn scan(proc: &Path, own_uid: u32, names: &mut Names) -> Vec<Activity> {
         else {
             continue;
         };
+        alive.insert(pid);
         let dir = entry.path();
-        let Ok(meta) = fs::metadata(&dir) else {
-            continue;
-        };
         let Ok(stat) = fs::read_to_string(dir.join("stat")) else {
             continue;
         };
         // The name sits in parentheses and may hold spaces: read after it.
-        // Fields after `)`: 0=state, 1=ppid, 2=pgrp, 3=session, 4=tty_nr.
+        // Fields after `)`: 0=state, 1=ppid, 2=pgrp, 3=session, 4=tty_nr, 19=starttime.
         let mut after = stat
             .rsplit_once(')')
             .map(|(_, rest)| rest.split_whitespace());
@@ -292,24 +310,61 @@ pub fn scan(proc: &Path, own_uid: u32, names: &mut Names) -> Vec<Activity> {
             .and_then(|it| it.nth(2))
             .and_then(|t| t.parse::<i64>().ok())
             .unwrap_or(0);
-        let tty = tty_name(tty_nr);
+        let starttime = after
+            .as_mut()
+            .and_then(|it| it.nth(14))
+            .and_then(|t| t.parse::<u64>().ok())
+            .unwrap_or(0);
         let name = stat
             .split_once('(')
             .and_then(|(_, rest)| rest.rsplit_once(')'))
-            .map_or("", |(name, _)| name)
-            .to_string();
-        if DISPLAY_SERVERS.contains(&name.as_str()) && tty.starts_with("tty") {
-            desktops.insert(tty.clone());
+            .map_or("", |(name, _)| name);
+        let is_sshd = SSH_DAEMONS.contains(&name);
+        tree.insert(pid, (ppid, is_sshd));
+
+        if tty_nr != 0 && DISPLAY_SERVERS.contains(&name) {
+            let tty = tty_name(tty_nr);
+            if tty.starts_with("tty") {
+                desktops.insert(tty);
+            }
         }
-        tree.insert(pid, (ppid, name.clone()));
-        if meta.uid() == own_uid {
+
+        // Kernel threads (pid 2 / kthreadd children) have no cmdline or TTY.
+        if pid == 2 || ppid == 2 {
             continue;
         }
+        // Unchanged benign daemon with no TTY: skip metadata + cmdline reads.
+        if tty_nr == 0 {
+            if let Some((c_start, c_ppid, c_name)) = cache.benign.get(&pid) {
+                if *c_start == starttime && *c_ppid == ppid && c_name == name {
+                    continue;
+                }
+            }
+        }
+
+        let Ok(meta) = fs::metadata(&dir) else {
+            continue;
+        };
+        if meta.uid() == own_uid {
+            if tty_nr == 0 {
+                cache
+                    .benign
+                    .insert(pid, (starttime, ppid, name.to_string()));
+            }
+            continue;
+        }
+        let tty = if tty_nr == 0 {
+            "?".to_string()
+        } else {
+            tty_name(tty_nr)
+        };
         entries.push(ProcEntry {
             pid,
             uid: meta.uid(),
+            ppid,
+            starttime,
             tty,
-            name,
+            name: name.to_string(),
         });
     }
 
@@ -342,6 +397,13 @@ pub fn scan(proc: &Path, own_uid: u32, names: &mut Names) -> Vec<Activity> {
             } else if is_ssh_descendant(entry.pid, &tree) {
                 Reason::Ssh
             } else {
+                // Benign non-TTY background process: cache so we skip re-reading
+                // its cmdline on subsequent 250 ms ticks unless its identity changes.
+                if entry.tty == "?" {
+                    cache
+                        .benign
+                        .insert(entry.pid, (entry.starttime, entry.ppid, entry.name));
+                }
                 continue;
             };
         let command = if command.is_empty() {
@@ -360,6 +422,7 @@ pub fn scan(proc: &Path, own_uid: u32, names: &mut Names) -> Vec<Activity> {
             maybe_normal: login_screen.then_some(LOGIN_SCREEN),
         });
     }
+    cache.benign.retain(|pid, _| alive.contains(pid));
     // A desktop's console holds its display server and login screen, not a
     // text login: still reported, marked as probably normal.
     for a in &mut found {
@@ -382,7 +445,7 @@ impl Drop for Watcher {
     }
 }
 
-/// Look twice a second, from a background thread, and report each new
+/// Look once a second, from a background thread, and report each new
 /// activity once through `send`, until the returned [`Watcher`] is dropped.
 /// What is already running when watching starts is reported too.
 pub fn watch(send: impl Fn(Activity) + Send + 'static) -> Result<Watcher, String> {
@@ -390,12 +453,13 @@ pub fn watch(send: impl Fn(Activity) + Send + 'static) -> Result<Watcher, String
     let stopped = Arc::clone(&stop);
     let own = unsafe { libc::getuid() };
     std::thread::Builder::new()
-        .name(crate::THREAD_NAME.into())
+        .name("sauron-foreign".into())
         .spawn(move || {
             let mut names = Names::default();
+            let mut cache = ScanCache::default();
             let mut seen: HashSet<(u32, u32, String)> = HashSet::new();
             while !stopped.load(Ordering::Acquire) {
-                let now = scan(Path::new("/proc"), own, &mut names);
+                let now = scan_with_cache(Path::new("/proc"), own, &mut names, &mut cache);
                 let current: HashSet<_> = now
                     .iter()
                     .map(|a| (a.uid, a.pid, a.command.clone()))
@@ -406,7 +470,7 @@ pub fn watch(send: impl Fn(Activity) + Send + 'static) -> Result<Watcher, String
                     }
                 }
                 seen.retain(|key| current.contains(key));
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::sleep(Duration::from_secs(1));
             }
         })
         .map_err(|e| e.to_string())?;

@@ -90,9 +90,8 @@ fn config_load_missing_returns_relaxed_defaults() {
     assert_eq!(cfg.preset, SecurityPreset::Relaxed);
     assert_eq!(cfg.theme, ThemeMode::System);
     assert!(cfg.watch_vnc);
-    // SSH and RDP are watched from the start, like every connection.
+    // SSH is watched from the start, like every connection.
     assert!(cfg.watch_ssh);
-    assert!(cfg.watch_rdp);
     // Relaxed: everything is watched, but alerts don't open pop-up windows.
     assert!(!cfg.auto_alert_modal);
     assert!(cfg.encrypt_dirs.is_empty());
@@ -117,7 +116,7 @@ fn config_save_atomic_and_load_roundtrip() {
 
     let mut cfg = Config::default();
     cfg.apply_preset(SecurityPreset::Strict);
-    cfg.watch_rdp = false;
+    cfg.watch_tools = false;
     cfg.sync_preset_from_toggles();
     cfg.theme = ThemeMode::Light;
     cfg.encrypt_dirs = vec![dir_a.clone(), dir_b.clone(), dir_c.clone()];
@@ -169,7 +168,6 @@ encrypt_dirs=/tmp/secret_one;/tmp/secret_two;
     assert_eq!(cfg.preset, SecurityPreset::Strict);
     assert!(cfg.watch_vnc);
     assert!(cfg.watch_ssh);
-    assert!(cfg.watch_rdp);
     assert!(cfg.auto_alert_modal);
     assert_eq!(
         cfg.encrypt_dirs,
@@ -226,13 +224,13 @@ fn config_presets_and_sync_from_toggles() {
     assert_eq!(cfg.preset, SecurityPreset::Relaxed);
 
     cfg.apply_preset(SecurityPreset::Relaxed);
-    assert!(cfg.watch_vnc && cfg.watch_ssh && cfg.watch_rdp);
+    assert!(cfg.watch_vnc && cfg.watch_ssh && cfg.watch_tools);
     assert!(!cfg.auto_alert_modal);
     cfg.sync_preset_from_toggles();
     assert_eq!(cfg.preset, SecurityPreset::Relaxed);
 
     cfg.apply_preset(SecurityPreset::Strict);
-    assert!(cfg.watch_vnc && cfg.watch_ssh && cfg.watch_rdp);
+    assert!(cfg.watch_vnc && cfg.watch_ssh && cfg.watch_tools);
     assert!(cfg.auto_alert_modal);
     cfg.sync_preset_from_toggles();
     assert_eq!(cfg.preset, SecurityPreset::Strict);
@@ -731,8 +729,7 @@ encrypt_dirs=/tmp/keep_one;/tmp/keep_two
     assert_eq!(cfg2.theme, ThemeMode::Light);
     assert!(cfg2.watch_vnc);
     assert!(cfg2.watch_ssh);
-    // RDP is on by default too; the preset keeps its default, Relaxed.
-    assert!(cfg2.watch_rdp);
+    // The preset keeps its default, Relaxed.
     assert_eq!(cfg2.preset, SecurityPreset::Relaxed);
     assert_eq!(
         cfg2.encrypt_dirs,

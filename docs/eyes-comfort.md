@@ -1,0 +1,76 @@
+# Eyes Comfort (Screen Dimming, Color Tint & 20-20-20 Breaks)
+
+> Back to [Documentation Index](README.md)
+
+**Eyes Comfort** helps prevent digital eye strain during long coding sessions without touching your display's hardware gamma or fighting desktop Night Light settings. It combines a click-through translucent screen coat (dimming + optional color tints) with a configurable **20-20-20 eye-break reminder**.
+
+---
+
+## 1. Non-Gamma Screen Dimming & Color Tints (`src/eye_comfort/`)
+
+### How the X11 Overlay Works (`src/eye_comfort/overlay.rs`)
+- Runs a lightweight, dedicated X11 worker thread (`eye-overlay`) using `x11rb` (`shape` + `xfixes` extensions — zero extra runtime dependencies).
+- Creates a single 32-bit TrueColor ARGB `override_redirect` window spanning the entire virtual X11 desktop (`width_in_pixels × height_in_pixels`), covering multi-monitor setups and automatically resyncing when screen geometry changes.
+- Sets an **empty `SK::INPUT` shape** via both `XShape` and `XFixes`, making the overlay **100% click-through** — every mouse click, scroll, drag, and keyboard shortcut passes directly to windows underneath.
+- Sets EWMH hints (`_NET_WM_WINDOW_TYPE_DOCK`, `_NET_WM_STATE_ABOVE`, `_NET_WM_STATE_STICKY`, `_NET_WM_STATE_SKIP_TASKBAR`, `_NET_WM_STATE_SKIP_PAGER`) so it never steals focus or appears in Alt+Tab or the dock.
+- **Automatic cleanup**: Because the window belongs to Sauron's own X11 connection, closing or crashing Sauron immediately destroys the overlay — you can never be stuck with a dimmed screen.
+- **No gamma changes**: Never modifies `xrandr` / RandR gamma LUTs.
+
+### Dimming, Tints & Safety Cap (`src/eye_comfort/mod.rs`)
+- **Dimming intensity (`0–100%` slider)**: Maps linearly to `0.00–0.75` (`MAX_DIM_ALPHA = 0.75`) black dimming opacity for comfortable late-night sessions.
+- **Color tint presets**:
+  - **Neutral** (pure black dim, no color shift)
+  - **Warm** (`#FFB347`) — gentle yellowish warmth
+  - **Candle** (`#FF8C24`) — deeper warm amber-orange
+  - **Cool blue** (`#4A90E2`) — subtle cool tint
+  - **Soft sage** (`#5CB874`) — calm green tint
+  - **Rose** (`#C06C84`) — gentle rose tint
+- **Tint warmth / strength (`0–100%` slider)**: Maps to `0.00–0.30` (`MAX_TINT_ALPHA = 0.30`), composited over the black dimming layer using Porter-Duff `source-over` premultiplied ARGB math.
+- **Hard readability safety cap**: Total combined overlay opacity is strictly clamped to **`≤ 78%`** (`MAX_COMBINED_ALPHA = 0.78`), guaranteeing text and UI remain readable even if both sliders are at 100%.
+
+### Quick Controls
+- **Eyes tab** (`Tab::Eyes`): Full controls for dimming intensity, tint presets, tint strength, 20-20-20 reminder, and the **How it works** info sheet (`Modal::EyeRuleInfo`).
+- **Home screen strip** ([`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs)): Live dimming slider and On/Off toggle directly on the Home dashboard, with a click-through link to the full Eyes page.
+
+---
+
+## 2. 20-20-20 Eye-Break Reminder (`src/eye_comfort/mod.rs`, `src/eye_popup.rs`)
+
+Every **20 minutes** (configurable to **20**, **30**, or **40 min**), look away from the screen for **20 seconds** at an object roughly **20 feet (~6+ meters) away** to relax your eye focusing muscles and restore blinking.
+
+- **A note 30 seconds before** (`sauron --eye-break dark|light warn` in [`src/eye_popup.rs`](../src/eye_popup.rs)): a small card in the top-right corner says "Eye break in 30 s", with **Snooze 10 min** and **Start now**. It is an override-redirect window, drawn over everything without the window manager, so it never takes the keyboard from what you're typing. The countdown waits on it; when the 30 s are up (or on **Start now**) the break window opens.
+- **Always-on-top break popup** (`sauron --eye-break dark|light` in [`src/eye_popup.rs`](../src/eye_popup.rs)):
+  - Runs as a separate lightweight centered window so reminders reach you even when Sauron is minimized or in the background.
+  - Displays a live **20-second countdown** and progress bar that auto-closes when finished and resets the next cycle.
+  - Offers quick postpone buttons (**+10m**, **30m**, **40m**) and **Done**.
+  - Falls back to `notify-send` if spawning the popup fails.
+- **Lock-aware auto-pause**: Reuses Sauron's `Log time` screen-lock state (`currently_locked`). Locking your workstation pauses the countdown; staying locked for 20+ seconds automatically resets the timer on unlock.
+- **Time away counts as a break** ([`src/eye_comfort/idle.rs`](../src/eye_comfort/idle.rs), `BreakTimer::note_idle`): 20 seconds or more with no keyboard or mouse input (from the X server's MIT-SCREEN-SAVER extension) was a 20-20-20 break already, so the countdown starts over and stays full while you're away; the Eyes tab shows "Away · counts as a break". Not during a call (camera or microphone in use), since you're still looking at the screen. Where the idle time can't be read, nothing changes.
+- **In-app controls**: Live countdown, full-width progress bar, **Take break now**, **Postpone 30m**, **Postpone 40m**, **Reset**, and a **How it works** info sheet explaining the 20-20-20 rule.
+
+---
+
+## 3. Persistence (`settings.ini`)
+
+All Eyes Comfort preferences are saved atomically in `~/.config/sauron/settings.ini`:
+- `eye_dim_enabled` (`bool`, default `false`)
+- `eye_dim_level` (`0..=100`, default `25`)
+- `eye_tint` (`neutral` | `warm_amber` | `candle` | `cool_blue` | `soft_sage` | `muted_rose`, default `warm_amber`)
+- `eye_tint_strength` (`0..=100`, default `35`)
+- `eye_reminder_enabled` (`bool`, default `false`)
+- `eye_interval_mins` (`20` | `30` | `40`, default `20`)
+
+---
+
+## Code Map
+
+| File | Responsibility |
+| --- | --- |
+| [`src/eye_comfort/mod.rs`](../src/eye_comfort/mod.rs) | `EyeTint`, `EyeComfortConfig`, premultiplied ARGB safety clamping (`MAX_DIM_ALPHA`, `MAX_COMBINED_ALPHA`), `BreakTimer` state machine, unit tests |
+| [`src/eye_comfort/overlay.rs`](../src/eye_comfort/overlay.rs) | Dedicated X11 click-through 32-bit ARGB overlay thread (`OverlayHandle`) |
+| [`src/eye_comfort/idle.rs`](../src/eye_comfort/idle.rs) | Time since the last keyboard or mouse input (`IdleClock`) |
+| [`src/eye_popup.rs`](../src/eye_popup.rs) | Standalone `--eye-break` always-on-top 20-second break countdown window, and the `warn` note 30 seconds before |
+| [`src/app/update/eyes.rs`](../src/app/update/eyes.rs) | `EyesState`, dimming/tint/timer message handlers, and break popup lifecycle |
+| [`src/app/view/eyes.rs`](../src/app/view/eyes.rs) | `Eyes` tab UI, progress bar, tint swatches, and `Modal::EyeRuleInfo` ("How it works" sheet) |
+| [`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs) | Home dashboard quick Eyes Comfort strip with live dimming slider and toggle |
+| [`src/config/mod.rs`](../src/config/mod.rs) | INI parsing, clamping, and serialization for `eye_*` settings |

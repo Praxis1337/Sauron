@@ -34,20 +34,32 @@ fn a_locked_folder_with_stray_files_is_cleared_but_only_when_sure() {
     fs::create_dir_all(folder.join("cache/deep")).unwrap();
     fs::write(folder.join("cache/deep/file"), b"x").unwrap();
     fs::write(folder.join("stray.txt"), b"x").unwrap();
+    // Empty password is refused immediately.
+    assert!(clear_locked_folder(&p, &folder, "").is_err());
     // Not sure yet: the encrypted copy's settings are missing.
-    assert!(clear_locked_folder(&p, &folder).is_err());
+    assert!(clear_locked_folder_checked(&p, &folder, |_, _| Ok(())).is_err());
     assert_eq!(occupied_entries(&folder), 2, "nothing was deleted");
     // A folder that isn't one of the vault's is refused.
     let other = p.home_dir.join("Other");
     fs::create_dir_all(&other).unwrap();
     fs::write(other.join("keep.txt"), b"x").unwrap();
-    assert!(clear_locked_folder(&p, &other).is_err());
+    assert!(clear_locked_folder_checked(&p, &other, |_, _| Ok(())).is_err());
     assert!(other.join("keep.txt").exists());
-    // With its encrypted copy in place, it's cleared and closed again.
-    let cipher = store(&p, &folder).join("cipher");
+    // With its encrypted copy and import marker in place, wrong password still refuses.
+    let root = store(&p, &folder);
+    let cipher = root.join("cipher");
     fs::write(cipher.join("gocryptfs.conf"), b"{}").unwrap();
     fs::write(cipher.join("encrypted-file"), b"secret").unwrap();
-    assert_eq!(clear_locked_folder(&p, &folder).unwrap(), 2);
+    sync::mark_imported(&root).unwrap();
+    assert!(
+        clear_locked_folder_checked(&p, &folder, |_, _| Err("Wrong password.".into())).is_err()
+    );
+    assert_eq!(occupied_entries(&folder), 2, "nothing was deleted");
+    // Once password verifies, stray files are cleared and the folder is closed again.
+    assert_eq!(
+        clear_locked_folder_checked(&p, &folder, |_, _| Ok(())).unwrap(),
+        2
+    );
     assert_eq!(occupied_entries(&folder), 0);
     assert!(
         cipher.join("encrypted-file").exists(),
@@ -143,7 +155,7 @@ fn live_space_plans() {
         fs::read_dir(&first).unwrap().next().is_none(),
         "the folder is the empty mount point"
     );
-    unlock(&p, "pw").unwrap();
+    unlock(&p, "pw", None).unwrap();
     assert_eq!(fs::read(first.join("Default/History")).unwrap(), b"visited");
     unmount(&first, &id(&first)).unwrap();
     // No room for a backup, confirmed: the original is deleted.
@@ -153,7 +165,7 @@ fn live_space_plans() {
     import(&p, &second, "pw", backup::Plan::NoBackup).unwrap();
     assert!(retained_backup(&p, &second).is_none());
     assert!(!backup(&second).exists());
-    unlock(&p, "pw").unwrap();
+    unlock(&p, "pw", None).unwrap();
     assert_eq!(fs::read(second.join("note")).unwrap(), b"only copy");
     for folder in [&first, &second] {
         unmount(folder, &id(folder)).unwrap();
@@ -217,4 +229,180 @@ fn exchange_keeps_original_inode_and_bytes() {
     assert_eq!(identity(&saved).unwrap(), before);
     assert_eq!(fs::read(saved.join("note")).unwrap(), b"original");
     assert!(fs::read_dir(&original).unwrap().next().is_none());
+}
+
+#[test]
+fn unlocking_one_item_refuses_a_folder_that_isnt_encrypted() {
+    let (p, folder) = enrolled_but_deleted("only");
+    let other = folder.with_file_name("not_in_the_vault");
+    // Asked for a folder the vault doesn't hold: nothing is tried at all.
+    assert_eq!(
+        unlock(&p, "pass", Some(std::slice::from_ref(&other))).unwrap_err(),
+        "That folder isn't encrypted."
+    );
+    // Every folder asked for must be encrypted, not just one of them.
+    assert_eq!(
+        unlock(&p, "pass", Some(&[folder.clone(), other])).unwrap_err(),
+        "That folder isn't encrypted."
+    );
+    assert_eq!(
+        unlock(&p, "pass", Some(&[])).unwrap_err(),
+        "That folder isn't encrypted."
+    );
+    assert!(!folder.exists(), "the encrypted folder was left alone");
+}
+
+/// Adding a folder whose move to the local disk was cut short (it's empty,
+/// its files are in the backup) finishes that move: it never becomes a new,
+/// empty encrypted folder with the files left behind.
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_adding_a_folder_resumes_its_interrupted_move() {
+    let home = std::env::temp_dir().join(format!("bc-resume-{}", unique()));
+    fs::create_dir_all(&home).unwrap();
+    let mut p = AppPaths::from_home(home.clone());
+    p.local_disk = home.join("goinfre");
+    fs::create_dir(&p.local_disk).unwrap();
+    let source = std::env::var_os("SAURON_TEST_GOCRYPTFS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap())
+                .join(".local/share/sauron/bin/gocryptfs")
+        });
+    let bin = p.data_dir.join("bin");
+    for dir in [
+        home.join(".local"),
+        home.join(".local/share"),
+        p.data_dir.clone(),
+        bin.clone(),
+    ] {
+        let _ = fs::create_dir(&dir);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::copy(&source, bin.join("gocryptfs")).unwrap();
+    fs::set_permissions(bin.join("gocryptfs"), fs::Permissions::from_mode(0o700)).unwrap();
+    private_tree(&p).unwrap();
+    let pw = || Zeroizing::new("test".to_string());
+
+    // One folder already encrypted.
+    let alpha = home.join("Alpha");
+    fs::create_dir(&alpha).unwrap();
+    fs::write(alpha.join("note"), b"alpha").unwrap();
+    crate::vault::execute(&p, Mode::Encrypt, std::slice::from_ref(&alpha), pw(), None).unwrap();
+
+    // Project's move was cut short right after it was emptied: the files
+    // are only in the backup, and the move is noted.
+    let project = home.join("Project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("thesis"), b"two years of work").unwrap();
+    let kept = backup::to_local_disk(&p, &project, &project).unwrap();
+    sync_contents(&project, &kept, true).unwrap();
+    let stage = Temp::new(&p.vault_dir).unwrap();
+    backup::record(&stage.0, &kept).unwrap();
+    move_new(&stage.0, &move_journal(&p, &project)).unwrap();
+    backup::empty(&project).unwrap();
+    assert!(fs::read_dir(&project).unwrap().next().is_none());
+
+    // Adding it again finishes the move: the files are in its encrypted copy.
+    crate::vault::add_folders(&p, std::slice::from_ref(&project), pw(), None, false).unwrap();
+    assert_eq!(
+        fs::read(project.join("thesis")).unwrap(),
+        b"two years of work"
+    );
+    assert!(!move_journal(&p, &project).exists(), "the move is done");
+    assert_eq!(retained_backup(&p, &project), Some(kept));
+
+    crate::vault::execute(&p, Mode::Encrypt, &[], Zeroizing::default(), None).unwrap();
+    for dir in [&alpha, &project] {
+        crate::vault::remove_encryption(&p, dir, "test").unwrap();
+    }
+    assert_eq!(
+        fs::read(project.join("thesis")).unwrap(),
+        b"two years of work"
+    );
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn finish_import_refuses_when_placeholder_is_missing_but_original_is_still_at_path() {
+    let (p, folder) = enrolled_but_deleted("missing-placeholder");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("important.txt"), b"user data").unwrap();
+    let root = store(&p, &folder);
+    fs::write(root.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+    // Simulate a pre-swap store: mount-id is the placeholder's inode (which is
+    // now missing), while source-id is still `folder`'s own inode.
+    fs::write(root.join("mount-id"), b"999999:999999").unwrap();
+    fs::write(
+        root.join("source-id"),
+        identity(&folder).unwrap().as_bytes(),
+    )
+    .unwrap();
+
+    let err = finish_import(&p, &folder, "pw")
+        .expect_err("finish_import must refuse when original files are still at path");
+    assert!(
+        err.contains(&folder.display().to_string()),
+        "error should say where the files are: {err}"
+    );
+    assert!(
+        !root.join(sync::IMPORTED).exists(),
+        "unswapped folder must not be marked imported"
+    );
+    assert_eq!(
+        fs::read(folder.join("important.txt")).unwrap(),
+        b"user data"
+    );
+    fs::remove_dir_all(&p.home_dir).unwrap();
+}
+
+#[test]
+fn clear_locked_folder_refuses_unimported_mid_restore_and_removes_readonly_dirs() {
+    let (p, folder) = enrolled_but_deleted("clear-safety");
+    ensure_mount_point(&p, &folder).unwrap();
+    let root = store(&p, &folder);
+    fs::write(root.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+
+    // 1. Missing `imported` marker (unimported folder): must refuse and keep files.
+    fs::write(folder.join("precious.txt"), b"original").unwrap();
+    assert!(
+        clear_locked_folder_checked(&p, &folder, |_, _| Ok(())).is_err(),
+        "must refuse to clear a folder that was never marked imported"
+    );
+    assert_eq!(
+        fs::read(folder.join("precious.txt")).unwrap(),
+        b"original",
+        "unimported folder contents must remain untouched"
+    );
+
+    // 2. Mid-restore (`restore-record` exists): must refuse even if `imported` exists.
+    sync::mark_imported(&root).unwrap();
+    fs::write(root.join("restore-record"), b"2:2").unwrap();
+    assert!(
+        clear_locked_folder_checked(&p, &folder, |_, _| Ok(())).is_err(),
+        "must refuse to clear a folder while restore-record exists"
+    );
+    assert_eq!(
+        fs::read(folder.join("precious.txt")).unwrap(),
+        b"original",
+        "mid-restore folder contents must remain untouched"
+    );
+
+    // 3. Imported, not mid-restore, with a read-only (0o500) subdirectory:
+    // remove_staged_tree must clear it cleanly instead of failing with EACCES.
+    fs::remove_file(root.join("restore-record")).unwrap();
+    fs::remove_file(folder.join("precious.txt")).unwrap();
+    let ro = folder.join("readonly-dir");
+    fs::create_dir(&ro).unwrap();
+    fs::write(ro.join("inside.txt"), b"stray").unwrap();
+    fs::set_permissions(&ro, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let cleared = clear_locked_folder_checked(&p, &folder, |_, _| Ok(()));
+    if cleared.is_err() {
+        let _ = fs::set_permissions(&ro, fs::Permissions::from_mode(0o700));
+    }
+    assert_eq!(cleared.unwrap(), 1);
+    assert_eq!(occupied_entries(&folder), 0);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(&p.home_dir).unwrap();
 }

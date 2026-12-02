@@ -51,6 +51,14 @@ struct StoreHandle {
 }
 
 impl ShutdownHandle {
+    #[doc(hidden)]
+    pub fn noop_for_tests() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(None)),
+            stopped: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
     /// Flush an up-to-date open checkpoint to `$HOME` when the user quits the
     /// Sauron app (`Msg::Quit`) without logging out of their desktop session.
     /// Restarting Sauron in the same session resumes cleanly without a fake `LOGOUT`.
@@ -122,7 +130,7 @@ pub fn watch(
     };
 
     std::thread::Builder::new()
-        .name(crate::THREAD_NAME.into())
+        .name("sauron-logtime".into())
         .spawn(move || {
             let probe = poll_local_session(own_uid, &own_user, start_epoch);
 

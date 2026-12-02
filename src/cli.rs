@@ -8,6 +8,8 @@ pub enum Tab {
     LogTime,
     /// Sharing files over the cluster's network (planned).
     Share,
+    /// Eyes Comfort: non-gamma screen dimming, color tint & 20-20-20 breaks.
+    Eyes,
     Settings,
 }
 
@@ -54,6 +56,7 @@ pub fn usage_text() -> &'static str {
      Options:\n\
      \x20 --gui       Launch GUI on Live VNC Monitor tab (default)\n\
      \x20 --settings  Launch GUI on Alert & Crypto Settings tab\n\
+     \x20 --foreground  Started from a terminal, stay attached to it\n\
      \x20 --version, -V  Print version information and exit\n\
      \x20 --help, -h     Print this help information"
 }

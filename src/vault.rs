@@ -31,9 +31,9 @@ pub mod phone;
 mod reset;
 mod space;
 pub use overlay::{
-    change_password, clear_locked_folder, delete_backup, heal_missing, in_use, lock_folder,
-    managed, occupied_entries, occupied_path, removal_paths, remove_encryption, retained_backup,
-    unlocked_dirs, OCCUPIED, STILL_OPEN,
+    change_password, clear_locked_folder, delete_backup, heal_missing, in_use, in_use_in,
+    lock_folder, managed, occupied_entries, occupied_path, removal_paths, remove_encryption,
+    retained_backup, unlocked_dirs, OCCUPIED, STILL_OPEN,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -104,8 +104,22 @@ fn validate(p: &AppPaths, path: &Path, exists: bool) -> Result<PathBuf> {
     Ok(base)
 }
 
+/// A lock failed because something still had the folder open
+/// ("Device or resource busy" from the unmount).
+pub fn is_busy_error(error: &str) -> bool {
+    error.contains("Device or resource busy") || error.contains("busy")
+}
+
+/// An old-style vault is present: it has to be unlocked (and so moved
+/// over) before folders can be added.
+pub fn legacy_vault(p: &AppPaths) -> bool {
+    legacy_count(p).is_ok_and(|n| n > 0)
+}
+
 pub fn add_path(p: &AppPaths, input: &str, others: &[PathBuf]) -> Result<PathBuf> {
-    if count(p)? > 0 {
+    // Locked folders don't stop a new one being added beside them; only an
+    // old-style vault, which has to be unlocked to be moved over, does.
+    if legacy_count(p)? > 0 {
         return Err("Unlock the vault before modifying directories.".into());
     }
     let trimmed = input.trim();
@@ -535,6 +549,136 @@ fn audit_best_effort(
     }
 }
 
+/// Restore only the encrypted folders in `dirs` as ordinary files and delete
+/// their encrypted storage; every other encrypted folder stays as it is
+/// (open ones stay open, locked ones stay locked).
+pub fn remove_items(p: &AppPaths, dirs: &[PathBuf], pass: &str) -> Result<String> {
+    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+        return Err("Enter your current directory password.".into());
+    }
+    let mut targets = Vec::new();
+    for dir in dirs {
+        let path = validate(p, dir, false)?;
+        if !targets.contains(&path) {
+            targets.push(path);
+        }
+    }
+    if targets.is_empty() {
+        return Err("Choose at least one encrypted folder first.".into());
+    }
+    let res: std::result::Result<(String, usize), (String, bool, usize)> = (|| {
+        let _lock = operation_lock(p).map_err(|e| (e, false, 0))?;
+        if legacy_count(p).map_err(|e| (e, false, 0))? > 0 {
+            return Err((
+                "Unlock your folders once to recover the older vault format, then try again."
+                    .into(),
+                false,
+                0,
+            ));
+        }
+        let all = overlay::registered(p).map_err(|e| (e, false, 0))?;
+        if !targets.iter().all(|d| all.contains(d)) {
+            return Err((
+                "One of the selected folders isn't encrypted.".into(),
+                false,
+                0,
+            ));
+        }
+        // Check the password and open writers for every selected folder before
+        // touching the first one.
+        face::check_password(p, &targets, pass).map_err(|e| (e, false, 0))?;
+        for path in &targets {
+            if overlay::is_mounted(path).map_err(|e| (e, false, 0))?
+                && !crate::browsers::users_of(Path::new("/proc"), path).is_empty()
+            {
+                return Err((
+                    format!(
+                        "Close the programs using {} first before removing its encryption.",
+                        path.display()
+                    ),
+                    false,
+                    0,
+                ));
+            }
+        }
+        let total = targets.len();
+        let mut single_message = String::new();
+        let mut cleanup_notes = Vec::new();
+        let mut had_backups = false;
+        for (done, path) in targets.iter().enumerate() {
+            let had_backup = retained_backup(p, path).is_some();
+            match overlay::remove_encryption_locked(p, path, pass) {
+                Ok(msg) => {
+                    if total == 1 {
+                        single_message = msg;
+                    } else {
+                        had_backups |= had_backup;
+                        if let Some(i) = msg.find("Encrypted storage cleanup at ") {
+                            cleanup_notes.push(msg[i..].to_string());
+                        }
+                    }
+                }
+                Err(e) => {
+                    overlay::reguard_locked(p);
+                    let remaining = overlay::registered(p).map(|v| v.len()).unwrap_or(1);
+                    let msg = if done == 0 {
+                        e
+                    } else {
+                        format!("{e} {done} of {total} folders were already restored.")
+                    };
+                    return Err((msg, done > 0, remaining));
+                }
+            }
+        }
+        let mut message = if total == 1 {
+            single_message
+        } else {
+            let mut m = format!(
+                "Encryption removed from {total} folders. Your files are back as normal files."
+            );
+            if had_backups {
+                m.push_str(" Any separate, unencrypted setup backups were left in place.");
+            }
+            for note in cleanup_notes {
+                m.push(' ');
+                m.push_str(&note);
+            }
+            m
+        };
+        let remaining = overlay::registered(p).map_err(|e| (e, true, 1))?.len();
+        if remaining > 0 {
+            message.push_str(" Your other encrypted items stay protected.");
+        }
+        Ok((message, remaining))
+    })();
+    match res {
+        Ok((mut message, remaining)) => {
+            if remaining == 0 {
+                message = clear_face_password(p, message);
+            } else {
+                for note in update_unlock_methods_after_folder_change(p, pass) {
+                    message.push(' ');
+                    message.push_str(&note);
+                }
+            }
+            Ok(message)
+        }
+        Err((mut err_msg, changed, remaining)) => {
+            if changed {
+                if remaining == 0 {
+                    err_msg = clear_face_password(p, err_msg);
+                } else {
+                    for note in update_unlock_methods_after_folder_change(p, pass) {
+                        err_msg.push(' ');
+                        err_msg.push_str(&note);
+                    }
+                }
+            }
+            Err(err_msg)
+        }
+    }
+}
+
 /// Restore every encrypted folder as ordinary files and reset the vault.
 pub fn remove_all(p: &AppPaths, pass: &str) -> Result<String> {
     let message = reset::remove_all(p, pass)?;
@@ -557,6 +701,29 @@ fn clear_face_password(p: &AppPaths, message: String) -> String {
         }
         _ => message,
     }
+}
+
+/// Keep face unlock working after the set of encrypted folders changes by
+/// re-binding its saved keyring entry, and drop any phone pairing (which can't
+/// be re-bound without the phone's secret).
+fn update_unlock_methods_after_folder_change(p: &AppPaths, pass: &str) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Err(e) = face::rebind_if_saved(p, pass) {
+        notes.push(format!(
+            "Face unlock couldn't be updated for the new folder set ({e}): set it up again in Settings."
+        ));
+    }
+    if phone::enrolled(p) {
+        match phone::forget_unchecked(p) {
+            Ok(()) => {
+                notes.push("Folder set changed: pair your phone again in Settings.".into());
+            }
+            Err(e) => notes.push(format!(
+                "Folder set changed: pair your phone again in Settings (couldn't remove old record: {e})."
+            )),
+        }
+    }
+    notes
 }
 
 /// Take the vault lock. A child process forked by another thread briefly
@@ -652,25 +819,120 @@ pub fn enroll_and_unlock_folder(
     pass: Zeroizing<String>,
     audit: Option<&AuditLogger>,
 ) -> Result<VaultOutcome> {
-    let _lock = operation_lock(p)?;
-    if legacy_count(p)? > 0 {
-        return Err("Unlock the legacy vault before continuing.".into());
-    }
-    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
-        return Err("Enter your folder password.".into());
-    }
-    let warnings = overlay::enroll_and_unlock(p, dir, &pass)?;
-    let mut outcome = VaultOutcome {
-        encrypted: true,
-        decrypted: true,
-        warnings,
+    let (mut outcome, changed) = {
+        let _lock = operation_lock(p)?;
+        if legacy_count(p)? > 0 {
+            return Err("Unlock the legacy vault before continuing.".into());
+        }
+        if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+            return Err("Enter your folder password.".into());
+        }
+        let mut before = overlay::registered(p)?;
+        before.sort();
+        let warnings = overlay::enroll_and_unlock(p, dir, &pass, false)?;
+        let mut after = overlay::registered(p)?;
+        after.sort();
+        let mut outcome = VaultOutcome {
+            encrypted: true,
+            decrypted: true,
+            warnings,
+        };
+        audit_best_effort(
+            audit,
+            &mut outcome,
+            "VAULT_FOLDER_ENROLLED",
+            &format!("Encrypted Share folder enrolled at {}", dir.display()),
+        );
+        (outcome, after != before)
     };
-    audit_best_effort(
-        audit,
-        &mut outcome,
-        "VAULT_FOLDER_ENROLLED",
-        &format!("Encrypted Share folder enrolled at {}", dir.display()),
-    );
+    if changed {
+        outcome
+            .warnings
+            .extend(update_unlock_methods_after_folder_change(p, &pass));
+    }
+    Ok(outcome)
+}
+
+/// Encrypt `dirs` (or open them, if they already are) with the existing
+/// password and leave them open, without touching the other encrypted
+/// folders: one in use, like an open browser's, stays as it is.
+pub fn add_folders(
+    p: &AppPaths,
+    dirs: &[PathBuf],
+    pass: Zeroizing<String>,
+    audit: Option<&AuditLogger>,
+    allow_no_backup: bool,
+) -> Result<VaultOutcome> {
+    let (mut outcome, changed, err_out) = {
+        let _lock = operation_lock(p)?;
+        if legacy_count(p)? > 0 {
+            return Err("Unlock the legacy vault before continuing.".into());
+        }
+        if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+            return Err("Enter your folder password.".into());
+        }
+        let mut validated = Vec::<PathBuf>::new();
+        for dir in dirs {
+            let path = validate(p, dir, false)?;
+            if validated
+                .iter()
+                .any(|d| path.starts_with(d) || d.starts_with(&path))
+            {
+                return Err("Overlapping directory selections.".into());
+            }
+            validated.push(path);
+        }
+        // The password must open every folder already encrypted, the ones
+        // asked for included, before anything is moved or opened.
+        let mut existing = overlay::registered(p)?;
+        existing.sort();
+        if !existing.is_empty() {
+            face::check_password(p, &existing, &pass)?;
+        }
+        let mut outcome = VaultOutcome {
+            encrypted: true,
+            decrypted: true,
+            ..Default::default()
+        };
+        let mut err_out = None;
+        for dir in &validated {
+            match overlay::enroll_and_unlock(p, dir, &pass, allow_no_backup) {
+                Ok(warnings) => outcome.warnings.extend(warnings),
+                Err(e) => {
+                    // A folder left closed half way is closed off again.
+                    overlay::reguard_locked(p);
+                    err_out = Some(e);
+                    break;
+                }
+            }
+        }
+        let mut after = overlay::registered(p).unwrap_or_default();
+        after.sort();
+        let changed = after != existing;
+        if err_out.is_none() {
+            let names: Vec<String> = validated.iter().map(|d| d.display().to_string()).collect();
+            audit_best_effort(
+                audit,
+                &mut outcome,
+                "VAULT_FOLDER_ENROLLED",
+                &format!("Encrypted and opened {}", names.join(", ")),
+            );
+        }
+        (outcome, changed, err_out)
+    };
+    if changed {
+        let notes = update_unlock_methods_after_folder_change(p, &pass);
+        if let Some(mut e) = err_out {
+            for note in notes {
+                e.push(' ');
+                e.push_str(&note);
+            }
+            return Err(e);
+        }
+        outcome.warnings.extend(notes);
+    } else if let Some(e) = err_out {
+        return Err(e);
+    }
     Ok(outcome)
 }
 
@@ -695,54 +957,108 @@ pub fn execute_with(
     audit: Option<&AuditLogger>,
     allow_no_backup: bool,
 ) -> Result<VaultOutcome> {
-    let _lock = operation_lock(p)?;
-    let legacy = legacy_count(p)? > 0;
-    let planned = if mode == Mode::Encrypt { dirs } else { &[] };
-    let mut validated = Vec::<PathBuf>::new();
-    for dir in planned {
-        let path = validate(p, dir, true)?;
-        if validated
-            .iter()
-            .any(|d| path.starts_with(d) || d.starts_with(&path))
+    execute_inner(p, mode, dirs, pass, audit, allow_no_backup, None)
+}
+
+/// Unlock only the encrypted folders in `only` (one item from the Vault
+/// page); the others stay locked.
+pub fn unlock_only(
+    p: &AppPaths,
+    only: &[PathBuf],
+    pass: Zeroizing<String>,
+    audit: Option<&AuditLogger>,
+) -> Result<VaultOutcome> {
+    execute_inner(p, Mode::Decrypt, &[], pass, audit, false, Some(only))
+}
+
+fn opened_note(only: Option<&[PathBuf]>, how: &str) -> String {
+    match only {
+        None => format!("Vault mounts opened{how}"),
+        Some(dirs) => {
+            let names: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
+            format!("Vault mounts opened{how}: {}", names.join(", "))
+        }
+    }
+}
+
+fn execute_inner(
+    p: &AppPaths,
+    mode: Mode,
+    dirs: &[PathBuf],
+    pass: Zeroizing<String>,
+    audit: Option<&AuditLogger>,
+    allow_no_backup: bool,
+    only: Option<&[PathBuf]>,
+) -> Result<VaultOutcome> {
+    let (mut outcome, rebind) = {
+        let _lock = operation_lock(p)?;
+        let legacy = legacy_count(p)? > 0;
+        let planned = if mode == Mode::Encrypt { dirs } else { &[] };
+        let mut validated = Vec::<PathBuf>::new();
+        for dir in planned {
+            let path = validate(p, dir, true)?;
+            if validated
+                .iter()
+                .any(|d| path.starts_with(d) || d.starts_with(&path))
+            {
+                return Err("Overlapping directory selections.".into());
+            }
+            validated.push(path);
+        }
+        if (mode.decrypting() || planned.iter().any(|dir| !managed(p, dir)))
+            && (pass.is_empty()
+                || pass.len() > 1023
+                || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)))
         {
-            return Err("Overlapping directory selections.".into());
+            return Err("Enter a single-line passphrase of up to 1023 bytes.".into());
         }
-        validated.push(path);
-    }
-    if (mode.decrypting() || planned.iter().any(|dir| !managed(p, dir)))
-        && (pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)))
-    {
-        return Err("Enter a single-line passphrase of up to 1023 bytes.".into());
-    }
-    let mut outcome = VaultOutcome::default();
-    if legacy {
-        if !mode.decrypting() {
-            return Err("Unlock the legacy vault before continuing.".into());
+        let mut outcome = VaultOutcome::default();
+        if legacy {
+            if !mode.decrypting() {
+                return Err("Unlock the legacy vault before continuing.".into());
+            }
+            decrypt(p, &pass)?;
+            outcome.warnings.push(
+                "Legacy folders restored. Select Protect and lock to import them into gocryptfs."
+                    .into(),
+            );
+            outcome.decrypted = true;
+            audit_best_effort(
+                audit,
+                &mut outcome,
+                "LEGACY_RECOVERED",
+                "Legacy folders restored",
+            );
+            return Ok(outcome);
         }
-        decrypt(p, &pass)?;
-        outcome.warnings.push(
-            "Legacy folders restored. Select Protect and lock to import them into gocryptfs."
-                .into(),
-        );
-        outcome.decrypted = true;
-        audit_best_effort(
-            audit,
-            &mut outcome,
-            "LEGACY_RECOVERED",
-            "Legacy folders restored",
-        );
-        return Ok(outcome);
-    }
-    if mode.decrypting() {
-        overlay::unlock(p, &pass)?;
-        // The password worked: face unlock may be tried again.
-        face::reset_failures(p);
-        outcome.decrypted = true;
-        audit_best_effort(audit, &mut outcome, "VAULT_UNLOCKED", "Vault mounts opened");
-    } else {
-        outcome.warnings = overlay::lock(p, planned, &pass, allow_no_backup)?;
-        outcome.encrypted = true;
-        audit_best_effort(audit, &mut outcome, "VAULT_LOCKED", "Vault mounts closed");
+        let mut rebind = false;
+        if mode.decrypting() {
+            overlay::unlock(p, &pass, only)?;
+            // The password worked: face unlock may be tried again.
+            face::reset_failures(p);
+            outcome.decrypted = true;
+            audit_best_effort(
+                audit,
+                &mut outcome,
+                "VAULT_UNLOCKED",
+                &opened_note(only, ""),
+            );
+        } else {
+            let mut before = overlay::registered(p)?;
+            before.sort();
+            outcome.warnings = overlay::lock(p, planned, &pass, allow_no_backup)?;
+            let mut after = overlay::registered(p)?;
+            after.sort();
+            rebind = !before.is_empty() && after != before;
+            outcome.encrypted = true;
+            audit_best_effort(audit, &mut outcome, "VAULT_LOCKED", "Vault mounts closed");
+        }
+        (outcome, rebind)
+    };
+    if rebind {
+        outcome
+            .warnings
+            .extend(update_unlock_methods_after_folder_change(p, &pass));
     }
     Ok(outcome)
 }

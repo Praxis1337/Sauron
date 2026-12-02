@@ -73,6 +73,33 @@ impl Drop for UnitTempDir {
 }
 
 #[test]
+fn update_channel_migrates_to_stable_and_preserves_later_opt_ins() {
+    use crate::updates::Channel;
+    let tmp = UnitTempDir::new("channel");
+    let paths = AppPaths::from_home(tmp.path.clone());
+    assert_eq!(
+        Config::load(&paths).unwrap().update_channel,
+        Channel::Stable
+    );
+    fs::create_dir_all(&paths.config_dir).unwrap();
+    for version in ["", "settings_version=1", "settings_version=2"] {
+        let old = format!("[Settings]\nupdate_channel=dev\n{version}\ntheme=light\n");
+        fs::write(&paths.settings_file, old).unwrap();
+        let (mut cfg, _) = Config::load_with_fallback(&paths).unwrap();
+        assert_eq!(cfg.update_channel, Channel::Stable);
+        assert_eq!(cfg.theme, ThemeMode::Light);
+        cfg.save_atomic(&paths).unwrap();
+        assert_eq!(
+            Config::load(&paths).unwrap().update_channel,
+            Channel::Stable
+        );
+        cfg.update_channel = Channel::Dev;
+        cfg.save_atomic(&paths).unwrap();
+        assert_eq!(Config::load(&paths).unwrap().update_channel, Channel::Dev);
+    }
+}
+
+#[test]
 fn unit_accent_saves_and_loads() {
     let tmp = UnitTempDir::new("accent");
     let paths = AppPaths::from_home(tmp.path.clone());
@@ -119,7 +146,6 @@ encrypt_dirs=/home/example/Documents/very_secret_files_pls;
     assert_eq!(cfg.preset, SecurityPreset::Strict);
     assert!(cfg.watch_vnc);
     assert!(cfg.watch_ssh);
-    assert!(cfg.watch_rdp);
     assert!(cfg.auto_alert_modal);
     assert_eq!(
         cfg.encrypt_dirs,
@@ -131,21 +157,22 @@ encrypt_dirs=/home/example/Documents/very_secret_files_pls;
 
 #[test]
 fn unit_preset_plus_explicit_toggle_diverges_to_custom() {
-    let raw = b"[Settings]\nsettings_version=2\npreset=strict\nwatch_rdp=false\n";
+    let raw = b"[Settings]\nsettings_version=2\npreset=strict\nwatch_tools=false\n";
     let cfg = Config::parse_ini_bytes(raw).unwrap();
     assert!(cfg.watch_vnc);
     assert!(cfg.watch_ssh);
-    assert!(!cfg.watch_rdp);
+    assert!(!cfg.watch_tools);
     assert!(cfg.auto_alert_modal);
     assert_eq!(cfg.preset, SecurityPreset::Custom);
 }
 
 #[test]
 fn unit_older_files_get_ssh_and_rdp_from_their_preset() {
-    // Saved by an earlier version, when Normal left SSH and RDP off.
+    // Saved by an earlier version, when Normal left SSH off (and RDP,
+    // whose switch is gone: its old line is ignored).
     let old = b"[Settings]\npreset=normal\nwatch_vnc=true\nwatch_ssh=false\nwatch_rdp=false\n";
     let cfg = Config::parse_ini_bytes(old).unwrap();
-    assert!(cfg.watch_ssh && cfg.watch_rdp);
+    assert!(cfg.watch_ssh);
     assert_eq!(cfg.preset, SecurityPreset::Normal);
     // A Custom choice is kept as it was.
     let custom = b"[Settings]\npreset=custom\nwatch_ssh=false\n";
@@ -295,9 +322,11 @@ fn unit_week_start_defaults_monday_and_roundtrips() {
 fn unit_ignore_rules_cidr_matching_and_roundtrip() {
     let mut cfg = Config::default();
     assert!(cfg.allow_crc_telemetry);
+    assert!(cfg.allow_bocal);
     assert!(cfg.ignored_hosts.is_empty());
 
     cfg.allow_crc_telemetry = false;
+    cfg.allow_bocal = false;
     cfg.ignored_hosts
         .insert("10.23.1.3".into(), "School SSH".into());
     cfg.ignored_hosts
@@ -319,6 +348,7 @@ fn unit_ignore_rules_cidr_matching_and_roundtrip() {
     let saved = cfg.serialize_ini_bytes().unwrap();
     let loaded = Config::parse_ini_bytes(&saved).unwrap();
     assert!(!loaded.allow_crc_telemetry);
+    assert!(!loaded.allow_bocal);
     assert_eq!(loaded.ignored_hosts, cfg.ignored_hosts);
     assert_eq!(loaded.preset, SecurityPreset::Relaxed);
 
@@ -358,4 +388,29 @@ fn old_beta_completion_replays_until_current_revision_is_saved() {
     let next = Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap()).unwrap();
     assert_eq!(next.beta_intro_revision, BETA_INTRO_REVISION);
     assert!(next.notice_accepted);
+}
+
+#[test]
+fn unit_eye_comfort_settings_default_clamp_and_roundtrip() {
+    let mut cfg = Config::default();
+    assert!(!cfg.eye_comfort.dim_enabled);
+    assert_eq!(cfg.eye_comfort.interval_mins, 20);
+
+    cfg.eye_comfort.dim_enabled = true;
+    cfg.eye_comfort.dim_level = 45;
+    cfg.eye_comfort.tint = crate::eye_comfort::EyeTint::CoolBlue;
+    cfg.eye_comfort.tint_strength = 60;
+    cfg.eye_comfort.reminder_enabled = true;
+    cfg.eye_comfort.interval_mins = 30;
+
+    let saved = cfg.serialize_ini_bytes().unwrap();
+    let loaded = Config::parse_ini_bytes(&saved).unwrap();
+    assert_eq!(loaded.eye_comfort, cfg.eye_comfort);
+
+    // Out-of-range values clamp cleanly.
+    let raw = b"[Settings]\neye_dim_level=250\neye_tint_strength=200\neye_interval_mins=99\n";
+    let clamped = Config::parse_ini_bytes(raw).unwrap();
+    assert_eq!(clamped.eye_comfort.dim_level, 100);
+    assert_eq!(clamped.eye_comfort.tint_strength, 100);
+    assert_eq!(clamped.eye_comfort.interval_mins, 40);
 }

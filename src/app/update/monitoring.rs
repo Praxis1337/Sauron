@@ -11,6 +11,36 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Extract the remote IP following `" from "` in a session or login line, if any.
+fn remote_ip_in(text: &str) -> Option<std::net::IpAddr> {
+    let (_, rest) = text.split_once(" from ")?;
+    let host = rest.split([',', ' ', ')', ';']).next()?.trim();
+    host.parse::<std::net::IpAddr>().ok()
+}
+
+/// True when `text` references an IP ignored by `allow_bocal` or `ignored_hosts`.
+fn ignored_remote_label(c: &sauron::config::Config, text: &str) -> Option<String> {
+    let ip = remote_ip_in(text)?;
+    if c.allow_bocal && sauron::config::Config::is_bocal_ip(ip) {
+        return Some("Bocal (10.23.0.0/16)".into());
+    }
+    c.matching_ignore_label(ip)
+}
+
+/// True for routine Bocal SSH checks or Ubuntu's automatic `sshd` MOTD scripts
+/// (`/etc/update-motd.d`, `landscape-sysinfo`) triggered during Bocal logins.
+fn is_routine_bocal_ssh(activity: &sauron::foreign::Activity) -> bool {
+    if activity.reason != sauron::foreign::Reason::Ssh {
+        return false;
+    }
+    if activity.user == "bocal" {
+        return true;
+    }
+    activity.uid == 0
+        && (activity.command.contains("/etc/update-motd.d")
+            || activity.command.contains("landscape-sysinfo"))
+}
+
 impl App {
     pub(super) fn handle_monitoring(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
@@ -37,6 +67,13 @@ impl App {
                     let mut notifications = Vec::new();
                     let mut windows = Vec::new();
                     for id in fresh {
+                        if let Some(reason) = ignored_remote_label(&self.c, &id) {
+                            self.log_silent(
+                                "ignored_remote_session",
+                                &format!("[ignored: {reason}] {id}"),
+                            );
+                            continue;
+                        }
                         if self.already_reported(&id) {
                             continue;
                         }
@@ -61,6 +98,13 @@ impl App {
                 }
                 // Keep the full command in audit.log (0600) and detailed log; alert gets the readable summary.
                 let record = activity.record();
+                if self.c.allow_bocal && is_routine_bocal_ssh(&activity) {
+                    self.log_silent(
+                        "ignored_foreign_activity",
+                        &format!("[ignored: Bocal (10.23.0.0/16)] {record}"),
+                    );
+                    return Task::none();
+                }
                 self.log("foreign_activity", &record);
                 // Console (tty) activity goes to the detailed log only: the
                 // status dot turns red, with no alert or activity line.
@@ -85,6 +129,13 @@ impl App {
                     return Task::none();
                 }
                 let words = login.describe(&self.user_name);
+                if let Some(reason) = ignored_remote_label(&self.c, &words) {
+                    self.log_silent(
+                        "ignored_remote_login",
+                        &format!("[ignored: {reason}] {words}"),
+                    );
+                    return Task::none();
+                }
                 self.log("remote_login", &words);
                 if self.already_reported(&words) {
                     return Task::none();
@@ -179,7 +230,7 @@ impl App {
                         self.set_halo(kind, purpose);
                     }
                 }
-                if self.ticks.is_multiple_of(4) {
+                if self.ticks.is_multiple_of(2) {
                     self.refresh_vault();
                     // Notice the camera being switched on or off while a face
                     // sheet is open (never while the camera is in use).
@@ -187,6 +238,7 @@ impl App {
                         self.camera_on = vault::face::camera_on();
                     }
                 }
+                self.expire_pass_grace();
                 if self
                     .ui_dirty_at
                     .is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
@@ -204,6 +256,7 @@ impl App {
                     // Watched continuously in the background.
                     self.last_check = Some(Instant::now());
                 }
+                return self.tick_eye_break();
             }
             Msg::Network {
                 previous,
@@ -465,7 +518,7 @@ impl App {
             }
             Msg::AlertClosed(result) => {
                 // The alert on show, then those sent to wait behind it.
-                let mut held: Vec<Modal> = self
+                let held: Vec<Modal> = self
                     .alert
                     .take()
                     .into_iter()
@@ -473,11 +526,19 @@ impl App {
                     .collect();
                 let mut commands = Vec::new();
                 match result {
-                    Ok((choice, seen)) => {
-                        // Any the window closed before reaching wait their turn again.
-                        let unseen = held.split_off(seen.min(held.len()));
-                        for m in unseen.into_iter().rev() {
-                            self.pending.push_front(m);
+                    Ok((choice, done)) => {
+                        // Any the window closed without dealing with wait
+                        // their turn again, in the order they came.
+                        if let Some(done) = done {
+                            let open: Vec<Modal> = held
+                                .into_iter()
+                                .enumerate()
+                                .filter(|(i, _)| !done.contains(i))
+                                .map(|(_, m)| m)
+                                .collect();
+                            for m in open.into_iter().rev() {
+                                self.pending.push_front(m);
+                            }
                         }
                         if choice == crate::popup::Choice::DismissAll {
                             self.pending.clear();

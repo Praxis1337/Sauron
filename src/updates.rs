@@ -432,9 +432,7 @@ fn fetch_meta(key: &str, release: &mut Release, temp: &Work) {
     }
 }
 
-/// The newest build on `channel`, if it should be offered: newer than this
-/// one, or, after switching to another channel than this build's (dev back
-/// to stable), any build but this one, even an older one.
+/// Offer the selected channel only when its build number exceeds the installed one.
 pub fn check(channel: Channel) -> Result<Option<Release>> {
     if std::env::consts::ARCH != "x86_64" {
         return Err("Updates currently support Linux x86_64.".into());
@@ -452,7 +450,7 @@ pub fn check(channel: Channel) -> Result<Option<Release>> {
         &fs::read_to_string(path).map_err(|e| e.to_string())?,
         channel,
     )?;
-    if !offered(release.build, current, channel == built_channel()) {
+    if !offered(release.build, current) {
         return Ok(None);
     }
     // Only offer releases whose signature checks out.
@@ -461,14 +459,8 @@ pub fn check(channel: Channel) -> Result<Option<Release>> {
     Ok(Some(release))
 }
 
-/// Whether build `latest` is offered to a copy at build `current`: only a
-/// newer one on its own channel; any other one after a channel switch.
-fn offered(latest: u64, current: u64, own_channel: bool) -> bool {
-    if own_channel {
-        latest > current
-    } else {
-        latest != current
-    }
+fn offered(latest: u64, current: u64) -> bool {
+    latest > current
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -526,6 +518,24 @@ fn unpack(archive: &Path, destination: &Path) -> Result<()> {
     output.sync_all().map_err(|e| e.to_string())
 }
 
+/// Rename pre-rename `beaucold` / `screenguard` binaries to `sauron` in the
+/// same folder on update, unless a `sauron` entry already exists there.
+fn install_destination(target: &Path) -> PathBuf {
+    let legacy = matches!(
+        target.file_name().and_then(|n| n.to_str()),
+        Some("beaucold" | "screenguard")
+    );
+    if legacy {
+        let renamed = target.with_file_name(MEMBER);
+        let missing =
+            fs::symlink_metadata(&renamed).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if missing {
+            return renamed;
+        }
+    }
+    target.to_path_buf()
+}
+
 fn replace_and_start(target: &Path, staged: &Path, running: &fs::Metadata) -> Result<()> {
     use std::os::unix::io::AsRawFd;
     let parent = target.parent().ok_or("Missing installation directory")?;
@@ -558,11 +568,15 @@ fn replace_and_start(target: &Path, staged: &Path, running: &fs::Metadata) -> Re
     {
         return Err("The downloaded Sauron executable failed its startup check.".into());
     }
+    let destination = install_destination(target);
+    let migrating = destination.as_path() != target;
     let backup = staged.with_file_name("previous");
-    fs::hard_link(target, &backup).map_err(|e| e.to_string())?;
-    fs::rename(staged, target).map_err(|e| e.to_string())?;
+    if !migrating {
+        fs::hard_link(target, &backup).map_err(|e| e.to_string())?;
+    }
+    fs::rename(staged, &destination).map_err(|e| e.to_string())?;
     if let Err(error) = while_busy(|| {
-        Command::new(target)
+        Command::new(&destination)
             .arg("--settings")
             .env_remove("SAURON_LOGIN")
             .env_remove("SCREENGUARD_LOGIN")
@@ -570,11 +584,18 @@ fn replace_and_start(target: &Path, staged: &Path, running: &fs::Metadata) -> Re
             .env("SAURON_RESTART", "1")
             .spawn()
     }) {
+        if migrating {
+            let _ = fs::remove_file(&destination);
+            return Err(format!("Restart failed: {error}"));
+        }
         fs::rename(&backup, target)
             .map_err(|e| format!("Restart failed ({error}); restore failed ({e})"))?;
         return Err(format!(
             "Restart failed. Previous executable restored: {error}"
         ));
+    }
+    if migrating {
+        let _ = fs::remove_file(target);
     }
     Ok(())
 }
@@ -611,7 +632,9 @@ pub fn install_and_restart_with(
 ) -> Result<()> {
     use std::sync::atomic::Ordering::Relaxed;
     stage.store(DOWNLOADING, Relaxed);
-    released_build()?;
+    if !offered(release.build, released_build()?) {
+        return Err("The selected build is already installed or older.".into());
+    }
     let target = std::env::current_exe().map_err(|e| e.to_string())?;
     let running = fs::metadata("/proc/self/exe").map_err(|e| e.to_string())?;
     let parent = target.parent().ok_or("Missing installation directory")?;
@@ -643,14 +666,14 @@ mod tests {
     #[test]
     fn replacement_launches_new_copy_and_failed_probe_preserves_old_copy() {
         let temp = work(&std::env::temp_dir()).unwrap();
-        let target = temp.0.join("screenguard");
+        let target = temp.0.join("sauron");
         fs::copy("/bin/true", &target).unwrap();
         let original = fs::metadata(&target).unwrap();
         let next = temp.0.join("next");
         fs::copy("/bin/false", &next).unwrap();
         assert!(replace_and_start(&target, &next, &original).is_err());
         assert_eq!(fs::metadata(&target).unwrap().ino(), original.ino());
-        fs::write(&next, b"#!/bin/sh\ncase $1 in --version) echo screenguard test;; --settings) touch \"$0.started\";; esac\n").unwrap();
+        fs::write(&next, b"#!/bin/sh\ncase $1 in --version) echo sauron test;; --settings) touch \"$0.started\";; esac\n").unwrap();
         replace_and_start(&target, &next, &original).unwrap();
         let marker = target.with_extension("started");
         for _ in 0..100 {
@@ -661,6 +684,38 @@ mod tests {
         }
         assert!(marker.exists());
         assert_ne!(fs::metadata(&target).unwrap().ino(), original.ino());
+    }
+
+    #[test]
+    fn legacy_binary_migrates_to_sauron_on_update() {
+        let temp = work(&std::env::temp_dir()).unwrap();
+        let target = temp.0.join("beaucold");
+        let renamed = temp.0.join("sauron");
+        fs::copy("/bin/true", &target).unwrap();
+        let original = fs::metadata(&target).unwrap();
+        let next = temp.0.join("next");
+        let script = concat!(
+            "#!/bin/sh\n",
+            "case $1 in --version) echo sauron test;; ",
+            "--settings) touch \"$0.started\";; esac\n",
+        );
+        fs::write(&next, script).unwrap();
+        fs::set_permissions(&next, fs::Permissions::from_mode(0o700)).unwrap();
+        replace_and_start(&target, &next, &original).unwrap();
+        let marker = renamed.with_extension("started");
+        for _ in 0..100 {
+            if marker.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(marker.exists());
+        assert!(renamed.is_file());
+        assert!(!target.exists());
+        // If `sauron` already exists beside a legacy binary, keep it untouched.
+        let other = temp.0.join("screenguard");
+        fs::copy("/bin/true", &other).unwrap();
+        assert_eq!(install_destination(&other), other);
     }
 
     /// Checks real publish-workflow output with the updater's own code:
@@ -862,13 +917,10 @@ mod tests {
     }
 
     #[test]
-    fn newer_builds_are_offered_and_older_ones_only_after_a_channel_switch() {
-        assert!(offered(10, 9, true));
-        assert!(!offered(9, 9, true));
-        assert!(!offered(8, 9, true));
-        // Switched from dev back to stable: the stable build is older.
-        assert!(offered(8, 9, false));
-        assert!(!offered(9, 9, false));
+    fn updates_require_a_higher_build_number() {
+        assert!(offered(10, 9));
+        assert!(!offered(9, 9));
+        assert!(!offered(8, 9));
     }
 
     #[test]

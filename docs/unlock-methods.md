@@ -2,7 +2,7 @@
 
 > Back to [Documentation Index](README.md) · See also [Encrypted Vault](encrypted-vault.md)
 
-Every encrypted folder can always be unlocked with your vault password. Sauron also supports two passwordless unlock methods with different security boundaries:
+Every encrypted folder can always be unlocked with your vault password. Every method unlocks either **one item** (when started from that item in the Vault inspector, from a browser's app-menu entry, or from Share) or **everything** (Unlock all, the startup prompt). Sauron also supports two passwordless unlock methods with different security boundaries:
 
 1. **Phone Passkey Unlock (Recommended)** — Your folder password is encrypted under a key that **only your phone can release** after biometric/screen-lock approval. Nothing on the workstation can decrypt it without your phone.
 2. **Face Unlock (Legacy / Not Recommended)** — Runs an in-process Rust ONNX pipeline over an infrared camera and unlocks a password stored in the desktop Secret Service keyring.
@@ -18,6 +18,7 @@ Every encrypted folder can always be unlocked with your vault password. Sauron a
   - On approval, the phone's PRF extension returns a deterministic 32-byte secret for Sauron's random salt.
   - Sauron derives an encryption key via `HKDF-SHA256(phone_secret, salt)` and encrypts the vault password with **AES-256-GCM**, saving the record to `phone-key` inside the private vault folder.
   - The record is bound to the enrolled folders' key files (`gocryptfs.conf`), so changing the vault password automatically invalidates older phone records.
+  - Adding or removing an encrypted folder changes that set too. The phone's secret is needed to re-bind the record, so Sauron removes the pairing instead and says "Folder set changed: pair your phone again in Settings"; the phone button disappears until you pair again.
 - **Unlock & autofill** ([`src/app/update/phone.rs`](../src/app/update/phone.rs), [`src/app/view/phone_setup.rs`](../src/app/view/phone_setup.rs)): Works anywhere Sauron asks for the vault password (unlocking folders, opening browsers, viewing the detailed log, or filling the current password when changing it).
 
 ---
@@ -36,9 +37,12 @@ Face unlock runs completely in-process in Rust (no Python or OpenCV runtime depe
    - [`src/face/yunet.rs`](../src/face/yunet.rs) — YuNet ONNX face & landmark detection via `tract-onnx`.
    - [`src/face/sface.rs`](../src/face/sface.rs) — Landmark alignment crop (`112×112`) and SFace embedding extraction + cosine similarity matching.
    - [`src/face/npy.rs`](../src/face/npy.rs) — NumPy `.npy` reader/writer for backward compatibility with earlier face profiles.
-4. **Keyring storage** ([`src/face/keyring.rs`](../src/face/keyring.rs), [`src/face/gnome_keyring.rs`](../src/face/gnome_keyring.rs), [`src/face/session.rs`](../src/face/session.rs)):
+4. **Keyring storage & legacy migration** ([`src/face/keyring.rs`](../src/face/keyring.rs), [`src/face/gnome_keyring.rs`](../src/face/gnome_keyring.rs), [`src/face/session.rs`](../src/face/session.rs), [`src/vault/face.rs`](../src/vault/face.rs)):
    - Stores both the face profile and saved vault password in Secret Service / Sauron's own locked GNOME Keyring (using 1024-bit DH + HKDF-SHA256 + AES-128-CBC over D-Bus).
-   - Binds the stored password to the face profile hash (`src/vault/face.rs`) and enforces a shared failure limit across unlock/verification attempts.
+   - Automatically migrates legacy `beaucold/vault` and `screenguard/vault` keyring items (both `face-profile` and `face-unlock`) into `sauron/vault` after folder/brand renames so existing enrollments continue working seamlessly.
+   - Binds the stored password to the face profile hash and the encrypted folders' key files (`src/vault/face.rs`) and enforces a shared failure limit across unlock/verification attempts.
+   - When folders are added or removed with a password that matches the saved one, the binding is updated automatically (`rebind_if_saved`), so face unlock keeps working. A different password never overwrites the saved entry.
+   - Changing the vault password forgets the saved password (`forget_after_password_change`); the face profile stays enrolled, and face unlock is enabled again with the new password.
 
 ---
 

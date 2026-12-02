@@ -17,7 +17,7 @@ pub enum Switch {
     Ssh,
     GitHubSsh,
     CrcTelemetry,
-    Rdp,
+    Bocal,
     Tools,
     Processes,
     Alerts,
@@ -42,9 +42,26 @@ pub enum Msg {
     QuickPhone,
     /// Lock every open folder (or open setup if new folders need a password).
     LockAll,
+    /// Clear the 3-minute in-memory password grace cache immediately.
+    ClearPassGrace,
     /// Lock a single unlocked item's folder(s) from the Vault inspector.
     LockItem(String, Vec<PathBuf>),
-    ItemLocked(String, Result<(), String>),
+    /// Look again at who uses an item that couldn't be locked (the "in use"
+    /// sheet): locks it once nothing does.
+    LockBusyCheck,
+    /// Hide the Vault page's banner.
+    DismissBanner,
+    /// Unlock only this item's folder(s) from the Vault inspector, this way.
+    UnlockItem(String, Vec<PathBuf>, UnlockHow),
+    /// Remove encryption from only this item's folder(s) (locked or unlocked).
+    UnprotectItem(String, Vec<PathBuf>),
+    /// Open the picker to choose specific browsers or folders to unprotect.
+    RemoveSelectPrompt,
+    /// Toggle an item inside the selective encryption-removal picker.
+    RemoveSelectToggle(VaultPick, bool),
+    /// Continue from the selective picker to the password confirmation sheet.
+    RemoveSelectConfirm,
+    ItemLocked(String, Vec<PathBuf>, Result<(), String>),
     /// Open an unlocked folder in the desktop file manager.
     OpenFolder(PathBuf),
     /// Open an external web link in the default browser.
@@ -84,7 +101,7 @@ pub enum Msg {
     DeleteBackup(PathBuf),
     BackupDeleted(Result<String, String>),
     BackupOpened(Result<(), String>),
-    EncryptionRemoved(PathBuf, Result<String, String>),
+    EncryptionRemoved(Vec<PathBuf>, Result<String, String>),
     Background,
     /// Another launch of Sauron asked this copy to show its window.
     ShowWindow,
@@ -98,13 +115,18 @@ pub enum Msg {
     SaveIgnoreRule,
     DropIgnoreRule(String),
     CheckUpdates,
+    AskDevBuilds,
     /// Open the software update pop-up.
     ShowUpdates,
     /// Background check: on startup and every 30 minutes. Stays quiet unless
     /// a new release is found.
     AutoCheckUpdates,
     /// Result of a check; `true` when it ran in the background.
-    UpdatesChecked(bool, Result<Option<sauron::updates::Release>, String>),
+    UpdatesChecked(
+        bool,
+        sauron::updates::Channel,
+        Result<Option<sauron::updates::Release>, String>,
+    ),
     /// Close the update popup without installing.
     UpdateLater,
     DownloadUpdate,
@@ -150,10 +172,6 @@ pub enum Msg {
     SetTheme(ThemeMode),
     /// Leave the welcome screen.
     WelcomeDone,
-    /// Open (`true`) or close the drawer that asks before leaving Dev builds.
-    ChannelAsk(bool),
-    /// Confirmed in that drawer: switch to the stable channel.
-    ChannelConfirmStable,
     /// The beta intro's next and previous steps.
     WelcomeNext,
     WelcomeBack,
@@ -197,8 +215,9 @@ pub enum Msg {
     },
     /// The alert window closed: whether to show the activity feed, or why it
     /// could not open.
-    /// What was chosen, and how many of the alerts in the window were seen.
-    AlertClosed(Result<(crate::popup::Choice, usize), String>),
+    /// What was chosen, and which alerts in the window (by the order they
+    /// were sent) were dealt with; `None` means all of them.
+    AlertClosed(Result<(crate::popup::Choice, Option<Vec<usize>>), String>),
     /// Open the unlock sheet and start the face check straight away.
     QuickFace,
     /// Open the guided face unlock setup.
@@ -322,6 +341,8 @@ pub enum Msg {
     LogTimeSetWeekStart(u8),
     /// Switch the Today timeline between the session view and the full day.
     LogTimeTimelineView(TimelineView),
+    /// Select a past day in `THIS WEEK` (`Some(1..=6)` = `days_ago`, `None` = Today).
+    LogTimeSelectDay(Option<u8>),
     /// The mouse entered (`Some`) or left (`None`) a bar of the week chart.
     LogTimeHoverBar(Option<usize>),
     /// The mouse entered (`Some`) or left (`None`) one of the three stat cards.
@@ -338,6 +359,20 @@ pub enum Msg {
     ShowDiscord,
     /// Copy the PRAXIS Club Discord invite link to the clipboard.
     CopyDiscordLink,
+    /// Eyes Comfort: toggle dimming coat, adjust dimming/tint, and 20-20-20 reminder.
+    EyeDimToggle(bool),
+    EyeDimLevel(u8),
+    EyeTint(sauron::eye_comfort::EyeTint),
+    EyeTintStrength(u8),
+    EyeReminderToggle(bool),
+    EyeInterval(u16),
+    EyePostpone(u16),
+    EyeResetTimer,
+    EyeTakeBreakNow,
+    EyeBreakClosed(Result<crate::eye_popup::EyeBreakChoice, String>),
+    /// The note shown 30 seconds before a break closed.
+    EyeWarningClosed(Result<crate::eye_popup::WarningChoice, String>),
+    EyeShowInfo,
 }
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -425,7 +460,7 @@ pub(super) enum LogTimeStep {
 }
 
 /// Selected item in the Vault split inspector.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum VaultPick {
     Browser(&'static str),
     Folder(PathBuf),
@@ -478,7 +513,13 @@ pub(super) enum Modal {
     PhoneSetup(PhoneStep),
     /// Stop phone unlock.
     PhoneForget,
-    RemoveEncryption(PathBuf),
+    /// Pick specific protected browsers/folders to remove encryption from.
+    RemoveSelect,
+    /// Confirm removing encryption from a specific item (or selected items).
+    RemoveEncryption(String, Vec<PathBuf>),
+    /// An item couldn't be locked because programs use it: who, and an
+    /// offer to close them and lock.
+    LockBusy(String, Vec<PathBuf>),
     /// Deleting the unencrypted copy of a folder kept from setup.
     DeleteBackup(PathBuf),
     /// Deleting what appeared inside a locked folder, and how many items.
@@ -515,6 +556,28 @@ pub(super) enum Modal {
     Discord,
     /// First-time Log time setup popup (how it works, limitations, week start).
     LogTimeSetup(LogTimeStep),
+    /// "How it works" explanation for the 20-20-20 rule and non-gamma dimming.
+    EyeRuleInfo,
+}
+
+/// The Vault page's banner: what a lock (or other vault action) did.
+#[derive(Clone)]
+pub(super) struct Banner {
+    pub(super) ok: bool,
+    pub(super) title: String,
+    pub(super) text: String,
+    /// What "Try again" does, for a failure.
+    pub(super) retry: Option<Msg>,
+    pub(super) at: std::time::Instant,
+}
+
+impl Banner {
+    /// A success fades after this long; a failure stays until dismissed.
+    pub(super) const FADE: std::time::Duration = std::time::Duration::from_secs(5);
+
+    pub(super) fn visible(&self) -> bool {
+        !self.ok || self.at.elapsed() < Self::FADE
+    }
 }
 
 /// How often an area raised an alert today, and when it last did.

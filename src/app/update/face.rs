@@ -89,10 +89,14 @@ impl App {
                 self.set_halo(halo::Kind::Looking, FaceCheck::Unlock);
                 let paths = self.p.clone();
                 let audit = self.audit.clone();
+                let only = self
+                    .unlock_only
+                    .as_ref()
+                    .map(|(_, folders)| folders.clone());
                 return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            vault::face::unlock(&paths, Some(&audit))
+                            vault::face::unlock(&paths, Some(&audit), only.as_deref())
                         })
                         .await
                         .map_err(|e| e.to_string())?

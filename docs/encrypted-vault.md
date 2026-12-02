@@ -4,6 +4,8 @@
 
 Sauron encrypts user-selected folders **in place** using `gocryptfs` in forward mode. A folder like `~/Private` remains at its usual path: when locked it is an empty mount point (with ciphertext safely stored under `~/.local/share/sauron/vault/sg-<sha256>`), and when unlocked `gocryptfs` mounts the plaintext FUSE view at the original path.
 
+Every folder has its own cipher directory, and every **item** (a folder, or a browser with all of its profile folders) is locked, unlocked, added and removed **on its own**: the rest of the vault stays exactly as it is. All items share one vault password.
+
 ---
 
 ## 1. How Enrollment & Import Work
@@ -18,27 +20,70 @@ Sauron encrypts user-selected folders **in place** using `gocryptfs` in forward 
    - Passes the vault password over a pipe (`-passfile /dev/stdin`) — never on the command line.
    - Copies files into a private mounted view via `rsync`, syncs, remounts, and verifies checksums and metadata.
    - Atomically swaps (`renameat2` `RENAME_EXCHANGE`) the original directory with an empty mount-point directory so the original inode and data stay intact in the backup directory until reviewed or deleted.
-4. **Deleted-folder healing** ([`src/vault/overlay/mod.rs`](../src/vault/overlay/mod.rs)): Because a locked folder looks empty, accidental deletion doesn't lose data (ciphertext lives in vault storage). `heal_missing` recreates any deleted mount-point folder (and missing parents) automatically at startup and during periodic ticks.
+4. **Programs with files open are refused** ([`src/vault/overlay/sync.rs`](../src/vault/overlay/sync.rs), `in_use_error`): whatever the backup plan, a folder is only imported while no program has files open in it. A program still writing would otherwise lose what it wrote after the copy, when the original is swapped out and removed.
+5. **Interrupted imports resume, never restart empty**: if a move to the local disk stops after the folder was emptied, its files are in the recorded backup (`.move-sg-<hash>` journal). Adding the folder again resumes that move from the backup; it is never enrolled as a new, empty folder. `finish_import` likewise never marks a folder imported while its original files are still sitting in it (same inode as `source-id`, not empty): it stops and says where they are.
+6. **Deleted-folder healing** ([`src/vault/overlay/mod.rs`](../src/vault/overlay/mod.rs)): Because a locked folder looks empty, accidental deletion doesn't lose data (ciphertext lives in vault storage). `heal_missing` recreates any deleted mount-point folder (and missing parents) automatically at startup and during periodic ticks.
 
 ---
 
-## 2. Mount, Unmount & Process Safety
+## 2. Per-Item Lock, Unlock & Add
+
+### Unlocking one item
+- In the Vault inspector, a locked item's **Unlock <item> with phone**, **Use face** and **Use password** open **only that item** (`vault::unlock_only`, `overlay::unlock(p, pass, Some(folders))`). The password sheet says "Unlock <item>" and that the other items stay locked. Every folder asked for must be registered, or nothing is tried.
+- **Unlock all** (next to **Lock all** in the Vault header) opens everything, as does the unlock prompt at startup.
+- The app remembers the item being unlocked (`App.unlock_only`) only while its own unlock runs: any other sheet opened over it, a finished unlock, or a failed quick unlock forgets it, so the next unlock from anywhere is a normal one.
+- **Opening a locked browser** from the app menu (`--browser <id>`) unlocks **only that browser's folders**, then starts it; closing it locks it again. **Share** unlocks only its encrypted save folder. A browser waiting to open launches only once its own folders are open.
+- If an item's folders fail to mount part way, the ones just opened are closed again.
+
+### Locking
+- **Lock <item>** in the inspector and a browser closing (`lock_folder`) lock one item; **Lock all** locks everything. Locking an item that is already locked is fine and leaves it locked.
+- While a browser's folder locks after it closes, Sauron is busy: reopening the browser waits instead of racing the cache cleanup.
+- Locking or removing an item is refused while a Share transfer (incoming or outgoing) uses its folder.
+
+### Adding folders beside the others
+- When folders are already encrypted, the setup guide and **Encrypt folder…** go through `vault::add_folders`: the password is first checked against every encrypted folder (without mounting), then only the new folders are encrypted and opened. Open items stay open (a running browser is never relocked) and locked ones stay locked.
+- Locked items don't block adding folders; only an old-style (pre-gocryptfs) vault does, until it is unlocked and moved over.
+- If adding fails part way, a folder left closed is guarded again (`reguard_locked`), and whatever did get encrypted is added to the folder list.
+
+---
+
+## 3. Mount, Unmount & Process Safety
 
 - **Unlocking** ([`src/vault/overlay/mount.rs`](../src/vault/overlay/mount.rs)): Mounts each registered cipher directory at its original path using `gocryptfs` tagged with `sg-<hash>` so Sauron can uniquely identify its own mounts in `/proc/self/mountinfo`.
 - **Locking** ([`src/vault/overlay/mount.rs`](../src/vault/overlay/mount.rs)): Performs a clean FUSE unmount (`fusermount3`/`fusermount`), detects busy folders (`in_use`) and refuses silent data loss if processes still hold files open, and re-applies directory guards (`reguard_locked`).
+- **Crashed mounts**: if a folder's `gocryptfs` dies, its mount stops answering (`ENOTCONN`). `mounted` then looks the folder up by its registered path, so it still counts as open and **Lock** can unmount it; one folder that can't be checked never hides the others (`unlocked_dirs`).
+- **Clear folder…** (`clear_locked_folder`): when files were put in a locked folder, unlocking it stops (`OCCUPIED`) and offers to delete them. It needs the folder password (or the 3-minute session), and refuses unless the folder's import finished (`imported`), no encryption removal is in progress (`restore-record`), and there are no mounts or special files inside (`removable_tree`). Links are deleted, never followed, and the encrypted files are never touched. Afterwards only that folder is unlocked. A 3-minute-session unlock that hits this opens the password sheet, so **Clear folder…** is one click away.
 - **Password rotation** ([`src/vault/overlay/password.rs`](../src/vault/overlay/password.rs)): Rewraps every enrolled directory's `gocryptfs.conf` master key using `gocryptfs -passwd` via staged copies (`rewrap_copy` + `finish_password_change`) so partial failures are recoverable.
+- **3-minute in-memory password grace period** ([`src/app/mod.rs`](../src/app/mod.rs), [`src/app/helpers.rs`](../src/app/helpers.rs)):
+  - After a typed vault password succeeds, Sauron caches it in RAM (`Zeroizing<String>`) for **3 minutes** so everyday unlocks (Vault folders, protected browsers, Share Vault) don't re-prompt repeatedly during the same session.
+  - **Never persisted** to disk or logs, and protected from core dumps/ptrace via `PR_SET_DUMPABLE = 0`.
+  - **Strictly bypassed for sensitive actions**: Changing the vault password, Face ID setup/settings/forget, Phone unlock pairing/removal, removing folder encryption, removing all encryption, erasing the vault, and deleting unencrypted backups **always** require re-entering the password.
+  - Works per item too: with the session open, unlocking one item opens just that item at once.
+  - **Immediately zeroized** on clicking **Lock all**, locking your workstation screen, 3-minute timeout, password change, vault reset, quitting Sauron, clicking `×` on the live `Session · Mm SSs` pill in the Vault header, or when the remembered password fails.
+  - A failure with no sheet open (a session unlock, say) is shown in the status line.
 
 ---
 
-## 3. Resetting & Removing Encryption
+## 4. Resetting & Removing Encryption
 
-- **Single-folder removal** (`remove_encryption` in [`src/vault/overlay/sync.rs`](../src/vault/overlay/sync.rs)): Checks available space, copies plaintext back to a verified staging directory, atomically exchanges it back into the original path, and removes the cipher store.
+- **Removing encryption from items** (`remove_items` in [`src/vault.rs`](../src/vault.rs), Settings → Encryption → **Remove encryption from items**, or **Remove encryption…** in the inspector): choose the browsers and folders to turn back into normal files. Each is restored (`remove_encryption` in [`src/vault/overlay/sync.rs`](../src/vault/overlay/sync.rs): checks space, copies plaintext back to a verified staging directory, atomically exchanges it into the original path, removes the cipher store); every other item stays as it is, open or locked.
 - **Remove all encryption** ([`src/vault/reset.rs`](../src/vault/reset.rs)): Verifies the password on the first folder, restores every enrolled folder in turn, then clears settings and saved unlock credentials.
 - **Erase vault** ([`src/vault/reset.rs`](../src/vault/reset.rs)): For a forgotten password — requires typing `ERASE`, refuses while any folder is still unlocked, and deletes encrypted storage without touching unencrypted setup backups.
 
 ---
 
-## 4. `gocryptfs` Installer & Version Checks
+## 5. Phone & Face Unlock When the Folder Set Changes
+
+Phone and face unlock are tied to the exact set of encrypted folders (their key files). When folders are added or removed:
+- **Face unlock** is re-bound automatically to the new set, but only when the password just used matches the one it saved (`face::rebind_if_saved`); a wrong password never overwrites it.
+- **Phone unlock** can't be re-bound without the phone, so its pairing is removed and Sauron says "pair your phone again in Settings"; no phone button is shown for a broken pairing.
+- **Changing the vault password** forgets face unlock's saved password (set it up again), as well as the phone pairing.
+
+See [Unlock Methods](unlock-methods.md).
+
+---
+
+## 6. `gocryptfs` Installer & Version Checks
 
 - [`src/vault/installer.rs`](../src/vault/installer.rs) locates `~/.local/share/sauron/bin/gocryptfs` (preferred) or `/usr/bin/gocryptfs`, enforces `MIN_VERSION` (`1.8.0`), and offers one-click installation/updating of the pinned static `gocryptfs` release listed in [`assets/gocryptfs.tsv`](../assets/gocryptfs.tsv) (verified by exact byte size, tarball SHA-256, binary SHA-256, and `--version` output).
 
@@ -48,10 +93,10 @@ Sauron encrypts user-selected folders **in place** using `gocryptfs` in forward 
 
 | File | Responsibility |
 | --- | --- |
-| [`src/vault.rs`](../src/vault.rs) | Top-level vault API (`Mode`, `VaultOutcome`, path validation, legacy archive recovery, orchestration) |
+| [`src/vault.rs`](../src/vault.rs) | Top-level vault API (`Mode`, `VaultOutcome`, path validation, legacy archive recovery, orchestration, `unlock_only`, `add_folders`, `remove_items`) |
 | [`src/vault/overlay/mod.rs`](../src/vault/overlay/mod.rs) | Cipher store paths, registration, retained backup management, `heal_missing` |
-| [`src/vault/overlay/mount.rs`](../src/vault/overlay/mount.rs) | `gocryptfs` mount/unmount, guard permissions, `unlocked_dirs`, `in_use`, `lock_folder` |
-| [`src/vault/overlay/sync.rs`](../src/vault/overlay/sync.rs) | `rsync` copy & verification, `RENAME_EXCHANGE`, `enroll`, `import`, `remove_encryption` |
+| [`src/vault/overlay/mount.rs`](../src/vault/overlay/mount.rs) | `gocryptfs` mount/unmount (all or some folders), guard permissions, `unlocked_dirs`, `in_use`, `lock_folder`, `enroll_and_unlock`, `clear_locked_folder` |
+| [`src/vault/overlay/sync.rs`](../src/vault/overlay/sync.rs) | `rsync` copy & verification, `RENAME_EXCHANGE`, `enroll`, `import` (with in-use refusal and move resume), `finish_import`, `remove_encryption` |
 | [`src/vault/overlay/password.rs`](../src/vault/overlay/password.rs) | Atomic vault password rotation across all enrolled directories |
 | [`src/vault/overlay/tests.rs`](../src/vault/overlay/tests.rs) | Overlay unit tests (exchange, healing, interrupted moves, import verification) |
 | [`src/vault/backup.rs`](../src/vault/backup.rs) | Backup placement policy and local-disk backup tracking |
@@ -61,4 +106,9 @@ Sauron encrypts user-selected folders **in place** using `gocryptfs` in forward 
 | [`src/app/update/vault.rs`](../src/app/update/vault.rs) | GUI state transitions for vault actions, backups, password changes, and reset |
 | [`src/app/view/vault.rs`](../src/app/view/vault.rs) | Vault split view and folder/browser inspector UI |
 | [`assets/gocryptfs.tsv`](../assets/gocryptfs.tsv) | Pinned `gocryptfs` tarball URL, size, and SHA-256 checksum |
-| [`tests/m1_vault.rs`](../tests/m1_vault.rs) | Vault integration & live FUSE round-trip tests |
+| [`tests/integration/m1_vault.rs`](../tests/integration/m1_vault.rs) | Vault integration & live FUSE tests (round trip, per-item unlock and add, crashed mount, Clear folder safety, per-item removal) |
+
+Live tests need gocryptfs and `/dev/fuse` and run in throwaway homes under `/tmp`; they use Sauron's own installed copy of gocryptfs (or `SAURON_TEST_GOCRYPTFS`):
+
+    cargo test --test integration -- --ignored m1_vault::live_ m1_vault::real_mount_same_path
+    cargo test --lib -- --ignored live_adding_a_folder live_face_and_phone

@@ -40,11 +40,13 @@ pub struct Config {
     pub allow_github_ssh: bool,
     /// Ignore routine 42-CRC telemetry connections (10.23.1.31:1337) while keeping them in logs.
     pub allow_crc_telemetry: bool,
+    /// Ignore routine Bocal (10.23.0.0/16) SSH connections, remote sessions, and checks while keeping them in logs.
+    pub allow_bocal: bool,
     /// Ignored remote IP addresses or CIDR subnets (`"10.23.1.3"` or `"10.23.1.0/24"` -> label).
     /// Matching connections are logged silently without popups or notifications.
     pub ignored_hosts: std::collections::BTreeMap<String, String>,
-    pub watch_rdp: bool,
-    /// Classroom and remote-support tools (Veyon, Epoptes, NoMachine, TeamViewer, AnyDesk, RustDesk).
+    /// Remote-support tools (AnyDesk, RustDesk, TeamViewer, NoMachine) and
+    /// 42's own services.
     pub watch_tools: bool,
     /// Look for running screen-sharing programs in /proc.
     pub watch_processes: bool,
@@ -73,7 +75,7 @@ pub struct Config {
     /// unpinning it sticks (released builds only).
     pub favorite_added: bool,
     /// Which releases this copy updates to: stable (from `main`) or dev
-    /// builds (from `dev`). Defaults to the channel the program came from.
+    /// builds (from `dev`). Defaults to Stable on every build.
     pub update_channel: crate::updates::Channel,
     /// Custom folder where received Cluster Share files are saved (`None` uses default).
     pub share_save_dir: Option<PathBuf>,
@@ -91,11 +93,13 @@ pub struct Config {
     pub logtime_setup_seen: bool,
     /// Saved UX / window layout preferences (window size, etc.).
     pub ui: UiPrefs,
+    /// Eyes Comfort dimming coat, color tint, and 20-20-20 reminder settings.
+    pub eye_comfort: crate::eye_comfort::EyeComfortConfig,
     pub encrypt_dirs: Vec<PathBuf>,
 }
 
 /// The settings file format; see `parse_ini_bytes_inner` for what changed.
-const SETTINGS_VERSION: u32 = 2;
+const SETTINGS_VERSION: u32 = 3;
 
 impl Default for Config {
     fn default() -> Self {
@@ -110,8 +114,8 @@ impl Default for Config {
             watch_ssh: true,
             allow_github_ssh: false,
             allow_crc_telemetry: true,
+            allow_bocal: true,
             ignored_hosts: Default::default(),
-            watch_rdp: true,
             watch_tools: true,
             watch_processes: true,
             screenshot_alerts: true,
@@ -124,7 +128,7 @@ impl Default for Config {
             notice_accepted: false,
             start_at_login: true,
             favorite_added: false,
-            update_channel: crate::updates::built_channel(),
+            update_channel: crate::updates::Channel::Stable,
             share_save_dir: None,
             share_hide_user: false,
             share_auto_accept: false,
@@ -132,6 +136,7 @@ impl Default for Config {
             week_start: 0,
             logtime_setup_seen: false,
             ui: UiPrefs::default(),
+            eye_comfort: crate::eye_comfort::EyeComfortConfig::default(),
             encrypt_dirs: Vec::new(),
         }
     }
@@ -189,12 +194,11 @@ impl Config {
     pub fn apply_preset(&mut self, preset: SecurityPreset) {
         self.preset = preset;
         match preset {
-            // Every preset watches every connection (SSH, VNC, RDP, remote
+            // Every preset watches every connection (SSH, VNC, remote
             // tools); they differ in how loudly Sauron tells you.
             SecurityPreset::Relaxed => {
                 self.watch_vnc = true;
                 self.watch_ssh = true;
-                self.watch_rdp = true;
                 self.auto_alert_modal = false;
                 self.watch_tools = true;
                 self.watch_processes = true;
@@ -202,7 +206,6 @@ impl Config {
             SecurityPreset::Normal => {
                 self.watch_vnc = true;
                 self.watch_ssh = true;
-                self.watch_rdp = true;
                 self.auto_alert_modal = true;
                 self.watch_tools = true;
                 self.watch_processes = true;
@@ -210,7 +213,6 @@ impl Config {
             SecurityPreset::Strict => {
                 self.watch_vnc = true;
                 self.watch_ssh = true;
-                self.watch_rdp = true;
                 self.auto_alert_modal = true;
                 self.watch_tools = true;
                 self.watch_processes = true;
@@ -223,16 +225,15 @@ impl Config {
         self.preset = match (
             self.watch_vnc,
             self.watch_ssh,
-            self.watch_rdp,
             self.auto_alert_modal,
             self.watch_tools && self.watch_processes,
         ) {
-            (true, true, true, false, true) => SecurityPreset::Relaxed,
+            (true, true, false, true) => SecurityPreset::Relaxed,
             // Normal and Strict watch the same things: keep whichever it was.
-            (true, true, true, true, true) if self.preset == SecurityPreset::Strict => {
+            (true, true, true, true) if self.preset == SecurityPreset::Strict => {
                 SecurityPreset::Strict
             }
-            (true, true, true, true, true) => SecurityPreset::Normal,
+            (true, true, true, true) => SecurityPreset::Normal,
             _ => SecurityPreset::Custom,
         };
     }
@@ -350,8 +351,8 @@ impl Config {
         let mut parsed_watch_ssh: Option<bool> = None;
         let mut parsed_allow_github_ssh: Option<bool> = None;
         let mut parsed_allow_crc_telemetry: Option<bool> = None;
+        let mut parsed_allow_bocal: Option<bool> = None;
         let mut ignored_hosts = std::collections::BTreeMap::new();
-        let mut parsed_watch_rdp: Option<bool> = None;
         let mut parsed_auto_alert_modal: Option<bool> = None;
         let mut parsed_watch_tools: Option<bool> = None;
         let mut parsed_watch_processes: Option<bool> = None;
@@ -373,6 +374,12 @@ impl Config {
         let mut parsed_logtime_setup_seen: Option<bool> = None;
         let mut parsed_window_width: Option<u32> = None;
         let mut parsed_window_height: Option<u32> = None;
+        let mut parsed_eye_dim_enabled: Option<bool> = None;
+        let mut parsed_eye_dim_level: Option<u8> = None;
+        let mut parsed_eye_tint: Option<crate::eye_comfort::EyeTint> = None;
+        let mut parsed_eye_tint_strength: Option<u8> = None;
+        let mut parsed_eye_reminder_enabled: Option<bool> = None;
+        let mut parsed_eye_interval_mins: Option<u16> = None;
         let mut parsed_vnc_log: Option<PathBuf> = None;
         let mut parsed_encrypt_dirs: Option<Vec<PathBuf>> = None;
 
@@ -487,6 +494,13 @@ impl Config {
                     }
                     Err(err) => return Err(err),
                 },
+                "allow_bocal" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_allow_bocal = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default allow_bocal"))
+                    }
+                    Err(err) => return Err(err),
+                },
                 "ignore_rule" => {
                     let rule = std::str::from_utf8(val_bytes)
                         .ok()
@@ -520,11 +534,6 @@ impl Config {
                         }
                     }
                 }
-                "watch_rdp" => match parse_bool(val_bytes, line_num) {
-                    Ok(v) => parsed_watch_rdp = Some(v),
-                    Err(err) if lenient => warnings.push(format!("{err}; using default watch_rdp")),
-                    Err(err) => return Err(err),
-                },
                 "watch_tools" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_watch_tools = Some(v),
                     Err(err) if lenient => {
@@ -585,7 +594,7 @@ impl Config {
                 {
                     Some(v) => parsed_update_channel = Some(v),
                     None => warnings.push(format!(
-                        "line {line_num}: unknown update_channel; using this build's channel"
+                        "line {line_num}: unknown update_channel; using stable"
                     )),
                 },
                 "share_save_dir" => {
@@ -689,6 +698,49 @@ impl Config {
                         });
                     }
                 }
+                "eye_dim_enabled" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_eye_dim_enabled = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default eye_dim_enabled"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "eye_dim_level" => {
+                    if let Some(v) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(|s| s.parse::<u8>().ok())
+                    {
+                        parsed_eye_dim_level = Some(v.min(100));
+                    }
+                }
+                "eye_tint" => {
+                    parsed_eye_tint = std::str::from_utf8(val_bytes)
+                        .ok()
+                        .and_then(crate::eye_comfort::EyeTint::from_name);
+                }
+                "eye_tint_strength" => {
+                    if let Some(v) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(|s| s.parse::<u8>().ok())
+                    {
+                        parsed_eye_tint_strength = Some(v.min(100));
+                    }
+                }
+                "eye_reminder_enabled" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_eye_reminder_enabled = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default eye_reminder_enabled"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "eye_interval_mins" => {
+                    if let Some(v) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(|s| s.parse::<u16>().ok())
+                    {
+                        parsed_eye_interval_mins = Some(crate::eye_comfort::normalize_interval(v));
+                    }
+                }
                 "watch_processes" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_watch_processes = Some(v),
                     Err(err) if lenient => {
@@ -756,11 +808,11 @@ impl Config {
         if let Some(accent) = parsed_accent {
             cfg.accent = accent;
         }
-        // Before version 2 the Normal and Relaxed presets left SSH and RDP
-        // off, and every file saved those switches. In such a file a preset
-        // other than Custom decides them, so SSH and RDP turn on.
-        let preset_decides = settings_version < SETTINGS_VERSION
-            && parsed_preset.is_some_and(|p| p != SecurityPreset::Custom);
+        // Before version 2 the Normal and Relaxed presets left SSH off, and
+        // every file saved that switch. In such a file a preset other than
+        // Custom decides it, so SSH turns on.
+        let preset_decides =
+            settings_version < 2 && parsed_preset.is_some_and(|p| p != SecurityPreset::Custom);
         if let Some(v) = parsed_watch_vnc.filter(|_| !preset_decides) {
             cfg.watch_vnc = v;
         }
@@ -773,10 +825,10 @@ impl Config {
         if let Some(v) = parsed_allow_crc_telemetry {
             cfg.allow_crc_telemetry = v;
         }
-        cfg.ignored_hosts = ignored_hosts;
-        if let Some(v) = parsed_watch_rdp.filter(|_| !preset_decides) {
-            cfg.watch_rdp = v;
+        if let Some(v) = parsed_allow_bocal {
+            cfg.allow_bocal = v;
         }
+        cfg.ignored_hosts = ignored_hosts;
         if let Some(v) = parsed_auto_alert_modal {
             cfg.auto_alert_modal = v;
         }
@@ -808,7 +860,9 @@ impl Config {
         if let Some(v) = parsed_favorite_added {
             cfg.favorite_added = v;
         }
-        if let Some(v) = parsed_update_channel {
+        // Version 3 resets every previous channel preference to Stable.
+        // Later explicit choices are saved with the new settings version.
+        if let Some(v) = parsed_update_channel.filter(|_| settings_version >= 3) {
             cfg.update_channel = v;
         }
         if let Some(v) = parsed_share_save_dir {
@@ -838,6 +892,25 @@ impl Config {
         let (cw, ch) = cfg.ui.clamped_window_size();
         cfg.ui.window_width = cw as u32;
         cfg.ui.window_height = ch as u32;
+        if let Some(v) = parsed_eye_dim_enabled {
+            cfg.eye_comfort.dim_enabled = v;
+        }
+        if let Some(v) = parsed_eye_dim_level {
+            cfg.eye_comfort.dim_level = v;
+        }
+        if let Some(v) = parsed_eye_tint {
+            cfg.eye_comfort.tint = v;
+        }
+        if let Some(v) = parsed_eye_tint_strength {
+            cfg.eye_comfort.tint_strength = v;
+        }
+        if let Some(v) = parsed_eye_reminder_enabled {
+            cfg.eye_comfort.reminder_enabled = v;
+        }
+        if let Some(v) = parsed_eye_interval_mins {
+            cfg.eye_comfort.interval_mins = v;
+        }
+        cfg.eye_comfort.normalize();
         if let Some(v) = parsed_vnc_log {
             cfg.vnc_log = v;
         }
@@ -937,6 +1010,14 @@ impl Config {
         }
     }
 
+    /// Campus Bocal management subnet (`10.23.0.0/16`).
+    pub const BOCAL_SUBNET: &'static str = "10.23.0.0/16";
+
+    /// True if `ip` belongs to the campus Bocal subnet (`10.23.0.0/16`).
+    pub fn is_bocal_ip(ip: std::net::IpAddr) -> bool {
+        Self::ip_matches_target(ip, Self::BOCAL_SUBNET)
+    }
+
     /// Return the ignore rule label if `ip` matches any entry in `ignored_hosts`.
     pub fn matching_ignore_label(&self, ip: std::net::IpAddr) -> Option<String> {
         self.ignored_hosts.iter().find_map(|(target, label)| {
@@ -1000,6 +1081,7 @@ impl Config {
         out.extend_from_slice(
             format!("allow_crc_telemetry={}\n", self.allow_crc_telemetry).as_bytes(),
         );
+        out.extend_from_slice(format!("allow_bocal={}\n", self.allow_bocal).as_bytes());
         for (target, label) in &self.ignored_hosts {
             let Some(norm) = Self::normalize_ignore_target(target) else {
                 return Err(ConfigError::Parse {
@@ -1015,7 +1097,6 @@ impl Config {
             }
             out.extend_from_slice(format!("ignore_rule={norm} {label}\n").as_bytes());
         }
-        out.extend_from_slice(format!("watch_rdp={}\n", self.watch_rdp).as_bytes());
         out.extend_from_slice(format!("watch_tools={}\n", self.watch_tools).as_bytes());
         out.extend_from_slice(format!("watch_processes={}\n", self.watch_processes).as_bytes());
         out.extend_from_slice(format!("screenshot_alerts={}\n", self.screenshot_alerts).as_bytes());
@@ -1061,6 +1142,36 @@ impl Config {
         let (win_w, win_h) = self.ui.clamped_window_size();
         out.extend_from_slice(format!("window_width={}\n", win_w as u32).as_bytes());
         out.extend_from_slice(format!("window_height={}\n", win_h as u32).as_bytes());
+        out.extend_from_slice(
+            format!("eye_dim_enabled={}\n", self.eye_comfort.dim_enabled).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!("eye_dim_level={}\n", self.eye_comfort.dim_level.min(100)).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!("eye_tint={}\n", self.eye_comfort.tint.as_ini_str()).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!(
+                "eye_tint_strength={}\n",
+                self.eye_comfort.tint_strength.min(100)
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(
+            format!(
+                "eye_reminder_enabled={}\n",
+                self.eye_comfort.reminder_enabled
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(
+            format!(
+                "eye_interval_mins={}\n",
+                crate::eye_comfort::normalize_interval(self.eye_comfort.interval_mins)
+            )
+            .as_bytes(),
+        );
         let log = self
             .vnc_log
             .to_str()

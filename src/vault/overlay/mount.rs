@@ -5,6 +5,10 @@ pub(in crate::vault) fn mounted(path: &Path, tag: &str) -> Result<bool> {
     let actual = match path.canonicalize() {
         // A deleted folder cannot be mounted.
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        // A crashed gocryptfs leaves its mount unreadable ("not connected"):
+        // look the folder up as it is (registered folders are already
+        // resolved), so it still counts as open and can be unmounted.
+        Err(e) if e.raw_os_error() == Some(libc::ENOTCONN) => path.to_path_buf(),
         other => other.map_err(err)?,
     };
     let encoded = actual
@@ -113,11 +117,31 @@ pub fn occupied_entries(path: &Path) -> usize {
 
 /// Delete everything inside an encrypted folder that is locked, so it can be
 /// unlocked again. Refuses unless it is sure: the folder is one of the
-/// vault's, a real folder owned by this account, not mounted, and its
-/// encrypted copy is in place. Only the folder's contents go; the encrypted
-/// files are never touched. Returns how many entries were deleted.
-pub fn clear_locked_folder(p: &AppPaths, path: &Path) -> Result<usize> {
+/// vault's, a real folder owned by this account, not mounted, its import is
+/// complete (not unimported and not mid-restore), the folder password matches,
+/// and there are no submounts or special files inside. Only the folder's
+/// contents go; the encrypted files are never touched. Returns how many
+/// entries were deleted.
+pub fn clear_locked_folder(p: &AppPaths, path: &Path, pass: &str) -> Result<usize> {
+    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+        return Err("Enter your current folder password.".into());
+    }
     let _lock = operation_lock(p)?;
+    clear_locked_folder_checked(p, path, |p, path| {
+        let work = Temp::new(&p.vault_dir)?;
+        rewrap_copy(p, path, &gocryptfs_path(p)?, &work.0, pass, pass)?;
+        Ok(())
+    })
+}
+
+pub(super) fn clear_locked_folder_checked<F>(
+    p: &AppPaths,
+    path: &Path,
+    verify_pass: F,
+) -> Result<usize>
+where
+    F: FnOnce(&AppPaths, &Path) -> Result<()>,
+{
     if !registered(p)?.iter().any(|known| known == path) {
         return Err("This isn't one of your encrypted folders.".into());
     }
@@ -128,27 +152,55 @@ pub fn clear_locked_folder(p: &AppPaths, path: &Path) -> Result<usize> {
     if mounted(path, &id(path))? {
         return Err("This folder is unlocked, so nothing was deleted.".into());
     }
-    if !store(p, path)
-        .join("cipher")
-        .join("gocryptfs.conf")
-        .is_file()
-    {
+    let root = store(p, path);
+    if !root.join("cipher").join("gocryptfs.conf").is_file() {
         return Err("The encrypted copy of this folder is missing, so nothing was deleted.".into());
     }
-    let mut removed = 0;
-    for entry in fs::read_dir(path).map_err(err)? {
-        let entry = entry.map_err(err)?;
-        // The entry's own type: links are removed, never followed.
-        let kind = entry.file_type().map_err(err)?;
-        if kind.is_dir() {
-            fs::remove_dir_all(entry.path()).map_err(err)?;
-        } else {
-            fs::remove_file(entry.path()).map_err(err)?;
-        }
-        removed += 1;
+    if !root.join(sync::IMPORTED).is_file() {
+        return Err(
+            "This folder hasn't finished encrypting yet, so its files were left alone.".into(),
+        );
     }
-    guard(path, true)?;
-    Ok(removed)
+    if root.join("restore-record").try_exists().map_err(err)? {
+        return Err(
+            "Encryption removal is in progress for this folder, so nothing was deleted.".into(),
+        );
+    }
+    verify_pass(p, path)?;
+    // A failed OCCUPIED unlock may have re-guarded the mount point to 0o000;
+    // open it long enough to inspect and clear, then guard it again.
+    let was_guarded = meta.mode() & 0o777 == 0;
+    guard(path, false)?;
+    let cleared = (|| -> Result<usize> {
+        removable_tree(path)?;
+        let mut removed = 0;
+        for entry in fs::read_dir(path).map_err(err)? {
+            let entry = entry.map_err(err)?;
+            // The entry's own type: links are removed, never followed.
+            let kind = entry.file_type().map_err(err)?;
+            if kind.is_dir() {
+                remove_staged_tree(&entry.path()).map_err(err)?;
+            } else {
+                fs::remove_file(entry.path()).map_err(err)?;
+            }
+            removed += 1;
+        }
+        Ok(removed)
+    })();
+    match cleared {
+        Ok(removed) => {
+            guard(path, true)?;
+            Ok(removed)
+        }
+        Err(e) => {
+            if was_guarded {
+                let _ = guard(path, true);
+            } else {
+                reguard_locked(p);
+            }
+            Err(e)
+        }
+    }
 }
 
 /// While a folder is locked its empty mount point is closed to everyone
@@ -259,7 +311,8 @@ pub fn unlocked_dirs(p: &AppPaths) -> Result<std::collections::BTreeSet<PathBuf>
         return Ok(open);
     }
     for path in registered(p)? {
-        if mounted(&path, &id(&path))? {
+        // One folder that can't be checked doesn't hide the others.
+        if matches!(mounted(&path, &id(&path)), Ok(true)) {
             open.insert(path);
         }
     }
@@ -279,9 +332,21 @@ pub(in crate::vault) fn locked_count(p: &AppPaths) -> Result<usize> {
     }
     Ok(n)
 }
-pub(in crate::vault) fn unlock(p: &AppPaths, pass: &str) -> Result<()> {
+/// Open the encrypted folders, or only those in `only` when given (the
+/// others stay as they are). Every folder opened here is closed again if
+/// one fails.
+pub(in crate::vault) fn unlock(p: &AppPaths, pass: &str, only: Option<&[PathBuf]>) -> Result<()> {
     let mut opened = Vec::<PathBuf>::new();
-    for path in registered(p)? {
+    let folders = registered(p)?;
+    if let Some(only) = only {
+        if only.is_empty() || !only.iter().all(|dir| folders.contains(dir)) {
+            return Err("That folder isn't encrypted.".into());
+        }
+    }
+    for path in folders {
+        if only.is_some_and(|only| !only.contains(&path)) {
+            continue;
+        }
         let tag = id(&path);
         let result = ensure_mount_point(p, &path)
             .and_then(|_| guard(&path, false))
@@ -403,10 +468,13 @@ pub(in crate::vault) fn lock_all(
 
 /// Enroll a single folder into the gocryptfs Vault using the existing Vault
 /// password and leave it unlocked (mounted) without disturbing other mounts.
+/// `allow_no_backup`: the person confirmed it may be encrypted without a
+/// backup when the local disk has no room.
 pub(in crate::vault) fn enroll_and_unlock(
     p: &AppPaths,
     dir: &Path,
     pass: &str,
+    allow_no_backup: bool,
 ) -> Result<Vec<String>> {
     // Validate target lies inside `$HOME` and outside reserved directories before creating it.
     let validated_pre = validate(p, dir, false)?;
@@ -448,12 +516,15 @@ pub(in crate::vault) fn enroll_and_unlock(
         face::check_password(p, &all, pass)?;
     }
 
-    let empty = fs::read_dir(&path).map_err(err)?.next().is_none();
+    // An empty folder whose move to the local disk was interrupted isn't
+    // new: its files are in that backup, and `import` picks the move up.
+    let empty =
+        fs::read_dir(&path).map_err(err)?.next().is_none() && pending_backup(p, &path)?.is_none();
     if empty {
         sync::enroll(p, &path, pass, &path, true)?;
     } else {
         removable_tree(&path)?;
-        let plan = backup::plan(p, &[path.as_path()], false)?;
+        let plan = backup::plan(p, &[path.as_path()], allow_no_backup)?;
         warnings.extend(import(p, &path, pass, plan)?);
     }
 
@@ -466,6 +537,10 @@ pub(in crate::vault) fn enroll_and_unlock(
             let _ = guard(&path, true);
             return Err(e);
         }
+    }
+    // A browser's caches go, as when it's locked for the first time.
+    if let Some(browser) = crate::browsers::for_profile(&p.home_dir, &path) {
+        browser.clear_caches(&p.home_dir);
     }
     Ok(warnings)
 }
@@ -487,9 +562,23 @@ pub fn lock_folder(p: &AppPaths, path: &Path) -> Result<()> {
             browser.clear_caches(&p.home_dir);
         }
         unmount(path, &tag)?;
+    } else if !path.try_exists().map_err(err)? {
+        // Deleted while locked: its files are safe in the vault.
+        return Ok(());
     }
-    if fs::read_dir(path).map_err(err)?.next().is_some() {
-        return Err(format!("Plaintext files remain at {}", path.display()));
+    // Already locked, it's closed (no access): open it just to check it's
+    // empty, then close it again.
+    let checked = ensure_mount_point(p, path)
+        .and_then(|_| guard(path, false))
+        .and_then(|_| {
+            if fs::read_dir(path).map_err(err)?.next().is_some() {
+                return Err(format!("Plaintext files remain at {}", path.display()));
+            }
+            Ok(())
+        });
+    if let Err(e) = checked {
+        reguard_locked(p);
+        return Err(e);
     }
     guard(path, true)
 }
@@ -500,19 +589,31 @@ pub const STILL_OPEN: &str = "It's open again.";
 /// An open folder and the programs (pid, name) with files open in it.
 pub type InUse = (PathBuf, Vec<(u32, String)>);
 
+pub(in crate::vault) fn is_mounted(path: &Path) -> Result<bool> {
+    mounted(path, &id(path))
+}
+
 /// Open encrypted folders that programs still have files open in, with
 /// those programs: (folder, [(pid, name)]). Locking would fail until they
 /// close.
 pub fn in_use(p: &AppPaths) -> Result<Vec<InUse>> {
-    let mut busy = Vec::new();
     if !p.vault_dir.try_exists().map_err(err)? {
+        return Ok(Vec::new());
+    }
+    in_use_in(p, &registered(p)?)
+}
+
+/// Like [`in_use`], limited to the folders in `dirs`.
+pub fn in_use_in(p: &AppPaths, dirs: &[PathBuf]) -> Result<Vec<InUse>> {
+    let mut busy = Vec::new();
+    if dirs.is_empty() || !p.vault_dir.try_exists().map_err(err)? {
         return Ok(busy);
     }
-    for path in registered(p)? {
-        if !mounted(&path, &id(&path))? {
+    for path in dirs {
+        if !matches!(mounted(path, &id(path)), Ok(true)) {
             continue;
         }
-        let users: Vec<(u32, String)> = crate::browsers::users_of(Path::new("/proc"), &path)
+        let users: Vec<(u32, String)> = crate::browsers::users_of(Path::new("/proc"), path)
             .into_iter()
             .map(|pid| {
                 let name = fs::read_to_string(format!("/proc/{pid}/comm"))
@@ -522,7 +623,7 @@ pub fn in_use(p: &AppPaths) -> Result<Vec<InUse>> {
             })
             .collect();
         if !users.is_empty() {
-            busy.push((path, users));
+            busy.push((path.clone(), users));
         }
     }
     Ok(busy)

@@ -135,12 +135,14 @@ impl App {
                     .push(row![fill_w(), back, next("Next", true)].spacing(8));
             }
             Guide::Choose => {
-                let locked = self.count != Ok(0);
+                // Locked folders don't stop browsers being added beside
+                // them; only an old-style vault does.
+                let locked = self.legacy_vault;
                 body = body.push(para(
                     "Choose the browsers to protect. Close them before going on.",
                 ));
                 if locked {
-                    body = body.push(label("Your encrypted folders are locked. Unlock them first, then start this setup again.", 12, k.warning))
+                    body = body.push(label("An older encrypted vault is still locked. Unlock it first, so it moves over, then start this setup again.", 12, k.warning))
                         .push(btn(k, Btn::Push, Some(Icon::LockOpen), "Unlock folders", Some(Msg::Open(Mode::Decrypt))));
                 }
                 let mut list: Vec<El> = Vec::new();

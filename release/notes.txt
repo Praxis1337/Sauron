@@ -1,14 +1,19 @@
-# User-facing "What's new" lines for Sauron 0.6.7-beta: update channels, a new alert pop-up & a clearer audit log.
+# User-facing "What's new" lines for Sauron 0.6.8-beta: Eyes Comfort, a vault you open one item at a time, and a lighter, quieter Sauron.
 # Blank lines and "#" comments are ignored; see MAINTAINERS.md for details.
 
-- Update channels: stay on Stable for tested releases, or switch to Dev in Settings → Updates to try new features first
-- A redesigned Updates section: see at a glance whether you're up to date, update in one click and read what's new before installing
-- A new alert pop-up: each kind of alert has its own colour and icon, so you can tell a remote connection from a screen recording at a glance
-- Several alerts at once now share one window: they stack behind each other with a "1 of N" counter, Next moves to the next one and Dismiss all clears them
-- Ignore connections you trust: add an IP or subnet with a label, and Sauron keeps it in the log without popups. School servers and school telemetry are ignored by default, and outgoing SSH to GitHub has a switch of its own
-- The audit log is a full record of monitored connections (including ignored ones), SSH commands and alerts. Open it from Settings → Help
-- Logs for a bug report: save Sauron's version, system details and activity to one file you can send to the team
-- Before you start: a short note on using Sauron at your own responsibility, and an invitation to tell us about the tools you need
-- Log time fits any window size without scrolling, and Home now fits small windows
-- Lighter on your computer: monitoring uses noticeably less CPU in the background, and the download is smaller
-- Copies of Sauron, BeauCold and ScreenGuard from before this release all update here first, keeping their encrypted folders, face unlock and settings
+- Eyes Comfort, a new tab: dim and warm your screen without touching its colours, and get 20-20-20 reminders to look away
+- Gentler breaks: a small note 30 seconds before each break (snooze it or start now), and time away from the keyboard counts as a break
+- Vault, one item at a time: unlock just the folder or browser you need with your phone, face or password; everything else stays locked
+- Unlock all sits next to Lock all, and opening a locked browser from the app menu unlocks only that browser
+- Add folders or browsers to the Vault while others are open or locked: nothing gets relocked
+- Locking tells you what happened: if a browser or program is still using an item, Sauron shows what and offers to close it and lock
+- Type your folder password once and Sauron remembers it for 3 minutes, so unlocking again doesn't ask
+- Safer Vault: interrupted moves pick up where they stopped, clearing stray files asks for your password, and face unlock keeps working when you add folders
+- A redesigned alert pop-up in the app's own style, with a scrollable list when several alerts arrive
+- Log time: click a past day in This Week to see when you were in use and locked
+- Monitor ignores the school network (Bocal) and school telemetry by default, and drops detectors for tools that don't run on these posts (RDP, Veyon, Epoptes)
+- Sauron starts quietly in the background at login, and keeps running when you close the terminal you started it from
+- Window buttons now sit on the right, like other Linux apps
+- Lighter on your computer: background checks wake up far less often
+- A richer bug report: CPU and memory per task, recent crashes and other running copies, with your home folder and login hidden
+- The tested release channel is now called Beta

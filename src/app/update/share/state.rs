@@ -92,7 +92,7 @@ pub(in crate::app) struct ShareState {
     /// Odd IDs (1, 3, 5, ...) for instant optimistic outgoing transfer rows.
     pub(super) next_send_id: u64,
     /// Outgoing transfer specs retained until done/cleared for 1-click Retry / Resume.
-    pub(super) retry_specs: HashMap<u64, (PeerInfo, SendPayload)>,
+    pub(in crate::app) retry_specs: HashMap<u64, (PeerInfo, SendPayload)>,
     /// Outgoing transfers that made byte progress before failing (eligible for Resume label).
     pub(super) had_progress: HashSet<u64>,
     /// Incoming offer waiting for the user to unlock their Vault before accepting.
@@ -194,11 +194,12 @@ impl ShareState {
     }
 
     /// Whether the Home Share card currently has a live animation running.
+    /// Others nearby only show a still badge: on a cluster someone almost
+    /// always runs Share, and it would keep Home redrawing for good.
     pub fn home_animating(&self) -> bool {
         self.active_transfer().is_some()
             || self.pending_offer().is_some()
             || self.receiving
-            || !self.peers.is_empty()
             || self
                 .last_done
                 .as_ref()
@@ -211,6 +212,30 @@ impl ShareState {
                 && matches!(
                     t.state,
                     TransferState::Connecting | TransferState::Active { .. }
+                )
+        })
+    }
+
+    /// True when an outgoing Share send is reading from any folder in `folders`
+    /// (or from a parent directory containing one of them).
+    pub fn has_active_send_in(&self, folders: &[PathBuf]) -> bool {
+        if folders.is_empty() {
+            return false;
+        }
+        self.transfers.iter().any(|t| {
+            t.direction == TransferDirection::Send
+                && matches!(
+                    t.state,
+                    TransferState::Connecting
+                        | TransferState::WaitingAccept
+                        | TransferState::Active { .. }
+                )
+                && matches!(
+                    self.retry_specs.get(&t.id),
+                    Some((_, SendPayload::Files(paths)))
+                        if paths.iter().any(|p| {
+                            folders.iter().any(|f| p.starts_with(f) || f.starts_with(p))
+                        })
                 )
         })
     }
