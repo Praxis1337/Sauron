@@ -1,6 +1,6 @@
 use super::{
     halo, off_runtime, off_runtime_result, running_browsers, App, BrowserInfo, Detector, FaceCheck,
-    FeedItem, Guide, Modal, Msg, PhoneFill, PhoneRun, Setup,
+    FeedItem, Guide, Modal, Msg, PhoneFill, PhoneRun, Setup, VaultPick,
 };
 use crate::theme::Colors;
 use iced::Task;
@@ -11,7 +11,7 @@ use sauron::{
     vault::{self, Mode},
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use zeroize::{Zeroize, Zeroizing};
@@ -445,6 +445,7 @@ impl App {
             self.heal();
         }
         self.count = vault::count(&self.p);
+        self.legacy_vault = vault::legacy_vault(&self.p);
         self.phone_enrolled = vault::phone::enrolled(&self.p);
         self.open_dirs = vault::unlocked_dirs(&self.p).unwrap_or_default();
         self.backups = self
@@ -784,11 +785,87 @@ impl App {
         self.log_confirm_clear = false;
         self.no_backup_asked = false;
         self.erase_confirm.clear();
+        self.close_pids.clear();
         self.discord_copied_at = None;
+        // Another sheet over an item's unlock: it's no longer that item's.
+        if !self.unlock_item_starting {
+            self.unlock_only = None;
+        }
         self.modal = Some(m);
+    }
+    /// Start an unlock scoped only to `folders`, reusing the 3-minute password
+    /// session or opening the password sheet titled "Unlock <name>".
+    pub(super) fn unlock_scoped(
+        &mut self,
+        name: String,
+        folders: Vec<PathBuf>,
+        next: Msg,
+    ) -> Task<Msg> {
+        // Set first: the 3-minute password session unlocks at once.
+        self.unlock_only = Some((name, folders));
+        self.unlock_item_starting = true;
+        let task = self.update(next);
+        self.unlock_item_starting = false;
+        // Nothing started (phone or face not set up yet): forget it.
+        if !self.busy && !matches!(self.modal, Some(Modal::Pass(m)) if m.decrypting()) {
+            self.unlock_only = None;
+        }
+        task
+    }
+    /// Short human label for an encrypted folder (its browser name when it is
+    /// a browser profile, otherwise its directory name).
+    pub(super) fn folder_display_name(&self, path: &Path) -> String {
+        sauron::browsers::for_profile(&self.p.home_dir, path)
+            .map(|b| if b.id == "zen" { "Zen" } else { b.name }.to_string())
+            .unwrap_or_else(|| {
+                path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                )
+            })
+    }
+    #[cfg(not(test))]
+    pub(super) fn forget_face_after_password_change(&self) -> Result<(), String> {
+        vault::face::forget_after_password_change(&self.p)
+    }
+    #[cfg(test)]
+    pub(super) fn forget_face_after_password_change(&self) -> Result<(), String> {
+        self.face_forget_override.clone().unwrap_or(Ok(()))
+    }
+    /// True when an active Share receive or outgoing send is using any folder in `folders`.
+    pub(super) fn share_transfer_uses(&self, folders: &[PathBuf]) -> bool {
+        if self.share.has_active_receive() && self.share_uses_vault() {
+            let save_dir = self.share_effective_save_dir();
+            if folders.iter().any(|f| save_dir.starts_with(f)) {
+                return true;
+            }
+        }
+        self.share.has_active_send_in(folders)
+    }
+    /// Compact "X of N open" label for Home and Monitor when any vault folder is open.
+    pub(super) fn vault_open_label(&self) -> Option<String> {
+        let open = self.open_dirs.len();
+        if open == 0 {
+            return None;
+        }
+        let managed = self
+            .c
+            .encrypt_dirs
+            .iter()
+            .filter(|d| vault::managed(&self.p, d))
+            .count();
+        let total = self
+            .count
+            .as_ref()
+            .ok()
+            .map_or(managed, |locked| open + locked)
+            .max(managed)
+            .max(open);
+        Some(format!("{open} of {total} open"))
     }
     pub(super) fn next(&mut self) {
         self.unlock_only = None;
+        self.close_pids.clear();
         self.current_password.zeroize();
         self.pass.zeroize();
         self.again.zeroize();
@@ -816,7 +893,7 @@ impl App {
     }
     pub(super) fn directory_setup(&mut self) {
         self.tab = Tab::Vault;
-        if self.count != Ok(0) {
+        if self.legacy_vault {
             self.open(Modal::Pass(Mode::Decrypt));
         } else if self.c.encrypt_dirs.is_empty()
             || self
@@ -829,6 +906,66 @@ impl App {
         } else {
             self.notice = "Your encrypted directories are already set up.".into();
         }
+    }
+    /// Unmanaged folders in `encrypt_dirs` that should be enrolled via
+    /// `vault::add_folders` when the vault already has encrypted folders
+    /// (so existing open folders are never relocked).
+    pub(super) fn folders_to_add(&self) -> Vec<PathBuf> {
+        if self.legacy_vault
+            || vault::registered_folders(&self.p)
+                .unwrap_or_default()
+                .is_empty()
+        {
+            return Vec::new();
+        }
+        self.c
+            .encrypt_dirs
+            .iter()
+            .filter(|d| !vault::managed(&self.p, d))
+            .cloned()
+            .collect()
+    }
+    pub(super) fn paths_in_use(folders: &[PathBuf]) -> Vec<(PathBuf, Vec<(u32, String)>)> {
+        folders
+            .iter()
+            .filter_map(|folder| {
+                let users: Vec<(u32, String)> =
+                    sauron::browsers::users_of(Path::new("/proc"), folder)
+                        .into_iter()
+                        .map(|pid| {
+                            let name = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                                .map(|n| n.trim().to_owned())
+                                .unwrap_or_else(|_| "a program".into());
+                            (pid, name)
+                        })
+                        .collect();
+                (!users.is_empty()).then(|| (folder.clone(), users))
+            })
+            .collect()
+    }
+    pub(super) fn set_in_use_error(&mut self, busy: &[(PathBuf, Vec<(u32, String)>)]) {
+        let names: Vec<String> = busy
+            .iter()
+            .map(
+                |(folder, users)| match sauron::browsers::for_profile(&self.p.home_dir, folder) {
+                    Some(b) => b.name.to_string(),
+                    None => {
+                        let mut programs: Vec<&str> =
+                            users.iter().map(|(_, n)| n.as_str()).collect();
+                        programs.dedup();
+                        format!("{} (in {})", programs.join(", "), folder.display())
+                    }
+                },
+            )
+            .collect();
+        self.close_pids = busy
+            .iter()
+            .flat_map(|(_, users)| users.iter().map(|(pid, _)| *pid))
+            .collect();
+        self.error = format!(
+            "Close {} first: it still has files open.",
+            names.join(" and ")
+        );
     }
     pub(super) fn save(&mut self) {
         self.notice = match self.c.save_atomic(&self.p) {
@@ -871,6 +1008,50 @@ impl App {
                     .encrypt_dirs
                     .iter()
                     .any(|dir| !vault::managed(&self.p, dir)))
+    }
+
+    /// Protected browsers and standalone encrypted folders that can have their
+    /// encryption removed independently.
+    pub(super) fn protected_items(&self) -> Vec<(VaultPick, String, Vec<PathBuf>)> {
+        let mut items = Vec::new();
+        let mut covered = Vec::<PathBuf>::new();
+        for b in sauron::browsers::BROWSERS {
+            let measured = self.browsers.iter().find(|info| info.browser.id == b.id);
+            let folders: Vec<PathBuf> = match measured {
+                Some(info) if !info.folders.is_empty() => info.folders.clone(),
+                _ => vault::browser_folders_in(&self.c.encrypt_dirs, &self.p.home_dir, b),
+            }
+            .into_iter()
+            .filter(|d| vault::managed(&self.p, d))
+            .collect();
+            if !folders.is_empty() {
+                let name = if b.id == "zen" { "Zen" } else { b.name }.to_string();
+                covered.extend(folders.iter().cloned());
+                items.push((VaultPick::Browser(b.id), name, folders));
+            }
+        }
+        for dir in &self.c.encrypt_dirs {
+            if !vault::managed(&self.p, dir)
+                || covered.contains(dir)
+                || sauron::browsers::for_profile(&self.p.home_dir, dir).is_some()
+            {
+                continue;
+            }
+            let name = dir.file_name().map_or_else(
+                || dir.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            items.push((VaultPick::Folder(dir.clone()), name, vec![dir.clone()]));
+        }
+        items
+    }
+
+    /// Stable animation key for switches in the selective encryption-removal picker.
+    pub(super) fn remove_flip_key(pick: &VaultPick) -> String {
+        match pick {
+            VaultPick::Browser(id) => format!("rm-b-{id}"),
+            VaultPick::Folder(path) => format!("rm-f-{}", path.display()),
+        }
     }
 }
 /// Act on Sauron's window (its only one).

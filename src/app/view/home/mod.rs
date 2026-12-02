@@ -110,8 +110,8 @@ impl App {
             .iter()
             .any(|d| vault::managed(&self.p, d));
         let open = self.open_dirs.len();
-        let files = if open > 0 {
-            (format!("{open} open"), k.warning)
+        let files = if let Some(label) = self.vault_open_label() {
+            (label, k.warning)
         } else if managed {
             ("All locked".to_string(), k.success)
         } else {
@@ -386,8 +386,8 @@ impl App {
             .count();
         let managed = managed_count > 0;
         let open = self.open_dirs.len();
-        let vault_state = if open > 0 {
-            (format!("{open} open"), k.warning)
+        let vault_state = if let Some(label) = self.vault_open_label() {
+            (label, k.warning)
         } else if managed {
             ("All locked".to_string(), k.success)
         } else {

@@ -151,6 +151,8 @@ pub struct App {
     helper_ready: bool,
     setup_pending: bool,
     face_enrolled: bool,
+    #[cfg(test)]
+    face_forget_override: Option<Result<(), String>>,
     /// Phone unlock is set up.
     phone_enrolled: bool,
     /// Talking to the phone right now.
@@ -241,6 +243,11 @@ pub struct App {
     /// The one Vault item being unlocked (its name and folders), when
     /// unlocking from its inspector; `None` unlocks everything.
     unlock_only: Option<(String, Vec<PathBuf>)>,
+    /// An item's unlock is starting: opening its sheet keeps `unlock_only`
+    /// (any other sheet opened forgets it).
+    unlock_item_starting: bool,
+    /// An old-style vault is present (checked with the vault state).
+    legacy_vault: bool,
     /// In-memory 3-minute password grace cache (never persisted; zeroized on
     /// expiry, LockAll, screen lock, password change, reset, or quit).
     pass_grace: Option<(Zeroizing<String>, Instant)>,
@@ -264,6 +271,8 @@ pub struct App {
     guide_notes: Vec<String>,
     /// Folders chosen by hand in the setup, protected with the browsers.
     guide_folders: Vec<PathBuf>,
+    /// Protected items selected in the selective encryption-removal picker.
+    remove_picked: BTreeSet<VaultPick>,
     /// Cluster LAN Share state (discovery, PIN, staged files, transfers).
     share: update::share::ShareState,
     /// Session active-time ("Log time") state and calibration notes.
@@ -277,7 +286,14 @@ pub struct App {
 impl App {
     pub fn new((p, mut c, tab): (AppPaths, Config, Tab)) -> (Self, Task<Msg>) {
         crate::theme::set_accent(c.accent);
-        for path in vault::removal_paths(&p).unwrap_or_default() {
+        // Every encrypted folder is listed, even one a crash or a reset
+        // settings file left out, so it can be seen, opened and locked.
+        let registered = vault::registered_folders(&p).unwrap_or_default();
+        for path in vault::removal_paths(&p)
+            .unwrap_or_default()
+            .into_iter()
+            .chain(registered)
+        {
             if !c.encrypt_dirs.contains(&path) {
                 c.encrypt_dirs.push(path);
             }
@@ -329,6 +345,8 @@ impl App {
             helper_check: 0,
             setup_pending: false,
             face_enrolled,
+            #[cfg(test)]
+            face_forget_override: None,
             phone_enrolled: vault::phone::enrolled(&p),
             phone: None,
             phone_runs: 0,
@@ -424,6 +442,8 @@ impl App {
             unlock_pending_how: None,
             last_opened_how: None,
             unlock_only: None,
+            unlock_item_starting: false,
+            legacy_vault: false,
             pass_grace: None,
             pending_grace_pass: None,
             backups: Vec::new(),
@@ -434,6 +454,7 @@ impl App {
             guide_open: Vec::new(),
             guide_notes: Vec::new(),
             guide_folders: Vec::new(),
+            remove_picked: BTreeSet::new(),
             share,
             logtime,
             eyes,

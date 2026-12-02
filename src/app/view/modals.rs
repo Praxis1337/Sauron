@@ -1,4 +1,6 @@
-use super::super::{glass, halo, story, App, FaceCheck, LogTimeStep, Modal, Msg, PhoneFill};
+use super::super::{
+    glass, halo, story, App, FaceCheck, LogTimeStep, Modal, Msg, PhoneFill, VaultPick,
+};
 use super::{widgets::*, El, BAR};
 use crate::{
     icons::{icon, Icon},
@@ -19,7 +21,10 @@ impl App {
         let update = matches!(m, Modal::Update);
         let status = matches!(m, Modal::Status(_) | Modal::Discord | Modal::EyeRuleInfo);
         let log = matches!(m, Modal::DetailedLog | Modal::BrowserSetup(_));
-        let phone_sheet = matches!(m, Modal::PhoneSetup(_) | Modal::LogTimeSetup(_));
+        let phone_sheet = matches!(
+            m,
+            Modal::PhoneSetup(_) | Modal::LogTimeSetup(_) | Modal::RemoveSelect
+        );
         let body = match (&self.phone, m) {
             (Some(run), _) => self.phone_panel(k, run),
             (None, m) => match m {
@@ -620,14 +625,184 @@ impl App {
                     ))
                     .into();
             }
-            Modal::RemoveEncryption(path) => {
+            Modal::RemoveSelect => {
+                let items = self.protected_items();
                 body = body
-                    .push(title("Remove encryption?"))
-                    .push(mono(path.display(), k.text))
-                    .push(para("Close apps using this folder. Sauron checks free space, restores your latest files here as ordinary unencrypted files, verifies the copy, then deletes this folder's encrypted storage."))
-                    .push(para("Any original backup from setup stays in its own folder."))
-                    .push(self.secret(k, "Current folder password", &self.pass, Msg::Pass))
-                    .push(self.buttons(k, ("Cancel", Msg::Close), (if self.busy { "Restoring…" } else { "Remove encryption" }, Btn::Destructive, Msg::Confirm)));
+                    .push(
+                        row![
+                            icon(Icon::LockOpen, 22).color(k.accent),
+                            title("Remove encryption from items"),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .push(para(
+                        "Choose the browsers or folders to turn back into normal, unencrypted files. Every other protected item stays encrypted as it is.",
+                    ));
+                let mut rows: Vec<El> = Vec::new();
+                for (pick, name, folders) in &items {
+                    let picked = self.remove_picked.contains(pick);
+                    let open =
+                        !folders.is_empty() && folders.iter().all(|f| self.open_dirs.contains(f));
+                    let state = if open { "Unlocked" } else { "Locked" };
+                    let (badge, detail): (El, String) = match pick {
+                        VaultPick::Browser(id) => {
+                            let badge = sauron::browsers::BROWSERS
+                                .iter()
+                                .find(|b| b.id == *id)
+                                .map(|b| self.browser_badge(k, b, 30., 16., 8.))
+                                .unwrap_or_else(|| icon(Icon::World, 20).color(k.accent).into());
+                            let sub = if folders.len() == 1 {
+                                format!("{state} · {}", tilde_path(&self.p.home_dir, &folders[0]))
+                            } else {
+                                format!("{state} · {} folders", folders.len())
+                            };
+                            (badge, sub)
+                        }
+                        VaultPick::Folder(dir) => {
+                            let (bg, fg) = folder_palette(k);
+                            let badge = container(icon(Icon::Folder, 16).color(fg))
+                                .width(30)
+                                .height(30)
+                                .align_x(alignment::Horizontal::Center)
+                                .align_y(alignment::Vertical::Center)
+                                .style(fill(bg, 8.))
+                                .into();
+                            (
+                                badge,
+                                format!("{state} · {}", tilde_path(&self.p.home_dir, dir)),
+                            )
+                        }
+                    };
+                    let key = Self::remove_flip_key(pick);
+                    let pick_clone = pick.clone();
+                    rows.push(
+                        container(
+                            row![
+                                badge,
+                                column![strong(name, 13, k.text), label(detail, 11, k.secondary)]
+                                    .spacing(2)
+                                    .width(Length::Fill),
+                                switch(k, picked, 16, self.flip(&key), move |on| {
+                                    Msg::RemoveSelectToggle(pick_clone.clone(), on)
+                                }),
+                            ]
+                            .spacing(10)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([8, 12])
+                        .into(),
+                    );
+                }
+                if rows.is_empty() {
+                    rows.push(
+                        container(para("No encrypted folders are set up right now."))
+                            .padding([8, 12])
+                            .into(),
+                    );
+                }
+                body = body.push(group(k, rows));
+                if !self.error.is_empty() {
+                    body = body.push(label(&self.error, 12, k.danger));
+                }
+                let selected = self.remove_picked.len();
+                let next_label = if selected == 0 {
+                    "Continue".to_string()
+                } else if selected == 1 {
+                    "Continue (1 item)".to_string()
+                } else {
+                    format!("Continue ({selected} items)")
+                };
+                return body
+                    .push(
+                        row![
+                            fill_w(),
+                            btn(
+                                k,
+                                Btn::Push,
+                                None,
+                                "Cancel",
+                                (!self.busy).then_some(Msg::Close),
+                            ),
+                            btn(
+                                k,
+                                Btn::Primary,
+                                None,
+                                &next_label,
+                                (selected > 0 && !self.busy).then_some(Msg::RemoveSelectConfirm),
+                            ),
+                        ]
+                        .spacing(8),
+                    )
+                    .into();
+            }
+            Modal::RemoveEncryption(name, folders) => {
+                let plural = folders.len() != 1;
+                body = body.push(
+                    row![
+                        icon(Icon::LockOpen, 22).color(k.accent),
+                        title(&format!("Remove encryption from {name}?")),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+                let mut paths_col = Column::new().spacing(4);
+                for folder in folders {
+                    paths_col = paths_col.push(
+                        row![
+                            icon(Icon::Folder, 13).color(k.secondary),
+                            mono(tilde_path(&self.p.home_dir, folder), k.text),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                body = body
+                    .push(paths_col)
+                    .push(para(if plural {
+                        "Close apps using these folders. Sauron checks free space, restores your latest files as normal unencrypted files, verifies every copy, then deletes their encrypted storage."
+                    } else {
+                        "Close apps using this folder. Sauron checks free space, restores your latest files here as normal unencrypted files, verifies the copy, then deletes this folder's encrypted storage."
+                    }))
+                    .push(para("Your other encrypted items stay protected as they are. Any original backup from setup stays in its own folder."))
+                    .push(self.secret(k, "Current folder password", &self.pass, Msg::Pass));
+                if self.busy {
+                    body = body.push(
+                        row![
+                            container(self.working_bar(k)).width(Length::Fill),
+                            label("Restoring your files…", 12, k.secondary),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                if !self.error.is_empty() {
+                    body = body.push(label(&self.error, 12, k.danger));
+                }
+                if !self.close_pids.is_empty() && self.error.starts_with("Close ") {
+                    body = body.push(btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::X),
+                        "Close them for me",
+                        Some(Msg::CloseUsers),
+                    ));
+                }
+                return body
+                    .push(self.buttons(
+                        k,
+                        ("Cancel", Msg::Close),
+                        (
+                            if self.busy {
+                                "Restoring…"
+                            } else {
+                                "Remove encryption"
+                            },
+                            Btn::Destructive,
+                            Msg::Confirm,
+                        ),
+                    ))
+                    .into();
             }
             Modal::ShareVaultEnroll(path) => {
                 body = body
@@ -828,17 +1003,29 @@ impl App {
                 }
             }
             Modal::ClearFolder(path, count) => {
-                let items = format!("{count} item{}", if *count == 1 { "" } else { "s" });
+                let items = if *count > 0 {
+                    format!("{count} item{}", if *count == 1 { "" } else { "s" })
+                } else {
+                    "Everything inside this folder".into()
+                };
                 body = body
                     .push(title("Delete what's in this folder?"))
                     .push(mono(tilde_path(&self.p.home_dir, path), k.text))
-                    .push(para("Sauron checks again before deleting: the folder must be locked, and its encrypted files safe in your vault. Those are never touched."))
+                    .push(para("Sauron checks again before deleting: the folder must be locked, its import finished, and its encrypted files safe in your vault. Those are never touched."))
                     .push(para("What's inside it now appeared while it was locked, usually written by a program started too early. It isn't encrypted and isn't part of your vault."))
                     .push(strong(
                         format!("{items} will be deleted for good. This can't be undone."),
                         13,
                         k.danger,
                     ));
+                if self.pass_grace_remaining().is_some() {
+                    body = body.push(para(
+                        "Uses your active 3-minute password session to confirm.",
+                    ));
+                } else {
+                    body =
+                        body.push(self.secret(k, "Current folder password", &self.pass, Msg::Pass));
+                }
                 if !self.error.is_empty() {
                     body = body.push(label(&self.error, 12, k.danger));
                 }
@@ -1085,7 +1272,11 @@ impl App {
                             container(self.working_bar(k)).width(Length::Fill),
                             label(
                                 if mode.decrypting() {
-                                    "Opening folders…"
+                                    if one.is_some() {
+                                        "Opening folder…"
+                                    } else {
+                                        "Opening folders…"
+                                    }
                                 } else {
                                     "Locking folders…"
                                 },

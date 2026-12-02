@@ -215,8 +215,17 @@ pub(in crate::vault) fn finish_import(p: &AppPaths, path: &Path, pass: &str) -> 
     let saved = backup_dir.join("original");
     // The empty placeholder exists until the swap, so without it the import
     // finished (on another disk the folder's numbers differ: a home copied
-    // or restored elsewhere).
+    // or restored elsewhere). Never mark imported when the original folder is
+    // still sitting at `path` with files inside.
     if !saved.try_exists().map_err(err)? {
+        let source_id = fs::read_to_string(root.join("source-id")).map_err(err)?;
+        if identity(path)? == source_id && fs::read_dir(path).map_err(err)?.next().is_some() {
+            return Err(format!(
+                "Import of {} didn't finish and its swap placeholder is missing. Your original files are still at {} — back them up or move them before continuing.",
+                path.display(),
+                path.display()
+            ));
+        }
         return mark_imported(&root);
     }
     if identity(&saved)? != expected
@@ -325,6 +334,7 @@ pub(in crate::vault) fn import(
             Ok(vec![backup::reminder(path, &kept)])
         }
         backup::Plan::BackupAfter => {
+            in_use_error(path)?;
             enroll(p, path, pass, path, false)?;
             finish_import(p, path, pass)?;
             let holder = backup(path);
@@ -344,6 +354,7 @@ pub(in crate::vault) fn import(
             }
         }
         backup::Plan::NoBackup => {
+            in_use_error(path)?;
             enroll(p, path, pass, path, false)?;
             finish_import(p, path, pass)?;
             remove_staged_tree(&backup(path)).map_err(err)?;
@@ -354,6 +365,19 @@ pub(in crate::vault) fn import(
             )])
         }
     }
+}
+
+/// The folder is swapped for its encrypted copy and the original removed
+/// once copied: a program still writing into it would lose what it writes
+/// after the copy. Refuse while any program has files open in it.
+fn in_use_error(path: &Path) -> Result<()> {
+    if crate::browsers::users_of(Path::new("/proc"), path).is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "Close the programs using {} first: it's swapped for its encrypted copy.",
+        path.display()
+    ))
 }
 
 pub fn removal_paths(p: &AppPaths) -> Result<Vec<PathBuf>> {
@@ -375,14 +399,18 @@ pub(in crate::vault) fn flush_filesystem(path: &Path) -> Result<()> {
 }
 
 pub fn remove_encryption(p: &AppPaths, selected: &Path, pass: &str) -> Result<String> {
-    let removed = remove_encryption_inner(p, selected, pass);
+    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+        return Err("Enter your current directory password.".into());
+    }
+    let _lock = operation_lock(p)?;
+    let removed = remove_encryption_locked(p, selected, pass);
     if removed.is_err() {
         reguard_locked(p);
     }
     removed
 }
 
-pub(in crate::vault) fn remove_encryption_inner(
+pub(in crate::vault) fn remove_encryption_locked(
     p: &AppPaths,
     selected: &Path,
     pass: &str,
@@ -390,17 +418,25 @@ pub(in crate::vault) fn remove_encryption_inner(
     if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
         return Err("Enter your current directory password.".into());
     }
-    let _lock = operation_lock(p)?;
     let path = validate(p, selected, false)?;
     let root = store(p, &path);
     if fs::read(root.join("path")).map_err(err)? != path.as_os_str().as_bytes() {
         return Err("Vault registration does not match the selected folder.".into());
     }
+    // Check the password before touching the mount or folder permissions, so a
+    // wrong password leaves an open folder open and a locked folder closed.
+    face::check_password(p, std::slice::from_ref(&path), pass)?;
     let tag = id(&path);
     let parent = path.parent().unwrap();
     let view = root.join("view");
     let record = root.join("restore-record");
     let resuming = record.try_exists().map_err(err)?;
+    if mounted(&path, &tag)? && !crate::browsers::users_of(Path::new("/proc"), &path).is_empty() {
+        return Err(format!(
+            "Close the programs using {} first before removing its encryption.",
+            path.display()
+        ));
+    }
     if !resuming {
         ensure_mount_point(p, &path)?;
     }

@@ -48,6 +48,14 @@ pub enum Msg {
     LockItem(String, Vec<PathBuf>),
     /// Unlock only this item's folder(s) from the Vault inspector, this way.
     UnlockItem(String, Vec<PathBuf>, UnlockHow),
+    /// Remove encryption from only this item's folder(s) (locked or unlocked).
+    UnprotectItem(String, Vec<PathBuf>),
+    /// Open the picker to choose specific browsers or folders to unprotect.
+    RemoveSelectPrompt,
+    /// Toggle an item inside the selective encryption-removal picker.
+    RemoveSelectToggle(VaultPick, bool),
+    /// Continue from the selective picker to the password confirmation sheet.
+    RemoveSelectConfirm,
     ItemLocked(String, Result<(), String>),
     /// Open an unlocked folder in the desktop file manager.
     OpenFolder(PathBuf),
@@ -88,7 +96,7 @@ pub enum Msg {
     DeleteBackup(PathBuf),
     BackupDeleted(Result<String, String>),
     BackupOpened(Result<(), String>),
-    EncryptionRemoved(PathBuf, Result<String, String>),
+    EncryptionRemoved(Vec<PathBuf>, Result<String, String>),
     Background,
     /// Another launch of Sauron asked this copy to show its window.
     ShowWindow,
@@ -445,7 +453,7 @@ pub(super) enum LogTimeStep {
 }
 
 /// Selected item in the Vault split inspector.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum VaultPick {
     Browser(&'static str),
     Folder(PathBuf),
@@ -498,7 +506,10 @@ pub(super) enum Modal {
     PhoneSetup(PhoneStep),
     /// Stop phone unlock.
     PhoneForget,
-    RemoveEncryption(PathBuf),
+    /// Pick specific protected browsers/folders to remove encryption from.
+    RemoveSelect,
+    /// Confirm removing encryption from a specific item (or selected items).
+    RemoveEncryption(String, Vec<PathBuf>),
     /// Deleting the unencrypted copy of a folder kept from setup.
     DeleteBackup(PathBuf),
     /// Deleting what appeared inside a locked folder, and how many items.

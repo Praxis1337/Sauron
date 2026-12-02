@@ -12,13 +12,10 @@ pub(in crate::app) use state::{RecentShareDone, SendPayload, ShareState, ShareTr
 
 use crate::app::{off_runtime_result, App, Msg};
 use iced::Task;
-use sauron::{
-    share::{
-        crypto::normalize_pin,
-        transfer::{free_space_bytes, MAX_TEXT_BYTES},
-        PeerInfo, ShareCmd, TransferDirection, TransferState,
-    },
-    vault::Mode,
+use sauron::share::{
+    crypto::normalize_pin,
+    transfer::{free_space_bytes, MAX_TEXT_BYTES},
+    PeerInfo, ShareCmd, TransferDirection, TransferState,
 };
 use std::{path::PathBuf, time::Instant};
 
@@ -355,7 +352,7 @@ impl App {
                             "Unlock your Vault first so received files are saved encrypted.".into(),
                             true,
                         ));
-                        return self.update(Msg::Open(Mode::Decrypt));
+                        return self.unlock_share_vault();
                     }
                     if let Some(t) = self.share.transfers.iter().find(|t| t.id == id) {
                         if let Some(avail) = free_space_bytes(&save_dir) {
@@ -436,7 +433,7 @@ impl App {
                 return self.handle_share_vault_enrolled(path, result);
             }
             Msg::ShareUnlockVault if !self.busy => {
-                return self.update(Msg::Open(Mode::Decrypt));
+                return self.unlock_share_vault();
             }
             _ => (),
         }

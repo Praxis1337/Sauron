@@ -296,6 +296,10 @@ impl App {
             | Msg::ClearPassGrace
             | Msg::LockItem(..)
             | Msg::UnlockItem(..)
+            | Msg::UnprotectItem(..)
+            | Msg::RemoveSelectPrompt
+            | Msg::RemoveSelectToggle(..)
+            | Msg::RemoveSelectConfirm
             | Msg::ItemLocked(..)
             | Msg::OpenFolder(..)
             | Msg::Path(..)

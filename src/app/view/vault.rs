@@ -141,6 +141,12 @@ impl App {
             Some(Modal::Pass(m)) if self.busy => Some(*m),
             _ => None,
         };
+        // While one item unlocks, only it shows "Unlocking…".
+        let unlocking = |folders: &[PathBuf]| {
+            self.unlock_only
+                .as_ref()
+                .is_none_or(|(_, only)| folders.iter().any(|f| only.contains(f)))
+        };
 
         let unlock_all = btn(
             k,
@@ -225,7 +231,7 @@ impl App {
 
                 let (pill_state, pill_text) = match op {
                     Some(Mode::Encrypt) if *protected => (BadgeState::Locked, "Locking…"),
-                    Some(Mode::Decrypt | Mode::Startup) if *protected => {
+                    Some(Mode::Decrypt | Mode::Startup) if *protected && unlocking(b_folders) => {
                         (BadgeState::Unlocked, "Unlocking…")
                     }
                     _ if !protected => (BadgeState::Neutral, "Unprotected"),
@@ -293,7 +299,9 @@ impl App {
 
                 let (pill_state, pill_text) = match op {
                     Some(Mode::Encrypt) => (BadgeState::Locked, "Locking…"),
-                    Some(Mode::Decrypt | Mode::Startup) if is_managed => {
+                    Some(Mode::Decrypt | Mode::Startup)
+                        if is_managed && unlocking(std::slice::from_ref(dir)) =>
+                    {
                         (BadgeState::Unlocked, "Unlocking…")
                     }
                     _ if !is_managed => (BadgeState::Neutral, "Not encrypted"),
@@ -647,6 +655,25 @@ impl App {
                     "Use password",
                     unlock(UnlockHow::Password)
                 ),
+                button(
+                    container(
+                        row![
+                            icon(Icon::LockOpen, 13).color(k.secondary),
+                            label("Remove encryption…", 13, k.secondary)
+                                .font(ui_font(Weight::Medium)),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Center),
+                )
+                .width(Length::Fill)
+                .padding([8, 12])
+                .on_press_maybe(
+                    (!self.busy).then(|| Msg::UnprotectItem(name.clone(), folders.clone())),
+                )
+                .style(button_paint(k, Btn::Plain)),
             ]
             .spacing(10)
             .into()
@@ -711,9 +738,6 @@ impl App {
                 ]
                 .spacing(12);
 
-                let remove_idx = b_folders.first().and_then(|first| {
-                    self.c.encrypt_dirs.iter().position(|d| d == first)
-                });
                 let bottom: El = if !protected {
                     column![
                         primary_pill(
@@ -749,10 +773,13 @@ impl App {
                             "Lock now",
                             (!self.busy).then_some(Msg::LockItem(
                                 browser_title(browser).to_owned(),
-                                b_folders,
+                                b_folders.clone(),
                             )),
                             "Unprotect…",
-                            (!self.busy).then_some(()).and(remove_idx.map(Msg::Remove)),
+                            (!self.busy).then(|| Msg::UnprotectItem(
+                                browser_title(browser).to_owned(),
+                                b_folders,
+                            )),
                         ),
                     ]
                     .spacing(10)
@@ -828,7 +855,7 @@ impl App {
                                 "Not yet".into()
                             }
                         ),
-                        meta_tile("On close", "When you lock all".into()),
+                        meta_tile("On close", format!("Lock {title_str} or Lock all")),
                     ]
                     .spacing(12)
                     .height(82),
@@ -869,9 +896,10 @@ impl App {
                         ),
                         secondary_pair(
                             "Show in Files",
-                            Some(Msg::OpenFolder(dir)),
+                            Some(Msg::OpenFolder(dir.clone())),
                             "Unprotect…",
-                            (!self.busy).then_some(()).and(idx.map(Msg::Remove)),
+                            (!self.busy)
+                                .then(|| Msg::UnprotectItem(title_str.clone(), vec![dir])),
                         ),
                     ]
                     .spacing(10)

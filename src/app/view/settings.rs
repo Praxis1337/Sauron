@@ -317,8 +317,25 @@ impl App {
                     Btn::Push,
                     Some(Icon::Key),
                     "Change…",
-                    (self.helper_ready && any_managed && !self.installing_helper)
+                    (self.helper_ready && any_managed && !self.installing_helper && !self.busy)
                         .then_some(Msg::ChangePassword),
+                )
+                .into(),
+            ),
+            setting(
+                k,
+                "Remove encryption from items",
+                Some(
+                    "Choose specific browsers or folders to turn back into normal files, leaving the rest encrypted."
+                        .into(),
+                ),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::LockOpen),
+                    "Choose…",
+                    (any_managed && self.helper_ready && !self.busy)
+                        .then_some(Msg::RemoveSelectPrompt),
                 )
                 .into(),
             ),
@@ -728,12 +745,12 @@ impl App {
             2 => {
                 let mut rows = encryption.into_iter();
                 let mut take = |n: usize| (&mut rows).take(n).collect::<Vec<El>>();
-                // gocryptfs, face, phone, password, remove all, erase.
+                // gocryptfs, face, phone, password, remove items, remove all, erase.
                 let engine = take(1);
                 let mut face = take(1);
                 let phone = take(1);
                 let password = take(1);
-                let danger = take(2);
+                let danger = take(3);
                 let mut unlock = phone;
                 unlock.append(&mut face);
                 unlock.extend(password);

@@ -78,6 +78,16 @@ impl App {
         self.share.save_dir = self.share_effective_save_dir();
     }
 
+    /// Unlock only the Vault mount backing the active Share save folder.
+    pub(super) fn unlock_share_vault(&mut self) -> Task<Msg> {
+        let save_dir = self.share_effective_save_dir();
+        if let Some(mount) = self.vault_mount_for(&save_dir) {
+            let name = self.folder_display_name(&mount);
+            return self.unlock_scoped(name, vec![mount], Msg::Open(vault::Mode::Decrypt));
+        }
+        self.update(Msg::Open(vault::Mode::Decrypt))
+    }
+
     pub(super) fn handle_share_save_dir_chosen(&mut self, res: Result<Option<String>, String>) {
         self.share.choosing = false;
         match res {

@@ -1920,5 +1920,633 @@ fn unlocking_one_vault_item_asks_for_it_alone_and_forgets_it_when_closed() {
     assert!(app.busy);
     let _ = app.update(Msg::Done(Err("Wrong password.".into())));
     assert_eq!(app.unlock_only, None);
+    // With no sheet open the error shows in the status line, and the
+    // remembered password that failed is forgotten.
+    assert_eq!(app.notice, "Wrong password.");
+    assert!(app.pass_grace.is_none());
+
+    // Another sheet opened over an item's unlock (a browser asking to be
+    // unlocked, say) is for everything, not that item.
+    let _ = app.update(Msg::UnlockItem(
+        "Documents".into(),
+        vec![home.join("Documents")],
+        UnlockHow::Password,
+    ));
+    assert!(app.unlock_only.is_some());
+    let _ = app.update(Msg::Open(Mode::Decrypt));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(app.unlock_only, None);
+    app.next();
+
+    // A browser closing locks its folder as a vault action: nothing else
+    // runs meanwhile, and it ends either way.
+    let profile = home.join(".mozilla");
+    app.open_dirs.insert(profile.clone());
+    let _ = app.update(Msg::BrowserClosed(profile.clone()));
+    assert!(app.busy);
+    let _ = app.update(Msg::BrowserLocked(profile, Err("busy".into())));
+    assert!(!app.busy);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn removing_encryption_separately_works_for_locked_items_and_picker() {
+    use sha2::Digest;
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = std::env::temp_dir().join(format!(
+        "sg-unprotect-one-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    std::fs::create_dir_all(&paths.vault_dir).unwrap();
+    std::fs::set_permissions(&paths.vault_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let alpha = home.join("Alpha");
+    let beta = home.join("Beta");
+    let register = |dir: &PathBuf| {
+        std::fs::create_dir_all(dir).unwrap();
+        let digest = sha2::Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        let store = paths.vault_dir.join(format!("sg-{digest:x}"));
+        std::fs::create_dir_all(store.join("cipher")).unwrap();
+        std::fs::write(store.join("path"), dir.as_os_str().as_encoded_bytes()).unwrap();
+        std::fs::write(store.join("mount-id"), "1:1").unwrap();
+        std::fs::write(store.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+        store
+    };
+    let alpha_store = register(&alpha);
+    let beta_store = register(&beta);
+
+    let cfg = Config {
+        encrypt_dirs: vec![alpha.clone(), beta.clone()],
+        ..Config::default()
+    };
+    cfg.save_atomic(&paths).unwrap();
+    let (mut app, _) = App::new((paths.clone(), cfg, Tab::Vault));
+    app.modal = None;
+    // Alpha is locked; Beta is unlocked.
+    app.open_dirs.insert(beta.clone());
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+
+    // Unprotecting a locked item opens its own confirmation sheet and still
+    // requires entering the password (never bypassed by the 3-min grace cache).
+    let _ = app.update(Msg::UnprotectItem("Alpha".into(), vec![alpha.clone()]));
+    assert!(matches!(
+        &app.modal,
+        Some(Modal::RemoveEncryption(name, dirs)) if name == "Alpha" && dirs == &vec![alpha.clone()]
+    ));
+    let _ = app.view();
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy && app.error == "Enter your current directory password.");
+    app.next();
+
+    // Settings -> "Choose…" opens the multi-item picker; toggling items builds
+    // the exact confirmation list.
+    let _ = app.update(Msg::RemoveSelectPrompt);
+    assert!(matches!(app.modal, Some(Modal::RemoveSelect)));
+    let _ = app.view();
+    let _ = app.update(Msg::RemoveSelectConfirm);
+    assert!(matches!(app.modal, Some(Modal::RemoveSelect)));
+    assert!(!app.error.is_empty());
+
+    let _ = app.update(Msg::RemoveSelectToggle(
+        VaultPick::Folder(alpha.clone()),
+        true,
+    ));
+    let _ = app.update(Msg::RemoveSelectToggle(
+        VaultPick::Folder(beta.clone()),
+        true,
+    ));
+    let _ = app.update(Msg::RemoveSelectToggle(
+        VaultPick::Folder(beta.clone()),
+        false,
+    ));
+    let _ = app.update(Msg::RemoveSelectConfirm);
+    assert!(matches!(
+        &app.modal,
+        Some(Modal::RemoveEncryption(name, dirs)) if name == "Alpha" && dirs == &vec![alpha.clone()]
+    ));
+
+    // Partial failure when removing 2 folders prunes the already-restored one
+    // from the open modal so retrying only resumes the remaining folder.
+    let _ = app.update(Msg::UnprotectItem(
+        "Alpha and Beta".into(),
+        vec![alpha.clone(), beta.clone()],
+    ));
+    std::fs::remove_dir_all(&alpha_store).unwrap();
+    let _ = app.update(Msg::EncryptionRemoved(
+        vec![alpha.clone(), beta.clone()],
+        Err("Disk full. 1 of 2 folders were already restored.".into()),
+    ));
+    assert!(matches!(
+        &app.modal,
+        Some(Modal::RemoveEncryption(_, dirs)) if dirs == &vec![beta.clone()]
+    ));
+
+    // Removing the last encrypted item clears the 3-minute password grace.
+    std::fs::remove_dir_all(&beta_store).unwrap();
+    let mut cfg = Config::load(&paths).unwrap();
+    cfg.encrypt_dirs.clear();
+    cfg.save_atomic(&paths).unwrap();
+    let _ = app.update(Msg::EncryptionRemoved(
+        vec![beta.clone()],
+        Ok("Encryption removed.".into()),
+    ));
+    assert!(app.modal.is_none());
+    assert!(app.c.encrypt_dirs.is_empty());
+    assert!(app.pass_grace.is_none());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn browser_and_share_unlocks_scope_to_their_own_folders() {
+    use sauron::share::ShareEvent;
+    use sha2::Digest;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = std::env::temp_dir().join(format!(
+        "sg-scoped-unlock-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    std::fs::create_dir_all(&paths.vault_dir).unwrap();
+    std::fs::set_permissions(&paths.vault_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let zen = home.join(".zen");
+    let docs = home.join("Documents");
+    let share_dir = home.join("Sauron-Share");
+    for dir in [&zen, &docs, &share_dir] {
+        std::fs::create_dir_all(dir).unwrap();
+        let digest = sha2::Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        let store = paths.vault_dir.join(format!("sg-{digest:x}"));
+        std::fs::create_dir_all(store.join("cipher")).unwrap();
+        std::fs::write(store.join("path"), dir.as_os_str().as_encoded_bytes()).unwrap();
+        std::fs::write(store.join("mount-id"), "1:1").unwrap();
+        std::fs::write(store.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+    }
+
+    let cfg = Config {
+        encrypt_dirs: vec![zen.clone(), docs.clone(), share_dir.clone()],
+        share_encrypt_vault: true,
+        ..Config::default()
+    };
+    cfg.save_atomic(&paths).unwrap();
+    let (mut app, _) = App::new((paths, cfg, Tab::Vault));
+    app.modal = None;
+    app.helper_ready = true;
+    app.refresh_vault();
+
+    // Opening a locked browser asks only for that browser's folders.
+    let _ = app.update(Msg::OpenBrowser("zen".into(), Vec::new()));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(app.unlock_only, Some(("Zen".into(), vec![zen.clone()])));
+    assert_eq!(app.notice, "Unlock to open Zen Browser.");
+    let _ = app.view();
+    let _ = app.update(Msg::Close);
+    app.pending_browser = None;
+
+    // With the 3-minute password session active, opening Zen starts an
+    // immediate unlock scoped to Zen alone.
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+    let _ = app.update(Msg::OpenBrowser("zen".into(), Vec::new()));
+    assert!(app.busy && app.modal.is_none());
+    assert_eq!(app.unlock_only, Some(("Zen".into(), vec![zen.clone()])));
+    app.busy = false;
+    app.clear_pass_grace();
+    app.unlock_only = None;
+
+    // A pending browser waiting while another operation finishes re-prompts
+    // scoped only to that browser's folders (without opening everything).
+    app.pending_browser = Some(("zen".into(), Vec::new()));
+    app.unlock_only = Some(("Documents".into(), vec![docs.clone()]));
+    let _ = app.update(Msg::Done(Ok(VaultOutcome {
+        decrypted: true,
+        ..Default::default()
+    })));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(app.unlock_only, Some(("Zen".into(), vec![zen.clone()])));
+    assert_eq!(app.notice, "Unlock to open Zen Browser.");
+    let _ = app.update(Msg::Close);
+    app.pending_browser = None;
+
+    // ShareUnlockVault unlocks only the Share vault mountpoint.
+    let _ = app.update(Msg::ShareUnlockVault);
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(
+        app.unlock_only,
+        Some(("Sauron-Share".into(), vec![share_dir.clone()]))
+    );
+    let _ = app.update(Msg::Close);
+
+    // ShareAccept while locked scopes unlock to the Share vault folder,
+    // both with the password sheet and with the 3-minute session.
+    let _ = app.update(Msg::ShareEvent(ShareEvent::IncomingOffer {
+        id: 2,
+        peer_host: "c2r9p3".into(),
+        peer_ip: IpAddr::V4(Ipv4Addr::new(10, 12, 9, 3)),
+        name: "secret.pdf".into(),
+        is_dir: false,
+        is_text: false,
+        file_count: 1,
+        total_bytes: 1024,
+        paired: false,
+    }));
+    let _ = app.update(Msg::ShareAccept(2));
+    assert_eq!(app.share.pending_vault_accept, Some(2));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(
+        app.unlock_only,
+        Some(("Sauron-Share".into(), vec![share_dir.clone()]))
+    );
+    let _ = app.update(Msg::Close);
+
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+    let _ = app.update(Msg::ShareAccept(2));
+    assert!(app.busy && app.modal.is_none());
+    assert_eq!(
+        app.unlock_only,
+        Some(("Sauron-Share".into(), vec![share_dir]))
+    );
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn clear_folder_requires_password_or_grace_and_reopens_scoped_unlock() {
+    let home = std::env::temp_dir().join(format!(
+        "sg-clear-ui-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    app.modal = None;
+
+    let docs = home.join("Docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    let _ = app.update(Msg::ClearFolderAsk(docs.clone()));
+    assert!(matches!(app.modal, Some(Modal::ClearFolder(ref p, _)) if p == &docs));
+    let _ = app.view();
+
+    // Without password or 3-minute grace, Confirm refuses.
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy && app.error == "Enter your current folder password.");
+
+    // Typing a password lets Confirm start clearing.
+    let _ = app.update(Msg::Pass("pw".into()));
+    let _ = app.update(Msg::Confirm);
+    assert!(app.busy && app.error.is_empty());
+    app.busy = false;
+    app.pending_grace_pass = None;
+
+    // After clearing finishes without an active grace session, it opens the
+    // password sheet scoped ONLY to that one folder.
+    let _ = app.update(Msg::FolderCleared(docs.clone(), Ok(2)));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(app.unlock_only, Some(("Docs".into(), vec![docs.clone()])));
+    assert!(app.notice.contains("Deleted 2 items"));
+    let _ = app.update(Msg::Close);
+
+    // With an active 3-minute session, Confirm uses it directly and FolderCleared
+    // immediately kicks off a scoped unlock for that one folder alone.
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+    let _ = app.update(Msg::ClearFolderAsk(docs.clone()));
+    let _ = app.view();
+    let _ = app.update(Msg::Confirm);
+    assert!(app.busy && app.error.is_empty());
+    let _ = app.update(Msg::FolderCleared(docs.clone(), Ok(1)));
+    assert!(app.busy && app.modal.is_none());
+    assert_eq!(app.unlock_only, Some(("Docs".into(), vec![docs])));
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn directory_setup_and_encrypt_folder_add_without_relocking_existing_vault() {
+    use sha2::Digest;
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = std::env::temp_dir().join(format!(
+        "sg-encrypt-add-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    std::fs::create_dir_all(&paths.vault_dir).unwrap();
+    std::fs::set_permissions(&paths.vault_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let alpha = home.join("Alpha");
+    let beta = home.join("Beta");
+    std::fs::create_dir_all(&alpha).unwrap();
+    std::fs::create_dir_all(&beta).unwrap();
+    std::fs::write(alpha.join("note"), b"alpha").unwrap();
+    std::fs::write(beta.join("note"), b"beta").unwrap();
+
+    // Alpha is already encrypted in the gocryptfs vault; Beta is newly added & unmanaged.
+    let digest = sha2::Sha256::digest(alpha.as_os_str().as_encoded_bytes());
+    let store = paths.vault_dir.join(format!("sg-{digest:x}"));
+    std::fs::create_dir_all(store.join("cipher")).unwrap();
+    std::fs::write(store.join("path"), alpha.as_os_str().as_encoded_bytes()).unwrap();
+    std::fs::write(store.join("mount-id"), "1:1").unwrap();
+    std::fs::write(store.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+
+    let cfg = Config {
+        encrypt_dirs: vec![alpha.clone(), beta.clone()],
+        ..Config::default()
+    };
+    let (mut app, _) = App::new((paths, cfg, Tab::Vault));
+    app.modal = None;
+    app.refresh_vault();
+
+    // directory_setup checks legacy_vault, NOT count != Ok(0):
+    // with Alpha locked (count == Ok(1)) and Beta unmanaged, it opens Encrypt.
+    assert_eq!(app.count, Ok(1));
+    assert!(!app.legacy_vault);
+    app.directory_setup();
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Encrypt))));
+    app.next();
+
+    // With a legacy vault present, directory_setup still asks to Decrypt first.
+    app.legacy_vault = true;
+    app.directory_setup();
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    app.legacy_vault = false;
+    app.next();
+
+    // folders_to_add selects only unmanaged Beta when the vault already has Alpha.
+    assert_eq!(app.folders_to_add(), vec![beta.clone()]);
+
+    // Even when Alpha is open and held in use by another process, encrypting Beta
+    // via the password sheet or the 3-minute session routes through add_folders
+    // (not blocked on Alpha).
+    app.open_dirs.insert(alpha.clone());
+    let mut alpha_holder = std::process::Command::new("sleep")
+        .arg("10")
+        .stdin(std::process::Stdio::from(
+            std::fs::File::open(alpha.join("note")).unwrap(),
+        ))
+        .spawn()
+        .unwrap();
+
+    let _ = app.update(Msg::Open(Mode::Encrypt));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Encrypt))));
+    let _ = app.update(Msg::Pass("pw".into()));
+    let _ = app.update(Msg::Again("pw".into()));
+    let _ = app.update(Msg::Confirm);
+    assert!(app.busy && app.error.is_empty());
+    app.busy = false;
+    app.next();
+
+    // Same via the 3-minute password session.
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+    let _ = app.update(Msg::Open(Mode::Encrypt));
+    assert!(app.busy && app.modal.is_none() && app.error.is_empty());
+    app.busy = false;
+
+    // A file open in the new unmanaged folder Beta itself DOES block encrypting Beta.
+    let mut beta_holder = std::process::Command::new("sleep")
+        .arg("10")
+        .stdin(std::process::Stdio::from(
+            std::fs::File::open(beta.join("note")).unwrap(),
+        ))
+        .spawn()
+        .unwrap();
+    let _ = app.update(Msg::Open(Mode::Encrypt));
+    let blocked_grace = !app.busy
+        && matches!(app.modal, Some(Modal::Pass(Mode::Encrypt)))
+        && app.error.starts_with("Close ");
+    let _ = beta_holder.kill();
+    let _ = beta_holder.wait();
+    let _ = alpha_holder.kill();
+    let _ = alpha_holder.wait();
+    assert!(
+        blocked_grace,
+        "expected Beta in-use error, got: {}",
+        app.error
+    );
+    app.next();
+
+    // When all folders are managed, folders_to_add is empty so Lock behavior stays intact.
+    app.c.encrypt_dirs.retain(|d| d != &beta);
+    assert!(app.folders_to_add().is_empty());
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn password_changed_clears_face_password_and_phone_hides_when_unenrolled() {
+    let home = std::env::temp_dir().join(format!(
+        "sg-pass-face-phone-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    std::fs::create_dir_all(&paths.vault_dir).unwrap();
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Settings));
+    app.modal = None;
+
+    // Simulate both phone and face unlock enrolled.
+    let phone_record = paths.vault_dir.join("phone-key");
+    std::fs::write(&phone_record, "sauron-phone 1\n").unwrap();
+    app.refresh_vault();
+    assert!(app.phone_enrolled);
+    app.face_enrolled = true;
+    app.face_forget_override = Some(Ok(()));
+
+    app.open(Modal::ChangePassword);
+    let _ = app.update(Msg::PasswordChanged(Ok(())));
+    assert!(!app.phone_enrolled && !phone_record.exists());
+    assert!(
+        app.notice.contains("Phone unlock was turned off"),
+        "{}",
+        app.notice
+    );
+    assert!(
+        app.notice
+            .contains("Face unlock's saved password was cleared"),
+        "{}",
+        app.notice
+    );
+
+    // If clearing the face keyring fails, the notice reports that error too.
+    app.face_enrolled = true;
+    app.face_forget_override = Some(Err("keyring locked".into()));
+    let _ = app.update(Msg::PasswordChanged(Ok(())));
+    assert!(
+        app.notice
+            .contains("Face unlock's saved password could not be cleared: keyring locked"),
+        "{}",
+        app.notice
+    );
+
+    // Once phone-key is gone (e.g. after a folder-set change), refresh_vault sets
+    // phone_enrolled = false so no "Use phone" button is offered for a broken pairing.
+    app.refresh_vault();
+    assert!(!app.phone_enrolled);
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn medium_fixes_occupied_grace_outgoing_share_send_change_busy_and_ui_labels() {
+    use sauron::share::{PeerInfo, TransferDirection, TransferState};
+    use sha2::Digest;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = std::env::temp_dir().join(format!(
+        "sg-medium-ui-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    std::fs::create_dir_all(&paths.vault_dir).unwrap();
+    std::fs::set_permissions(&paths.vault_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let alpha = home.join("Alpha");
+    let beta = home.join("Beta");
+    let gamma = home.join("Gamma");
+    for dir in [&alpha, &beta, &gamma] {
+        std::fs::create_dir_all(dir).unwrap();
+        let digest = sha2::Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        let store = paths.vault_dir.join(format!("sg-{digest:x}"));
+        std::fs::create_dir_all(store.join("cipher")).unwrap();
+        std::fs::write(store.join("path"), dir.as_os_str().as_encoded_bytes()).unwrap();
+        std::fs::write(store.join("mount-id"), "1:1").unwrap();
+        std::fs::write(store.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+    }
+
+    let cfg = Config {
+        encrypt_dirs: vec![alpha.clone(), beta.clone(), gamma.clone()],
+        ..Config::default()
+    };
+    let (mut app, _) = App::new((paths, cfg, Tab::Vault));
+    app.modal = None;
+    app.helper_ready = true;
+    app.refresh_vault();
+
+    // #6: 3-minute-session unlock that fails with OCCUPIED opens Modal::Pass(Decrypt)
+    // keeping unlock_only (and the active grace session) so "Clear folder…" is one click away.
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+    let _ = app.update(Msg::UnlockItem(
+        "Alpha".into(),
+        vec![alpha.clone()],
+        UnlockHow::Password,
+    ));
+    assert!(app.busy && app.modal.is_none());
+    let occ_err = format!("{}{}", vault::OCCUPIED, alpha.display());
+    let _ = app.update(Msg::Done(Err(occ_err.clone())));
+    assert!(!app.busy);
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(app.unlock_only, Some(("Alpha".into(), vec![alpha.clone()])));
+    assert_eq!(app.error, occ_err);
+    assert!(app.pass_grace_remaining().is_some());
+    // Busy password sheet with unlock_only renders cleanly (singular busy text).
+    app.busy = true;
+    let _ = app.view();
+    app.busy = false;
+    app.next();
+
+    // #7: Outgoing Share Send reading from Alpha blocks LockAll, LockItem(Alpha),
+    // and RemoveEncryption(Alpha), while leaving unrelated Beta unblocked.
+    app.open_dirs.insert(alpha.clone());
+    app.open_dirs.insert(beta.clone());
+    let peer = PeerInfo {
+        host: "c2r9p3".into(),
+        user: "peer".into(),
+        ip: IpAddr::V4(Ipv4Addr::new(10, 12, 9, 3)),
+        tcp_port: 4242,
+        relation: "same row".into(),
+        receiving: true,
+    };
+    app.share.retry_specs.insert(
+        7,
+        (
+            peer,
+            crate::app::update::share::SendPayload::Files(vec![alpha.join("report.pdf")]),
+        ),
+    );
+    app.share
+        .transfers
+        .push(crate::app::update::share::ShareTransfer {
+            id: 7,
+            direction: TransferDirection::Send,
+            peer_host: "c2r9p3".into(),
+            name: "report.pdf".into(),
+            is_dir: false,
+            is_text: false,
+            file_count: 1,
+            total_bytes: 2048,
+            state: TransferState::Active {
+                done_bytes: 512,
+                bytes_per_sec: 1024,
+            },
+        });
+
+    let _ = app.update(Msg::LockAll);
+    assert!(!app.busy);
+    assert!(app.notice.contains("Share transfer"), "{}", app.notice);
+
+    app.notice.clear();
+    let _ = app.update(Msg::LockItem("Alpha".into(), vec![alpha.clone()]));
+    assert!(!app.busy);
+    assert!(app.notice.contains("Share transfer"), "{}", app.notice);
+
+    // Unrelated Beta is NOT blocked by an outgoing send from Alpha.
+    let _ = app.update(Msg::LockItem("Beta".into(), vec![beta.clone()]));
+    assert!(app.busy);
+    app.busy = false;
+
+    // RemoveEncryption on Alpha is also blocked while sending from Alpha.
+    let _ = app.update(Msg::UnprotectItem("Alpha".into(), vec![alpha.clone()]));
+    let _ = app.update(Msg::Pass("pw".into()));
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy);
+    assert!(app.error.contains("Share transfer"), "{}", app.error);
+    app.next();
+
+    // Once the outgoing transfer finishes, Alpha is no longer blocked.
+    app.share.transfers[0].state = TransferState::Done {
+        saved_to: None,
+        received_text: None,
+    };
+    assert!(!app.share_transfer_uses(std::slice::from_ref(&alpha)));
+
+    // #8: Settings -> Encryption -> "Change…" is disabled while busy.
+    app.tab = Tab::Settings;
+    app.settings_section = 1;
+    app.busy = true;
+    let _ = app.view();
+    let _ = app.update(Msg::ChangePassword);
+    assert!(app.modal.is_none());
+    app.busy = false;
+    let _ = app.update(Msg::ChangePassword);
+    assert!(matches!(app.modal, Some(Modal::ChangePassword)));
+    app.next();
+
+    // #11: Home/Monitor show "X of N open", and Vault folder inspector renders cleanly.
+    app.open_dirs.clear();
+    app.count = Ok(3);
+    assert_eq!(app.vault_open_label(), None);
+    app.open_dirs.insert(alpha.clone());
+    app.count = Ok(2);
+    assert_eq!(app.vault_open_label().as_deref(), Some("1 of 3 open"));
+    app.tab = Tab::Home;
+    let _ = app.view();
+    app.tab = Tab::Monitor;
+    let _ = app.view();
+    app.tab = Tab::Vault;
+    app.vault_selected = Some(VaultPick::Folder(alpha));
+    let _ = app.view();
+
     std::fs::remove_dir_all(home).unwrap();
 }

@@ -47,24 +47,31 @@ impl App {
                     }
                     return Task::none();
                 }
-                // Locked: unlock first, then it opens by itself.
+                // Locked: unlock only this browser's folders first, then it opens by itself.
                 self.pending_browser = Some((id, args));
                 self.focused = true;
                 if !self.busy {
-                    if self.pass_grace_remaining().is_some() {
-                        return Task::batch([
-                            crate::app::show_window(),
-                            self.update(Msg::Open(Mode::Decrypt)),
-                        ]);
+                    let title = if browser.id == "zen" {
+                        "Zen"
+                    } else {
+                        browser.name
+                    };
+                    let task =
+                        self.unlock_scoped(title.to_string(), folders, Msg::Open(Mode::Decrypt));
+                    if !self.busy {
+                        self.notice = format!("Unlock to open {}.", browser.name);
                     }
-                    self.open(Modal::Pass(Mode::Decrypt));
-                    self.notice = format!("Unlock to open {}.", browser.name);
+                    return Task::batch([crate::app::show_window(), task]);
                 }
                 return crate::app::show_window();
             }
             Msg::CloseUsers => {
                 sauron::browsers::close(&std::mem::take(&mut self.close_pids));
-                self.error = "Closing them… Press Lock again in a moment.".into();
+                self.error = if matches!(self.modal, Some(Modal::RemoveEncryption(..))) {
+                    "Closing them… Press Remove encryption again in a moment.".into()
+                } else {
+                    "Closing them… Press Lock again in a moment.".into()
+                };
             }
             Msg::BrowserClosed(path) => {
                 if !self.open_dirs.contains(&path) {
@@ -76,6 +83,9 @@ impl App {
                         Msg::BrowserClosed(path.clone())
                     });
                 }
+                // Busy while it locks: opening the browser again, or another
+                // vault action, waits rather than races its cache cleanup.
+                self.busy = true;
                 let paths = self.p.clone();
                 let folder = path.clone();
                 return Task::perform(
@@ -85,8 +95,12 @@ impl App {
             }
             // Opened again before it was locked: it stays open, and is
             // locked when it closes next.
-            Msg::BrowserLocked(_, Err(e)) if e == vault::STILL_OPEN => self.refresh_vault(),
+            Msg::BrowserLocked(_, Err(e)) if e == vault::STILL_OPEN => {
+                self.busy = false;
+                self.refresh_vault();
+            }
             Msg::BrowserLocked(path, result) => {
+                self.busy = false;
                 self.refresh_vault();
                 let name = sauron::browsers::for_profile(&self.p.home_dir, &path)
                     .map_or("The browser", |b| b.name);
@@ -278,6 +292,9 @@ impl App {
                 match result {
                     Ok(outcome) => {
                         self.commit_pending_grace();
+                        if !outcome.warnings.is_empty() {
+                            self.notice = outcome.warnings.join(" | ");
+                        }
                         self.guide_notes = outcome.warnings;
                         let names = self.guide_names().join(" and ");
                         self.log("browsers_protected", &format!("Protected {names}."));
