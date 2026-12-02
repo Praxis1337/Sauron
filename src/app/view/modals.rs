@@ -736,6 +736,125 @@ impl App {
                     )
                     .into();
             }
+            Modal::LockBusy(name, folders) => {
+                let browser = folders
+                    .first()
+                    .and_then(|f| sauron::browsers::for_profile(&self.p.home_dir, f));
+                let heading = if browser.is_some() {
+                    format!("{name} is still open")
+                } else {
+                    format!("{name} is in use")
+                };
+                body = body.push(
+                    row![icon(Icon::Lock, 22).color(k.warning), title(&heading)]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                );
+                body = body.push(para(&match browser {
+                    Some(b) => format!(
+                        "Close it to lock its data. Anything you haven't saved in {} (a form, a download) may be lost.",
+                        b.name
+                    ),
+                    None => format!(
+                        "These programs have files open in {name}. Close them to lock it: save your work in them first."
+                    ),
+                }));
+                // Who: the browser once, with how many processes it runs;
+                // otherwise each program with its count.
+                let mut counts: Vec<(String, usize)> = Vec::new();
+                for (_, prog) in &self.lock_busy_users {
+                    let shown = browser.map_or_else(|| prog.clone(), |b| b.name.to_string());
+                    match counts.iter_mut().find(|(n, _)| *n == shown) {
+                        Some((_, c)) => *c += 1,
+                        None => counts.push((shown, 1)),
+                    }
+                }
+                let mut who = Column::new().spacing(6);
+                for (prog, count) in counts {
+                    who = who.push(
+                        row![
+                            dot(k.warning, 7.),
+                            label(prog, 13, k.text).width(Length::Fill),
+                            label(
+                                if count == 1 {
+                                    "1 process".to_string()
+                                } else {
+                                    format!("{count} processes")
+                                },
+                                12,
+                                k.secondary
+                            ),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                body = body.push(
+                    container(who)
+                        .padding([10, 12])
+                        .width(Length::Fill)
+                        .style(fill(
+                            if k.dark { rgb(0x2a2a28) } else { rgb(0xf3f1ea) },
+                            12.,
+                        )),
+                );
+                body = body.push(if self.lock_busy_closing.is_some() {
+                    iced::Element::from(
+                        row![
+                            container(self.working_bar(k)).width(Length::Fill),
+                            label(
+                                format!(
+                                    "Closing {}…",
+                                    super::super::update::lock_busy_who(
+                                        &self.p,
+                                        folders,
+                                        &self.lock_busy_users
+                                    )
+                                ),
+                                12,
+                                k.secondary
+                            ),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                } else {
+                    iced::Element::from(
+                        row![
+                            dot(k.warning, 7.),
+                            label(
+                                "Or close it yourself: Sauron locks it as soon as it's closed.",
+                                12,
+                                k.secondary
+                            ),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                });
+                if !self.error.is_empty() {
+                    body = body.push(label(&self.error, 12, k.danger));
+                }
+                let cta = match browser {
+                    Some(b) => format!("Close {} and lock", b.name),
+                    None => "Close them and lock".to_string(),
+                };
+                return body
+                    .push(self.buttons(
+                        k,
+                        ("Cancel", Msg::Close),
+                        (
+                            if self.lock_busy_closing.is_some() {
+                                "Closing…"
+                            } else {
+                                &cta
+                            },
+                            Btn::Primary,
+                            Msg::Confirm,
+                        ),
+                    ))
+                    .into();
+            }
             Modal::RemoveEncryption(name, folders) => {
                 let plural = folders.len() != 1;
                 body = body.push(

@@ -7,7 +7,10 @@ use sauron::{
     config::Config,
     vault::{self, Mode},
 };
-use std::{path::PathBuf, time::Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use zeroize::{Zeroize, Zeroizing};
 
 impl App {
@@ -94,23 +97,62 @@ impl App {
                     return Task::none();
                 }
                 if self.share_transfer_uses(&folders) {
-                    self.notice =
-                        "Wait for the active Share transfer to finish (or cancel it) before locking this folder."
-                            .into();
+                    self.say(
+                        false,
+                        format!("Can't lock {name} yet"),
+                        "A Share transfer is using it. Let it finish (or cancel it), then lock it.",
+                        None,
+                    );
                     return Task::none();
                 }
+                // Programs still using it: say which, and offer to close them.
+                let users = self.users_in(&folders);
+                if !users.is_empty() {
+                    return self.open_lock_busy(name, folders, users);
+                }
                 self.busy = true;
+                self.locking = folders.clone();
                 let paths = self.p.clone();
                 return Task::perform(
-                    off_runtime_result("lock item", move || {
-                        for folder in &folders {
-                            vault::lock_folder(&paths, folder)?;
+                    off_runtime_result("lock item", {
+                        let folders = folders.clone();
+                        move || {
+                            for folder in &folders {
+                                vault::lock_folder(&paths, folder)?;
+                            }
+                            Ok(())
                         }
-                        Ok(())
                     }),
-                    move |res| Msg::ItemLocked(name.clone(), res),
+                    move |res| Msg::ItemLocked(name.clone(), folders.clone(), res),
                 );
             }
+            Msg::LockBusyCheck => {
+                let Some(Modal::LockBusy(name, folders)) = &self.modal else {
+                    return Task::none();
+                };
+                let (name, folders) = (name.clone(), folders.clone());
+                let users = self.users_in(&folders);
+                if users.is_empty() {
+                    // Closed (by Sauron or by you): lock it now.
+                    self.next();
+                    return self.update(Msg::LockItem(name, folders));
+                }
+                if self
+                    .lock_busy_closing
+                    .is_some_and(|since| since.elapsed() >= Duration::from_secs(15))
+                {
+                    self.lock_busy_closing = None;
+                    self.error = format!(
+                        "{} didn't close. Close it yourself (save your work first), or try again.",
+                        lock_busy_who(&self.p, &folders, &users)
+                    );
+                }
+                self.lock_busy_users = users;
+                return Task::perform(tokio::time::sleep(Duration::from_millis(700)), |_| {
+                    Msg::LockBusyCheck
+                });
+            }
+            Msg::DismissBanner => self.banner = None,
             Msg::UnlockItem(name, folders, how) => {
                 if self.busy || self.update_busy || folders.is_empty() {
                     return Task::none();
@@ -181,21 +223,53 @@ impl App {
                 };
                 self.open(Modal::RemoveEncryption(title, folders));
             }
-            Msg::ItemLocked(name, result) => {
+            Msg::ItemLocked(name, folders, result) => {
                 self.busy = false;
+                self.locking.clear();
                 self.refresh_vault();
                 let measure = self.refresh_browsers();
                 match result {
                     Ok(()) => {
                         let note = format!("{name} locked.");
-                        self.notice = note.clone();
+                        let browser = folders
+                            .first()
+                            .and_then(|f| sauron::browsers::for_profile(&self.p.home_dir, f))
+                            .is_some();
+                        self.say(
+                            true,
+                            format!("{name} locked"),
+                            if browser {
+                                "Its data is encrypted again and its cache was cleared."
+                            } else {
+                                "Its files are encrypted again."
+                            },
+                            None,
+                        );
                         self.log("folder_locked", &note);
                     }
-                    Err(e) if e == vault::STILL_OPEN => {
-                        self.notice = format!("Close {name} first: it still has files open.");
+                    // Opened again meanwhile: who has it, and an offer to close them.
+                    Err(e) if e == vault::STILL_OPEN || vault::is_busy_error(&e) => {
+                        let users = self.users_in(&folders);
+                        if !users.is_empty() {
+                            return Task::batch([
+                                measure,
+                                self.open_lock_busy(name, folders, users),
+                            ]);
+                        }
+                        self.say(
+                            false,
+                            format!("Couldn't lock {name}"),
+                            "Something still had a file open in it. Close it and try again.",
+                            Some(Msg::LockItem(name.clone(), folders)),
+                        );
                     }
                     Err(e) => {
-                        self.notice = format!("Couldn't lock {name}: {e}");
+                        self.say(
+                            false,
+                            format!("Couldn't lock {name}"),
+                            format!("{e} It stays unlocked."),
+                            Some(Msg::LockItem(name.clone(), folders)),
+                        );
                     }
                 }
                 return measure;
@@ -536,6 +610,17 @@ impl App {
             }
             Msg::Confirm => {
                 if self.update_busy {
+                    return Task::none();
+                }
+                // "Close … and lock": the sheet keeps looking, and locks once
+                // they're gone.
+                if matches!(self.modal, Some(Modal::LockBusy(..))) {
+                    if self.lock_busy_closing.is_none() {
+                        let pids: Vec<u32> = self.lock_busy_users.iter().map(|(p, _)| *p).collect();
+                        sauron::browsers::close(&pids);
+                        self.lock_busy_closing = Some(Instant::now());
+                        self.error.clear();
+                    }
                     return Task::none();
                 }
                 if matches!(self.modal, Some(Modal::RemoveAll)) && !self.busy {
@@ -1067,5 +1152,28 @@ impl App {
             _ => unreachable!(),
         }
         Task::none()
+    }
+}
+
+/// Who uses an item, in words: its browser's name for a browser profile,
+/// otherwise the programs' names.
+pub(in crate::app) fn lock_busy_who(
+    p: &sauron::config::AppPaths,
+    folders: &[PathBuf],
+    users: &[(u32, String)],
+) -> String {
+    if let Some(b) = folders
+        .first()
+        .and_then(|f| sauron::browsers::for_profile(&p.home_dir, f))
+    {
+        return b.name.to_string();
+    }
+    let mut names: Vec<&str> = users.iter().map(|(_, n)| n.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    match names.as_slice() {
+        [] => "It".into(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }

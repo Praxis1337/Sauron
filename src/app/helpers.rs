@@ -763,6 +763,7 @@ impl App {
                 .discord_copied_at
                 .is_some_and(|at| at.elapsed() < Duration::from_millis(1900))
             || (self.tab == Tab::Home && self.share.home_animating())
+            || !self.locking.is_empty()
     }
     pub(super) fn open(&mut self, m: Modal) {
         if matches!(
@@ -795,6 +796,49 @@ impl App {
     }
     /// Start an unlock scoped only to `folders`, reusing the 3-minute password
     /// session or opening the password sheet titled "Unlock <name>".
+    /// Show the Vault page's banner: a success (fades) or a failure (stays,
+    /// with "Try again" when `retry` is given).
+    pub(super) fn say(
+        &mut self,
+        ok: bool,
+        title: impl Into<String>,
+        text: impl Into<String>,
+        retry: Option<Msg>,
+    ) {
+        self.banner = Some(super::Banner {
+            ok,
+            title: title.into(),
+            text: text.into(),
+            retry,
+            at: Instant::now(),
+        });
+    }
+    /// The programs using any of `folders` (pid, name), each once.
+    pub(super) fn users_in(&self, folders: &[PathBuf]) -> Vec<(u32, String)> {
+        let mut users: Vec<(u32, String)> = vault::in_use_in(&self.p, folders)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|(_, users)| users)
+            .collect();
+        users.sort();
+        users.dedup_by_key(|(pid, _)| *pid);
+        users
+    }
+    /// The "in use" sheet for an item that can't be locked yet. It looks
+    /// again every moment, and locks the item as soon as nothing uses it.
+    pub(super) fn open_lock_busy(
+        &mut self,
+        name: String,
+        folders: Vec<PathBuf>,
+        users: Vec<(u32, String)>,
+    ) -> Task<Msg> {
+        self.open(Modal::LockBusy(name, folders));
+        self.lock_busy_users = users;
+        self.lock_busy_closing = None;
+        Task::perform(tokio::time::sleep(Duration::from_millis(700)), |_| {
+            Msg::LockBusyCheck
+        })
+    }
     pub(super) fn unlock_scoped(
         &mut self,
         name: String,

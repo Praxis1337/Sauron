@@ -46,6 +46,11 @@ pub enum Msg {
     ClearPassGrace,
     /// Lock a single unlocked item's folder(s) from the Vault inspector.
     LockItem(String, Vec<PathBuf>),
+    /// Look again at who uses an item that couldn't be locked (the "in use"
+    /// sheet): locks it once nothing does.
+    LockBusyCheck,
+    /// Hide the Vault page's banner.
+    DismissBanner,
     /// Unlock only this item's folder(s) from the Vault inspector, this way.
     UnlockItem(String, Vec<PathBuf>, UnlockHow),
     /// Remove encryption from only this item's folder(s) (locked or unlocked).
@@ -56,7 +61,7 @@ pub enum Msg {
     RemoveSelectToggle(VaultPick, bool),
     /// Continue from the selective picker to the password confirmation sheet.
     RemoveSelectConfirm,
-    ItemLocked(String, Result<(), String>),
+    ItemLocked(String, Vec<PathBuf>, Result<(), String>),
     /// Open an unlocked folder in the desktop file manager.
     OpenFolder(PathBuf),
     /// Open an external web link in the default browser.
@@ -512,6 +517,9 @@ pub(super) enum Modal {
     RemoveSelect,
     /// Confirm removing encryption from a specific item (or selected items).
     RemoveEncryption(String, Vec<PathBuf>),
+    /// An item couldn't be locked because programs use it: who, and an
+    /// offer to close them and lock.
+    LockBusy(String, Vec<PathBuf>),
     /// Deleting the unencrypted copy of a folder kept from setup.
     DeleteBackup(PathBuf),
     /// Deleting what appeared inside a locked folder, and how many items.
@@ -550,6 +558,26 @@ pub(super) enum Modal {
     LogTimeSetup(LogTimeStep),
     /// "How it works" explanation for the 20-20-20 rule and non-gamma dimming.
     EyeRuleInfo,
+}
+
+/// The Vault page's banner: what a lock (or other vault action) did.
+#[derive(Clone)]
+pub(super) struct Banner {
+    pub(super) ok: bool,
+    pub(super) title: String,
+    pub(super) text: String,
+    /// What "Try again" does, for a failure.
+    pub(super) retry: Option<Msg>,
+    pub(super) at: std::time::Instant,
+}
+
+impl Banner {
+    /// A success fades after this long; a failure stays until dismissed.
+    pub(super) const FADE: std::time::Duration = std::time::Duration::from_secs(5);
+
+    pub(super) fn visible(&self) -> bool {
+        !self.ok || self.at.elapsed() < Self::FADE
+    }
 }
 
 /// How often an area raised an alert today, and when it last did.

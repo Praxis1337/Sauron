@@ -204,6 +204,9 @@ impl App {
             ]
             .align_y(Alignment::Start),
         );
+        if let Some(b) = self.banner.as_ref().filter(|b| b.visible()) {
+            page = page.push(self.vault_banner(k, b));
+        }
 
         if !browsers.is_empty() {
             page = page.push(container(caption(k, "Browsers")).padding(pad(10., 0., 0., 0.)));
@@ -229,7 +232,9 @@ impl App {
                     "Locks when you close it".to_string()
                 };
 
+                let locking = b_folders.iter().any(|f| self.locking.contains(f));
                 let (pill_state, pill_text) = match op {
+                    _ if locking => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Encrypt) if *protected => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Decrypt | Mode::Startup) if *protected && unlocking(b_folders) => {
                         (BadgeState::Unlocked, "Unlocking…")
@@ -297,7 +302,9 @@ impl App {
                     mono(tilde_path(&self.p.home_dir, dir), k.secondary).into()
                 };
 
+                let locking = self.locking.contains(dir);
                 let (pill_state, pill_text) = match op {
+                    _ if locking => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Encrypt) => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Decrypt | Mode::Startup)
                         if is_managed && unlocking(std::slice::from_ref(dir)) =>
@@ -770,7 +777,11 @@ impl App {
                                 .then_some(Msg::OpenBrowser(browser.id.to_owned(), Vec::new())),
                         ),
                         secondary_pair(
-                            "Lock now",
+                            if b_folders.iter().any(|f| self.locking.contains(f)) {
+                                "Locking…"
+                            } else {
+                                "Lock now"
+                            },
                             (!self.busy).then_some(Msg::LockItem(
                                 browser_title(browser).to_owned(),
                                 b_folders.clone(),
@@ -888,7 +899,11 @@ impl App {
                     column![
                         primary_pill(
                             Some(icon(Icon::Lock, 16).color(Color::WHITE).into()),
-                            format!("Lock {title_str}"),
+                            if self.locking.contains(&dir) {
+                                format!("Locking {title_str}…")
+                            } else {
+                                format!("Lock {title_str}")
+                            },
                             (!self.busy).then_some(Msg::LockItem(
                                 title_str.clone(),
                                 vec![dir.clone()],
@@ -951,4 +966,52 @@ fn short_meta_path(path: &str, max_chars: usize) -> String {
     let prefix: String = chars[..head].iter().collect();
     let suffix: String = chars[chars.len() - tail..].iter().collect();
     format!("{prefix}…{suffix}")
+}
+
+impl App {
+    /// What a lock (or other vault action) did, under the Vault header:
+    /// green and fading for a success, red and staying (with "Try again")
+    /// for a failure.
+    fn vault_banner<'a>(&'a self, k: Colors, b: &'a super::super::Banner) -> El<'a> {
+        let tone = if b.ok { k.success } else { k.danger };
+        let glyph = if b.ok { Icon::Check } else { Icon::AlertCircle };
+        let mut line = row![
+            container(icon(glyph, 14).color(tone))
+                .width(26)
+                .height(26)
+                .align_x(alignment::Horizontal::Center)
+                .align_y(alignment::Vertical::Center)
+                .style(fill(alpha(tone, 0.18), 8.)),
+            column![
+                strong(&b.title, 13, k.text),
+                label(&b.text, 12, k.secondary).wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(1)
+            .width(Length::Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if let Some(retry) = &b.retry {
+            line = line.push(btn(k, Btn::Push, None, "Try again", Some(retry.clone())));
+        }
+        line = line.push(
+            button(icon(Icon::X, 12).color(k.tertiary))
+                .padding([4, 6])
+                .on_press(Msg::DismissBanner)
+                .style(button_paint(k, Btn::Plain)),
+        );
+        container(container(line).padding([9, 12]))
+            .width(Length::Fill)
+            .clip(true)
+            .style(move |_: &Theme| container::Style {
+                background: Some(alpha(tone, 0.10).into()),
+                border: iced::Border {
+                    color: alpha(tone, 0.38),
+                    width: 1.,
+                    radius: 12.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+    }
 }

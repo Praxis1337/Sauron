@@ -104,7 +104,7 @@ impl App {
                 self.refresh_vault();
                 let name = sauron::browsers::for_profile(&self.p.home_dir, &path)
                     .map_or("The browser", |b| b.name);
-                let note = match result {
+                let note = match &result {
                     Ok(()) => {
                         format!("{name} closed, so its data is locked again and its cache cleared.")
                     }
@@ -112,6 +112,21 @@ impl App {
                 };
                 self.entry(note.clone());
                 self.log("browser_locked", &note);
+                // Left unlocked: say so where it's seen, with a way to retry,
+                // and on the desktop when Sauron's window isn't in front.
+                if let Err(e) = result {
+                    self.say(
+                        false,
+                        format!("{name} closed, but its data couldn't be locked"),
+                        format!("{e} It stays unlocked until it's locked."),
+                        Some(Msg::LockItem(name.to_string(), vec![path])),
+                    );
+                    if !self.focused {
+                        return notify(vec![format!(
+                            "{name} closed, but its data couldn't be locked. Open Sauron's Vault to try again."
+                        )]);
+                    }
+                }
             }
             Msg::ProtectBrowser(id) => return self.update(Msg::BrowserGuide(Some(id))),
             Msg::BrowsersMeasured(found) => self.browsers = found,

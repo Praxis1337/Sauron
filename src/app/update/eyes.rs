@@ -51,7 +51,8 @@ impl App {
         // during a call (camera or mic on): you're still looking at the screen.
         if enabled && !locked {
             let in_call = self.camera_in_use || self.microphone_in_use;
-            let idle = if in_call {
+            // (Tests never read this desk's real idle time.)
+            let idle = if in_call || cfg!(test) {
                 std::time::Duration::ZERO
             } else {
                 self.eyes.idle.idle()

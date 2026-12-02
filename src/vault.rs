@@ -104,6 +104,12 @@ fn validate(p: &AppPaths, path: &Path, exists: bool) -> Result<PathBuf> {
     Ok(base)
 }
 
+/// A lock failed because something still had the folder open
+/// ("Device or resource busy" from the unmount).
+pub fn is_busy_error(error: &str) -> bool {
+    error.contains("Device or resource busy") || error.contains("busy")
+}
+
 /// An old-style vault is present: it has to be unlocked (and so moved
 /// over) before folders can be added.
 pub fn legacy_vault(p: &AppPaths) -> bool {

@@ -8,6 +8,7 @@ mod phone;
 pub(super) mod share;
 mod updates_settings;
 mod vault;
+pub(in crate::app) use vault::lock_busy_who;
 
 use super::{off_runtime_result, on_window, system_theme, welcome, App, LogTimeStep, Modal, Msg};
 use iced::Task;
@@ -296,6 +297,8 @@ impl App {
             Msg::LockAll
             | Msg::ClearPassGrace
             | Msg::LockItem(..)
+            | Msg::LockBusyCheck
+            | Msg::DismissBanner
             | Msg::UnlockItem(..)
             | Msg::UnprotectItem(..)
             | Msg::RemoveSelectPrompt

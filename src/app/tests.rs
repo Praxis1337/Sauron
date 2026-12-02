@@ -2499,7 +2499,12 @@ fn medium_fixes_occupied_grace_outgoing_share_send_change_busy_and_ui_labels() {
     app.notice.clear();
     let _ = app.update(Msg::LockItem("Alpha".into(), vec![alpha.clone()]));
     assert!(!app.busy);
-    assert!(app.notice.contains("Share transfer"), "{}", app.notice);
+    let banner = app.banner.clone().expect("a banner says why");
+    assert!(
+        !banner.ok && banner.text.contains("Share transfer"),
+        "{}",
+        banner.text
+    );
 
     // Unrelated Beta is NOT blocked by an outgoing send from Alpha.
     let _ = app.update(Msg::LockItem("Beta".into(), vec![beta.clone()]));
@@ -2604,5 +2609,71 @@ fn a_note_comes_30_s_before_the_break_and_can_snooze_or_start_it() {
     app.c.eye_comfort.reminder_enabled = false;
     let _ = app.update(Msg::EyeWarningClosed(Ok(WarningChoice::Start)));
     assert!(!app.eyes.popup_open && !app.eyes.timer.break_active);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn locking_an_item_says_what_happened_and_waits_for_programs_using_it() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-lock-feedback-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    app.modal = None;
+    let docs = home.join("Documents");
+
+    // While it locks: busy, and its badge says "Locking…".
+    let _ = app.update(Msg::LockItem("Documents".into(), vec![docs.clone()]));
+    assert!(app.busy);
+    assert_eq!(app.locking, vec![docs.clone()]);
+    let _ = app.view();
+
+    // Done: a green banner that fades, and the badge is back.
+    let _ = app.update(Msg::ItemLocked(
+        "Documents".into(),
+        vec![docs.clone()],
+        Ok(()),
+    ));
+    assert!(!app.busy && app.locking.is_empty());
+    let b = app.banner.clone().expect("a banner");
+    assert!(b.ok && b.visible() && b.retry.is_none());
+    assert_eq!(b.title, "Documents locked");
+    let _ = app.view();
+
+    // Failed: a red banner that stays, with "Try again".
+    let _ = app.update(Msg::ItemLocked(
+        "Documents".into(),
+        vec![docs.clone()],
+        Err("No space left.".into()),
+    ));
+    let b = app.banner.clone().expect("a banner");
+    assert!(!b.ok && b.visible());
+    assert!(matches!(b.retry, Some(Msg::LockItem(..))));
+    let _ = app.view();
+    let _ = app.update(Msg::DismissBanner);
+    assert!(app.banner.is_none());
+
+    // A browser that closed but couldn't lock is said loudly too.
+    let profile = home.join(".mozilla");
+    app.open_dirs.insert(profile.clone());
+    let _ = app.update(Msg::BrowserLocked(profile, Err("busy".into())));
+    let b = app.banner.clone().expect("a banner");
+    assert!(!b.ok && b.title.contains("couldn't be locked"));
+
+    // The "in use" sheet: once nothing uses the item any more, it closes
+    // and locks it by itself.
+    app.open(Modal::LockBusy("Documents".into(), vec![docs.clone()]));
+    app.lock_busy_users = vec![(4242, "code".into())];
+    let _ = app.view();
+    // "Close them and lock" starts closing (and keeps looking).
+    let _ = app.update(Msg::Confirm);
+    assert!(app.lock_busy_closing.is_some());
+    assert!(matches!(app.modal, Some(Modal::LockBusy(..))));
+    let _ = app.view();
+    let _ = app.update(Msg::LockBusyCheck);
+    assert!(app.modal.is_none(), "nothing uses it now: the sheet closes");
+    assert!(app.busy && app.locking == vec![docs]);
     std::fs::remove_dir_all(home).unwrap();
 }

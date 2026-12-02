@@ -43,10 +43,10 @@ use std::{
 use subscriptions::browser_watch;
 use subscriptions::running_browsers;
 pub(crate) use types::{AreaStats, FeedItem};
+use types::{Banner, El, FaceCheck, Guide, LogTimeStep, Modal, PhoneRun, PhoneStep, Setup};
 pub use types::{
     BrowserInfo, LogWriter, Msg, PhoneFill, Switch, TimelineView, UnlockHow, VaultPick,
 };
-use types::{El, FaceCheck, Guide, LogTimeStep, Modal, PhoneRun, PhoneStep, Setup};
 pub(crate) use view::Detector;
 use zeroize::Zeroizing;
 
@@ -259,6 +259,14 @@ pub struct App {
     backups: Vec<(PathBuf, PathBuf)>,
     /// Programs found keeping folders from locking, to close on request.
     close_pids: Vec<u32>,
+    /// The Vault page's banner (results of locking and other vault actions).
+    banner: Option<Banner>,
+    /// Folders being locked right now (their "Locking…" badges).
+    locking: Vec<PathBuf>,
+    /// The "in use" sheet: who uses the item, and since when Sauron has
+    /// been closing them (`None` until "Close … and lock").
+    lock_busy_users: Vec<(u32, String)>,
+    lock_busy_closing: Option<Instant>,
     /// A browser to open once its profile is unlocked.
     pending_browser: Option<(String, Vec<String>)>,
     /// Browser setup: the chosen browsers, what encrypting them would do
@@ -448,6 +456,10 @@ impl App {
             pending_grace_pass: None,
             backups: Vec::new(),
             close_pids: Vec::new(),
+            banner: None,
+            locking: Vec::new(),
+            lock_busy_users: Vec::new(),
+            lock_busy_closing: None,
             pending_browser: None,
             guide_picked: BTreeSet::new(),
             guide_plan: None,
