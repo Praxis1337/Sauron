@@ -501,3 +501,42 @@ jobs:
           else
             gh release create "$tag" --target "$GITHUB_SHA" --title "$title" --notes-file "$notes" --prerelease="$prerelease"
           fi
+
+  # Each Cargo.lock or toolchain change makes a new cache, and the old ones
+  # stay until GitHub's 10 GB limit forces them out. Once this run has saved
+  # its caches, keep only the newest of each kind (build, clippy, test) for
+  # this branch and delete the rest. It touches no code, only caches.
+  prune-caches:
+    needs: [clippy, build, test]
+    # Even after a failure: the jobs save their caches either way.
+    if: always()
+    runs-on: ubuntu-22.04
+    permissions:
+      actions: write
+    steps:
+      - name: Delete caches this branch no longer uses
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          # Keys look like v0-rust-<job>-Linux-x64-<toolchain>-<lockfile>:
+          # the kind is everything before the last "-<hash>". Newest first.
+          gh cache list --repo "$REPO" --ref "$REF" --limit 100 --sort created_at --order desc \
+            --json id,key,sizeInBytes \
+            --jq '.[] | "\(.id) \(.sizeInBytes) \(.key)"' > caches.txt
+          declare -A kept=()
+          freed=0
+          while read -r id size key; do
+            kind="${key%-*}"
+            if [[ -z "${kept[$kind]:-}" ]]; then
+              kept[$kind]=1
+              echo "Keeping $key"
+              continue
+            fi
+            echo "Deleting $key ($((size / 1048576)) MB)"
+            gh cache delete "$id" --repo "$REPO" || echo "::warning::Couldn't delete cache $id"
+            freed=$((freed + size))
+          done < caches.txt
+          echo "Freed $((freed / 1048576)) MB." >> "$GITHUB_STEP_SUMMARY"
