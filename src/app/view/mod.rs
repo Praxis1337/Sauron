@@ -56,7 +56,6 @@ pub enum Detector {
     Tools,
     Sessions,
     Ssh,
-    Rdp,
     Custom,
     Screenshots,
     Devices,
@@ -76,7 +75,6 @@ impl Detector {
         match protocol {
             "VNC" | "Reverse VNC" => Detector::Vnc,
             "SSH" => Detector::Ssh,
-            "RDP" => Detector::Rdp,
             "Custom TCP" => Detector::Custom,
             _ => Detector::Tools,
         }
@@ -188,11 +186,18 @@ impl App {
             Tab::Eyes => self.eyes(k),
             Tab::Settings => self.settings_split(k),
         };
-        // The empty strip along the top moves the window, like a title bar.
+        // The empty strip along the top moves the window, like a title bar;
+        // the window buttons sit at its right end, as on Linux desktops.
         let drag =
             mouse_area(Space::new().width(Length::Fill).height(36)).on_press(Msg::TitlePress);
-        let main = column![
+        let title = row![
             drag,
+            container(self.traffic_lights(k)).padding(pad(0., 14., 0., 8.)),
+        ]
+        .height(36)
+        .align_y(alignment::Vertical::Center);
+        let main = column![
+            title,
             container(
                 container(body)
                     .max_width(MAX_CONTENT)

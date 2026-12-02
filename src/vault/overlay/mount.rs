@@ -279,9 +279,21 @@ pub(in crate::vault) fn locked_count(p: &AppPaths) -> Result<usize> {
     }
     Ok(n)
 }
-pub(in crate::vault) fn unlock(p: &AppPaths, pass: &str) -> Result<()> {
+/// Open the encrypted folders, or only those in `only` when given (the
+/// others stay as they are). Every folder opened here is closed again if
+/// one fails.
+pub(in crate::vault) fn unlock(p: &AppPaths, pass: &str, only: Option<&[PathBuf]>) -> Result<()> {
     let mut opened = Vec::<PathBuf>::new();
-    for path in registered(p)? {
+    let folders = registered(p)?;
+    if let Some(only) = only {
+        if !only.iter().any(|dir| folders.contains(dir)) {
+            return Err("That folder isn't encrypted.".into());
+        }
+    }
+    for path in folders {
+        if only.is_some_and(|only| !only.contains(&path)) {
+            continue;
+        }
         let tag = id(&path);
         let result = ensure_mount_point(p, &path)
             .and_then(|_| guard(&path, false))
@@ -403,10 +415,13 @@ pub(in crate::vault) fn lock_all(
 
 /// Enroll a single folder into the gocryptfs Vault using the existing Vault
 /// password and leave it unlocked (mounted) without disturbing other mounts.
+/// `allow_no_backup`: the person confirmed it may be encrypted without a
+/// backup when the local disk has no room.
 pub(in crate::vault) fn enroll_and_unlock(
     p: &AppPaths,
     dir: &Path,
     pass: &str,
+    allow_no_backup: bool,
 ) -> Result<Vec<String>> {
     // Validate target lies inside `$HOME` and outside reserved directories before creating it.
     let validated_pre = validate(p, dir, false)?;
@@ -453,7 +468,7 @@ pub(in crate::vault) fn enroll_and_unlock(
         sync::enroll(p, &path, pass, &path, true)?;
     } else {
         removable_tree(&path)?;
-        let plan = backup::plan(p, &[path.as_path()], false)?;
+        let plan = backup::plan(p, &[path.as_path()], allow_no_backup)?;
         warnings.extend(import(p, &path, pass, plan)?);
     }
 
@@ -466,6 +481,10 @@ pub(in crate::vault) fn enroll_and_unlock(
             let _ = guard(&path, true);
             return Err(e);
         }
+    }
+    // A browser's caches go, as when it's locked for the first time.
+    if let Some(browser) = crate::browsers::for_profile(&p.home_dir, &path) {
+        browser.clear_caches(&p.home_dir);
     }
     Ok(warnings)
 }

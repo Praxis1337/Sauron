@@ -447,7 +447,6 @@ pub(super) fn switch_value(c: &sauron::config::Config, id: &str) -> Option<bool>
         "GitHubSsh" => c.allow_github_ssh,
         "CrcTelemetry" => c.allow_crc_telemetry,
         "Bocal" => c.allow_bocal,
-        "Rdp" => c.watch_rdp,
         "Tools" => c.watch_tools,
         "Processes" => c.watch_processes,
         "Alerts" => c.auto_alert_modal,

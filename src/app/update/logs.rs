@@ -147,7 +147,63 @@ impl App {
                         }
                     ),
                     format!("Detailed log: {}", self.log_status),
-                    format!("Encrypted folders: {}", self.c.encrypt_dirs.len()),
+                    format!(
+                        "Encrypted folders: {} ({} unlocked now)",
+                        self.c.encrypt_dirs.len(),
+                        self.open_dirs.len()
+                    ),
+                    format!(
+                        "Alert window: {}",
+                        if self.alert_window_failed {
+                            "failed to open (alerts use the in-app sheet)"
+                        } else {
+                            "working"
+                        }
+                    ),
+                    format!(
+                        "Camera: {}, microphone: {}",
+                        if self.camera_in_use { "in use" } else { "idle" },
+                        if self.microphone_in_use {
+                            "in use"
+                        } else {
+                            "idle"
+                        }
+                    ),
+                    format!(
+                        "Eyes Comfort coat: {}",
+                        match (self.eyes.overlay.running(), self.eyes.overlay.showing()) {
+                            (false, _) => "unavailable",
+                            (true, true) => "showing",
+                            (true, false) => "off",
+                        }
+                    ),
+                    format!(
+                        "Log time: {:?}{}",
+                        self.logtime.snap.current_source,
+                        if self.logtime.snap.currently_locked {
+                            ", locked"
+                        } else {
+                            ""
+                        }
+                    ),
+                    format!(
+                        "Share: {}, {} nearby",
+                        if self.share.receiving {
+                            "receiving on"
+                        } else {
+                            "receiving off"
+                        },
+                        self.share.peers.len()
+                    ),
+                    format!(
+                        "Updates: {} channel{}",
+                        self.c.update_channel.name(),
+                        match &self.update_failed {
+                            Some(e) => format!(", last attempt failed: {e}"),
+                            None if self.update_status.is_empty() => String::new(),
+                            None => format!(", last check: {}", self.update_status),
+                        }
+                    ),
                 ];
                 let paths = self.p.clone();
                 return Task::perform(

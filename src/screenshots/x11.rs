@@ -251,7 +251,7 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
     let own_pid = std::process::id();
     let compositor_selection = format!("_NET_WM_CM_S{screen}");
     std::thread::Builder::new()
-        .name(crate::THREAD_NAME.into())
+        .name("sauron-shots".into())
         .spawn(move || {
             let replies = match data.record_enable_context(context) {
                 Ok(replies) => replies,
@@ -276,15 +276,15 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                     FROM_CLIENT => (),
                     _ => continue,
                 }
+                // The compositor draws every window, so it reads them all:
+                // its requests (most of the traffic) are skipped unread.
+                if compositor.base(&lookup, &compositor_selection, mask) == Some(reply.xid_base) {
+                    continue;
+                }
                 let screen_reads = image_reads(&reply.data, reply.client_swapped, majors)
                     .into_iter()
                     .filter(|r| foreign(r.drawable, reply.xid_base, mask));
                 for read in screen_reads {
-                    // The compositor draws every window, so it reads them all.
-                    if compositor.base(&lookup, &compositor_selection, mask) == Some(reply.xid_base)
-                    {
-                        continue;
-                    }
                     if !throttle.fresh(reply.xid_base, Instant::now()) {
                         continue;
                     }

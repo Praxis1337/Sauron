@@ -970,7 +970,17 @@ impl App {
                             .encrypt_dirs
                             .iter()
                             .any(|d| !vault::managed(&self.p, d)));
+                let one = self.unlock_only.as_ref().filter(|_| mode.decrypting());
+                let one_heading = one.map(|(name, _)| format!("Unlock {name}"));
+                let one_text = one.map(|(name, _)| {
+                    format!("Enter your folder password to open {name} only. Your other items stay locked.")
+                });
                 let (glyph, heading, explanation) = match mode {
+                    _ if one.is_some() => (
+                        Icon::LockOpen,
+                        one_heading.as_deref().unwrap_or_default(),
+                        one_text.as_deref().unwrap_or_default(),
+                    ),
                     Mode::Startup => (Icon::LockOpen, "Unlock your encrypted folders", "Opens your protected folders at their usual paths, or recovers an older archive."),
                     Mode::Decrypt => (Icon::LockOpen, "Unlock encrypted folders", "Enter your folder password to open your folders."),
                     Mode::Encrypt if setup => (Icon::ShieldLock, "Set up folder encryption", "Choose folders and a password. Use your current password when adding to an existing set. Close apps using these folders first. The unencrypted originals go to this computer's local disk (/goinfre) as a backup, to upload somewhere safe or delete."),

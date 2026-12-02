@@ -45,8 +45,8 @@ pub struct Config {
     /// Ignored remote IP addresses or CIDR subnets (`"10.23.1.3"` or `"10.23.1.0/24"` -> label).
     /// Matching connections are logged silently without popups or notifications.
     pub ignored_hosts: std::collections::BTreeMap<String, String>,
-    pub watch_rdp: bool,
-    /// Classroom and remote-support tools (Veyon, Epoptes, NoMachine, TeamViewer, AnyDesk, RustDesk).
+    /// Remote-support tools (AnyDesk, RustDesk, TeamViewer, NoMachine) and
+    /// 42's own services.
     pub watch_tools: bool,
     /// Look for running screen-sharing programs in /proc.
     pub watch_processes: bool,
@@ -116,7 +116,6 @@ impl Default for Config {
             allow_crc_telemetry: true,
             allow_bocal: true,
             ignored_hosts: Default::default(),
-            watch_rdp: true,
             watch_tools: true,
             watch_processes: true,
             screenshot_alerts: true,
@@ -195,12 +194,11 @@ impl Config {
     pub fn apply_preset(&mut self, preset: SecurityPreset) {
         self.preset = preset;
         match preset {
-            // Every preset watches every connection (SSH, VNC, RDP, remote
+            // Every preset watches every connection (SSH, VNC, remote
             // tools); they differ in how loudly Sauron tells you.
             SecurityPreset::Relaxed => {
                 self.watch_vnc = true;
                 self.watch_ssh = true;
-                self.watch_rdp = true;
                 self.auto_alert_modal = false;
                 self.watch_tools = true;
                 self.watch_processes = true;
@@ -208,7 +206,6 @@ impl Config {
             SecurityPreset::Normal => {
                 self.watch_vnc = true;
                 self.watch_ssh = true;
-                self.watch_rdp = true;
                 self.auto_alert_modal = true;
                 self.watch_tools = true;
                 self.watch_processes = true;
@@ -216,7 +213,6 @@ impl Config {
             SecurityPreset::Strict => {
                 self.watch_vnc = true;
                 self.watch_ssh = true;
-                self.watch_rdp = true;
                 self.auto_alert_modal = true;
                 self.watch_tools = true;
                 self.watch_processes = true;
@@ -229,16 +225,15 @@ impl Config {
         self.preset = match (
             self.watch_vnc,
             self.watch_ssh,
-            self.watch_rdp,
             self.auto_alert_modal,
             self.watch_tools && self.watch_processes,
         ) {
-            (true, true, true, false, true) => SecurityPreset::Relaxed,
+            (true, true, false, true) => SecurityPreset::Relaxed,
             // Normal and Strict watch the same things: keep whichever it was.
-            (true, true, true, true, true) if self.preset == SecurityPreset::Strict => {
+            (true, true, true, true) if self.preset == SecurityPreset::Strict => {
                 SecurityPreset::Strict
             }
-            (true, true, true, true, true) => SecurityPreset::Normal,
+            (true, true, true, true) => SecurityPreset::Normal,
             _ => SecurityPreset::Custom,
         };
     }
@@ -358,7 +353,6 @@ impl Config {
         let mut parsed_allow_crc_telemetry: Option<bool> = None;
         let mut parsed_allow_bocal: Option<bool> = None;
         let mut ignored_hosts = std::collections::BTreeMap::new();
-        let mut parsed_watch_rdp: Option<bool> = None;
         let mut parsed_auto_alert_modal: Option<bool> = None;
         let mut parsed_watch_tools: Option<bool> = None;
         let mut parsed_watch_processes: Option<bool> = None;
@@ -540,11 +534,6 @@ impl Config {
                         }
                     }
                 }
-                "watch_rdp" => match parse_bool(val_bytes, line_num) {
-                    Ok(v) => parsed_watch_rdp = Some(v),
-                    Err(err) if lenient => warnings.push(format!("{err}; using default watch_rdp")),
-                    Err(err) => return Err(err),
-                },
                 "watch_tools" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_watch_tools = Some(v),
                     Err(err) if lenient => {
@@ -819,9 +808,9 @@ impl Config {
         if let Some(accent) = parsed_accent {
             cfg.accent = accent;
         }
-        // Before version 2 the Normal and Relaxed presets left SSH and RDP
-        // off, and every file saved those switches. In such a file a preset
-        // other than Custom decides them, so SSH and RDP turn on.
+        // Before version 2 the Normal and Relaxed presets left SSH off, and
+        // every file saved that switch. In such a file a preset other than
+        // Custom decides it, so SSH turns on.
         let preset_decides =
             settings_version < 2 && parsed_preset.is_some_and(|p| p != SecurityPreset::Custom);
         if let Some(v) = parsed_watch_vnc.filter(|_| !preset_decides) {
@@ -840,9 +829,6 @@ impl Config {
             cfg.allow_bocal = v;
         }
         cfg.ignored_hosts = ignored_hosts;
-        if let Some(v) = parsed_watch_rdp.filter(|_| !preset_decides) {
-            cfg.watch_rdp = v;
-        }
         if let Some(v) = parsed_auto_alert_modal {
             cfg.auto_alert_modal = v;
         }
@@ -1111,7 +1097,6 @@ impl Config {
             }
             out.extend_from_slice(format!("ignore_rule={norm} {label}\n").as_bytes());
         }
-        out.extend_from_slice(format!("watch_rdp={}\n", self.watch_rdp).as_bytes());
         out.extend_from_slice(format!("watch_tools={}\n", self.watch_tools).as_bytes());
         out.extend_from_slice(format!("watch_processes={}\n", self.watch_processes).as_bytes());
         out.extend_from_slice(format!("screenshot_alerts={}\n", self.screenshot_alerts).as_bytes());

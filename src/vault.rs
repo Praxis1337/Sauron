@@ -659,7 +659,7 @@ pub fn enroll_and_unlock_folder(
     if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
         return Err("Enter your folder password.".into());
     }
-    let warnings = overlay::enroll_and_unlock(p, dir, &pass)?;
+    let warnings = overlay::enroll_and_unlock(p, dir, &pass, false)?;
     let mut outcome = VaultOutcome {
         encrypted: true,
         decrypted: true,
@@ -670,6 +670,54 @@ pub fn enroll_and_unlock_folder(
         &mut outcome,
         "VAULT_FOLDER_ENROLLED",
         &format!("Encrypted Share folder enrolled at {}", dir.display()),
+    );
+    Ok(outcome)
+}
+
+/// Encrypt `dirs` (or open them, if they already are) with the existing
+/// password and leave them open, without touching the other encrypted
+/// folders: one in use, like an open browser's, stays as it is.
+pub fn add_folders(
+    p: &AppPaths,
+    dirs: &[PathBuf],
+    pass: Zeroizing<String>,
+    audit: Option<&AuditLogger>,
+    allow_no_backup: bool,
+) -> Result<VaultOutcome> {
+    let _lock = operation_lock(p)?;
+    if legacy_count(p)? > 0 {
+        return Err("Unlock the legacy vault before continuing.".into());
+    }
+    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+        return Err("Enter your folder password.".into());
+    }
+    let mut validated = Vec::<PathBuf>::new();
+    for dir in dirs {
+        let path = validate(p, dir, false)?;
+        if validated
+            .iter()
+            .any(|d| path.starts_with(d) || d.starts_with(&path))
+        {
+            return Err("Overlapping directory selections.".into());
+        }
+        validated.push(path);
+    }
+    let mut outcome = VaultOutcome {
+        encrypted: true,
+        decrypted: true,
+        ..Default::default()
+    };
+    for dir in &validated {
+        outcome
+            .warnings
+            .extend(overlay::enroll_and_unlock(p, dir, &pass, allow_no_backup)?);
+    }
+    let names: Vec<String> = validated.iter().map(|d| d.display().to_string()).collect();
+    audit_best_effort(
+        audit,
+        &mut outcome,
+        "VAULT_FOLDER_ENROLLED",
+        &format!("Encrypted and opened {}", names.join(", ")),
     );
     Ok(outcome)
 }
@@ -694,6 +742,39 @@ pub fn execute_with(
     pass: Zeroizing<String>,
     audit: Option<&AuditLogger>,
     allow_no_backup: bool,
+) -> Result<VaultOutcome> {
+    execute_inner(p, mode, dirs, pass, audit, allow_no_backup, None)
+}
+
+/// Unlock only the encrypted folders in `only` (one item from the Vault
+/// page); the others stay locked.
+pub fn unlock_only(
+    p: &AppPaths,
+    only: &[PathBuf],
+    pass: Zeroizing<String>,
+    audit: Option<&AuditLogger>,
+) -> Result<VaultOutcome> {
+    execute_inner(p, Mode::Decrypt, &[], pass, audit, false, Some(only))
+}
+
+fn opened_note(only: Option<&[PathBuf]>, how: &str) -> String {
+    match only {
+        None => format!("Vault mounts opened{how}"),
+        Some(dirs) => {
+            let names: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
+            format!("Vault mounts opened{how}: {}", names.join(", "))
+        }
+    }
+}
+
+fn execute_inner(
+    p: &AppPaths,
+    mode: Mode,
+    dirs: &[PathBuf],
+    pass: Zeroizing<String>,
+    audit: Option<&AuditLogger>,
+    allow_no_backup: bool,
+    only: Option<&[PathBuf]>,
 ) -> Result<VaultOutcome> {
     let _lock = operation_lock(p)?;
     let legacy = legacy_count(p)? > 0;
@@ -734,11 +815,16 @@ pub fn execute_with(
         return Ok(outcome);
     }
     if mode.decrypting() {
-        overlay::unlock(p, &pass)?;
+        overlay::unlock(p, &pass, only)?;
         // The password worked: face unlock may be tried again.
         face::reset_failures(p);
         outcome.decrypted = true;
-        audit_best_effort(audit, &mut outcome, "VAULT_UNLOCKED", "Vault mounts opened");
+        audit_best_effort(
+            audit,
+            &mut outcome,
+            "VAULT_UNLOCKED",
+            &opened_note(only, ""),
+        );
     } else {
         outcome.warnings = overlay::lock(p, planned, &pass, allow_no_backup)?;
         outcome.encrypted = true;

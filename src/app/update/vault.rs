@@ -105,6 +105,24 @@ impl App {
                     move |res| Msg::ItemLocked(name.clone(), res),
                 );
             }
+            Msg::UnlockItem(name, folders, how) => {
+                if self.busy || self.update_busy || folders.is_empty() {
+                    return Task::none();
+                }
+                let next = match how {
+                    UnlockHow::Phone => Msg::QuickPhone,
+                    UnlockHow::Face => Msg::QuickFace,
+                    UnlockHow::Password => Msg::Open(Mode::Decrypt),
+                };
+                // Set first: the 3-minute password session unlocks at once.
+                self.unlock_only = Some((name, folders));
+                let task = self.update(next);
+                // Nothing started (phone or face not set up yet): forget it.
+                if !self.busy && !matches!(self.modal, Some(Modal::Pass(m)) if m.decrypting()) {
+                    self.unlock_only = None;
+                }
+                return task;
+            }
             Msg::ItemLocked(name, result) => {
                 self.busy = false;
                 self.refresh_vault();
@@ -294,10 +312,25 @@ impl App {
                         let p = self.p.clone();
                         let dirs = self.c.encrypt_dirs.clone();
                         let audit = self.audit.clone();
+                        let only = self
+                            .unlock_only
+                            .as_ref()
+                            .filter(|_| m.decrypting())
+                            .map(|(_, folders)| folders.clone());
                         return Task::perform(
                             async move {
-                                tokio::task::spawn_blocking(move || {
-                                    vault::execute_with(&p, m, &dirs, cached, Some(&audit), false)
+                                tokio::task::spawn_blocking(move || match only {
+                                    Some(only) => {
+                                        vault::unlock_only(&p, &only, cached, Some(&audit))
+                                    }
+                                    None => vault::execute_with(
+                                        &p,
+                                        m,
+                                        &dirs,
+                                        cached,
+                                        Some(&audit),
+                                        false,
+                                    ),
                                 })
                                 .await
                                 .map_err(|e| e.to_string())?
@@ -726,17 +759,23 @@ impl App {
                         }
                         let audit = self.audit.clone();
                         self.again.zeroize();
+                        let only = self
+                            .unlock_only
+                            .as_ref()
+                            .filter(|_| mode.decrypting())
+                            .map(|(_, folders)| folders.clone());
                         return Task::perform(
                             async move {
-                                tokio::task::spawn_blocking(move || {
-                                    vault::execute_with(
+                                tokio::task::spawn_blocking(move || match only {
+                                    Some(only) => vault::unlock_only(&p, &only, pass, Some(&audit)),
+                                    None => vault::execute_with(
                                         &p,
                                         mode,
                                         &dirs,
                                         pass,
                                         Some(&audit),
                                         allow_no_backup,
-                                    )
+                                    ),
                                 })
                                 .await
                                 .map_err(|e| e.to_string())?
@@ -776,10 +815,13 @@ impl App {
                         if outcome.encrypted && !outcome.warnings.is_empty() {
                             self.tab = Tab::Vault;
                         }
-                        self.notice = if outcome.warnings.is_empty() {
-                            "Directory operation completed.".into()
-                        } else {
+                        let one = self.unlock_only.take().filter(|_| outcome.decrypted);
+                        self.notice = if !outcome.warnings.is_empty() {
                             outcome.warnings.join(" | ")
+                        } else if let Some((name, _)) = one {
+                            format!("{name} unlocked. Your other items stay locked.")
+                        } else {
+                            "Directory operation completed.".into()
                         };
                         // Shown rather than covered by the line above.
                         if let Some(e) = launch_error {
@@ -802,6 +844,10 @@ impl App {
                     }
                     Err(e) => {
                         self.clear_pending_grace();
+                        // No sheet to try again in: the next unlock is a new one.
+                        if !matches!(self.modal, Some(Modal::Pass(_))) {
+                            self.unlock_only = None;
+                        }
                         self.log("vault_error", &e);
                         // Ask for a typed DELETE before going on without a backup.
                         self.no_backup_asked = e == vault::NO_BACKUP;

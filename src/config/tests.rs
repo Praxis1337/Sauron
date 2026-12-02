@@ -146,7 +146,6 @@ encrypt_dirs=/home/example/Documents/very_secret_files_pls;
     assert_eq!(cfg.preset, SecurityPreset::Strict);
     assert!(cfg.watch_vnc);
     assert!(cfg.watch_ssh);
-    assert!(cfg.watch_rdp);
     assert!(cfg.auto_alert_modal);
     assert_eq!(
         cfg.encrypt_dirs,
@@ -158,21 +157,22 @@ encrypt_dirs=/home/example/Documents/very_secret_files_pls;
 
 #[test]
 fn unit_preset_plus_explicit_toggle_diverges_to_custom() {
-    let raw = b"[Settings]\nsettings_version=2\npreset=strict\nwatch_rdp=false\n";
+    let raw = b"[Settings]\nsettings_version=2\npreset=strict\nwatch_tools=false\n";
     let cfg = Config::parse_ini_bytes(raw).unwrap();
     assert!(cfg.watch_vnc);
     assert!(cfg.watch_ssh);
-    assert!(!cfg.watch_rdp);
+    assert!(!cfg.watch_tools);
     assert!(cfg.auto_alert_modal);
     assert_eq!(cfg.preset, SecurityPreset::Custom);
 }
 
 #[test]
 fn unit_older_files_get_ssh_and_rdp_from_their_preset() {
-    // Saved by an earlier version, when Normal left SSH and RDP off.
+    // Saved by an earlier version, when Normal left SSH off (and RDP,
+    // whose switch is gone: its old line is ignored).
     let old = b"[Settings]\npreset=normal\nwatch_vnc=true\nwatch_ssh=false\nwatch_rdp=false\n";
     let cfg = Config::parse_ini_bytes(old).unwrap();
-    assert!(cfg.watch_ssh && cfg.watch_rdp);
+    assert!(cfg.watch_ssh);
     assert_eq!(cfg.preset, SecurityPreset::Normal);
     // A Custom choice is kept as it was.
     let custom = b"[Settings]\npreset=custom\nwatch_ssh=false\n";

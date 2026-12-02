@@ -143,7 +143,7 @@ fn live_space_plans() {
         fs::read_dir(&first).unwrap().next().is_none(),
         "the folder is the empty mount point"
     );
-    unlock(&p, "pw").unwrap();
+    unlock(&p, "pw", None).unwrap();
     assert_eq!(fs::read(first.join("Default/History")).unwrap(), b"visited");
     unmount(&first, &id(&first)).unwrap();
     // No room for a backup, confirmed: the original is deleted.
@@ -153,7 +153,7 @@ fn live_space_plans() {
     import(&p, &second, "pw", backup::Plan::NoBackup).unwrap();
     assert!(retained_backup(&p, &second).is_none());
     assert!(!backup(&second).exists());
-    unlock(&p, "pw").unwrap();
+    unlock(&p, "pw", None).unwrap();
     assert_eq!(fs::read(second.join("note")).unwrap(), b"only copy");
     for folder in [&first, &second] {
         unmount(folder, &id(folder)).unwrap();
@@ -217,4 +217,16 @@ fn exchange_keeps_original_inode_and_bytes() {
     assert_eq!(identity(&saved).unwrap(), before);
     assert_eq!(fs::read(saved.join("note")).unwrap(), b"original");
     assert!(fs::read_dir(&original).unwrap().next().is_none());
+}
+
+#[test]
+fn unlocking_one_item_refuses_a_folder_that_isnt_encrypted() {
+    let (p, folder) = enrolled_but_deleted("only");
+    let other = folder.with_file_name("not_in_the_vault");
+    // Asked for a folder the vault doesn't hold: nothing is tried at all.
+    assert_eq!(
+        unlock(&p, "pass", Some(std::slice::from_ref(&other))).unwrap_err(),
+        "That folder isn't encrypted."
+    );
+    assert!(!folder.exists(), "the encrypted folder was left alone");
 }

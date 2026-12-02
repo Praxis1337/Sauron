@@ -176,7 +176,7 @@ pub fn watch_saved(
     let stopped = Arc::clone(&stop);
     let home = home.to_path_buf();
     std::thread::Builder::new()
-        .name(crate::THREAD_NAME.into())
+        .name("sauron-saved".into())
         .spawn(move || {
             let mut watched: HashMap<i32, std::path::PathBuf> = HashMap::new();
             let mut next_refresh = Instant::now();

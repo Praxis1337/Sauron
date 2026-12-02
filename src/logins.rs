@@ -214,7 +214,7 @@ pub fn watch(own_user: String, send: impl Fn(Login) + Send + 'static) -> Result<
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = Arc::clone(&stop);
     std::thread::Builder::new()
-        .name(crate::THREAD_NAME.into())
+        .name("sauron-logins".into())
         .spawn(move || {
             let mut follower = Follower::new(path);
             // SAFETY: plain system calls; the descriptor is closed below.

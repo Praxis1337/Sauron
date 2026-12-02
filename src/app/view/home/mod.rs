@@ -49,7 +49,7 @@ impl App {
         let c = &self.c;
         let on = c.monitoring
             && match area {
-                0 => c.watch_vnc || c.watch_rdp || c.watch_ssh || c.watch_tools || c.watch_sessions,
+                0 => c.watch_vnc || c.watch_ssh || c.watch_tools || c.watch_sessions,
                 1 => c.watch_processes,
                 _ => c.device_alerts || c.screenshot_alerts,
             };

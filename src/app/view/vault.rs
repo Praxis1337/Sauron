@@ -142,6 +142,14 @@ impl App {
             _ => None,
         };
 
+        let unlock_all = btn(
+            k,
+            Btn::Push,
+            Some(Icon::LockOpen),
+            "Unlock all",
+            (matches!(self.count, Ok(n) if n > 0) && !self.busy)
+                .then_some(Msg::Open(Mode::Decrypt)),
+        );
         let lock_all = btn(
             k,
             Btn::Push,
@@ -177,7 +185,7 @@ impl App {
                 )),
             );
         }
-        header_actions = header_actions.push(lock_all);
+        header_actions = header_actions.push(unlock_all).push(lock_all);
         let mut page = Column::new().spacing(10).push(
             row![
                 container(page_intro(
@@ -600,23 +608,44 @@ impl App {
                 .into()
         };
 
-        let locked_actions = || -> El<'a> {
-            let face_msg = (!self.busy).then_some(if self.face_enrolled {
-                Msg::QuickFace
+        // Unlocks only this item (a browser: all its folders); the others
+        // stay locked. "Unlock all" at the top opens everything.
+        let locked_actions = |name: String, folders: Vec<PathBuf>| -> El<'a> {
+            let unlock = |how: UnlockHow| {
+                (!self.busy).then(|| Msg::UnlockItem(name.clone(), folders.clone(), how))
+            };
+            let face_msg = if self.face_enrolled {
+                unlock(UnlockHow::Face)
             } else {
-                Msg::FaceSetup
-            });
+                (!self.busy).then_some(Msg::FaceSetup)
+            };
+            let phone_text = if name.chars().count() <= 14 {
+                format!("Unlock {name} with phone")
+            } else {
+                "Unlock with phone".to_string()
+            };
             column![
+                row![
+                    icon(Icon::InfoCircle, 13).color(k.secondary),
+                    label(
+                        format!("Only {name} opens. The others stay locked."),
+                        12,
+                        k.secondary
+                    )
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
                 primary_pill(
                     Some(mini_glyph(MiniKind::Phone, 18., Color::WHITE)),
-                    "Unlock with phone".into(),
-                    (!self.busy).then_some(Msg::QuickPhone),
+                    phone_text,
+                    unlock(UnlockHow::Phone),
                 ),
                 secondary_pair(
                     "Use face",
                     face_msg,
                     "Use password",
-                    (!self.busy).then_some(Msg::Open(Mode::Decrypt)),
+                    unlock(UnlockHow::Password)
                 ),
             ]
             .spacing(10)
@@ -729,7 +758,7 @@ impl App {
                     .spacing(10)
                     .into()
                 } else {
-                    locked_actions()
+                    locked_actions(browser_title(browser).to_owned(), b_folders)
                 };
 
                 column![header, grid, Space::new().height(Length::Fill), bottom]
@@ -848,7 +877,7 @@ impl App {
                     .spacing(10)
                     .into()
                 } else {
-                    locked_actions()
+                    locked_actions(title_str, vec![dir])
                 };
 
                 column![header, grid, Space::new().height(Length::Fill), bottom]

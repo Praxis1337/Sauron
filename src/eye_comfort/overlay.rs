@@ -57,6 +57,16 @@ impl OverlayHandle {
         }
     }
 
+    /// Whether the overlay's controller thread is running.
+    pub fn running(&self) -> bool {
+        self.tx.is_some()
+    }
+
+    /// Whether the screen coat is asked to show.
+    pub fn showing(&self) -> bool {
+        self.last_argb.is_some()
+    }
+
     /// Update the overlay color/opacity (`None` hides it). Deduplicates
     /// identical updates so dragging/ticks don't spam X11.
     pub fn apply(&mut self, argb: Option<u32>) {

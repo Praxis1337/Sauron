@@ -326,6 +326,11 @@ impl App {
                 return Task::none();
             }
         };
+        // Folders already encrypted: add the new ones beside them and open
+        // only those, leaving the others as they are. Locking everything to
+        // add one would fail on a folder in use, like an open browser's.
+        let adding = !dirs.is_empty();
+        let chosen = targets.clone();
         for target in targets {
             if !dirs.contains(&target) {
                 dirs.push(target);
@@ -337,6 +342,9 @@ impl App {
         self.modal = Some(Modal::BrowserSetup(Guide::Working));
         Task::perform(
             off_runtime_result("browser setup", move || {
+                if adding {
+                    return vault::add_folders(&p, &chosen, pass, Some(&audit), allow_no_backup);
+                }
                 let again = Zeroizing::new(pass.to_string());
                 let mut outcome = vault::execute_with(
                     &p,
@@ -754,7 +762,6 @@ impl App {
                 .discord_copied_at
                 .is_some_and(|at| at.elapsed() < Duration::from_millis(1900))
             || (self.tab == Tab::Home && self.share.home_animating())
-            || (self.tab == Tab::Monitor && self.active())
     }
     pub(super) fn open(&mut self, m: Modal) {
         if matches!(
@@ -781,6 +788,7 @@ impl App {
         self.modal = Some(m);
     }
     pub(super) fn next(&mut self) {
+        self.unlock_only = None;
         self.current_password.zeroize();
         self.pass.zeroize();
         self.again.zeroize();
@@ -846,7 +854,6 @@ impl App {
     pub(super) fn tcp_enabled(&self) -> bool {
         self.c.watch_vnc
             || self.c.watch_ssh
-            || self.c.watch_rdp
             || self.c.watch_tools
             || !self.c.custom_ports.is_empty()
     }

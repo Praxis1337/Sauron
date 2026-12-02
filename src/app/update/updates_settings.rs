@@ -363,7 +363,6 @@ impl App {
                     Switch::GitHubSsh => self.c.allow_github_ssh = v,
                     Switch::CrcTelemetry => self.c.allow_crc_telemetry = v,
                     Switch::Bocal => self.c.allow_bocal = v,
-                    Switch::Rdp => self.c.watch_rdp = v,
                     Switch::Tools => self.c.watch_tools = v,
                     Switch::Processes => self.c.watch_processes = v,
                     Switch::Alerts => self.c.auto_alert_modal = v,

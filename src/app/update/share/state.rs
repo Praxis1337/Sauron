@@ -194,11 +194,12 @@ impl ShareState {
     }
 
     /// Whether the Home Share card currently has a live animation running.
+    /// Others nearby only show a still badge: on a cluster someone almost
+    /// always runs Share, and it would keep Home redrawing for good.
     pub fn home_animating(&self) -> bool {
         self.active_transfer().is_some()
             || self.pending_offer().is_some()
             || self.receiving
-            || !self.peers.is_empty()
             || self
                 .last_done
                 .as_ref()

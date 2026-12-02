@@ -1847,3 +1847,78 @@ fn bocal_subnet_is_ignored_by_default_and_can_be_re_enabled_in_settings() {
 
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn unlocking_one_vault_item_asks_for_it_alone_and_forgets_it_when_closed() {
+    let home = std::env::temp_dir().join(format!("sg-unlock-one-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    app.modal = None;
+    let docs = home.join("Documents");
+
+    // The password sheet opens for that item only, and says so.
+    let _ = app.update(Msg::UnlockItem(
+        "Documents".into(),
+        vec![docs.clone()],
+        UnlockHow::Password,
+    ));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(
+        app.unlock_only,
+        Some(("Documents".to_string(), vec![docs.clone()]))
+    );
+    let _ = app.view();
+
+    // Closing it forgets the item: the next unlock opens everything.
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
+    assert_eq!(app.unlock_only, None);
+
+    // Phone not set up: its setup opens instead, and nothing is remembered.
+    let _ = app.update(Msg::UnlockItem(
+        "Documents".into(),
+        vec![docs.clone()],
+        UnlockHow::Phone,
+    ));
+    assert!(!matches!(app.modal, Some(Modal::Pass(_))));
+    assert_eq!(app.unlock_only, None);
+    app.next();
+
+    // Within the 3-minute password session it unlocks at once, for that
+    // item, and says the others stay locked.
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+    let _ = app.update(Msg::UnlockItem(
+        "Documents".into(),
+        vec![docs.clone()],
+        UnlockHow::Password,
+    ));
+    assert!(app.busy && app.modal.is_none());
+    assert_eq!(
+        app.unlock_only,
+        Some(("Documents".to_string(), vec![docs.clone()]))
+    );
+    let _ = app.update(Msg::Done(Ok(sauron::vault::VaultOutcome {
+        decrypted: true,
+        ..Default::default()
+    })));
+    assert!(!app.busy);
+    assert_eq!(
+        app.notice,
+        "Documents unlocked. Your other items stay locked."
+    );
+    assert_eq!(app.unlock_only, None);
+
+    // A failure with no sheet open forgets the item too: the next unlock,
+    // from anywhere, opens everything.
+    let _ = app.update(Msg::UnlockItem(
+        "Documents".into(),
+        vec![docs],
+        UnlockHow::Password,
+    ));
+    assert!(app.busy);
+    let _ = app.update(Msg::Done(Err("Wrong password.".into())));
+    assert_eq!(app.unlock_only, None);
+    std::fs::remove_dir_all(home).unwrap();
+}

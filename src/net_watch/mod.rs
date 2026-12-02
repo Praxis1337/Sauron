@@ -154,7 +154,6 @@ fn service(c: &Config, port: u16) -> Option<&'static str> {
     Some(match port {
         22 if c.watch_ssh => "SSH",
         5900..=5909 if c.watch_vnc => "VNC",
-        3389 if c.watch_rdp => "RDP",
         4242 if c.watch_tools => "42-ftpkg",
         1337 if c.watch_tools => "42-CRC",
         7070 | 6568 if c.watch_tools => "AnyDesk",
@@ -181,7 +180,6 @@ fn inbound(c: &Config, local: u16) -> Option<&'static str> {
     }
     Some(match local {
         5910..=5999 if c.watch_vnc => "VNC",
-        11100 if c.watch_tools => "Veyon",
         4000 if c.watch_tools => "NoMachine",
         _ if c.custom_ports.contains_key(&local) => "Custom TCP",
         _ => return None,
@@ -195,7 +193,6 @@ fn outbound(c: &Config, remote: u16) -> Option<&'static str> {
     }
     Some(match remote {
         5500 if c.watch_vnc => "Reverse VNC",
-        789 if c.watch_tools => "Epoptes",
         5938 if c.watch_tools => "TeamViewer",
         _ => return None,
     })

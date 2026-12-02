@@ -17,6 +17,16 @@ fn main() -> ExitCode {
     // to read it. Started programs (gocryptfs, the alert window) reset this.
     // SAFETY: plain system call with constant arguments.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
+    // Always report the process name as "sauron" in ps / top / System Monitor,
+    // even when launched from a pre-rename `beaucold` or `screenguard` binary.
+    // SAFETY: `PR_SET_NAME` reads a NUL-terminated string (at most 16 bytes
+    // including NUL); `b"sauron\0"` is a static NUL-terminated literal.
+    let name = b"sauron\0".as_ptr().cast::<libc::c_char>();
+    unsafe { libc::prctl(libc::PR_SET_NAME, name, 0, 0, 0) };
+    // Crashes are written to Sauron's folder, for the bug report.
+    if let Ok(paths) = AppPaths::from_env() {
+        sauron::report::record_crashes(paths.data_dir);
+    }
     // Internal: the always-on-top alert window the running app opens.
     let args: Vec<String> = std::env::args().skip(1).collect();
     // A protected browser's app menu entry: `--browser <id> [arguments]`.
@@ -132,6 +142,9 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
             ..Default::default()
         },
         exit_on_close_request: false,
+        // Started at login: run in the background from the first frame, with
+        // no window flashing up. Opening Sauron again brings the window out.
+        visible: !login,
         ..Default::default()
     };
     let settings = iced::Settings {

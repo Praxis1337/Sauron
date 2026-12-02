@@ -113,13 +113,7 @@ impl App {
         let sep = container(Space::new().width(Length::Fill).height(1)).style(fill(edge, 0.));
         let divider = container(sep).padding(pad(4., 4., 4., 4.));
         let column = column![
-            container(self.traffic_lights(k)).padding(pad(
-                4.,
-                if compact { 0. } else { 4. },
-                20.,
-                if compact { 0. } else { 4. }
-            )),
-            container(brand).padding(pad(0., 6., 18., if compact { 0. } else { 6. })),
+            container(brand).padding(pad(8., 6., 18., if compact { 0. } else { 6. })),
             nav,
             Space::new().height(Length::Fill),
             self.discord_line(k, side_bg),
@@ -240,10 +234,11 @@ impl App {
             .into()
         };
         mouse_area(
+            // Linux order: minimize, maximize, then close at the edge.
             row![
-                light(0xff5f57, Icon::X, Msg::Background),
                 light(0xfebc2e, Icon::Minus, Msg::Minimize),
                 light(0x28c840, Icon::Plus, Msg::ToggleMaximize),
+                light(0xff5f57, Icon::X, Msg::Background),
             ]
             .spacing(8),
         )

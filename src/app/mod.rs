@@ -238,6 +238,9 @@ pub struct App {
     /// Unlock method currently running, and the last one that succeeded.
     unlock_pending_how: Option<UnlockHow>,
     last_opened_how: Option<UnlockHow>,
+    /// The one Vault item being unlocked (its name and folders), when
+    /// unlocking from its inspector; `None` unlocks everything.
+    unlock_only: Option<(String, Vec<PathBuf>)>,
     /// In-memory 3-minute password grace cache (never persisted; zeroized on
     /// expiry, LockAll, screen lock, password change, reset, or quit).
     pass_grace: Option<(Zeroizing<String>, Instant)>,
@@ -420,6 +423,7 @@ impl App {
             vault_selected: None,
             unlock_pending_how: None,
             last_opened_how: None,
+            unlock_only: None,
             pass_grace: None,
             pending_grace_pass: None,
             backups: Vec::new(),
@@ -442,13 +446,14 @@ impl App {
             app.error = e.clone();
             app.notice = e.clone();
         }
-        let startup =
-            if sauron::cli::started_at_login() && app.modal.is_none() && app.welcome.is_none() {
-                app.focused = false;
-                hide_window()
-            } else {
-                Task::none()
-            };
+        // Started at login: stay in the background, even with the unlock
+        // prompt or welcome waiting; they show when the window is opened.
+        let startup = if sauron::cli::started_at_login() {
+            app.focused = false;
+            hide_window()
+        } else {
+            Task::none()
+        };
         let check = Task::perform(async {}, |_| Msg::AutoCheckUpdates);
         let remind = Task::perform(async {}, |_| Msg::BackupReminder);
         app.sync_launchers();

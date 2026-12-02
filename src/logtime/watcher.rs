@@ -130,7 +130,7 @@ pub fn watch(
     };
 
     std::thread::Builder::new()
-        .name(crate::THREAD_NAME.into())
+        .name("sauron-logtime".into())
         .spawn(move || {
             let probe = poll_local_session(own_uid, &own_user, start_epoch);
 

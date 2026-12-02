@@ -107,7 +107,7 @@ impl std::fmt::Debug for Event {
 pub fn start(job: Job, send: impl Fn(Event) + Send + Sync + 'static) {
     let send = std::sync::Arc::new(send);
     let _ = std::thread::Builder::new()
-        .name(crate::THREAD_NAME.into())
+        .name("sauron-phone".into())
         .spawn(move || {
             // The same runtime as a plain `#[tokio::main]`: the Bluetooth
             // scanning and the tunnel run several tasks at once.

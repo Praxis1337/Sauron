@@ -559,11 +559,22 @@ pub fn confirm_owner_with(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes
     Ok(())
 }
 
-pub fn unlock(p: &AppPaths, audit: Option<&AuditLogger>) -> Result<VaultOutcome> {
-    unlock_with(p, audit, &CAMERA)
+/// Unlock every encrypted folder, or only those in `only`, once the face
+/// matches.
+pub fn unlock(
+    p: &AppPaths,
+    audit: Option<&AuditLogger>,
+    only: Option<&[PathBuf]>,
+) -> Result<VaultOutcome> {
+    unlock_with(p, audit, &CAMERA, only)
 }
 
-pub fn unlock_with(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes) -> Result<VaultOutcome> {
+pub fn unlock_with(
+    p: &AppPaths,
+    audit: Option<&AuditLogger>,
+    eyes: &Eyes,
+    only: Option<&[PathBuf]>,
+) -> Result<VaultOutcome> {
     let _lock = operation_lock(p)?;
     if failures(p) >= MAX_FAILURES {
         return Err(PAUSED.into());
@@ -588,7 +599,7 @@ pub fn unlock_with(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes) -> Re
     if saved != bound || binding(p, &dirs)? != bound {
         return Err("The face profile, directory set or password changed. Set up face unlock again in Settings.".into());
     }
-    overlay::unlock(p, pass)?;
+    overlay::unlock(p, pass, only)?;
     let mut outcome = VaultOutcome {
         decrypted: true,
         ..Default::default()
@@ -597,7 +608,7 @@ pub fn unlock_with(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes) -> Re
         audit,
         &mut outcome,
         "VAULT_UNLOCKED",
-        "Vault mounts opened using face unlock",
+        &super::opened_note(only, " using face unlock"),
     );
     Ok(outcome)
 }

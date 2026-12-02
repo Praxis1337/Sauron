@@ -182,8 +182,9 @@ impl canvas::Program<Msg> for ShareBadgeCanvas {
                 draw_tray(&mut frame, cx, 52.0 * s, s, k.accent, 1.0);
             }
             ShareBadgeKind::Nearby => {
+                // Still: Home doesn't redraw just for others being nearby.
                 for i in 0..2 {
-                    let p = (t * 0.65 + i as f32 * 0.5).fract();
+                    let p = 0.3 + i as f32 * 0.4;
                     let arc = Path::new(|b| {
                         b.arc(Arc {
                             center: Point::new(cx + 12.0 * s, cy - 12.0 * s),

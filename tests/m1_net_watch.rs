@@ -168,7 +168,6 @@ fn net_watch_port_boundaries_and_detector_toggles() {
     let mut watch_vnc_only = Watch::default();
     let cfg_default = Config {
         watch_ssh: false,
-        watch_rdp: false,
         ..Config::default()
     };
     let ev = watch_vnc_only.poll_paths(&cfg_default, &tcp, &tcp6, &log, t0);
@@ -177,22 +176,18 @@ fn net_watch_port_boundaries_and_detector_toggles() {
     assert_eq!(ev[1].local, 5999);
     assert_eq!(ev[1].remote, 55555);
 
-    // The default: VNC + SSH + RDP
+    // The default: VNC + SSH (port 3389, RDP, isn't watched)
     let mut watch_strict = Watch::default();
     let cfg_strict = Config::default();
     let ev_all = watch_strict.poll_paths(&cfg_strict, &tcp, &tcp6, &log, t0);
     let protos: Vec<(&str, u16)> = ev_all.iter().map(|p| (p.protocol, p.local)).collect();
-    assert_eq!(
-        protos,
-        vec![("RDP", 3389), ("SSH", 22), ("VNC", 5900), ("VNC", 5999)]
-    );
+    assert_eq!(protos, vec![("SSH", 22), ("VNC", 5900), ("VNC", 5999)]);
 
     // All detectors OFF -> nothing emitted for sockets or log lines
     let mut watch_paused = Watch::default();
     let cfg_paused = Config {
         watch_vnc: false,
         watch_ssh: false,
-        watch_rdp: false,
         ..Config::default()
     };
     assert!(watch_paused

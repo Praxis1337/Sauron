@@ -295,6 +295,7 @@ impl App {
             Msg::LockAll
             | Msg::ClearPassGrace
             | Msg::LockItem(..)
+            | Msg::UnlockItem(..)
             | Msg::ItemLocked(..)
             | Msg::OpenFolder(..)
             | Msg::Path(..)

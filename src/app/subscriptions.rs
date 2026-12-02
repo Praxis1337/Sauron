@@ -69,7 +69,7 @@ impl App {
                 Subscription::none()
             },
             if self.c.monitoring && self.c.watch_processes {
-                // A fast scan every 150 ms (about 0.2 ms each, a full one
+                // A fast scan every 500 ms (about 0.2 ms each, a full one
                 // every 2 s); the app hears only about changes.
                 Subscription::run_with(
                     ("screen-sharing programs", self.process_generation),
@@ -264,7 +264,7 @@ fn screenshot_watch(home: PathBuf) -> Subscription<Msg> {
     })
 }
 
-/// Remote connections, checked every 150 ms in the background (reading two
+/// Remote connections, checked every 500 ms in the background (reading two
 /// small kernel tables); the app hears only about new connections and the
 /// tables becoming unreadable or readable. Restarts when the watched ports
 /// or log change.
@@ -279,7 +279,6 @@ fn network_watch(
         config.allow_crc_telemetry,
         config.allow_bocal,
         config.ignored_hosts.clone(),
-        config.watch_rdp,
         config.watch_tools,
         config.custom_ports.clone(),
         config.vnc_log.clone(),

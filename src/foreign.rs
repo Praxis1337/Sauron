@@ -445,7 +445,7 @@ impl Drop for Watcher {
     }
 }
 
-/// Look twice a second, from a background thread, and report each new
+/// Look once a second, from a background thread, and report each new
 /// activity once through `send`, until the returned [`Watcher`] is dropped.
 /// What is already running when watching starts is reported too.
 pub fn watch(send: impl Fn(Activity) + Send + 'static) -> Result<Watcher, String> {
@@ -453,7 +453,7 @@ pub fn watch(send: impl Fn(Activity) + Send + 'static) -> Result<Watcher, String
     let stopped = Arc::clone(&stop);
     let own = unsafe { libc::getuid() };
     std::thread::Builder::new()
-        .name(crate::THREAD_NAME.into())
+        .name("sauron-foreign".into())
         .spawn(move || {
             let mut names = Names::default();
             let mut cache = ScanCache::default();
@@ -470,7 +470,7 @@ pub fn watch(send: impl Fn(Activity) + Send + 'static) -> Result<Watcher, String
                     }
                 }
                 seen.retain(|key| current.contains(key));
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::sleep(Duration::from_secs(1));
             }
         })
         .map_err(|e| e.to_string())?;

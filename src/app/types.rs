@@ -18,7 +18,6 @@ pub enum Switch {
     GitHubSsh,
     CrcTelemetry,
     Bocal,
-    Rdp,
     Tools,
     Processes,
     Alerts,
@@ -47,6 +46,8 @@ pub enum Msg {
     ClearPassGrace,
     /// Lock a single unlocked item's folder(s) from the Vault inspector.
     LockItem(String, Vec<PathBuf>),
+    /// Unlock only this item's folder(s) from the Vault inspector, this way.
+    UnlockItem(String, Vec<PathBuf>, UnlockHow),
     ItemLocked(String, Result<(), String>),
     /// Open an unlocked folder in the desktop file manager.
     OpenFolder(PathBuf),

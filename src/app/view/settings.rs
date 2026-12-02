@@ -22,7 +22,7 @@ impl App {
         let preset_text = match self.c.preset {
             SecurityPreset::Relaxed => "Watches everything; activity feed only, no alert dialogs.",
             SecurityPreset::Normal => {
-                "Alerts for SSH, VNC, RDP, remote tools, logins and other accounts."
+                "Alerts for SSH, VNC, remote tools, logins and other accounts."
             }
             SecurityPreset::Strict => "The same as Normal: every detector, with alert dialogs.",
             SecurityPreset::Custom => "Your own mix of detectors.",
@@ -677,7 +677,7 @@ impl App {
                 setting(
                     k,
                     "Bug report",
-                    Some("System details, settings, and app diagnostics (without monitoring audits), kept in Sauron's folder.".into()),
+                    Some("Version, login entries, CPU and memory per thread, system, settings, and app diagnostics (without monitoring audits), kept in Sauron's folder.".into()),
                     btn(k, Btn::Push, Some(Icon::List), "Open…", Some(Msg::BugReport)).into(),
                 ),
             ];
@@ -698,7 +698,6 @@ impl App {
                 self.c.watch_vnc,
                 Switch::Vnc,
             ),
-            detector("RDP", "Port 3389.", self.c.watch_rdp, Switch::Rdp),
             detector(
                 "SSH",
                 "Port 22, for remote shells.",
@@ -707,7 +706,7 @@ impl App {
             ),
             detector(
                 "Remote tools",
-                "Classroom tools like Veyon and Epoptes.",
+                "AnyDesk, RustDesk, TeamViewer, NoMachine and 42's own services.",
                 self.c.watch_tools,
                 Switch::Tools,
             ),
