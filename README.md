@@ -42,6 +42,8 @@ sha256sum -c sauron-linux-x86_64.tar.gz.sha256 &&
   ./sauron
 ```
 
+Sauron gives the terminal back right away and keeps running in the background, even after you close the terminal; run `./sauron` again to bring its window forward. To keep it attached to the terminal (to watch its output), run `./sauron --foreground`.
+
 ## Report a bug, request a feature, or contribute
 
 **Report bugs directly to the [PRAXIS Club Discord](https://discord.gg/jwWfYKFNkX).** Tell us your Sauron version, what you did, what you expected, and what happened on your post. If a log would help, open **Settings → Logs for a bug report → Open…** (saved at `~/.local/share/sauron/bug-report.txt`) and review the file before sharing it.

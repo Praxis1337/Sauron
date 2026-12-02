@@ -13,7 +13,7 @@ At startup, [`src/main.rs`](../src/main.rs) disables core dumps and `ptrace` att
 1. **Protected browser launcher (`sauron --browser <id> [args...]`)** — Checks if the browser's encrypted profile is already unlocked; if so, launches the browser directly. If locked, asks the running Sauron instance to unlock and open it (or starts Sauron if not running).
 2. **Alert popup helper (`sauron --alert <mode> [button]`)** — Runs a lightweight, always-on-top alert window ([`src/popup.rs`](../src/popup.rs)) spawned by the main GUI so alerts appear above full-screen or unfocused windows.
 3. **Version output (`-v` / `--version`)** — Prints version and build metadata via [`src/cli.rs`](../src/cli.rs).
-4. **Main GUI (`run_gui`)** — Claims the single-instance lock ([`src/instance.rs`](../src/instance.rs)), resolves and migrates paths ([`src/config/paths.rs`](../src/config/paths.rs)), registers the desktop icon ([`src/desktop.rs`](../src/desktop.rs)), loads configuration ([`src/config/mod.rs`](../src/config/mod.rs)), and launches the transparent, borderless Iced window.
+4. **Main GUI (`run_gui`)** — Claims the single-instance lock ([`src/instance.rs`](../src/instance.rs)). Started from a terminal, it then forks into the background (`detach`: `setsid`, output to `/dev/null`) and gives the terminal back at once, so closing the terminal doesn't stop Sauron; `--foreground` keeps it attached. At login it starts with its window hidden. It then resolves and migrates paths ([`src/config/paths.rs`](../src/config/paths.rs)), registers the desktop icon ([`src/desktop.rs`](../src/desktop.rs)), loads configuration ([`src/config/mod.rs`](../src/config/mod.rs)), and launches the transparent, borderless Iced window.
 
 ---
 
@@ -75,7 +75,7 @@ Configuration is persisted atomically in `~/.config/sauron/settings.ini` (migrat
 | --- | --- |
 | [`src/main.rs`](../src/main.rs) | Binary entry point, `PR_SET_DUMPABLE`, `--browser`/`--alert`/CLI dispatch, Iced startup |
 | [`src/lib.rs`](../src/lib.rs) | Library crate root and `THREAD_NAME` constant |
-| [`src/cli.rs`](../src/cli.rs) | CLI argument parser (`--gui`, `--settings`, `--version`) |
+| [`src/cli.rs`](../src/cli.rs) | CLI argument parser (`--gui`, `--settings`, `--version`; `--foreground` is handled in `main.rs`) |
 | [`src/config/mod.rs`](../src/config/mod.rs) | `Config`, `ConfigError`, presets, custom port rules, load/save |
 | [`src/config/paths.rs`](../src/config/paths.rs) | `AppPaths` resolution and legacy `screenguard` → `sauron` folder migration |
 | [`src/config/types.rs`](../src/config/types.rs) | `ThemeMode`, `Accent`, `SecurityPreset`, `DEFAULT_VNC_LOG` |

@@ -28,13 +28,21 @@ fn main() -> ExitCode {
         sauron::report::record_crashes(paths.data_dir);
     }
     // Internal: the always-on-top alert window the running app opens.
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Started from a terminal, Sauron carries on in the background unless
+    // asked to stay (`--foreground`, for watching its output).
+    // (A browser's own arguments are passed on untouched.)
+    let foreground = args.first().map(String::as_str) != Some("--browser")
+        && args.iter().any(|a| a == "--foreground");
+    if foreground {
+        args.retain(|a| a != "--foreground");
+    }
     // A protected browser's app menu entry: `--browser <id> [arguments]`.
     if args.first().map(String::as_str) == Some("--browser") {
         match open_browser(&args[1..]) {
             Some(code) => return code,
             // Locked, and Sauron isn't running: start it to unlock.
-            None => return run_gui(Tab::Home),
+            None => return run_gui(Tab::Home, foreground),
         }
     }
     match &args[..] {
@@ -49,7 +57,7 @@ fn main() -> ExitCode {
             println!("{}", version_text());
             ExitCode::SUCCESS
         }
-        Ok(CliAction::RunGui { initial_tab }) => run_gui(initial_tab),
+        Ok(CliAction::RunGui { initial_tab }) => run_gui(initial_tab, foreground),
         Err(err) => {
             eprintln!("Error: {err}");
             ExitCode::from(2)
@@ -58,7 +66,7 @@ fn main() -> ExitCode {
 }
 
 /// Start the window, unless another copy is already running for this account.
-fn run_gui(initial_tab: Tab) -> ExitCode {
+fn run_gui(initial_tab: Tab, foreground: bool) -> ExitCode {
     // One Sauron per account. After an update, the new copy starts
     // (with --settings) while the old one is still closing: wait for
     // it. At login, leave a running copy alone; otherwise show it.
@@ -79,6 +87,15 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
         }
         // Running matters more than being the only copy.
         Err(e) => eprintln!("Warning: {e}; not checking for other running copies"),
+    }
+    // Started from a terminal: give it back at once and keep running on our
+    // own, so closing the terminal doesn't stop Sauron. Done right after the
+    // one-copy check (the child keeps its lock) and before any thread starts.
+    if !foreground && from_terminal() {
+        match detach() {
+            Ok(()) => (),
+            Err(e) => eprintln!("Warning: couldn't move to the background ({e}); staying here"),
+        }
     }
     let (paths, moved) = match AppPaths::from_env() {
         Ok(p) => p.migrate_legacy(),
@@ -183,6 +200,41 @@ fn run_gui(initial_tab: Tab) -> ExitCode {
         Err(e) => {
             eprintln!("{e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Whether this copy was started from a terminal.
+fn from_terminal() -> bool {
+    // SAFETY: isatty only inspects the given descriptors.
+    (0..=2).any(|fd| unsafe { libc::isatty(fd) } == 1)
+}
+
+/// Carry on in a new background process, detached from the terminal: the
+/// one started from the terminal says so and exits. Output goes to
+/// /dev/null from then on (crashes still reach `crash.log`).
+fn detach() -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let null = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")?;
+    // SAFETY: only this thread exists yet, so the child is a complete copy.
+    match unsafe { libc::fork() } {
+        -1 => Err(std::io::Error::last_os_error()),
+        0 => {
+            // SAFETY: plain system calls on descriptors this process owns.
+            unsafe {
+                libc::setsid();
+                for fd in 0..=2 {
+                    libc::dup2(null.as_raw_fd(), fd);
+                }
+            }
+            Ok(())
+        }
+        child => {
+            println!("Sauron is running in the background (pid {child}).");
+            std::process::exit(0)
         }
     }
 }

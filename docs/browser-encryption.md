@@ -27,8 +27,9 @@ When a browser is protected, [`src/browsers/launchers.rs`](../src/browsers/launc
 - **User-installed browsers** (already in `~/.local/share/applications`): Wraps the existing `.desktop` file in place, storing the original `Exec=` and `DBusActivatable=` values in `X-Sauron-Original-*` headers so unprotecting restores the file byte-for-byte.
 - **Launch flow** ([`src/main.rs`](../src/main.rs) → `open_browser`):
   1. If the browser's encrypted folder(s) are already unlocked, launches the browser immediately.
-  2. If locked and Sauron is running, forwards the request over the single-instance socket (`Msg::OpenBrowser`) so Sauron prompts to unlock and then starts the browser.
+  2. If locked and Sauron is running, forwards the request over the single-instance socket (`Msg::OpenBrowser`) so Sauron prompts to unlock **that browser only** ("Unlock <Browser>") and then starts it. Your other folders and browsers stay locked.
   3. If Sauron is not running, starts Sauron with `SAURON_OPEN_BROWSER` set so it unlocks and opens the browser right away.
+  - A browser asked for while another unlock runs waits, and launches only once its own folders are open.
 
 ---
 
@@ -36,7 +37,7 @@ When a browser is protected, [`src/browsers/launchers.rs`](../src/browsers/launc
 
 - While a protected browser's profile is unlocked, [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) runs `browser_watch` for that profile directory.
 - `browser_watch` checks `sauron::browsers::users_of("/proc", &profile)` every 2 seconds.
-- When the browser transitions from running → no open file descriptors in its profile, `Msg::BrowserClosed` fires ([`src/app/update/browsers.rs`](../src/app/update/browsers.rs)) and automatically locks that browser's folder via `vault::lock_folder`.
+- When the browser transitions from running → no open file descriptors in its profile, `Msg::BrowserClosed` fires ([`src/app/update/browsers.rs`](../src/app/update/browsers.rs)) and automatically locks that browser's folder via `vault::lock_folder`. Sauron is busy while it locks, so reopening the browser at that moment waits for the lock (and its cache cleanup) to finish instead of racing it.
 
 ---
 
@@ -49,6 +50,8 @@ The multi-step wizard (`Guide` enum in [`src/app/types.rs`](../src/app/types.rs)
 4. **Check** — Disk space plan, backup location, and live detection of running browsers (with a one-click **Close browsers** action via `browsers::close`).
 5. **Password** — Enter/confirm the vault password.
 6. **Working → Done** — Encrypts the selected profiles, syncs `.desktop` launchers, and shows any backup notes.
+
+When folders are already encrypted, the guide adds the new profiles beside them (`vault::add_folders`): only the new ones are encrypted and opened, and items already open (a running browser included) or locked stay as they are. Locked items don't stop the guide; only an old-style vault does. Phone and face unlock follow the new folder set as described in [Unlock Methods](unlock-methods.md).
 
 ---
 
