@@ -58,4 +58,4 @@ Users can open a shareable diagnostic text file from **Settings → General → 
 | [`src/vault/log.rs`](../src/vault/log.rs) | Detailed log key management in Sauron's keyring |
 | [`src/report.rs`](../src/report.rs) | Sanitized bug report generator |
 | [`src/app/update/logs.rs`](../src/app/update/logs.rs) | GUI handlers for opening, retrying, viewing, editing, clearing logs, and saving bug reports |
-| [`tests/m1_config_audit_cli.rs`](../tests/m1_config_audit_cli.rs) | Integration tests for `AuditLogger` locking, rotation, and symlink/FIFO hardening |
+| [`tests/integration/m1_config_audit_cli.rs`](../tests/integration/m1_config_audit_cli.rs) | Integration tests for `AuditLogger` locking, rotation, and symlink/FIFO hardening |

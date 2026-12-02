@@ -106,9 +106,9 @@ See [Unlock Methods](unlock-methods.md).
 | [`src/app/update/vault.rs`](../src/app/update/vault.rs) | GUI state transitions for vault actions, backups, password changes, and reset |
 | [`src/app/view/vault.rs`](../src/app/view/vault.rs) | Vault split view and folder/browser inspector UI |
 | [`assets/gocryptfs.tsv`](../assets/gocryptfs.tsv) | Pinned `gocryptfs` tarball URL, size, and SHA-256 checksum |
-| [`tests/m1_vault.rs`](../tests/m1_vault.rs) | Vault integration & live FUSE tests (round trip, per-item unlock and add, crashed mount, Clear folder safety, per-item removal) |
+| [`tests/integration/m1_vault.rs`](../tests/integration/m1_vault.rs) | Vault integration & live FUSE tests (round trip, per-item unlock and add, crashed mount, Clear folder safety, per-item removal) |
 
 Live tests need gocryptfs and `/dev/fuse` and run in throwaway homes under `/tmp`; they use Sauron's own installed copy of gocryptfs (or `SAURON_TEST_GOCRYPTFS`):
 
-    cargo test --test m1_vault -- --ignored live_ real_mount_same_path
+    cargo test --test integration -- --ignored m1_vault::live_ m1_vault::real_mount_same_path
     cargo test --lib -- --ignored live_adding_a_folder live_face_and_phone

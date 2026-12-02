@@ -2677,3 +2677,30 @@ fn locking_an_item_says_what_happened_and_waits_for_programs_using_it() {
     assert!(app.busy && app.locking == vec![docs]);
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn the_intro_shows_whats_coming_after_the_tools_and_before_the_notice() {
+    use super::welcome::{Welcome, COMING_STEP, LAST_STEP};
+    let home = std::env::temp_dir().join(format!(
+        "sauron-intro-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+    app.welcome = Some(Welcome::new());
+    // Every step draws, the new one included, going forward and back.
+    for _ in 0..LAST_STEP {
+        let _ = app.view();
+        let _ = app.update(Msg::WelcomeNext);
+    }
+    let _ = app.view();
+    assert_eq!(app.welcome.as_ref().unwrap().step, LAST_STEP);
+    let _ = app.update(Msg::WelcomeBack);
+    assert_eq!(app.welcome.as_ref().unwrap().step, COMING_STEP);
+    assert_eq!(COMING_STEP + 1, LAST_STEP, "the closing notice stays last");
+    let _ = app.view();
+    // Someone who only needs to accept the notice lands on it, not on the ideas.
+    assert_eq!(Welcome::notice_only().step, LAST_STEP);
+    std::fs::remove_dir_all(home).unwrap();
+}

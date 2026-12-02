@@ -414,7 +414,7 @@ impl App {
             (
                 format!(
                     "Checking the {} channel…",
-                    if dev_channel { "dev" } else { "stable" }
+                    if dev_channel { "dev" } else { "beta" }
                 ),
                 k.secondary,
             )
@@ -425,7 +425,7 @@ impl App {
                 format!(
                     "{}{} is ready · signed",
                     if dev_build && !dev_channel {
-                        "Stable "
+                        "Beta "
                     } else {
                         ""
                     },
@@ -451,7 +451,7 @@ impl App {
         } else if dev_build {
             ("DEV", k.accent)
         } else {
-            ("STABLE", k.success)
+            ("BETA", k.success)
         };
         // The status line rises into place whenever it changes.
         let rise = ease_out(since(self.update_anim_at, 0.3));
@@ -559,11 +559,7 @@ impl App {
             segmented(
                 k,
                 vec![
-                    (
-                        "Stable",
-                        Msg::Toggle(Switch::DevBuilds, false),
-                        !dev_channel,
-                    ),
+                    ("Beta", Msg::Toggle(Switch::DevBuilds, false), !dev_channel),
                     ("Dev", Msg::AskDevBuilds, dev_channel),
                 ],
                 self.slid("channel"),
@@ -577,7 +573,7 @@ impl App {
         } else if dev_channel {
             "Dev: the newest features from the dev branch, for testers. Less tested."
         } else {
-            "Stable: tested releases. Choose Dev to get new features first."
+            "Beta: tested releases. Choose Dev to get new features first."
         };
         // Laid out like every other setting (title, then its line right
         // under it), the line fading in fresh when the channel changes.
@@ -607,11 +603,31 @@ impl App {
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-                label("Dev builds get less testing. Features may break or Sauron may crash.", 12, k.secondary),
-                label("If you switch back, Stable updates resume once Stable has a higher build number.", 12, k.secondary),
+                label(
+                    "Dev builds get less testing. Features may break or Sauron may crash.",
+                    12,
+                    k.secondary
+                ),
+                label(
+                    "If you switch back, Beta updates resume once Beta has a higher build number.",
+                    12,
+                    k.secondary
+                ),
                 row![
-                    btn(k, Btn::Push, None, "Stay on Stable", Some(Msg::Toggle(Switch::DevBuilds, false))),
-                    btn(k, Btn::Primary, None, "Switch to Dev", Some(Msg::Toggle(Switch::DevBuilds, true))),
+                    btn(
+                        k,
+                        Btn::Push,
+                        None,
+                        "Stay on Beta",
+                        Some(Msg::Toggle(Switch::DevBuilds, false))
+                    ),
+                    btn(
+                        k,
+                        Btn::Primary,
+                        None,
+                        "Switch to Dev",
+                        Some(Msg::Toggle(Switch::DevBuilds, true))
+                    ),
                 ]
                 .spacing(8)
                 .width(Length::Fill)

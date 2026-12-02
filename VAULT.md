@@ -36,7 +36,7 @@ Unlocking with an old manifest present runs the previous format's recovery reade
 
 On a FUSE-enabled workstation, run the disposable round-trip regression:
 
-    cargo test --offline --test m1_vault real_mount_same_path_roundtrip -- --ignored --nocapture
+    cargo test --offline --test integration m1_vault::real_mount_same_path_roundtrip -- --ignored --nocapture
 
 The test exercises import, wrong-password rejection, unlocking at the original path, a write through the mount, busy-unmount refusal and reopening after lock. It prints its temporary directory for recovery if interrupted.
 

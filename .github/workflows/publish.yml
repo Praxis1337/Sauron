@@ -22,7 +22,8 @@ env:
   LEGACY_UPDATES: "true"
 jobs:
   # Code must be formatted with cargo fmt before it can be released. This
-  # needs no compiling, so it finishes in seconds and gates the release.
+  # needs no compiling and finishes in seconds; it runs beside the build,
+  # and publishing waits for it.
   fmt:
     runs-on: ubuntu-22.04
     steps:
@@ -57,7 +58,6 @@ jobs:
   # macros, tests), so this job gets no secrets at all: it hands the packaged
   # files to the publish job, which signs and uploads them without compiling.
   build:
-    needs: fmt
     runs-on: ubuntu-22.04
     outputs:
       version: ${{ steps.channel.outputs.version }}
@@ -113,12 +113,6 @@ jobs:
         env:
           SAURON_BUILD: ${{ github.run_number }}
         run: SAURON_UPDATE_KEY="$UPDATE_PUBLIC_KEY_HEX" cargo build --release --locked
-      # Tests run on the release build with the same settings, so they reuse
-      # everything Build compiled instead of compiling it all again in debug.
-      - name: Test
-        env:
-          SAURON_BUILD: ${{ github.run_number }}
-        run: SAURON_UPDATE_KEY="$UPDATE_PUBLIC_KEY_HEX" cargo test --release --locked
       - name: Package
         run: |
           set -euo pipefail
@@ -139,10 +133,37 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The tests, at the same time as the release build instead of after it.
+  # A debug build of the tests compiles much faster than a release one, and
+  # keeps its own dependency cache. Like the build job, it gets no secrets;
+  # nothing is published unless it passes.
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libudev-dev
+      - name: Select Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      # Keeps compiled dependencies between runs; only Sauron is rebuilt.
+      # Saved even when tests fail, so the next run still starts warm.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - name: Test
+        run: cargo test --locked
+
   # Holds the signing key and the R2 credentials. It never compiles or runs
   # code from the repository's dependencies, and uses no cache.
   publish:
-    needs: build
+    # Only formatted, tested code is released.
+    needs: [fmt, build, test]
     # "Run workflow" can start this on any branch; only main and dev are signed.
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
     runs-on: ubuntu-22.04

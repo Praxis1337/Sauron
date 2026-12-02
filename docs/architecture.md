@@ -89,4 +89,4 @@ Configuration is persisted atomically in `~/.config/sauron/settings.ini` (migrat
 | [`src/icons.rs`](../src/icons.rs) | Embedded Tabler icon font subset (`assets/icons/tabler-icons.ttf`) |
 | [`src/layers.rs`](../src/layers.rs) | Custom Iced overlay/layering container |
 | [`src/app/tests.rs`](../src/app/tests.rs) | End-to-end GUI state-machine unit tests |
-| [`tests/m1_config_audit_cli.rs`](../tests/m1_config_audit_cli.rs) | Integration tests for config, audit log, and CLI |
+| [`tests/integration/m1_config_audit_cli.rs`](../tests/integration/m1_config_audit_cli.rs) | Integration tests for config, audit log, and CLI |

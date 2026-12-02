@@ -69,15 +69,23 @@ impl App {
             .border_radius(WINDOW_RADIUS);
 
         let first = w.step == 0 && w.prev.is_none();
+        // The progress bar's four parts: welcome, community, the features
+        // (the four tools and what's coming), and the close.
         let chapter = |s: u8| match s {
             0 | 1 => s,
-            2..=5 => 2,
+            2..=welcome::COMING_STEP => 2,
             _ => 3,
         };
-        let (ch, pch) = (chapter(w.step), w.prev.map(chapter));
+        // Steps drawn the same way: the tools share one panel.
+        let panel = |s: u8| match s {
+            2..=5 => 2,
+            _ => s + 10,
+        };
+        let ch = chapter(w.step);
+        let (pn, ppn) = (panel(w.step), w.prev.map(panel));
         // The step on screen fades in, the one just left fades out; moving
         // between tools keeps their panel up and only swaps what's in it.
-        let current_alpha = if pch == Some(ch) {
+        let current_alpha = if ppn == Some(pn) {
             1.
         } else {
             ease_out(lt / 0.45)
@@ -85,7 +93,7 @@ impl App {
         let mut stage = iced::widget::Stack::new()
             .width(Length::Fill)
             .height(Length::Fill);
-        if let Some(prev) = w.prev.filter(|_| pch != Some(ch) && lt < 0.4) {
+        if let Some(prev) = w.prev.filter(|_| ppn != Some(pn) && lt < 0.4) {
             let out = (1. - ease_out(lt / 0.35)) * shown;
             stage = stage.push(self.intro_step(prev, 10., out, false));
         }
@@ -98,7 +106,9 @@ impl App {
             let filled = match c.cmp(&ch) {
                 std::cmp::Ordering::Less => 1.,
                 std::cmp::Ordering::Greater => 0.,
-                std::cmp::Ordering::Equal if c == 2 => f32::from(w.step - 1) / 4.,
+                std::cmp::Ordering::Equal if c == 2 => {
+                    f32::from(w.step - 1) / f32::from(welcome::COMING_STEP - 1)
+                }
                 std::cmp::Ordering::Equal => 1.,
             };
             progress = progress.push(
@@ -139,13 +149,14 @@ impl App {
 
         // Bottom: where you are, Back and Next. The last step has its own
         // buttons instead.
-        const NAMES: [&str; 6] = [
+        const NAMES: [&str; 7] = [
             "Welcome",
             "The community",
             "Log time",
             "Cluster Share",
             "Monitor",
             "Vault",
+            "More on the way",
         ];
         let nav: El<'_> = if w.step < welcome::LAST_STEP {
             let nav_in = if first {
@@ -155,7 +166,7 @@ impl App {
             } * shown;
             let next_label = match w.step {
                 0 => "Let's go",
-                5 => "One more thing",
+                welcome::COMING_STEP => "One more thing",
                 _ => "Next",
             };
             let mut nav = row![
@@ -399,6 +410,241 @@ impl App {
                     row![words, demo]
                         .spacing(if narrow { 32 } else { 56 })
                         .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(alignment::Horizontal::Center)
+                .align_y(alignment::Vertical::Center)
+                .into()
+            }
+            welcome::COMING_STEP => {
+                // What's coming next: a few ideas, and room for yours.
+                const TODAY: [&str; 5] = ["Monitor", "Vault", "Log time", "Share", "Eyes Comfort"];
+                // (name, stage, what it is, glyph, colour)
+                const IDEAS: [(&str, &str, &str, u8, (u8, u8, u8)); 3] = [
+                    (
+                        "Team projects",
+                        "EXPLORING",
+                        "Split one big project into smaller ones on a kanban board, with tips on tackling big projects and keeping everything organized.",
+                        0,
+                        (0x8f, 0xb0, 0xff),
+                    ),
+                    (
+                        "Prayer & time planner",
+                        "PLANNED",
+                        "Prayer times built into your day, with gentle reminders and your work planned around them.",
+                        1,
+                        (0x8f, 0xd1, 0x9c),
+                    ),
+                    (
+                        "Daily hours goal",
+                        "PLANNED",
+                        "Set how many hours you will spend today; Log time shows how close you are and keeps you on pace.",
+                        2,
+                        (0xe8, 0xc2, 0x7a),
+                    ),
+                ];
+                let (a, b, c) = (rise(0., 0.7), rise(0.15, 0.7), rise(0.3, 0.7));
+                let mut chips = Row::new().spacing(8);
+                for name in TODAY {
+                    chips = chips.push(
+                        container(
+                            row![
+                                container(Space::new().width(6).height(6))
+                                    .style(fill(col((0x8f, 0xd1, 0x9c), c), 3.)),
+                                text(name)
+                                    .size(13)
+                                    .font(sans)
+                                    .color(col((0xe9, 0xe2, 0xd6), c)),
+                            ]
+                            .spacing(7)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([6, 12])
+                        .style(move |_: &Theme| container::Style {
+                            background: Some(Color::from_rgba(1., 1., 1., 0.07 * c * alpha).into()),
+                            border: iced::Border {
+                                color: Color::from_rgba(1., 1., 1., 0.12 * c * alpha),
+                                width: 1.,
+                                radius: 999.into(),
+                            },
+                            ..Default::default()
+                        }),
+                    );
+                }
+                let words = column![
+                    text("MORE ON THE WAY")
+                        .size(13)
+                        .font(ui_font(Weight::Semibold))
+                        .color(col(ACCENT, 1.)),
+                    line(
+                        text("This is just the start.")
+                            .size(if narrow { 34. } else { 42. })
+                            .font(serif)
+                            .line_height(1.1)
+                            .color(col(TEXT, a))
+                            .into(),
+                        a,
+                    ),
+                    line(
+                        text("Sauron is in beta and keeps growing. Here's some of what we're thinking about next, and room for your ideas.")
+                            .size(17)
+                            .font(sans)
+                            .line_height(1.5)
+                            .color(col(SUB, b))
+                            .into(),
+                        b,
+                    ),
+                    line(
+                        column![
+                            text("IN SAURON TODAY")
+                                .size(11)
+                                .font(ui_font(Weight::Semibold))
+                                .color(col(KICK, c)),
+                            chips.wrap().vertical_spacing(8),
+                        ]
+                        .spacing(10)
+                        .into(),
+                        c,
+                    ),
+                ]
+                .spacing(14)
+                .max_width(420);
+
+                let card = |content: El<'static>, p: f32, dashed: bool| -> El<'static> {
+                    line(
+                        container(content)
+                            .padding([14, 16])
+                            .width(Length::Fill)
+                            .style(move |_: &Theme| container::Style {
+                                background: Some(
+                                    Color::from_rgba(
+                                        1.,
+                                        1.,
+                                        1.,
+                                        if dashed { 0.03 } else { 0.06 } * p * alpha,
+                                    )
+                                    .into(),
+                                ),
+                                border: iced::Border {
+                                    color: Color::from_rgba(
+                                        1.,
+                                        1.,
+                                        1.,
+                                        if dashed { 0.2 } else { 0.12 } * p * alpha,
+                                    ),
+                                    width: 1.,
+                                    radius: 18.into(),
+                                },
+                                ..Default::default()
+                            })
+                            .into(),
+                        p,
+                    )
+                };
+                let mut ideas = Column::new().spacing(12);
+                for (i, (name, stage, what, glyph, tone)) in IDEAS.into_iter().enumerate() {
+                    let p = rise(0.3 + 0.12 * i as f32, 0.7);
+                    let planned = stage == "PLANNED";
+                    let pill_tone = if planned {
+                        (0x9e, 0xd8, 0xa9)
+                    } else {
+                        (0xec, 0xc9, 0x8a)
+                    };
+                    let tile = container(clean_canvas(
+                        canvas::Canvas::new(IdeaGlyph {
+                            kind: glyph,
+                            color: col(tone, p),
+                        })
+                        .width(22)
+                        .height(22),
+                    ))
+                    .width(42)
+                    .height(42)
+                    .align_x(alignment::Horizontal::Center)
+                    .align_y(alignment::Vertical::Center)
+                    .style(fill(col(tone, 0.14 * p), 13.));
+                    let pill = container(
+                        text(stage)
+                            .size(10)
+                            .font(ui_font(Weight::Semibold))
+                            .color(col(pill_tone, p)),
+                    )
+                    .padding([3, 7])
+                    .style(fill(col(pill_tone, 0.14 * p), 999.));
+                    ideas = ideas.push(card(
+                        row![
+                            tile,
+                            column![
+                                row![
+                                    text(name)
+                                        .size(16)
+                                        .font(ui_font(Weight::Semibold))
+                                        .color(col(TEXT, p)),
+                                    pill,
+                                ]
+                                .spacing(8)
+                                .align_y(Alignment::Center),
+                                text(what)
+                                    .size(13)
+                                    .font(sans)
+                                    .line_height(1.45)
+                                    .color(col(SUB, p)),
+                            ]
+                            .spacing(4)
+                            .width(Length::Fill),
+                        ]
+                        .spacing(14)
+                        .into(),
+                        p,
+                        false,
+                    ));
+                }
+                let p = rise(0.7, 0.7);
+                ideas = ideas.push(card(
+                    row![
+                        container(icon(Icon::Plus, 18).color(col(ACCENT, p)))
+                            .width(42)
+                            .height(42)
+                            .align_x(alignment::Horizontal::Center)
+                            .align_y(alignment::Vertical::Center)
+                            .style(fill(col(ACCENT, 0.14 * p), 13.)),
+                        column![
+                            text("Your idea here")
+                                .size(15)
+                                .font(ui_font(Weight::Semibold))
+                                .color(col(TEXT, p)),
+                            text("What would help your days at the post? Tell us on the PRAXIS Discord.")
+                                .size(13)
+                                .font(sans)
+                                .color(col(SUB, p)),
+                        ]
+                        .spacing(3)
+                        .width(Length::Fill),
+                        intro_ghost(
+                            "Suggest a feature",
+                            p * alpha,
+                            (p > 0.5).then_some(Msg::OpenUrl(super::super::DISCORD_INVITE)),
+                        ),
+                    ]
+                    .spacing(14)
+                    .align_y(Alignment::Center)
+                    .into(),
+                    p,
+                    true,
+                ));
+                ideas = ideas.push(
+                    text("Ideas, not promises: what we build next depends on what you tell us.")
+                        .size(12)
+                        .color(col((0x9d, 0x92, 0x85), p)),
+                );
+                container(
+                    row![
+                        words,
+                        container(ideas).width(if narrow { 380 } else { 480 })
+                    ]
+                    .spacing(if narrow { 32 } else { 56 })
+                    .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -875,6 +1121,69 @@ impl canvas::Program<Msg> for ToolDemo {
                         rgba(200, 190, 176, 1.)
                     },
                 );
+            }
+        }
+        vec![f.into_geometry()]
+    }
+}
+
+/// The small picture on an idea's card: a kanban board, a clock or a target.
+struct IdeaGlyph {
+    kind: u8,
+    color: Color,
+}
+
+impl canvas::Program<Msg> for IdeaGlyph {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        use canvas::{Frame, Path, Stroke};
+        let mut f = Frame::new(renderer, bounds.size());
+        let s = bounds.width / 22.;
+        let pen = Stroke::default()
+            .with_color(self.color)
+            .with_width(1.8 * s)
+            .with_line_cap(canvas::LineCap::Round)
+            .with_line_join(canvas::LineJoin::Round);
+        let at = |x: f32, y: f32| Point::new(x * s, y * s);
+        match self.kind {
+            // Three columns of cards.
+            0 => {
+                for (x, h) in [(3., 16.), (9.5, 11.), (16., 7.)] {
+                    f.stroke(
+                        &Path::rounded_rectangle(
+                            at(x, 3.),
+                            iced::Size::new(3.5 * s, h * s),
+                            (1.2 * s).into(),
+                        ),
+                        pen.clone(),
+                    );
+                }
+            }
+            // A clock: the day, planned.
+            1 => {
+                f.stroke(&Path::circle(at(11., 11.), 8. * s), pen.clone());
+                f.stroke(
+                    &Path::new(|b| {
+                        b.move_to(at(11., 6.5));
+                        b.line_to(at(11., 11.));
+                        b.line_to(at(14.5, 13.));
+                    }),
+                    pen,
+                );
+            }
+            // A target: today's hours.
+            _ => {
+                f.stroke(&Path::circle(at(11., 11.), 8. * s), pen.clone());
+                f.stroke(&Path::circle(at(11., 11.), 4.5 * s), pen);
+                f.fill(&Path::circle(at(11., 11.), 1.4 * s), self.color);
             }
         }
         vec![f.into_geometry()]
