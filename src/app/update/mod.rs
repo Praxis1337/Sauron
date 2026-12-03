@@ -274,7 +274,8 @@ impl App {
             | Msg::HomeShape(..)
             | Msg::HomeHide(..)
             | Msg::HomeAdd(..)
-            | Msg::HomeReset => return self.handle_home(msg),
+            | Msg::HomeReset
+            | Msg::HomeTidy => return self.handle_home(msg),
             Msg::AskDevBuilds
             | Msg::CheckUpdates
             | Msg::ShowUpdates

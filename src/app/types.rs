@@ -87,6 +87,8 @@ pub enum Msg {
     HomeHide(sauron::home_layout::Widget),
     HomeAdd(sauron::home_layout::Widget),
     HomeReset,
+    /// Home: pack the widgets in reading order, closing every gap.
+    HomeTidy,
     Sessions(u64, Result<BTreeSet<String>, ()>),
     /// A login recorded in /var/log/wtmp, maybe already over.
     Login(sauron::logins::Login),

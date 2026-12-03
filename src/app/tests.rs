@@ -2795,7 +2795,11 @@ fn home_pulling_an_edge_snaps_to_shapes_and_stops_at_the_limit() {
         other => panic!("not resizing: {other:?}"),
     }
     let _ = app.update(Msg::HomeRelease);
-    // Pulling the corner down makes it Large; the others make room.
+    // Pulling the corner down makes it Large; the others make room. In
+    // Customize the cursor is followed, so the pull starts where it's
+    // pressed.
+    let _ = app.update(Msg::HomeMove(iced::Point::new(100., 100.)));
+    assert!(app.home.press.is_none() && app.home.cursor.is_some());
     let _ = app.update(Msg::HomeEdge(Widget::LogTime, home::Edge::Corner));
     let _ = app.update(Msg::HomeMove(iced::Point::new(100., 100.)));
     let _ = app.update(Msg::HomeMove(iced::Point::new(100., 260.)));
@@ -2850,5 +2854,30 @@ fn home_large_share_takes_dropped_files() {
     assert!(app.share.drag_hover);
     let _ = app.update(Msg::ShareFileDropped(home.join("a.txt")));
     assert_eq!(app.tab, Tab::Share);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn home_widgets_stay_where_dropped_and_tidy_closes_gaps() {
+    use sauron::home_layout::Widget;
+    let (mut app, home) = home_app("free");
+    let _ = app.update(Msg::HomeCustomize(true));
+    // Vault (top-left of the second row) dragged two cells right and one
+    // down: it lands there and leaves a gap behind.
+    let _ = app.update(Msg::HomeMove(iced::Point::new(100., 300.)));
+    let _ = app.update(Msg::HomePress(Widget::Vault));
+    let g = app.home_geo();
+    let _ = app.update(Msg::HomeMove(iced::Point::new(
+        100. + 2. * g.step_x(),
+        300. + g.step_y(),
+    )));
+    let _ = app.update(Msg::HomeRelease);
+    let l = app.c.ui.home.clone().unwrap();
+    let v = l.get(Widget::Vault).unwrap();
+    assert_eq!((v.col, v.row), (2, 2));
+    // Tidy up packs it back with no gap.
+    let _ = app.update(Msg::HomeTidy);
+    let t = app.c.ui.home.clone().unwrap();
+    assert!(t.items.iter().all(|p| p.row < 2));
     std::fs::remove_dir_all(home).unwrap();
 }

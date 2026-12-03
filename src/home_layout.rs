@@ -4,12 +4,12 @@
 //! few fixed shapes (a 1×1 square, a 2×1 wide card, a 1×2 tall card, a 2×2
 //! large panel), and each shape has its own design.
 //!
-//! Widgets flow in order, left to right and top to bottom, each taking the
-//! first spot it fits, so a smaller widget fills any hole a bigger one left:
-//! Home never has gaps between widgets (only after the last ones). Moving a
-//! widget changes its place in that order. Widgets never overlap and never
-//! leave the grid: a change that would push one off the screen is refused,
-//! and the caller keeps the last layout that worked.
+//! Widgets are free: each stays in the cell you drop it in, and the others
+//! move only when it lands on them (to the nearest free spot). Gaps stay
+//! where you leave them; [`Layout::tidy`] packs everything, in reading
+//! order, with no gaps. Widgets never overlap and never leave the grid: a
+//! change that would push one off the screen is refused, and the caller
+//! keeps the last layout that worked.
 //!
 //! The layout is saved in `settings.ini` as one line, e.g.
 //! `logtime:wide:0:0,session:square:2:0,vault:square:0:1`. Widgets missing
@@ -147,6 +147,16 @@ impl Default for Layout {
     }
 }
 
+/// A request to put one widget in an exact cell (and shape) while the
+/// others make room around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pin {
+    pub widget: Widget,
+    pub shape: Shape,
+    pub col: u8,
+    pub row: u8,
+}
+
 impl Layout {
     /// Home before anyone customizes it, for a grid this wide: Log time
     /// across the top, the three tools under it, Eyes beside Log time. With
@@ -170,7 +180,7 @@ impl Layout {
             ),
         ];
         let l = Self { items };
-        l.pack(cols.max(1), 31).unwrap_or(l)
+        l.tidy(cols.max(1), 31).unwrap_or(l)
     }
 
     pub fn get(&self, w: Widget) -> Option<&Placed> {
@@ -189,31 +199,100 @@ impl Layout {
             .collect()
     }
 
-    fn index(&self, w: Widget) -> Option<usize> {
-        self.items.iter().position(|p| p.widget == w)
+    /// Places every widget on a `cols` × `rows` grid. The pinned widget goes
+    /// exactly where asked; each other widget keeps its cell when it's free,
+    /// else takes the nearest free spot. `None` when something can't fit
+    /// inside the grid: nothing may leave the screen.
+    pub fn resolve(&self, pin: Option<Pin>, cols: u8, rows: u8) -> Option<Layout> {
+        let (cw, rh) = (cols as usize, rows as usize);
+        let mut grid = vec![false; cw * rh];
+        let fits = |grid: &[bool], c: usize, r: usize, w: usize, h: usize| {
+            c + w <= cw && r + h <= rh && (r..r + h).all(|y| (c..c + w).all(|x| !grid[y * cw + x]))
+        };
+        let take = |grid: &mut [bool], c: usize, r: usize, w: usize, h: usize| {
+            for y in r..r + h {
+                for x in c..c + w {
+                    grid[y * cw + x] = true;
+                }
+            }
+        };
+        let mut out: Vec<Placed> = Vec::with_capacity(self.items.len() + 1);
+        if let Some(pin) = pin {
+            let (w, h) = pin.shape.size();
+            let (c, r) = (pin.col as usize, pin.row as usize);
+            if !pin.widget.allows(pin.shape) || !fits(&grid, c, r, w as usize, h as usize) {
+                return None;
+            }
+            take(&mut grid, c, r, w as usize, h as usize);
+            out.push(Placed {
+                widget: pin.widget,
+                shape: pin.shape,
+                col: pin.col,
+                row: pin.row,
+            });
+        }
+        // Top to bottom, left to right: the earlier widget keeps its cell.
+        let mut rest: Vec<&Placed> = self
+            .items
+            .iter()
+            .filter(|p| pin.is_none_or(|pin| pin.widget != p.widget))
+            .collect();
+        rest.sort_by_key(|p| (p.row, p.col));
+        for p in rest {
+            let (w, h) = (p.cols() as usize, p.rows() as usize);
+            let (pc, pr) = (p.col as usize, p.row as usize);
+            let spot = if fits(&grid, pc, pr, w, h) {
+                Some((pc, pr))
+            } else {
+                let mut best: Option<(usize, usize, usize)> = None;
+                for r in 0..rh {
+                    for c in 0..cw {
+                        if !fits(&grid, c, r, w, h) {
+                            continue;
+                        }
+                        let d = c.abs_diff(pc) + r.abs_diff(pr);
+                        if best.is_none_or(|(bd, br, bc)| (d, r, c) < (bd, br, bc)) {
+                            best = Some((d, r, c));
+                        }
+                    }
+                }
+                best.map(|(_, r, c)| (c, r))
+            };
+            let (c, r) = spot?;
+            take(&mut grid, c, r, w, h);
+            out.push(Placed {
+                widget: p.widget,
+                shape: p.shape,
+                col: c as u8,
+                row: r as u8,
+            });
+        }
+        out.sort_by_key(|p| (p.row, p.col));
+        Some(Layout { items: out })
     }
 
-    /// Places the widgets, in order, on a `cols` × `rows` grid: each takes
-    /// the first free spot it fits (top to bottom, left to right), so later,
-    /// smaller widgets fill the holes bigger ones leave. `None` when one
-    /// can't fit inside the grid: nothing may leave the screen.
-    pub fn pack(&self, cols: u8, rows: u8) -> Option<Layout> {
-        let (cols, rows) = (cols as usize, rows as usize);
-        let mut grid = vec![false; cols * rows];
-        let mut out = Vec::with_capacity(self.items.len());
-        for p in &self.items {
+    /// Packs the widgets in reading order, each in the first free spot it
+    /// fits, so smaller ones fill the holes bigger ones leave: no gaps
+    /// between widgets. `None` when they can't all fit.
+    pub fn tidy(&self, cols: u8, rows: u8) -> Option<Layout> {
+        let (cw, rh) = (cols as usize, rows as usize);
+        let mut grid = vec![false; cw * rh];
+        let mut order: Vec<&Placed> = self.items.iter().collect();
+        order.sort_by_key(|p| (p.row, p.col));
+        let mut out = Vec::with_capacity(order.len());
+        for p in order {
             let (w, h) = (p.cols() as usize, p.rows() as usize);
             let fits = |grid: &[bool], c: usize, r: usize| {
-                c + w <= cols
-                    && r + h <= rows
-                    && (r..r + h).all(|y| (c..c + w).all(|x| !grid[y * cols + x]))
+                c + w <= cw
+                    && r + h <= rh
+                    && (r..r + h).all(|y| (c..c + w).all(|x| !grid[y * cw + x]))
             };
-            let (c, r) = (0..rows)
-                .flat_map(|r| (0..cols).map(move |c| (c, r)))
+            let (c, r) = (0..rh)
+                .flat_map(|r| (0..cw).map(move |c| (c, r)))
                 .find(|&(c, r)| fits(&grid, c, r))?;
             for y in r..r + h {
                 for x in c..c + w {
-                    grid[y * cols + x] = true;
+                    grid[y * cw + x] = true;
                 }
             }
             out.push(Placed {
@@ -226,121 +305,12 @@ impl Layout {
         Some(Layout { items: out })
     }
 
-    /// How many cells each widget covers on screen, `(widget, cols, rows)`.
-    ///
-    /// Packing can still leave a gap no widget fits (a single cell beside a
-    /// wide widget, or a fifth column when every widget left is two wide).
-    /// A gap is an empty cell with a widget to its right in the same row or
-    /// below it in the same column, or a column nothing uses at all. The
-    /// widget on its left grows into it, else the one above. Open space
-    /// after the widgets (to the right of the last ones, under the bottom
-    /// ones) stays open: nothing stretches into it.
-    pub fn spans(&self, cols: u8, rows: u8) -> Vec<(Widget, u8, u8)> {
-        let (cw, rh) = (cols as usize, rows as usize);
-        let mut spans: Vec<(u8, u8)> = self.items.iter().map(|p| p.shape.size()).collect();
-        let mut owner: Vec<Option<usize>> = vec![None; cw * rh];
-        let at = |c: usize, r: usize| r * cw + c;
-        for (i, p) in self.items.iter().enumerate() {
-            for y in p.row as usize..(p.row as usize + p.rows() as usize).min(rh) {
-                for x in p.col as usize..(p.col as usize + p.cols() as usize).min(cw) {
-                    owner[at(x, y)] = Some(i);
-                }
-            }
-        }
-        let Some(last_row) = (0..rh)
-            .rev()
-            .find(|&r| (0..cw).any(|c| owner[at(c, r)].is_some()))
-        else {
-            return Vec::new();
-        };
-        // Columns no widget uses at all, before anything grows.
-        let unused: Vec<bool> = (0..cw)
-            .map(|c| (0..=last_row).all(|r| owner[at(c, r)].is_none()))
-            .collect();
-        loop {
-            // A gap between widgets: something to its right or below it.
-            let between = |owner: &[Option<usize>], c: usize, r: usize| {
-                owner[at(c, r)].is_none()
-                    && ((c + 1..cw).any(|x| owner[at(x, r)].is_some())
-                        || (r + 1..=last_row).any(|y| owner[at(c, y)].is_some()))
-            };
-            // A cell of a column nothing used: only the widget on its left
-            // may take it (nothing grows down into the open space).
-            let is_gap = |owner: &[Option<usize>], c: usize, r: usize| {
-                between(owner, c, r) || (unused[c] && owner[at(c, r)].is_none())
-            };
-            let mut grew = false;
-            'cells: for r in 0..=last_row {
-                for c in 0..cw {
-                    if !is_gap(&owner, c, r) {
-                        continue;
-                    }
-                    // The widget on the left grows right, when the column
-                    // beside it is free for all its rows.
-                    if c > 0 {
-                        if let Some(i) = owner[at(c - 1, r)] {
-                            let p = &self.items[i];
-                            let (w, h) = spans[i];
-                            let ys = p.row as usize..(p.row as usize + h as usize).min(rh);
-                            if p.col as usize + w as usize == c
-                                && ys.clone().all(|y| owner[at(c, y)].is_none())
-                            {
-                                for y in ys {
-                                    owner[at(c, y)] = Some(i);
-                                }
-                                spans[i].0 += 1;
-                                grew = true;
-                                break 'cells;
-                            }
-                        }
-                    }
-                    // Else the widget above grows down, when every cell under
-                    // it is a gap between widgets.
-                    if r > 0 && between(&owner, c, r) {
-                        if let Some(i) = owner[at(c, r - 1)] {
-                            let p = &self.items[i];
-                            let (w, h) = spans[i];
-                            let xs = p.col as usize..(p.col as usize + w as usize).min(cw);
-                            if p.row as usize + h as usize == r
-                                && xs.clone().all(|x| between(&owner, x, r))
-                            {
-                                for x in xs {
-                                    owner[at(x, r)] = Some(i);
-                                }
-                                spans[i].1 += 1;
-                                grew = true;
-                                break 'cells;
-                            }
-                        }
-                    }
-                }
-            }
-            if !grew {
-                break;
-            }
-        }
-        self.items
-            .iter()
-            .zip(spans)
-            .map(|(p, (w, h))| (p.widget, w, h))
-            .collect()
-    }
-
-    /// The cells one widget covers on screen (see [`Layout::spans`]).
-    pub fn span_of(&self, w: Widget, cols: u8, rows: u8) -> (u8, u8) {
-        self.spans(cols, rows)
-            .into_iter()
-            .find(|(x, ..)| *x == w)
-            .map(|(_, c, r)| (c, r))
-            .unwrap_or((1, 1))
-    }
-
     /// The layout as shown on a grid of this size. When the window is too
     /// small for it, the biggest widgets take smaller shapes until it fits;
     /// the saved layout itself doesn't change, so it comes back when the
     /// window grows. As a last resort, widgets drop off the end.
     pub fn fit(&self, cols: u8, rows: u8) -> Layout {
-        if let Some(l) = self.pack(cols, rows) {
+        if let Some(l) = self.resolve(None, cols, rows) {
             return l;
         }
         let mut work = self.clone();
@@ -351,88 +321,103 @@ impl Layout {
                 .iter()
                 .enumerate()
                 .filter(|(_, p)| p.shape != Shape::Square)
-                .max_by_key(|(i, p)| (p.cols() * p.rows(), *i))
+                .max_by_key(|(i, p)| (p.cols() * p.rows(), p.row, p.col, *i))
                 .map(|(i, _)| i);
             let Some(i) = pick else { break };
             let p = &mut work.items[i];
             p.shape = smaller(p.widget, p.shape);
-            if let Some(l) = work.pack(cols, rows) {
+            if let Some(l) = work.resolve(None, cols, rows) {
                 return l;
             }
         }
         while !work.items.is_empty() {
             work.items.pop();
-            if let Some(l) = work.pack(cols, rows) {
+            if let Some(l) = work.resolve(None, cols, rows) {
                 return l;
             }
         }
         Layout { items: Vec::new() }
     }
 
-    /// The layout with `w` moved in the order so it lands as close as it can
-    /// to the cell (`col`, `row`); the others flow around it. `None` when no
-    /// order fits the grid.
+    /// The layout with `w` dropped in the cell (`col`, `row`); the widgets
+    /// it lands on move to the nearest free spots. `None` when they can't.
     pub fn moved(&self, w: Widget, col: u8, row: u8, cols: u8, rows: u8) -> Option<Layout> {
-        let from = self.index(w)?;
-        let mut rest = self.clone();
-        let item = rest.items.remove(from);
-        let mut best: Option<(u32, usize, Layout)> = None;
-        for at in 0..=rest.items.len() {
-            let mut l = rest.clone();
-            l.items.insert(at, item);
-            let Some(l) = l.pack(cols, rows) else {
-                continue;
-            };
-            let p = l.get(w)?;
-            let d = (p.col.abs_diff(col) as u32).pow(2) + (p.row.abs_diff(row) as u32).pow(2);
-            // Ties keep it where it was.
-            let rank = (d, at.abs_diff(from));
-            if best.as_ref().is_none_or(|(bd, ba, _)| rank < (*bd, *ba)) {
-                best = Some((rank.0, rank.1, l));
-            }
-        }
-        best.map(|(_, _, l)| l)
+        let p = self.get(w)?;
+        let pin = Pin {
+            widget: w,
+            shape: p.shape,
+            col,
+            row,
+        };
+        self.resolve(Some(pin), cols, rows)
     }
 
-    /// The layout with `w` given `shape`, the others flowing around it.
+    /// The layout with `w` given `shape`, keeping its top-left corner if the
+    /// others can make room, else anywhere it fits.
     pub fn reshaped(&self, w: Widget, shape: Shape, cols: u8, rows: u8) -> Option<Layout> {
+        let p = self.get(w)?;
         if !w.allows(shape) {
             return None;
         }
-        let mut l = self.clone();
-        l.items.get_mut(self.index(w)?)?.shape = shape;
-        l.pack(cols, rows)
-    }
-
-    /// The layout with a hidden widget brought back at the end, in its
-    /// smallest shape that fits. `None` when there's no room.
-    pub fn with_added(&self, w: Widget, cols: u8, rows: u8) -> Option<Layout> {
-        if self.shows(w) {
-            return self.pack(cols, rows);
-        }
-        w.shapes().iter().find_map(|&shape| {
+        let pin = Pin {
+            widget: w,
+            shape,
+            col: p.col,
+            row: p.row,
+        };
+        self.resolve(Some(pin), cols, rows).or_else(|| {
             let mut l = self.clone();
-            l.items.push(Placed {
-                widget: w,
-                shape,
-                col: 0,
-                row: 0,
-            });
-            l.pack(cols, rows)
+            let x = l.items.iter_mut().find(|x| x.widget == w)?;
+            x.shape = shape;
+            // Let it look for a spot after the others.
+            x.col = cols.saturating_sub(1);
+            x.row = rows.saturating_sub(1);
+            l.resolve(None, cols, rows)
         })
     }
 
-    /// The layout without `w`; the others close the gap.
-    pub fn without(&self, w: Widget, cols: u8, rows: u8) -> Layout {
-        let l = Layout {
+    /// The layout with a hidden widget brought back in its smallest shape
+    /// that fits, in the first free spot; nothing else moves. `None` when
+    /// there's no room.
+    pub fn with_added(&self, w: Widget, cols: u8, rows: u8) -> Option<Layout> {
+        if self.shows(w) {
+            return Some(self.clone());
+        }
+        for &shape in w.shapes() {
+            let (sw, sh) = shape.size();
+            for r in 0..rows {
+                for c in 0..cols {
+                    if c + sw > cols || r + sh > rows {
+                        continue;
+                    }
+                    let pin = Pin {
+                        widget: w,
+                        shape,
+                        col: c,
+                        row: r,
+                    };
+                    if let Some(l) = self.resolve(Some(pin), cols, rows) {
+                        let moved = self.items.iter().any(|p| l.get(p.widget) != Some(p));
+                        if !moved {
+                            return Some(l);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The layout without `w`; its cells stay empty.
+    pub fn without(&self, w: Widget) -> Layout {
+        Layout {
             items: self
                 .items
                 .iter()
                 .copied()
                 .filter(|p| p.widget != w)
                 .collect(),
-        };
-        l.pack(cols, rows).unwrap_or(l)
+        }
     }
 
     /// The `settings.ini` value.
@@ -549,14 +534,18 @@ mod tests {
         used[..last].iter().all(|u| *u)
     }
 
+    fn at(l: &Layout, w: Widget) -> (u8, u8) {
+        let p = l.get(w).unwrap();
+        (p.col, p.row)
+    }
+
     #[test]
     fn default_fills_three_by_two() {
-        let l = Layout::default().pack(3, 2).unwrap();
+        let l = Layout::default().resolve(None, 3, 2).unwrap();
         assert_eq!(l.items.len(), 5);
         assert!(!overlaps(&l) && inside(&l, 3, 2) && no_holes(&l, 3, 2));
         assert_eq!(l, Layout::default().fit(3, 2));
-        let lt = l.get(Widget::LogTime).unwrap();
-        assert_eq!((lt.col, lt.row, lt.shape), (0, 0, Shape::Wide));
+        assert_eq!(at(&l, Widget::LogTime), (0, 0));
     }
 
     #[test]
@@ -568,61 +557,43 @@ mod tests {
     }
 
     #[test]
-    fn smaller_widgets_fill_the_holes() {
-        // A wide widget that doesn't fit at the end of a row leaves a hole;
-        // the square after it fills it.
-        let l =
-            Layout::from_ini("vault:square:0:0,share:square:1:0,logtime:wide:2:0,eyes:square:0:1")
-                .unwrap()
-                .pack(3, 3)
-                .unwrap();
-        let e = l.get(Widget::Eyes).unwrap();
-        assert_eq!((e.col, e.row), (2, 0));
-        assert!(no_holes(&l, 3, 3));
+    fn widgets_stay_where_they_are_dropped() {
+        let l = Layout::default().resolve(None, 4, 3).unwrap();
+        // Vault to an empty cell far away: only it moves, a gap is left.
+        let r = l.moved(Widget::Vault, 3, 2, 4, 3).unwrap();
+        assert_eq!(at(&r, Widget::Vault), (3, 2));
+        for p in &l.items {
+            if p.widget != Widget::Vault {
+                assert_eq!(r.get(p.widget), Some(p));
+            }
+        }
+        assert!(!no_holes(&r, 4, 3));
+        // Session onto Log time: Log time moves to the nearest free spot.
+        let r = l.moved(Widget::Session, 0, 0, 4, 3).unwrap();
+        assert_eq!(at(&r, Widget::Session), (0, 0));
+        assert_ne!(at(&r, Widget::LogTime), (0, 0));
+        assert!(!overlaps(&r) && inside(&r, 4, 3));
+        // Past the right edge: refused.
+        assert!(l.moved(Widget::LogTime, 3, 0, 4, 3).is_none());
     }
 
     #[test]
-    fn a_column_nothing_fits_is_filled_by_growing() {
-        // Five columns and only wide widgets: column 4 can't be used, so
-        // the widgets beside it grow into it.
-        let l = Layout::from_ini(
-            "share:wide:0:0,logtime:wide:2:0,session:wide:0:1,eyes:large:2:1,vault:large:0:2",
-        )
-        .unwrap()
-        .pack(5, 4)
-        .unwrap();
-        let spans = l.spans(5, 4);
-        let mut used = [[false; 5]; 4];
-        for (w, c, r) in &spans {
-            let p = l.get(*w).unwrap();
-            for y in p.row..p.row + r {
-                for x in p.col..p.col + c {
-                    assert!(!used[y as usize][x as usize], "overlap");
-                    used[y as usize][x as usize] = true;
-                }
-            }
-        }
-        // Every cell up to the last widget is covered.
-        let flat: Vec<bool> = used.iter().flatten().copied().collect();
-        let last = flat.iter().rposition(|u| *u).unwrap();
-        assert!(flat[..last].iter().all(|u| *u));
-        // A tall widget at the end of a row never stretches into the open
-        // space beside it; the hole under its tall neighbour is filled.
-        let l = Layout::from_ini(
-            "eyes:tall:0:0,share:wide:1:0,logtime:square:3:0,session:wide:4:0,vault:tall:1:1",
-        )
-        .unwrap()
-        .pack(6, 4)
-        .unwrap();
-        assert_eq!(l.get(Widget::Vault).map(|p| (p.col, p.row)), Some((1, 1)));
-        assert_eq!(l.span_of(Widget::Vault, 6, 4), (1, 2));
-        assert_eq!(l.span_of(Widget::Eyes, 6, 4), (1, 3));
-        // A layout without holes doesn't grow.
-        let d = Layout::default().pack(3, 2).unwrap();
-        assert!(d
-            .spans(3, 2)
-            .iter()
-            .all(|(w, c, r)| (*c, *r) == d.get(*w).unwrap().shape.size()));
+    fn tidy_packs_without_gaps() {
+        let l =
+            Layout::from_ini("vault:square:3:2,share:square:1:1,logtime:wide:2:0,eyes:square:0:2")
+                .unwrap();
+        let t = l.tidy(4, 3).unwrap();
+        assert!(no_holes(&t, 4, 3) && !overlaps(&t));
+        // Reading order is kept: Log time (top) comes first.
+        assert_eq!(at(&t, Widget::LogTime), (0, 0));
+        // A square fills the hole a wide widget leaves at a row's end.
+        let t =
+            Layout::from_ini("vault:square:0:0,share:square:1:0,logtime:wide:2:0,eyes:square:0:1")
+                .unwrap()
+                .tidy(3, 3)
+                .unwrap();
+        assert_eq!(at(&t, Widget::Eyes), (2, 0));
+        assert!(no_holes(&t, 3, 3));
     }
 
     #[test]
@@ -638,36 +609,18 @@ mod tests {
     }
 
     #[test]
-    fn moving_changes_the_order_and_leaves_no_gap() {
-        let l = Layout::default().pack(3, 3).unwrap();
-        // Session to the top-left corner: it goes first, the others flow on.
-        let r = l.moved(Widget::Session, 0, 0, 3, 3).unwrap();
-        assert_eq!(r.items[0].widget, Widget::Session);
-        let s = r.get(Widget::Session).unwrap();
-        assert_eq!((s.col, s.row), (0, 0));
-        assert!(!overlaps(&r) && inside(&r, 3, 3) && no_holes(&r, 3, 3));
-        // Log time to the end.
-        let r = l.moved(Widget::LogTime, 1, 2, 3, 3).unwrap();
-        assert_eq!(r.items.last().unwrap().widget, Widget::LogTime);
-        assert!(no_holes(&r, 3, 3));
-    }
-
-    #[test]
     fn refuses_what_would_leave_the_screen() {
         let l = Layout::default();
         // Large Log time on a full 3×2 grid: no room for everyone.
         assert!(l.reshaped(Widget::LogTime, Shape::Large, 3, 2).is_none());
-        // Fits with a third row.
         assert!(l.reshaped(Widget::LogTime, Shape::Large, 3, 3).is_some());
     }
 
     #[test]
-    fn hiding_closes_the_gap() {
-        let l = Layout::default().pack(3, 2).unwrap();
-        let r = l.without(Widget::Vault, 3, 2);
-        assert!(no_holes(&r, 3, 2));
-        let s = r.get(Widget::Share).unwrap();
-        assert_eq!((s.col, s.row), (0, 1));
+    fn hiding_leaves_the_cells_empty() {
+        let l = Layout::default().resolve(None, 3, 2).unwrap();
+        let r = l.without(Widget::Vault);
+        assert_eq!(r.get(Widget::Share), l.get(Widget::Share));
     }
 
     #[test]
@@ -686,7 +639,7 @@ mod tests {
 
     #[test]
     fn add_back_only_into_free_room() {
-        let l = Layout::default().without(Widget::Eyes, 3, 2);
+        let l = Layout::default().without(Widget::Eyes);
         let back = l.with_added(Widget::Eyes, 3, 2).unwrap();
         assert_eq!(back.get(Widget::Eyes).unwrap().shape, Shape::Square);
         // A full 2×2: Log time across the top, Vault and Share under it.

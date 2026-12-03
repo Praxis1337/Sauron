@@ -163,6 +163,9 @@ pub struct HomeUi {
     pub saved_at: Option<Instant>,
     /// The layout changed since Customize was turned on.
     pub dirty: bool,
+    /// Where the cursor last was over Home, while customizing: a press
+    /// starts from there.
+    pub cursor: Option<iced::Point>,
 }
 
 pub fn lerp_rect(a: Rectangle, b: Rectangle, t: f32) -> Rectangle {

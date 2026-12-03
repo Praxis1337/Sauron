@@ -136,36 +136,70 @@ impl App {
         // Customize's controls sit beside the greeting, so turning it on
         // never moves the grid.
         let mut controls = Row::new().spacing(8).align_y(Alignment::Center);
+        // In Customize, the hidden widgets' "+" buttons take the line under
+        // the greeting.
+        let mut adds = Row::new().spacing(6).align_y(Alignment::Center);
         if editing {
-            for w in shown.hidden() {
+            // Hidden widgets come back from small "+" buttons. When their
+            // names don't fit beside the greeting, only their icons show.
+            let hidden = shown.hidden();
+            let named: f32 = hidden
+                .iter()
+                .map(|w| 52. + 7. * w.name().len() as f32)
+                .sum();
+            let short = named > (g.width - 200.).max(0.);
+            for w in hidden {
                 let fits = shown.with_added(w, g.cols, g.rows).is_some();
-                let content = row![
-                    container(icon(Icon::Plus, 10).color(Color::WHITE))
-                        .width(18)
-                        .height(18)
-                        .align_x(alignment::Horizontal::Center)
-                        .align_y(alignment::Vertical::Center)
-                        .style(fill(if fits { k.success } else { k.tertiary }, 9.)),
-                    label(
-                        if fits {
-                            w.name().to_string()
-                        } else {
-                            format!("{} · no room", w.name())
-                        },
-                        12,
-                        if fits { k.text } else { k.tertiary },
-                    ),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center);
-                controls = controls.push(
+                let plus = container(icon(Icon::Plus, 10).color(Color::WHITE))
+                    .width(18)
+                    .height(18)
+                    .align_x(alignment::Horizontal::Center)
+                    .align_y(alignment::Vertical::Center)
+                    .style(fill(if fits { k.success } else { k.tertiary }, 9.));
+                let content: El<'_> = if short {
+                    row![
+                        plus,
+                        icon(widget_icon(w), 13).color(if fits { k.text } else { k.tertiary })
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center)
+                    .into()
+                } else {
+                    row![
+                        plus,
+                        label(
+                            if fits {
+                                w.name().to_string()
+                            } else {
+                                format!("{} · no room", w.name())
+                            },
+                            12,
+                            if fits { k.text } else { k.tertiary },
+                        )
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center)
+                    .into()
+                };
+                adds = adds.push(
                     button(content)
-                        .padding([5, 10])
+                        .padding([4, if short { 7 } else { 10 }])
                         .on_press_maybe(fits.then_some(Msg::HomeAdd(w)))
                         .style(button_paint(k, Btn::Push)),
                 );
             }
             controls = controls
+                .push(btn(
+                    k,
+                    Btn::Push,
+                    None,
+                    "Tidy up",
+                    // Only when there's a gap to close.
+                    shown
+                        .tidy(g.cols, g.rows)
+                        .is_some_and(|t| t != shown)
+                        .then_some(Msg::HomeTidy),
+                ))
                 .push(btn(k, Btn::Push, None, "Reset", Some(Msg::HomeReset)))
                 .push(btn(
                     k,
@@ -194,13 +228,28 @@ impl App {
 
         let short = self.window_size.height < 640.;
         let (top, gap) = if short { (12., 16.) } else { (28., 24.) };
+        // One line, whatever the width: the grid's place doesn't move.
+        let second: El<'_> = if editing && !shown.hidden().is_empty() {
+            container(adds).padding(pad(2., 0., 0., 0.)).into()
+        } else {
+            container(label(sub, 14, k.secondary).wrapping(iced::widget::text::Wrapping::None))
+                .padding(pad(4., 0., 0., 1.))
+                .width(Length::Fill)
+                .clip(true)
+                .into()
+        };
         let head = row![
             column![
-                text(greeting)
-                    .size(if short { 34 } else { 40 })
-                    .color(k.text)
-                    .font(crate::theme::serif_font()),
-                container(label(sub, 14, k.secondary)).padding(pad(4., 0., 0., 1.)),
+                container(
+                    text(greeting)
+                        .size(if short { 34 } else { 40 })
+                        .color(k.text)
+                        .font(crate::theme::serif_font())
+                        .wrapping(iced::widget::text::Wrapping::None)
+                )
+                .width(Length::Fill)
+                .clip(true),
+                second,
             ]
             .width(Length::Fill),
             controls,
@@ -215,7 +264,9 @@ impl App {
         .padding(pad(top, 20., 8., 20.));
 
         // While a widget is held, every move of the cursor counts.
-        let held = self.home.press.is_some() || self.home.drag.is_some();
+        // In Customize the cursor is followed all the time, so a press
+        // starts exactly where it happened.
+        let held = self.home.press.is_some() || self.home.drag.is_some() || editing;
         let area = mouse_area(page);
         if held {
             area.on_move(Msg::HomeMove).into()
@@ -226,6 +277,22 @@ impl App {
 
     fn home_grid(&self, k: Colors, g: &Geo, shown: &sauron::home_layout::Layout) -> El<'_> {
         let editing = self.home.editing;
+        // Every widget hidden: say how to get them back.
+        if shown.items.is_empty() && !editing {
+            return container(
+                column![
+                    strong("Home is empty", 15, k.text),
+                    label("Press Customize to add widgets back.", 13, k.secondary),
+                ]
+                .spacing(6)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fixed(g.width))
+            .height(Length::Fixed(g.height))
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Center)
+            .into();
+        }
         let mut stack = Stack::new()
             .width(Length::Fixed(g.width))
             .height(Length::Fixed(g.height));
@@ -253,7 +320,7 @@ impl App {
         let ghost = match &self.home.drag {
             Some(Drag::Move { widget, live, .. }) => live.get(*widget).map(|p| {
                 (
-                    App::home_target(g, live, p),
+                    g.rect(p.col, p.row, p.cols(), p.rows()),
                     k.accent,
                     alpha(k.accent, 0.07),
                 )
@@ -298,17 +365,8 @@ impl App {
         items.sort_by_key(|p| Some(p.widget) == held);
         let mut corners = Vec::new();
         for p in items {
-            let r = self.home_rect(g, shown, p);
-            // A widget that grew into a gap is drawn in the design of the
-            // shape it now covers (a square grown down shows as tall).
-            let (sw, sh) = shown.span_of(p.widget, g.cols, g.rows);
-            let design = match (sw >= 2, sh >= 2) {
-                (true, true) => Shape::Large,
-                (true, false) => Shape::Wide,
-                (false, true) => Shape::Tall,
-                (false, false) => Shape::Square,
-            };
-            stack = stack.push(pin(self.home_tile(k, g, p, r, design)).x(r.x).y(r.y));
+            let r = self.home_rect(g, p);
+            stack = stack.push(pin(self.home_tile(k, g, p, r, p.shape)).x(r.x).y(r.y));
             corners.push((p.widget, r));
         }
         // In Customize, − sits on each widget's top-left corner, half
@@ -548,6 +606,17 @@ impl App {
             Widget::Vault => self.vault_card(k, shape, h, look),
             Widget::Eyes => self.eyes_card(k, shape, look),
         }
+    }
+}
+
+/// The icon a widget goes by.
+fn widget_icon(w: Widget) -> Icon {
+    match w {
+        Widget::LogTime => Icon::Activity,
+        Widget::Session => Icon::Shield,
+        Widget::Vault => Icon::Lock,
+        Widget::Share => Icon::Download,
+        Widget::Eyes => Icon::Eye,
     }
 }
 

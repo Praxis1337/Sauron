@@ -71,14 +71,8 @@ impl App {
 
     /// Where a widget is drawn this frame: following the cursor, sliding to
     /// its new place, or in its cell.
-    /// A widget's cells on screen, grown into any hole beside it.
-    pub(in crate::app) fn home_target(g: &Geo, l: &Layout, p: &Placed) -> Rectangle {
-        let (w, h) = l.span_of(p.widget, g.cols, g.rows);
-        g.rect(p.col, p.row, w, h)
-    }
-
-    pub(in crate::app) fn home_rect(&self, g: &Geo, l: &Layout, p: &Placed) -> Rectangle {
-        let target = Self::home_target(g, l, p);
+    pub(in crate::app) fn home_rect(&self, g: &Geo, p: &Placed) -> Rectangle {
+        let target = g.rect(p.col, p.row, p.cols(), p.rows());
         if let Some(Drag::Move { widget, at, .. }) = &self.home.drag {
             if *widget == p.widget {
                 return Rectangle {
@@ -133,13 +127,10 @@ impl App {
         let drawn: Vec<(Widget, Rectangle)> = before
             .items
             .iter()
-            .map(|p| (p.widget, self.home_rect(g, before, p)))
+            .map(|p| (p.widget, self.home_rect(g, p)))
             .collect();
         for p in &after.items {
-            let same = before.get(p.widget) == Some(p)
-                && before.span_of(p.widget, g.cols, g.rows)
-                    == after.span_of(p.widget, g.cols, g.rows);
-            if Some(p.widget) == except || same {
+            if Some(p.widget) == except || before.get(p.widget) == Some(p) {
                 continue;
             }
             if let Some((_, r)) = drawn.iter().find(|(w, _)| *w == p.widget) {
@@ -182,8 +173,8 @@ impl App {
                     widget,
                     edge: None,
                     at: Instant::now(),
-                    origin: None,
-                    last: None,
+                    origin: self.home.cursor,
+                    last: self.home.cursor,
                 });
             }
             Msg::HomeEdge(widget, edge) => {
@@ -192,8 +183,8 @@ impl App {
                         widget,
                         edge: Some(edge),
                         at: Instant::now(),
-                        origin: None,
-                        last: None,
+                        origin: self.home.cursor,
+                        last: self.home.cursor,
                     });
                 }
             }
@@ -206,7 +197,7 @@ impl App {
                     let live = drag.live().clone();
                     let w = drag.widget();
                     if let (Drag::Move { at, .. }, Some(p)) = (&drag, live.get(w)) {
-                        let target = Self::home_target(&g, &live, p);
+                        let target = g.rect(p.col, p.row, p.cols(), p.rows());
                         self.home.slides.insert(
                             w,
                             (
@@ -250,11 +241,16 @@ impl App {
                 }
             }
             Msg::HomeHide(w) => {
-                let after = self.home_shown(&g).without(w, g.cols, g.rows);
+                let after = self.home_shown(&g).without(w);
                 self.home_commit(&g, after);
             }
             Msg::HomeAdd(w) => {
                 if let Some(l) = self.home_shown(&g).with_added(w, g.cols, g.rows) {
+                    self.home_commit(&g, l);
+                }
+            }
+            Msg::HomeTidy => {
+                if let Some(l) = self.home_shown(&g).tidy(g.cols, g.rows) {
                     self.home_commit(&g, l);
                 }
             }
@@ -276,6 +272,7 @@ impl App {
         }
         self.home.editing = on;
         self.home.edit_changed = Some(Instant::now());
+        self.home.cursor = None;
         self.home.press = None;
         self.home.drag = None;
         if !on && std::mem::take(&mut self.home.dirty) {
@@ -309,6 +306,7 @@ impl App {
     }
 
     fn home_moved(&mut self, g: &Geo, at: Point) {
+        self.home.cursor = Some(at);
         let editing = self.home.editing;
         let Some(press) = self.home.press.as_mut() else {
             return;
@@ -371,15 +369,16 @@ impl App {
         let want = Point::new(from.x + d.x, from.y + d.y);
         let x = want.x.clamp(0., (g.width - pw).max(0.));
         let y = want.y.clamp(0., (g.height - ph).max(0.));
-        let edge = (x - want.x).abs() > 0.5 || (y - want.y).abs() > 0.5;
+        // Only a real push past the edge says so, not every touch of it.
+        let edge = (x - want.x).abs() > 28. || (y - want.y).abs() > 28.;
         let col = ((x / g.step_x()).round() as u8).min(g.cols.saturating_sub(p.cols()));
         let row = ((y / g.step_y()).round() as u8).min(g.rows.saturating_sub(p.rows()));
         let mut next_live = live.clone();
         let mut blocked = false;
         if (col, row) != (p.col, p.row) {
-            // It takes that place in the order and the others flow around
-            // it, going back to their places when it moves on. If no order
-            // fits, it keeps the last place.
+            // It lands exactly in that cell; widgets it lands on step to the
+            // nearest free spot, and go back when it moves on. If they can't
+            // make room, it keeps the last cell that worked.
             match start.moved(widget, col, row, g.cols, g.rows) {
                 Some(l) => next_live = l,
                 None => blocked = true,
