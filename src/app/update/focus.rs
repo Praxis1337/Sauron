@@ -52,6 +52,8 @@ pub enum FocusMsg {
     Tick(u64),
     Move(u64, Section),
     StepDone(u64),
+    /// Tick or untick one step of a task (from the Home widget).
+    StepToggle(u64, usize),
     /// Archive finished tasks into `## Archive` in `Tasks.md` (press twice).
     ClearDone,
     NewTask(String),
@@ -713,6 +715,27 @@ impl App {
                         }
                         f.tasks_dirty = Some(Instant::now());
                     }
+                }
+            }
+            FocusMsg::StepToggle(id, i) => {
+                let f = &mut self.focus;
+                if let Some(step) = f
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.steps.get_mut(i))
+                {
+                    step.1 = !step.1;
+                    let done = step.1;
+                    if let Some(s) = f
+                        .task_editor
+                        .as_mut()
+                        .filter(|d| d.id == id)
+                        .and_then(|d| d.steps.get_mut(i))
+                    {
+                        s.1 = done;
+                    }
+                    f.tasks_dirty = Some(Instant::now());
                 }
             }
             FocusMsg::ClearDone => {

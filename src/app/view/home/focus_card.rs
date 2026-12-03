@@ -1,33 +1,86 @@
-//! The Focus & Flow widget on Home, in each of its shapes.
+//! The Focus & Flow widget on Home: the task you're on comes first, in big
+//! type, and the timer is a quiet line under it.
 //!
-//! - Square: the clock, and what it's timing.
-//! - Wide: the ring with the clock, the task and its next step, Start/Pause.
-//! - Tall: the clock, then what's in Now.
-//! - Large: the ring and controls, Now with each next step, and the start
-//!   of the latest note.
+//! - Square: the task, then the clock with a thin bar and a play button.
+//! - Wide: the task and its next step (tick it here), the clock and play on
+//!   the right, and the bar along the bottom.
+//! - Tall: the task and every step, then the bar, clock and play.
+//! - Large: the task and its steps, the rest of Now (tick it, or switch the
+//!   timer to it), and the clock with the bar and play.
 
 use super::super::{widgets::*, El};
 use super::{
-    cards::{badge, card, ring, serif},
+    cards::{card, serif},
     grid::{caps, TileLook},
     share_card::single_line,
 };
 use crate::{
     app::{focus::Mode, update::focus::FocusMsg, App, Msg},
     icons::{icon, Icon},
-    theme::{alpha, button_paint, rgb, Btn, Colors},
+    theme::{alpha, boxed, fill, rgb, Colors},
 };
 use iced::{
     alignment,
-    widget::{button, column, container, row, text, Column, Space, Stack},
-    Alignment, Color, Length,
+    widget::{button, column, container, row, text, Column, Space},
+    Alignment, Color, Length, Theme,
 };
-use sauron::{focus::short_time, home_layout::Shape};
+use sauron::{focus::Task, home_layout::Shape};
+
+/// A thin progress bar.
+fn bar<'a>(k: Colors, frac: f32, color: Color, height: f32) -> El<'a> {
+    let p = (frac.clamp(0., 1.) * 1000.).round() as u16;
+    let inner: El<'a> = match p {
+        0 => Space::new().width(Length::Fill).height(height).into(),
+        1000.. => container(Space::new().width(Length::Fill).height(height))
+            .style(fill(color, 2.))
+            .into(),
+        _ => row![
+            container(Space::new().height(height))
+                .width(Length::FillPortion(p))
+                .style(fill(color, 2.)),
+            Space::new()
+                .width(Length::FillPortion(1000 - p))
+                .height(height),
+        ]
+        .into(),
+    };
+    container(inner)
+        .width(Length::Fill)
+        .style(fill(k.track, 2.))
+        .into()
+}
+
+/// A small round tick button.
+fn tick<'a>(k: Colors, done: bool, msg: Option<Msg>) -> El<'a> {
+    let inner: El<'a> = if done {
+        icon(Icon::Check, 8).color(Color::WHITE).into()
+    } else {
+        Space::new().into()
+    };
+    button(
+        container(inner)
+            .width(15)
+            .height(15)
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Center)
+            .style(boxed(
+                if done { k.accent } else { Color::TRANSPARENT },
+                if done { k.accent } else { k.control_edge },
+                1.5,
+                8.,
+            )),
+    )
+    .padding(0)
+    .on_press_maybe(msg)
+    .style(|_: &Theme, _| button::Style::default())
+    .into()
+}
 
 impl App {
     pub(super) fn focus_card(&self, k: Colors, shape: Shape, h: f32, look: TileLook) -> El<'_> {
         let fo = &self.focus;
         let t = &fo.timer;
+        let live = !look.editing;
         let color = match t.mode {
             Mode::Flow => k.success,
             Mode::Sprint => rgb(0xd97757),
@@ -39,89 +92,109 @@ impl App {
         } else {
             format!("{}:{:02}", s / 60, s % 60)
         };
-        let state = if self.logtime.snap.currently_locked && t.running {
-            "Paused · locked".to_string()
-        } else if t.finished {
-            "Done".to_string()
-        } else if t.running {
-            t.mode.name().to_string()
-        } else {
-            "Ready".to_string()
-        };
-        let task = fo.attached_task();
-        let doing = task
+        let locked = self.logtime.snap.currently_locked && t.running;
+        // What's on: the task the timer is attached to, else the first in Now.
+        let task: Option<&Task> = fo.attached_task().or_else(|| fo.now().next());
+        let title = task
             .map(|t| t.title.clone())
-            .or_else(|| fo.now().next().map(|t| t.title.clone()))
             .unwrap_or_else(|| "Nothing in Now".into());
-        let toggle = |size: u16| -> El<'_> {
-            button(
-                row![
-                    icon(if t.running { Icon::Pause } else { Icon::Play }, size)
-                        .color(Color::WHITE),
-                    text(if t.running { "Pause" } else { "Start" })
-                        .size(12)
-                        .color(Color::WHITE),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([5, 12])
-            .on_press_maybe((!look.editing).then_some(Msg::Flow(FocusMsg::Toggle)))
-            .style(button_paint(k, Btn::Primary))
+        let progress = t.progress();
+
+        // NOW, lit while the timer runs.
+        let head = |extra: String| -> El<'_> {
+            row![
+                dot(
+                    if t.running && !locked {
+                        color
+                    } else {
+                        k.tertiary
+                    },
+                    7.
+                ),
+                caps("Now", if t.running { color } else { k.secondary }),
+                label(extra, 11, k.tertiary).wrapping(text::Wrapping::None),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
             .into()
         };
-        let big_ring = |size: f32, stroke: f32, font: f32| -> El<'_> {
-            Stack::new()
-                .push(ring(t.progress(), color, k, size, stroke))
-                .push(
-                    container(serif(clock.clone(), font, k.text))
-                        .width(size)
-                        .height(size)
-                        .align_x(alignment::Horizontal::Center)
-                        .align_y(alignment::Vertical::Center),
+        let play = |size: f32| -> El<'_> {
+            let accent = k.accent;
+            button(
+                container(
+                    icon(
+                        if t.running { Icon::Pause } else { Icon::Play },
+                        (size * 0.36) as u16,
+                    )
+                    .color(Color::WHITE),
                 )
-                .into()
-        };
-        // Now's tasks, each with its next step.
-        let now_list = |max: usize, steps: bool| -> El<'_> {
-            let mut c = Column::new().spacing(6);
-            for t in fo.now().take(max) {
-                let timing = fo.attached == Some(t.id);
-                let mut r = column![row![
-                    dot(if timing { color } else { k.control_edge }, 7.),
-                    single_line(&t.title, 13, k.text),
-                    label(
-                        if t.spent >= 60 {
-                            short_time(t.spent)
-                        } else {
-                            String::new()
-                        },
-                        11,
-                        k.tertiary
-                    ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)]
-                .spacing(2);
-                if steps {
-                    if let Some(i) = t.next_step() {
-                        r = r.push(
-                            container(single_line(
-                                format!("Next: {}", t.steps[i].0),
-                                11,
-                                k.tertiary,
-                            ))
-                            .padding(iced::Padding::ZERO.left(15)),
-                        );
+                .width(size)
+                .height(size)
+                .align_x(alignment::Horizontal::Center)
+                .align_y(alignment::Vertical::Center),
+            )
+            .padding(0)
+            .on_press_maybe(live.then_some(Msg::Flow(FocusMsg::Toggle)))
+            .style(move |_: &Theme, st| button::Style {
+                background: Some(
+                    match st {
+                        button::Status::Hovered | button::Status::Pressed => alpha(accent, 0.85),
+                        _ => accent,
                     }
+                    .into(),
+                ),
+                border: iced::Border {
+                    radius: (size / 2.).into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into()
+        };
+        // A task's steps, each with its own tick.
+        let steps = |max: usize| -> El<'_> {
+            let mut c = Column::new().spacing(7);
+            if let Some(task) = task {
+                for (i, (step, done)) in task.steps.iter().enumerate().take(max) {
+                    c = c.push(
+                        row![
+                            tick(
+                                k,
+                                *done,
+                                live.then_some(Msg::Flow(FocusMsg::StepToggle(task.id, i)))
+                            ),
+                            single_line(step, 12, if *done { k.tertiary } else { k.text }),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    );
                 }
-                c = c.push(r);
-            }
-            if fo.now().next().is_none() {
-                c = c.push(label("Nothing in Now", 12, k.tertiary));
+                if task.steps.len() > max {
+                    c = c.push(label(
+                        format!("+ {} more", task.steps.len() - max),
+                        11,
+                        k.tertiary,
+                    ));
+                }
+                if task.steps.is_empty() {
+                    c = c.push(label("No steps yet.", 12, k.tertiary));
+                }
+            } else {
+                c = c.push(label("Add a task in Focus.", 12, k.tertiary));
             }
             c.into()
         };
+        let steps_word = task
+            .filter(|t| !t.steps.is_empty())
+            .map(|t| {
+                format!(
+                    "· {}/{} steps",
+                    t.steps.iter().filter(|s| s.1).count(),
+                    t.steps.len()
+                )
+            })
+            .unwrap_or_default();
+
         match shape {
             Shape::Square => card(
                 k,
@@ -129,45 +202,75 @@ impl App {
                 look,
                 [14, 16],
                 column![
+                    head(String::new()),
+                    container(serif(&title, 19., k.text))
+                        .height(Length::Fill)
+                        .clip(true),
                     row![
-                        badge(k, Icon::Play, t.running, 30.),
-                        fill_w(),
-                        label(state, 11, if t.running { color } else { k.tertiary }),
+                        column![mono(&clock, k.secondary), bar(k, progress, color, 3.)]
+                            .spacing(5)
+                            .width(Length::Fill),
+                        play(30.),
                     ]
-                    .align_y(Alignment::Center),
-                    Space::new().height(Length::Fill),
-                    serif(clock, 30., k.text),
-                    single_line(doing, 12, k.secondary),
+                    .spacing(10)
+                    .align_y(Alignment::End),
                 ]
-                .spacing(4),
+                .spacing(6)
+                .height(Length::Fill),
             ),
             Shape::Wide => {
-                let step = task
-                    .or_else(|| fo.now().next())
-                    .and_then(|t| t.next_step().map(|i| t.steps[i].0.clone()));
+                let next = task.and_then(|t| t.next_step().map(|i| (t.id, i, &t.steps[i].0)));
+                let next_row: El<'_> = match next {
+                    Some((id, i, step)) => row![
+                        tick(
+                            k,
+                            false,
+                            live.then_some(Msg::Flow(FocusMsg::StepToggle(id, i)))
+                        ),
+                        single_line(step, 12, k.secondary),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into(),
+                    None => label(
+                        if task.is_some() {
+                            "Every step done."
+                        } else {
+                            "Add a task in Focus."
+                        },
+                        12,
+                        k.tertiary,
+                    )
+                    .into(),
+                };
                 card(
                     k,
                     false,
                     look,
                     [14, 18],
-                    row![
-                        big_ring(86., 7., 19.),
-                        column![
-                            row![caps("Focus", color), fill_w(), label(state, 11, k.tertiary)]
-                                .align_y(Alignment::Center),
-                            single_line(doing, 15, k.text),
-                            single_line(
-                                step.map(|s| format!("Next: {s}")).unwrap_or_default(),
-                                12,
-                                k.secondary
-                            ),
-                            Space::new().height(2),
-                            toggle(11),
+                    column![
+                        row![
+                            column![
+                                head(steps_word),
+                                container(
+                                    serif(&title, 22., k.text).wrapping(text::Wrapping::None)
+                                )
+                                .width(Length::Fill)
+                                .clip(true),
+                                next_row,
+                            ]
+                            .spacing(7)
+                            .width(Length::Fill),
+                            column![serif(&clock, 30., k.text), play(34.)]
+                                .spacing(8)
+                                .align_x(Alignment::End),
                         ]
-                        .spacing(4),
+                        .spacing(16)
+                        .height(Length::Fill),
+                        bar(k, progress, color, 3.),
                     ]
-                    .spacing(16)
-                    .align_y(Alignment::Center),
+                    .spacing(8)
+                    .height(Length::Fill),
                 )
             }
             Shape::Tall => card(
@@ -176,74 +279,79 @@ impl App {
                 look,
                 [14, 16],
                 column![
-                    row![
-                        badge(k, Icon::Play, t.running, 26.),
-                        strong("Focus", 13, k.text),
-                        fill_w()
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                    serif(clock, 32., k.text),
-                    label(state, 12, if t.running { color } else { k.secondary }),
-                    Space::new().height(6),
-                    caps("Now", k.tertiary),
-                    now_list(((h - 200.) / 24.).max(1.) as usize, false),
+                    head(String::new()),
+                    serif(&title, 21., k.text),
+                    Space::new().height(2),
+                    steps(((h - 190.) / 22.).max(1.) as usize),
                     Space::new().height(Length::Fill),
-                    toggle(11),
+                    bar(k, progress, color, 3.),
+                    row![serif(&clock, 26., k.text), fill_w(), play(34.)]
+                        .align_y(Alignment::Center),
                 ]
-                .spacing(5)
+                .spacing(8)
                 .height(Length::Fill),
             ),
             Shape::Large => {
-                let latest = fo
-                    .notes
-                    .first()
-                    .map(|n| {
-                        n.text
-                            .lines()
-                            .filter(|l| !l.trim().is_empty())
-                            .take(3)
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "No notes yet.".into());
-                card(
-                    k,
-                    false,
-                    look,
-                    [16, 18],
-                    column![
+                let open = fo.now().count();
+                let mode = match t.mode {
+                    Mode::Flow => "Flow".to_string(),
+                    Mode::Sprint => format!("Sprint · {}m", t.sprint_min),
+                    Mode::Pomodoro => format!("Pomodoro · {}m", t.work_min),
+                };
+                // The rest of Now: tick it done, or move the timer to it.
+                let current = task.map(|t| t.id);
+                let mut others = Column::new().spacing(4);
+                let mut any = false;
+                for o in fo.now().filter(|o| Some(o.id) != current) {
+                    any = true;
+                    others = others.push(
                         row![
-                            big_ring(120., 9., 26.),
-                            column![
-                                row![
-                                    caps("Focus & Flow", color),
-                                    fill_w(),
-                                    label(state, 11, k.tertiary)
-                                ]
-                                .align_y(Alignment::Center),
-                                now_list(3, true),
-                                Space::new().height(4),
-                                toggle(11),
-                            ]
-                            .spacing(8)
-                            .width(Length::Fill),
+                            tick(k, false, live.then_some(Msg::Flow(FocusMsg::Tick(o.id)))),
+                            single_line(&o.title, 12, k.text),
+                            button(text("Switch").size(11).color(k.accent))
+                                .padding([1, 4])
+                                .on_press_maybe(live.then_some(Msg::Flow(FocusMsg::Attach(o.id))))
+                                .style(|_: &Theme, _| button::Style::default()),
                         ]
-                        .spacing(16)
+                        .spacing(8)
                         .align_y(Alignment::Center),
-                        Space::new().height(Length::Fill),
-                        container(mono(latest, k.secondary).size(11))
-                            .width(Length::Fill)
-                            .padding([8, 10])
-                            .clip(true)
-                            .style(crate::theme::fill(
-                                alpha(if k.dark { rgb(0x262624) } else { rgb(0xf6f3ec) }, 1.),
-                                10.
-                            )),
+                    );
+                }
+                let mut c = column![
+                    row![
+                        head(format!("· {open} of 3")),
+                        fill_w(),
+                        label(mode, 11, k.tertiary),
                     ]
-                    .spacing(10),
-                )
+                    .align_y(Alignment::Center),
+                    container(serif(&title, 25., k.text).wrapping(text::Wrapping::None))
+                        .width(Length::Fill)
+                        .clip(true),
+                    steps(((h - 210.) / 22.).clamp(1., 4.) as usize),
+                    Space::new().height(Length::Fill),
+                ]
+                .spacing(9)
+                .height(Length::Fill);
+                if any {
+                    c = c.push(
+                        column![
+                            container(Space::new().width(Length::Fill).height(1))
+                                .style(fill(k.separator, 0.)),
+                            others,
+                        ]
+                        .spacing(7),
+                    );
+                }
+                c = c.push(
+                    row![
+                        serif(&clock, 30., k.text),
+                        container(bar(k, progress, color, 3.)).width(Length::Fill),
+                        play(34.),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                );
+                card(k, false, look, [16, 18], c)
             }
         }
     }

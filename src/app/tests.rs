@@ -3292,6 +3292,19 @@ fn focus_inspector_follows_the_selected_task_and_folds_to_a_rail() {
     let _ = app.update(Msg::Close);
     assert!(app.focus.drag.is_none());
 
+    // Home's widget ticks any step of a task, and unticks it again.
+    let _ = app.update(Msg::Flow(FocusMsg::EditTask(id)));
+    let _ = app.update(Msg::Flow(FocusMsg::TaskNewStep("Make a map".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::TaskAddStep));
+    let _ = app.update(Msg::Flow(FocusMsg::StepToggle(id, 0)));
+    assert!(app.focus.task(id).unwrap().steps[0].1);
+    assert!(
+        app.focus.task_editor.as_ref().unwrap().steps[0].1,
+        "the inspector follows"
+    );
+    let _ = app.update(Msg::Flow(FocusMsg::StepToggle(id, 0)));
+    assert!(!app.focus.task(id).unwrap().steps[0].1);
+
     // Notes: search filters the list (and the page still draws).
     let _ = app.update(Msg::Flow(FocusMsg::Part(Part::Notes)));
     let _ = app.update(Msg::Flow(FocusMsg::NoteQuery("nothing like this".into())));
