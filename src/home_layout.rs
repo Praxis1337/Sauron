@@ -25,11 +25,13 @@ pub enum Widget {
     Vault,
     Share,
     Eyes,
+    Focus,
 }
 
 impl Widget {
-    pub const ALL: [Widget; 5] = [
+    pub const ALL: [Widget; 6] = [
         Widget::LogTime,
+        Widget::Focus,
         Widget::Session,
         Widget::Vault,
         Widget::Share,
@@ -43,6 +45,7 @@ impl Widget {
             Widget::Vault => "vault",
             Widget::Share => "share",
             Widget::Eyes => "eyes",
+            Widget::Focus => "focus",
         }
     }
 
@@ -57,6 +60,7 @@ impl Widget {
             Widget::Vault => "Vault",
             Widget::Share => "Share",
             Widget::Eyes => "Eyes Comfort",
+            Widget::Focus => "Focus & Flow",
         }
     }
 
@@ -159,8 +163,9 @@ pub struct Pin {
 
 impl Layout {
     /// Home before anyone customizes it, for a grid this wide: Log time
-    /// across the top, the three tools under it, Eyes beside Log time. With
-    /// four columns or more, Eyes and Session get wide.
+    /// across the top, the three tools under it, Eyes beside Log time, and
+    /// Focus & Flow on the next row. With four columns or more, Eyes,
+    /// Session and Focus get wide.
     pub fn default_for(cols: u8) -> Self {
         let p = |widget, shape| Placed {
             widget,
@@ -176,6 +181,10 @@ impl Layout {
             p(Widget::Share, Shape::Square),
             p(
                 Widget::Session,
+                if wide { Shape::Wide } else { Shape::Square },
+            ),
+            p(
+                Widget::Focus,
                 if wide { Shape::Wide } else { Shape::Square },
             ),
         ];
@@ -501,6 +510,11 @@ fn smaller(w: Widget, s: Shape) -> Shape {
 mod tests {
     use super::*;
 
+    /// The default Home without Focus & Flow: five widgets, a full 3 × 2.
+    fn five() -> Layout {
+        Layout::default().without(Widget::Focus)
+    }
+
     fn overlaps(l: &Layout) -> bool {
         for (i, a) in l.items.iter().enumerate() {
             for b in &l.items[i + 1..] {
@@ -541,24 +555,26 @@ mod tests {
 
     #[test]
     fn default_fills_three_by_two() {
-        let l = Layout::default().resolve(None, 3, 2).unwrap();
+        let l = five().resolve(None, 3, 2).unwrap();
         assert_eq!(l.items.len(), 5);
         assert!(!overlaps(&l) && inside(&l, 3, 2) && no_holes(&l, 3, 2));
-        assert_eq!(l, Layout::default().fit(3, 2));
+        assert_eq!(l, five().fit(3, 2));
         assert_eq!(at(&l, Widget::LogTime), (0, 0));
     }
 
     #[test]
     fn wider_default_fills_four_columns() {
         let l = Layout::default_for(4);
-        assert!(no_holes(&l, 4, 2) && inside(&l, 4, 2));
+        assert!(no_holes(&l, 4, 3) && inside(&l, 4, 3));
         let cells: u8 = l.items.iter().map(|p| p.cols() * p.rows()).sum();
-        assert_eq!(cells, 8);
+        assert_eq!(cells, 10);
+        // Focus & Flow starts the third row.
+        assert_eq!(l.get(Widget::Focus).map(|p| (p.col, p.row)), Some((0, 2)));
     }
 
     #[test]
     fn widgets_stay_where_they_are_dropped() {
-        let l = Layout::default().resolve(None, 4, 3).unwrap();
+        let l = five().resolve(None, 4, 3).unwrap();
         // Vault to an empty cell far away: only it moves, a gap is left.
         let r = l.moved(Widget::Vault, 3, 2, 4, 3).unwrap();
         assert_eq!(at(&r, Widget::Vault), (3, 2));
@@ -598,7 +614,7 @@ mod tests {
 
     #[test]
     fn ini_round_trip_and_bad_values() {
-        let l = Layout::default();
+        let l = five();
         assert_eq!(Layout::from_ini(&l.to_ini()), Some(l));
         assert_eq!(Layout::from_ini("none"), Some(Layout { items: vec![] }));
         assert_eq!(Layout::from_ini("garbage"), None);
@@ -610,7 +626,7 @@ mod tests {
 
     #[test]
     fn refuses_what_would_leave_the_screen() {
-        let l = Layout::default();
+        let l = five();
         // Large Log time on a full 3×2 grid: no room for everyone.
         assert!(l.reshaped(Widget::LogTime, Shape::Large, 3, 2).is_none());
         assert!(l.reshaped(Widget::LogTime, Shape::Large, 3, 3).is_some());
@@ -618,14 +634,14 @@ mod tests {
 
     #[test]
     fn hiding_leaves_the_cells_empty() {
-        let l = Layout::default().resolve(None, 3, 2).unwrap();
+        let l = five().resolve(None, 3, 2).unwrap();
         let r = l.without(Widget::Vault);
         assert_eq!(r.get(Widget::Share), l.get(Widget::Share));
     }
 
     #[test]
     fn small_window_shrinks_for_now() {
-        let mut l = Layout::default();
+        let mut l = five();
         l.items[0].shape = Shape::Large;
         let shown = l.fit(3, 2);
         assert!(!overlaps(&shown) && inside(&shown, 3, 2));
@@ -639,7 +655,7 @@ mod tests {
 
     #[test]
     fn add_back_only_into_free_room() {
-        let l = Layout::default().without(Widget::Eyes);
+        let l = five().without(Widget::Eyes);
         let back = l.with_added(Widget::Eyes, 3, 2).unwrap();
         assert_eq!(back.get(Widget::Eyes).unwrap().shape, Shape::Square);
         // A full 2×2: Log time across the top, Vault and Share under it.

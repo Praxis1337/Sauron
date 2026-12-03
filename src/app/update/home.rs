@@ -160,6 +160,7 @@ impl App {
             Widget::Vault => Msg::Tab(Tab::Vault),
             Widget::Share => Msg::Tab(Tab::Share),
             Widget::Eyes => Msg::Tab(Tab::Eyes),
+            Widget::Focus => Msg::Tab(Tab::Focus),
         }
     }
 

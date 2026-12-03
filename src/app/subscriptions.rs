@@ -166,6 +166,18 @@ impl App {
             } else {
                 Subscription::none()
             },
+            // Focus: a pressed task card lets go wherever the button comes
+            // up, even outside the columns.
+            if self.focus.drag.is_some() {
+                iced::event::listen_with(|e, _, _| match e {
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                        iced::mouse::Button::Left,
+                    )) => Some(Msg::Flow(crate::app::update::focus::FocusMsg::CardRelease)),
+                    _ => None,
+                })
+            } else {
+                Subscription::none()
+            },
             if self.animating() {
                 // A frame each time the screen refreshes, only while something
                 // moves: in step with the display, so motion doesn't stutter.

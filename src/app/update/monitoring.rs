@@ -256,7 +256,8 @@ impl App {
                     // Watched continuously in the background.
                     self.last_check = Some(Instant::now());
                 }
-                return self.tick_eye_break();
+                let focus_cmd = self.focus_tick();
+                return Task::batch([focus_cmd, self.tick_eye_break()]);
             }
             Msg::Network {
                 previous,

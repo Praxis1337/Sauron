@@ -71,6 +71,8 @@ pub enum Msg {
     /// Show this part of Settings.
     SettingsSection(usize),
     Tick,
+    /// Focus & Flow.
+    Flow(super::update::focus::FocusMsg),
     /// Home: turn Customize on or off.
     HomeCustomize(bool),
     /// Home: the cursor is over this widget (or none).

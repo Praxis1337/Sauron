@@ -414,3 +414,30 @@ fn unit_eye_comfort_settings_default_clamp_and_roundtrip() {
     assert_eq!(clamped.eye_comfort.tint_strength, 100);
     assert_eq!(clamped.eye_comfort.interval_mins, 40);
 }
+
+#[test]
+fn unit_focus_timer_lengths_default_clamp_and_roundtrip() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.focus_sprint_min, 25);
+    assert_eq!(cfg.focus_pomo_work_min, 25);
+    assert_eq!(cfg.focus_pomo_break_min, 5);
+
+    cfg.focus_sprint_min = 50;
+    cfg.focus_pomo_work_min = 40;
+    cfg.focus_pomo_break_min = 10;
+    let saved = cfg.serialize_ini_bytes().unwrap();
+    let loaded = Config::parse_ini_bytes(&saved).unwrap();
+    assert_eq!(loaded.focus_sprint_min, 50);
+    assert_eq!(loaded.focus_pomo_work_min, 40);
+    assert_eq!(loaded.focus_pomo_break_min, 10);
+
+    // Out-of-range values clamp cleanly.
+    let raw = b"[Settings]\nfocus_sprint_min=999\nfocus_pomo_work_min=0\nfocus_pomo_break_min=90\n";
+    let clamped = Config::parse_ini_bytes(raw).unwrap();
+    assert_eq!(clamped.focus_sprint_min, crate::focus::MAX_SPRINT_MIN);
+    assert_eq!(clamped.focus_pomo_work_min, crate::focus::MIN_POMO_WORK_MIN);
+    assert_eq!(
+        clamped.focus_pomo_break_min,
+        crate::focus::MAX_POMO_BREAK_MIN
+    );
+}

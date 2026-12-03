@@ -1,6 +1,7 @@
 mod browsers;
 pub(super) mod eyes;
 mod face;
+pub(super) mod focus;
 mod home;
 mod logs;
 pub(super) mod logtime;
@@ -194,6 +195,11 @@ impl App {
             Msg::Close if self.modal.is_none() && self.home.editing => {
                 self.home_customize(false);
             }
+            // Esc while carrying a task card puts it back.
+            Msg::Close if self.focus.drag.is_some() => self.focus.drag = None,
+            Msg::Close if self.modal.is_none() && self.focus.task_editor.is_some() => {
+                self.focus.task_editor = None;
+            }
             Msg::Close => {
                 // Not while an update installs: Sauron restarts at its end.
                 if !self.busy && !self.update_busy {
@@ -265,6 +271,7 @@ impl App {
             | Msg::EyeBreakClosed(..)
             | Msg::EyeWarningClosed(..)
             | Msg::EyeShowInfo => return self.handle_eyes(msg),
+            Msg::Flow(m) => return self.handle_focus(m),
             Msg::HomeCustomize(..)
             | Msg::HomeHover(..)
             | Msg::HomePress(..)

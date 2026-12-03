@@ -605,6 +605,7 @@ impl App {
             Widget::Session => self.session_card(k, shape, look),
             Widget::Vault => self.vault_card(k, shape, h, look),
             Widget::Eyes => self.eyes_card(k, shape, look),
+            Widget::Focus => self.focus_card(k, shape, h, look),
         }
     }
 }
@@ -617,6 +618,7 @@ fn widget_icon(w: Widget) -> Icon {
         Widget::Vault => Icon::Lock,
         Widget::Share => Icon::Download,
         Widget::Eyes => Icon::Eye,
+        Widget::Focus => Icon::Play,
     }
 }
 

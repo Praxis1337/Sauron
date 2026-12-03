@@ -1,5 +1,6 @@
 mod appicon;
 mod banner;
+mod focus;
 mod glass;
 mod halo;
 mod helpers;
@@ -229,6 +230,8 @@ pub struct App {
     ui_dirty_at: Option<Instant>,
     /// Home's widget grid: Customize, and the widget being held.
     home: home::HomeUi,
+    /// Focus & Flow: the timer, tasks and notes.
+    focus: focus::FocusUi,
     /// What the person typed to confirm erasing the vault.
     erase_confirm: String,
     /// There was no room for a backup: encrypting again needs a typed DELETE.
@@ -328,6 +331,7 @@ impl App {
         let share = update::share::ShareState::new(&p.home_dir, &c);
         let logtime = update::logtime::LogTimeState::new(&p.data_dir, c.week_start);
         let eyes = update::eyes::EyesState::new(&c.eye_comfort);
+        let focus = focus::FocusUi::from_config(&c);
         // The intro once; and its last step alone for anyone who saw the intro
         // before it asked them to accept the notice.
         let notice_only = c.beta_intro_revision >= sauron::config::BETA_INTRO_REVISION;
@@ -446,6 +450,7 @@ impl App {
             window_size: Size::new(win_w, win_h),
             ui_dirty_at: None,
             home: Default::default(),
+            focus,
             erase_confirm: String::new(),
             no_backup_asked: false,
             backup_reminded: None,
@@ -483,6 +488,8 @@ impl App {
             app.error = e.clone();
             app.notice = e.clone();
         }
+        // Focus's tasks and notes (Home's Focus widget shows them too).
+        app.focus_load();
         // Started at login: stay in the background, even with the unlock
         // prompt or welcome waiting; they show when the window is opened.
         let startup = if sauron::cli::started_at_login() {

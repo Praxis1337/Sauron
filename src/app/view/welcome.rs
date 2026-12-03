@@ -419,7 +419,14 @@ impl App {
             }
             welcome::COMING_STEP => {
                 // What's coming next: a few ideas, and room for yours.
-                const TODAY: [&str; 5] = ["Monitor", "Vault", "Log time", "Share", "Eyes Comfort"];
+                const TODAY: [&str; 6] = [
+                    "Monitor",
+                    "Vault",
+                    "Log time",
+                    "Focus & Flow",
+                    "Share",
+                    "Eyes Comfort",
+                ];
                 // (name, stage, what it is, glyph, colour)
                 const IDEAS: [(&str, &str, &str, u8, (u8, u8, u8)); 3] = [
                     (

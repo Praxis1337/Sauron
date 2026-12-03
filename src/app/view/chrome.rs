@@ -22,6 +22,7 @@ impl App {
             (Tab::Home, Icon::Desktop, "Home"),
             (Tab::Monitor, Icon::Radar, "Monitor"),
             (Tab::LogTime, Icon::Activity, "Log time"),
+            (Tab::Focus, Icon::Play, "Focus"),
             (Tab::Vault, Icon::Lock, "Vault"),
             (Tab::Share, Icon::Download, "Share"),
             (Tab::Eyes, Icon::Eye, "Eyes"),

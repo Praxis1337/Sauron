@@ -2815,7 +2815,7 @@ fn home_pulling_an_edge_snaps_to_shapes_and_stops_at_the_limit() {
             .shape,
         Shape::Large
     );
-    assert_eq!(app.c.ui.home.as_ref().unwrap().items.len(), 5);
+    assert_eq!(app.c.ui.home.as_ref().unwrap().items.len(), 6);
     // No room left for a large Vault: refused, it stays square.
     let _ = app.update(Msg::HomeShape(Widget::Vault, Shape::Large));
     assert_eq!(
@@ -2878,6 +2878,425 @@ fn home_widgets_stay_where_dropped_and_tidy_closes_gaps() {
     // Tidy up packs it back with no gap.
     let _ = app.update(Msg::HomeTidy);
     let t = app.c.ui.home.clone().unwrap();
-    assert!(t.items.iter().all(|p| p.row < 2));
+    let v = t.get(Widget::Vault).unwrap();
+    assert_eq!((v.col, v.row), (0, 2));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn focus_tasks_notes_and_timer_work_and_save_as_markdown() {
+    use crate::app::update::focus::FocusMsg;
+    use sauron::focus::Section;
+    let (mut app, home) = home_app("focus");
+    let _ = app.update(Msg::Tab(Tab::Focus));
+    // A first visit has one task to try things on.
+    assert_eq!(app.focus.tasks.len(), 1);
+    // Add a task in a list.
+    let _ = app.update(Msg::Flow(FocusMsg::NewTask(
+        "Read the cub3d subject #project".into(),
+    )));
+    let _ = app.update(Msg::Flow(FocusMsg::AddTask));
+    let id = app.focus.tasks.last().unwrap().id;
+    assert_eq!(
+        app.focus.tasks.last().unwrap().list.as_deref(),
+        Some("project")
+    );
+    // Attach the timer, run it a minute.
+    let _ = app.update(Msg::Flow(FocusMsg::Attach(id)));
+    let _ = app.update(Msg::Flow(FocusMsg::Toggle));
+    assert!(app.focus.timer.running);
+    let _ = app.focus.timer.advance(0.);
+    app.focus.last_tick = Some(Instant::now() - Duration::from_secs(4));
+    let _ = app.focus_tick();
+    assert!(app.focus.task(id).unwrap().spent >= 3);
+    // Tick it: Done, and the timer lets go of it.
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(id)));
+    assert_eq!(app.focus.task(id).unwrap().section, Section::Done);
+    assert!(app.focus.attached_task().is_none());
+    // Saved as Markdown once typing stops.
+    app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    let md = std::fs::read_to_string(app.focus.dir.join("Tasks.md")).unwrap();
+    assert!(md.contains("## Done\n- [x] Read the cub3d subject #project"));
+    // A new note: name it, write in it, saved as a file.
+    let _ = app.update(Msg::Flow(FocusMsg::NewNote));
+    assert_eq!(
+        app.focus.notes[0].name, "Untitled",
+        "a new note goes on top"
+    );
+    let _ = app.update(Msg::Flow(FocusMsg::Name("Plans".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::Rename));
+    assert_eq!(app.focus.notes[0].name, "Plans");
+    let _ = app.update(Msg::Flow(FocusMsg::Edit(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
+            std::sync::Arc::new("see [[Plans]]".into()),
+        )),
+    )));
+    app.focus.notes_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    assert!(app.focus.dir.join("Plans.md").is_file());
+    // Renaming again moves the file and fixes links to it.
+    let _ = app.update(Msg::Flow(FocusMsg::Name("Roadmap".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::Rename));
+    assert!(app.focus.dir.join("Roadmap.md").is_file() && !app.focus.dir.join("Plans.md").exists());
+    assert_eq!(app.focus.notes[0].text, "see [[Roadmap]]");
+    // A bad name is refused.
+    let _ = app.update(Msg::Flow(FocusMsg::Name("a/b".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::Rename));
+    assert_eq!(app.focus.notes[0].name, "Roadmap");
+    assert!(!app.focus.error.is_empty());
+    // Delete takes two presses, and keeps the file in .trash.
+    let _ = app.update(Msg::Flow(FocusMsg::Delete));
+    assert!(app.focus.dir.join("Roadmap.md").is_file());
+    let _ = app.update(Msg::Flow(FocusMsg::Delete));
+    assert!(!app.focus.dir.join("Roadmap.md").exists());
+    assert!(app.focus.dir.join(".trash/Roadmap.md").is_file());
+    assert!(app.focus.notes.iter().all(|n| n.name != "Roadmap"));
+    // A [[link]] to a note that doesn't exist makes it.
+    let _ = app.update(Msg::Flow(FocusMsg::OpenLink("Ideas".into())));
+    assert_eq!(app.focus.notes[app.focus.note].name, "Ideas");
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn focus_editor_archive_lists_attach_custom_lengths_and_read_checkboxes() {
+    use crate::app::{
+        focus::{Mode, Pane, Part, TimerEvent},
+        update::focus::{timer_alert_text, FocusMsg},
+    };
+    use sauron::focus::Section;
+
+    let (mut app, home) = home_app("focus-full");
+    let _ = app.update(Msg::Tab(Tab::Focus));
+
+    // 1. Custom empty lists in sidebar persist in Tasks.md HTML comment.
+    let _ = app.update(Msg::Flow(FocusMsg::StartAddList(true)));
+    let _ = app.update(Msg::Flow(FocusMsg::ListDraft("bad list".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::AddList));
+    assert!(!app.focus.error.is_empty());
+    let _ = app.update(Msg::Flow(FocusMsg::ListDraft("#Reading".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::AddList));
+    assert!(app.focus.lists().contains(&"reading".to_string()));
+    assert_eq!(app.focus.list.as_deref(), Some("reading"));
+    assert!(app.focus.is_removable_empty_list("reading"));
+    app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    let md = std::fs::read_to_string(app.focus.dir.join("Tasks.md")).unwrap();
+    assert!(md.contains("<!-- lists: reading -->"), "{md}");
+
+    // Reloading preserves the empty custom list.
+    app.focus_load();
+    assert!(app.focus.lists().contains(&"reading".to_string()));
+
+    // 2. Task editor: title, list, soft date, steps (add/rename/tick/reorder/remove), Esc, two-press Delete.
+    let _ = app.update(Msg::Flow(FocusMsg::List(None)));
+    let id = app.focus.tasks[0].id;
+    let _ = app.update(Msg::Flow(FocusMsg::EditTask(id)));
+    assert!(app.focus.task_editor.is_some());
+    let _ = app.view();
+
+    // Blank title is refused; valid title updates.
+    let _ = app.update(Msg::Flow(FocusMsg::TaskTitle("   ".into())));
+    assert!(!app.focus.task_editor.as_ref().unwrap().error.is_empty());
+    let _ = app.update(Msg::Flow(FocusMsg::TaskTitle("Finish minishell".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::TaskDate("Fri".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::TaskNewList("side-proj".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::TaskApplyNewList));
+    assert_eq!(
+        app.focus.task(id).unwrap().list.as_deref(),
+        Some("side-proj")
+    );
+    assert!(!app.focus.is_removable_empty_list("side-proj"));
+
+    // Steps: add, rename, tick, reorder, remove.
+    let _ = app.update(Msg::Flow(FocusMsg::TaskNewStep("Signals".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::TaskAddStep));
+    let count = app.focus.task(id).unwrap().steps.len();
+    assert_eq!(count, 3);
+    let _ = app.update(Msg::Flow(FocusMsg::TaskStepText(2, "Handle SIGINT".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::TaskStepToggle(2)));
+    let _ = app.update(Msg::Flow(FocusMsg::TaskStepMove(2, -1)));
+    assert_eq!(
+        app.focus.task(id).unwrap().steps[1],
+        ("Handle SIGINT".into(), true)
+    );
+    let _ = app.update(Msg::Flow(FocusMsg::TaskStepRemove(0)));
+    assert_eq!(app.focus.task(id).unwrap().steps.len(), 2);
+
+    // Escape lets go of the selected task.
+    let _ = app.update(Msg::Close);
+    assert!(app.focus.task_editor.is_none());
+
+    // Round-trip through Tasks.md.
+    app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    let md = std::fs::read_to_string(app.focus.dir.join("Tasks.md")).unwrap();
+    assert!(
+        md.contains("- [ ] Finish minishell #side-proj 📅 Fri"),
+        "{md}"
+    );
+    assert!(md.contains("\t- [x] Handle SIGINT"), "{md}");
+
+    // 3. Attach from anywhere (including a Next task and from Timer picker).
+    for n in 1..=3 {
+        let _ = app.update(Msg::Flow(FocusMsg::NewTask(format!("Task {n} #project"))));
+        let _ = app.update(Msg::Flow(FocusMsg::AddTask));
+    }
+    let next_id = app
+        .focus
+        .tasks
+        .iter()
+        .find(|t| t.section == Section::Next)
+        .unwrap()
+        .id;
+    let _ = app.update(Msg::Flow(FocusMsg::Part(Part::Tasks)));
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::Attach(next_id)));
+    assert_eq!(app.focus.attached, Some(next_id));
+    let _ = app.update(Msg::Flow(FocusMsg::Pane(Pane::Timer)));
+    let _ = app.update(Msg::Flow(FocusMsg::TaskPicker(true)));
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::Attach(id)));
+    assert_eq!(app.focus.attached, Some(id));
+    assert!(!app.focus.task_picker);
+    let _ = app.update(Msg::Flow(FocusMsg::Detach));
+    assert_eq!(app.focus.attached, None);
+
+    // 4. Two-press TaskDelete removes the task cleanly.
+    let _ = app.update(Msg::Flow(FocusMsg::EditTask(next_id)));
+    let _ = app.update(Msg::Flow(FocusMsg::TaskDelete));
+    assert!(app.focus.task(next_id).is_some(), "first press only arms");
+    let _ = app.update(Msg::Flow(FocusMsg::TaskDelete));
+    assert!(app.focus.task(next_id).is_none());
+    assert!(app.focus.task_editor.is_none());
+
+    // 5. Clear Done archives finished tasks into ## Archive (scoped to active list filter).
+    let (proj_id, proj_title) = app
+        .focus
+        .tasks
+        .iter()
+        .find(|t| t.list.as_deref() == Some("project"))
+        .map(|t| (t.id, t.title.clone()))
+        .unwrap();
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(id)));
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(proj_id)));
+    let _ = app.update(Msg::Flow(FocusMsg::List(Some("project".into()))));
+    let _ = app.update(Msg::Flow(FocusMsg::ClearDone));
+    assert!(app.focus.clear_done_armed.is_some());
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::ClearDone));
+    assert!(app.focus.task(proj_id).is_none());
+    assert!(
+        app.focus.task(id).is_some(),
+        "Done task in another list stays untouched"
+    );
+    app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    let md = std::fs::read_to_string(app.focus.dir.join("Tasks.md")).unwrap();
+    assert!(
+        md.contains(&format!("## Archive\n- [x] {proj_title} #project")),
+        "{md}"
+    );
+    // Reload preserves archive verbatim without bringing the archived task back into Done.
+    app.focus_load();
+    assert!(!app.focus.tasks.iter().any(|t| t.title == proj_title));
+    assert!(!app.focus.archive.is_empty());
+
+    // Remove empty custom list from sidebar.
+    let _ = app.update(Msg::Flow(FocusMsg::RemoveList("reading".into())));
+    assert!(!app.focus.lists().contains(&"reading".to_string()));
+
+    // 6. Custom Sprint & Pomodoro lengths persist in settings.ini and restore on restart.
+    let _ = app.update(Msg::Flow(FocusMsg::Pane(Pane::Timer)));
+    let _ = app.update(Msg::Flow(FocusMsg::SprintCustomToggle));
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::SprintDraft("40".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::SprintApply));
+    assert_eq!(app.focus.timer.sprint_min, 40);
+    assert_eq!(app.c.focus_sprint_min, 40);
+
+    let _ = app.update(Msg::Flow(FocusMsg::Mode(Mode::Pomodoro)));
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::PomoStep {
+        work: true,
+        delta: 5,
+    }));
+    let _ = app.update(Msg::Flow(FocusMsg::PomoBreakDraft("8".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::PomoApply));
+    assert_eq!(app.focus.timer.work_min, 30);
+    assert_eq!(app.focus.timer.break_min, 8);
+    let reloaded_cfg = Config::load(&app.p).unwrap();
+    assert_eq!(reloaded_cfg.focus_sprint_min, 40);
+    assert_eq!(reloaded_cfg.focus_pomo_work_min, 30);
+    assert_eq!(reloaded_cfg.focus_pomo_break_min, 8);
+    let (restarted, _) = App::new((app.p.clone(), reloaded_cfg, Tab::Focus));
+    assert_eq!(restarted.focus.timer.sprint_min, 40);
+    assert_eq!(restarted.focus.timer.work_min, 30);
+    assert_eq!(restarted.focus.timer.break_min, 8);
+
+    // 7. Timer alert wording for Sprint & Pomodoro.
+    assert_eq!(
+        timer_alert_text(TimerEvent::SprintFinished, Some("minishell")),
+        "Sprint done — minishell."
+    );
+    assert!(timer_alert_text(
+        TimerEvent::BreakStarted {
+            break_min: 8,
+            round: 1
+        },
+        None
+    )
+    .contains("8 min break"));
+    assert!(timer_alert_text(TimerEvent::BreakEnded { round: 2 }, None).contains("round 2"));
+    assert!(timer_alert_text(TimerEvent::PomodoroFinished, None).contains("4 rounds"));
+
+    // 8. Clickable checkboxes in a note's Read view. There's no pinned
+    // scratchpad: Notes starts empty.
+    let _ = app.update(Msg::Flow(FocusMsg::Part(Part::Notes)));
+    assert!(app.focus.notes.is_empty());
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::NewNote));
+    let _ = app.update(Msg::Flow(FocusMsg::Name("Errands".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::Rename));
+    let _ = app.update(Msg::Flow(FocusMsg::Edit(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
+            std::sync::Arc::new("- [ ] buy coffee\n\t- [x] grind beans\n".into()),
+        )),
+    )));
+    let _ = app.update(Msg::Flow(FocusMsg::Read(true)));
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::ToggleCheckbox(0)));
+    let _ = app.update(Msg::Flow(FocusMsg::ToggleCheckbox(1)));
+    assert_eq!(
+        app.focus.notes[0].text,
+        "- [x] buy coffee\n\t- [ ] grind beans\n"
+    );
+    app.focus.notes_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    assert_eq!(
+        std::fs::read_to_string(app.focus.dir.join("Errands.md")).unwrap(),
+        "- [x] buy coffee\n\t- [ ] grind beans\n"
+    );
+
+    let _ = app.update(Msg::Flow(FocusMsg::Part(Part::Notes)));
+    let _ = app.update(Msg::Flow(FocusMsg::NewNote));
+    let _ = app.update(Msg::Flow(FocusMsg::Edit(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
+            std::sync::Arc::new("# Plan\n- [ ] step one\n".into()),
+        )),
+    )));
+    let _ = app.update(Msg::Flow(FocusMsg::Read(true)));
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::ToggleCheckbox(1)));
+    assert_eq!(app.focus.notes[0].text, "# Plan\n- [x] step one\n");
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn focus_inspector_follows_the_selected_task_and_folds_to_a_rail() {
+    use crate::app::{
+        focus::{Pane, Part},
+        update::focus::FocusMsg,
+    };
+    use sauron::focus::Section;
+
+    let (mut app, home) = home_app("focus-inspector");
+    let _ = app.update(Msg::Tab(Tab::Focus));
+    let _ = app.update(Msg::Flow(FocusMsg::NewTask(
+        "Read the cub3d subject".into(),
+    )));
+    let _ = app.update(Msg::Flow(FocusMsg::AddTask));
+    let id = app.focus.tasks.last().unwrap().id;
+    assert_eq!(app.focus.pane, Pane::Timer);
+
+    // Hidden: a rail with the clock. Picking a task opens the inspector on it.
+    let _ = app.update(Msg::Flow(FocusMsg::Inspector(false)));
+    assert!(!app.focus.inspector);
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::EditTask(id)));
+    assert!(app.focus.inspector);
+    assert_eq!(app.focus.pane, Pane::Task);
+    assert_eq!(app.focus.task_editor.as_ref().map(|d| d.id), Some(id));
+    let _ = app.view();
+
+    // Picking it again keeps what's typed; other tabs keep the selection.
+    let _ = app.update(Msg::Flow(FocusMsg::TaskNewStep("Make a map".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::EditTask(id)));
+    assert_eq!(
+        app.focus.task_editor.as_ref().unwrap().new_step,
+        "Make a map"
+    );
+    let _ = app.update(Msg::Flow(FocusMsg::Pane(Pane::Timer)));
+    let _ = app.view();
+    assert!(app.focus.task_editor.is_some());
+
+    // The picker closes when leaving the Timer tab.
+    let _ = app.update(Msg::Flow(FocusMsg::Pane(Pane::Timer)));
+    let _ = app.update(Msg::Flow(FocusMsg::TaskPicker(true)));
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::Pane(Pane::Task)));
+    assert!(!app.focus.task_picker);
+
+    // Dragging a card: a press without moving selects it; carried past a
+    // few pixels it lands where it's dropped, before the card it's over.
+    let _ = app.update(Msg::Flow(FocusMsg::NewTask("Revise exam rank 03".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::AddTask));
+    let _ = app.update(Msg::Flow(FocusMsg::NewTask("Peer eval".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::AddTask));
+    let _ = app.update(Msg::Flow(FocusMsg::NewTask("ft_printf".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::AddTask));
+    let next: Vec<u64> = app
+        .focus
+        .tasks
+        .iter()
+        .filter(|t| t.section == Section::Next)
+        .map(|t| t.id)
+        .collect();
+    assert!(!next.is_empty());
+    let carried = app.focus.now().last().unwrap().id;
+    let _ = app.update(Msg::Flow(FocusMsg::CardPress(carried)));
+    let _ = app.update(Msg::Flow(FocusMsg::CardMove(iced::Point::new(10., 10.))));
+    let _ = app.update(Msg::Flow(FocusMsg::CardMove(iced::Point::new(12., 11.))));
+    assert!(
+        !app.focus.drag.as_ref().unwrap().lifted,
+        "a small wobble is a click"
+    );
+    let _ = app.update(Msg::Flow(FocusMsg::CardRelease));
+    assert_eq!(app.focus.task_editor.as_ref().map(|d| d.id), Some(carried));
+    let _ = app.update(Msg::Flow(FocusMsg::CardPress(carried)));
+    let _ = app.update(Msg::Flow(FocusMsg::CardMove(iced::Point::new(10., 10.))));
+    let _ = app.update(Msg::Flow(FocusMsg::CardMove(iced::Point::new(260., 40.))));
+    assert!(app.focus.drag.as_ref().unwrap().lifted);
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::CardOverColumn(Section::Next)));
+    let _ = app.update(Msg::Flow(FocusMsg::CardOver(next[0])));
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::CardRelease));
+    assert!(app.focus.drag.is_none());
+    let order: Vec<u64> = app
+        .focus
+        .tasks
+        .iter()
+        .filter(|t| t.section == Section::Next)
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(
+        order[0], carried,
+        "dropped just before the card it was over"
+    );
+    // Esc while carrying puts it back.
+    let _ = app.update(Msg::Flow(FocusMsg::CardPress(next[0])));
+    let _ = app.update(Msg::Flow(FocusMsg::CardMove(iced::Point::new(0., 0.))));
+    let _ = app.update(Msg::Flow(FocusMsg::CardMove(iced::Point::new(90., 0.))));
+    let _ = app.update(Msg::Close);
+    assert!(app.focus.drag.is_none());
+
+    // Notes: search filters the list (and the page still draws).
+    let _ = app.update(Msg::Flow(FocusMsg::Part(Part::Notes)));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteQuery("nothing like this".into())));
+    let _ = app.view();
+    assert_eq!(app.focus.part, Part::Notes);
+
     std::fs::remove_dir_all(home).unwrap();
 }

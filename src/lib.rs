@@ -11,6 +11,7 @@ pub mod desktop;
 pub mod devices;
 pub mod eye_comfort;
 pub mod face;
+pub mod focus;
 pub mod foreign;
 pub mod home_layout;
 pub mod instance;

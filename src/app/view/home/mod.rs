@@ -8,6 +8,7 @@
 
 mod cards;
 mod cards_big;
+mod focus_card;
 mod grid;
 mod share_canvas;
 mod share_card;

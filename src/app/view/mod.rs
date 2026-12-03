@@ -7,6 +7,7 @@ mod browser_setup;
 mod chrome;
 mod eyes;
 mod face_setup;
+mod focus;
 mod home;
 mod logtime;
 mod modals;
@@ -46,6 +47,8 @@ pub(super) const SIDEBAR_COMPACT: f32 = 72.;
 pub(super) const SETTINGS_NAV: f32 = 200.;
 /// Pages stop growing past this, so lines stay readable when maximised.
 pub(super) const MAX_CONTENT: f32 = 1000.;
+/// Focus & Flow's limit: its columns and inspector use more.
+pub(super) const MAX_CONTENT_WIDE: f32 = 1320.;
 pub(super) const BAR: f32 = 40.;
 
 /// Which tile an alert belongs to, so that tile can flash.
@@ -184,6 +187,7 @@ impl App {
             Tab::Vault => self.split(k, self.vault(k), self.vault_inspector(k)),
             Tab::Share => self.share(k),
             Tab::Eyes => self.eyes(k),
+            Tab::Focus => self.focus_page(k),
             Tab::Settings => self.settings_split(k),
         };
         // The empty strip along the top moves the window, like a title bar;
@@ -202,10 +206,11 @@ impl App {
                 // Home's widgets use the whole window; other pages stop
                 // growing so lines stay readable.
                 container(body)
-                    .max_width(if self.tab == Tab::Home {
-                        f32::INFINITY
-                    } else {
-                        MAX_CONTENT
+                    .max_width(match self.tab {
+                        Tab::Home => f32::INFINITY,
+                        // Three task columns and the inspector need room.
+                        Tab::Focus => MAX_CONTENT_WIDE,
+                        _ => MAX_CONTENT,
                     })
                     .width(Length::Fill)
                     .height(Length::Fill)
