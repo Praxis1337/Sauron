@@ -71,6 +71,22 @@ pub enum Msg {
     /// Show this part of Settings.
     SettingsSection(usize),
     Tick,
+    /// Home: turn Customize on or off.
+    HomeCustomize(bool),
+    /// Home: the cursor is over this widget (or none).
+    HomeHover(Option<sauron::home_layout::Widget>),
+    /// Home: a press on a widget's body (a click, a long press, or a move).
+    HomePress(sauron::home_layout::Widget),
+    /// Home: a press on a widget's edge, to change its shape.
+    HomeEdge(sauron::home_layout::Widget, super::home::Edge),
+    /// Home: the cursor moved while a widget is held.
+    HomeMove(iced::Point),
+    /// The mouse button came up anywhere.
+    HomeRelease,
+    HomeShape(sauron::home_layout::Widget, sauron::home_layout::Shape),
+    HomeHide(sauron::home_layout::Widget),
+    HomeAdd(sauron::home_layout::Widget),
+    HomeReset,
     Sessions(u64, Result<BTreeSet<String>, ()>),
     /// A login recorded in /var/log/wtmp, maybe already over.
     Login(sauron::logins::Login),

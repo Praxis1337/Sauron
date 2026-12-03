@@ -3,6 +3,7 @@ mod banner;
 mod glass;
 mod halo;
 mod helpers;
+mod home;
 mod qr;
 mod story;
 mod subscriptions;
@@ -226,6 +227,8 @@ pub struct App {
     window_size: Size,
     /// When UX state (`Config::ui`, e.g. window size) was last modified and awaits debounced save.
     ui_dirty_at: Option<Instant>,
+    /// Home's widget grid: Customize, and the widget being held.
+    home: home::HomeUi,
     /// What the person typed to confirm erasing the vault.
     erase_confirm: String,
     /// There was no room for a backup: encrypting again needs a typed DELETE.
@@ -442,6 +445,7 @@ impl App {
             traffic_hover: false,
             window_size: Size::new(win_w, win_h),
             ui_dirty_at: None,
+            home: Default::default(),
             erase_confirm: String::new(),
             no_backup_asked: false,
             backup_reminded: None,

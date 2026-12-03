@@ -141,7 +141,9 @@ impl App {
                 self.share.pin_error = None;
             }
             Msg::ShareFileHovered(on) => {
-                if self.tab == sauron::cli::Tab::Share && self.modal.is_none() {
+                let target = self.tab == sauron::cli::Tab::Share
+                    || (self.tab == sauron::cli::Tab::Home && self.home_drop_target());
+                if target && self.modal.is_none() {
                     self.share.drag_hover = on;
                 } else if !on {
                     self.share.drag_hover = false;
@@ -149,7 +151,16 @@ impl App {
             }
             Msg::ShareFileDropped(path) => {
                 self.share.drag_hover = false;
-                if self.tab == sauron::cli::Tab::Share && self.modal.is_none() {
+                // On Home, the large Share widget is a drop zone too: the
+                // file goes to the Share tab, ready to send.
+                let on_home = self.tab == sauron::cli::Tab::Home && self.home_drop_target();
+                if (self.tab == sauron::cli::Tab::Share || on_home) && self.modal.is_none() {
+                    if on_home {
+                        let task = self.update(Msg::Tab(sauron::cli::Tab::Share));
+                        self.share.banner = None;
+                        self.share.add_paths(vec![path]);
+                        return task;
+                    }
                     self.share.banner = None;
                     self.share.add_paths(vec![path]);
                 }

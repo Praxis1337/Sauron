@@ -1,6 +1,7 @@
 mod browsers;
 pub(super) mod eyes;
 mod face;
+mod home;
 mod logs;
 pub(super) mod logtime;
 mod monitoring;
@@ -30,6 +31,7 @@ impl App {
                 {
                     self.welcome = None;
                 }
+                self.home_frame();
             }
             Msg::WelcomeNext => {
                 if let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) {
@@ -146,6 +148,9 @@ impl App {
                 self.settings_section = i;
             }
             Msg::Tab(t) => {
+                if t != Tab::Home {
+                    self.home_customize(false);
+                }
                 if self.tab != t {
                     self.confirm_dev_builds = false;
                     self.tab_changed = Instant::now();
@@ -185,6 +190,9 @@ impl App {
             Msg::Close if self.phone.is_some() => self.phone = None,
             Msg::Close if self.welcome.as_ref().is_some_and(|w| w.leaving.is_none()) => {
                 return self.update(Msg::WelcomeDone);
+            }
+            Msg::Close if self.modal.is_none() && self.home.editing => {
+                self.home_customize(false);
             }
             Msg::Close => {
                 // Not while an update installs: Sauron restarts at its end.
@@ -257,6 +265,16 @@ impl App {
             | Msg::EyeBreakClosed(..)
             | Msg::EyeWarningClosed(..)
             | Msg::EyeShowInfo => return self.handle_eyes(msg),
+            Msg::HomeCustomize(..)
+            | Msg::HomeHover(..)
+            | Msg::HomePress(..)
+            | Msg::HomeEdge(..)
+            | Msg::HomeMove(..)
+            | Msg::HomeRelease
+            | Msg::HomeShape(..)
+            | Msg::HomeHide(..)
+            | Msg::HomeAdd(..)
+            | Msg::HomeReset => return self.handle_home(msg),
             Msg::AskDevBuilds
             | Msg::CheckUpdates
             | Msg::ShowUpdates

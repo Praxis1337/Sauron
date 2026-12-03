@@ -374,6 +374,7 @@ impl Config {
         let mut parsed_logtime_setup_seen: Option<bool> = None;
         let mut parsed_window_width: Option<u32> = None;
         let mut parsed_window_height: Option<u32> = None;
+        let mut parsed_home_layout: Option<crate::home_layout::Layout> = None;
         let mut parsed_eye_dim_enabled: Option<bool> = None;
         let mut parsed_eye_dim_level: Option<u8> = None;
         let mut parsed_eye_tint: Option<crate::eye_comfort::EyeTint> = None;
@@ -698,6 +699,19 @@ impl Config {
                         });
                     }
                 }
+                "home_layout" => {
+                    match std::str::from_utf8(val_bytes)
+                        .ok()
+                        .and_then(crate::home_layout::Layout::from_ini)
+                    {
+                        Some(l) => parsed_home_layout = Some(l),
+                        // A layout from a newer Sauron, or a typo: the default
+                        // Home is better than refusing the whole file.
+                        None => warnings.push(format!(
+                            "line {line_num}: invalid home_layout; using the default Home"
+                        )),
+                    }
+                }
                 "eye_dim_enabled" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_eye_dim_enabled = Some(v),
                     Err(err) if lenient => {
@@ -888,6 +902,9 @@ impl Config {
         }
         if let Some(h) = parsed_window_height {
             cfg.ui.window_height = h;
+        }
+        if let Some(l) = parsed_home_layout {
+            cfg.ui.home = Some(l);
         }
         let (cw, ch) = cfg.ui.clamped_window_size();
         cfg.ui.window_width = cw as u32;
@@ -1142,6 +1159,9 @@ impl Config {
         let (win_w, win_h) = self.ui.clamped_window_size();
         out.extend_from_slice(format!("window_width={}\n", win_w as u32).as_bytes());
         out.extend_from_slice(format!("window_height={}\n", win_h as u32).as_bytes());
+        if let Some(home) = &self.ui.home {
+            out.extend_from_slice(format!("home_layout={}\n", home.to_ini()).as_bytes());
+        }
         out.extend_from_slice(
             format!("eye_dim_enabled={}\n", self.eye_comfort.dim_enabled).as_bytes(),
         );

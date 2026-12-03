@@ -12,6 +12,7 @@ pub mod devices;
 pub mod eye_comfort;
 pub mod face;
 pub mod foreign;
+pub mod home_layout;
 pub mod instance;
 pub mod logins;
 pub mod logtime;

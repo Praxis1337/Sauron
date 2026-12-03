@@ -12,6 +12,9 @@ pub const MAX_WINDOW_HEIGHT: u32 = 4320;
 pub struct UiPrefs {
     pub window_width: u32,
     pub window_height: u32,
+    /// Home's widgets: which are shown, their shapes and places. `None`
+    /// until customized: the default then follows the window's width.
+    pub home: Option<crate::home_layout::Layout>,
 }
 
 impl Default for UiPrefs {
@@ -19,6 +22,7 @@ impl Default for UiPrefs {
         Self {
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
+            home: None,
         }
     }
 }

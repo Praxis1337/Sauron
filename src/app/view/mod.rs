@@ -199,8 +199,14 @@ impl App {
         let main = column![
             title,
             container(
+                // Home's widgets use the whole window; other pages stop
+                // growing so lines stay readable.
                 container(body)
-                    .max_width(MAX_CONTENT)
+                    .max_width(if self.tab == Tab::Home {
+                        f32::INFINITY
+                    } else {
+                        MAX_CONTENT
+                    })
                     .width(Length::Fill)
                     .height(Length::Fill)
             )

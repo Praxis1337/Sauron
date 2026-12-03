@@ -724,6 +724,7 @@ impl App {
                 .front()
                 .is_some_and(|f| f.born.elapsed() < Duration::from_millis(400));
         quick
+            || (self.tab == Tab::Home && self.home_animating())
             || self.welcome.is_some()
             || self.busy
             || self.update_busy

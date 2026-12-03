@@ -2704,3 +2704,151 @@ fn the_intro_shows_whats_coming_after_the_tools_and_before_the_notice() {
     assert_eq!(Welcome::notice_only().step, LAST_STEP);
     std::fs::remove_dir_all(home).unwrap();
 }
+
+fn home_app(name: &str) -> (App, PathBuf) {
+    let home = std::env::temp_dir().join(format!("sg-home-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (app, _) = App::new((paths, Config::default(), Tab::Home));
+    (app, home)
+}
+
+#[test]
+fn home_click_opens_the_widgets_page() {
+    use sauron::home_layout::Widget;
+    let (mut app, home) = home_app("click");
+    let _ = app.update(Msg::HomePress(Widget::LogTime));
+    let _ = app.update(Msg::HomeMove(iced::Point::new(50., 50.)));
+    let _ = app.update(Msg::HomeRelease);
+    assert_eq!(app.tab, Tab::LogTime);
+    assert!(!app.home.editing);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn home_long_press_picks_a_widget_up() {
+    use sauron::home_layout::Widget;
+    let (mut app, home) = home_app("long");
+    let _ = app.update(Msg::HomePress(Widget::Vault));
+    app.home.press.as_mut().unwrap().at -= Duration::from_millis(600);
+    let _ = app.update(Msg::Frame);
+    assert!(app.home.editing);
+    assert!(matches!(
+        app.home.drag,
+        Some(home::Drag::Move {
+            widget: Widget::Vault,
+            ..
+        })
+    ));
+    // Letting go without moving doesn't open the Vault tab.
+    let _ = app.update(Msg::HomeRelease);
+    assert_eq!(app.tab, Tab::Home);
+    // Esc leaves Customize.
+    let _ = app.update(Msg::Close);
+    assert!(!app.home.editing);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn home_moving_a_widget_pushes_others_and_stays_on_screen() {
+    use sauron::home_layout::Widget;
+    let (mut app, home) = home_app("move");
+    let _ = app.update(Msg::HomeCustomize(true));
+    let _ = app.update(Msg::HomePress(Widget::Session));
+    let _ = app.update(Msg::HomeMove(iced::Point::new(500., 300.)));
+    // Far past the top-left corner: it stops at the edge.
+    let _ = app.update(Msg::HomeMove(iced::Point::new(-2000., -2000.)));
+    match &app.home.drag {
+        Some(home::Drag::Move { edge, at, .. }) => {
+            assert!(*edge);
+            assert_eq!((at.x, at.y), (0., 0.));
+        }
+        other => panic!("not moving: {other:?}"),
+    }
+    let _ = app.update(Msg::HomeRelease);
+    let l = app.c.ui.home.as_ref().unwrap();
+    let s = l.get(Widget::Session).unwrap();
+    assert_eq!((s.col, s.row), (0, 0));
+    let lt = l.get(Widget::LogTime).unwrap();
+    assert_ne!((lt.col, lt.row), (0, 0));
+    assert!(app.ui_dirty_at.is_some());
+    // Done says it was saved.
+    let _ = app.update(Msg::HomeCustomize(false));
+    assert!(app.home.saved_at.is_some());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn home_pulling_an_edge_snaps_to_shapes_and_stops_at_the_limit() {
+    use sauron::home_layout::{Shape, Widget};
+    let (mut app, home) = home_app("resize");
+    let _ = app.update(Msg::HomeCustomize(true));
+    // Log time is wide and can't get wider: the outline stops.
+    let _ = app.update(Msg::HomeEdge(Widget::LogTime, home::Edge::Right));
+    let _ = app.update(Msg::HomeMove(iced::Point::new(100., 100.)));
+    let _ = app.update(Msg::HomeMove(iced::Point::new(1100., 100.)));
+    match &app.home.drag {
+        Some(home::Drag::Resize { stopped, live, .. }) => {
+            assert!(*stopped);
+            assert_eq!(live.get(Widget::LogTime).unwrap().shape, Shape::Wide);
+        }
+        other => panic!("not resizing: {other:?}"),
+    }
+    let _ = app.update(Msg::HomeRelease);
+    // Pulling the corner down makes it Large; the others make room.
+    let _ = app.update(Msg::HomeEdge(Widget::LogTime, home::Edge::Corner));
+    let _ = app.update(Msg::HomeMove(iced::Point::new(100., 100.)));
+    let _ = app.update(Msg::HomeMove(iced::Point::new(100., 260.)));
+    let _ = app.update(Msg::HomeRelease);
+    assert_eq!(
+        app.c
+            .ui
+            .home
+            .as_ref()
+            .unwrap()
+            .get(Widget::LogTime)
+            .unwrap()
+            .shape,
+        Shape::Large
+    );
+    assert_eq!(app.c.ui.home.as_ref().unwrap().items.len(), 5);
+    // No room left for a large Vault: refused, it stays square.
+    let _ = app.update(Msg::HomeShape(Widget::Vault, Shape::Large));
+    assert_eq!(
+        app.c
+            .ui
+            .home
+            .as_ref()
+            .unwrap()
+            .get(Widget::Vault)
+            .unwrap()
+            .shape,
+        Shape::Square
+    );
+    // Hide and bring back.
+    let _ = app.update(Msg::HomeHide(Widget::Eyes));
+    assert!(!app.c.ui.home.as_ref().unwrap().shows(Widget::Eyes));
+    let _ = app.update(Msg::HomeAdd(Widget::Eyes));
+    assert!(app.c.ui.home.as_ref().unwrap().shows(Widget::Eyes));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn home_large_share_takes_dropped_files() {
+    use sauron::home_layout::{Layout, Shape, Widget};
+    let (mut app, home) = home_app("drop");
+    // Small Share: a file dropped on Home does nothing.
+    let _ = app.update(Msg::ShareFileDropped(home.join("a.txt")));
+    assert_eq!(app.tab, Tab::Home);
+    // Large Share: it goes to the Share tab, ready to send.
+    let g = app.home_geo();
+    let l = Layout::default_for(g.cols)
+        .reshaped(Widget::Share, Shape::Large, g.cols, g.rows)
+        .unwrap_or_else(|| Layout::from_ini("share:large:0:0").unwrap());
+    app.c.ui.home = Some(l);
+    let _ = app.update(Msg::ShareFileHovered(true));
+    assert!(app.share.drag_hover);
+    let _ = app.update(Msg::ShareFileDropped(home.join("a.txt")));
+    assert_eq!(app.tab, Tab::Share);
+    std::fs::remove_dir_all(home).unwrap();
+}
