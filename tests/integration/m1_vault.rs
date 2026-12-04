@@ -385,7 +385,7 @@ fn use_installed_gocryptfs(p: &AppPaths) {
     }
     fs::copy(&source, bin.join("gocryptfs")).expect("copy gocryptfs for the test");
     fs::set_permissions(bin.join("gocryptfs"), fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(vault::gocryptfs_path(&p).unwrap(), bin.join("gocryptfs"));
+    assert_eq!(vault::gocryptfs_path(p).unwrap(), bin.join("gocryptfs"));
 }
 
 fn roundtrip(install: bool) {
@@ -868,8 +868,14 @@ fn adding_folders_checks_the_choice_before_touching_anything() {
     let e = vault::add_folders(&paths, &[outer.clone(), inner.clone()], pass(), None, false)
         .unwrap_err();
     assert_eq!(e, "Overlapping directory selections.");
-    let e = vault::add_folders(&paths, &[inner.clone()], Zeroizing::default(), None, false)
-        .unwrap_err();
+    let e = vault::add_folders(
+        &paths,
+        std::slice::from_ref(&inner),
+        Zeroizing::default(),
+        None,
+        false,
+    )
+    .unwrap_err();
     assert_eq!(e, "Enter your folder password.");
     // Nothing was encrypted or moved.
     assert!(vault::registered_folders(&paths).unwrap().is_empty());

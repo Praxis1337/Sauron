@@ -203,9 +203,14 @@ impl App {
                 [14, 16],
                 column![
                     head(String::new()),
-                    container(serif(&title, 19., k.text))
-                        .height(Length::Fill)
-                        .clip(true),
+                    container(
+                        serif(&title, 18., k.text)
+                            .wrapping(text::Wrapping::WordOrGlyph)
+                            .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .clip(true),
                     row![
                         column![mono(&clock, k.secondary), bar(k, progress, color, 3.)]
                             .spacing(5)
@@ -216,6 +221,7 @@ impl App {
                     .align_y(Alignment::End),
                 ]
                 .spacing(6)
+                .width(Length::Fill)
                 .height(Length::Fill),
             ),
             Shape::Wide => {
@@ -280,15 +286,26 @@ impl App {
                 [14, 16],
                 column![
                     head(String::new()),
-                    serif(&title, 21., k.text),
+                    container(
+                        serif(&title, 19., k.text)
+                            .wrapping(text::Wrapping::WordOrGlyph)
+                            .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .max_height(76.)
+                    .clip(true),
                     Space::new().height(2),
-                    steps(((h - 190.) / 22.).max(1.) as usize),
+                    container(steps(((h - 210.) / 22.).max(1.) as usize))
+                        .width(Length::Fill)
+                        .clip(true),
                     Space::new().height(Length::Fill),
                     bar(k, progress, color, 3.),
                     row![serif(&clock, 26., k.text), fill_w(), play(34.)]
+                        .width(Length::Fill)
                         .align_y(Alignment::Center),
                 ]
                 .spacing(8)
+                .width(Length::Fill)
                 .height(Length::Fill),
             ),
             Shape::Large => {

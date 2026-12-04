@@ -1695,8 +1695,10 @@ fn password_grace_skips_unlock_prompt_within_3_min_but_never_bypasses_sensitive_
     // Re-arm, then verify screen lock clears it immediately too.
     app.arm_pass_grace(Zeroizing::new("secret-pass".into()));
     assert!(app.pass_grace_remaining().is_some());
-    let mut snap = sauron::logtime::Snapshot::default();
-    snap.currently_locked = true;
+    let snap = sauron::logtime::Snapshot {
+        currently_locked: true,
+        ..Default::default()
+    };
     let shutdown = sauron::logtime::watcher::ShutdownHandle::noop_for_tests();
     let _ = app.update(Msg::LogTimeUpdated(Box::new(snap), shutdown));
     assert!(app.pass_grace_remaining().is_none());
