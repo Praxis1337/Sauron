@@ -56,18 +56,30 @@ pub enum FocusMsg {
     StepToggle(u64, usize),
     /// Archive finished tasks into `## Archive` in `Tasks.md` (press twice).
     ClearDone,
+    #[cfg_attr(not(test), allow(dead_code))]
     NewTask(String),
+    #[cfg_attr(not(test), allow(dead_code))]
     AddTask,
+    /// Create a fresh task card right in a column with an inline title input.
+    CreateTask(Option<Section>),
+    /// Finish typing the inline title on the new task card.
+    FinishInlineTitle,
+    /// Cancel creating an inline task card (removes it if still empty).
+    CancelInlineTitle,
     /// Select a task: it opens in the inspector's Task tab.
     EditTask(u64),
     CloseTaskEditor,
     TaskTitle(String),
     TaskList(Option<String>),
+    TaskNewListToggle(bool),
     TaskNewList(String),
     TaskApplyNewList,
     TaskDate(String),
+    /// Shift the Task editor's mini calendar by `-1` or `+1` month.
+    TaskCalendarNav(i32),
     TaskStepToggle(usize),
     TaskStepText(usize, String),
+    #[cfg_attr(not(test), allow(dead_code))]
     TaskStepMove(usize, i8),
     TaskStepRemove(usize),
     TaskNewStep(String),
@@ -232,11 +244,32 @@ impl App {
         }
     }
 
+    /// Commit any typed-but-not-yet-entered subtask in `draft.new_step`.
+    fn flush_pending_subtask(&mut self) {
+        let f = &mut self.focus;
+        if let Some(draft) = f.task_editor.as_mut() {
+            let text = draft.new_step.trim().to_string();
+            if !text.is_empty() {
+                draft.steps.push((text, false));
+                draft.new_step.clear();
+                let id = draft.id;
+                let steps = draft.steps.clone();
+                if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
+                    t.steps = steps;
+                    f.tasks_dirty = Some(Instant::now());
+                }
+            }
+        }
+    }
+
     fn focus_moved(&mut self, id: u64, section: Section) {
         let f = &mut self.focus;
-        if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-            if t.section != section {
-                t.section = section;
+        if let Some(pos) = f.tasks.iter().position(|t| t.id == id) {
+            if f.tasks[pos].section != section {
+                let mut task = f.tasks.remove(pos);
+                task.section = section;
+                // Stack order: the most recently moved task lands on top of its stage.
+                f.tasks.insert(0, task);
                 f.moved.insert(id, Instant::now());
                 f.tasks_dirty = Some(Instant::now());
             }
@@ -380,7 +413,7 @@ impl App {
             return;
         }
         if section == Section::Now && from != Section::Now && f.now().count() >= 3 {
-            self.focus.error = "Now holds three tasks: finish or move one first.".into();
+            self.focus.error = "In Progress holds three tasks: finish or move one first.".into();
             return;
         }
         self.focus.error.clear();
@@ -397,13 +430,7 @@ impl App {
                     .iter()
                     .position(|t| t.id == b && t.section == section)
             })
-            .or_else(|| {
-                f.tasks
-                    .iter()
-                    .rposition(|t| t.section == section)
-                    .map(|p| p + 1)
-            })
-            .unwrap_or(f.tasks.len());
+            .unwrap_or(0);
         f.tasks.insert(at, task);
         f.moved.insert(id, Instant::now());
         f.tasks_dirty = Some(Instant::now());
@@ -693,10 +720,11 @@ impl App {
                 self.focus_moved(id, if done { Section::Next } else { Section::Done });
             }
             FocusMsg::Move(id, s) => {
-                // Now holds three at most: the rest waits in Next.
+                // In Progress holds three at most: the rest waits in To Do.
                 let full = self.focus.now().count() >= 3;
                 if s == Section::Now && full {
-                    self.focus.error = "Now holds three tasks: finish or move one first.".into();
+                    self.focus.error =
+                        "In Progress holds three tasks: finish or move one first.".into();
                 } else {
                     self.focus.error.clear();
                     self.focus.clear_done_armed = None;
@@ -798,7 +826,90 @@ impl App {
                     f.tasks_dirty = Some(Instant::now());
                 }
             }
+            FocusMsg::CreateTask(sec) => {
+                // Clean up any previous untitled inline draft before creating a new one.
+                if let Some(prev_id) = self.focus.inline_editing.take() {
+                    if self
+                        .focus
+                        .task(prev_id)
+                        .is_some_and(|t| t.title.trim().is_empty())
+                    {
+                        self.focus.tasks.retain(|t| t.id != prev_id);
+                    }
+                }
+                let f = &mut self.focus;
+                let id = f.next_id;
+                f.next_id += 1;
+                let section = match sec {
+                    Some(Section::Now) if f.now().count() < 3 => Section::Now,
+                    Some(Section::Done) => Section::Done,
+                    _ => Section::Next,
+                };
+                let task = Task {
+                    id,
+                    title: String::new(),
+                    section,
+                    list: f.list.clone(),
+                    date: String::new(),
+                    spent: 0,
+                    steps: Vec::new(),
+                };
+                f.moved.insert(id, Instant::now());
+                f.tasks.insert(0, task.clone());
+                f.inline_editing = Some(id);
+                f.task_editor = Some(TaskDraft::from_task(&task));
+                f.clear_done_armed = None;
+                if !f.inspector {
+                    f.inspector = true;
+                    f.inspector_at = Instant::now();
+                }
+                self.focus_pane(Pane::Task);
+                return iced::widget::operation::focus(INLINE_TASK_TITLE_FIELD);
+            }
+            FocusMsg::FinishInlineTitle => {
+                if let Some(id) = self.focus.inline_editing.take() {
+                    let empty = self
+                        .focus
+                        .task(id)
+                        .is_some_and(|t| t.title.trim().is_empty());
+                    if empty {
+                        self.focus.tasks.retain(|t| t.id != id);
+                        if self.focus.task_editor.as_ref().is_some_and(|d| d.id == id) {
+                            self.focus.task_editor = None;
+                        }
+                    } else {
+                        self.focus.tasks_dirty = Some(Instant::now());
+                    }
+                }
+            }
+            FocusMsg::CancelInlineTitle => {
+                if let Some(id) = self.focus.inline_editing.take() {
+                    let empty = self
+                        .focus
+                        .task(id)
+                        .is_some_and(|t| t.title.trim().is_empty());
+                    if empty {
+                        self.focus.tasks.retain(|t| t.id != id);
+                        if self.focus.task_editor.as_ref().is_some_and(|d| d.id == id) {
+                            self.focus.task_editor = None;
+                        }
+                    }
+                }
+            }
             FocusMsg::EditTask(id) => {
+                if self.focus.task_editor.as_ref().is_some_and(|d| d.id != id) {
+                    self.flush_pending_subtask();
+                }
+                if let Some(prev_id) = self.focus.inline_editing.take() {
+                    if prev_id != id
+                        && self
+                            .focus
+                            .task(prev_id)
+                            .is_some_and(|t| t.title.trim().is_empty())
+                    {
+                        self.focus.tasks.retain(|t| t.id != prev_id);
+                    }
+                }
                 let f = &mut self.focus;
                 if let Some(t) = f.task(id).cloned() {
                     f.clear_done_armed = None;
@@ -814,6 +925,16 @@ impl App {
                 }
             }
             FocusMsg::CloseTaskEditor => {
+                self.flush_pending_subtask();
+                if let Some(id) = self.focus.inline_editing.take() {
+                    if self
+                        .focus
+                        .task(id)
+                        .is_some_and(|t| t.title.trim().is_empty())
+                    {
+                        self.focus.tasks.retain(|t| t.id != id);
+                    }
+                }
                 self.focus.task_editor = None;
             }
             FocusMsg::TaskTitle(s) => {
@@ -845,6 +966,18 @@ impl App {
                     }
                 }
             }
+            FocusMsg::TaskNewListToggle(open) => {
+                if let Some(draft) = self.focus.task_editor.as_mut() {
+                    draft.adding_list = open;
+                    if !open {
+                        draft.new_list.clear();
+                    }
+                    draft.error.clear();
+                }
+                if open {
+                    return iced::widget::operation::focus(TASK_NEW_LIST_FIELD);
+                }
+            }
             FocusMsg::TaskNewList(s) => {
                 if let Some(draft) = self.focus.task_editor.as_mut() {
                     draft.new_list = s;
@@ -861,6 +994,7 @@ impl App {
                     return Cmd::none();
                 };
                 draft.new_list.clear();
+                draft.adding_list = false;
                 draft.error.clear();
                 draft.list = Some(tag.clone());
                 let id = draft.id;
@@ -873,15 +1007,36 @@ impl App {
                 f.tasks_dirty = Some(Instant::now());
             }
             FocusMsg::TaskDate(s) => {
+                use chrono::Datelike;
                 let f = &mut self.focus;
                 if let Some(draft) = f.task_editor.as_mut() {
                     draft.date = s;
                     draft.delete_armed = None;
                     let cleaned = draft.date.trim().to_string();
+                    if let Ok(d) = chrono::NaiveDate::parse_from_str(&cleaned, "%Y-%m-%d") {
+                        draft.cal_year = d.year();
+                        draft.cal_month = d.month();
+                    }
                     if let Some(t) = f.tasks.iter_mut().find(|t| t.id == draft.id) {
                         t.date = cleaned;
                         f.tasks_dirty = Some(Instant::now());
                     }
+                }
+            }
+            FocusMsg::TaskCalendarNav(delta) => {
+                if let Some(draft) = self.focus.task_editor.as_mut() {
+                    let mut m = draft.cal_month as i32 + delta;
+                    let mut y = draft.cal_year;
+                    while m < 1 {
+                        m += 12;
+                        y -= 1;
+                    }
+                    while m > 12 {
+                        m -= 12;
+                        y += 1;
+                    }
+                    draft.cal_year = y;
+                    draft.cal_month = m as u32;
                 }
             }
             FocusMsg::TaskStepToggle(idx) => {
@@ -946,8 +1101,19 @@ impl App {
                 }
             }
             FocusMsg::TaskNewStep(s) => {
-                if let Some(draft) = self.focus.task_editor.as_mut() {
+                let f = &mut self.focus;
+                if let Some(draft) = f.task_editor.as_mut() {
                     draft.new_step = s;
+                    let id = draft.id;
+                    let mut steps = draft.steps.clone();
+                    let pending = draft.new_step.trim();
+                    if !pending.is_empty() {
+                        steps.push((pending.to_string(), false));
+                    }
+                    if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
+                        t.steps = steps;
+                        f.tasks_dirty = Some(Instant::now());
+                    }
                 }
             }
             FocusMsg::TaskAddStep => {
@@ -963,6 +1129,7 @@ impl App {
                             t.steps = steps;
                             f.tasks_dirty = Some(Instant::now());
                         }
+                        return iced::widget::operation::focus(TASK_SUBTASK_FIELD);
                     }
                 }
             }
@@ -1106,6 +1273,12 @@ pub(in crate::app) const LIST_FIELD: &str = "focus-list-name";
 pub(in crate::app) const SPRINT_FIELD: &str = "focus-sprint-custom";
 /// The task title field in the task editor sheet.
 pub(in crate::app) const TASK_TITLE_FIELD: &str = "focus-task-title";
+/// The inline task title field inside a newly created task card.
+pub(in crate::app) const INLINE_TASK_TITLE_FIELD: &str = "focus-inline-task-title";
+/// The inline "+ New" list field inside the task editor.
+pub(in crate::app) const TASK_NEW_LIST_FIELD: &str = "focus-task-new-list";
+/// The subtask entry field inside the task editor.
+pub(in crate::app) const TASK_SUBTASK_FIELD: &str = "focus-task-subtask";
 
 impl App {
     /// Renames the open note to what's typed: its file, and every

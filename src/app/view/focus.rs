@@ -13,7 +13,10 @@ use super::{
 use crate::{
     app::{
         focus::{Mode, Pane, Part, ROUNDS, SPRINT_PRESETS},
-        update::focus::{FocusMsg, LIST_FIELD, SPRINT_FIELD, TASK_TITLE_FIELD},
+        update::focus::{
+            FocusMsg, INLINE_TASK_TITLE_FIELD, LIST_FIELD, SPRINT_FIELD, TASK_NEW_LIST_FIELD,
+            TASK_SUBTASK_FIELD, TASK_TITLE_FIELD,
+        },
         App, Msg,
     },
     icons::{icon, Icon},
@@ -226,9 +229,22 @@ fn chip_style(k: Colors, on: bool) -> impl Fn(&Theme, button::Status) -> button:
         button::Style {
             background: Some(
                 if on {
-                    alpha(k.accent, if k.dark { 0.24 } else { 0.12 })
+                    alpha(
+                        k.accent,
+                        if k.dark {
+                            if hover {
+                                0.20
+                            } else {
+                                0.16
+                            }
+                        } else if hover {
+                            0.14
+                        } else {
+                            0.10
+                        },
+                    )
                 } else if hover {
-                    alpha(k.track, 0.9)
+                    alpha(k.track, 0.65)
                 } else if k.dark {
                     rgb(0x30302e)
                 } else {
@@ -238,7 +254,7 @@ fn chip_style(k: Colors, on: bool) -> impl Fn(&Theme, button::Status) -> button:
             ),
             border: iced::Border {
                 color: if on {
-                    alpha(k.accent, 0.5)
+                    alpha(k.accent, 0.38)
                 } else if k.dark {
                     rgb(0x3a3936)
                 } else {
@@ -250,6 +266,39 @@ fn chip_style(k: Colors, on: bool) -> impl Fn(&Theme, button::Status) -> button:
             text_color: k.text,
             ..Default::default()
         }
+    }
+}
+
+/// Human-friendly remaining time for a `YYYY-MM-DD` task deadline.
+fn relative_due(date: &str) -> String {
+    let trimmed = date.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Ok(d) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") else {
+        return trimmed.to_string();
+    };
+    let today = chrono::Local::now().date_naive();
+    let diff = d.signed_duration_since(today).num_days();
+    match diff {
+        0 => "Due today".to_string(),
+        1 => "1 day left".to_string(),
+        2..=13 => format!("{diff} days left"),
+        14..=59 => {
+            let weeks = diff / 7;
+            let rem = diff % 7;
+            if rem == 0 {
+                format!("{weeks}w left")
+            } else {
+                format!("{weeks}w {rem}d left")
+            }
+        }
+        60.. => {
+            let months = (diff + 15) / 30;
+            format!("{months} mo left")
+        }
+        -1 => "1 day overdue".to_string(),
+        _ => format!("{} days overdue", -diff),
     }
 }
 
@@ -592,28 +641,18 @@ impl App {
         let open = shown.iter().filter(|t| t.section != Section::Done).count();
         let head = row![
             serif(title, 26., k.text),
-            fill_w(),
             label(format!("{open} open"), 12, k.tertiary),
-            label(self.focus_where(files::TASKS_FILE), 11, k.accent),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center);
-        let add = row![
-            text_input("Add a task… #project puts it in a list", &fo.new_task)
-                .on_input(|s| f(FocusMsg::NewTask(s)))
-                .on_submit(f(FocusMsg::AddTask))
-                .size(13)
-                .padding([7, 10])
-                .style(crate::theme::entry_paint(k)),
+            fill_w(),
             btn(
                 k,
-                Btn::Push,
+                Btn::Primary,
                 Some(Icon::Plus),
-                "Add",
-                Some(f(FocusMsg::AddTask))
-            ),
+                "New task",
+                Some(f(FocusMsg::CreateTask(None)))
+            )
+            .padding([6, 14]),
         ]
-        .spacing(8)
+        .spacing(12)
         .align_y(Alignment::Center);
         let clear_armed = fo
             .clear_done_armed
@@ -637,6 +676,14 @@ impl App {
             .spacing(6)
             .align_y(Alignment::Center)
             .height(24);
+            if s != Section::Done {
+                header = header.push(
+                    button(icon(Icon::Plus, 12).color(k.secondary))
+                        .padding([4, 6])
+                        .on_press(f(FocusMsg::CreateTask(Some(s))))
+                        .style(button_paint(k, Btn::Plain)),
+                );
+            }
             if s == Section::Done && !items.is_empty() {
                 let n = items.len();
                 header = header.push(
@@ -685,8 +732,8 @@ impl App {
                 cards = cards.push(
                     container(label(
                         match s {
-                            Section::Now => "Nothing here. Pull a task over from Next.",
-                            Section::Next => "Add a task above.",
+                            Section::Next => "Click + New task to add one.",
+                            Section::Now => "Pull a task over from To Do or click +.",
                             Section::Done => "Ticked tasks land here.",
                         },
                         12,
@@ -745,24 +792,63 @@ impl App {
         } else {
             cols.into()
         };
-        column![head, add, cols]
-            .spacing(12)
-            .height(Length::Fill)
-            .into()
+        column![head, cols].spacing(14).height(Length::Fill).into()
     }
 
     /// One task as a card: click it to see it in the inspector.
     fn focus_task_card<'a>(&'a self, k: Colors, t: &'a Task) -> El<'a> {
         let fo = &self.focus;
+        if fo.inline_editing == Some(t.id) {
+            if let Some(draft) = fo.task_editor.as_ref().filter(|d| d.id == t.id) {
+                let can_save = !draft.title.trim().is_empty();
+                let card = container(
+                    column![
+                        text_input("Task title…", &draft.title)
+                            .id(INLINE_TASK_TITLE_FIELD)
+                            .on_input(|s| f(FocusMsg::TaskTitle(s)))
+                            .on_submit(f(FocusMsg::FinishInlineTitle))
+                            .size(13)
+                            .padding([6, 8])
+                            .style(crate::theme::entry_paint(k)),
+                        row![
+                            btn(
+                                k,
+                                Btn::Primary,
+                                Some(Icon::Check),
+                                "Add",
+                                can_save.then(|| f(FocusMsg::FinishInlineTitle))
+                            )
+                            .padding([4, 10]),
+                            small(k, "Cancel", Some(f(FocusMsg::CancelInlineTitle))),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(8),
+                )
+                .padding([10, 12])
+                .width(Length::Fill)
+                .style(boxed(k.group, alpha(k.accent, 0.7), 1.5, 11.));
+                return card.into();
+            }
+        }
         let done = t.section == Section::Done;
         let selected = fo.task_editor.as_ref().is_some_and(|d| d.id == t.id);
         let mut top = row![
             check(k, done, f(FocusMsg::Tick(t.id))),
-            text(&t.title)
-                .size(13)
-                .font(crate::theme::ui_font(iced::font::Weight::Semibold))
-                .color(if done { k.tertiary } else { k.text })
-                .width(Length::Fill),
+            text(if t.title.is_empty() {
+                "Untitled task"
+            } else {
+                &t.title
+            })
+            .size(13)
+            .font(crate::theme::ui_font(iced::font::Weight::Semibold))
+            .color(if done || t.title.is_empty() {
+                k.tertiary
+            } else {
+                k.text
+            })
+            .width(Length::Fill),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
@@ -775,11 +861,15 @@ impl App {
         }
         let steps_done = t.steps.iter().filter(|s| s.1).count();
         let meta = [
-            if done { String::new() } else { t.date.clone() },
+            if done {
+                String::new()
+            } else {
+                relative_due(&t.date)
+            },
             if t.steps.is_empty() {
                 String::new()
             } else {
-                format!("{steps_done}/{} steps", t.steps.len())
+                format!("{steps_done}/{} subtasks", t.steps.len())
             },
             if t.spent >= 60 {
                 short_time(t.spent)
@@ -803,13 +893,13 @@ impl App {
                 .clip(true),
         );
         let back = match t.section {
-            Section::Now => None,
-            Section::Next => Some(Section::Now),
-            Section::Done => Some(Section::Next),
+            Section::Next => None,
+            Section::Now => Some(Section::Next),
+            Section::Done => Some(Section::Now),
         };
         let on = match t.section {
-            Section::Now => Some(Section::Next),
-            Section::Next => Some(Section::Done),
+            Section::Next => Some(Section::Now),
+            Section::Now => Some(Section::Done),
             Section::Done => None,
         };
         for (glyph, to) in [("‹", back), ("›", on)] {
@@ -861,20 +951,20 @@ impl App {
                 ),
                 border: iced::Border {
                     color: if carried {
-                        alpha(k.accent, 0.4)
+                        alpha(k.accent, 0.35)
                     } else if selected {
-                        k.accent
+                        alpha(k.accent, 0.55)
                     } else {
                         edge
                     },
-                    width: if selected && !carried { 1.5 } else { 1. },
-                    radius: 11.into(),
+                    width: 1.,
+                    radius: 10.into(),
                 },
                 shadow: if selected && !carried {
                     iced::Shadow {
-                        color: alpha(k.accent, 0.22),
+                        color: alpha(k.accent, 0.10),
                         offset: iced::Vector::ZERO,
-                        blur_radius: 10.,
+                        blur_radius: 6.,
                     }
                 } else {
                     iced::Shadow::default()
@@ -986,18 +1076,23 @@ impl App {
             Pane::Task => self.focus_task_pane(k, inner_w),
         };
         let rise = (1. - ease_out(since(fo.pane_at, 0.26))) * 6.;
-        let inner = column![
-            container(self.focus_mini_timer(k)).padding(pad(IN_PAD, IN_PAD, 12., IN_PAD)),
+        let mut inner = column![
+            container(column![tabs, underline]).padding(pad(4., IN_PAD, 0., IN_PAD)),
             rule(k),
-            container(column![tabs, underline]).padding([0., IN_PAD]),
-            rule(k),
-            container(body)
-                .padding(pad(14. + rise, IN_PAD, 14., IN_PAD))
-                .width(Length::Fill)
-                .height(Length::Fill),
         ]
         .width(Length::Fill)
         .height(Length::Fill);
+        if fo.pane == Pane::Task {
+            inner = inner
+                .push(container(self.focus_mini_timer(k)).padding(pad(10., IN_PAD, 10., IN_PAD)))
+                .push(rule(k));
+        }
+        inner = inner.push(
+            container(body)
+                .padding(pad(16. + rise, IN_PAD, 16., IN_PAD))
+                .width(Length::Fill)
+                .height(Length::Fill),
+        );
         let slide = (1. - ease_out(since(fo.inspector_at, 0.28))) * 18.;
         container(crate::app::glass::panel(k, 16., None, inner))
             .width(w)
@@ -1006,51 +1101,25 @@ impl App {
             .into()
     }
 
-    /// The inspector's top: ring, clock, what it's timing, Start/Pause.
+    /// Compact single-row timer strip shown only while viewing/editing a task.
     fn focus_mini_timer(&self, k: Colors) -> El<'_> {
-        let fo = &self.focus;
-        let t = &fo.timer;
+        let t = &self.focus.timer;
         let (mc, state, locked, pulse) = self.focus_timer_look(k);
-        let doing = fo
-            .attached_task()
-            .map(|t| t.title.clone())
-            .unwrap_or_else(|| "Not on a task".into());
         row![
-            Stack::new().push(ring(t.progress(), mc, k, 74., 6.)).push(
-                container(serif(clock_text(t.shown()), 17., k.text))
-                    .width(74)
-                    .height(74)
-                    .align_x(alignment::Horizontal::Center)
-                    .align_y(alignment::Vertical::Center),
-            ),
-            column![
-                row![
-                    dot(alpha(mc, pulse), 7.),
-                    strong(state, 11, if locked { k.warning } else { mc })
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-                container(strong(doing, 12, k.text).wrapping(text::Wrapping::None))
-                    .width(Length::Fill)
-                    .clip(true),
-                row![
-                    btn(
-                        k,
-                        Btn::Primary,
-                        Some(if t.running { Icon::Pause } else { Icon::Play }),
-                        if t.running { "Pause" } else { "Start" },
-                        Some(f(FocusMsg::Toggle)),
-                    )
-                    .padding([4, 11]),
-                    btn(k, Btn::Push, None, "Reset", Some(f(FocusMsg::Reset))).padding([4, 10]),
-                ]
-                .spacing(6),
-            ]
-            .spacing(5)
-            .width(Length::Fill),
+            dot(alpha(mc, pulse), 7.),
+            serif(clock_text(t.shown()), 18., k.text),
+            label(state, 11, if locked { k.warning } else { k.tertiary }),
+            fill_w(),
+            btn(
+                k,
+                if t.running { Btn::Push } else { Btn::Primary },
+                Some(if t.running { Icon::Pause } else { Icon::Play }),
+                if t.running { "Pause" } else { "Start" },
+                Some(f(FocusMsg::Toggle)),
+            )
+            .padding([4, 10]),
         ]
-        .spacing(14)
+        .spacing(8)
         .align_y(Alignment::Center)
         .into()
     }
@@ -1103,11 +1172,59 @@ impl App {
         .into()
     }
 
-    /// The Timer tab: mode, lengths, and the task it's timing.
+    /// The Timer tab: large hero clock, primary controls, task link, and mode/length.
     fn focus_timer_pane(&self, k: Colors, w: f32) -> El<'_> {
         let fo = &self.focus;
         let t = &fo.timer;
-        let mc = mode_color(k, t.mode);
+        let (mc, state, locked, pulse) = self.focus_timer_look(k);
+        let shown = t.shown();
+        let clock_size = if shown >= 3600 { 30. } else { 42. };
+        let ring_size = w.clamp(152., 176.);
+        let hero_clock = container(
+            Stack::new()
+                .push(ring(t.progress(), mc, k, ring_size, 8.))
+                .push(
+                    container(
+                        column![
+                            serif(clock_text(shown), clock_size, k.text),
+                            row![
+                                dot(alpha(mc, pulse), 6.),
+                                strong(state, 11, if locked { k.warning } else { mc })
+                                    .wrapping(text::Wrapping::None),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        ]
+                        .spacing(6)
+                        .align_x(Alignment::Center),
+                    )
+                    .width(ring_size)
+                    .height(ring_size)
+                    .align_x(alignment::Horizontal::Center)
+                    .align_y(alignment::Vertical::Center),
+                ),
+        )
+        .width(Length::Fill)
+        .align_x(alignment::Horizontal::Center);
+
+        let controls = container(
+            row![
+                btn(
+                    k,
+                    Btn::Primary,
+                    Some(if t.running { Icon::Pause } else { Icon::Play }),
+                    if t.running { "Pause" } else { "Start" },
+                    Some(f(FocusMsg::Toggle)),
+                )
+                .padding([8, 22]),
+                btn(k, Btn::Push, None, "Reset", Some(f(FocusMsg::Reset))).padding([8, 14]),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .align_x(alignment::Horizontal::Center);
+
         let modes = segmented(
             k,
             Mode::ALL
@@ -1117,6 +1234,11 @@ impl App {
             None,
             Some(w),
         );
+        let mode_hint = match t.mode {
+            Mode::Sprint => "Timed focus block — pick a length below.",
+            Mode::Pomodoro => "Work & break cycles with a soft chime.",
+            Mode::Flow => "Counts up with no bell, for open-ended deep work.",
+        };
         let lengths: El<'_> = match t.mode {
             Mode::Sprint => {
                 let is_custom = !SPRINT_PRESETS.contains(&t.sprint_min);
@@ -1124,12 +1246,17 @@ impl App {
                 for m in SPRINT_PRESETS {
                     let on = !fo.sprint_custom && t.sprint_min == m;
                     presets = presets.push(
-                        button(text(format!("{m}m")).size(12).color(if on {
-                            k.accent
-                        } else {
-                            k.text
-                        }))
-                        .padding([4, 11])
+                        button(
+                            container(text(format!("{m}m")).size(12).color(if on {
+                                k.accent
+                            } else {
+                                k.text
+                            }))
+                            .width(Length::Fill)
+                            .align_x(alignment::Horizontal::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding([5, 0])
                         .on_press(f(FocusMsg::Sprint(m)))
                         .style(button_paint(k, Btn::Push)),
                     );
@@ -1144,9 +1271,13 @@ impl App {
                             "Custom…".into()
                         })
                         .size(12)
-                        .color(if custom_on { k.accent } else { k.text }),
+                        .color(if custom_on {
+                            k.accent
+                        } else {
+                            k.secondary
+                        }),
                     )
-                    .padding([4, 11])
+                    .padding([4, 10])
                     .on_press(f(FocusMsg::SprintCustomToggle))
                     .style(button_paint(k, Btn::Push)),
                 );
@@ -1165,9 +1296,7 @@ impl App {
                         .push(label("min", 11, k.tertiary))
                         .push(small(k, "Set", Some(f(FocusMsg::SprintApply))));
                 }
-                column![caps("Length", k.tertiary), presets, custom]
-                    .spacing(8)
-                    .into()
+                column![presets, custom].spacing(8).into()
             }
             Mode::Pomodoro => {
                 let mut dots = Row::new().spacing(6).align_y(Alignment::Center);
@@ -1215,10 +1344,7 @@ impl App {
                     .into()
                 };
                 let mut c = column![
-                    caps("Rounds", k.tertiary),
                     dots,
-                    Space::new().height(2),
-                    caps("Length", k.tertiary),
                     stepper("Work", true, &fo.pomo_work_draft, 5),
                     stepper("Break", false, &fo.pomo_break_draft, 1),
                 ]
@@ -1228,78 +1354,61 @@ impl App {
                 }
                 c.into()
             }
-            Mode::Flow => label(
-                "Counts up with no bell, for open-ended deep work.",
-                12,
-                k.secondary,
-            )
-            .into(),
+            Mode::Flow => Space::new().height(0).into(),
         };
         let attached: El<'_> = match fo.attached_task() {
-            Some(task) => column![
-                container(
-                    row![
-                        dot(task.list.as_deref().map(list_color).unwrap_or(mc), 7.),
-                        container(strong(&task.title, 12, k.text).wrapping(text::Wrapping::None))
-                            .width(Length::Fill)
-                            .clip(true),
-                        label(
-                            if task.spent >= 60 {
-                                short_time(task.spent)
-                            } else {
-                                String::new()
-                            },
-                            11,
-                            k.tertiary
-                        ),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .padding([8, 10])
-                .width(Length::Fill)
-                .style(card_style(k)),
+            Some(task) => container(
                 row![
+                    dot(task.list.as_deref().map(list_color).unwrap_or(mc), 7.),
+                    container(strong(&task.title, 12, k.text).wrapping(text::Wrapping::None))
+                        .width(Length::Fill)
+                        .clip(true),
+                    label(
+                        if task.spent >= 60 {
+                            short_time(task.spent)
+                        } else {
+                            String::new()
+                        },
+                        11,
+                        k.tertiary
+                    ),
                     small(
                         k,
-                        if fo.task_picker { "Close" } else { "Change" },
+                        if fo.task_picker { "Close" } else { "Swap" },
                         Some(f(FocusMsg::TaskPicker(!fo.task_picker)))
                     ),
-                    small(k, "Detach", Some(f(FocusMsg::Detach))),
+                    small(k, "×", Some(f(FocusMsg::Detach))),
                 ]
-                .spacing(6),
-            ]
-            .spacing(6)
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(card_style(k))
             .into(),
             None => btn(
                 k,
                 Btn::Push,
                 None,
                 if fo.task_picker {
-                    "Close"
+                    "Close task list"
                 } else {
-                    "Attach to a task…"
+                    "+ Link a task (optional)"
                 },
                 Some(f(FocusMsg::TaskPicker(!fo.task_picker))),
             )
-            .padding([5, 12])
+            .width(Length::Fill)
+            .padding([6, 12])
             .into(),
         };
-        let mut c = column![
-            modes,
-            lengths,
-            Space::new().height(2),
-            caps("Attached to", k.tertiary),
-            attached,
-        ]
-        .spacing(12);
+        let mut c = column![hero_clock, controls, rule(k), attached,].spacing(12);
         if fo.task_picker {
             let open = fo.open_tasks();
             let mut rows = Column::new().spacing(2);
             if open.is_empty() {
                 rows = rows.push(
                     container(label(
-                        "No open tasks yet. Add one in Tasks.",
+                        "No open tasks yet. Add one on the left.",
                         12,
                         k.tertiary,
                     ))
@@ -1343,16 +1452,16 @@ impl App {
             c = c.push(
                 container(scrollable(rows).height(Length::Shrink))
                     .width(Length::Fill)
-                    .max_height(200)
+                    .max_height(180)
                     .padding(4)
                     .style(card_style(k)),
             );
         }
-        c = c.push(label(
-            "Pauses by itself while the screen is locked. A soft chime when a round ends.",
-            11,
-            k.tertiary,
-        ));
+        c = c
+            .push(rule(k))
+            .push(modes)
+            .push(label(mode_hint, 11, k.tertiary))
+            .push(lengths);
         scrollable(c).height(Length::Fill).into()
     }
 
@@ -1793,36 +1902,77 @@ impl App {
             .is_some_and(|at| at.elapsed().as_secs_f32() < 4.);
         let field = |name: &str| label(name.to_string(), 11, k.tertiary);
 
-        // Lists: "None" and every known list, three to a row.
-        let mut opts: Vec<Option<String>> = vec![None];
-        opts.extend(fo.lists().into_iter().map(Some));
+        // Lists: "No list", every known list, and a "+ New" badge.
+        enum ListChip {
+            None,
+            Tag(String),
+            New,
+        }
+        let mut opts: Vec<ListChip> = vec![ListChip::None];
+        opts.extend(fo.lists().into_iter().map(ListChip::Tag));
+        opts.push(ListChip::New);
         let mut lists = Column::new().spacing(6);
         for chunk in opts.chunks(3) {
             let mut r = Row::new().spacing(6).align_y(Alignment::Center);
             for opt in chunk {
-                let on = draft.list == *opt;
-                let body: El<'_> = match opt {
-                    Some(tag) => row![
-                        dot(list_color(tag), 7.),
-                        text(list_name(tag))
-                            .size(11)
-                            .color(if on { k.accent } else { k.text })
-                            .wrapping(text::Wrapping::None),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center)
-                    .into(),
-                    None => text("No list")
-                        .size(11)
-                        .color(if on { k.accent } else { k.secondary })
-                        .into(),
-                };
-                r = r.push(
-                    button(body)
-                        .padding([3, 9])
-                        .on_press(f(FocusMsg::TaskList(opt.clone())))
-                        .style(chip_style(k, on)),
-                );
+                match opt {
+                    ListChip::None => {
+                        let on = draft.list.is_none() && !draft.adding_list;
+                        r = r.push(
+                            button(text("No list").size(11).color(if on {
+                                k.accent
+                            } else {
+                                k.secondary
+                            }))
+                            .padding([4, 9])
+                            .on_press(f(FocusMsg::TaskList(None)))
+                            .style(chip_style(k, on)),
+                        );
+                    }
+                    ListChip::Tag(tag) => {
+                        let on = draft.list.as_deref() == Some(tag.as_str());
+                        r = r.push(
+                            button(
+                                row![
+                                    dot(list_color(tag), 7.),
+                                    text(list_name(tag))
+                                        .size(11)
+                                        .color(if on { k.accent } else { k.text })
+                                        .wrapping(text::Wrapping::None),
+                                ]
+                                .spacing(5)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([4, 9])
+                            .on_press(f(FocusMsg::TaskList(Some(tag.clone()))))
+                            .style(chip_style(k, on)),
+                        );
+                    }
+                    ListChip::New => {
+                        let on = draft.adding_list;
+                        r = r.push(
+                            button(
+                                row![
+                                    icon(Icon::Plus, 10).color(if on {
+                                        k.accent
+                                    } else {
+                                        k.secondary
+                                    }),
+                                    text("New").size(11).color(if on {
+                                        k.accent
+                                    } else {
+                                        k.secondary
+                                    }),
+                                ]
+                                .spacing(4)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([4, 9])
+                            .on_press(f(FocusMsg::TaskNewListToggle(!draft.adding_list)))
+                            .style(chip_style(k, on)),
+                        );
+                    }
+                }
             }
             lists = lists.push(r);
         }
@@ -1847,108 +1997,322 @@ impl App {
             Some(w),
         );
 
-        let mut steps = Column::new().spacing(6);
-        let n = draft.steps.len();
-        for (i, (step, done)) in draft.steps.iter().enumerate() {
-            let arrow = |glyph: &'static str, ok: bool, by: i8| {
-                button(text(glyph).size(11).color(if ok {
-                    k.secondary
-                } else {
-                    alpha(k.tertiary, 0.35)
-                }))
-                .padding([3, 4])
-                .on_press_maybe(ok.then(|| f(FocusMsg::TaskStepMove(i, by))))
-                .style(button_paint(k, Btn::Plain))
+        // Mini calendar for "When"
+        let calendar = {
+            use chrono::{Datelike, Days, NaiveDate};
+            let today = chrono::Local::now().date_naive();
+            let tomorrow = today.checked_add_days(Days::new(1)).unwrap_or(today);
+            let selected_date = NaiveDate::parse_from_str(draft.date.trim(), "%Y-%m-%d").ok();
+            let month_start =
+                NaiveDate::from_ymd_opt(draft.cal_year, draft.cal_month, 1).unwrap_or(today);
+            let next_month = if draft.cal_month == 12 {
+                NaiveDate::from_ymd_opt(draft.cal_year + 1, 1, 1)
+            } else {
+                NaiveDate::from_ymd_opt(draft.cal_year, draft.cal_month + 1, 1)
+            }
+            .unwrap_or(month_start);
+            let days_in_month = next_month
+                .signed_duration_since(month_start)
+                .num_days()
+                .clamp(28, 31) as u32;
+            let leading_blanks = month_start.weekday().num_days_from_monday() as usize;
+            let month_name = [
+                "January",
+                "February",
+                "March",
+                "April",
+                "May",
+                "June",
+                "July",
+                "August",
+                "September",
+                "October",
+                "November",
+                "December",
+            ][(draft.cal_month.saturating_sub(1) as usize).min(11)];
+
+            let date_label = if draft.date.trim().is_empty() {
+                "No date".to_string()
+            } else {
+                relative_due(&draft.date)
             };
-            steps = steps.push(
+            let mut quick = row![
+                button(
+                    text("Today")
+                        .size(11)
+                        .color(if selected_date == Some(today) {
+                            k.accent
+                        } else {
+                            k.secondary
+                        })
+                )
+                .padding([3, 8])
+                .on_press(f(FocusMsg::TaskDate(today.format("%Y-%m-%d").to_string())))
+                .style(chip_style(k, selected_date == Some(today))),
+                button(
+                    text("Tomorrow")
+                        .size(11)
+                        .color(if selected_date == Some(tomorrow) {
+                            k.accent
+                        } else {
+                            k.secondary
+                        })
+                )
+                .padding([3, 8])
+                .on_press(f(FocusMsg::TaskDate(
+                    tomorrow.format("%Y-%m-%d").to_string()
+                )))
+                .style(chip_style(k, selected_date == Some(tomorrow))),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            if !draft.date.trim().is_empty() {
+                quick = quick.push(fill_w()).push(small(
+                    k,
+                    "Clear",
+                    Some(f(FocusMsg::TaskDate(String::new()))),
+                ));
+            }
+
+            let nav = row![
+                small(k, "‹", Some(f(FocusMsg::TaskCalendarNav(-1)))),
+                container(strong(
+                    format!("{month_name} {}", draft.cal_year),
+                    12,
+                    k.text
+                ))
+                .width(Length::Fill)
+                .align_x(alignment::Horizontal::Center),
+                small(k, "›", Some(f(FocusMsg::TaskCalendarNav(1)))),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center);
+
+            let mut weekdays = Row::new().spacing(2);
+            for wd in ["M", "T", "W", "T", "F", "S", "S"] {
+                weekdays = weekdays.push(
+                    container(label(wd, 10, k.tertiary))
+                        .width(Length::Fill)
+                        .align_x(alignment::Horizontal::Center),
+                );
+            }
+
+            let mut cells: Vec<Option<NaiveDate>> = vec![None; leading_blanks];
+            for day in 1..=days_in_month {
+                cells.push(NaiveDate::from_ymd_opt(
+                    draft.cal_year,
+                    draft.cal_month,
+                    day,
+                ));
+            }
+            while !cells.len().is_multiple_of(7) {
+                cells.push(None);
+            }
+            let mut grid = Column::new().spacing(2);
+            for week in cells.chunks(7) {
+                let mut r = Row::new().spacing(2);
+                for cell in week {
+                    if let Some(d) = cell {
+                        let is_sel = selected_date == Some(*d);
+                        let is_today = *d == today;
+                        let iso = d.format("%Y-%m-%d").to_string();
+                        r = r.push(
+                            button(
+                                container(text(d.day().to_string()).size(11).color(if is_sel {
+                                    Color::WHITE
+                                } else if is_today {
+                                    k.accent
+                                } else {
+                                    k.text
+                                }))
+                                .width(Length::Fill)
+                                .align_x(alignment::Horizontal::Center),
+                            )
+                            .width(Length::Fill)
+                            .padding([4, 0])
+                            .on_press(f(FocusMsg::TaskDate(iso)))
+                            .style(move |_: &Theme, st| {
+                                button::Style {
+                                    background: if is_sel {
+                                        Some(
+                                            if matches!(st, button::Status::Hovered) {
+                                                alpha(k.accent, 0.88)
+                                            } else {
+                                                k.accent
+                                            }
+                                            .into(),
+                                        )
+                                    } else if matches!(st, button::Status::Hovered) {
+                                        Some(alpha(k.track, 0.65).into())
+                                    } else {
+                                        None
+                                    },
+                                    border: iced::Border {
+                                        color: if is_today && !is_sel {
+                                            alpha(k.accent, 0.55)
+                                        } else {
+                                            Color::TRANSPARENT
+                                        },
+                                        width: if is_today && !is_sel { 1. } else { 0. },
+                                        radius: 6.into(),
+                                    },
+                                    ..Default::default()
+                                }
+                            }),
+                        );
+                    } else {
+                        r = r.push(Space::new().width(Length::Fill));
+                    }
+                }
+                grid = grid.push(r);
+            }
+
+            let cal_box = container(column![nav, weekdays, grid].spacing(6))
+                .padding([8, 8])
+                .width(Length::Fill)
+                .style(card_style(k));
+
+            column![
+                row![
+                    field("When"),
+                    fill_w(),
+                    label(
+                        date_label,
+                        11,
+                        if selected_date.is_some() {
+                            k.accent
+                        } else {
+                            k.tertiary
+                        }
+                    ),
+                ]
+                .align_y(Alignment::Center),
+                quick,
+                cal_box,
+            ]
+            .spacing(6)
+        };
+
+        // Subtasks: existing items + input + "+ Add" underneath (shows next slot as you type).
+        let mut subtasks = Column::new().spacing(6);
+        for (i, (step, done)) in draft.steps.iter().enumerate() {
+            subtasks = subtasks.push(
                 row![
                     check(k, *done, f(FocusMsg::TaskStepToggle(i))),
-                    text_input("Step", step)
+                    text_input("Subtask", step)
                         .on_input(move |s| f(FocusMsg::TaskStepText(i, s)))
                         .size(12)
                         .padding([4, 7])
                         .style(crate::theme::entry_paint(k)),
-                    arrow("↑", i > 0, -1),
-                    arrow("↓", i + 1 < n, 1),
                     button(icon(Icon::X, 10).color(k.tertiary))
                         .padding([4, 4])
                         .on_press(f(FocusMsg::TaskStepRemove(i)))
                         .style(button_paint(k, Btn::Plain)),
                 ]
-                .spacing(4)
+                .spacing(6)
                 .align_y(Alignment::Center),
             );
         }
-        steps = steps.push(
-            row![
-                text_input("Add a step…", &draft.new_step)
-                    .on_input(|s| f(FocusMsg::TaskNewStep(s)))
-                    .on_submit(f(FocusMsg::TaskAddStep))
-                    .size(12)
-                    .padding([4, 7])
-                    .style(crate::theme::entry_paint(k)),
-                small(k, "Add", Some(f(FocusMsg::TaskAddStep))),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        );
-
-        let spent = task
-            .map(|t| t.spent)
-            .filter(|s| *s >= 60)
-            .map(short_time)
-            .unwrap_or_else(|| "None yet".into());
-        let mut c = column![
-            row![
-                caps("Task", k.tertiary),
-                fill_w(),
-                button(icon(Icon::X, 11).color(k.tertiary))
-                    .padding(3)
-                    .on_press(f(FocusMsg::CloseTaskEditor))
-                    .style(button_paint(k, Btn::Plain)),
-            ]
-            .align_y(Alignment::Center),
-            text_input("Task title", &draft.title)
-                .id(TASK_TITLE_FIELD)
-                .on_input(|s| f(FocusMsg::TaskTitle(s)))
-                .size(15)
-                .padding([6, 9])
-                .font(crate::theme::serif_font())
+        let has_new_subtask = !draft.new_step.trim().is_empty();
+        subtasks = subtasks.push(
+            text_input("Write a subtask…", &draft.new_step)
+                .id(TASK_SUBTASK_FIELD)
+                .on_input(|s| f(FocusMsg::TaskNewStep(s)))
+                .on_submit(f(FocusMsg::TaskAddStep))
+                .size(12)
+                .padding([5, 8])
                 .style(crate::theme::entry_paint(k)),
-            column![field("Section"), sections].spacing(5),
-            column![
-                field("List"),
-                lists,
+        );
+        if has_new_subtask {
+            subtasks = subtasks.push(
+                button(
+                    row![
+                        icon(Icon::Plus, 10).color(k.tertiary),
+                        label("Next subtask…", 11, k.tertiary),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([5, 8])
+                .on_press(f(FocusMsg::TaskAddStep))
+                .style(move |_: &Theme, st| button::Style {
+                    background: Some(
+                        alpha(
+                            k.track,
+                            if matches!(st, button::Status::Hovered) {
+                                0.55
+                            } else {
+                                0.25
+                            },
+                        )
+                        .into(),
+                    ),
+                    border: iced::Border {
+                        color: alpha(k.separator, 0.7),
+                        width: 1.,
+                        radius: 8.into(),
+                    },
+                    ..Default::default()
+                }),
+            );
+        }
+
+        let subtasks_done = draft.steps.iter().filter(|s| s.1).count();
+        let subtasks_hdr = if draft.steps.is_empty() {
+            "Subtasks".to_string()
+        } else {
+            format!("Subtasks · {subtasks_done}/{}", draft.steps.len())
+        };
+
+        let mut list_col = column![field("List"), lists].spacing(6);
+        if draft.adding_list {
+            list_col = list_col.push(
                 row![
-                    text_input("New list…", &draft.new_list)
+                    text_input("List name…", &draft.new_list)
+                        .id(TASK_NEW_LIST_FIELD)
                         .on_input(|s| f(FocusMsg::TaskNewList(s)))
                         .on_submit(f(FocusMsg::TaskApplyNewList))
                         .size(12)
                         .padding([4, 7])
                         .style(crate::theme::entry_paint(k)),
-                    small(k, "Use", Some(f(FocusMsg::TaskApplyNewList))),
+                    small(k, "Add", Some(f(FocusMsg::TaskApplyNewList))),
+                    small(k, "×", Some(f(FocusMsg::TaskNewListToggle(false)))),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-            ]
-            .spacing(6),
+            );
+        }
+
+        let spent = task.map(|t| t.spent).filter(|s| *s >= 60).map(short_time);
+        let mut c = column![
             row![
-                column![
-                    field("When"),
-                    text_input("Fri, next week…", &draft.date)
-                        .on_input(|s| f(FocusMsg::TaskDate(s)))
-                        .size(12)
-                        .padding([4, 7])
-                        .style(crate::theme::entry_paint(k)),
-                ]
-                .spacing(5)
-                .width(Length::Fill),
-                column![field("Time"), label(spent, 12, k.text)]
-                    .spacing(9)
-                    .width(80),
+                caps("Task", k.tertiary),
+                fill_w(),
+                if let Some(sp) = spent {
+                    El::from(label(format!("Logged {sp}"), 11, k.tertiary))
+                } else {
+                    Space::new().width(0).into()
+                },
+                button(icon(Icon::X, 11).color(k.tertiary))
+                    .padding(3)
+                    .on_press(f(FocusMsg::CloseTaskEditor))
+                    .style(button_paint(k, Btn::Plain)),
             ]
-            .spacing(10),
-            column![field("Steps"), steps].spacing(6),
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text_input("Task title", &draft.title)
+                .id(TASK_TITLE_FIELD)
+                .on_input(|s| f(FocusMsg::TaskTitle(s)))
+                .on_submit(f(FocusMsg::FinishInlineTitle))
+                .size(15)
+                .padding([6, 9])
+                .font(crate::theme::serif_font())
+                .style(crate::theme::entry_paint(k)),
+            column![field("Section"), sections].spacing(5),
+            list_col,
+            calendar,
+            column![field(&subtasks_hdr), subtasks].spacing(6),
         ]
         .spacing(12);
         if !draft.error.is_empty() {

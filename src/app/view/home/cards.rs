@@ -17,82 +17,18 @@ use super::{
 use crate::{
     app::{App, Msg},
     icons::{icon, Icon},
-    layers::clean_canvas,
     theme::{alpha, boxed, fill, rgb, Btn, Colors},
 };
 use iced::{
-    alignment, mouse,
-    widget::{canvas, column, container, row, slider, text, Column, Row, Space, Stack},
-    Alignment, Color, Length, Point, Radians, Rectangle, Renderer, Theme,
+    alignment,
+    widget::{column, container, row, slider, text, Column, Row, Space},
+    Alignment, Color, Length, Theme,
 };
 use sauron::{
     home_layout::Shape,
     logtime::{DayStatus, WEEKDAY_LETTERS},
     vault,
 };
-use std::f32::consts::PI;
-
-/// A progress ring.
-struct Ring {
-    frac: f32,
-    color: Color,
-    track: Color,
-    width: f32,
-}
-
-impl canvas::Program<Msg> for Ring {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &(),
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        use canvas::{path::Arc, stroke, Frame, Path, Stroke};
-        let mut frame = Frame::new(renderer, bounds.size());
-        let center = Point::new(bounds.width / 2., bounds.height / 2.);
-        let radius = (bounds.width.min(bounds.height) - self.width) / 2.;
-        if radius <= 0. {
-            return Vec::new();
-        }
-        let stroke = |c: Color| {
-            Stroke::default()
-                .with_color(c)
-                .with_width(self.width)
-                .with_line_cap(stroke::LineCap::Round)
-        };
-        frame.stroke(&Path::circle(center, radius), stroke(self.track));
-        let frac = self.frac.clamp(0., 1.);
-        if frac > 0.001 {
-            let arc = Path::new(|b| {
-                b.arc(Arc {
-                    center,
-                    radius,
-                    start_angle: Radians(-PI / 2.),
-                    end_angle: Radians(-PI / 2. + 2. * PI * frac),
-                })
-            });
-            frame.stroke(&arc, stroke(self.color));
-        }
-        vec![frame.into_geometry()]
-    }
-}
-
-pub(super) fn ring<'a>(frac: f32, color: Color, k: Colors, size: f32, width: f32) -> El<'a> {
-    clean_canvas(
-        canvas(Ring {
-            frac,
-            color,
-            track: k.track,
-            width,
-        })
-        .width(size)
-        .height(size),
-    )
-}
 
 /// The rounded icon square in a widget's corner.
 pub(super) fn badge<'a>(k: Colors, glyph: Icon, lit: bool, size: f32) -> El<'a> {
@@ -607,7 +543,7 @@ impl App {
         )
     }
 
-    /// Eyes Comfort: the next break; Wide adds the screen coat's slider.
+    /// Eyes Comfort: quick screen-coat toggle + break countdown line across all sizes.
     pub(super) fn eyes_card(&self, k: Colors, shape: Shape, look: TileLook) -> El<'_> {
         match shape {
             Shape::Tall => return self.eyes_tall(k, look),
@@ -615,48 +551,30 @@ impl App {
             _ => {}
         }
         let ec = &self.c.eye_comfort;
-        let timer = &self.eyes.timer;
-        let mins = timer.remaining_secs().div_ceil(60);
-        let frac = if ec.reminder_enabled {
-            1. - timer.progress()
+        let mins = self.eyes.timer.remaining_secs().div_ceil(60);
+        let break_line = if ec.reminder_enabled {
+            format!("Break in {mins} min")
         } else {
-            0.
+            "Breaks off".to_string()
         };
-        let ring_color = if ec.reminder_enabled {
-            rgb(0xe8c27a)
+        let coat_switch: El<'_> = if look.editing {
+            dot(if ec.dim_enabled { k.accent } else { k.tertiary }, 8.)
         } else {
-            k.tertiary
-        };
-        let coat = if ec.dim_enabled {
-            format!("{} · {}% coat", ec.tint.label(), ec.effective_opacity_pct())
-        } else {
-            "Screen coat off".to_string()
+            switch(
+                k,
+                ec.dim_enabled,
+                16,
+                self.flip("eye_dim"),
+                Msg::EyeDimToggle,
+            )
         };
         if shape == Shape::Wide {
-            let big: El<'_> = Stack::new()
-                .push(ring(frac, ring_color, k, 84., 7.))
-                .push(
-                    container(serif(
-                        if ec.reminder_enabled {
-                            format!("{mins}m")
-                        } else {
-                            "Off".into()
-                        },
-                        20.,
-                        k.text,
-                    ))
-                    .width(84)
-                    .height(84)
-                    .align_x(alignment::Horizontal::Center)
-                    .align_y(alignment::Vertical::Center),
-                )
-                .into();
             let control: El<'_> = if look.editing {
                 label(
                     if ec.dim_enabled {
-                        format!("Coat {}%", ec.dim_level)
+                        format!("Screen coat {}%", ec.dim_level)
                     } else {
-                        "Coat off".into()
+                        "Screen coat off".into()
                     },
                     11,
                     k.tertiary,
@@ -680,13 +598,6 @@ impl App {
                         11,
                         k.secondary
                     ),
-                    switch(
-                        k,
-                        ec.dim_enabled,
-                        16,
-                        self.flip("eye_dim"),
-                        Msg::EyeDimToggle
-                    ),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center)
@@ -697,55 +608,35 @@ impl App {
                 false,
                 look,
                 [14, 18],
-                row![
-                    big,
-                    column![
-                        row![
-                            caps("Eyes Comfort", rgb(0xe8c27a)),
-                            fill_w(),
-                            label(
-                                if ec.reminder_enabled || ec.dim_enabled {
-                                    "On"
-                                } else {
-                                    "Off"
-                                },
-                                11,
-                                k.tertiary
-                            )
-                        ]
-                        .align_y(Alignment::Center),
-                        serif(
-                            if ec.reminder_enabled {
-                                format!("Break in {mins} min")
+                column![
+                    row![
+                        caps("Eyes Comfort", rgb(0xe8c27a)),
+                        fill_w(),
+                        label(
+                            if ec.dim_enabled {
+                                format!("{} · {}%", ec.tint.label(), ec.dim_level)
                             } else {
-                                "Breaks off".to_string()
+                                "Coat off".into()
                             },
-                            22.,
-                            k.text
+                            11,
+                            k.secondary
                         ),
-                        single_line(coat, 12, k.secondary),
-                        control,
+                        coat_switch,
                     ]
-                    .spacing(5),
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    serif(break_line, 22., k.text),
+                    Space::new().height(Length::Fill),
+                    control,
                 ]
-                .spacing(16)
-                .align_y(Alignment::Center),
+                .spacing(6)
+                .height(Length::Fill),
             );
         }
-        let corner: El<'_> = if ec.reminder_enabled {
-            ring(frac, ring_color, k, 26., 3.5)
+        let big = if ec.dim_enabled {
+            format!("{}%", ec.dim_level)
         } else {
-            dot(if ec.dim_enabled { k.accent } else { k.tertiary }, 8.)
-        };
-        let (big, small) = if ec.reminder_enabled {
-            (format!("{mins}m"), "to the next break".to_string())
-        } else if ec.dim_enabled {
-            (
-                format!("{}%", ec.effective_opacity_pct()),
-                "screen coat".to_string(),
-            )
-        } else {
-            ("Off".to_string(), "Dim & 20-20-20 breaks".to_string())
+            "Coat off".to_string()
         };
         card(
             k,
@@ -753,11 +644,28 @@ impl App {
             look,
             [14, 16],
             column![
-                row![badge(k, Icon::Eye, ec.dim_enabled, 30.), fill_w(), corner]
+                row![
+                    badge(k, Icon::Eye, ec.dim_enabled, 30.),
+                    fill_w(),
+                    row![
+                        strong(
+                            if ec.dim_enabled { "On" } else { "Off" },
+                            11,
+                            if ec.dim_enabled {
+                                k.accent
+                            } else {
+                                k.secondary
+                            }
+                        ),
+                        coat_switch,
+                    ]
+                    .spacing(6)
                     .align_y(Alignment::Center),
+                ]
+                .align_y(Alignment::Center),
                 Space::new().height(Length::Fill),
-                serif(big, 30., k.text),
-                label(small, 12, k.secondary),
+                serif(big, 26., k.text),
+                single_line(break_line, 12, k.secondary),
             ]
             .spacing(4),
         )

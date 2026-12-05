@@ -176,13 +176,12 @@ impl Layout {
         let wide = cols >= 4;
         let items = vec![
             p(Widget::LogTime, Shape::Wide),
-            p(Widget::Eyes, if wide { Shape::Wide } else { Shape::Square }),
+            p(
+                Widget::Eyes,
+                if wide { Shape::Large } else { Shape::Square },
+            ),
             p(Widget::Vault, Shape::Square),
             p(Widget::Share, Shape::Square),
-            p(
-                Widget::Session,
-                if wide { Shape::Wide } else { Shape::Square },
-            ),
             p(
                 Widget::Focus,
                 if wide { Shape::Wide } else { Shape::Square },
@@ -510,9 +509,9 @@ fn smaller(w: Widget, s: Shape) -> Shape {
 mod tests {
     use super::*;
 
-    /// The default Home without Focus & Flow: five widgets, a full 3 × 2.
+    /// The default Home: five widgets (Session hidden by default), a full 3 × 2.
     fn five() -> Layout {
-        Layout::default().without(Widget::Focus)
+        Layout::default()
     }
 
     fn overlaps(l: &Layout) -> bool {
@@ -566,10 +565,10 @@ mod tests {
     fn wider_default_fills_four_columns() {
         let l = Layout::default_for(4);
         assert!(no_holes(&l, 4, 3) && inside(&l, 4, 3));
+        assert_eq!(l.get(Widget::Eyes).map(|p| p.shape), Some(Shape::Large));
+        assert!(!l.shows(Widget::Session));
         let cells: u8 = l.items.iter().map(|p| p.cols() * p.rows()).sum();
         assert_eq!(cells, 10);
-        // Focus & Flow starts the third row.
-        assert_eq!(l.get(Widget::Focus).map(|p| (p.col, p.row)), Some((0, 2)));
     }
 
     #[test]
@@ -584,9 +583,9 @@ mod tests {
             }
         }
         assert!(!no_holes(&r, 4, 3));
-        // Session onto Log time: Log time moves to the nearest free spot.
-        let r = l.moved(Widget::Session, 0, 0, 4, 3).unwrap();
-        assert_eq!(at(&r, Widget::Session), (0, 0));
+        // Focus onto Log time: Log time moves to the nearest free spot.
+        let r = l.moved(Widget::Focus, 0, 0, 4, 3).unwrap();
+        assert_eq!(at(&r, Widget::Focus), (0, 0));
         assert_ne!(at(&r, Widget::LogTime), (0, 0));
         assert!(!overlaps(&r) && inside(&r, 4, 3));
         // Past the right edge: refused.

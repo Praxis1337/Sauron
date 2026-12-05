@@ -53,12 +53,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 3] = [Section::Now, Section::Next, Section::Done];
+    pub const ALL: [Section; 3] = [Section::Next, Section::Now, Section::Done];
 
     pub fn name(self) -> &'static str {
         match self {
-            Section::Now => "Now",
-            Section::Next => "Next",
+            Section::Next => "To Do",
+            Section::Now => "In Progress",
             Section::Done => "Done",
         }
     }
@@ -183,7 +183,7 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
             } else {
                 in_archive = false;
                 section = match name.as_str() {
-                    "now" => Section::Now,
+                    "now" | "in progress" => Section::Now,
                     "done" => Section::Done,
                     _ => Section::Next,
                 };
@@ -638,19 +638,20 @@ pub fn backlinks(notes: &[Note], name: &str) -> usize {
 mod tests {
     use super::*;
 
-    const SAMPLE: &str = "# Tasks\n\n## Now\n- [ ] minishell: pipes #project 📅 Fri ⏱ 47m\n\t- [x] Split on |\n\t- [ ] fork + dup2\n\n## Next\n- [ ] Revise exam rank 03 #exam 📅 next week\n\n## Done\n- [x] ft_printf %p #project ⏱ 38m\n";
+    const SAMPLE: &str = "# Tasks\n\n## To Do\n- [ ] Revise exam rank 03 #exam 📅 next week\n\n## In Progress\n- [ ] minishell: pipes #project 📅 Fri ⏱ 47m\n\t- [x] Split on |\n\t- [ ] fork + dup2\n\n## Done\n- [x] ft_printf %p #project ⏱ 38m\n";
 
     #[test]
     fn tasks_round_trip_through_markdown() {
         let t = parse_tasks(SAMPLE);
         assert_eq!(t.len(), 3);
-        assert_eq!(t[0].title, "minishell: pipes");
-        assert_eq!(t[0].section, Section::Now);
-        assert_eq!(t[0].list.as_deref(), Some("project"));
-        assert_eq!(t[0].date, "Fri");
-        assert_eq!(t[0].spent, 47 * 60);
-        assert_eq!(t[0].steps.len(), 2);
-        assert_eq!(t[0].next_step(), Some(1));
+        assert_eq!(t[0].section, Section::Next);
+        assert_eq!(t[1].title, "minishell: pipes");
+        assert_eq!(t[1].section, Section::Now);
+        assert_eq!(t[1].list.as_deref(), Some("project"));
+        assert_eq!(t[1].date, "Fri");
+        assert_eq!(t[1].spent, 47 * 60);
+        assert_eq!(t[1].steps.len(), 2);
+        assert_eq!(t[1].next_step(), Some(1));
         assert_eq!(t[2].section, Section::Done);
         assert_eq!(format_tasks(&t), SAMPLE);
     }
@@ -769,12 +770,12 @@ mod tests {
 # Tasks
 <!-- lists: reading, side-project -->
 
-## Now
+## To Do
+
+## In Progress
 - [ ] Write lexer #project 📅 Fri ⏱ 30m
 \t- [x] Token enum
 \t- [ ] Quotes
-
-## Next
 
 ## Done
 

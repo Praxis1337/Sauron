@@ -11,7 +11,7 @@
 
 use super::super::{widgets::*, El};
 use super::{
-    cards::{badge, card, chip, ring, serif},
+    cards::{badge, card, chip, serif},
     grid::{caps, tile_style, TileLook},
     share_card::single_line,
 };
@@ -22,11 +22,11 @@ use crate::{
 };
 use iced::{
     alignment,
-    widget::{button, column, container, row, slider, Column, Row, Space, Stack},
+    widget::{button, column, container, row, slider, Column, Row, Space},
     Alignment, Color, Length,
 };
 use sauron::{
-    eye_comfort::{format_countdown, EyeTint},
+    eye_comfort::EyeTint,
     logtime::DayStatus,
     vault::{self, Mode},
 };
@@ -679,22 +679,6 @@ impl App {
 
     // ---------------------------------------------------------------- Eyes
 
-    /// The ring's words and how full it is.
-    fn eyes_ring(&self, k: Colors) -> (f32, Color, String, &'static str) {
-        let ec = &self.c.eye_comfort;
-        let timer = &self.eyes.timer;
-        if ec.reminder_enabled {
-            (
-                1. - timer.progress(),
-                rgb(0xe8c27a),
-                format_countdown(timer.remaining_secs()),
-                "to a break",
-            )
-        } else {
-            (0., k.tertiary, "Off".into(), "breaks off")
-        }
-    }
-
     /// The warmth colours, as small round buttons.
     fn tint_swatches<'a>(&self, k: Colors, size: f32, editing: bool) -> El<'a> {
         let ec = &self.c.eye_comfort;
@@ -733,72 +717,114 @@ impl App {
         .into()
     }
 
-    fn eyes_big_ring<'a>(&self, k: Colors, size: f32, stroke: f32, text_size: f32) -> El<'a> {
-        let (frac, color, words, sub) = self.eyes_ring(k);
-        Stack::new()
-            .push(ring(frac, color, k, size, stroke))
-            .push(
-                container(
-                    column![serif(words, text_size, k.text), label(sub, 11, k.tertiary)]
-                        .spacing(2)
-                        .align_x(Alignment::Center),
-                )
-                .width(size)
-                .height(size)
-                .align_x(alignment::Horizontal::Center)
-                .align_y(alignment::Vertical::Center),
-            )
-            .into()
-    }
-
-    /// Eyes Tall: a big ring, the screen coat, warmth, and a snooze.
+    /// Eyes Tall: break countdown header, Screen coat group, and Breaks group.
     pub(super) fn eyes_tall(&self, k: Colors, look: TileLook) -> El<'_> {
         let ec = &self.c.eye_comfort;
-        let on = ec.reminder_enabled || ec.dim_enabled;
-        let (text, msg) = if ec.reminder_enabled {
-            ("Snooze 5 min", Msg::EyePostpone(5))
+        let idle = !look.editing;
+        let mins = self.eyes.timer.remaining_secs().div_ceil(60);
+        let break_line = if ec.reminder_enabled {
+            format!("Break in {mins} min")
         } else {
-            ("Turn breaks on", Msg::EyeReminderToggle(true))
+            "Breaks off".to_string()
         };
+        let coat_switch: El<'_> = if idle {
+            switch(
+                k,
+                ec.dim_enabled,
+                14,
+                self.flip("eye_dim"),
+                Msg::EyeDimToggle,
+            )
+        } else {
+            label(if ec.dim_enabled { "On" } else { "Off" }, 11, k.tertiary).into()
+        };
+        let breaks_switch: El<'_> = if idle {
+            switch(
+                k,
+                ec.reminder_enabled,
+                14,
+                self.flip("eye_reminder"),
+                Msg::EyeReminderToggle,
+            )
+        } else {
+            label(
+                if ec.reminder_enabled { "On" } else { "Off" },
+                11,
+                k.tertiary,
+            )
+            .into()
+        };
+        let mut intervals = Row::new().spacing(2);
+        for m in sauron::eye_comfort::INTERVAL_OPTIONS {
+            let on = ec.interval_mins == m;
+            intervals = intervals.push(
+                button(
+                    container(label(
+                        format!("{m}m"),
+                        11,
+                        if on { k.text } else { k.secondary },
+                    ))
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 0])
+                .on_press_maybe((idle && ec.reminder_enabled).then_some(Msg::EyeInterval(m)))
+                .style(button_paint(k, if on { Btn::Push } else { Btn::Plain })),
+            );
+        }
         card(
             k,
             false,
             look,
-            [14, 16],
+            [14, 14],
             column![
-                row![
-                    caps("Eyes", rgb(0xe8c27a)),
-                    fill_w(),
-                    label(if on { "On" } else { "Off" }, 11, k.tertiary)
-                ]
-                .align_y(Alignment::Center),
-                container(self.eyes_big_ring(k, 108., 8., 24.))
-                    .width(Length::Fill)
-                    .align_x(alignment::Horizontal::Center),
-                row![
-                    label("Screen coat", 12, k.secondary),
-                    fill_w(),
-                    label(
-                        if ec.dim_enabled {
-                            format!("{}%", ec.dim_level)
-                        } else {
-                            "Off".into()
-                        },
-                        12,
-                        k.secondary
-                    ),
-                ],
-                self.coat_slider(look.editing),
-                self.tint_swatches(k, 16., look.editing),
-                Space::new().height(Length::Fill),
-                btn(k, Btn::Push, None, text, (!look.editing).then_some(msg)).width(Length::Fill),
+                caps("Eyes Comfort", rgb(0xe8c27a)),
+                serif(break_line, 20., k.text),
+                group(
+                    k,
+                    column![
+                        row![
+                            strong("Screen coat", 12, k.text),
+                            fill_w(),
+                            label(
+                                if ec.dim_enabled {
+                                    format!("{}%", ec.dim_level)
+                                } else {
+                                    "Off".into()
+                                },
+                                11,
+                                k.secondary
+                            ),
+                            coat_switch,
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                        self.coat_slider(look.editing),
+                        container(self.tint_swatches(k, 14., look.editing))
+                            .width(Length::Fill)
+                            .align_x(alignment::Horizontal::Center),
+                    ]
+                    .spacing(8)
+                    .into()
+                ),
+                group(
+                    k,
+                    column![
+                        row![strong("Breaks", 12, k.text), fill_w(), breaks_switch]
+                            .align_y(Alignment::Center),
+                        container(intervals).padding(2).style(fill(k.track, 8.)),
+                    ]
+                    .spacing(6)
+                    .into()
+                ),
             ]
-            .spacing(8)
+            .spacing(10)
             .height(Length::Fill),
         )
     }
 
-    /// Eyes Large: the ring with break buttons, and every control.
+    /// Eyes Large: full-width break status, screen coat, warmth, and break interval.
     pub(super) fn eyes_large(&self, k: Colors, look: TileLook) -> El<'_> {
         let ec = &self.c.eye_comfort;
         let idle = !look.editing;
@@ -822,7 +848,7 @@ impl App {
                     .align_x(alignment::Horizontal::Center),
                 )
                 .width(Length::Fill)
-                .padding([4, 0])
+                .padding([5, 0])
                 .on_press_maybe((idle && ec.reminder_enabled).then_some(Msg::EyeInterval(m)))
                 .style(button_paint(k, if on { Btn::Push } else { Btn::Plain })),
             );
@@ -849,92 +875,72 @@ impl App {
         } else {
             Space::new().into()
         };
-        let left = column![
-            caps("Eyes Comfort", rgb(0xe8c27a)),
-            container(self.eyes_big_ring(k, 124., 9., 28.))
-                .width(Length::Fill)
-                .align_x(alignment::Horizontal::Center),
-            container(label(
-                format!("Every {} min", ec.interval_mins),
-                11,
-                k.tertiary
-            ))
-            .width(Length::Fill)
-            .align_x(alignment::Horizontal::Center),
-            Space::new().height(Length::Fill),
-            row![
-                btn(
+        container(
+            column![
+                row![
+                    caps("Eyes Comfort", rgb(0xe8c27a)),
+                    fill_w(),
+                    label(
+                        if ec.reminder_enabled {
+                            format!("Every {} min", ec.interval_mins)
+                        } else {
+                            "Off".into()
+                        },
+                        11,
+                        k.tertiary
+                    ),
+                ]
+                .align_y(Alignment::Center),
+                serif(title, 24., k.text),
+                group(
                     k,
-                    Btn::Push,
-                    None,
-                    "Break now",
-                    (idle && ec.reminder_enabled).then_some(Msg::EyeTakeBreakNow)
-                )
-                .padding([6, 8]),
-                btn(
-                    k,
-                    Btn::Push,
-                    None,
-                    "+5 min",
-                    (idle && ec.reminder_enabled).then_some(Msg::EyePostpone(5))
-                )
-                .padding([6, 8]),
-            ]
-            .spacing(6),
-        ]
-        .spacing(8)
-        .width(150)
-        .height(Length::Fill);
-        let right = column![
-            serif(title, 22., k.text),
-            group(
-                k,
-                column![
-                    row![
-                        strong("Screen coat", 12, k.text),
-                        fill_w(),
-                        label(
-                            if ec.dim_enabled {
-                                format!("{}%", ec.dim_level)
-                            } else {
-                                "Off".into()
-                            },
-                            11,
-                            k.secondary
-                        ),
-                        coat_switch,
+                    column![
+                        row![
+                            strong("Screen coat", 12, k.text),
+                            fill_w(),
+                            label(
+                                if ec.dim_enabled {
+                                    format!("{}%", ec.dim_level)
+                                } else {
+                                    "Off".into()
+                                },
+                                11,
+                                k.secondary
+                            ),
+                            coat_switch,
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                        self.coat_slider(look.editing),
+                        row![
+                            label("Warmth", 11, k.tertiary),
+                            fill_w(),
+                            self.tint_swatches(k, 16., look.editing)
+                        ]
+                        .align_y(Alignment::Center),
                     ]
                     .spacing(8)
-                    .align_y(Alignment::Center),
-                    self.coat_slider(look.editing),
-                    row![
-                        label("Warmth", 11, k.tertiary),
-                        fill_w(),
-                        self.tint_swatches(k, 14., look.editing)
+                    .into()
+                ),
+                group(
+                    k,
+                    column![
+                        row![strong("Breaks every", 12, k.text), fill_w(), breaks_switch]
+                            .align_y(Alignment::Center),
+                        container(intervals).padding(2).style(fill(k.track, 8.)),
                     ]
-                    .align_y(Alignment::Center),
-                ]
-                .spacing(6)
-                .into()
-            ),
-            group(
-                k,
-                column![
-                    row![strong("Breaks every", 12, k.text), fill_w(), breaks_switch]
-                        .align_y(Alignment::Center),
-                    container(intervals).padding(2).style(fill(k.track, 8.)),
-                ]
-                .spacing(6)
-                .into()
-            ),
-        ]
-        .spacing(10)
-        .width(Length::Fill);
-        container(row![left, right].spacing(16).height(Length::Fill))
+                    .spacing(8)
+                    .into()
+                ),
+            ]
+            .spacing(10)
             .width(Length::Fill)
-            .height(Length::Fill)
-            .padding([16, 18])
-            .style(tile_style(k, false, look, 16.))
-            .into()
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding([16, 18])
+        .style(tile_style(k, false, look, 16.))
+        .into()
     }
 }

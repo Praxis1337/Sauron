@@ -111,7 +111,7 @@ impl App {
                     },
                     7.
                 ),
-                caps("Now", if t.running { color } else { k.secondary }),
+                caps("In Progress", if t.running { color } else { k.secondary }),
                 label(extra, 11, k.tertiary).wrapping(text::Wrapping::None),
             ]
             .spacing(6)

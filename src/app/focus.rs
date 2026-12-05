@@ -271,9 +271,14 @@ pub struct TaskDraft {
     pub id: u64,
     pub title: String,
     pub list: Option<String>,
+    /// Whether the inline "+ New" list input is open.
+    pub adding_list: bool,
     /// Typing a new `#tag` list inside the editor.
     pub new_list: String,
     pub date: String,
+    /// Displayed month in the task due-date calendar.
+    pub cal_year: i32,
+    pub cal_month: u32,
     pub steps: Vec<(String, bool)>,
     pub new_step: String,
     /// Delete was pressed once: press again within 4 s to delete.
@@ -283,12 +288,18 @@ pub struct TaskDraft {
 
 impl TaskDraft {
     pub fn from_task(t: &Task) -> Self {
+        use chrono::Datelike;
+        let base = chrono::NaiveDate::parse_from_str(t.date.trim(), "%Y-%m-%d")
+            .unwrap_or_else(|_| chrono::Local::now().date_naive());
         Self {
             id: t.id,
             title: t.title.clone(),
             list: t.list.clone(),
+            adding_list: false,
             new_list: String::new(),
             date: t.date.clone(),
+            cal_year: base.year(),
+            cal_month: base.month(),
             steps: t.steps.clone(),
             new_step: String::new(),
             delete_armed: None,
@@ -331,6 +342,8 @@ pub struct FocusUi {
     /// When each task last moved between sections, so it slides in.
     pub moved: HashMap<u64, Instant>,
     pub new_task: String,
+    /// Task card currently showing an inline title input right on the board.
+    pub inline_editing: Option<u64>,
     /// A task card being pressed or carried.
     pub drag: Option<TaskDrag>,
     /// The selected task, shown in the inspector's Task tab.
@@ -393,6 +406,7 @@ impl Default for FocusUi {
             next_id: 0,
             moved: HashMap::new(),
             new_task: String::new(),
+            inline_editing: None,
             drag: None,
             task_editor: None,
             clear_done_armed: None,

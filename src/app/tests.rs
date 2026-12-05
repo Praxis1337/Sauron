@@ -2756,7 +2756,7 @@ fn home_moving_a_widget_pushes_others_and_stays_on_screen() {
     use sauron::home_layout::Widget;
     let (mut app, home) = home_app("move");
     let _ = app.update(Msg::HomeCustomize(true));
-    let _ = app.update(Msg::HomePress(Widget::Session));
+    let _ = app.update(Msg::HomePress(Widget::Focus));
     let _ = app.update(Msg::HomeMove(iced::Point::new(500., 300.)));
     // Far past the top-left corner: it stops at the edge.
     let _ = app.update(Msg::HomeMove(iced::Point::new(-2000., -2000.)));
@@ -2769,7 +2769,7 @@ fn home_moving_a_widget_pushes_others_and_stays_on_screen() {
     }
     let _ = app.update(Msg::HomeRelease);
     let l = app.c.ui.home.as_ref().unwrap();
-    let s = l.get(Widget::Session).unwrap();
+    let s = l.get(Widget::Focus).unwrap();
     assert_eq!((s.col, s.row), (0, 0));
     let lt = l.get(Widget::LogTime).unwrap();
     assert_ne!((lt.col, lt.row), (0, 0));
@@ -2817,7 +2817,7 @@ fn home_pulling_an_edge_snaps_to_shapes_and_stops_at_the_limit() {
             .shape,
         Shape::Large
     );
-    assert_eq!(app.c.ui.home.as_ref().unwrap().items.len(), 6);
+    assert_eq!(app.c.ui.home.as_ref().unwrap().items.len(), 5);
     // No room left for a large Vault: refused, it stays square.
     let _ = app.update(Msg::HomeShape(Widget::Vault, Shape::Large));
     assert_eq!(
@@ -2881,7 +2881,7 @@ fn home_widgets_stay_where_dropped_and_tidy_closes_gaps() {
     let _ = app.update(Msg::HomeTidy);
     let t = app.c.ui.home.clone().unwrap();
     let v = t.get(Widget::Vault).unwrap();
-    assert_eq!((v.col, v.row), (0, 2));
+    assert_eq!((v.col, v.row), (2, 1));
     std::fs::remove_dir_all(home).unwrap();
 }
 

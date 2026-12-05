@@ -156,7 +156,7 @@ impl App {
     fn home_open(w: Widget) -> Msg {
         match w {
             Widget::LogTime => Msg::Tab(Tab::LogTime),
-            Widget::Session => Msg::Status(None),
+            Widget::Session => Msg::Tab(Tab::Monitor),
             Widget::Vault => Msg::Tab(Tab::Vault),
             Widget::Share => Msg::Tab(Tab::Share),
             Widget::Eyes => Msg::Tab(Tab::Eyes),

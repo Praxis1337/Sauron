@@ -20,24 +20,19 @@ impl App {
         let mut nav = Column::new().spacing(2);
         for (tab, glyph, name) in [
             (Tab::Home, Icon::Desktop, "Home"),
-            (Tab::Monitor, Icon::Radar, "Monitor"),
             (Tab::LogTime, Icon::Activity, "Log time"),
             (Tab::Focus, Icon::Play, "Focus"),
             (Tab::Vault, Icon::Lock, "Vault"),
             (Tab::Share, Icon::Download, "Share"),
-            (Tab::Eyes, Icon::Eye, "Eyes"),
             (Tab::Settings, Icon::Settings, "Settings"),
         ] {
             let on = self.tab == tab;
             if self.compact() {
-                // Icons only; a dot marks unseen alerts.
+                // Icons only; a dot marks pending Share offers.
                 let mut glyph_row =
                     row![icon(glyph, 17).color(if on { k.text } else { k.secondary })]
                         .spacing(3)
                         .align_y(Alignment::Start);
-                if tab == Tab::Monitor && self.unseen > 0 {
-                    glyph_row = glyph_row.push(dot(k.accent, 6.));
-                }
                 if tab == Tab::Share && self.share.pending_offers() > 0 {
                     glyph_row = glyph_row.push(dot(k.accent, 6.));
                 }
@@ -64,13 +59,6 @@ impl App {
             ]
             .spacing(10)
             .align_y(Alignment::Center);
-            if tab == Tab::Monitor && self.unseen > 0 {
-                item = item.push(
-                    container(strong(self.unseen.min(99), 10, Color::WHITE))
-                        .padding([1, 6])
-                        .style(fill(k.accent, 999.)),
-                );
-            }
             if tab == Tab::Share && self.share.pending_offers() > 0 {
                 item = item.push(
                     container(strong(
