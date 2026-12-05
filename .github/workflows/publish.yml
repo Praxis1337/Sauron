@@ -1,7 +1,8 @@
 name: Build and publish
-# main publishes Beta releases to GitHub Releases (and to Cloudflare R2 while
-# BRIDGE_TO_R2 is "true" so existing R2 installs auto-update onto GitHub
-# Releases). Both main and dev run here so github.run_number is one counter.
+# main publishes Beta releases, dev publishes Dev builds. The app updates from
+# Cloudflare R2; every build also goes to GitHub Releases, ready for when the
+# app switches over. Both main and dev run here so github.run_number is one
+# counter.
 on:
   push:
     branches: [main, dev]
@@ -13,16 +14,21 @@ concurrency:
   cancel-in-progress: false
 env:
   CARGO_TERM_COLOR: always
-  # One-time bridge from Cloudflare R2 to GitHub Releases: while "true", CI
-  # also uploads builds to R2 so copies installed before 0.6.9-beta (which
-  # still check R2) auto-update onto GitHub Releases. Set to "false" in the
-  # next release to stop using R2 completely.
+  # Uploads builds to Cloudflare R2, where the app checks for updates (every
+  # copy except 0.6.9-beta, build 66, which read GitHub). Keep this "true"
+  # until the app's updater (src/updates.rs) reads GitHub Releases.
   BRIDGE_TO_R2: "true"
   # Pre-channel bridge on R2 (only used when BRIDGE_TO_R2 is "true"): while
   # "true", stable releases also go out under the old names (latest.txt,
   # RELEASE.v3/v2/RELEASE, beaucold-/screenguard- downloads, a beaucold-meta
   # header) so copies from before channels update to them.
   LEGACY_UPDATES: "true"
+  # Bridge for 0.6.9-beta (build 66), the one version that updates from
+  # GitHub and reads RELEASE.v4 (+ .sig) from build-<N>: while "true", each
+  # build-<N> release also carries them. Its copies move back to R2 with their
+  # next update, so set this to "false" once they have had time to update;
+  # build-<N> then holds only the app archive.
+  BUILD_RECORDS_BRIDGE: "true"
 jobs:
   # Code must be formatted with cargo fmt before it can be released. This
   # needs no compiling and finishes in seconds; it runs beside the build,
@@ -226,6 +232,7 @@ jobs:
           fi
       - name: Prepare release notes and banner
         env:
+          GH_TOKEN: ${{ github.token }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
@@ -241,7 +248,9 @@ jobs:
           : > "$cleaned"
           if [[ "$CHANNEL" == dev ]]; then
             previous=""
-            if [[ "$BRIDGE_TO_R2" == true ]] && [[ -n "${R2_BUCKET:-}" ]] && [[ -n "${R2_ENDPOINT:-}" ]] \
+            if gh release download channel-dev -p dev.txt -O "$RUNNER_TEMP/dev.txt" >/dev/null 2>&1; then
+              previous=$(cut -d' ' -f2 "$RUNNER_TEMP/dev.txt")
+            elif [[ "$BRIDGE_TO_R2" == true ]] && [[ -n "${R2_BUCKET:-}" ]] && [[ -n "${R2_ENDPOINT:-}" ]] \
               && aws s3 cp "s3://${R2_BUCKET}/channels/dev.txt" "$RUNNER_TEMP/dev.txt" --endpoint-url "$R2_ENDPOINT" >/dev/null 2>&1; then
               previous=$(cut -d' ' -f2 "$RUNNER_TEMP/dev.txt")
             fi
@@ -356,8 +365,7 @@ jobs:
             od -An -v -tx1 "$RUNNER_TEMP/sig.bin" | tr -d ' \n' > "dist/$name.sig"
             test "$(wc -c < "dist/$name.sig")" -eq 128
           done
-      - name: Publish GitHub Release (Beta)
-        if: github.ref == 'refs/heads/main'
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -366,85 +374,142 @@ jobs:
           version="$VERSION"
           title="Sauron $version (build $GITHUB_RUN_NUMBER)"
           downloads="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag"
-          previous=$(git tag --merged "$GITHUB_SHA" --list 'build-[0-9]*' --sort=-version:refname | awk -F- -v build="$GITHUB_RUN_NUMBER" '$2 ~ /^[0-9]+$/ && $2+0 < build+0 {print; exit}')
-          if [[ -n "$previous" ]]; then
-            range=("$previous..$GITHUB_SHA"); since="since $previous"
-          else
-            range=(--max-count=20 "$GITHUB_SHA"); since="(latest commits)"
+          # The checksum is printed in the notes, not uploaded as a file.
+          archive_sha256=$(sha256sum dist/sauron-linux-x86_64.tar.gz | cut -d' ' -f1)
+          old_dev_build=""
+          if [[ "$CHANNEL" == dev ]] && gh release download channel-dev -p dev.txt -O "$RUNNER_TEMP/old-dev.txt" >/dev/null 2>&1; then
+            old_dev_build=$(cut -d' ' -f1 "$RUNNER_TEMP/old-dev.txt")
           fi
           notes="$RUNNER_TEMP/release-notes.md"
-          {
-            if [[ -f release/notes.txt ]]; then
-              curated=$(sed 's/\r$//' release/notes.txt | grep -v '^[[:space:]]*$' | grep -v '^[[:space:]]*#' || true)
-              if [[ -n "$curated" ]]; then
-                echo "## What's new"
-                echo
+          if [[ "$CHANNEL" == dev ]]; then
+            {
+              echo "## Dev build $GITHUB_RUN_NUMBER (\`${GITHUB_SHA:0:7}\`)"
+              echo
+              if [[ -f dist/notes.txt ]]; then
                 while IFS= read -r line; do
-                  line="${line#- }"
-                  line="${line#\* }"
-                  line="${line#• }"
-                  echo "- $line"
-                done <<< "$curated"
+                  [[ -n "$line" ]] && echo "- $line"
+                done < dist/notes.txt
                 echo
               fi
-            fi
-            echo "## Changes $since"
-            echo
-            if [[ -n "$previous" && $(git rev-parse "$previous^{commit}") == "$GITHUB_SHA" ]]; then
-              echo 'Rebuilt the same source as the previous release.'
+              echo "[Download Sauron for Linux x86_64]($downloads/sauron-linux-x86_64.tar.gz)"
               echo
+              echo "SHA-256: \`$archive_sha256\`"
+            } > "$notes"
+          else
+            previous=$(git tag --merged "$GITHUB_SHA" --list 'build-[0-9]*' --sort=-version:refname | awk -F- -v build="$GITHUB_RUN_NUMBER" '$2 ~ /^[0-9]+$/ && $2+0 < build+0 {print; exit}')
+            if [[ -n "$previous" ]]; then
+              range=("$previous..$GITHUB_SHA"); since="since $previous"
             else
-              git log --no-merges --format='%H' "${range[@]}" | while read -r sha; do
-                echo "### $(git log -1 --format='%s' "$sha")"
-                echo "[\`${sha:0:7}\`](https://github.com/$GITHUB_REPOSITORY/commit/$sha)"
-                echo
-                body=$(git log -1 --format='%b' "$sha" | grep -viE '^(co-authored-by|signed-off-by):' || true)
-                if [[ -n "${body//[[:space:]]/}" ]]; then
-                  printf '%s\n\n' "$body"
+              range=(--max-count=20 "$GITHUB_SHA"); since="(latest commits)"
+            fi
+            {
+              for b in release/banner.png release/banner.jpg release/banner.jpeg release/banner.webp; do
+                if [[ -f "$b" ]]; then
+                  echo "![Sauron $version](https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/$b)"
+                  echo
+                  break
                 fi
               done
-            fi
-            echo "[Download Sauron for Linux x86_64]($downloads/sauron-linux-x86_64.tar.gz) · [SHA-256 checksum]($downloads/sauron-linux-x86_64.tar.gz.sha256) · [Signed release record]($downloads/RELEASE.v4) · [Signature]($downloads/RELEASE.v4.sig)"
-          } > "$notes"
-          assets=(
-            dist/sauron-linux-x86_64.tar.gz
-            dist/sauron-linux-x86_64.tar.gz.sha256
-            dist/RELEASE.v4
-            dist/RELEASE.v4.sig
-            dist/META.v1
-            dist/META.v1.sig
-          )
-          if [[ -f dist/notes.txt ]]; then assets+=(dist/notes.txt); fi
-          for b in dist/banner.png dist/banner.jpg dist/banner.webp; do
-            if [[ -f "$b" ]]; then assets+=("$b"); break; fi
-          done
+              if [[ -f release/notes.txt ]]; then
+                curated=$(sed 's/\r$//' release/notes.txt | grep -v '^[[:space:]]*$' | grep -v '^[[:space:]]*#' || true)
+                if [[ -n "$curated" ]]; then
+                  echo "## What's new"
+                  echo
+                  while IFS= read -r line; do
+                    line="${line#- }"
+                    line="${line#\* }"
+                    line="${line#• }"
+                    echo "- $line"
+                  done <<< "$curated"
+                  echo
+                fi
+              fi
+              echo "## Changes $since"
+              echo
+              if [[ -n "$previous" && $(git rev-parse "$previous^{commit}") == "$GITHUB_SHA" ]]; then
+                echo 'Rebuilt the same source as the previous release.'
+                echo
+              else
+                git log --no-merges --format='%H' "${range[@]}" | while read -r sha; do
+                  echo "### $(git log -1 --format='%s' "$sha")"
+                  echo "[\`${sha:0:7}\`](https://github.com/$GITHUB_REPOSITORY/commit/$sha)"
+                  echo
+                  body=$(git log -1 --format='%b' "$sha" | grep -viE '^(co-authored-by|signed-off-by):' || true)
+                  if [[ -n "${body//[[:space:]]/}" ]]; then
+                    printf '%s\n\n' "$body"
+                  fi
+                done
+              fi
+              echo "[Download Sauron for Linux x86_64]($downloads/sauron-linux-x86_64.tar.gz)"
+              echo
+              echo "SHA-256: \`$archive_sha256\`"
+            } > "$notes"
+          fi
+          # The build-* release holds only the app. The checksum and banner are
+          # in its notes; the signed records the updater reads live on the
+          # rolling channel-* release. While BUILD_RECORDS_BRIDGE is "true",
+          # RELEASE.v4 (+ .sig) also go here, because copies up to 0.6.9-beta
+          # (build 66) read them from build-<N>.
+          assets=(dist/sauron-linux-x86_64.tar.gz)
+          if [[ "$BUILD_RECORDS_BRIDGE" == true ]]; then
+            assets+=(dist/RELEASE.v4 dist/RELEASE.v4.sig)
+          fi
           prerelease=false
-          if [[ "$version" == *-* ]]; then prerelease=true; fi
+          if [[ "$CHANNEL" == dev || "$version" == *-* ]]; then prerelease=true; fi
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release edit "$tag" --title "$title" --notes-file "$notes" --prerelease="$prerelease"
             gh release upload "$tag" "${assets[@]}" --clobber
           else
             gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" --title "$title" --notes-file "$notes" --prerelease="$prerelease"
           fi
-          # Update the rolling Beta channel pointer only after the build assets
-          # are in place, so updaters never see a half-published release.
-          printf '%s %s %s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$VERSION" > "$RUNNER_TEMP/stable.txt"
-          channel_tag="channel-stable"
-          channel_title="Beta channel (latest download)"
-          channel_notes="Rolling pointer and latest Linux x86_64 archive for Sauron's Beta channel (build $GITHUB_RUN_NUMBER, $version)."
+          # Update the rolling channel pointer & signed updater metadata only
+          # after the build archive is in place, so updaters never see a
+          # half-published release.
+          pointer_file="$RUNNER_TEMP/${CHANNEL}.txt"
+          printf '%s %s %s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$VERSION" > "$pointer_file"
+          channel_tag="channel-${CHANNEL}"
+          if [[ "$CHANNEL" == dev ]]; then
+            channel_title="Dev channel (latest download)"
+            channel_notes="Rolling pointer and latest Linux x86_64 archive for Sauron's Dev channel (build $GITHUB_RUN_NUMBER, $version). SHA-256: \`$archive_sha256\`"
+          else
+            channel_title="Beta channel (latest download)"
+            channel_notes="Rolling pointer and latest Linux x86_64 archive for Sauron's Beta channel (build $GITHUB_RUN_NUMBER, $version). SHA-256: \`$archive_sha256\`"
+          fi
           channel_assets=(
-            "$RUNNER_TEMP/stable.txt"
             dist/sauron-linux-x86_64.tar.gz
-            dist/sauron-linux-x86_64.tar.gz.sha256
+            dist/RELEASE.v4
+            dist/RELEASE.v4.sig
+            dist/META.v1
+            dist/META.v1.sig
           )
+          if [[ -f dist/notes.txt ]]; then channel_assets+=(dist/notes.txt); fi
+          for b in dist/banner.png dist/banner.jpg dist/banner.webp; do
+            if [[ -f "$b" ]]; then channel_assets+=("$b"); break; fi
+          done
+          # The pointer goes last: updaters follow it, and it must never name a
+          # build whose signed records are not uploaded yet.
+          channel_assets+=("$pointer_file")
           if gh release view "$channel_tag" >/dev/null 2>&1; then
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$channel_tag" -f sha="$GITHUB_SHA" -F force=true >/dev/null 2>&1 || true
             gh release edit "$channel_tag" --title "$channel_title" --notes "$channel_notes" --prerelease
             gh release upload "$channel_tag" "${channel_assets[@]}" --clobber
+            # The checksum file used to be uploaded here; drop the stale copy.
+            gh release delete-asset "$channel_tag" sauron-linux-x86_64.tar.gz.sha256 --yes >/dev/null 2>&1 || true
           else
             gh release create "$channel_tag" "${channel_assets[@]}" --target "$GITHUB_SHA" --title "$channel_title" --notes "$channel_notes" --prerelease
           fi
-      - name: Upload release to R2 (bridge)
+          # Keep GitHub Releases tidy: delete the previous dev build-* release
+          # once channel-dev points to the new build (unless Beta also uses it).
+          if [[ "$CHANNEL" == dev && "$old_dev_build" =~ ^[0-9]+$ && "$old_dev_build" != "$GITHUB_RUN_NUMBER" ]]; then
+            stable_build=""
+            if gh release download channel-stable -p stable.txt -O "$RUNNER_TEMP/cur-stable.txt" >/dev/null 2>&1; then
+              stable_build=$(cut -d' ' -f1 "$RUNNER_TEMP/cur-stable.txt")
+            fi
+            if [[ "$old_dev_build" != "$stable_build" ]]; then
+              gh release delete "build-$old_dev_build" --cleanup-tag --yes >/dev/null 2>&1 || true
+            fi
+          fi
+      - name: Upload release to R2 (where the app updates from)
         if: ${{ env.BRIDGE_TO_R2 == 'true' }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}

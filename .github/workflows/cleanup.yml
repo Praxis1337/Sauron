@@ -53,14 +53,16 @@ jobs:
         run: |
           set -euo pipefail
           keep=()
-          # Always keep the commit currently named by GitHub Releases' channel-stable pointer.
-          if gh release download channel-stable -p stable.txt -O gh-stable.txt >/dev/null 2>&1; then
-            sha=$(cut -d' ' -f2 gh-stable.txt)
-            if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "Keeping $sha (GitHub channel-stable: $(cat gh-stable.txt))"
-              keep+=("$sha")
+          # Always keep the commits currently named by GitHub Releases' channel pointers.
+          for ch in stable dev; do
+            if gh release download "channel-$ch" -p "$ch.txt" -O "gh-$ch.txt" >/dev/null 2>&1; then
+              sha=$(cut -d' ' -f2 "gh-$ch.txt")
+              if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "Keeping $sha (GitHub channel-$ch: $(cat "gh-$ch.txt"))"
+                keep+=("$sha")
+              fi
             fi
-          fi
+          done
           if [[ -n "${R2_ENDPOINT:-}" && -n "${R2_BUCKET:-}" && -n "${AWS_ACCESS_KEY_ID:-}" ]]; then
             r2() { aws "$@" --endpoint-url "$R2_ENDPOINT"; }
             pointer() {

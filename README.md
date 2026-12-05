@@ -34,10 +34,10 @@ Open **Eyes** (or use the quick dimming slider on **Home**) to soften screen gla
 
 ## Run Sauron
 
-On a Linux x86_64 post, download `sauron-linux-x86_64.tar.gz` and its matching `.sha256` file into the same directory. Run the following there to check the download, extract it, and start Sauron as your own user. [GitHub releases](https://github.com/Praxis-13/Sauron/releases)
+On a Linux x86_64 post, download `sauron-linux-x86_64.tar.gz` from the [GitHub releases](https://github.com/Praxis-13/Sauron/releases) page. Its SHA-256 checksum is printed in the release notes: put it in place of `<checksum>` and run the following in the same directory to check the download, extract it, and start Sauron as your own user.
 
 ```bash
-sha256sum -c sauron-linux-x86_64.tar.gz.sha256 &&
+echo "<checksum>  sauron-linux-x86_64.tar.gz" | sha256sum -c &&
   tar -xzf sauron-linux-x86_64.tar.gz &&
   ./sauron
 ```
