@@ -6,18 +6,21 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
-/// Sauron's public R2 mirror host for face models and gocryptfs (with automatic
-/// SHA-256-verified fallback to upstream origins).
+/// Sauron's public download host (Cloudflare R2): updates, and mirrored face
+/// models and gocryptfs (with SHA-256-verified fallback to upstream origins).
 pub const HOST: &str = "https://pub-1f3576770af447e9a331ae414103bab0.r2.dev";
-/// GitHub Releases download base for Sauron's signed updates.
-pub const RELEASES_BASE: &str = "https://github.com/Praxis-13/Sauron/releases/download";
 /// The release download and the program inside it.
 ///
-/// Sauron follows a release channel on GitHub Releases: the rolling
-/// `channel-stable` release holds `stable.txt` (`<build> <commit> <version>`),
-/// naming the newest build tag `build-<build>`, which holds the archive and
-/// signed `RELEASE.v4` / `META.v1` records. Every download is verified against
-/// the baked-in Ed25519 public key and SHA-256 before anything is shown or run.
+/// Sauron updates from R2: `channels/stable.txt` (built from `main`) or
+/// `channels/dev.txt` (built from `dev`) holds `<build> <commit> <version>`,
+/// naming the newest build, whose folder `builds/<commit>/` holds the archive
+/// and the signed `RELEASE.v4` / `META.v1` records. Every download is verified
+/// against the baked-in Ed25519 public key and SHA-256 before anything is shown
+/// or run.
+///
+/// CI also publishes every build to GitHub Releases in a layout ready for a
+/// later switch: `channel-<name>` holds `<name>.txt` and the signed records,
+/// and `build-<build>` the archive. The app does not read it yet.
 const ARCHIVE: &str = "sauron-linux-x86_64.tar.gz";
 const MEMBER: &str = "sauron";
 type Result<T> = std::result::Result<T, String>;
@@ -96,12 +99,12 @@ fn parse(text: &str, channel: Channel) -> Result<Release> {
     })
 }
 fn channel_url(channel: Channel) -> String {
-    let name = channel.name();
-    format!("{RELEASES_BASE}/channel-{name}/{name}.txt")
+    format!("{HOST}/channels/{}.txt", channel.name())
 }
 
-fn build_base(build: u64) -> String {
-    format!("{RELEASES_BASE}/build-{build}")
+/// The R2 folder holding one build's archive and signed records.
+fn build_base(release: &Release) -> String {
+    format!("{HOST}/builds/{}", release.commit)
 }
 
 fn fetch(url: &str, mut output: File, limit: u64) -> Result<()> {
@@ -264,7 +267,7 @@ fn parse_signed(text: &str) -> Result<Signed> {
 
 /// Fetch and verify the signed record for the release the channel points at.
 fn signed_release(key: &str, release: &Release, temp: &Work) -> Result<Signed> {
-    let base = build_base(release.build);
+    let base = build_base(release);
     let (record, signature) = (temp.0.join(RECORD), temp.0.join(SIGNATURE));
     fetch(&format!("{base}/{RECORD}"), file(&record)?, 4096)
         .map_err(|e| format!("This release is not signed, so it cannot be installed. {e}"))?;
@@ -387,7 +390,7 @@ pub fn parse_notes(text: &str) -> Vec<String> {
 /// Best-effort fetch of signed release notes and banner. Missing or invalid
 /// metadata never blocks a verified update, and unsigned content is ignored.
 fn fetch_meta(key: &str, release: &mut Release, temp: &Work) {
-    let base = build_base(release.build);
+    let base = build_base(release);
     let (record, signature) = (temp.0.join(META_RECORD), temp.0.join(META_SIGNATURE));
     let Ok(record_file) = file(&record) else {
         return;
@@ -491,7 +494,7 @@ fn verified_archive(release: &Release, temp: &Work) -> Result<PathBuf> {
     let signed = signed_release(update_key()?, release, temp)?;
     let archive = temp.0.join(ARCHIVE);
     fetch(
-        &format!("{}/{ARCHIVE}", build_base(release.build)),
+        &format!("{}/{ARCHIVE}", build_base(release)),
         file(&archive)?,
         268435456,
     )?;
@@ -944,19 +947,19 @@ mod tests {
     }
 
     #[test]
-    fn github_release_urls_match_publish_layout() {
+    fn update_urls_match_the_r2_publish_layout() {
+        let host = "https://pub-1f3576770af447e9a331ae414103bab0.r2.dev";
         assert_eq!(
             channel_url(Channel::Stable),
-            "https://github.com/Praxis-13/Sauron/releases/download/channel-stable/stable.txt"
+            format!("{host}/channels/stable.txt")
         );
         assert_eq!(
             channel_url(Channel::Dev),
-            "https://github.com/Praxis-13/Sauron/releases/download/channel-dev/dev.txt"
+            format!("{host}/channels/dev.txt")
         );
-        assert_eq!(
-            build_base(142),
-            "https://github.com/Praxis-13/Sauron/releases/download/build-142"
-        );
+        let sha = "a".repeat(40);
+        let release = parse(&format!("142 {sha} 0.7.0"), Channel::Stable).unwrap();
+        assert_eq!(build_base(&release), format!("{host}/builds/{sha}"));
     }
 
     #[test]
