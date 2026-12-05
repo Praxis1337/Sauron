@@ -307,16 +307,27 @@ pub(super) fn switch<'a>(
     let knob = h - 4.;
     // 0 is off, 1 is on.
     let pos = if on { t } else { 1. - t };
-    let track = crate::theme::mix(k.track, k.accent, pos);
+    let off_track = if k.dark { rgb(0x464440) } else { k.track };
+    let track = crate::theme::mix(off_track, k.accent, pos);
+    let edge = crate::theme::mix(
+        alpha(k.text, if k.dark { 0.24 } else { 0.20 }),
+        k.accent,
+        pos,
+    );
+    let knob_color = crate::theme::mix(
+        if k.dark { rgb(0xd4d0ca) } else { Color::WHITE },
+        Color::WHITE,
+        pos,
+    );
     let knob_view =
-        container(Space::new().width(knob).height(knob)).style(|_: &Theme| container::Style {
-            background: Some(Color::WHITE.into()),
+        container(Space::new().width(knob).height(knob)).style(move |_: &Theme| container::Style {
+            background: Some(knob_color.into()),
             border: iced::Border {
                 radius: 999.into(),
                 ..Default::default()
             },
             shadow: iced::Shadow {
-                color: Color::from_rgba(0., 0., 0., 0.25),
+                color: Color::from_rgba(0., 0., 0., 0.30),
                 offset: iced::Vector::new(0., 1.),
                 blur_radius: 3.,
             },
@@ -328,7 +339,7 @@ pub(super) fn switch<'a>(
             .width(w)
             .height(h)
             .padding(2)
-            .style(fill(track, h / 2.)),
+            .style(crate::theme::boxed(track, edge, 1., h / 2.)),
     )
     .padding(0)
     .on_press(f(!on))

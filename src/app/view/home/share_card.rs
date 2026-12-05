@@ -1,5 +1,6 @@
 //! Stationary, animated Cluster Share card shown on the Home page.
 
+use super::grid::caps;
 use super::share_canvas::{
     RailMode, ShareBadgeCanvas, ShareBadgeKind, ShareProgressRail, ShareTopBeam,
 };
@@ -14,17 +15,10 @@ use crate::{
 };
 use iced::{
     alignment,
-    widget::{button, canvas, column, container, row, Space, Stack},
+    widget::{button, canvas, column, container, row, Column, Row, Space, Stack},
     Alignment, Color, Length, Theme,
 };
-use sauron::{
-    cli::Tab,
-    share::{crypto::format_pin, format_bytes, TransferDirection, TransferState},
-};
-
-/// Fixed height shared by the three compact tool cards on Home so the Share
-/// box never shifts or resizes when transfers start, progress, or finish.
-pub(super) const HOME_TILE_HEIGHT: f32 = 160.0;
+use sauron::share::{crypto::format_pin, format_bytes, TransferDirection, TransferState};
 
 #[derive(Clone, Copy)]
 enum TileTone {
@@ -38,8 +32,9 @@ fn share_card_paint(
     k: Colors,
     tone: TileTone,
     t: f32,
-) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
-    move |_, status| {
+    look: super::grid::TileLook,
+) -> impl Fn(&Theme) -> container::Style + Copy {
+    move |_| {
         let base_bg = if k.dark { rgb(0x30302e) } else { Color::WHITE };
         let (edge, shadow) = match tone {
             TileTone::Normal => (
@@ -75,15 +70,15 @@ fn share_card_paint(
             }
         };
         let shade = if k.dark { Color::WHITE } else { Color::BLACK };
-        let bg = match status {
-            button::Status::Hovered | button::Status::Pressed => {
-                mix(base_bg, shade, if k.dark { 0.06 } else { 0.03 })
-            }
-            _ => base_bg,
+        let bg = if look.hovered {
+            mix(base_bg, shade, if k.dark { 0.06 } else { 0.03 })
+        } else {
+            base_bg
         };
-        button::Style {
+        let (edge, shadow) = look.edge_and_shadow(k, edge, shadow);
+        container::Style {
             background: Some(bg.into()),
-            text_color: k.text,
+            text_color: Some(k.text),
             border: iced::Border {
                 color: edge,
                 width: 1.0,
@@ -115,10 +110,19 @@ pub(super) fn single_line<'a>(s: impl ToString, size: u16, color: Color) -> El<'
 }
 
 impl App {
-    /// Stationary, animated Home card for Cluster Share (fixed 160px height
-    /// with live upload/download progress, radar listening state, incoming
-    /// offers, and completion checkmark inside the icon badge).
-    pub(super) fn home_share_card(&self, k: Colors, t: f32) -> El<'_> {
+    /// The animated Share widget: live upload/download progress, the radar
+    /// while listening, incoming offers, and a check inside the badge when
+    /// done. Square: badge on top, words below. Wide: a big badge beside
+    /// the words.
+    pub(super) fn home_share_card(
+        &self,
+        k: Colors,
+        t: f32,
+        shape: sauron::home_layout::Shape,
+        h: f32,
+        look: super::grid::TileLook,
+    ) -> El<'_> {
+        use sauron::home_layout::Shape;
         let vault_on = self.share_uses_vault();
         let vault_locked = self.share_vault_locked();
         let peer_count = self.share.peers.len();
@@ -383,22 +387,28 @@ impl App {
             secondary_color = k.tertiary;
         }
 
+        let badge_size = match shape {
+            Shape::Square | Shape::Tall => 40,
+            Shape::Wide => 64,
+            Shape::Large => 52,
+        };
         let badge = clean_canvas(
             canvas(ShareBadgeCanvas {
                 kind: badge_kind,
                 t,
                 k,
             })
-            .width(40)
-            .height(40),
+            .width(badge_size)
+            .height(badge_size),
         );
+        // The code shows while listening; in Customize it isn't a button,
+        // the whole widget is held.
+        let has_pin = clickable_pin;
+        let clickable_pin = clickable_pin && !look.editing;
 
-        let mut top_row = row![badge, fill_w()].align_y(Alignment::Center);
-        if let Some(chip) = top_chip {
-            top_row = top_row.push(chip);
-        }
-
-        let mut title_row = row![strong("Share", 14, k.text), fill_w()].align_y(Alignment::Center);
+        let mut title_row = row![strong("Share", 14, k.text)]
+            .spacing(8)
+            .align_y(Alignment::Center);
         if vault_on {
             let (tag_label, tag_color) = if vault_locked {
                 ("Locked", k.warning)
@@ -417,73 +427,35 @@ impl App {
 
         let status_row = row![
             dot(dot_color, 7.),
-            single_line(primary_line, 12, k.secondary)
+            single_line(primary_line.clone(), 12, k.secondary)
         ]
         .spacing(6)
         .align_y(Alignment::Center);
 
-        let rail_slot: El<'_> = match rail_mode {
-            Some(mode) => clean_canvas(
-                canvas(ShareProgressRail {
-                    mode,
-                    t,
-                    track: k.track,
-                })
-                .width(Length::Fill)
-                .height(4),
-            ),
-            None => Space::new().height(4).into(),
+        let rail = |height: f32| -> El<'_> {
+            match rail_mode {
+                Some(mode) => clean_canvas(
+                    canvas(ShareProgressRail {
+                        mode,
+                        t,
+                        track: k.track,
+                    })
+                    .width(Length::Fill)
+                    .height(height),
+                ),
+                None => Space::new().height(height).into(),
+            }
         };
 
-        let body = column![
-            top_row,
-            Space::new().height(Length::Fill),
-            column![
-                title_row,
-                status_row,
-                single_line(secondary_line, 11, secondary_color),
-            ]
-            .spacing(3),
-            Space::new().height(7),
-            rail_slot,
-        ]
-        .height(Length::Fill);
-
-        let card_btn = button(body)
-            .width(Length::Fill)
-            .height(HOME_TILE_HEIGHT)
-            .padding(16)
-            .on_press(Msg::Tab(Tab::Share))
-            .style(share_card_paint(k, card_tone, t));
-
-        if beam.is_none() && !clickable_pin {
-            return card_btn.into();
-        }
-
-        let mut layers = Stack::new().push(card_btn);
-
-        if let Some((beam_color, inbound)) = beam {
-            let beam_overlay = container(clean_canvas(
-                canvas(ShareTopBeam {
-                    color: beam_color,
-                    inbound,
-                    t,
-                })
-                .width(Length::Fill)
-                .height(2),
-            ))
-            .width(Length::Fill)
-            .padding(pad(0., 14., 0., 14.));
-            layers = layers.push(beam_overlay);
-        }
-
-        if clickable_pin {
-            let copied = self
-                .share
-                .pin_copied_at
-                .is_some_and(|at| at.elapsed().as_secs_f32() < 1.8);
+        // The code, as a button that copies it (or plain while customizing).
+        let copied = self
+            .share
+            .pin_copied_at
+            .is_some_and(|at| at.elapsed().as_secs_f32() < 1.8);
+        let pin_text = format_pin(&self.share.pin);
+        let pin_button = |size: f32| -> El<'_> {
             let pin_color = if copied { k.success } else { k.accent };
-            let pin_inner: El<'_> = if copied {
+            let inner: El<'_> = if copied {
                 row![
                     icon(Icon::Check, 10).color(k.success),
                     strong("Copied", 11, k.success),
@@ -492,29 +464,318 @@ impl App {
                 .align_y(Alignment::Center)
                 .into()
             } else {
-                mono(format_pin(&self.share.pin), k.accent).size(11).into()
+                mono(pin_text.clone(), k.accent).size(size).into()
             };
-            let pin_btn = button(container(pin_inner).padding([3, 9]).style(boxed(
+            let chip = container(inner).padding([3, 9]).style(boxed(
                 alpha(pin_color, if k.dark { 0.16 } else { 0.13 }),
                 alpha(pin_color, if k.dark { 0.40 } else { 0.34 }),
                 1.0,
                 999.0,
-            )))
-            .padding(0)
-            .on_press(Msg::ShareCopyPin)
-            .style(button_paint(k, Btn::Plain));
+            ));
+            if clickable_pin {
+                button(chip)
+                    .padding(0)
+                    .on_press(Msg::ShareCopyPin)
+                    .style(button_paint(k, Btn::Plain))
+                    .into()
+            } else {
+                chip.into()
+            }
+        };
 
-            let pin_overlay = container(
-                container(pin_btn)
-                    .height(40)
-                    .align_y(alignment::Vertical::Center),
+        // Nearby posts, receiving ones first.
+        let mut peers: Vec<&sauron::share::PeerInfo> = self.share.peers.iter().collect();
+        peers.sort_by_key(|p| (!p.receiving, p.host.clone()));
+        let peer_row = |p: &sauron::share::PeerInfo, boxed_row: bool| -> El<'_> {
+            let r = row![
+                dot(if p.receiving { k.success } else { k.tertiary }, 7.),
+                container(
+                    mono(truncate_tail(&p.host, 14), k.text)
+                        .size(12)
+                        .wrapping(iced::widget::text::Wrapping::None)
+                )
+                .width(Length::Fill)
+                .clip(true),
+                label(
+                    if p.receiving {
+                        "receiving"
+                    } else {
+                        "receive off"
+                    },
+                    11,
+                    k.tertiary
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if boxed_row {
+                container(r)
+                    .padding([5, 8])
+                    .style(boxed(
+                        if k.dark { rgb(0x2a2a28) } else { rgb(0xf3efe5) },
+                        Color::TRANSPARENT,
+                        0.,
+                        9.,
+                    ))
+                    .into()
+            } else {
+                r.into()
+            }
+        };
+
+        let body: El<'_> = match shape {
+            // Wide: the status shares the title's line, who's nearby fills
+            // the line under it (no empty space on top).
+            Shape::Wide => {
+                let mut head = row![title_row, dot(dot_color, 7.)]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                head = head.push(single_line(primary_line, 12, k.secondary));
+                if has_pin {
+                    head = head.push(pin_button(11.));
+                } else if let Some(chip) = top_chip {
+                    head = head.push(chip);
+                }
+                let mut nearby = Row::new().spacing(6).align_y(Alignment::Center);
+                for p in peers.iter().take(3) {
+                    nearby = nearby.push(
+                        container(
+                            row![
+                                dot(if p.receiving { k.success } else { k.tertiary }, 6.),
+                                mono(truncate_tail(&p.host, 10), k.secondary).size(10),
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([3, 8])
+                        .style(boxed(
+                            k.track,
+                            Color::TRANSPARENT,
+                            0.,
+                            999.,
+                        )),
+                    );
+                }
+                if peers.len() > 3 {
+                    nearby =
+                        nearby.push(label(format!("+{} more", peers.len() - 3), 11, k.tertiary));
+                }
+                let nearby: El<'_> = if peers.is_empty() {
+                    label("Nobody nearby yet", 11, k.tertiary).into()
+                } else {
+                    container(nearby).clip(true).into()
+                };
+                row![
+                    badge,
+                    column![
+                        head,
+                        nearby,
+                        single_line(secondary_line, 11, secondary_color),
+                        rail(4.),
+                    ]
+                    .spacing(6)
+                    .width(Length::Fill),
+                ]
+                .spacing(16)
+                .align_y(Alignment::Center)
+                .height(Length::Fill)
+                .into()
+            }
+            // Tall: the code in large type and who's nearby.
+            Shape::Tall => {
+                let short = match badge_kind {
+                    ShareBadgeKind::Sending => "Sending",
+                    ShareBadgeKind::Receiving => "Receiving",
+                    ShareBadgeKind::Listening => "Listening",
+                    ShareBadgeKind::Offer => "Offer waiting",
+                    ShareBadgeKind::Done { .. } => "Done",
+                    ShareBadgeKind::Nearby | ShareBadgeKind::Idle => "Receive off",
+                };
+                let code: El<'_> = if has_pin {
+                    column![label("Your code", 11, k.tertiary), pin_button(18.)]
+                        .spacing(4)
+                        .into()
+                } else {
+                    column![
+                        label("Your code", 11, k.tertiary),
+                        mono("— — —", k.tertiary).size(18),
+                    ]
+                    .spacing(4)
+                    .into()
+                };
+                let room = (((h - 230.) / 22.).floor() as usize).clamp(1, 8);
+                let mut list = Column::new().spacing(6);
+                for p in peers.iter().take(room) {
+                    list = list.push(peer_row(p, false));
+                }
+                if peers.is_empty() {
+                    list = list.push(label("Nobody nearby yet", 11, k.tertiary));
+                } else if peers.len() > room {
+                    list = list.push(label(
+                        format!("+{} more", peers.len() - room),
+                        11,
+                        k.tertiary,
+                    ));
+                }
+                column![
+                    row![
+                        badge,
+                        column![title_row, label(short, 11, k.tertiary)].spacing(2)
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                    Space::new().height(4),
+                    code,
+                    Space::new().height(4),
+                    caps("Nearby", k.secondary),
+                    list,
+                    Space::new().height(Length::Fill),
+                    rail(4.),
+                    single_line(secondary_line, 11, secondary_color),
+                ]
+                .spacing(6)
+                .height(Length::Fill)
+                .into()
+            }
+            // Large: who's nearby beside a place to drop files.
+            Shape::Large => {
+                let code: El<'_> = if has_pin {
+                    column![label("Your code", 11, k.tertiary), pin_button(14.)]
+                        .spacing(4)
+                        .align_x(Alignment::End)
+                        .into()
+                } else {
+                    Space::new().into()
+                };
+                let room = (((h - 150.) / 34.).floor() as usize).clamp(1, 8);
+                let mut list = Column::new().spacing(6);
+                list = list.push(caps("Nearby", k.secondary));
+                for p in peers.iter().take(room) {
+                    list = list.push(peer_row(p, true));
+                }
+                if peers.is_empty() {
+                    list = list.push(label("Nobody nearby yet", 11, k.tertiary));
+                } else if peers.len() > room {
+                    list = list.push(label(
+                        format!("+{} more", peers.len() - room),
+                        11,
+                        k.tertiary,
+                    ));
+                }
+                let hovering = self.share.drag_hover;
+                let drop: El<'_> = if let Some(tr) = self.share.active_transfer() {
+                    column![
+                        container(strong(truncate_tail(&tr.name, 22), 13, k.text)),
+                        label(secondary_line.clone(), 11, k.tertiary),
+                        container(rail(6.)).width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_x(Alignment::Center)
+                    .into()
+                } else {
+                    column![
+                        icon(Icon::Download, 20).color(if hovering {
+                            k.accent
+                        } else {
+                            k.secondary
+                        }),
+                        label(
+                            if hovering {
+                                "Let go to send it"
+                            } else {
+                                "Drop a file here to send"
+                            },
+                            12,
+                            if hovering { k.accent } else { k.secondary }
+                        ),
+                    ]
+                    .spacing(6)
+                    .align_x(Alignment::Center)
+                    .into()
+                };
+                let drop_edge = if hovering { k.accent } else { k.control_edge };
+                let drop_zone = container(drop)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .padding(12)
+                    .align_x(alignment::Horizontal::Center)
+                    .align_y(alignment::Vertical::Center)
+                    .style(boxed(
+                        if hovering {
+                            alpha(k.accent, 0.08)
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                        drop_edge,
+                        1.5,
+                        14.,
+                    ));
+                column![
+                    row![
+                        badge,
+                        column![title_row, status_row]
+                            .spacing(3)
+                            .width(Length::Fill),
+                        code,
+                    ]
+                    .spacing(14)
+                    .align_y(Alignment::Center),
+                    row![
+                        container(list).width(Length::Fill).clip(true),
+                        container(drop_zone).width(Length::Fill),
+                    ]
+                    .spacing(12)
+                    .height(Length::Fill),
+                ]
+                .spacing(12)
+                .height(Length::Fill)
+                .into()
+            }
+            Shape::Square => {
+                let mut top_row = row![badge, fill_w()].align_y(Alignment::Center);
+                if has_pin {
+                    top_row = top_row.push(pin_button(11.));
+                } else if let Some(chip) = top_chip {
+                    top_row = top_row.push(chip);
+                }
+                column![
+                    top_row,
+                    Space::new().height(Length::Fill),
+                    column![title_row, status_row].spacing(3),
+                    Space::new().height(7),
+                    rail(4.),
+                ]
+                .height(Length::Fill)
+                .into()
+            }
+        };
+
+        let card = container(body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(16)
+            .style(share_card_paint(k, card_tone, t, look));
+
+        let Some((beam_color, inbound)) = beam else {
+            return card.into();
+        };
+        Stack::new()
+            .push(card)
+            .push(
+                container(clean_canvas(
+                    canvas(ShareTopBeam {
+                        color: beam_color,
+                        inbound,
+                        t,
+                    })
+                    .width(Length::Fill)
+                    .height(2),
+                ))
+                .width(Length::Fill)
+                .padding(pad(0., 14., 0., 14.)),
             )
             .width(Length::Fill)
-            .padding(pad(16., 16., 0., 0.))
-            .align_x(alignment::Horizontal::Right);
-            layers = layers.push(pin_overlay);
-        }
-
-        layers.width(Length::Fill).height(HOME_TILE_HEIGHT).into()
+            .height(Length::Fill)
+            .into()
     }
 }

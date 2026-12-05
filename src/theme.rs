@@ -286,10 +286,16 @@ fn button_hovered(k: Colors, kind: Btn) -> button::Style {
     let shade = if k.dark { Color::WHITE } else { Color::BLACK };
     a.background = Some(
         match (kind, a.background) {
-            (Btn::Nav(false), _) => alpha(shade, if k.dark { 0.06 } else { 0.04 }),
+            (Btn::Nav(false), _) => alpha(shade, if k.dark { 0.05 } else { 0.04 }),
+            (Btn::Nav(true), Some(Background::Color(c))) => {
+                mix(c, shade, if k.dark { 0.02 } else { 0.015 })
+            }
+            (Btn::Primary, Some(Background::Color(c))) => {
+                mix(c, shade, if k.dark { 0.03 } else { 0.02 })
+            }
             (Btn::AddRow, _) => alpha(shade, 0.03),
             (Btn::Plain, _) => Color::TRANSPARENT,
-            (_, Some(Background::Color(c))) => mix(c, shade, if k.dark { 0.06 } else { 0.03 }),
+            (_, Some(Background::Color(c))) => mix(c, shade, if k.dark { 0.05 } else { 0.03 }),
             _ => Color::TRANSPARENT,
         }
         .into(),
@@ -333,7 +339,7 @@ pub fn entry_paint(k: Colors) -> impl Fn(&Theme, text_input::Status) -> text_inp
             border: Border {
                 color: k.field_edge,
                 width: 0.5,
-                radius: 10.into(),
+                radius: 6.into(),
             },
             icon: k.secondary,
             placeholder: k.tertiary,
@@ -341,8 +347,8 @@ pub fn entry_paint(k: Colors) -> impl Fn(&Theme, text_input::Status) -> text_inp
             selection: alpha(k.accent, 0.35),
         };
         if let text_input::Status::Focused { .. } = status {
-            a.border.color = alpha(k.accent, 0.8);
-            a.border.width = 2.;
+            a.border.color = alpha(k.accent, 0.65);
+            a.border.width = 1.5;
         }
         a
     }

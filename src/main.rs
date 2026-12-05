@@ -20,8 +20,8 @@ fn main() -> ExitCode {
     // Always report the process name as "sauron" in ps / top / System Monitor,
     // even when launched from a pre-rename `beaucold` or `screenguard` binary.
     // SAFETY: `PR_SET_NAME` reads a NUL-terminated string (at most 16 bytes
-    // including NUL); `b"sauron\0"` is a static NUL-terminated literal.
-    let name = b"sauron\0".as_ptr().cast::<libc::c_char>();
+    // including NUL); `c"sauron"` is a static NUL-terminated C string literal.
+    let name = c"sauron".as_ptr();
     unsafe { libc::prctl(libc::PR_SET_NAME, name, 0, 0, 0) };
     // Crashes are written to Sauron's folder, for the bug report.
     if let Ok(paths) = AppPaths::from_env() {
@@ -119,14 +119,25 @@ fn run_gui(initial_tab: Tab, foreground: bool) -> ExitCode {
         eprintln!("{note}");
         let _ = AuditLogger::new(paths.audit_log.clone()).log_event("FOLDER_MIGRATION", note);
     }
-    let config = match Config::load_with_fallback(&paths) {
-        Ok((c, warnings)) => {
+    let config = match Config::load_with_migration(&paths) {
+        Ok((c, warnings, channel_migrated)) => {
             if !warnings.is_empty() {
                 for w in &warnings {
                     eprintln!("Config warning: {w}");
                 }
                 let _ = AuditLogger::new(paths.audit_log.clone())
                     .log_event("CONFIG_WARNING", &warnings.join("; "));
+            }
+            if channel_migrated {
+                match c.save_atomic(&paths) {
+                    Ok(()) => {
+                        let _ = AuditLogger::new(paths.audit_log.clone()).log_event(
+                            "CHANNEL_MIGRATION",
+                            "Moved update channel from dev to beta after update",
+                        );
+                    }
+                    Err(e) => eprintln!("Warning: couldn't save migrated update channel: {e}"),
+                }
             }
             c
         }

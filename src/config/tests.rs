@@ -81,21 +81,41 @@ fn update_channel_migrates_to_stable_and_preserves_later_opt_ins() {
         Config::load(&paths).unwrap().update_channel,
         Channel::Stable
     );
+    let (default_cfg, _, default_migrated) = Config::load_with_migration(&paths).unwrap();
+    assert_eq!(default_cfg.update_channel, Channel::Stable);
+    assert!(!default_migrated);
     fs::create_dir_all(&paths.config_dir).unwrap();
-    for version in ["", "settings_version=1", "settings_version=2"] {
+    for version in [
+        "",
+        "settings_version=1",
+        "settings_version=2",
+        "settings_version=3",
+    ] {
+        // Older Stable settings do not report a dev -> beta migration.
+        let stable_old = format!("[Settings]\nupdate_channel=stable\n{version}\ntheme=light\n");
+        fs::write(&paths.settings_file, stable_old).unwrap();
+        let (stable_cfg, _, stable_migrated) = Config::load_with_migration(&paths).unwrap();
+        assert_eq!(stable_cfg.update_channel, Channel::Stable);
+        assert!(!stable_migrated);
+
+        // Older Dev settings migrate to Stable (Beta) and report the migration.
         let old = format!("[Settings]\nupdate_channel=dev\n{version}\ntheme=light\n");
         fs::write(&paths.settings_file, old).unwrap();
-        let (mut cfg, _) = Config::load_with_fallback(&paths).unwrap();
+        let (mut cfg, _, migrated) = Config::load_with_migration(&paths).unwrap();
         assert_eq!(cfg.update_channel, Channel::Stable);
+        assert!(migrated);
         assert_eq!(cfg.theme, ThemeMode::Light);
         cfg.save_atomic(&paths).unwrap();
-        assert_eq!(
-            Config::load(&paths).unwrap().update_channel,
-            Channel::Stable
-        );
+        let (reloaded, _, migrated_again) = Config::load_with_migration(&paths).unwrap();
+        assert_eq!(reloaded.update_channel, Channel::Stable);
+        assert!(!migrated_again);
+
+        // Explicitly choosing Dev after upgrading is preserved under settings_version=4.
         cfg.update_channel = Channel::Dev;
         cfg.save_atomic(&paths).unwrap();
-        assert_eq!(Config::load(&paths).unwrap().update_channel, Channel::Dev);
+        let (opted_in, _, migrated_opt_in) = Config::load_with_migration(&paths).unwrap();
+        assert_eq!(opted_in.update_channel, Channel::Dev);
+        assert!(!migrated_opt_in);
     }
 }
 
@@ -266,7 +286,7 @@ fn unit_share_settings_default_and_roundtrip() {
     // Invalid relative path is rejected in strict mode and falls back in lenient mode.
     let bad = b"[Settings]\nshare_save_dir=relative/path\n";
     assert!(Config::parse_ini_bytes(bad).is_err());
-    let (lenient_cfg, warnings) = Config::parse_ini_bytes_inner(bad, true).unwrap();
+    let (lenient_cfg, warnings, _) = Config::parse_ini_bytes_inner(bad, true).unwrap();
     assert_eq!(lenient_cfg.share_save_dir, None);
     assert!(!warnings.is_empty());
 }
@@ -313,7 +333,7 @@ fn unit_week_start_defaults_monday_and_roundtrips() {
 
     let invalid = b"[Settings]\nweek_start=funday\n";
     assert!(Config::parse_ini_bytes(invalid).is_err());
-    let (lenient, warnings) = Config::parse_ini_bytes_inner(invalid, true).unwrap();
+    let (lenient, warnings, _) = Config::parse_ini_bytes_inner(invalid, true).unwrap();
     assert_eq!(lenient.week_start, 0);
     assert!(!warnings.is_empty());
 }
@@ -354,7 +374,7 @@ fn unit_ignore_rules_cidr_matching_and_roundtrip() {
 
     let bad = b"[Settings]\nignore_rule=not-an-ip School\n";
     assert!(Config::parse_ini_bytes(bad).is_err());
-    let (lenient, warnings) = Config::parse_ini_bytes_inner(bad, true).unwrap();
+    let (lenient, warnings, _) = Config::parse_ini_bytes_inner(bad, true).unwrap();
     assert!(lenient.ignored_hosts.is_empty());
     assert!(!warnings.is_empty());
 }
@@ -413,4 +433,31 @@ fn unit_eye_comfort_settings_default_clamp_and_roundtrip() {
     assert_eq!(clamped.eye_comfort.dim_level, 100);
     assert_eq!(clamped.eye_comfort.tint_strength, 100);
     assert_eq!(clamped.eye_comfort.interval_mins, 40);
+}
+
+#[test]
+fn unit_focus_timer_lengths_default_clamp_and_roundtrip() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.focus_sprint_min, 25);
+    assert_eq!(cfg.focus_pomo_work_min, 25);
+    assert_eq!(cfg.focus_pomo_break_min, 5);
+
+    cfg.focus_sprint_min = 50;
+    cfg.focus_pomo_work_min = 40;
+    cfg.focus_pomo_break_min = 10;
+    let saved = cfg.serialize_ini_bytes().unwrap();
+    let loaded = Config::parse_ini_bytes(&saved).unwrap();
+    assert_eq!(loaded.focus_sprint_min, 50);
+    assert_eq!(loaded.focus_pomo_work_min, 40);
+    assert_eq!(loaded.focus_pomo_break_min, 10);
+
+    // Out-of-range values clamp cleanly.
+    let raw = b"[Settings]\nfocus_sprint_min=999\nfocus_pomo_work_min=0\nfocus_pomo_break_min=90\n";
+    let clamped = Config::parse_ini_bytes(raw).unwrap();
+    assert_eq!(clamped.focus_sprint_min, crate::focus::MAX_SPRINT_MIN);
+    assert_eq!(clamped.focus_pomo_work_min, crate::focus::MIN_POMO_WORK_MIN);
+    assert_eq!(
+        clamped.focus_pomo_break_min,
+        crate::focus::MAX_POMO_BREAK_MIN
+    );
 }

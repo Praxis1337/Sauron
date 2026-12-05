@@ -79,6 +79,15 @@ pub struct Config {
     pub update_channel: crate::updates::Channel,
     /// Custom folder where received Cluster Share files are saved (`None` uses default).
     pub share_save_dir: Option<PathBuf>,
+    /// Focus & Flow keeps its notes and tasks in this Obsidian vault (in
+    /// its `Sauron` folder); `None`: in Sauron's own data folder.
+    pub focus_vault: Option<PathBuf>,
+    /// Focus & Flow Sprint timer length in minutes (`1..=240`).
+    pub focus_sprint_min: u32,
+    /// Focus & Flow Pomodoro work round length in minutes (`1..=180`).
+    pub focus_pomo_work_min: u32,
+    /// Focus & Flow Pomodoro break length in minutes (`1..=60`).
+    pub focus_pomo_break_min: u32,
     /// Omit the student's login username from Cluster Share discovery beacons.
     pub share_hide_user: bool,
     /// Automatically accept incoming Cluster Share offers from peers already
@@ -99,7 +108,7 @@ pub struct Config {
 }
 
 /// The settings file format; see `parse_ini_bytes_inner` for what changed.
-const SETTINGS_VERSION: u32 = 3;
+const SETTINGS_VERSION: u32 = 4;
 
 impl Default for Config {
     fn default() -> Self {
@@ -130,6 +139,10 @@ impl Default for Config {
             favorite_added: false,
             update_channel: crate::updates::Channel::Stable,
             share_save_dir: None,
+            focus_vault: None,
+            focus_sprint_min: crate::focus::DEFAULT_SPRINT_MIN,
+            focus_pomo_work_min: crate::focus::DEFAULT_POMO_WORK_MIN,
+            focus_pomo_break_min: crate::focus::DEFAULT_POMO_BREAK_MIN,
             share_hide_user: false,
             share_auto_accept: false,
             share_encrypt_vault: false,
@@ -246,9 +259,16 @@ impl Config {
     }
 
     pub fn load_with_fallback(paths: &AppPaths) -> Result<(Self, Vec<String>), ConfigError> {
+        let (cfg, warnings, _) = Self::load_with_migration(paths)?;
+        Ok((cfg, warnings))
+    }
+
+    /// Loads settings with fallback and reports whether an older `dev`
+    /// update-channel preference was migrated back to Beta (`Channel::Stable`).
+    pub fn load_with_migration(paths: &AppPaths) -> Result<(Self, Vec<String>, bool), ConfigError> {
         match read_ini_bytes(paths)? {
             Some(raw) => Self::parse_ini_bytes_inner(&raw, true),
-            None => Ok((Self::default(), Vec::new())),
+            None => Ok((Self::default(), Vec::new(), false)),
         }
     }
 
@@ -330,13 +350,13 @@ impl Config {
     }
 
     fn parse_ini_bytes(raw: &[u8]) -> Result<Self, ConfigError> {
-        Self::parse_ini_bytes_inner(raw, false).map(|(cfg, _)| cfg)
+        Self::parse_ini_bytes_inner(raw, false).map(|(cfg, _, _)| cfg)
     }
 
     fn parse_ini_bytes_inner(
         raw: &[u8],
         lenient: bool,
-    ) -> Result<(Self, Vec<String>), ConfigError> {
+    ) -> Result<(Self, Vec<String>, bool), ConfigError> {
         let content = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw);
 
         let mut warnings = Vec::new();
@@ -367,6 +387,10 @@ impl Config {
         let mut parsed_favorite_added: Option<bool> = None;
         let mut parsed_update_channel: Option<crate::updates::Channel> = None;
         let mut parsed_share_save_dir: Option<PathBuf> = None;
+        let mut parsed_focus_vault: Option<PathBuf> = None;
+        let mut parsed_focus_sprint_min: Option<u32> = None;
+        let mut parsed_focus_pomo_work_min: Option<u32> = None;
+        let mut parsed_focus_pomo_break_min: Option<u32> = None;
         let mut parsed_share_hide_user: Option<bool> = None;
         let mut parsed_share_auto_accept: Option<bool> = None;
         let mut parsed_share_encrypt_vault: Option<bool> = None;
@@ -374,6 +398,7 @@ impl Config {
         let mut parsed_logtime_setup_seen: Option<bool> = None;
         let mut parsed_window_width: Option<u32> = None;
         let mut parsed_window_height: Option<u32> = None;
+        let mut parsed_home_layout: Option<crate::home_layout::Layout> = None;
         let mut parsed_eye_dim_enabled: Option<bool> = None;
         let mut parsed_eye_dim_level: Option<u8> = None;
         let mut parsed_eye_tint: Option<crate::eye_comfort::EyeTint> = None;
@@ -615,6 +640,44 @@ impl Config {
                         }
                     }
                 }
+                "focus_vault" => {
+                    let v = trim_ascii_bytes(val_bytes);
+                    if !v.is_empty() {
+                        match std::str::from_utf8(v)
+                            .ok()
+                            .filter(|v| Self::valid_abs_path(v).is_ok())
+                        {
+                            Some(v) => parsed_focus_vault = Some(PathBuf::from(v)),
+                            None => warnings.push(format!(
+                                "line {line_num}: invalid focus_vault; keeping Focus notes in Sauron"
+                            )),
+                        }
+                    }
+                }
+                "focus_sprint_min" => {
+                    if let Some(v) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(|s| s.parse::<u32>().ok())
+                    {
+                        parsed_focus_sprint_min = Some(crate::focus::clamp_sprint_min(v));
+                    }
+                }
+                "focus_pomo_work_min" => {
+                    if let Some(v) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(|s| s.parse::<u32>().ok())
+                    {
+                        parsed_focus_pomo_work_min = Some(crate::focus::clamp_pomo_work_min(v));
+                    }
+                }
+                "focus_pomo_break_min" => {
+                    if let Some(v) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(|s| s.parse::<u32>().ok())
+                    {
+                        parsed_focus_pomo_break_min = Some(crate::focus::clamp_pomo_break_min(v));
+                    }
+                }
                 "share_hide_user" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_share_hide_user = Some(v),
                     Err(err) if lenient => {
@@ -696,6 +759,19 @@ impl Config {
                             line: line_num,
                             message: "invalid window_height".into(),
                         });
+                    }
+                }
+                "home_layout" => {
+                    match std::str::from_utf8(val_bytes)
+                        .ok()
+                        .and_then(crate::home_layout::Layout::from_ini)
+                    {
+                        Some(l) => parsed_home_layout = Some(l),
+                        // A layout from a newer Sauron, or a typo: the default
+                        // Home is better than refusing the whole file.
+                        None => warnings.push(format!(
+                            "line {line_num}: invalid home_layout; using the default Home"
+                        )),
                     }
                 }
                 "eye_dim_enabled" => match parse_bool(val_bytes, line_num) {
@@ -860,10 +936,24 @@ impl Config {
         if let Some(v) = parsed_favorite_added {
             cfg.favorite_added = v;
         }
-        // Version 3 resets every previous channel preference to Stable.
+        // Version 4 resets every previous channel preference to Stable (Beta).
         // Later explicit choices are saved with the new settings version.
-        if let Some(v) = parsed_update_channel.filter(|_| settings_version >= 3) {
+        let channel_migrated =
+            settings_version < 4 && parsed_update_channel == Some(crate::updates::Channel::Dev);
+        if let Some(v) = parsed_update_channel.filter(|_| settings_version >= 4) {
             cfg.update_channel = v;
+        }
+        if let Some(v) = parsed_focus_vault {
+            cfg.focus_vault = Some(v);
+        }
+        if let Some(v) = parsed_focus_sprint_min {
+            cfg.focus_sprint_min = v;
+        }
+        if let Some(v) = parsed_focus_pomo_work_min {
+            cfg.focus_pomo_work_min = v;
+        }
+        if let Some(v) = parsed_focus_pomo_break_min {
+            cfg.focus_pomo_break_min = v;
         }
         if let Some(v) = parsed_share_save_dir {
             cfg.share_save_dir = Some(v);
@@ -888,6 +978,9 @@ impl Config {
         }
         if let Some(h) = parsed_window_height {
             cfg.ui.window_height = h;
+        }
+        if let Some(l) = parsed_home_layout {
+            cfg.ui.home = Some(l);
         }
         let (cw, ch) = cfg.ui.clamped_window_size();
         cfg.ui.window_width = cw as u32;
@@ -918,7 +1011,7 @@ impl Config {
             cfg.encrypt_dirs = dirs;
         }
         cfg.sync_preset_from_toggles();
-        Ok((cfg, warnings))
+        Ok((cfg, warnings, channel_migrated))
     }
 
     /// Single-line absolute path validation shared by config path fields.
@@ -1128,6 +1221,35 @@ impl Config {
                 })?;
             out.extend_from_slice(format!("share_save_dir={s}\n").as_bytes());
         }
+        if let Some(s) = self
+            .focus_vault
+            .as_ref()
+            .and_then(|v| v.to_str())
+            .filter(|v| Self::valid_abs_path(v).is_ok())
+        {
+            out.extend_from_slice(format!("focus_vault={s}\n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "focus_sprint_min={}\n",
+                crate::focus::clamp_sprint_min(self.focus_sprint_min)
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(
+            format!(
+                "focus_pomo_work_min={}\n",
+                crate::focus::clamp_pomo_work_min(self.focus_pomo_work_min)
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(
+            format!(
+                "focus_pomo_break_min={}\n",
+                crate::focus::clamp_pomo_break_min(self.focus_pomo_break_min)
+            )
+            .as_bytes(),
+        );
         out.extend_from_slice(format!("share_hide_user={}\n", self.share_hide_user).as_bytes());
         out.extend_from_slice(format!("share_auto_accept={}\n", self.share_auto_accept).as_bytes());
         out.extend_from_slice(
@@ -1142,6 +1264,9 @@ impl Config {
         let (win_w, win_h) = self.ui.clamped_window_size();
         out.extend_from_slice(format!("window_width={}\n", win_w as u32).as_bytes());
         out.extend_from_slice(format!("window_height={}\n", win_h as u32).as_bytes());
+        if let Some(home) = &self.ui.home {
+            out.extend_from_slice(format!("home_layout={}\n", home.to_ini()).as_bytes());
+        }
         out.extend_from_slice(
             format!("eye_dim_enabled={}\n", self.eye_comfort.dim_enabled).as_bytes(),
         );

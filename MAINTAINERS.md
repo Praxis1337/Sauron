@@ -133,14 +133,12 @@ banner <64-char sha256> banner.png
 
 ---
 
-## Update channels, the bridge and cleanup
+## Update channels, GitHub Releases, and the R2 bridge
 
-- **Two channels.** `main` publishes to `channels/stable.txt`, `dev` to `channels/dev.txt`. Each holds `<build> <commit> <version>` for the newest build, which `builds/<commit>/RELEASE.v4` describes and signs, *including its channel*: an updater refuses a record signed for another channel. Both branches run the same workflow, so `run_number` is one counter across both.
-- **Dev versions.** Dev builds report `<version>-dev.<build>`, e.g. `0.6.7-dev.42`, and show a DEV pill in Settings. Their "What's new" lists the commit subjects since the previous dev build.
-- **Channel defaults.** New installs and accounts upgrading from settings version 1 or 2 follow Stable, including those running a Dev build. Choosing Dev afterward saves the opt-in.
+- **GitHub Releases (Beta / `main`).** Every push to `main` publishes a signed GitHub Release tagged `build-<N>` containing `sauron-linux-x86_64.tar.gz`, its `.sha256`, `RELEASE.v4` (+ `.sig`), `META.v1` (+ `.sig`), and optional `notes.txt` and `banner.*`. After those assets are uploaded, CI updates the rolling `channel-stable` release with `stable.txt` (`<build> <commit> <version>`) and the latest archive for fixed first-install downloads.
+- **R2 bridge (`BRIDGE_TO_R2`).** Copies installed before `0.6.9-beta` still check Cloudflare R2. While `BRIDGE_TO_R2: "true"` at the top of `.github/workflows/publish.yml`, CI also mirrors builds to R2 so existing `0.6.8` (Beta and Dev) installs auto-update to `0.6.9-beta` and switch over to GitHub Releases. Set `BRIDGE_TO_R2: "false"` in the following release to drop R2 completely (you can then remove the `R2_*` secrets/variables).
+- **Channel defaults.** New installs and accounts upgrading from settings version 1–3 follow Stable (Beta), including those running a Dev build. Choosing Dev afterward saves the opt-in.
 - **Switching channels.** The updater offers the selected channel when its build number exceeds the installed build number. If the channel is behind, the installed copy waits for a higher build.
-- **First installs.** `channels/stable/sauron-linux-x86_64.tar.gz` and `channels/dev/sauron-linux-x86_64.tar.gz` (with `.sha256`) always hold each channel's newest download.
-- **Dev history.** `channels/dev-builds.txt` lists dev builds newest first; publishing keeps the newest 20 and deletes older dev builds unless a pointer names them.
 
 ### The bridge (0.6.7-beta)
 

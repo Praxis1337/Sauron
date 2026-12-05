@@ -6,7 +6,7 @@ use crate::{
     theme::Colors,
 };
 use iced::Task;
-use sauron::eye_comfort::{idle::IdleClock, overlay::OverlayHandle, BreakTimer, EyeComfortConfig};
+use sauron::eye_comfort::{overlay::OverlayHandle, BreakTimer, EyeComfortConfig};
 use std::time::Instant;
 
 pub struct EyesState {
@@ -15,8 +15,6 @@ pub struct EyesState {
     /// A break window (or the note before it) is open: never open a second
     /// one (postponing or turning reminders off while it's up doesn't close it).
     pub popup_open: bool,
-    /// Time since the last keyboard or mouse input.
-    pub idle: IdleClock,
 }
 
 impl EyesState {
@@ -27,7 +25,6 @@ impl EyesState {
             overlay,
             timer: BreakTimer::new(cfg.interval_mins, Instant::now()),
             popup_open: false,
-            idle: IdleClock::default(),
         }
     }
 }
@@ -47,18 +44,9 @@ impl App {
         let now = Instant::now();
         let enabled = self.c.eye_comfort.reminder_enabled;
         let locked = self.logtime.snap.currently_locked;
-        // 20 s away from the keyboard and mouse was a break already. Not
-        // during a call (camera or mic on): you're still looking at the screen.
-        if enabled && !locked {
-            let in_call = self.camera_in_use || self.microphone_in_use;
-            // (Tests never read this desk's real idle time.)
-            let idle = if in_call || cfg!(test) {
-                std::time::Duration::ZERO
-            } else {
-                self.eyes.idle.idle()
-            };
-            self.eyes.timer.note_idle(idle, now);
-        }
+        // Count down continuously regardless of active tab or keyboard/mouse
+        // pauses (reading/watching still strains eyes); only screen lock
+        // pauses and resets the break timer.
         let due = self.eyes.timer.advance(now, enabled, locked);
         if due {
             return self.launch_eye_break_popup();

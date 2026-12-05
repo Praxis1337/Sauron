@@ -419,9 +419,17 @@ impl App {
             }
             welcome::COMING_STEP => {
                 // What's coming next: a few ideas, and room for yours.
-                const TODAY: [&str; 5] = ["Monitor", "Vault", "Log time", "Share", "Eyes Comfort"];
+                const TODAY: [&str; 6] = [
+                    "Monitor",
+                    "Vault",
+                    "Log time",
+                    "Focus & Flow",
+                    "Share",
+                    "Eyes Comfort",
+                ];
                 // (name, stage, what it is, glyph, colour)
-                const IDEAS: [(&str, &str, &str, u8, (u8, u8, u8)); 3] = [
+                type Idea = (&'static str, &'static str, &'static str, u8, (u8, u8, u8));
+                const IDEAS: [Idea; 3] = [
                     (
                         "Team projects",
                         "EXPLORING",
@@ -1163,13 +1171,13 @@ impl canvas::Program<Msg> for IdeaGlyph {
                             iced::Size::new(3.5 * s, h * s),
                             (1.2 * s).into(),
                         ),
-                        pen.clone(),
+                        pen,
                     );
                 }
             }
             // A clock: the day, planned.
             1 => {
-                f.stroke(&Path::circle(at(11., 11.), 8. * s), pen.clone());
+                f.stroke(&Path::circle(at(11., 11.), 8. * s), pen);
                 f.stroke(
                     &Path::new(|b| {
                         b.move_to(at(11., 6.5));
@@ -1181,7 +1189,7 @@ impl canvas::Program<Msg> for IdeaGlyph {
             }
             // A target: today's hours.
             _ => {
-                f.stroke(&Path::circle(at(11., 11.), 8. * s), pen.clone());
+                f.stroke(&Path::circle(at(11., 11.), 8. * s), pen);
                 f.stroke(&Path::circle(at(11., 11.), 4.5 * s), pen);
                 f.fill(&Path::circle(at(11., 11.), 1.4 * s), self.color);
             }
