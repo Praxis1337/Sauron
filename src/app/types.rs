@@ -393,6 +393,22 @@ pub enum Msg {
     /// The note shown 30 seconds before a break closed.
     EyeWarningClosed(Result<crate::eye_popup::WarningChoice, String>),
     EyeShowInfo,
+    /// Linux top-bar extension (GNOME Shell): install, enable/disable, per-widget modes, and socket IPC.
+    PanelBarToggle(bool),
+    PanelExtRefresh,
+    PanelExtStatus(sauron::panel_ext::ExtensionStatus),
+    PanelExtInstall,
+    PanelExtToggle(bool),
+    PanelExtDone(Result<sauron::panel_ext::ExtensionStatus, String>),
+    PanelPos(sauron::panel_ext::PanelPos),
+    PanelShowLogTime(bool),
+    PanelLogTimeMode(sauron::panel_ext::LogTimeBarMode),
+    PanelShowTimer(bool),
+    PanelTimerMode(sauron::panel_ext::TimerBarMode),
+    PanelMoveWidget(sauron::panel_ext::PanelWidget, bool),
+    PanelDailyGoalDelta(i32),
+    PanelWeeklyGoalDelta(i32),
+    PanelRemote(sauron::instance::Request),
 }
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

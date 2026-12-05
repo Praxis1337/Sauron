@@ -6,6 +6,7 @@ mod home;
 mod logs;
 pub(super) mod logtime;
 mod monitoring;
+pub(super) mod panel;
 mod phone;
 pub(super) mod share;
 mod updates_settings;
@@ -126,6 +127,8 @@ impl App {
                 if !self.update_busy && !self.busy {
                     self.clear_pass_grace();
                     self.eyes.overlay.shutdown();
+                    sauron::panel_ext::stop_floating_bar(&mut self.panel_bar_child);
+                    sauron::panel_ext::remove_state();
                     if self.ui_dirty_at.take().is_some() {
                         self.save();
                     }
@@ -271,6 +274,21 @@ impl App {
             | Msg::EyeBreakClosed(..)
             | Msg::EyeWarningClosed(..)
             | Msg::EyeShowInfo => return self.handle_eyes(msg),
+            Msg::PanelBarToggle(..)
+            | Msg::PanelExtRefresh
+            | Msg::PanelExtStatus(..)
+            | Msg::PanelExtInstall
+            | Msg::PanelExtToggle(..)
+            | Msg::PanelExtDone(..)
+            | Msg::PanelPos(..)
+            | Msg::PanelShowLogTime(..)
+            | Msg::PanelLogTimeMode(..)
+            | Msg::PanelShowTimer(..)
+            | Msg::PanelTimerMode(..)
+            | Msg::PanelMoveWidget(..)
+            | Msg::PanelDailyGoalDelta(..)
+            | Msg::PanelWeeklyGoalDelta(..)
+            | Msg::PanelRemote(..) => return self.handle_panel(msg),
             Msg::Flow(m) => return self.handle_focus(m),
             Msg::HomeCustomize(..)
             | Msg::HomeHover(..)

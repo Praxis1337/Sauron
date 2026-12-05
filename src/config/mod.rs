@@ -104,6 +104,8 @@ pub struct Config {
     pub ui: UiPrefs,
     /// Eyes Comfort dimming coat, color tint, and 20-20-20 reminder settings.
     pub eye_comfort: crate::eye_comfort::EyeComfortConfig,
+    /// Linux top-bar extension (GNOME Shell) widget visibility, detail modes, and goals.
+    pub panel: crate::panel_ext::PanelPrefs,
     pub encrypt_dirs: Vec<PathBuf>,
 }
 
@@ -150,6 +152,7 @@ impl Default for Config {
             logtime_setup_seen: false,
             ui: UiPrefs::default(),
             eye_comfort: crate::eye_comfort::EyeComfortConfig::default(),
+            panel: crate::panel_ext::PanelPrefs::default(),
             encrypt_dirs: Vec::new(),
         }
     }
@@ -398,6 +401,7 @@ impl Config {
         let mut parsed_eye_tint_strength: Option<u8> = None;
         let mut parsed_eye_reminder_enabled: Option<bool> = None;
         let mut parsed_eye_interval_mins: Option<u16> = None;
+        let mut parsed_panel = crate::panel_ext::PanelPrefs::default();
         let mut parsed_vnc_log: Option<PathBuf> = None;
         let mut parsed_encrypt_dirs: Option<Vec<PathBuf>> = None;
 
@@ -810,6 +814,14 @@ impl Config {
                         parsed_eye_interval_mins = Some(crate::eye_comfort::normalize_interval(v));
                     }
                 }
+                k if k.starts_with("panel_") => {
+                    if let (Some(sub), Ok(v)) = (
+                        k.strip_prefix("panel_"),
+                        std::str::from_utf8(trim_ascii_bytes(val_bytes)),
+                    ) {
+                        parsed_panel.apply_kv(sub, v);
+                    }
+                }
                 "watch_processes" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_watch_processes = Some(v),
                     Err(err) if lenient => {
@@ -995,6 +1007,8 @@ impl Config {
             cfg.eye_comfort.interval_mins = v;
         }
         cfg.eye_comfort.normalize();
+        parsed_panel.normalize();
+        cfg.panel = parsed_panel;
         if let Some(v) = parsed_vnc_log {
             cfg.vnc_log = v;
         }
@@ -1287,6 +1301,31 @@ impl Config {
                 crate::eye_comfort::normalize_interval(self.eye_comfort.interval_mins)
             )
             .as_bytes(),
+        );
+        out.extend_from_slice(format!("panel_enabled={}\n", self.panel.enabled).as_bytes());
+        out.extend_from_slice(
+            format!("panel_position={}\n", self.panel.position.as_str()).as_bytes(),
+        );
+        out.extend_from_slice(format!("panel_order={}\n", self.panel.order_ini_str()).as_bytes());
+        out.extend_from_slice(
+            format!("panel_show_logtime={}\n", self.panel.show_logtime).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!("panel_logtime_mode={}\n", self.panel.logtime_mode.as_str()).as_bytes(),
+        );
+        out.extend_from_slice(format!("panel_show_timer={}\n", self.panel.show_timer).as_bytes());
+        out.extend_from_slice(
+            format!("panel_timer_mode={}\n", self.panel.timer_mode.as_str()).as_bytes(),
+        );
+        out.extend_from_slice(format!("panel_show_prayer={}\n", self.panel.show_prayer).as_bytes());
+        out.extend_from_slice(
+            format!("panel_prayer_mode={}\n", self.panel.prayer_mode.as_str()).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!("panel_daily_goal_mins={}\n", self.panel.daily_goal_mins).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!("panel_weekly_goal_mins={}\n", self.panel.weekly_goal_mins).as_bytes(),
         );
         let log = self
             .vnc_log

@@ -953,6 +953,7 @@ impl App {
                     ],
                 )
             }
+            4 => self.panel_ext_settings(k),
             _ => {
                 let mut rows = protection.into_iter();
                 let level = (&mut rows).take(1).collect();
@@ -1035,6 +1036,7 @@ impl App {
             (Icon::Shield, "Protection"),
             (Icon::Lock, "Encryption"),
             (Icon::Download, "Share"),
+            (Icon::Desktop, "Top bar"),
         ]
         .into_iter()
         .enumerate()
@@ -1070,7 +1072,7 @@ impl App {
         if self.settings_tabs() {
             // Narrow: the sections become tabs across the top.
             let mut tabs = Row::new().spacing(2);
-            for (i, name) in ["General", "Protection", "Encryption", "Share"]
+            for (i, name) in ["General", "Protection", "Encryption", "Share", "Top bar"]
                 .into_iter()
                 .enumerate()
             {
@@ -1123,5 +1125,357 @@ impl App {
         let panel =
             container(self.sheet_panel(k, self.settings(k))).padding(pad(slide, 0., 0., 0.));
         row![left, panel].spacing(18).height(Length::Fill).into()
+    }
+
+    /// Settings → Top bar: GNOME Shell extension install/enable, bar position,
+    /// per-widget visibility & detail mode, widget order, and daily/weekly goals.
+    fn panel_ext_settings(&self, k: Colors) -> (&'static str, Vec<(&'static str, Vec<El<'_>>)>) {
+        use sauron::panel_ext::{
+            ExtensionStatus, LogTimeBarMode, PanelPos, PanelWidget, TimerBarMode,
+        };
+        let p = &self.c.panel;
+        let st = self.panel_ext_status;
+        let busy = self.panel_ext_busy;
+
+        // 1. Standalone floating desktop bar (works even when GNOME extensions are policy-locked)
+        let bar_sub = if let Some(err) = &self.panel_ext_error {
+            format!("Could not start floating bar: {err}")
+        } else if p.enabled {
+            "Visible above windows across workspaces · drag the ⋮⋮ grip to move, left-click for controls, middle-click to toggle timer.".to_string()
+        } else {
+            "Compact always-on-top pill for Log time and Focus timer. Works on locked-down desktops without GNOME extensions.".to_string()
+        };
+
+        let pos_pills = {
+            let mut r = Row::new().spacing(6).align_y(Alignment::Center);
+            for pos in PanelPos::ALL {
+                let on = p.position == pos;
+                r = r.push(btn(
+                    k,
+                    if on { Btn::Primary } else { Btn::Push },
+                    None,
+                    pos.label(),
+                    Some(Msg::PanelPos(pos)),
+                ));
+            }
+            r.into()
+        };
+
+        let floating_bar_rows = vec![
+            setting(
+                k,
+                "Show floating bar",
+                Some(bar_sub),
+                switch(
+                    k,
+                    p.enabled,
+                    18,
+                    self.flip("panel_bar"),
+                    Msg::PanelBarToggle,
+                ),
+            ),
+            setting(
+                k,
+                "Top-bar position",
+                Some("Snaps the floating bar (or GNOME extension) to the top edge.".into()),
+                pos_pills,
+            ),
+        ];
+
+        // Optional GNOME Shell extension (for unrestricted personal desktops)
+        let status_sub = if self.panel_gnome_locked {
+            "Disabled by this system's dconf policy (enabled-extensions is locked). Use the floating bar above instead.".to_string()
+        } else if let Some(err) = &self.panel_ext_error {
+            format!("{} · {err}", st.label())
+        } else {
+            st.label().to_string()
+        };
+        let mut ext_btns = Row::new().spacing(6).align_y(Alignment::Center);
+        if !self.panel_gnome_locked {
+            match st {
+                ExtensionStatus::Unavailable => {}
+                ExtensionStatus::NotInstalled => {
+                    ext_btns = ext_btns.push(btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Download),
+                        if busy { "Installing…" } else { "Install" },
+                        (!busy).then_some(Msg::PanelExtInstall),
+                    ));
+                }
+                ExtensionStatus::NeedsReload => {
+                    ext_btns = ext_btns
+                        .push(btn(
+                            k,
+                            Btn::Push,
+                            Some(Icon::Refresh),
+                            "Check again",
+                            (!busy).then_some(Msg::PanelExtRefresh),
+                        ))
+                        .push(btn(
+                            k,
+                            Btn::Push,
+                            None,
+                            "Reinstall",
+                            (!busy).then_some(Msg::PanelExtInstall),
+                        ));
+                }
+                ExtensionStatus::Disabled => {
+                    ext_btns = ext_btns
+                        .push(btn(
+                            k,
+                            Btn::Push,
+                            Some(Icon::Play),
+                            if busy { "Enabling…" } else { "Enable" },
+                            (!busy).then_some(Msg::PanelExtToggle(true)),
+                        ))
+                        .push(btn(
+                            k,
+                            Btn::Push,
+                            None,
+                            "Update",
+                            (!busy).then_some(Msg::PanelExtInstall),
+                        ));
+                }
+                ExtensionStatus::Enabled => {
+                    ext_btns = ext_btns
+                        .push(btn(
+                            k,
+                            Btn::Push,
+                            Some(Icon::Pause),
+                            if busy { "Working…" } else { "Disable" },
+                            (!busy).then_some(Msg::PanelExtToggle(false)),
+                        ))
+                        .push(btn(
+                            k,
+                            Btn::Push,
+                            None,
+                            "Update",
+                            (!busy).then_some(Msg::PanelExtInstall),
+                        ));
+                }
+            }
+        }
+
+        let extension_rows = vec![setting(
+            k,
+            "GNOME Shell extension (optional)",
+            Some(status_sub),
+            if self.panel_gnome_locked {
+                label("Locked by system", 11, k.tertiary).into()
+            } else {
+                ext_btns.into()
+            },
+        )];
+
+        // 2. Active widgets, per-widget detail modes, and ordering
+        let order_controls = |widget: PanelWidget, idx: usize| -> El<'_> {
+            row![
+                btn(
+                    k,
+                    Btn::Push,
+                    None,
+                    "↑",
+                    (idx > 0).then_some(Msg::PanelMoveWidget(widget, true)),
+                ),
+                btn(
+                    k,
+                    Btn::Push,
+                    None,
+                    "↓",
+                    (idx + 1 < p.order.len()).then_some(Msg::PanelMoveWidget(widget, false)),
+                ),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        };
+
+        let mut widget_rows: Vec<El<'_>> = Vec::new();
+        for (idx, &widget) in p.order.iter().enumerate() {
+            match widget {
+                PanelWidget::LogTime => {
+                    let mut modes = Row::new().spacing(6).align_y(Alignment::Center);
+                    for mode in LogTimeBarMode::ALL {
+                        let on = p.logtime_mode == mode;
+                        modes = modes.push(btn(
+                            k,
+                            if on { Btn::Primary } else { Btn::Push },
+                            None,
+                            mode.label(),
+                            p.show_logtime.then_some(Msg::PanelLogTimeMode(mode)),
+                        ));
+                    }
+                    let preview = match p.logtime_mode {
+                        LogTimeBarMode::Minimal => "Minimal: today only (1h 09m)",
+                        LogTimeBarMode::Daily => "Daily: today + daily hours left (1h 09m · 5h 51m left)",
+                        LogTimeBarMode::Full => {
+                            "Full: today + daily left + weekly total (1h 09m · 5h 51m left · 25h 13m/wk)"
+                        }
+                    };
+                    widget_rows.push(setting(
+                        k,
+                        "Log time",
+                        Some(preview.into()),
+                        row![
+                            order_controls(widget, idx),
+                            switch(
+                                k,
+                                p.show_logtime,
+                                18,
+                                self.flip("panel_logtime"),
+                                Msg::PanelShowLogTime,
+                            ),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    ));
+                    if p.show_logtime {
+                        widget_rows.push(setting(
+                            k,
+                            "Log time detail mode",
+                            Some(
+                                "Choose how much Log time information appears in the top bar."
+                                    .into(),
+                            ),
+                            modes.into(),
+                        ));
+                    }
+                }
+                PanelWidget::Timer => {
+                    let mut modes = Row::new().spacing(6).align_y(Alignment::Center);
+                    for mode in TimerBarMode::ALL {
+                        let on = p.timer_mode == mode;
+                        modes = modes.push(btn(
+                            k,
+                            if on { Btn::Primary } else { Btn::Push },
+                            None,
+                            mode.label(),
+                            p.show_timer.then_some(Msg::PanelTimerMode(mode)),
+                        ));
+                    }
+                    let preview = match p.timer_mode {
+                        TimerBarMode::Clock => "Clock: play/pause icon and timer (▶ 24:45)",
+                        TimerBarMode::WithTask => {
+                            "With task: timer plus attached task title (▶ 24:45 · Fix parser…)"
+                        }
+                    };
+                    widget_rows.push(setting(
+                        k,
+                        "Focus timer",
+                        Some(preview.into()),
+                        row![
+                            order_controls(widget, idx),
+                            switch(
+                                k,
+                                p.show_timer,
+                                18,
+                                self.flip("panel_timer"),
+                                Msg::PanelShowTimer,
+                            ),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    ));
+                    if p.show_timer {
+                        widget_rows.push(setting(
+                            k,
+                            "Focus timer detail mode",
+                            Some("Middle-click the top bar to Start/Pause; left-click for full controls.".into()),
+                            modes.into(),
+                        ));
+                    }
+                }
+                PanelWidget::Prayer => {
+                    widget_rows.push(setting(
+                        k,
+                        "Prayer times",
+                        Some(
+                            "Coming soon: next prayer name and countdown will plug in here.".into(),
+                        ),
+                        label("Planned", 11, k.tertiary).into(),
+                    ));
+                }
+            }
+        }
+
+        // 3. Daily & weekly Log time goals
+        let fmt_goal = |mins: u32| -> String {
+            let h = mins / 60;
+            let m = mins % 60;
+            if m == 0 {
+                format!("{h}h")
+            } else {
+                format!("{h}h {m:02}m")
+            }
+        };
+        let goal_rows = vec![
+            setting(
+                k,
+                "Daily hours goal",
+                Some("Used to calculate how much time is left for your day in the top bar.".into()),
+                row![
+                    btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Minus),
+                        "",
+                        Some(Msg::PanelDailyGoalDelta(-30))
+                    ),
+                    container(strong(fmt_goal(p.daily_goal_mins), 13, k.text))
+                        .width(56)
+                        .align_x(alignment::Horizontal::Center),
+                    btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Plus),
+                        "",
+                        Some(Msg::PanelDailyGoalDelta(30))
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
+            ),
+            setting(
+                k,
+                "Weekly hours goal",
+                Some("Shown alongside your weekly total in the top-bar dropdown.".into()),
+                row![
+                    btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Minus),
+                        "",
+                        Some(Msg::PanelWeeklyGoalDelta(-60))
+                    ),
+                    container(strong(fmt_goal(p.weekly_goal_mins), 13, k.text))
+                        .width(56)
+                        .align_x(alignment::Horizontal::Center),
+                    btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Plus),
+                        "",
+                        Some(Msg::PanelWeeklyGoalDelta(60))
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
+            ),
+        ];
+
+        (
+            "Top bar",
+            vec![
+                ("Desktop floating bar", floating_bar_rows),
+                ("Widgets & detail modes", widget_rows),
+                ("Log time goals", goal_rows),
+                ("GNOME Shell extension", extension_rows),
+            ],
+        )
     }
 }

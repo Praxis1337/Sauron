@@ -293,6 +293,14 @@ pub struct App {
     logtime: update::logtime::LogTimeState,
     /// Eyes Comfort overlay handle and 20-20-20 break timer.
     eyes: update::eyes::EyesState,
+    /// GNOME Shell top-bar extension status and `panel.json` push cache.
+    panel_bar_child: Option<std::process::Child>,
+    panel_gnome_locked: bool,
+    panel_ext_status: sauron::panel_ext::ExtensionStatus,
+    panel_ext_busy: bool,
+    panel_ext_error: Option<String>,
+    panel_last_push: Option<Instant>,
+    panel_last_json: String,
     /// When the Discord invite link was last copied (for the brief "Copied" label).
     discord_copied_at: Option<Instant>,
 }
@@ -479,6 +487,13 @@ impl App {
             share,
             logtime,
             eyes,
+            panel_bar_child: None,
+            panel_gnome_locked: !cfg!(test) && sauron::panel_ext::gnome_extensions_locked(),
+            panel_ext_status: sauron::panel_ext::ExtensionStatus::NotInstalled,
+            panel_ext_busy: false,
+            panel_ext_error: None,
+            panel_last_push: None,
+            panel_last_json: String::new(),
             discord_copied_at: None,
         };
         // Repair deleted folders before anything shows the vault state.
@@ -556,10 +571,13 @@ impl App {
             Msg::ProfileSecured,
         );
         let browsers = app.refresh_browsers();
+        let panel_ext = app.refresh_panel_ext_status();
+        app.sync_panel_json(true);
+        app.sync_floating_bar();
         (
             app,
             Task::batch([
-                startup, check, remind, pending, gocryptfs, secure, preview, browsers,
+                startup, check, remind, pending, gocryptfs, secure, preview, browsers, panel_ext,
             ]),
         )
     }

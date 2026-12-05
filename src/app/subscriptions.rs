@@ -54,6 +54,7 @@ impl App {
                         Ok(Some(Request::Browser(id, args))) => {
                             Some((Msg::OpenBrowser(id, args), ()))
                         }
+                        Ok(Some(other)) => Some((Msg::PanelRemote(other), ())),
                         // Not listening: never produce anything.
                         _ => std::future::pending().await,
                     }

@@ -122,6 +122,16 @@ pub enum Request {
     /// Open this browser (by id) with these arguments, unlocking its
     /// profile first if it's locked.
     Browser(String, Vec<String>),
+    /// Show Sauron and switch directly to a tab (`logtime`, `focus`, `settings`).
+    OpenTab(String),
+    /// Toggle Start/Pause on the Focus timer.
+    TimerToggle,
+    /// Reset the Focus timer.
+    TimerReset,
+    /// Switch Focus timer mode (`flow`, `sprint`, `pomodoro`).
+    TimerMode(String),
+    /// Update a top-bar extension preference (`key`, `value`) from the GNOME dropdown.
+    PanelSet(String, String),
 }
 
 /// Wait for the next request from another launch of Sauron. `None` when
@@ -148,9 +158,29 @@ fn parse_request(text: &str) -> Option<Request> {
         return Some(Request::Show);
     }
     let line = text.strip_suffix('\n')?;
-    let rest = line.strip_prefix("browser\t")?;
-    let (id, args) = decode_browser(rest)?;
-    Some(Request::Browser(id, args))
+    if let Some(rest) = line.strip_prefix("browser\t") {
+        let (id, args) = decode_browser(rest)?;
+        return Some(Request::Browser(id, args));
+    }
+    if let Some(tab) = line.strip_prefix("tab\t") {
+        return (!tab.is_empty()).then(|| Request::OpenTab(tab.to_string()));
+    }
+    if line == "timer\ttoggle" {
+        return Some(Request::TimerToggle);
+    }
+    if line == "timer\treset" {
+        return Some(Request::TimerReset);
+    }
+    if let Some(mode) = line.strip_prefix("timer\tmode\t") {
+        return (!mode.is_empty()).then(|| Request::TimerMode(mode.to_string()));
+    }
+    if let Some(rest) = line.strip_prefix("panel\t") {
+        let (k, v) = rest.split_once('\t')?;
+        if !k.is_empty() && !v.is_empty() {
+            return Some(Request::PanelSet(k.to_string(), v.to_string()));
+        }
+    }
+    None
 }
 
 /// A browser and its arguments as one line: tab-separated, with `%`, tabs

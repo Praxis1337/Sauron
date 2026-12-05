@@ -1851,6 +1851,58 @@ fn bocal_subnet_is_ignored_by_default_and_can_be_re_enabled_in_settings() {
 }
 
 #[test]
+fn top_bar_extension_settings_and_remote_commands_update_state_and_render() {
+    use sauron::instance::Request;
+    use sauron::panel_ext::{LogTimeBarMode, PanelPos, PanelWidget, TimerBarMode};
+
+    let home = std::env::temp_dir().join(format!(
+        "sauron-panel-ext-ui-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Settings));
+
+    // Open Settings -> Top bar (section 4) and render cleanly.
+    let _ = app.update(Msg::SettingsSection(4));
+    let _ = app.view();
+
+    // Update position, per-widget modes, order, and goals via Settings messages.
+    let _ = app.update(Msg::PanelPos(PanelPos::Center));
+    let _ = app.update(Msg::PanelLogTimeMode(LogTimeBarMode::Full));
+    let _ = app.update(Msg::PanelTimerMode(TimerBarMode::WithTask));
+    let _ = app.update(Msg::PanelDailyGoalDelta(-60));
+    let _ = app.update(Msg::PanelWeeklyGoalDelta(120));
+    let _ = app.update(Msg::PanelMoveWidget(PanelWidget::Timer, true));
+
+    assert_eq!(app.c.panel.position, PanelPos::Center);
+    assert_eq!(app.c.panel.logtime_mode, LogTimeBarMode::Full);
+    assert_eq!(app.c.panel.timer_mode, TimerBarMode::WithTask);
+    assert_eq!(app.c.panel.daily_goal_mins, 360);
+    assert_eq!(app.c.panel.weekly_goal_mins, 2220);
+    assert_eq!(app.c.panel.order[0], PanelWidget::Timer);
+    let _ = app.view();
+
+    // Incoming socket commands from the GNOME extension control the timer and prefs.
+    assert!(!app.focus.timer.running);
+    let _ = app.update(Msg::PanelRemote(Request::TimerToggle));
+    assert!(app.focus.timer.running);
+    let _ = app.update(Msg::PanelRemote(Request::TimerMode("flow".into())));
+    assert_eq!(app.focus.timer.mode, super::focus::Mode::Flow);
+    let _ = app.update(Msg::PanelRemote(Request::PanelSet(
+        "logtime_mode".into(),
+        "minimal".into(),
+    )));
+    assert_eq!(app.c.panel.logtime_mode, LogTimeBarMode::Minimal);
+    assert_eq!(
+        Config::load(&paths).unwrap().panel.logtime_mode,
+        LogTimeBarMode::Minimal
+    );
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn unlocking_one_vault_item_asks_for_it_alone_and_forgets_it_when_closed() {
     let home = std::env::temp_dir().join(format!("sg-unlock-one-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);

@@ -19,6 +19,7 @@ pub mod logins;
 pub mod logtime;
 pub mod manik;
 pub mod net_watch;
+pub mod panel_ext;
 pub mod phone;
 pub mod procs;
 pub mod report;

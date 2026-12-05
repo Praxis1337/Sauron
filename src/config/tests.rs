@@ -416,6 +416,27 @@ fn unit_eye_comfort_settings_default_clamp_and_roundtrip() {
 }
 
 #[test]
+fn unit_panel_extension_prefs_default_clamp_and_roundtrip() {
+    use crate::panel_ext::{LogTimeBarMode, PanelPos, PanelWidget, TimerBarMode};
+    let mut cfg = Config::default();
+    assert_eq!(cfg.panel.position, PanelPos::Right);
+    assert_eq!(cfg.panel.logtime_mode, LogTimeBarMode::Daily);
+    assert_eq!(cfg.panel.timer_mode, TimerBarMode::Clock);
+
+    cfg.panel.position = PanelPos::Center;
+    cfg.panel.logtime_mode = LogTimeBarMode::Full;
+    cfg.panel.timer_mode = TimerBarMode::WithTask;
+    cfg.panel.show_timer = false;
+    cfg.panel.daily_goal_mins = 360;
+    cfg.panel.weekly_goal_mins = 1800;
+    cfg.panel.move_widget(PanelWidget::Timer, true);
+
+    let saved = cfg.serialize_ini_bytes().unwrap();
+    let loaded = Config::parse_ini_bytes(&saved).unwrap();
+    assert_eq!(loaded.panel, cfg.panel);
+}
+
+#[test]
 fn unit_focus_timer_lengths_default_clamp_and_roundtrip() {
     let mut cfg = Config::default();
     assert_eq!(cfg.focus_sprint_min, 25);

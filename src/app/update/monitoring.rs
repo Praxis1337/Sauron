@@ -257,6 +257,7 @@ impl App {
                     self.last_check = Some(Instant::now());
                 }
                 let focus_cmd = self.focus_tick();
+                self.sync_panel_json(false);
                 return Task::batch([focus_cmd, self.tick_eye_break()]);
             }
             Msg::Network {

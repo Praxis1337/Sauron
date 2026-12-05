@@ -1,0 +1,79 @@
+.sauron-bar-box {
+    spacing: 8px;
+    padding: 0 6px;
+}
+
+.sauron-bar-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    background-color: #d97757;
+}
+
+.sauron-bar-dot-running {
+    background-color: #5cb874;
+}
+
+.sauron-bar-dot-locked {
+    background-color: #e6a23c;
+}
+
+.sauron-bar-dot-offline {
+    background-color: #888888;
+}
+
+.sauron-bar-text {
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.sauron-bar-timer-running {
+    color: #f3c8b7;
+    font-weight: 600;
+}
+
+.sauron-bar-sep {
+    color: rgba(255, 255, 255, 0.35);
+    font-size: 11px;
+}
+
+.sauron-menu-section-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.55);
+}
+
+.sauron-menu-value {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.sauron-menu-sub {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.65);
+}
+
+.sauron-menu-btn-row {
+    spacing: 6px;
+}
+
+.sauron-menu-btn {
+    padding: 4px 10px;
+    border-radius: 6px;
+    background-color: rgba(255, 255, 255, 0.08);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.sauron-menu-btn:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+.sauron-menu-btn-primary {
+    background-color: #d97757;
+    color: #ffffff;
+}
+
+.sauron-menu-btn-primary:hover {
+    background-color: #e38768;
+}
