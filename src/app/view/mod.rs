@@ -226,12 +226,15 @@ impl App {
         let content = row![self.sidebar(k), main]
             .width(Length::Fill)
             .height(Length::Fill);
-        let base: El = iced::widget::Stack::new()
+        let mut base = iced::widget::Stack::new()
             .push(self.backdrop(k))
             .push(content)
             .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
+            .height(Length::Fill);
+        if self.compact() && self.side_search_open {
+            base = base.push(self.side_popover(k));
+        }
+        let base: El = base.into();
         let page = match &self.modal {
             Some(m) => Element::new(Layers {
                 base,

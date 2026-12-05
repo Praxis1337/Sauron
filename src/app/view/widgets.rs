@@ -128,6 +128,13 @@ pub(super) enum MiniKind {
     ZenRing,
     Upload,
     Discord(Color),
+    /// A magnifier: the sidebar's search.
+    Search,
+    /// A push pin, upright; `true` filled, for a page that is pinned.
+    Pin(bool),
+    /// A chevron turned from pointing right (`0.`) to pointing down
+    /// (`1.`, an open section); in between while a section folds.
+    Chevron(f32),
 }
 
 pub(super) struct MiniGlyph {
@@ -208,6 +215,60 @@ impl canvas::Program<Msg> for MiniGlyph {
                 );
                 frame.stroke(&arrow, stroke(sw));
                 frame.stroke(&base, stroke(sw));
+            }
+            MiniKind::Search => {
+                let sw = (s * 0.1).max(1.5);
+                let r = s * 0.27;
+                let c = Point::new(cx - s * 0.07, cy - s * 0.07);
+                frame.stroke(&Path::circle(c, r), stroke(sw));
+                let d = r * std::f32::consts::FRAC_1_SQRT_2;
+                let handle = Path::line(
+                    Point::new(c.x + d + sw * 0.3, c.y + d + sw * 0.3),
+                    Point::new(cx + s * 0.34, cy + s * 0.34),
+                );
+                frame.stroke(&handle, stroke(sw));
+            }
+            MiniKind::Pin(filled) => {
+                let sw = (s * 0.09).max(1.4);
+                // The head: a rounded cap over a wider collar.
+                let w = s * 0.34;
+                let top = cy - s * 0.36;
+                let collar = cy + s * 0.06;
+                let head = Path::new(|b| {
+                    b.move_to(Point::new(cx - w * 0.5, top + w * 0.25));
+                    b.arc_to(Point::new(cx - w * 0.5, top), Point::new(cx, top), w * 0.25);
+                    b.line_to(Point::new(cx + w * 0.25, top));
+                    b.arc_to(
+                        Point::new(cx + w * 0.5, top),
+                        Point::new(cx + w * 0.5, top + w * 0.25),
+                        w * 0.25,
+                    );
+                    b.line_to(Point::new(cx + w * 0.5, collar - s * 0.14));
+                    b.line_to(Point::new(cx + s * 0.27, collar));
+                    b.line_to(Point::new(cx - s * 0.27, collar));
+                    b.line_to(Point::new(cx - w * 0.5, collar - s * 0.14));
+                    b.close();
+                });
+                if filled {
+                    frame.fill(&head, self.color);
+                }
+                frame.stroke(&head, stroke(sw));
+                let needle = Path::line(Point::new(cx, collar), Point::new(cx, cy + s * 0.4));
+                frame.stroke(&needle, stroke(sw));
+            }
+            MiniKind::Chevron(turn) => {
+                let sw = (s * 0.12).max(1.4);
+                let a = s * 0.18;
+                let (sin, cos) = (turn.clamp(0., 1.) * std::f32::consts::FRAC_PI_2).sin_cos();
+                // Pointing right, turned clockwise about the centre.
+                let at =
+                    |x: f32, y: f32| Point::new(cx + x * cos - y * sin, cy + x * sin + y * cos);
+                let chevron = Path::new(|b| {
+                    b.move_to(at(-a * 0.8, -a * 1.6));
+                    b.line_to(at(a * 0.8, 0.));
+                    b.line_to(at(-a * 0.8, a * 1.6));
+                });
+                frame.stroke(&chevron, stroke(sw).with_line_join(canvas::LineJoin::Round));
             }
             MiniKind::Discord(eye_bg) => {
                 let scale = s / 24.0;

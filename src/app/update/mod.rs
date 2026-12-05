@@ -8,6 +8,7 @@ pub(super) mod logtime;
 mod monitoring;
 mod phone;
 pub(super) mod share;
+pub(super) mod sidebar;
 mod updates_settings;
 mod vault;
 pub(in crate::app) use vault::lock_busy_who;
@@ -155,9 +156,12 @@ impl App {
                 if self.tab != t {
                     self.confirm_dev_builds = false;
                     self.tab_changed = Instant::now();
+                    self.side_motion.tab_from = Some(self.tab);
                 }
                 self.tab = t;
                 self.notice.clear();
+                self.side_query.clear();
+                self.side_search_open = false;
                 self.share
                     .send_cmd(sauron::share::ShareCmd::SetVisible(t == Tab::Share));
                 if t == Tab::LogTime && !self.c.logtime_setup_seen && self.modal.is_none() {
@@ -186,6 +190,17 @@ impl App {
                     }),
                     Msg::BackupOpened,
                 );
+            }
+            // Esc in the sidebar's search clears it first.
+            Msg::Close
+                if self.modal.is_none()
+                    && (self.side_search_open
+                        || !self.side_query.is_empty()
+                        || self.side_motion.focused) =>
+            {
+                self.side_query.clear();
+                self.side_search_open = false;
+                return self.side_blur();
             }
             // Waiting for the phone: Close stops that first.
             Msg::Close if self.phone.is_some() => self.phone = None,
@@ -240,6 +255,15 @@ impl App {
             }
             Msg::ToggleMaximize => return on_window(iced::window::toggle_maximize),
             Msg::TrafficHover(v) => self.traffic_hover = v,
+            Msg::SideQuery(..)
+            | Msg::SideSearch
+            | Msg::SideSubmit
+            | Msg::SideSearchClose
+            | Msg::SidePin(..)
+            | Msg::SideSection(..)
+            | Msg::SideHover(..)
+            | Msg::SideProbe
+            | Msg::SideFocused(_) => return self.handle_sidebar(msg),
             Msg::StartResize => {
                 // The window manager runs the resize, like a framed window's
                 // corner: it sends sizes only as fast as the window can draw them.

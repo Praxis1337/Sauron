@@ -719,6 +719,11 @@ impl App {
             // timeline sliding between Session and Full day.
             || self.logtime.week_changed_at.elapsed() < Duration::from_millis(320)
             || self.logtime.view_changed_at.elapsed() < Duration::from_millis(360)
+            || self.side_motion.busy()
+            || self
+                .flash
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(180))
             || self
                 .feed
                 .front()

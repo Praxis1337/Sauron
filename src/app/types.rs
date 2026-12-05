@@ -186,6 +186,25 @@ pub enum Msg {
     Minimize,
     ToggleMaximize,
     TrafficHover(bool),
+    /// The sidebar's search: what's typed in it.
+    SideQuery(String),
+    /// Ctrl+K, or the compact sidebar's search button: put the cursor in
+    /// the search (in a popover when the sidebar is folded to icons).
+    SideSearch,
+    /// Enter in the search: open the first page it found.
+    SideSubmit,
+    /// Close the folded sidebar's search popover.
+    SideSearchClose,
+    /// Pin or unpin a page.
+    SidePin(Tab),
+    /// Fold or unfold a sidebar section.
+    SideSection(sauron::sidebar::Section),
+    /// The pointer moved onto (`true`) or off a sidebar page, to show its pin.
+    SideHover(Tab, bool),
+    /// A click somewhere: ask whether the search field has the cursor.
+    SideProbe,
+    /// Whether the search field has the cursor.
+    SideFocused(bool),
     /// Press on the corner grip: the window manager resizes the window.
     StartResize,
     Resized(Size),

@@ -461,3 +461,25 @@ fn unit_focus_timer_lengths_default_clamp_and_roundtrip() {
         crate::focus::MAX_POMO_BREAK_MIN
     );
 }
+
+#[test]
+fn unit_sidebar_pins_and_folded_sections_roundtrip() {
+    use crate::{cli::Tab, sidebar::Section};
+    let def = Config::default();
+    assert_eq!(def.ui.pins(), crate::sidebar::DEFAULT_PINS.to_vec());
+    // Untouched: nothing written, so a later default still applies.
+    let saved = def.serialize_ini_bytes().unwrap();
+    assert!(!String::from_utf8_lossy(&saved).contains("sidebar_"));
+
+    let mut cfg = Config::default();
+    cfg.ui.sidebar_pins = Some(vec![Tab::Vault, Tab::Monitor]);
+    cfg.ui.sidebar_collapsed = vec![Section::Tools];
+    let loaded = Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap()).unwrap();
+    assert_eq!(loaded.ui.pins(), vec![Tab::Vault, Tab::Monitor]);
+    assert_eq!(loaded.ui.sidebar_collapsed, vec![Section::Tools]);
+
+    // Everything unpinned stays unpinned.
+    cfg.ui.sidebar_pins = Some(Vec::new());
+    let loaded = Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap()).unwrap();
+    assert!(loaded.ui.pins().is_empty());
+}

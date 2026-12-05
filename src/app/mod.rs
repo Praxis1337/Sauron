@@ -225,6 +225,12 @@ pub struct App {
     segment_moved: Option<(&'static str, usize, Instant)>,
     last_title_press: Option<Instant>,
     traffic_hover: bool,
+    /// The sidebar's search, its folded-sidebar popover, and the page
+    /// under the pointer.
+    side_query: String,
+    side_search_open: bool,
+    side_hover: Option<Tab>,
+    side_motion: update::sidebar::SideMotion,
     window_size: Size,
     /// When UX state (`Config::ui`, e.g. window size) was last modified and awaits debounced save.
     ui_dirty_at: Option<Instant>,
@@ -447,6 +453,10 @@ impl App {
             segment_moved: None,
             last_title_press: None,
             traffic_hover: false,
+            side_query: String::new(),
+            side_search_open: false,
+            side_hover: None,
+            side_motion: Default::default(),
             window_size: Size::new(win_w, win_h),
             ui_dirty_at: None,
             home: Default::default(),
