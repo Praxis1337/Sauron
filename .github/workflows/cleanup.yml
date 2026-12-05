@@ -42,6 +42,7 @@ jobs:
           persist-credentials: false
       - name: Find what to keep
         env:
+          GH_TOKEN: ${{ github.token }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
@@ -51,33 +52,43 @@ jobs:
           EXTRA: ${{ inputs.keep }}
         run: |
           set -euo pipefail
-          r2() { aws "$@" --endpoint-url "$R2_ENDPOINT"; }
           keep=()
-          pointer() {
-            local name="$1" required="$2" sha
-            if ! r2 s3 cp "s3://${R2_BUCKET}/$name" p.txt >/dev/null 2>&1; then
-              if [[ "$required" == yes ]]; then
-                echo "::error::$name is missing. Publish the bridge release first; without it, this could delete the build old copies update to."
+          # Always keep the commit currently named by GitHub Releases' channel-stable pointer.
+          if gh release download channel-stable -p stable.txt -O gh-stable.txt >/dev/null 2>&1; then
+            sha=$(cut -d' ' -f2 gh-stable.txt)
+            if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "Keeping $sha (GitHub channel-stable: $(cat gh-stable.txt))"
+              keep+=("$sha")
+            fi
+          fi
+          if [[ -n "${R2_ENDPOINT:-}" && -n "${R2_BUCKET:-}" && -n "${AWS_ACCESS_KEY_ID:-}" ]]; then
+            r2() { aws "$@" --endpoint-url "$R2_ENDPOINT"; }
+            pointer() {
+              local name="$1" required="$2" sha
+              if ! r2 s3 cp "s3://${R2_BUCKET}/$name" p.txt >/dev/null 2>&1; then
+                if [[ "$required" == yes ]]; then
+                  echo "::error::$name is missing. Publish the bridge release first; without it, this could delete the build old copies update to."
+                  exit 1
+                fi
+                echo "No $name yet."
+                return
+              fi
+              sha=$(cut -d' ' -f2 p.txt)
+              if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::$name does not name a commit: $(cat p.txt)"
                 exit 1
               fi
-              echo "No $name yet."
-              return
+              echo "Keeping $sha ($name: $(cat p.txt))"
+              keep+=("$sha")
+            }
+            pointer latest.txt no
+            pointer channels/stable.txt no
+            pointer channels/dev.txt no
+            if r2 s3 cp "s3://${R2_BUCKET}/channels/dev-builds.txt" dev-builds.txt >/dev/null 2>&1; then
+              while read -r _ sha; do
+                if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then keep+=("$sha"); fi
+              done < <(head -n 20 dev-builds.txt)
             fi
-            sha=$(cut -d' ' -f2 p.txt)
-            if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "::error::$name does not name a commit: $(cat p.txt)"
-              exit 1
-            fi
-            echo "Keeping $sha ($name: $(cat p.txt))"
-            keep+=("$sha")
-          }
-          pointer latest.txt yes
-          pointer channels/stable.txt yes
-          pointer channels/dev.txt no
-          if r2 s3 cp "s3://${R2_BUCKET}/channels/dev-builds.txt" dev-builds.txt >/dev/null 2>&1; then
-            while read -r _ sha; do
-              if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then keep+=("$sha"); fi
-            done < <(head -n 20 dev-builds.txt)
           fi
           for sha in $EXTRA; do
             if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
@@ -86,6 +97,10 @@ jobs:
             fi
             keep+=("$sha")
           done
+          if [[ "${#keep[@]}" -eq 0 ]]; then
+            echo "::error::Refusing to clean up when no active release pointer was found."
+            exit 1
+          fi
           printf '%s\n' "${keep[@]}" | sort -u > keep.txt
           echo "Builds kept:"
           cat keep.txt
@@ -100,6 +115,10 @@ jobs:
           CONFIRM: ${{ inputs.confirm }}
         run: |
           set -euo pipefail
+          if [[ -z "${R2_ENDPOINT:-}" || -z "${R2_BUCKET:-}" || -z "${AWS_ACCESS_KEY_ID:-}" ]]; then
+            echo "R2 is not configured; skipping R2 cleanup."
+            exit 0
+          fi
           r2() { aws "$@" --endpoint-url "$R2_ENDPOINT"; }
           recent=$(date -u -d '6 hours ago' '+%Y-%m-%d %H:%M:%S')
           {

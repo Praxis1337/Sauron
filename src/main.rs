@@ -119,14 +119,25 @@ fn run_gui(initial_tab: Tab, foreground: bool) -> ExitCode {
         eprintln!("{note}");
         let _ = AuditLogger::new(paths.audit_log.clone()).log_event("FOLDER_MIGRATION", note);
     }
-    let config = match Config::load_with_fallback(&paths) {
-        Ok((c, warnings)) => {
+    let config = match Config::load_with_migration(&paths) {
+        Ok((c, warnings, channel_migrated)) => {
             if !warnings.is_empty() {
                 for w in &warnings {
                     eprintln!("Config warning: {w}");
                 }
                 let _ = AuditLogger::new(paths.audit_log.clone())
                     .log_event("CONFIG_WARNING", &warnings.join("; "));
+            }
+            if channel_migrated {
+                match c.save_atomic(&paths) {
+                    Ok(()) => {
+                        let _ = AuditLogger::new(paths.audit_log.clone()).log_event(
+                            "CHANNEL_MIGRATION",
+                            "Moved update channel from dev to beta after update",
+                        );
+                    }
+                    Err(e) => eprintln!("Warning: couldn't save migrated update channel: {e}"),
+                }
             }
             c
         }

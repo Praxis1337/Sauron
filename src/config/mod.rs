@@ -108,7 +108,7 @@ pub struct Config {
 }
 
 /// The settings file format; see `parse_ini_bytes_inner` for what changed.
-const SETTINGS_VERSION: u32 = 3;
+const SETTINGS_VERSION: u32 = 4;
 
 impl Default for Config {
     fn default() -> Self {
@@ -259,9 +259,16 @@ impl Config {
     }
 
     pub fn load_with_fallback(paths: &AppPaths) -> Result<(Self, Vec<String>), ConfigError> {
+        let (cfg, warnings, _) = Self::load_with_migration(paths)?;
+        Ok((cfg, warnings))
+    }
+
+    /// Loads settings with fallback and reports whether an older `dev`
+    /// update-channel preference was migrated back to Beta (`Channel::Stable`).
+    pub fn load_with_migration(paths: &AppPaths) -> Result<(Self, Vec<String>, bool), ConfigError> {
         match read_ini_bytes(paths)? {
             Some(raw) => Self::parse_ini_bytes_inner(&raw, true),
-            None => Ok((Self::default(), Vec::new())),
+            None => Ok((Self::default(), Vec::new(), false)),
         }
     }
 
@@ -343,13 +350,13 @@ impl Config {
     }
 
     fn parse_ini_bytes(raw: &[u8]) -> Result<Self, ConfigError> {
-        Self::parse_ini_bytes_inner(raw, false).map(|(cfg, _)| cfg)
+        Self::parse_ini_bytes_inner(raw, false).map(|(cfg, _, _)| cfg)
     }
 
     fn parse_ini_bytes_inner(
         raw: &[u8],
         lenient: bool,
-    ) -> Result<(Self, Vec<String>), ConfigError> {
+    ) -> Result<(Self, Vec<String>, bool), ConfigError> {
         let content = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw);
 
         let mut warnings = Vec::new();
@@ -929,9 +936,11 @@ impl Config {
         if let Some(v) = parsed_favorite_added {
             cfg.favorite_added = v;
         }
-        // Version 3 resets every previous channel preference to Stable.
+        // Version 4 resets every previous channel preference to Stable (Beta).
         // Later explicit choices are saved with the new settings version.
-        if let Some(v) = parsed_update_channel.filter(|_| settings_version >= 3) {
+        let channel_migrated =
+            settings_version < 4 && parsed_update_channel == Some(crate::updates::Channel::Dev);
+        if let Some(v) = parsed_update_channel.filter(|_| settings_version >= 4) {
             cfg.update_channel = v;
         }
         if let Some(v) = parsed_focus_vault {
@@ -1002,7 +1011,7 @@ impl Config {
             cfg.encrypt_dirs = dirs;
         }
         cfg.sync_preset_from_toggles();
-        Ok((cfg, warnings))
+        Ok((cfg, warnings, channel_migrated))
     }
 
     /// Single-line absolute path validation shared by config path fields.
