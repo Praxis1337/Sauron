@@ -154,7 +154,7 @@ fn vault_mounted(mountinfo: &str) -> bool {
         let Some((_, tail)) = line.split_once(" - ") else {
             return false;
         };
-        let mut fields = tail.split_whitespace();
+        let mut fields = tail.split_ascii_whitespace();
         fields.next() == Some("fuse.gocryptfs")
             && fields
                 .next()

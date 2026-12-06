@@ -87,6 +87,93 @@ fn peer_table_caps_entries_against_udp_spoof_flood() {
 }
 
 #[test]
+fn forged_beacon_flood_cannot_push_out_known_or_manual_posts() {
+    let mut table = discovery::PeerTable::new("c2r9p4".into(), vec![]);
+    let start = Instant::now();
+    let pkt = |host: String| discovery::Packet {
+        is_probe: false,
+        host,
+        user: "student".into(),
+        tcp_port: 41337,
+        receiving: true,
+    };
+    let real = IpAddr::V4(Ipv4Addr::new(10, 12, 9, 3));
+    table.record(real, pkt("c2r9p3".into()), start);
+    for i in 0..200u16 {
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 13, (i >> 8) as u8, (i & 0xFF) as u8));
+        table.record(
+            ip,
+            pkt(format!("c3r1p{i}")),
+            start + Duration::from_millis(1),
+        );
+    }
+    assert!(
+        table.has_peer_ip(real),
+        "a live post must not be evicted by forged beacons"
+    );
+    assert!(table.sorted().len() <= 128);
+
+    // A post added by hand still gets in when the table is full, pushing
+    // out the stalest entry, not a post that keeps beaconing.
+    table.record(real, pkt("c2r9p3".into()), start + Duration::from_millis(2));
+    let manual = IpAddr::V4(Ipv4Addr::new(10, 14, 1, 1));
+    table.add_manual("c4r1p1".into(), manual);
+    assert!(table.record(
+        manual,
+        pkt("c4r1p1".into()),
+        start + Duration::from_millis(2)
+    ));
+    assert!(table.has_peer_ip(manual));
+    assert!(table.has_peer_ip(real));
+
+    use std::net::SocketAddr;
+    assert!(discovery::is_plausible_peer_source(SocketAddr::new(
+        real, 41337
+    )));
+    assert!(!discovery::is_plausible_peer_source(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::BROADCAST),
+        41337
+    )));
+    assert!(!discovery::is_plausible_peer_source(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::new(224, 0, 0, 1)),
+        41337
+    )));
+    assert!(!discovery::is_plausible_peer_source(SocketAddr::new(
+        real, 0
+    )));
+}
+
+#[test]
+fn received_paths_must_match_the_accepted_offer() {
+    let offer = |name: &str, is_dir: bool, file_count: u64| transfer::Offer {
+        sender_host: "c2r9p3".into(),
+        display_name: name.into(),
+        is_dir,
+        is_text: false,
+        file_count,
+        total_bytes: 10,
+        resume_id: None,
+    };
+    let file = offer("notes.pdf", false, 1);
+    assert!(transfer::path_fits_offer(&file, "notes.pdf", 1).is_ok());
+    assert!(transfer::path_fits_offer(&file, ".bashrc", 1).is_err());
+    assert!(transfer::path_fits_offer(&file, "notes.pdf/x", 1).is_err());
+    assert!(transfer::path_fits_offer(&offer("notes.pdf", false, 2), "notes.pdf", 1).is_err());
+
+    let folder = offer("project/", true, 3);
+    assert!(transfer::path_fits_offer(&folder, "project/src/main.rs", 1).is_ok());
+    assert!(transfer::path_fits_offer(&folder, "projectx/a", 1).is_err());
+    assert!(transfer::path_fits_offer(&folder, "project", 1).is_err());
+    assert!(transfer::path_fits_offer(&folder, ".config/autostart/x", 2).is_err());
+
+    let items = offer("2 items", true, 3);
+    assert!(transfer::path_fits_offer(&items, "a.txt", 1).is_ok());
+    assert!(transfer::path_fits_offer(&items, "b/c.txt", 2).is_ok());
+    assert!(transfer::path_fits_offer(&items, "d.txt", 3).is_err());
+    assert!(transfer::path_fits_offer(&offer("whatever", true, 1), "a", 1).is_err());
+}
+
+#[test]
 fn rejects_unsafe_relative_paths_and_bidi_spoofing() {
     assert!(transfer::validate_rel_path("notes.pdf").is_ok());
     assert!(transfer::validate_rel_path("project-build/src/main.rs").is_ok());
@@ -113,6 +200,7 @@ fn gocryptfs_mountinfo_check_verifies_deepest_mount() {
 91 45 0:52 / /home/student/Sauron-Share rw,nosuid,nodev - fuse.gocryptfs sg-123 rw
 99 91 0:55 / /home/student/Sauron-Share/unencrypted-submount rw - tmpfs tmpfs rw
 102 45 0:56 / /home/student/My\\040Vault rw - fuse.gocryptfs sg-456 rw
+103 45 0:57 / /home/student/My\u{00A0}Vault rw - fuse.gocryptfs sg-789 rw
 ";
     assert!(!transfer::is_on_gocryptfs_mount_in(
         sample,
@@ -135,6 +223,11 @@ fn gocryptfs_mountinfo_check_verifies_deepest_mount() {
     assert!(transfer::is_on_gocryptfs_mount_in(
         sample,
         Path::new("/home/student/My Vault/docs")
+    ));
+    // Non-ASCII whitespace (U+00A0) is written raw in mountinfo and must not split fields.
+    assert!(transfer::is_on_gocryptfs_mount_in(
+        sample,
+        Path::new("/home/student/My\u{00A0}Vault/docs")
     ));
 }
 
@@ -303,6 +396,7 @@ async fn end_to_end_folder_transfer_roundtrip_and_collision_safety() {
                     save_dir: dst_accept,
                     require_gocryptfs: false,
                 });
+                true
             },
             ev_srv,
         )
@@ -400,6 +494,7 @@ async fn never_overwrites_existing_files_or_dangling_symlinks() {
                     save_dir: dst_accept,
                     require_gocryptfs: false,
                 });
+                true
             },
             ev_srv,
         )
@@ -483,6 +578,7 @@ async fn refuses_plaintext_write_when_gocryptfs_mount_required_but_unmounted() {
                     save_dir: dst_accept,
                     require_gocryptfs: true,
                 });
+                true
             },
             ev_srv,
         )
@@ -571,6 +667,7 @@ async fn resumes_interrupted_transfer_from_verified_partial_staging() {
                     save_dir: dst_accept,
                     require_gocryptfs: false,
                 });
+                true
             },
             ev_srv,
         )
@@ -665,6 +762,7 @@ async fn resume_restarts_cleanly_when_staged_prefix_mismatches() {
                     save_dir: dst_accept,
                     require_gocryptfs: false,
                 });
+                true
             },
             ev_srv,
         )
@@ -735,6 +833,7 @@ async fn text_snippet_transfers_encrypted_without_touching_disk() {
                     save_dir: dst_accept,
                     require_gocryptfs: false,
                 });
+                true
             },
             ev_srv,
         )

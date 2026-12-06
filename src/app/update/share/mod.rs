@@ -36,6 +36,7 @@ impl App {
             Msg::ShareEvent(ev) => return self.handle_share_event(ev),
             Msg::ShareToggleReceive(on) => {
                 self.share.receiving = on;
+                self.share.auto_accepted = (0, 0);
                 self.flipped = Some(("share_receive".into(), Instant::now()));
                 self.share.banner = None;
                 self.sync_share_save_dir();
@@ -195,9 +196,9 @@ impl App {
                     self.share.send_cmd(ShareCmd::RefreshPeers);
                 }
             }
-            Msg::ShareTogglePeerSelect(host) => {
-                if !self.share.selected_peers.remove(&host) {
-                    self.share.selected_peers.insert(host);
+            Msg::ShareTogglePeerSelect(ip) => {
+                if !self.share.selected_peers.remove(&ip) {
+                    self.share.selected_peers.insert(ip);
                 }
             }
             Msg::ShareClearPeerSelection => {
@@ -220,7 +221,7 @@ impl App {
                     .share
                     .peers
                     .iter()
-                    .filter(|p| p.receiving && self.share.selected_peers.contains(&p.host))
+                    .filter(|p| p.receiving && self.share.selected_peers.contains(&p.ip))
                     .cloned()
                     .collect();
                 if targets.is_empty() {
@@ -236,7 +237,7 @@ impl App {
 
                 let mut started = 0usize;
                 for peer in targets {
-                    if let Some(pin) = self.share.verified_pins.get(&peer.host).cloned() {
+                    if let Some(pin) = self.share.verified_pins.get(&peer.ip).cloned() {
                         self.start_share_payload(peer, pin, payload.clone());
                         started += 1;
                     } else {
@@ -266,7 +267,7 @@ impl App {
                     ));
                     return Task::none();
                 };
-                if let Some(pin) = self.share.verified_pins.get(&peer.host).cloned() {
+                if let Some(pin) = self.share.verified_pins.get(&peer.ip).cloned() {
                     self.share.staged.clear();
                     self.share.text_input.clear();
                     self.start_share_payload(peer, pin, payload);
@@ -283,16 +284,18 @@ impl App {
                     return Task::none();
                 };
                 self.share.had_progress.remove(&id);
-                // Prefer the freshest discovered PeerInfo for this host (updated IP/port).
+                // Prefer the freshest discovered PeerInfo for this post (updated
+                // port). Match the address too: another machine could announce
+                // the same name.
                 let peer = self
                     .share
                     .peers
                     .iter()
-                    .find(|p| p.host == saved_peer.host)
+                    .find(|p| p.host == saved_peer.host && p.ip == saved_peer.ip)
                     .cloned()
                     .unwrap_or(saved_peer);
                 self.share.transfers.retain(|t| t.id != id);
-                if let Some(pin) = self.share.verified_pins.get(&peer.host).cloned() {
+                if let Some(pin) = self.share.verified_pins.get(&peer.ip).cloned() {
                     self.start_share_payload(peer, pin, payload);
                 } else {
                     self.share.pin_target = Some(peer);
@@ -491,7 +494,7 @@ impl App {
         }
 
         self.share.retry_specs.insert(id, (peer.clone(), payload));
-        self.share.pending_pins.insert(id, pin);
+        self.share.pending_pins.insert(id, (peer.ip, pin));
         self.share.banner = Some((
             format!("Connecting to {} and verifying code…", peer.host),
             false,

@@ -156,16 +156,25 @@ fn wipe(path: &Path) -> Result<()> {
     if !m.is_file() {
         return Err(format!("Not a regular file: {}", path.display()));
     }
-    let len = m.len() as usize;
-    let mut noise = vec![0; len];
-    File::open("/dev/urandom")
-        .and_then(|mut r| io::Read::read_exact(&mut r, &mut noise))
-        .map_err(err)?;
-    for pass in [noise, vec![0; len]] {
+    // Written in small blocks, so a big file doesn't need its size in memory.
+    const BLOCK: usize = 64 * 1024;
+    let len = m.len();
+    let mut urandom = File::open("/dev/urandom").map_err(err)?;
+    let mut block = vec![0u8; BLOCK];
+    for random in [true, false] {
         io::Seek::seek(&mut file, io::SeekFrom::Start(0)).map_err(err)?;
-        file.write_all(&pass)
-            .and_then(|_| file.sync_all())
-            .map_err(err)?;
+        let mut left = len;
+        while left > 0 {
+            let n = usize::try_from(left).map_or(BLOCK, |l| l.min(BLOCK));
+            if random {
+                io::Read::read_exact(&mut urandom, &mut block[..n]).map_err(err)?;
+            } else {
+                block[..n].fill(0);
+            }
+            file.write_all(&block[..n]).map_err(err)?;
+            left -= n as u64;
+        }
+        file.sync_all().map_err(err)?;
     }
     fs::remove_file(path).map_err(err)
 }
@@ -938,7 +947,7 @@ mod tests {
                 if let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") {
                     let mut ours: Vec<PathBuf> = mounts
                         .lines()
-                        .filter_map(|line| line.split_whitespace().nth(4))
+                        .filter_map(|line| line.split_ascii_whitespace().nth(4))
                         .map(|m| {
                             PathBuf::from(
                                 m.replace("\\040", " ")

@@ -2215,11 +2215,14 @@ fn clear_folder_requires_password_or_grace_and_reopens_scoped_unlock() {
     assert!(app.notice.contains("Deleted 2 items"));
     let _ = app.update(Msg::Close);
 
-    // With an active 3-minute session, Confirm uses it directly and FolderCleared
-    // immediately kicks off a scoped unlock for that one folder alone.
+    // Even with an active 3-minute session, deleting asks for the password
+    // again; FolderCleared then kicks off a scoped unlock for that one folder.
     app.arm_pass_grace(Zeroizing::new("pw".into()));
     let _ = app.update(Msg::ClearFolderAsk(docs.clone()));
     let _ = app.view();
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy && app.error == "Enter your current folder password.");
+    let _ = app.update(Msg::Pass("pw".into()));
     let _ = app.update(Msg::Confirm);
     assert!(app.busy && app.error.is_empty());
     let _ = app.update(Msg::FolderCleared(docs.clone(), Ok(1)));
@@ -2674,7 +2677,7 @@ fn locking_an_item_says_what_happened_and_waits_for_programs_using_it() {
     assert!(app.lock_busy_closing.is_some());
     assert!(matches!(app.modal, Some(Modal::LockBusy(..))));
     let _ = app.view();
-    let _ = app.update(Msg::LockBusyCheck);
+    let _ = app.update(Msg::LockBusyCheck(app.lock_busy_gen));
     assert!(app.modal.is_none(), "nothing uses it now: the sheet closes");
     assert!(app.busy && app.locking == vec![docs]);
     std::fs::remove_dir_all(home).unwrap();
@@ -3312,6 +3315,116 @@ fn focus_inspector_follows_the_selected_task_and_folds_to_a_rail() {
     let _ = app.update(Msg::Flow(FocusMsg::NoteQuery("nothing like this".into())));
     let _ = app.view();
     assert_eq!(app.focus.part, Part::Notes);
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn focus_links_never_write_over_tasks_and_quit_saves_pending_edits() {
+    use crate::app::{focus::Part, update::focus::FocusMsg};
+    let (mut app, home) = home_app("focus-links");
+    let _ = app.update(Msg::Tab(Tab::Focus));
+    let _ = app.update(Msg::Flow(FocusMsg::NewTask("Keep me".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::AddTask));
+    app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    let tasks_md = app.focus.dir.join("Tasks.md");
+    assert!(std::fs::read_to_string(&tasks_md)
+        .unwrap()
+        .contains("Keep me"));
+
+    // [[Tasks]] opens the task list; it never becomes a note over Tasks.md.
+    let _ = app.update(Msg::Flow(FocusMsg::Part(Part::Notes)));
+    let _ = app.update(Msg::Flow(FocusMsg::OpenLink("Tasks".into())));
+    assert_eq!(app.focus.part, Part::Tasks);
+    assert!(!app
+        .focus
+        .notes
+        .iter()
+        .any(|n| n.name.eq_ignore_ascii_case("tasks")));
+    // A name that can't be a file is refused, not made into a note.
+    let before = app.focus.notes.len();
+    let _ = app.update(Msg::Flow(FocusMsg::OpenLink("../escape".into())));
+    assert_eq!(app.focus.notes.len(), before);
+    assert!(!app.focus.error.is_empty());
+    // A heading link opens (or makes) the note itself.
+    let _ = app.update(Msg::Flow(FocusMsg::OpenLink("Ideas#Step 1".into())));
+    assert_eq!(app.focus.notes[app.focus.note].name, "Ideas");
+    app.focus.notes_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    assert!(std::fs::read_to_string(&tasks_md)
+        .unwrap()
+        .contains("Keep me"));
+
+    // An edit still inside its 700 ms pause is written when Sauron quits.
+    let _ = app.update(Msg::Flow(FocusMsg::NewTask("Last second".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::AddTask));
+    app.focus.tasks_dirty = Some(Instant::now());
+    let _ = app.update(Msg::Quit);
+    assert!(std::fs::read_to_string(&tasks_md)
+        .unwrap()
+        .contains("Last second"));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn focus_read_only_note_refuses_edits_saves_and_open_link_overwrite() {
+    use crate::app::{focus::Part, update::focus::FocusMsg};
+    use iced::widget::text_editor;
+
+    let (mut app, home) = home_app("focus-readonly");
+    let focus_dir = sauron::focus::folder(&app.p.data_dir, None);
+    std::fs::create_dir_all(&focus_dir).unwrap();
+    let original_bytes = vec![0xff, 0xfe, 0x00, 0x42, 0x43];
+    let bad_path = focus_dir.join("Legacy.md");
+    std::fs::write(&bad_path, &original_bytes).unwrap();
+    std::fs::write(focus_dir.join("Normal.md"), "ok").unwrap();
+    app.focus_load();
+
+    let _ = app.update(Msg::Tab(Tab::Focus));
+    let _ = app.update(Msg::Flow(FocusMsg::Part(Part::Notes)));
+
+    // OpenLink must open the existing read-only entry rather than creating a new note over it.
+    let count_before = app.focus.notes.len();
+    let _ = app.update(Msg::Flow(FocusMsg::OpenLink("Legacy".into())));
+    assert_eq!(app.focus.notes.len(), count_before);
+    assert_eq!(app.focus.notes[app.focus.note].name, "Legacy");
+    assert!(app.focus.notes[app.focus.note].read_only);
+    assert!(
+        app.focus.error.contains("Legacy.md"),
+        "expected filename in error: {}",
+        app.focus.error
+    );
+
+    // Editor refuses edits on a read-only note and names the file.
+    app.focus.error.clear();
+    let _ = app.update(Msg::Flow(FocusMsg::Edit(text_editor::Action::Edit(
+        text_editor::Edit::Insert('x'),
+    ))));
+    assert!(app.focus.notes[app.focus.note].text.is_empty());
+    assert!(app.focus.notes_dirty.is_none());
+    assert!(
+        app.focus.error.contains("Legacy.md"),
+        "expected filename in error: {}",
+        app.focus.error
+    );
+
+    // Even if in-memory text were dirtied, focus_save_notes refuses to write over it.
+    app.focus.error.clear();
+    let idx = app.focus.note;
+    app.focus.notes[idx].text = "clobber".into();
+    app.focus.notes_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    assert!(
+        app.focus.error.contains("Legacy.md"),
+        "expected filename in error: {}",
+        app.focus.error
+    );
+    assert_eq!(
+        std::fs::read(&bad_path).unwrap(),
+        original_bytes,
+        "original non-UTF-8 file must never be overwritten"
+    );
 
     std::fs::remove_dir_all(home).unwrap();
 }

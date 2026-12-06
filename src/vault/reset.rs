@@ -17,8 +17,8 @@ fn parse_mounts(table: &str, uid: u32) -> Vec<(PathBuf, String)> {
     table
         .lines()
         .filter_map(|line| {
-            let point = line.split_whitespace().nth(4)?;
-            let mut tail = line.split_once(" - ")?.1.split_whitespace();
+            let point = line.split_ascii_whitespace().nth(4)?;
+            let mut tail = line.split_once(" - ")?.1.split_ascii_whitespace();
             let (kind, source, options) = (tail.next()?, tail.next()?, tail.next()?);
             let ours = options.split(',').any(|o| o == owner);
             (kind == "fuse.gocryptfs" && source.starts_with("sg-") && ours).then(|| {
@@ -149,14 +149,16 @@ mod tests {
         let table = "\
 36 25 0:31 / /home/u/Private rw - fuse.gocryptfs sg-ab12 rw,user_id=1000,group_id=1000
 37 25 0:32 / /home/u/My\\040Files rw - fuse.gocryptfs sg-cd34 rw,user_id=1000,group_id=1000
-38 25 0:33 / /home/u/Other rw - fuse.gocryptfs someone-else rw,user_id=1000,group_id=1000
-39 25 0:34 / /home/v/Theirs rw - fuse.gocryptfs sg-ef56 rw,user_id=1001,group_id=1001
-40 25 0:35 / /mnt rw - ext4 /dev/sda1 rw";
+38 25 0:33 / /home/u/My\u{00A0}Vault rw - fuse.gocryptfs sg-9999 rw,user_id=1000,group_id=1000
+39 25 0:34 / /home/u/Other rw - fuse.gocryptfs someone-else rw,user_id=1000,group_id=1000
+40 25 0:35 / /home/v/Theirs rw - fuse.gocryptfs sg-ef56 rw,user_id=1001,group_id=1001
+41 25 0:36 / /mnt rw - ext4 /dev/sda1 rw";
         assert_eq!(
             parse_mounts(table, 1000),
             vec![
                 (PathBuf::from("/home/u/Private"), "sg-ab12".into()),
                 (PathBuf::from("/home/u/My Files"), "sg-cd34".into()),
+                (PathBuf::from("/home/u/My\u{00A0}Vault"), "sg-9999".into()),
             ]
         );
     }

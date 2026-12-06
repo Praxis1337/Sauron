@@ -15,6 +15,10 @@ mod update;
 mod view;
 mod welcome;
 
+/// Controls whether the redesigned sidebar (search, pins, collapsible sections)
+/// is active. Disabled by default via Cargo feature `new-sidebar`.
+pub(crate) const NEW_SIDEBAR: bool = cfg!(feature = "new-sidebar");
+
 use helpers::{hide_window, notify, on_window, show_window, system_theme};
 
 use crate::theme::Colors;
@@ -225,6 +229,12 @@ pub struct App {
     segment_moved: Option<(&'static str, usize, Instant)>,
     last_title_press: Option<Instant>,
     traffic_hover: bool,
+    /// The sidebar's search, its folded-sidebar popover, and the page
+    /// under the pointer.
+    side_query: String,
+    side_search_open: bool,
+    side_hover: Option<Tab>,
+    side_motion: update::sidebar::SideMotion,
     window_size: Size,
     /// When UX state (`Config::ui`, e.g. window size) was last modified and awaits debounced save.
     ui_dirty_at: Option<Instant>,
@@ -273,6 +283,8 @@ pub struct App {
     /// been closing them (`None` until "Close … and lock").
     lock_busy_users: Vec<(u32, String)>,
     lock_busy_closing: Option<Instant>,
+    /// Counts "in use" sheets: only the latest one's checks keep going.
+    lock_busy_gen: u64,
     /// A browser to open once its profile is unlocked.
     pending_browser: Option<(String, Vec<String>)>,
     /// Browser setup: the chosen browsers, what encrypting them would do
@@ -447,6 +459,10 @@ impl App {
             segment_moved: None,
             last_title_press: None,
             traffic_hover: false,
+            side_query: String::new(),
+            side_search_open: false,
+            side_hover: None,
+            side_motion: Default::default(),
             window_size: Size::new(win_w, win_h),
             ui_dirty_at: None,
             home: Default::default(),
@@ -469,6 +485,7 @@ impl App {
             locking: Vec::new(),
             lock_busy_users: Vec::new(),
             lock_busy_closing: None,
+            lock_busy_gen: 0,
             pending_browser: None,
             guide_picked: BTreeSet::new(),
             guide_plan: None,

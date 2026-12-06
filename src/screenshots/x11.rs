@@ -128,8 +128,65 @@ fn client_pid(conn: &RustConnection, xid_base: u32) -> Option<u32> {
     reply.ids.first()?.value.first().copied()
 }
 
+/// Window managers and compositors whose reads are skipped, by program name.
+const KNOWN_COMPOSITORS: &[&str] = &[
+    "gnome-shell",
+    "mutter",
+    "kwin_x11",
+    "kwin",
+    "xfwm4",
+    "picom",
+    "compton",
+    "marco",
+    "muffin",
+    "cinnamon",
+    "budgie-wm",
+    "compiz",
+    "metacity",
+    "xcompmgr",
+    "enlightenment",
+];
+
+/// Whether a program path is a real, installed compositor: a known name, in
+/// a system folder a normal user can't write to. Any X client can take the
+/// compositor selection, so owning it alone proves nothing.
+pub(super) fn is_trusted_compositor_exe(exe: &std::path::Path) -> bool {
+    let in_system_dir = [
+        "/usr/bin/",
+        "/usr/sbin/",
+        "/bin/",
+        "/sbin/",
+        "/usr/libexec/",
+        "/usr/lib/",
+    ]
+    .iter()
+    .any(|dir| exe.starts_with(dir));
+    let known = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| KNOWN_COMPOSITORS.contains(&n));
+    in_system_dir && known
+}
+
+fn trusted_compositor_pid(pid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+        return false;
+    };
+    // After a system update the running copy shows as "(deleted)"; the
+    // installed file at the same path is what we check then.
+    let exe = match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(s) => std::path::PathBuf::from(s),
+        None => exe,
+    };
+    // Owned by root, so a user can't have swapped it for their own binary.
+    let root_owned = std::fs::metadata(&exe).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0);
+    root_owned && is_trusted_compositor_exe(&exe)
+}
+
 /// The desktop compositor's client base, looked up again every few seconds
-/// in case it restarts. It owns the `_NET_WM_CM_S<screen>` selection.
+/// in case it restarts. It owns the `_NET_WM_CM_S<screen>` selection, and
+/// only counts when that owner is a known compositor program.
 #[derive(Default)]
 struct Compositor {
     base: Option<u32>,
@@ -152,7 +209,9 @@ impl Compositor {
                     .ok()?
                     .atom;
                 let owner = conn.get_selection_owner(atom).ok()?.reply().ok()?.owner;
-                (atom != 0 && owner != 0).then_some(owner & !mask)
+                let base = (atom != 0 && owner != 0).then_some(owner & !mask)?;
+                let pid = client_pid(conn, base)?;
+                trusted_compositor_pid(pid).then_some(base)
             })();
         }
         self.base

@@ -468,6 +468,10 @@ async fn service_loop(
                     let ev_bad = ev_conn.clone();
                     let gate_ok = Arc::clone(&gate_conn);
                     let gate_reg = Arc::clone(&gate_conn);
+                    // Only a peer that knew the PIN keeps Receive awake: failed
+                    // or silent connections must not hold it open forever.
+                    let verified = Arc::new(AtomicBool::new(false));
+                    let verified_ok = Arc::clone(&verified);
                     transfer::run_receiver(
                         id,
                         peer_ip,
@@ -487,14 +491,20 @@ async fn service_loop(
                             }
                         },
                         move || {
+                            verified_ok.store(true, Ordering::Relaxed);
                             let mut g = gate_ok.lock().unwrap_or_else(|e| e.into_inner());
                             g.limiter.record_success(peer_ip);
                             g.last_activity = Instant::now();
                         },
                         move |offer_id, tx| {
                             let mut g = gate_reg.lock().unwrap_or_else(|e| e.into_inner());
+                            // Receive may have been turned off during the handshake.
+                            if !g.receiving {
+                                return false;
+                            }
                             g.last_activity = Instant::now();
                             g.pending.insert(offer_id, (peer_ip, tx));
+                            true
                         },
                         ev_conn,
                     )
@@ -509,7 +519,9 @@ async fn service_loop(
                             g.inflight_by_ip.remove(&peer_ip);
                         }
                     }
-                    g.last_activity = Instant::now();
+                    if verified.load(Ordering::Relaxed) {
+                        g.last_activity = Instant::now();
+                    }
                 });
             }
         });
@@ -874,10 +886,15 @@ async fn service_loop(
                 }
             } => {
                 if let Ok((n, src)) = recv {
+                    if !discovery::is_plausible_peer_source(src) {
+                        continue;
+                    }
                     if let Some(pkt) = discovery::parse_packet(&udp_buf[..n]) {
-                        if pkt.is_probe && !peers.is_self(src.ip(), &pkt.host) {
+                        let receiving = gate.lock().unwrap_or_else(|e| e.into_inner()).receiving;
+                        // A hidden post answers nobody: replying to probes would
+                        // tell anyone on the network that Sauron runs here.
+                        if pkt.is_probe && (visible || receiving) && !peers.is_self(src.ip(), &pkt.host) {
                             if let Some(sock) = udp.as_ref() {
-                                let receiving = gate.lock().unwrap_or_else(|e| e.into_inner()).receiving;
                                 let reply = discovery::encode_beacon(&local_host, announced_user, tcp_port, receiving);
                                 let _ = sock.send_to(&reply, src).await;
                             }

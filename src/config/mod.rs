@@ -399,6 +399,8 @@ impl Config {
         let mut parsed_window_width: Option<u32> = None;
         let mut parsed_window_height: Option<u32> = None;
         let mut parsed_home_layout: Option<crate::home_layout::Layout> = None;
+        let mut parsed_sidebar_pins: Option<Vec<crate::cli::Tab>> = None;
+        let mut parsed_sidebar_collapsed: Option<Vec<crate::sidebar::Section>> = None;
         let mut parsed_eye_dim_enabled: Option<bool> = None;
         let mut parsed_eye_dim_level: Option<u8> = None;
         let mut parsed_eye_tint: Option<crate::eye_comfort::EyeTint> = None;
@@ -774,6 +776,18 @@ impl Config {
                         )),
                     }
                 }
+                // Names this Sauron doesn't know (a later version's pages)
+                // are skipped, never an error.
+                "sidebar_pins" => {
+                    parsed_sidebar_pins = Some(crate::sidebar::pins_from_ini(
+                        &String::from_utf8_lossy(val_bytes),
+                    ))
+                }
+                "sidebar_collapsed" => {
+                    parsed_sidebar_collapsed = Some(crate::sidebar::sections_from_ini(
+                        &String::from_utf8_lossy(val_bytes),
+                    ))
+                }
                 "eye_dim_enabled" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_eye_dim_enabled = Some(v),
                     Err(err) if lenient => {
@@ -982,6 +996,12 @@ impl Config {
         if let Some(l) = parsed_home_layout {
             cfg.ui.home = Some(l);
         }
+        if let Some(pins) = parsed_sidebar_pins {
+            cfg.ui.sidebar_pins = Some(pins);
+        }
+        if let Some(sections) = parsed_sidebar_collapsed {
+            cfg.ui.sidebar_collapsed = sections;
+        }
         let (cw, ch) = cfg.ui.clamped_window_size();
         cfg.ui.window_width = cw as u32;
         cfg.ui.window_height = ch as u32;
@@ -1082,7 +1102,29 @@ impl Config {
                 .map(std::net::IpAddr::V4)
                 .unwrap_or(std::net::IpAddr::V6(v6)),
         };
-        match (norm(ip), norm(net)) {
+        // An IPv4-mapped rule (`::ffff:10.0.0.0/104`) counts its prefix over
+        // 128 bits; once compared as IPv4 only the last 32 of them apply.
+        let (net_v4, prefix) = match net {
+            std::net::IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some() => {
+                if prefix < 96 {
+                    // Wider than the whole mapped range: compare as IPv6.
+                    let to_v6 = |a: std::net::IpAddr| match a {
+                        std::net::IpAddr::V4(v4) => v4.to_ipv6_mapped(),
+                        std::net::IpAddr::V6(v6) => v6,
+                    };
+                    let mask = if prefix == 0 {
+                        0
+                    } else {
+                        u128::MAX << (128 - u32::from(prefix))
+                    };
+                    return (u128::from(to_v6(ip)) & mask) == (u128::from(v6) & mask);
+                }
+                (norm(net), prefix - 96)
+            }
+            _ => (norm(net), prefix),
+        };
+        match (norm(ip), net_v4) {
+            (std::net::IpAddr::V4(_), std::net::IpAddr::V4(_)) if prefix > 32 => false,
             (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) => {
                 if prefix == 0 {
                     true
@@ -1266,6 +1308,20 @@ impl Config {
         out.extend_from_slice(format!("window_height={}\n", win_h as u32).as_bytes());
         if let Some(home) = &self.ui.home {
             out.extend_from_slice(format!("home_layout={}\n", home.to_ini()).as_bytes());
+        }
+        if let Some(pins) = &self.ui.sidebar_pins {
+            out.extend_from_slice(
+                format!("sidebar_pins={}\n", crate::sidebar::pins_to_ini(pins)).as_bytes(),
+            );
+        }
+        if !self.ui.sidebar_collapsed.is_empty() {
+            out.extend_from_slice(
+                format!(
+                    "sidebar_collapsed={}\n",
+                    crate::sidebar::sections_to_ini(&self.ui.sidebar_collapsed)
+                )
+                .as_bytes(),
+            );
         }
         out.extend_from_slice(
             format!("eye_dim_enabled={}\n", self.eye_comfort.dim_enabled).as_bytes(),

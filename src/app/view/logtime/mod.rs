@@ -1205,7 +1205,9 @@ impl canvas::Program<Msg> for TimelineProgram {
 
         if self.now > self.win_start && self.now < self.win_end {
             let span = (self.win_end - self.win_start) as f32;
-            let x = (((self.now - self.win_start) as f32 / span) * w).clamp(1., w - 1.);
+            let x = (((self.now - self.win_start) as f32 / span) * w)
+                .min(w - 1.)
+                .max(1.);
             frame.fill(
                 &CanvasPath::rectangle(Point::new(x - 1., y0 - 3.), Size::new(2., h + 6.)),
                 self.k.text,
@@ -1217,7 +1219,8 @@ impl canvas::Program<Msg> for TimelineProgram {
             let pill_h = 22.0f32;
             let pill_w = ((label_str.chars().count() as f32) * 6.3 + 22.0)
                 .clamp(120.0, (w - 4.0).max(120.0));
-            let cx = ((x0 + x1) * 0.5).clamp(6.0, w - 6.0);
+            // Not `clamp`: on a bar under 12 px wide it would panic.
+            let cx = ((x0 + x1) * 0.5).min(w - 6.0).max(6.0);
             let px = (cx - pill_w * 0.5).clamp(2.0, (w - pill_w - 2.0).max(2.0));
             let py = 1.0f32;
 

@@ -129,6 +129,16 @@ impl App {
     ) {
         self.record_at_inner(kind, detail, when, true);
     }
+    /// Writes an entry kept while the log was closed, without counting it
+    /// as unread a second time.
+    pub(super) fn record_queued(
+        &mut self,
+        kind: &str,
+        detail: &str,
+        when: chrono::DateTime<chrono::Local>,
+    ) {
+        self.record_at_inner(kind, detail, when, false);
+    }
     fn record_at_inner(
         &mut self,
         kind: &str,
@@ -719,6 +729,11 @@ impl App {
             // timeline sliding between Session and Full day.
             || self.logtime.week_changed_at.elapsed() < Duration::from_millis(320)
             || self.logtime.view_changed_at.elapsed() < Duration::from_millis(360)
+            || self.side_motion.busy()
+            || self
+                .flash
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(180))
             || self
                 .feed
                 .front()
@@ -837,8 +852,10 @@ impl App {
         self.open(Modal::LockBusy(name, folders));
         self.lock_busy_users = users;
         self.lock_busy_closing = None;
-        Task::perform(tokio::time::sleep(Duration::from_millis(700)), |_| {
-            Msg::LockBusyCheck
+        self.lock_busy_gen = self.lock_busy_gen.wrapping_add(1);
+        let generation = self.lock_busy_gen;
+        Task::perform(tokio::time::sleep(Duration::from_millis(700)), move |_| {
+            Msg::LockBusyCheck(generation)
         })
     }
     pub(super) fn unlock_scoped(
@@ -1023,6 +1040,17 @@ impl App {
         self.c.monitoring && (self.c.watch_sessions || self.c.watch_processes || self.tcp_enabled())
     }
     /// Start the connection watcher afresh (every connection counts as new).
+    /// Everything that waits to be written, written now: settings, Focus
+    /// tasks and notes, and the Log time checkpoint. Run before Sauron exits.
+    pub(super) fn flush_before_exit(&mut self) {
+        if self.ui_dirty_at.take().is_some() {
+            self.save();
+        }
+        self.focus_flush_now();
+        if let Some(h) = &self.logtime.shutdown {
+            h.flush_checkpoint();
+        }
+    }
     pub(super) fn reset_watch(&mut self) {
         *self.watch.lock().unwrap_or_else(|e| e.into_inner()) = Watch::default();
     }

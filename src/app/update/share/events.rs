@@ -38,6 +38,7 @@ impl App {
             }
             ShareEvent::ReceiveAutoOff => {
                 self.share.receiving = false;
+                self.share.auto_accepted = (0, 0);
                 self.share.banner = Some((
                     "Receive turned off automatically after 15 minutes of inactivity.".into(),
                     false,
@@ -48,13 +49,13 @@ impl App {
                 // turning Receive back ON generates a fresh code.
                 for p in &peers {
                     if !p.receiving {
-                        self.share.verified_pins.remove(&p.host);
-                        self.share.selected_peers.remove(&p.host);
+                        self.share.verified_pins.remove(&p.ip);
+                        self.share.selected_peers.remove(&p.ip);
                     }
                 }
                 self.share
                     .selected_peers
-                    .retain(|host| peers.iter().any(|p| p.host == *host && p.receiving));
+                    .retain(|ip| peers.iter().any(|p| p.ip == *ip && p.receiving));
                 if let Some(target) = &self.share.pin_target {
                     if let Some(updated) = peers.iter().find(|p| p.ip == target.ip) {
                         if !updated.receiving {
@@ -203,10 +204,17 @@ impl App {
                     },
                 );
                 // Optional auto-accept for peers already accepted in this Receive session.
-                // Unattended auto-accept is bounded (<= 512 MiB and <= 500 files) so a
-                // paired post cannot silently exhaust your $HOME or /goinfre quota.
+                // Unattended auto-accept is bounded (<= 512 MiB and <= 500 files per
+                // offer, 2 GiB and 2000 files per Receive session) so a paired post
+                // cannot silently exhaust your $HOME or /goinfre quota.
                 const MAX_AUTO_ACCEPT_BYTES: u64 = 512 * 1024 * 1024;
                 const MAX_AUTO_ACCEPT_FILES: u64 = 500;
+                const MAX_AUTO_ACCEPT_SESSION_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+                const MAX_AUTO_ACCEPT_SESSION_FILES: u64 = 2000;
+                let (taken_bytes, taken_files) = self.share.auto_accepted;
+                let within_session = taken_bytes.saturating_add(total_bytes)
+                    <= MAX_AUTO_ACCEPT_SESSION_BYTES
+                    && taken_files.saturating_add(file_count) <= MAX_AUTO_ACCEPT_SESSION_FILES;
                 if self.c.share_auto_accept && paired {
                     if is_text {
                         self.share.send_cmd(ShareCmd::Accept {
@@ -225,6 +233,7 @@ impl App {
                         ));
                     } else if total_bytes <= MAX_AUTO_ACCEPT_BYTES
                         && file_count <= MAX_AUTO_ACCEPT_FILES
+                        && within_session
                     {
                         let save_dir = self.share.save_dir.clone();
                         let require_gocryptfs = self.share_uses_vault();
@@ -236,6 +245,10 @@ impl App {
                         let enough_space = free_space_bytes(&save_dir)
                             .is_none_or(|avail| avail >= total_bytes.saturating_add(headroom));
                         if enough_space {
+                            self.share.auto_accepted = (
+                                taken_bytes.saturating_add(total_bytes),
+                                taken_files.saturating_add(file_count),
+                            );
                             self.share.send_cmd(ShareCmd::Accept {
                                 id,
                                 save_dir,
@@ -252,8 +265,8 @@ impl App {
             ShareEvent::TransferState { id, state } => {
                 if let Some(t) = self.share.transfers.iter_mut().find(|t| t.id == id) {
                     if matches!(state, TransferState::WaitingAccept) {
-                        if let Some(pin) = self.share.pending_pins.remove(&id) {
-                            self.share.verified_pins.insert(t.peer_host.clone(), pin);
+                        if let Some((ip, pin)) = self.share.pending_pins.remove(&id) {
+                            self.share.verified_pins.insert(ip, pin);
                         }
                         self.share.banner = Some((
                             format!(
@@ -275,8 +288,8 @@ impl App {
                     self.share.had_progress.insert(id);
                 }
                 if let Some(t) = self.share.transfers.iter_mut().find(|t| t.id == id) {
-                    if let Some(pin) = self.share.pending_pins.remove(&id) {
-                        self.share.verified_pins.insert(t.peer_host.clone(), pin);
+                    if let Some((ip, pin)) = self.share.pending_pins.remove(&id) {
+                        self.share.verified_pins.insert(ip, pin);
                     }
                     if matches!(
                         t.state,
@@ -302,8 +315,8 @@ impl App {
                     .is_some_and(|p| self.vault_mount_for(p).is_some());
                 let uses_vault = self.share_uses_vault();
                 if let Some(t) = self.share.transfers.iter_mut().find(|t| t.id == id) {
-                    if let Some(pin) = self.share.pending_pins.remove(&id) {
-                        self.share.verified_pins.insert(t.peer_host.clone(), pin);
+                    if let Some((ip, pin)) = self.share.pending_pins.remove(&id) {
+                        self.share.verified_pins.insert(ip, pin);
                     }
                     self.share.last_done = Some(RecentShareDone {
                         direction: t.direction,
@@ -339,7 +352,9 @@ impl App {
                 if let Some(peer_host) = peer_host {
                     let wrong_code = error.contains("Wrong") || error.contains("code");
                     if wrong_code {
-                        let was_verified = self.share.verified_pins.remove(&peer_host).is_some();
+                        let peer_ip = retry_spec.as_ref().map(|(p, _)| p.ip);
+                        let was_verified = peer_ip
+                            .is_some_and(|ip| self.share.verified_pins.remove(&ip).is_some());
                         if let Some((_, payload)) = retry_spec.clone() {
                             match payload {
                                 SendPayload::Files(paths) if self.share.staged.is_empty() => {
@@ -356,7 +371,7 @@ impl App {
                             .share
                             .peers
                             .iter()
-                            .find(|p| p.host == peer_host && p.receiving)
+                            .find(|p| Some(p.ip) == peer_ip && p.receiving)
                             .cloned()
                         {
                             let prompt_msg = if was_verified {

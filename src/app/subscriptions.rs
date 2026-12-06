@@ -133,6 +133,20 @@ impl App {
                     modifiers,
                     ..
                 }) => Some(Msg::Focus(modifiers.shift())),
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Character(c),
+                    modifiers,
+                    ..
+                }) if crate::app::NEW_SIDEBAR
+                    && modifiers.control()
+                    && c.as_str().eq_ignore_ascii_case("k") =>
+                {
+                    Some(Msg::SideSearch)
+                }
+                // The sidebar's search shows when it has the cursor.
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                    iced::mouse::Button::Left,
+                )) if crate::app::NEW_SIDEBAR => Some(Msg::SideProbe),
                 iced::Event::Window(iced::window::Event::CloseRequested) => Some(Msg::Background),
                 iced::Event::Window(iced::window::Event::Focused) => Some(Msg::WindowFocus(true)),
                 iced::Event::Window(iced::window::Event::Unfocused) => {

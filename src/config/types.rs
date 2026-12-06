@@ -15,6 +15,11 @@ pub struct UiPrefs {
     /// Home's widgets: which are shown, their shapes and places. `None`
     /// until customized: the default then follows the window's width.
     pub home: Option<crate::home_layout::Layout>,
+    /// Pages pinned to the top of the sidebar, in order. `None` until the
+    /// person pins or unpins one: then `crate::sidebar::DEFAULT_PINS`.
+    pub sidebar_pins: Option<Vec<crate::cli::Tab>>,
+    /// Sidebar sections folded shut.
+    pub sidebar_collapsed: Vec<crate::sidebar::Section>,
 }
 
 impl Default for UiPrefs {
@@ -23,11 +28,20 @@ impl Default for UiPrefs {
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
             home: None,
+            sidebar_pins: None,
+            sidebar_collapsed: Vec::new(),
         }
     }
 }
 
 impl UiPrefs {
+    /// The pinned pages, the defaults until the person changes them.
+    pub fn pins(&self) -> Vec<crate::cli::Tab> {
+        self.sidebar_pins
+            .clone()
+            .unwrap_or_else(|| crate::sidebar::DEFAULT_PINS.to_vec())
+    }
+
     pub fn clamped_window_size(&self) -> (f32, f32) {
         let w = if self.window_width == 0 {
             DEFAULT_WINDOW_WIDTH

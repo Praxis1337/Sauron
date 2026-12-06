@@ -411,11 +411,40 @@ fn anonymize(text: &str, home: &Path) -> String {
     if home.len() > 1 {
         text = text.replace(home.trim_end_matches('/'), "~");
     }
-    let user = std::env::var("USER").unwrap_or_default();
-    if user.len() >= 3 {
-        text = text.replace(&user, "<user>");
+    // The real account name, plus `$USER` when it says something else.
+    let mut names = vec![crate::logins::own_user()];
+    if let Ok(env_user) = std::env::var("USER") {
+        names.push(env_user);
+    }
+    for user in names
+        .iter()
+        .filter(|u| !u.is_empty() && u.as_str() != "<user>")
+    {
+        text = if user.len() >= 3 {
+            text.replace(user.as_str(), "<user>")
+        } else {
+            // Short names match only as a whole word, so "al" doesn't turn
+            // every "local" into "loc<user>".
+            replace_word(&text, user, "<user>")
+        };
     }
     text
+}
+
+fn replace_word(text: &str, word: &str, with: &str) -> String {
+    let is_name_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(word) {
+        let before = rest[..at].chars().next_back();
+        let after = rest[at + word.len()..].chars().next();
+        let whole = !before.is_some_and(is_name_char) && !after.is_some_and(is_name_char);
+        out.push_str(&rest[..at]);
+        out.push_str(if whole { with } else { word });
+        rest = &rest[at + word.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn env(name: &str) -> String {
@@ -702,5 +731,13 @@ mod tests {
             Path::new("/home/someone/"),
         );
         assert_eq!(text, "Program file: ~/bin/sauron\n");
+    }
+
+    #[test]
+    fn short_login_names_are_hidden_only_as_whole_words() {
+        assert_eq!(
+            replace_word("al /goinfre/al/x local al-b (al)", "al", "<user>"),
+            "<user> /goinfre/<user>/x local al-b (<user>)"
+        );
     }
 }

@@ -1137,14 +1137,7 @@ impl App {
                         13,
                         k.danger,
                     ));
-                if self.pass_grace_remaining().is_some() {
-                    body = body.push(para(
-                        "Uses your active 3-minute password session to confirm.",
-                    ));
-                } else {
-                    body =
-                        body.push(self.secret(k, "Current folder password", &self.pass, Msg::Pass));
-                }
+                body = body.push(self.secret(k, "Current folder password", &self.pass, Msg::Pass));
                 if !self.error.is_empty() {
                     body = body.push(label(&self.error, 12, k.danger));
                 }

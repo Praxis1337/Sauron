@@ -17,8 +17,9 @@ impl App {
                         self.detailed_log = Some(writer);
                         self.log_status = "Recording.".into();
                         self.record("detailed_log", "Sauron started; this run's entries follow.");
+                        // Already counted as unread (or not, if silent) when queued.
                         for (kind, detail, when) in std::mem::take(&mut self.log_queue) {
-                            self.record_at(&kind, &detail, when);
+                            self.record_queued(&kind, &detail, when);
                         }
                         if let Some((count, first, last)) = self.log_dropped.take() {
                             let format = "%Y-%m-%d %H:%M:%S";

@@ -8,6 +8,7 @@ pub(super) mod logtime;
 mod monitoring;
 mod phone;
 pub(super) mod share;
+pub(super) mod sidebar;
 mod updates_settings;
 mod vault;
 pub(in crate::app) use vault::lock_busy_who;
@@ -100,6 +101,17 @@ impl App {
             }
             Msg::WindowFocus(v) => {
                 self.focused = v;
+                // The button may come up outside the window, unseen: let go
+                // of anything being carried instead of leaving it stuck.
+                if !v {
+                    // A task card goes back, as with Esc; a held press is
+                    // no click; a moved widget lands where it is.
+                    self.focus.drag = None;
+                    self.home.press = None;
+                    if self.home.drag.is_some() {
+                        return self.update(Msg::HomeRelease);
+                    }
+                }
                 if v && self.c.theme == ThemeMode::System {
                     self.system_theme = system_theme();
                 }
@@ -126,12 +138,7 @@ impl App {
                 if !self.update_busy && !self.busy {
                     self.clear_pass_grace();
                     self.eyes.overlay.shutdown();
-                    if self.ui_dirty_at.take().is_some() {
-                        self.save();
-                    }
-                    if let Some(h) = &self.logtime.shutdown {
-                        h.flush_checkpoint();
-                    }
+                    self.flush_before_exit();
                     // Plain-text copies of the detailed log don't outlive Sauron.
                     sauron::vault::log::remove_exports();
                     self.log(
@@ -155,9 +162,12 @@ impl App {
                 if self.tab != t {
                     self.confirm_dev_builds = false;
                     self.tab_changed = Instant::now();
+                    self.side_motion.tab_from = Some(self.tab);
                 }
                 self.tab = t;
                 self.notice.clear();
+                self.side_query.clear();
+                self.side_search_open = false;
                 self.share
                     .send_cmd(sauron::share::ShareCmd::SetVisible(t == Tab::Share));
                 if t == Tab::LogTime && !self.c.logtime_setup_seen && self.modal.is_none() {
@@ -187,6 +197,18 @@ impl App {
                     Msg::BackupOpened,
                 );
             }
+            // Esc in the sidebar's search clears it first.
+            Msg::Close
+                if crate::app::NEW_SIDEBAR
+                    && self.modal.is_none()
+                    && (self.side_search_open
+                        || !self.side_query.is_empty()
+                        || self.side_motion.focused) =>
+            {
+                self.side_query.clear();
+                self.side_search_open = false;
+                return self.side_blur();
+            }
             // Waiting for the phone: Close stops that first.
             Msg::Close if self.phone.is_some() => self.phone = None,
             Msg::Close if self.welcome.as_ref().is_some_and(|w| w.leaving.is_none()) => {
@@ -197,8 +219,10 @@ impl App {
             }
             // Esc while carrying a task card puts it back.
             Msg::Close if self.focus.drag.is_some() => self.focus.drag = None,
+            // The same as the editor's own close: keep a step being typed,
+            // drop a new task left without a title.
             Msg::Close if self.modal.is_none() && self.focus.task_editor.is_some() => {
-                self.focus.task_editor = None;
+                return self.update(Msg::Flow(focus::FocusMsg::CloseTaskEditor));
             }
             Msg::Close => {
                 // Not while an update installs: Sauron restarts at its end.
@@ -240,6 +264,20 @@ impl App {
             }
             Msg::ToggleMaximize => return on_window(iced::window::toggle_maximize),
             Msg::TrafficHover(v) => self.traffic_hover = v,
+            Msg::SideQuery(..)
+            | Msg::SideSearch
+            | Msg::SideSubmit
+            | Msg::SideSearchClose
+            | Msg::SidePin(..)
+            | Msg::SideSection(..)
+            | Msg::SideHover(..)
+            | Msg::SideProbe
+            | Msg::SideFocused(_) => {
+                if !crate::app::NEW_SIDEBAR {
+                    return Task::none();
+                }
+                return self.handle_sidebar(msg);
+            }
             Msg::StartResize => {
                 // The window manager runs the resize, like a framed window's
                 // corner: it sends sizes only as fast as the window can draw them.
@@ -323,7 +361,7 @@ impl App {
             Msg::LockAll
             | Msg::ClearPassGrace
             | Msg::LockItem(..)
-            | Msg::LockBusyCheck
+            | Msg::LockBusyCheck(..)
             | Msg::DismissBanner
             | Msg::UnlockItem(..)
             | Msg::UnprotectItem(..)

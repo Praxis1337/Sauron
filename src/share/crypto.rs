@@ -253,9 +253,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> EncryptedChannel<S> {
     /// rotate its PIN.
     pub async fn handshake_receiver(mut stream: S, pin: &str) -> Result<Self, HandshakeError> {
         let mut hello_a = [0u8; 4 + 1 + SPAKE_MSG_LEN];
-        stream
-            .read_exact(&mut hello_a)
+        tokio::time::timeout(HANDSHAKE_STEP_WAIT, stream.read_exact(&mut hello_a))
             .await
+            .map_err(|_| HandshakeError::Io("Timed out waiting for the sender.".into()))?
             .map_err(|e| HandshakeError::Io(e.to_string()))?;
         if &hello_a[0..4] != MAGIC || hello_a[4] != PROTO_VERSION {
             return Err(HandshakeError::Protocol(
@@ -291,10 +291,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> EncryptedChannel<S> {
             .await
             .map_err(|e| HandshakeError::Io(e.to_string()))?;
 
+        // Our reply already lets the peer check its PIN guess, so from here any
+        // failure, a hang-up or a peer that stays silent, counts as a wrong PIN.
         let mut peer_confirm_a = [0u8; CONFIRM_LEN];
-        stream
-            .read_exact(&mut peer_confirm_a)
+        tokio::time::timeout(HANDSHAKE_STEP_WAIT, stream.read_exact(&mut peer_confirm_a))
             .await
+            .map_err(|_| HandshakeError::BadCode)?
             .map_err(|_| HandshakeError::BadCode)?;
 
         let mut mac =
@@ -437,6 +439,9 @@ impl RecvError {
         }
     }
 }
+
+/// How long the receiver waits for each step of the sender's handshake.
+pub const HANDSHAKE_STEP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug)]
 pub enum HandshakeError {

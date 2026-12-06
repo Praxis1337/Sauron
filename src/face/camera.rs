@@ -210,7 +210,13 @@ pub fn to_gray(
     stride: usize,
 ) -> Option<Gray> {
     let bytes = if format == GREY { 1 } else { 2 };
-    if stride < width * bytes || raw.len() < stride * (height - 1) + width * bytes {
+    // A driver can report any geometry: refuse empty or overflowing frames
+    // instead of panicking on the arithmetic.
+    let row_bytes = width.checked_mul(bytes)?;
+    let needed = stride
+        .checked_mul(height.checked_sub(1)?)?
+        .checked_add(row_bytes)?;
+    if width == 0 || stride < row_bytes || raw.len() < needed {
         return None;
     }
     let scale = match format {
@@ -341,7 +347,12 @@ impl Camera {
         }
         let mut buf = Buffer::new(0);
         ioctl(&self.file, DQBUF, &mut buf)?;
-        let mapped = &self.buffers[buf.index as usize];
+        let Some(mapped) = self.buffers.get(buf.index as usize) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The camera returned an unknown buffer.",
+            ));
+        };
         let used = (buf.bytesused as usize).min(mapped.len);
         // SAFETY: the driver filled `used` bytes of this mapping and hands it to
         // us until we queue it again below.
@@ -399,6 +410,15 @@ mod tests {
             .collect();
         assert_eq!(to_gray(Y16, &raw, 2, 1, 4).unwrap().data, vec![255, 2]);
         assert!(to_gray(GREY, &[1, 2, 3], 2, 2, 2).is_none(), "short frame");
+        assert!(to_gray(GREY, &[1, 2], 2, 0, 2).is_none(), "no rows");
+        assert!(
+            to_gray(Y16, &[0; 8], usize::MAX, 2, 4).is_none(),
+            "overflowing width"
+        );
+        assert!(
+            to_gray(GREY, &[0; 8], 2, usize::MAX, usize::MAX).is_none(),
+            "overflowing size"
+        );
         assert_eq!(fourcc_name(GREY), "GREY");
     }
 }

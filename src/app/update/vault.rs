@@ -126,10 +126,13 @@ impl App {
                     move |res| Msg::ItemLocked(name.clone(), folders.clone(), res),
                 );
             }
-            Msg::LockBusyCheck => {
+            Msg::LockBusyCheck(generation) => {
                 let Some(Modal::LockBusy(name, folders)) = &self.modal else {
                     return Task::none();
                 };
+                if generation != self.lock_busy_gen {
+                    return Task::none();
+                }
                 let (name, folders) = (name.clone(), folders.clone());
                 let users = self.users_in(&folders);
                 if users.is_empty() {
@@ -148,8 +151,8 @@ impl App {
                     );
                 }
                 self.lock_busy_users = users;
-                return Task::perform(tokio::time::sleep(Duration::from_millis(700)), |_| {
-                    Msg::LockBusyCheck
+                return Task::perform(tokio::time::sleep(Duration::from_millis(700)), move |_| {
+                    Msg::LockBusyCheck(generation)
                 });
             }
             Msg::DismissBanner => self.banner = None,
@@ -772,16 +775,14 @@ impl App {
                         return Task::none();
                     }
                     let path = path.clone();
-                    let pass = if !self.pass.is_empty() {
-                        let typed = std::mem::take(&mut self.pass);
-                        self.pending_grace_pass = Some(Zeroizing::new((*typed).clone()));
-                        typed
-                    } else if let Some(cached) = self.cached_pass() {
-                        cached
-                    } else {
+                    // Deleting can't be undone, so it always takes the typed
+                    // password: an open 3-minute session isn't enough.
+                    if self.pass.is_empty() {
                         self.error = "Enter your current folder password.".into();
                         return Task::none();
-                    };
+                    }
+                    let pass = std::mem::take(&mut self.pass);
+                    self.pending_grace_pass = Some(Zeroizing::new((*pass).clone()));
                     let paths = self.p.clone();
                     self.busy = true;
                     self.error.clear();
@@ -1050,7 +1051,9 @@ impl App {
                                 let folders = vault::browser_folders(&self.p, b).ok()?;
                                 Some(folders.iter().all(|f| self.open_dirs.contains(f)))
                             });
-                            if ready != Some(false) {
+                            // Only when its folders are known to be open:
+                            // an error reading them is not a yes.
+                            if ready == Some(true) {
                                 if let Some((id, args)) = self.pending_browser.take() {
                                     if let Some(b) =
                                         sauron::browsers::BROWSERS.iter().find(|b| b.id == id)

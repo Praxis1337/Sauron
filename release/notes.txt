@@ -1,15 +1,8 @@
-# User-facing "What's new" lines for Sauron 0.6.9-beta: Focus & Flow, a freely customizable Home, and a cleaner UI.
+# User-facing "What's new" lines for Sauron 0.6.9-beta hotfix.
 # Blank lines and "#" comments are ignored; see MAINTAINERS.md for details.
 
-- Focus & Flow, a new tab: plan work, run a focus timer, and take notes right inside Sauron — all saved as plain Markdown files
-- Three timer modes: Flow counts up for open-ended deep work, Sprint runs a custom countdown, and Pomodoro alternates custom work and break rounds
-- Gentle timer alerts: pauses automatically when you lock your screen, plays a soft chime with a desktop notification at the end of a round, and logs time onto any attached task
-- Task board: drag cards across To Do, In Progress (up to three at a time), and Done, add tasks inline in any column, and move finished work cleanly into Archive
-- Task inspector: edit titles, subtasks, colour-coded #tag lists, and due dates with a mini calendar and relative countdowns, or collapse the panel into a slim clock rail
-- Notes & Scratchpad: write and read Markdown notes with [[links]], #tags, search, rename (links update automatically), .trash recovery, and clickable checkboxes in Read view
-- Every Home widget in four shapes: resize Log time, Focus & Flow, Eyes Comfort, Vault, Share, and Session between Square, Wide, Tall, and Large to show as much or as little as you want
-- Free Home layout: drag widgets anywhere on the grid, leave breathing room where you like it, and click Tidy up whenever you want them packed neatly back together
-- Focus on Home: your Home Focus widget leads with the task you're on, with subtask checkboxes and Play/Pause in every shape
-- Cleaner sidebar and Eyes Comfort: Eyes Comfort controls (screen coat, warmth, and break interval) live right in the Home widget, and Monitor opens from the Session widget — keeping the sidebar focused on your main tabs
-- Steadier eye breaks: the 20-20-20 timer counts down continuously while you read or watch the screen, pausing and resetting only when you lock your screen
-- UI polish: cleaner Home cards, proper title wrapping on the Focus widget, and refined inputs and hover states across the app
+- Fixed "No such file or directory" errors when removing encryption from a folder or browser
+- Fixed Vault setup and lock status for folders with unusual spaces or shared ~/.local permissions
+- Fixed legacy archive recovery when a destination's parent folder is missing
+- Unreadable Focus notes now open as read-only so they can't be accidentally overwritten
+- General security and stability fixes across Vault, LAN Share, and monitoring

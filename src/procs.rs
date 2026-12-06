@@ -137,11 +137,11 @@ fn identify(cmdline: &[u8], comm: &str) -> Option<(String, &'static str)> {
 /// True when the /proc mount hides other users' processes.
 fn hides_pids(mountinfo: &str) -> bool {
     mountinfo.lines().any(|line| {
-        let mount_point = line.split_whitespace().nth(4);
+        let mount_point = line.split_ascii_whitespace().nth(4);
         let Some((_, tail)) = line.split_once(" - ") else {
             return false;
         };
-        let mut fields = tail.split_whitespace();
+        let mut fields = tail.split_ascii_whitespace();
         mount_point == Some("/proc")
             && fields.next() == Some("proc")
             && fields.nth(1).is_some_and(|options| {

@@ -106,8 +106,11 @@ fn validate(p: &AppPaths, path: &Path, exists: bool) -> Result<PathBuf> {
 
 /// A lock failed because something still had the folder open
 /// ("Device or resource busy" from the unmount).
+///
+/// Matched on the system's own wording only: a bare "busy" would also match
+/// a folder named `busy-notes` in an unrelated error.
 pub fn is_busy_error(error: &str) -> bool {
-    error.contains("Device or resource busy") || error.contains("busy")
+    error.contains("Device or resource busy") || error.contains("target is busy")
 }
 
 /// An old-style vault is present: it has to be unlocked (and so moved
@@ -122,12 +125,22 @@ pub fn add_path(p: &AppPaths, input: &str, others: &[PathBuf]) -> Result<PathBuf
     if legacy_count(p)? > 0 {
         return Err("Unlock the vault before modifying directories.".into());
     }
-    let trimmed = input.trim();
-    let raw = if let Some(s) = trimmed.strip_prefix("~/") {
-        p.home_dir.join(s)
-    } else {
-        PathBuf::from(trimmed)
+    let expand = |s: &str| match s.strip_prefix("~/") {
+        Some(rest) => p.home_dir.join(rest),
+        None => PathBuf::from(s),
     };
+    // A folder whose name really ends (or starts) with a space is taken as
+    // it is; only a path that doesn't exist that way is trimmed, so `Notes `
+    // never quietly becomes its neighbour `Notes`.
+    let exact = expand(input);
+    let trimmed = expand(input.trim());
+    if exact != trimmed && fs::symlink_metadata(&exact).is_ok() {
+        return Err(
+            "This folder's name starts or ends with a space, which Sauron can't keep track of. Rename it, then add it again."
+                .into(),
+        );
+    }
+    let raw = trimmed;
     let normalized = validate(p, &raw, true)?;
     if others
         .iter()
@@ -431,7 +444,7 @@ fn removable_tree(root: &Path) -> Result<()> {
     let mounts = fs::read_to_string("/proc/self/mountinfo").map_err(err)?;
     for mount in mounts
         .lines()
-        .filter_map(|line| line.split_whitespace().nth(4))
+        .filter_map(|line| line.split_ascii_whitespace().nth(4))
     {
         let mount = mount
             .replace("\\040", " ")
@@ -455,6 +468,56 @@ fn removable_tree(root: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn ensure_restore_parent(p: &AppPaths, target: &Path) -> Result<PathBuf> {
+    let parent = target.parent().ok_or("Invalid restore destination.")?;
+    let rel = parent
+        .strip_prefix(&p.home_dir)
+        .map_err(|_| "Restore destination is outside your home folder.")?;
+    if !fs::metadata(&p.home_dir).map_err(err)?.is_dir() {
+        return Err("Home folder is unavailable.".into());
+    }
+    let uid = unsafe { libc::geteuid() };
+    let mut cur = p.home_dir.clone();
+    for part in rel.components() {
+        if !matches!(part, Component::Normal(_)) {
+            return Err("Restore destination is outside your home folder.".into());
+        }
+        let prev = cur.clone();
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(format!(
+                    "Refusing to restore through symbolic link: {}",
+                    cur.display()
+                ));
+            }
+            Ok(m) if !m.is_dir() => {
+                return Err(format!("Restore parent is not a folder: {}", cur.display()));
+            }
+            Ok(m) if m.uid() != uid => {
+                return Err(format!(
+                    "Restore parent is not owned by you: {}",
+                    cur.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&cur)
+                    .map_err(err)?;
+                let m = fs::symlink_metadata(&cur).map_err(err)?;
+                if m.file_type().is_symlink() || !m.is_dir() || m.uid() != uid {
+                    return Err(format!("Invalid restore parent: {}", cur.display()));
+                }
+                sync_dir(&prev)?;
+            }
+            Err(e) => return Err(err(e)),
+        }
+    }
+    Ok(cur)
 }
 
 fn decrypt(p: &AppPaths, pass: &str) -> Result<()> {
@@ -495,7 +558,8 @@ fn decrypt(p: &AppPaths, pass: &str) -> Result<()> {
             Err(meta_err) if meta_err.kind() == io::ErrorKind::NotFound => {}
             Err(meta_err) => return Err(err(meta_err)),
         }
-        let stage = Temp::new(e.path.parent().unwrap())?;
+        let parent = ensure_restore_parent(p, &e.path)?;
+        let stage = Temp::new(&parent)?;
         run(tar()
             .args(["--acls", "--xattrs", "--no-same-owner", "-xpf", "-", "-C"])
             .arg(&stage.0)

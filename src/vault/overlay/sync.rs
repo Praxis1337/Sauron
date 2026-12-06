@@ -41,6 +41,14 @@ pub(in crate::vault) enum SyncMode {
     VerifyRemaining,
 }
 
+pub(super) fn map_rsync_spawn_err(e: io::Error) -> String {
+    if e.kind() == io::ErrorKind::NotFound {
+        "rsync isn't installed or couldn't be found. Install rsync and try again.".into()
+    } else {
+        format!("Could not run rsync: {e}")
+    }
+}
+
 pub(in crate::vault) fn sync_files(
     from: &Path,
     to: &Path,
@@ -71,7 +79,7 @@ pub(in crate::vault) fn sync_files(
         .arg(from.join(""))
         .arg(to.join(""))
         .output()
-        .map_err(err)?;
+        .map_err(map_rsync_spawn_err)?;
     if !out.status.success() {
         return Err(format!(
             "rsync failed: {}",
@@ -410,6 +418,128 @@ pub fn remove_encryption(p: &AppPaths, selected: &Path, pass: &str) -> Result<St
     removed
 }
 
+pub(super) fn ensure_view_dir(view: &Path) -> Result<()> {
+    let uid = unsafe { libc::geteuid() };
+    match fs::symlink_metadata(view) {
+        Ok(m) if m.file_type().is_symlink() => Err(format!(
+            "Refusing to use symbolic link as mount view: {}",
+            view.display()
+        )),
+        Ok(m) if !m.is_dir() => Err(format!("Mount view is not a directory: {}", view.display())),
+        Ok(m) if m.uid() != uid => Err(format!(
+            "Mount view is not owned by you: {}",
+            view.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(view)
+                .map_err(|e| format!("Could not create mount view {}: {e}", view.display()))?;
+            let m = fs::symlink_metadata(view)
+                .map_err(|e| format!("Could not inspect mount view {}: {e}", view.display()))?;
+            if m.file_type().is_symlink() || !m.is_dir() || m.uid() != uid {
+                return Err(format!("Invalid mount view directory: {}", view.display()));
+            }
+            Ok(())
+        }
+        Err(e) => Err(format!(
+            "Could not inspect mount view {}: {e}",
+            view.display()
+        )),
+    }
+}
+
+pub(super) fn check_resuming_path(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(format!(
+            "{} was deleted while its encryption was being removed. Look for its restored files in the hidden .screenguard-restore- folder next to it.",
+            path.display()
+        )),
+        Err(e) => Err(format!("Could not inspect {}: {e}", path.display())),
+    }
+}
+
+pub(super) fn read_mount_id(root: &Path) -> Result<String> {
+    let mount_id_path = root.join("mount-id");
+    fs::read_to_string(&mount_id_path)
+        .map_err(|e| format!("Could not read {}: {e}", mount_id_path.display()))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ResumeAction {
+    AlreadySwapped(String),
+    VerifyStaged(String),
+    StartFresh,
+}
+
+/// Decide how to resume an interrupted encryption removal when `restore-record`
+/// already exists.
+///
+/// `restore-record` records the inode of `.screenguard-restore-<tag>/files`
+/// after copying from the encrypted view and before exchanging it with `path`.
+/// - If `path` already has that inode, the swap already completed.
+/// - If `path` still has `mount_id` and `files` exists with that inode, verify
+///   and finish the swap.
+/// - If `path` still has `mount_id`, is empty, and `files` is gone, the swap
+///   never happened and the encrypted cipher is still intact: remove the stale
+///   `restore-record` (and any empty `stage` dir) and start a fresh restore.
+pub(super) fn plan_resume(
+    root: &Path,
+    path: &Path,
+    stage: &Path,
+    files: &Path,
+    record: &Path,
+    mount_id: &str,
+    current: &str,
+) -> Result<ResumeAction> {
+    let restored = fs::read_to_string(record)
+        .map_err(|e| format!("Could not read {}: {e}", record.display()))?;
+    if current == restored {
+        return Ok(ResumeAction::AlreadySwapped(restored));
+    }
+    if current != mount_id {
+        return Err("Restore directory identity changed. The encrypted data has been kept.".into());
+    }
+    let files_exist = files
+        .try_exists()
+        .map_err(|e| format!("Could not check {}: {e}", files.display()))?;
+    if !files_exist {
+        if fs::read_dir(path)
+            .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?
+            .next()
+            .is_some()
+        {
+            return Err(format!(
+                "The original mount point must be empty and unchanged: {}",
+                path.display()
+            ));
+        }
+        if stage
+            .try_exists()
+            .map_err(|e| format!("Could not check {}: {e}", stage.display()))?
+        {
+            fs::remove_dir(stage).map_err(|e| {
+                format!(
+                    "Could not remove leftover restore folder {}: {e}",
+                    stage.display()
+                )
+            })?;
+        }
+        fs::remove_file(record)
+            .map_err(|e| format!("Could not remove stale {}: {e}", record.display()))?;
+        sync_dir(root)?;
+        return Ok(ResumeAction::StartFresh);
+    }
+    let staged_id =
+        identity(files).map_err(|e| format!("Could not inspect {}: {e}", files.display()))?;
+    if staged_id != restored {
+        return Err("Restore directory identity changed. The encrypted data has been kept.".into());
+    }
+    Ok(ResumeAction::VerifyStaged(restored))
+}
+
 pub(in crate::vault) fn remove_encryption_locked(
     p: &AppPaths,
     selected: &Path,
@@ -420,7 +550,10 @@ pub(in crate::vault) fn remove_encryption_locked(
     }
     let path = validate(p, selected, false)?;
     let root = store(p, &path);
-    if fs::read(root.join("path")).map_err(err)? != path.as_os_str().as_bytes() {
+    let path_file = root.join("path");
+    if fs::read(&path_file).map_err(|e| format!("Could not read {}: {e}", path_file.display()))?
+        != path.as_os_str().as_bytes()
+    {
         return Err("Vault registration does not match the selected folder.".into());
     }
     // Check the password before touching the mount or folder permissions, so a
@@ -430,7 +563,9 @@ pub(in crate::vault) fn remove_encryption_locked(
     let parent = path.parent().unwrap();
     let view = root.join("view");
     let record = root.join("restore-record");
-    let resuming = record.try_exists().map_err(err)?;
+    let resuming = record
+        .try_exists()
+        .map_err(|e| format!("Could not check {}: {e}", record.display()))?;
     if mounted(&path, &tag)? && !crate::browsers::users_of(Path::new("/proc"), &path).is_empty() {
         return Err(format!(
             "Close the programs using {} first before removing its encryption.",
@@ -439,35 +574,41 @@ pub(in crate::vault) fn remove_encryption_locked(
     }
     if !resuming {
         ensure_mount_point(p, &path)?;
+    } else {
+        check_resuming_path(&path)?;
     }
     guard(&path, false)?;
-    let mount_id = fs::read_to_string(root.join("mount-id")).map_err(err)?;
+    let mount_id = read_mount_id(&root)?;
     if !resuming {
         finish_import(p, &path, pass)?;
     }
 
     // Require a real password check even if the normal view was already open.
     unmount(&path, &tag)?;
+    ensure_view_dir(&view)?;
     unmount_view(&view, &tag)?;
     crypt(p, &root.join("cipher"), Some(&view), &tag, pass)?;
     let stage = parent.join(format!(".screenguard-restore-{tag}"));
     let files = stage.join("files");
     let prepared = (|| {
-        let current = identity(&path)?;
+        let current =
+            identity(&path).map_err(|e| format!("Could not inspect {}: {e}", path.display()))?;
         if resuming {
-            let restored = fs::read_to_string(&record).map_err(err)?;
-            if current == restored {
-                return Ok(restored);
+            match plan_resume(&root, &path, &stage, &files, &record, &mount_id, &current)? {
+                ResumeAction::AlreadySwapped(restored) => return Ok(restored),
+                ResumeAction::VerifyStaged(restored) => {
+                    sync_contents(&view, &files, true)?;
+                    return Ok(restored);
+                }
+                ResumeAction::StartFresh => {}
             }
-            if current != mount_id || identity(&files)? != restored {
-                return Err(
-                    "Restore directory identity changed. The encrypted data has been kept.".into(),
-                );
-            }
-            sync_contents(&view, &files, true)?;
-            return Ok(restored);
         }
-        if current != mount_id || fs::read_dir(&path).map_err(err)?.next().is_some() {
+        if current != mount_id
+            || fs::read_dir(&path)
+                .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?
+                .next()
+                .is_some()
+        {
             return Err(format!(
                 "The original mount point must be empty and unchanged: {}",
                 path.display()
@@ -480,25 +621,38 @@ pub(in crate::vault) fn remove_encryption_locked(
             sync_contents(&view, &files, false)?;
             sync_contents(&view, &files, true)?;
             flush_filesystem(&files)?;
-            let restored = identity(&files)?;
+            let restored = identity(&files)
+                .map_err(|e| format!("Could not inspect {}: {e}", files.display()))?;
             let temporary = root.join(format!(".restore-record-{}", unique()));
             put(&temporary, restored.as_bytes())?;
             move_new(&temporary, &record)?;
             sync_dir(&root)?;
             Ok(restored)
         })();
-        if copy.is_err() && !record.try_exists().map_err(err)? {
+        if copy.is_err()
+            && !record
+                .try_exists()
+                .map_err(|e| format!("Could not check {}: {e}", record.display()))?
+        {
             removable_tree(&stage)?;
-            remove_staged_tree(&stage).map_err(err)?;
+            remove_staged_tree(&stage)
+                .map_err(|e| format!("Could not clean up {}: {e}", stage.display()))?;
         }
         copy
     })();
     unmount_view(&view, &tag)?;
     let restored = prepared?;
-    if identity(&path)? != restored {
-        if identity(&path)? != mount_id
-            || identity(&files)? != restored
-            || fs::read_dir(&path).map_err(err)?.next().is_some()
+    let current =
+        identity(&path).map_err(|e| format!("Could not inspect {}: {e}", path.display()))?;
+    if current != restored {
+        let staged_id =
+            identity(&files).map_err(|e| format!("Could not inspect {}: {e}", files.display()))?;
+        if current != mount_id
+            || staged_id != restored
+            || fs::read_dir(&path)
+                .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?
+                .next()
+                .is_some()
         {
             return Err(
                 "The mount point changed during restoration. Both copies have been kept.".into(),
@@ -507,22 +661,34 @@ pub(in crate::vault) fn remove_encryption_locked(
         exchange(&path, &files)?;
     }
     sync_dir(parent)?;
-    if stage.try_exists().map_err(err)? {
+    if stage
+        .try_exists()
+        .map_err(|e| format!("Could not check {}: {e}", stage.display()))?
+    {
         sync_dir(&stage)?;
-        if files.try_exists().map_err(err)? {
-            if identity(&files)? != mount_id {
+        if files
+            .try_exists()
+            .map_err(|e| format!("Could not check {}: {e}", files.display()))?
+        {
+            let files_id = identity(&files)
+                .map_err(|e| format!("Could not inspect {}: {e}", files.display()))?;
+            if files_id != mount_id {
                 return Err("Unexpected restore placeholder.".into());
             }
-            fs::remove_dir(&files).map_err(err)?;
+            fs::remove_dir(&files)
+                .map_err(|e| format!("Could not remove {}: {e}", files.display()))?;
         }
-        fs::remove_dir(&stage).map_err(err)?;
+        fs::remove_dir(&stage).map_err(|e| format!("Could not remove {}: {e}", stage.display()))?;
         sync_dir(parent)?;
     }
     // Settings must reach disk before detaching the registry. A restart between
     // these operations exposes the pending record through removal_paths().
-    let mut config = crate::config::Config::load(p).map_err(err)?;
+    let mut config =
+        crate::config::Config::load(p).map_err(|e| format!("Could not load settings: {e}"))?;
     config.encrypt_dirs.retain(|dir| dir != &path);
-    config.save_atomic(p).map_err(err)?;
+    config
+        .save_atomic(p)
+        .map_err(|e| format!("Could not save settings: {e}"))?;
     let backup = retained_backup(p, &path);
     removable_tree(&root)?;
     let retired = p.vault_dir.join(format!(".removed-{tag}-{}", unique()));

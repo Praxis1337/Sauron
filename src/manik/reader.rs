@@ -113,7 +113,8 @@ pub fn read(dir: &Path, key: &[u8; 32]) -> Report {
                 }
                 ctr(enc, seq, &mut data);
                 let text = String::from_utf8_lossy(&data).into_owned();
-                data.iter_mut().for_each(|b| *b = 0);
+                // `zeroize` can't be optimized away like a plain loop can.
+                zeroize::Zeroize::zeroize(&mut data);
                 let mut fields = text.splitn(3, '\t');
                 report.entries.push(Entry {
                     seq,

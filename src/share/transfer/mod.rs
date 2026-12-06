@@ -39,5 +39,7 @@ pub use fs::{
     validate_rel_path, vault_share_dir, verify_on_gocryptfs_mount,
 };
 pub use protocol::{compute_resume_id, snippet_preview, Offer, StagedFile};
+#[cfg(test)]
+pub(crate) use receiver::path_fits_offer;
 pub use receiver::{run_receiver, OfferDecision};
 pub use sender::{run_sender, run_sender_text};

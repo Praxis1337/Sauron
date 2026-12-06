@@ -47,8 +47,9 @@ pub enum Msg {
     /// Lock a single unlocked item's folder(s) from the Vault inspector.
     LockItem(String, Vec<PathBuf>),
     /// Look again at who uses an item that couldn't be locked (the "in use"
-    /// sheet): locks it once nothing does.
-    LockBusyCheck,
+    /// sheet): locks it once nothing does. Carries the sheet's number, so
+    /// checks left over from an earlier sheet stop.
+    LockBusyCheck(u64),
     /// Hide the Vault page's banner.
     DismissBanner,
     /// Unlock only this item's folder(s) from the Vault inspector, this way.
@@ -186,6 +187,25 @@ pub enum Msg {
     Minimize,
     ToggleMaximize,
     TrafficHover(bool),
+    /// The sidebar's search: what's typed in it.
+    SideQuery(String),
+    /// Ctrl+K, or the compact sidebar's search button: put the cursor in
+    /// the search (in a popover when the sidebar is folded to icons).
+    SideSearch,
+    /// Enter in the search: open the first page it found.
+    SideSubmit,
+    /// Close the folded sidebar's search popover.
+    SideSearchClose,
+    /// Pin or unpin a page.
+    SidePin(Tab),
+    /// Fold or unfold a sidebar section.
+    SideSection(sauron::sidebar::Section),
+    /// The pointer moved onto (`true`) or off a sidebar page, to show its pin.
+    SideHover(Tab, bool),
+    /// A click somewhere: ask whether the search field has the cursor.
+    SideProbe,
+    /// Whether the search field has the cursor.
+    SideFocused(bool),
     /// Press on the corner grip: the window manager resizes the window.
     StartResize,
     Resized(Size),
@@ -349,7 +369,7 @@ pub enum Msg {
     ShareTextChanged(String),
     ShareCopyText(u64),
     ShareRetry(u64),
-    ShareTogglePeerSelect(String),
+    ShareTogglePeerSelect(std::net::IpAddr),
     ShareClearPeerSelection,
     ShareSendSelected,
     /// Session active-time ("Log time") snapshot update.

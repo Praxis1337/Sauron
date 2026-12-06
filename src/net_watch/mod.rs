@@ -3,7 +3,6 @@ mod github;
 mod tests;
 
 pub use github::is_github_git_ip;
-use github::GitHubCache;
 
 use crate::config::Config;
 use std::{
@@ -287,7 +286,6 @@ pub struct Watch {
     ignored_seen: BTreeMap<Peer, String>,
     ignored_tables: [BTreeMap<Peer, String>; 2],
     pub unavailable: [bool; 2],
-    github: GitHubCache,
     unpaired_sockets: BTreeMap<IpAddr, VecDeque<Instant>>,
     unpaired_logs: BTreeMap<IpAddr, VecDeque<Instant>>,
     log: Option<(u64, u64, u64)>,
@@ -311,7 +309,6 @@ impl Watch {
             Path::new("/proc/net/tcp6"),
             &c.vnc_log,
             Instant::now(),
-            true,
         )
     }
 
@@ -323,7 +320,7 @@ impl Watch {
         log: &Path,
         now: Instant,
     ) -> Vec<Peer> {
-        self.poll_inner(c, tcp, tcp6, log, now, false)
+        self.poll_inner(c, tcp, tcp6, log, now)
     }
 
     fn poll_inner(
@@ -333,7 +330,6 @@ impl Watch {
         tcp6: &Path,
         log: &Path,
         now: Instant,
-        resolve_dns: bool,
     ) -> Vec<Peer> {
         let mut current_sockets = BTreeSet::new();
         let mut current_ignored = BTreeMap::new();
@@ -380,7 +376,10 @@ impl Watch {
                         } else if c.allow_github_ssh
                             && protocol == "SSH"
                             && outbound
-                            && self.github.matches(ip, now, resolve_dns)
+                            // Only GitHub's published ranges: a DNS answer is
+                            // not proof, since whoever controls the resolver
+                            // could make any address look like GitHub.
+                            && is_github_git_ip(ip)
                         {
                             Some("GitHub SSH".to_string())
                         } else {
@@ -415,16 +414,20 @@ impl Watch {
         self.vnc_events.clear();
         let mut log_ips = Vec::new();
 
-        // Never block on a pipe or device given as the log: a plain file only.
+        // Never block on a pipe or device given as the log: a plain file only,
+        // not reached through a link, written by us or by root. Anyone else's
+        // file could feed made-up viewer lines.
+        let own_uid = unsafe { libc::getuid() };
         let opened = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NONBLOCK)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
             .open(log)
             .and_then(|file| {
-                if file.metadata()?.is_file() {
+                let meta = file.metadata()?;
+                if meta.is_file() && (meta.uid() == own_uid || meta.uid() == 0) {
                     Ok(file)
                 } else {
-                    Err(std::io::Error::other("not a regular file"))
+                    Err(std::io::Error::other("not a regular file we own"))
                 }
             });
         match opened {
@@ -507,7 +510,13 @@ impl Watch {
                 outbound: false,
                 state: "LOG",
             };
-            if let Some(reason) = c.matching_ignore_label(ip) {
+            // The same rules as for the connections themselves.
+            let reason = if c.allow_bocal && Config::is_bocal_ip(ip) {
+                Some("Bocal (10.23.0.0/16)".to_string())
+            } else {
+                c.matching_ignore_label(ip)
+            };
+            if let Some(reason) = reason {
                 self.ignored.push((peer, reason));
                 continue;
             }

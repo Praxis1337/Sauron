@@ -57,18 +57,19 @@ fn bin_dir(p: &AppPaths) -> PathBuf {
     p.data_dir.join("bin")
 }
 
-// This executable receives vault passphrases. Every directory below HOME
-// leading to it must be owned by this account and protected against writers.
-fn checked_dir(path: &Path) -> Result<()> {
-    let m = fs::symlink_metadata(path).map_err(err)?;
-    if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o022 != 0 {
-        return Err(format!("Unsafe vault helper directory: {}", path.display()));
-    }
-    Ok(())
-}
-
+// This executable receives vault passphrases, so nobody else may be able to
+// swap it or a folder on the way to it. Every folder from HOME down to it must
+// be a real folder owned by this account. One that other people could write to
+// is still safe once a folder above it keeps them out (no way in for group and
+// others, like a `drwx------` home); otherwise the install tightens it (it is
+// this account's own folder) and the check refuses it.
 fn check_tree(p: &AppPaths, create: bool) -> Result<()> {
+    let uid = unsafe { libc::geteuid() };
+    let unsafe_dir =
+        |path: &Path, why: &str| format!("Unsafe vault helper directory: {} {why}", path.display());
     let mut dir = p.home_dir.clone();
+    let home = fs::metadata(&dir).map_err(err)?;
+    let mut sealed = home.uid() == uid && home.mode() & 0o011 == 0;
     for component in bin_dir(p)
         .strip_prefix(&p.home_dir)
         .map_err(err)?
@@ -82,7 +83,28 @@ fn check_tree(p: &AppPaths, create: bool) -> Result<()> {
                 Err(e) => return Err(err(e)),
             }
         }
-        checked_dir(&dir)?;
+        let m = fs::symlink_metadata(&dir).map_err(err)?;
+        if !m.is_dir() {
+            return Err(unsafe_dir(
+                &dir,
+                "is a link, not a folder. Replace it with a real folder.",
+            ));
+        }
+        if m.uid() != uid {
+            return Err(unsafe_dir(&dir, "belongs to another account."));
+        }
+        let mut mode = m.mode() & 0o7777;
+        if mode & 0o022 != 0 && !sealed {
+            if !create {
+                return Err(unsafe_dir(
+                    &dir,
+                    &format!("can be changed by other people. Run `chmod go-w {}`, or install gocryptfs again from Settings.", dir.display()),
+                ));
+            }
+            mode &= !0o022;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).map_err(err)?;
+        }
+        sealed |= mode & 0o011 == 0;
     }
     Ok(())
 }
@@ -378,6 +400,42 @@ mod tests {
         assert!(!old.is_supported());
         assert!(min.is_supported());
         assert!(newer.is_supported());
+    }
+
+    #[test]
+    fn helper_folders_others_can_change_are_safe_only_behind_a_closed_home() {
+        let home = std::env::temp_dir().join(format!(
+            "bc-gocryptfs-tree-{}-{}",
+            std::process::id(),
+            unique()
+        ));
+        let local = home.join(".local");
+        fs::create_dir_all(&local).unwrap();
+        let p = AppPaths::from_home(home.clone());
+        let mode = |d: &Path| fs::metadata(d).unwrap().mode() & 0o777;
+        let set = |d: &Path, m| fs::set_permissions(d, fs::Permissions::from_mode(m)).unwrap();
+        // A wide-open ~/.local under a closed home: nobody else can get in.
+        set(&home, 0o700);
+        set(&local, 0o777);
+        check_tree(&p, true).unwrap();
+        check_tree(&p, false).unwrap();
+        assert_eq!(mode(&local), 0o777, "left as the user set it");
+        // Under a home others can enter, checking refuses it, installing fixes it.
+        set(&home, 0o711);
+        let refused = check_tree(&p, false).unwrap_err();
+        assert!(refused.starts_with("Unsafe vault helper directory"));
+        assert!(refused.contains("chmod go-w"), "{refused}");
+        check_tree(&p, true).unwrap();
+        assert_eq!(mode(&local), 0o755);
+        check_tree(&p, false).unwrap();
+        // A link is never accepted, even to a folder of ours.
+        let real = home.join("real-local");
+        fs::rename(&local, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &local).unwrap();
+        let link = check_tree(&p, true).unwrap_err();
+        assert!(link.contains("is a link"), "{link}");
+        set(&home, 0o700);
+        fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

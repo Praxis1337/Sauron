@@ -18,8 +18,9 @@ pub fn read_vector(bytes: &[u8]) -> Result<Vec<f32>, String> {
         ),
         _ => return Err(bad()),
     };
-    let header = std::str::from_utf8(bytes.get(start..start + header_len).ok_or_else(bad)?)
-        .map_err(|_| bad())?;
+    let header_end = usize::checked_add(start, header_len).ok_or_else(bad)?;
+    let header =
+        std::str::from_utf8(bytes.get(start..header_end).ok_or_else(bad)?).map_err(|_| bad())?;
     let field = |key: &str| -> Option<&str> {
         let rest = &header[header.find(&format!("'{key}':"))? + key.len() + 3..];
         Some(rest.trim_start())
@@ -46,8 +47,8 @@ pub fn read_vector(bytes: &[u8]) -> Result<Vec<f32>, String> {
         .map(|s| s.parse().map_err(|_| bad()))
         .collect::<Result<_, _>>()?;
     let [n] = dims[..] else { return Err(bad()) };
-    let data = &bytes[start + header_len..];
-    if data.len() != n * width {
+    let data = &bytes[header_end..];
+    if n.checked_mul(width) != Some(data.len()) {
         return Err(bad());
     }
     Ok(data

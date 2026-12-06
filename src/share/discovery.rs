@@ -164,6 +164,19 @@ pub fn normalize_manual_target(raw: &str) -> Option<(String, String)> {
     Some((lower, display))
 }
 
+/// Whether a datagram's source can be a real post. Broadcast, multicast and
+/// unspecified addresses (or port 0) can only be forged, and replying to them
+/// would bounce our answer to the whole network.
+pub fn is_plausible_peer_source(src: SocketAddr) -> bool {
+    if src.port() == 0 {
+        return false;
+    }
+    match src.ip() {
+        IpAddr::V4(ip) => !(ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast()),
+        IpAddr::V6(ip) => !(ip.is_unspecified() || ip.is_multicast()),
+    }
+}
+
 /// Read this machine's short hostname (e.g. `"c2r9p4"`).
 pub fn local_hostname() -> String {
     if let Ok(raw) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
@@ -272,11 +285,26 @@ impl PeerTable {
         }
         if !self.entries.contains_key(&ip) && self.entries.len() >= MAX_PEERS {
             self.expire(now);
+            // Still full of live peers: ignore the newcomer instead of pushing
+            // one out, so a flood of forged beacons can't evict real posts
+            // (they refresh every few seconds and keep their place). Posts
+            // added by hand always get in, at the cost of an unpinned one.
             if self.entries.len() >= MAX_PEERS {
-                if let Some((&oldest_ip, _)) =
-                    self.entries.iter().min_by_key(|(_, (_, seen))| *seen)
-                {
-                    self.entries.remove(&oldest_ip);
+                if !self.is_manual_ip(ip) {
+                    return false;
+                }
+                let manual: Vec<IpAddr> = self.manual_hosts.values().copied().collect();
+                let oldest = self
+                    .entries
+                    .iter()
+                    .filter(|(k, _)| !manual.contains(k))
+                    .min_by_key(|(_, (_, seen))| *seen)
+                    .map(|(&k, _)| k);
+                match oldest {
+                    Some(k) => {
+                        self.entries.remove(&k);
+                    }
+                    None => return false,
                 }
             }
         }
@@ -310,6 +338,10 @@ impl PeerTable {
             }
         }
         self.manual_hosts.insert(key, ip);
+    }
+
+    fn is_manual_ip(&self, ip: IpAddr) -> bool {
+        self.manual_hosts.values().any(|&v| v == ip)
     }
 
     pub fn remove_manual_by_ip(&mut self, ip: IpAddr) {

@@ -31,6 +31,8 @@ mod x11;
 #[cfg(test)]
 use dbus_saved::{capture_folders, SCREENSHOT_CALLS};
 pub use dbus_saved::{gnome_capture, reportable_caller, watch_dbus, watch_saved, SavedWatcher};
+#[cfg(test)]
+use x11::is_trusted_compositor_exe;
 pub use x11::{foreign, image_reads, watch, Majors, Read, Watcher};
 #[cfg(test)]
 use x11::{COPY_AREA, COPY_PLANE, CREATE_PICTURE, GET_IMAGE, NAME_WINDOW_PIXMAP, SHM_GET_IMAGE};

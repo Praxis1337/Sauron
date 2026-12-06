@@ -257,7 +257,6 @@ impl Writer {
             hex(&data),
             hex(&t)
         );
-        data.iter_mut().for_each(|b| *b = 0);
         self.append(line)
     }
 }

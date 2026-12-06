@@ -226,12 +226,16 @@ pub fn free_space_bytes(dir: &Path) -> Option<u64> {
 /// `/goinfre/$USER/Sauron-Share` if `/goinfre/$USER` exists (typically 30+ GB free),
 /// otherwise `~/Downloads`.
 pub fn default_save_dir(home: &Path) -> PathBuf {
-    if let Ok(user) = std::env::var("USER") {
-        if !user.is_empty() && !user.contains('/') && !user.contains("..") {
-            let goinfre_user = PathBuf::from("/goinfre").join(&user);
-            if goinfre_user.is_dir() {
-                return goinfre_user.join("Sauron-Share");
-            }
+    // The account's real name, not `$USER`, and only a folder that is really
+    // ours: a `/goinfre/<name>` someone else made must not receive our files.
+    let user = crate::logins::own_user();
+    if !user.is_empty() && !user.contains('/') && !user.contains("..") {
+        let goinfre_user = PathBuf::from("/goinfre").join(&user);
+        let ours = fs::symlink_metadata(&goinfre_user).is_ok_and(|m| {
+            m.is_dir() && m.uid() == unsafe { libc::getuid() } && m.mode() & 0o022 == 0
+        });
+        if ours {
+            return goinfre_user.join("Sauron-Share");
         }
     }
     home.join("Downloads")
@@ -478,7 +482,7 @@ pub fn is_on_gocryptfs_mount_in(mountinfo: &str, canonical_target: &Path) -> boo
         let Some((left, right)) = line.split_once(" - ") else {
             continue;
         };
-        let Some(raw_mp) = left.split_whitespace().nth(4) else {
+        let Some(raw_mp) = left.split_ascii_whitespace().nth(4) else {
             continue;
         };
         let mp_unescaped = raw_mp
@@ -491,7 +495,7 @@ pub fn is_on_gocryptfs_mount_in(mountinfo: &str, canonical_target: &Path) -> boo
             let depth = mp_path.as_os_str().len();
             if depth >= best_len {
                 best_len = depth;
-                let fstype = right.split_whitespace().next().unwrap_or("");
+                let fstype = right.split_ascii_whitespace().next().unwrap_or("");
                 best_is_gocryptfs = fstype == "fuse.gocryptfs";
             }
         }
