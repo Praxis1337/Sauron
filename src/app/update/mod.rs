@@ -374,6 +374,7 @@ impl App {
             | Msg::ChooseFolder
             | Msg::FolderChosen(..)
             | Msg::Add
+            | Msg::ConfirmAddFolder(..)
             | Msg::Remove(..)
             | Msg::ReviewBackup(..)
             | Msg::DeleteBackup(..)

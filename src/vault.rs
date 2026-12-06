@@ -51,6 +51,154 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// System and desktop directories inside `$HOME` that must never be encrypted
+/// because locking them breaks Sauron, GNOME app launchers, or session services.
+const RESERVED_HOME_DIRS: &[(&str, &str)] = &[
+    (".local/bin", "user binaries and installed tools"),
+    (".local/share/applications", "GNOME desktop app launchers"),
+    (".local/share/icons", "desktop and application icons"),
+    (
+        ".local/share/gnome-shell",
+        "GNOME Shell extensions and state",
+    ),
+    (
+        ".local/share/keyrings",
+        "the GNOME Keyring (used for Face ID and passwords)",
+    ),
+    (".config/autostart", "login autostart apps"),
+    (".config/dconf", "desktop settings"),
+    (".config/systemd", "user background services"),
+    (".dbus", "desktop session bus files"),
+    (".cache", "system and application caches"),
+    (".config/beaucold", "legacy Sauron configuration"),
+    (".local/share/beaucold", "legacy Sauron data"),
+    (".local/share/beaucold-face", "legacy Sauron Face ID data"),
+    (".config/screenguard", "legacy Sauron configuration"),
+    (".local/share/screenguard", "legacy Sauron data"),
+    (
+        ".local/share/screenguard-face",
+        "legacy Sauron Face ID data",
+    ),
+];
+
+/// Folders inside `$HOME` that commonly hold apps, launchers, or dev toolchains
+/// and should trigger a warning before being added to the Vault.
+const RISKY_APP_DIRS: &[&str] = &[
+    "Applications",
+    "bin",
+    "Desktop",
+    ".local/share/flatpak",
+    ".cargo",
+    ".rustup",
+    ".nvm",
+    ".pyenv",
+    ".npm",
+];
+
+fn unescape_mountinfo(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            let oct = &raw[i + 1..i + 4];
+            if let Ok(val) = u8::from_str_radix(oct, 8) {
+                out.push(val as char);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
+/// Returns the first active mount point inside `home` that overlaps `path`
+/// (equal to, inside, or a child of `path`).
+pub(crate) fn overlaps_active_mount(home: &Path, path: &Path, mountinfo: &str) -> Option<PathBuf> {
+    for line in mountinfo.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(target_raw) = fields.nth(4) else {
+            continue;
+        };
+        let target = PathBuf::from(unescape_mountinfo(target_raw));
+        // Ignore mounts outside `$HOME` (such as `/` or `$HOME` itself on NFS).
+        if !target.starts_with(home) || target == home {
+            continue;
+        }
+        if path.starts_with(&target) || target.starts_with(path) {
+            return Some(target);
+        }
+    }
+    None
+}
+
+/// Inspects a validated folder and returns user-facing warnings if encrypting
+/// it could hide apps from GNOME or break CLI/system tools while locked.
+pub fn path_warnings(p: &AppPaths, path: &Path) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let Ok(rel) = path.strip_prefix(&p.home_dir) else {
+        return warnings;
+    };
+    let rel_str = rel.to_string_lossy();
+
+    // Known browser profiles managed by Sauron don't need generic dotfile warnings.
+    if crate::browsers::for_profile(&p.home_dir, path).is_some() {
+        return warnings;
+    }
+
+    let is_known_app_dir = RISKY_APP_DIRS.iter().any(|&dir| {
+        let candidate = Path::new(dir);
+        rel.starts_with(candidate) || candidate.starts_with(rel)
+    });
+    let has_launchers = is_known_app_dir || contains_app_launchers(path);
+    if has_launchers {
+        warnings.push(
+            "This folder contains apps or desktop shortcuts. While locked, those apps may disappear from GNOME or stop launching until you unlock it."
+                .into(),
+        );
+    }
+
+    let is_hidden = rel_str.starts_with('.');
+    if is_hidden && !is_known_app_dir {
+        warnings.push(
+            "This is a hidden configuration folder. Tools or apps that read from it (such as ssh, git, or gpg) will fail while it is locked."
+                .into(),
+        );
+    }
+
+    warnings
+}
+
+/// Quick bounded scan (up to 2 directory levels, 256 entries) for `.desktop`
+/// launchers or `.AppImage` bundles.
+fn contains_app_launchers(root: &Path) -> bool {
+    let mut stack: Vec<(PathBuf, u8)> = vec![(root.to_path_buf(), 0)];
+    let mut seen = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > 256 {
+                return false;
+            }
+            let path = entry.path();
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                if ext.eq_ignore_ascii_case("desktop") || ext.eq_ignore_ascii_case("appimage") {
+                    return true;
+                }
+            }
+            if depth < 2 && entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    false
+}
+
 /// With `exists` false, trailing folders may be missing (a deleted protected folder,
 /// or its deleted parents); every folder that does exist must be a real directory.
 fn validate(p: &AppPaths, path: &Path, exists: bool) -> Result<PathBuf> {
@@ -96,9 +244,31 @@ fn validate(p: &AppPaths, path: &Path, exists: bool) -> Result<PathBuf> {
             _ => return Err(format!("Not a folder: {}", base.display())),
         }
     }
-    for reserved in [&p.config_dir, &p.data_dir, &p.face_dir] {
+    for reserved in [&p.config_dir, &p.data_dir, &p.vault_dir, &p.face_dir] {
         if base.starts_with(reserved) || reserved.starts_with(&base) {
             return Err("Sauron storage and its parent directories are reserved.".into());
+        }
+    }
+    for (rel_reserved, why) in RESERVED_HOME_DIRS {
+        let reserved = p.home_dir.join(rel_reserved);
+        if base.starts_with(&reserved) || reserved.starts_with(&base) {
+            return Err(format!(
+                "Cannot encrypt {}: this folder holds {why}.",
+                base.display()
+            ));
+        }
+    }
+    #[cfg(not(test))]
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            if exe_dir.starts_with(&p.home_dir)
+                && exe_dir != p.home_dir
+                && (base.starts_with(exe_dir) || exe_dir.starts_with(&base))
+            {
+                return Err(
+                    "Cannot encrypt the folder containing the running Sauron application.".into(),
+                );
+            }
         }
     }
     Ok(base)
@@ -142,6 +312,15 @@ pub fn add_path(p: &AppPaths, input: &str, others: &[PathBuf]) -> Result<PathBuf
     }
     let raw = trimmed;
     let normalized = validate(p, &raw, true)?;
+    if let Ok(mountinfo) = fs::read_to_string("/proc/self/mountinfo") {
+        if let Some(mount) = overlaps_active_mount(&p.home_dir, &normalized, &mountinfo) {
+            return Err(format!(
+                "Cannot encrypt {}: overlaps active mount {}.",
+                normalized.display(),
+                mount.display()
+            ));
+        }
+    }
     if others
         .iter()
         .any(|x| normalized.starts_with(x) || x.starts_with(&normalized))
@@ -1125,4 +1304,88 @@ fn execute_inner(
             .extend(update_unlock_methods_after_folder_change(p, &pass));
     }
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+
+    fn temp_paths(tag: &str) -> AppPaths {
+        let home = std::env::temp_dir().join(format!(
+            "sauron-vault-safety-{tag}-{}-{}",
+            std::process::id(),
+            UNIQUE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        AppPaths::from_home(home)
+    }
+
+    #[test]
+    fn hard_blocks_sauron_and_gnome_system_dirs() {
+        let p = temp_paths("hard-block");
+        for rel in [
+            ".config/sauron",
+            ".local/share/sauron",
+            ".local/share/sauron/vault",
+            ".local/share/applications",
+            ".local/bin",
+            ".local/share/keyrings",
+            ".config/autostart",
+            ".cache",
+        ] {
+            let dir = p.home_dir.join(rel);
+            fs::create_dir_all(&dir).unwrap();
+            let res = add_path(&p, &dir.to_string_lossy(), &[]);
+            assert!(res.is_err(), "expected {rel} to be hard-blocked");
+        }
+        let _ = fs::remove_dir_all(&p.home_dir);
+    }
+
+    #[test]
+    fn active_mount_overlap_is_detected() {
+        let home = Path::new("/home/student");
+        let mountinfo =
+            "120 45 0:50 / /home/student/Apps/MountedApp rw,nosuid - fuse.appimage app rw\n\
+                         121 45 0:51 / /home/student rw,relatime - nfs server:/home rw\n";
+        assert_eq!(
+            overlaps_active_mount(home, Path::new("/home/student/Apps"), mountinfo),
+            Some(PathBuf::from("/home/student/Apps/MountedApp"))
+        );
+        assert_eq!(
+            overlaps_active_mount(
+                home,
+                Path::new("/home/student/Apps/MountedApp/sub"),
+                mountinfo
+            ),
+            Some(PathBuf::from("/home/student/Apps/MountedApp"))
+        );
+        assert_eq!(
+            overlaps_active_mount(home, Path::new("/home/student/Notes"), mountinfo),
+            None
+        );
+    }
+
+    #[test]
+    fn warnings_flag_app_launchers_and_dotfiles_but_not_normal_folders() {
+        let p = temp_paths("warnings");
+        let notes = p.home_dir.join("Documents/Notes");
+        fs::create_dir_all(&notes).unwrap();
+        assert!(path_warnings(&p, &notes).is_empty());
+
+        let apps = p.home_dir.join("Applications");
+        fs::create_dir_all(&apps).unwrap();
+        assert!(!path_warnings(&p, &apps).is_empty());
+
+        let custom = p.home_dir.join("Tools");
+        fs::create_dir_all(&custom).unwrap();
+        fs::write(custom.join("mytool.desktop"), "[Desktop Entry]\n").unwrap();
+        assert!(!path_warnings(&p, &custom).is_empty());
+
+        let ssh = p.home_dir.join(".ssh");
+        fs::create_dir_all(&ssh).unwrap();
+        assert!(!path_warnings(&p, &ssh).is_empty());
+
+        let _ = fs::remove_dir_all(&p.home_dir);
+    }
 }
