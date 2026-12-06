@@ -321,13 +321,28 @@ impl App {
             }
             Msg::Add => match vault::add_path(&self.p, &self.dir, &self.c.encrypt_dirs) {
                 Ok(p) => {
-                    self.c.encrypt_dirs.push(p);
-                    self.dir.clear();
-                    self.dir_error.clear();
-                    self.save()
+                    let warnings = vault::path_warnings(&self.p, &p);
+                    if warnings.is_empty() {
+                        self.c.encrypt_dirs.push(p);
+                        self.dir.clear();
+                        self.dir_error.clear();
+                        self.save();
+                    } else {
+                        self.dir_error.clear();
+                        self.open(Modal::WarnAddFolder(p, warnings));
+                    }
                 }
                 Err(e) => self.dir_error = e,
             },
+            Msg::ConfirmAddFolder(p) => {
+                if !self.c.encrypt_dirs.contains(&p) {
+                    self.c.encrypt_dirs.push(p);
+                    self.dir.clear();
+                    self.dir_error.clear();
+                    self.save();
+                }
+                self.next();
+            }
             Msg::Remove(i) => {
                 if let Some(path) = self.c.encrypt_dirs.get(i).cloned() {
                     if vault::managed(&self.p, &path) {
