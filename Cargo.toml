@@ -10,9 +10,9 @@ name = "sauron"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["new-sidebar"]
 # Enable the redesigned sidebar (search, pins, collapsible sections).
-# Add "new-sidebar" to `default` (or build with `--features new-sidebar`) to turn it on.
+# Remove "new-sidebar" from `default` (or build with `--no-default-features`) to fall back to the classic sidebar.
 new-sidebar = []
 
 [dependencies]
