@@ -15,6 +15,10 @@ mod update;
 mod view;
 mod welcome;
 
+/// Controls whether the redesigned sidebar (search, pins, collapsible sections)
+/// is active. Disabled by default via Cargo feature `new-sidebar`.
+pub(crate) const NEW_SIDEBAR: bool = cfg!(feature = "new-sidebar");
+
 use helpers::{hide_window, notify, on_window, show_window, system_theme};
 
 use crate::theme::Colors;

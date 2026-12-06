@@ -157,6 +157,9 @@ impl App {
     /// Settings with the state of monitoring at the bottom. Only the pages
     /// scroll.
     pub(super) fn sidebar(&self, k: Colors) -> El<'_> {
+        if !crate::app::NEW_SIDEBAR {
+            return self.classic_sidebar(k);
+        }
         let compact = self.compact();
         let side_bg = if k.dark { rgb(0x1f1e1d) } else { rgb(0xefece3) };
         let edge = if k.dark { rgb(0x33322f) } else { rgb(0xe3dfd3) };
@@ -645,6 +648,125 @@ impl App {
             )))
             .width(Length::Fill)
             .height(Length::Fill)
+            .into()
+    }
+
+    /// Classic flat sidebar used when the `new-sidebar` feature is disabled.
+    fn classic_sidebar(&self, k: Colors) -> El<'_> {
+        let mut nav = Column::new().spacing(2);
+        for (tab, glyph, name) in [
+            (Tab::Home, Icon::Desktop, "Home"),
+            (Tab::LogTime, Icon::Activity, "Log time"),
+            (Tab::Focus, Icon::Play, "Focus"),
+            (Tab::Vault, Icon::Lock, "Vault"),
+            (Tab::Share, Icon::Download, "Share"),
+            (Tab::Settings, Icon::Settings, "Settings"),
+        ] {
+            let on = self.tab == tab;
+            if self.compact() {
+                // Icons only; a dot marks pending Share offers.
+                let mut glyph_row =
+                    row![icon(glyph, 17).color(if on { k.text } else { k.secondary })]
+                        .spacing(3)
+                        .align_y(Alignment::Start);
+                if tab == Tab::Share && self.share.pending_offers() > 0 {
+                    glyph_row = glyph_row.push(dot(k.accent, 6.));
+                }
+                nav = nav.push(
+                    button(
+                        container(glyph_row)
+                            .width(Length::Fill)
+                            .align_x(alignment::Horizontal::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([10, 0])
+                    .on_press(Msg::Tab(tab))
+                    .style(button_paint(k, Btn::Nav(on))),
+                );
+                continue;
+            }
+            let mut item = row![
+                icon(glyph, 16).color(if on { k.text } else { k.secondary }),
+                text(name)
+                    .size(13)
+                    .color(if on { k.text } else { k.secondary })
+                    .font(ui_font(if on { Weight::Semibold } else { Weight::Medium })),
+                fill_w(),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            if tab == Tab::Share && self.share.pending_offers() > 0 {
+                item = item.push(
+                    container(strong(
+                        self.share.pending_offers().min(99),
+                        10,
+                        Color::WHITE,
+                    ))
+                    .padding([1, 6])
+                    .style(fill(k.accent, 999.)),
+                );
+            }
+            nav = nav.push(
+                button(item)
+                    .width(Length::Fill)
+                    .padding([9, 10])
+                    .on_press(Msg::Tab(tab))
+                    .style(button_paint(k, Btn::Nav(on))),
+            );
+        }
+        let compact = self.compact();
+        let brand: El = if compact {
+            container(icon(Icon::Shield, 18).color(k.accent))
+                .width(Length::Fill)
+                .align_x(alignment::Horizontal::Center)
+                .into()
+        } else {
+            row![
+                icon(Icon::Shield, 18).color(k.accent),
+                text("Sauron")
+                    .size(21)
+                    .color(k.text)
+                    .font(crate::theme::serif_font()),
+            ]
+            .spacing(9)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        let edge_pad = if compact { 10. } else { 12. };
+        let side_bg = if k.dark { rgb(0x1f1e1d) } else { rgb(0xefece3) };
+        let edge = if k.dark { rgb(0x33322f) } else { rgb(0xe3dfd3) };
+        let sep = container(Space::new().width(Length::Fill).height(1)).style(fill(edge, 0.));
+        let divider = container(sep).padding(pad(4., 4., 4., 4.));
+        let column = column![
+            container(brand).padding(pad(8., 6., 18., if compact { 0. } else { 6. })),
+            nav,
+            Space::new().height(Length::Fill),
+            self.discord_line(k, side_bg),
+            divider,
+            self.quiet_line(k),
+        ]
+        .height(Length::Fill)
+        .padding(pad(10., edge_pad, 14., edge_pad));
+        let side = container(column)
+            .width(self.side_width())
+            .height(Length::Fill)
+            .style(move |_: &Theme| container::Style {
+                background: Some(side_bg.into()),
+                // Rounded where it meets the window's own corners.
+                border: iced::Border {
+                    radius: iced::border::Radius {
+                        top_left: 12.,
+                        top_right: 0.,
+                        bottom_right: 0.,
+                        bottom_left: 12.,
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        let line = container(Space::new().width(1).height(Length::Fill)).style(fill(edge, 0.));
+        mouse_area(row![side, line])
+            .on_press(Msg::TitlePress)
             .into()
     }
 

@@ -199,7 +199,8 @@ impl App {
             }
             // Esc in the sidebar's search clears it first.
             Msg::Close
-                if self.modal.is_none()
+                if crate::app::NEW_SIDEBAR
+                    && self.modal.is_none()
                     && (self.side_search_open
                         || !self.side_query.is_empty()
                         || self.side_motion.focused) =>
@@ -271,7 +272,12 @@ impl App {
             | Msg::SideSection(..)
             | Msg::SideHover(..)
             | Msg::SideProbe
-            | Msg::SideFocused(_) => return self.handle_sidebar(msg),
+            | Msg::SideFocused(_) => {
+                if !crate::app::NEW_SIDEBAR {
+                    return Task::none();
+                }
+                return self.handle_sidebar(msg);
+            }
             Msg::StartResize => {
                 // The window manager runs the resize, like a framed window's
                 // corner: it sends sizes only as fast as the window can draw them.

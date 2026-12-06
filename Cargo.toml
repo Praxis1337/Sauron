@@ -9,6 +9,12 @@ license = "MIT"
 name = "sauron"
 path = "src/main.rs"
 
+[features]
+default = []
+# Enable the redesigned sidebar (search, pins, collapsible sections).
+# Add "new-sidebar" to `default` (or build with `--features new-sidebar`) to turn it on.
+new-sidebar = []
+
 [dependencies]
 # GPU rendering (wgpu) on X11, with the tiny-skia software renderer as the fallback.
 iced = { version = "=0.14.0", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "x11", "tokio", "advanced", "canvas", "image-without-codecs"] }

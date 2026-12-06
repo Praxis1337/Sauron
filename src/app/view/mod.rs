@@ -231,7 +231,7 @@ impl App {
             .push(content)
             .width(Length::Fill)
             .height(Length::Fill);
-        if self.compact() && self.side_search_open {
+        if crate::app::NEW_SIDEBAR && self.compact() && self.side_search_open {
             base = base.push(self.side_popover(k));
         }
         let base: El = base.into();
