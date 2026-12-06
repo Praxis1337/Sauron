@@ -1121,6 +1121,23 @@ impl App {
                     }
                 }
             }
+            Modal::WarnAddFolder(path, warnings) => {
+                body = body
+                    .push(title("Encrypt this folder?"))
+                    .push(mono(tilde_path(&self.p.home_dir, path), k.text));
+                for w in warnings {
+                    body = body.push(para(w));
+                }
+                body = body.push(self.buttons(
+                    k,
+                    ("Cancel", Msg::Close),
+                    (
+                        "Add anyway",
+                        Btn::Primary,
+                        Msg::ConfirmAddFolder(path.clone()),
+                    ),
+                ));
+            }
             Modal::ClearFolder(path, count) => {
                 let items = if *count > 0 {
                     format!("{count} item{}", if *count == 1 { "" } else { "s" })

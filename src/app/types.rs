@@ -114,6 +114,7 @@ pub enum Msg {
     Done(Result<VaultOutcome, String>),
     Path(String),
     Add,
+    ConfirmAddFolder(PathBuf),
     /// Open the desktop's folder chooser to pick a folder to protect.
     ChooseFolder,
     FolderChosen(Result<Option<String>, String>),
@@ -564,6 +565,8 @@ pub(super) enum Modal {
     DeleteBackup(PathBuf),
     /// Deleting what appeared inside a locked folder, and how many items.
     ClearFolder(PathBuf, usize),
+    /// Warning before adding a risky folder (contains apps/launchers or is a hidden dotfile dir).
+    WarnAddFolder(PathBuf, Vec<String>),
     /// The detailed log: asks for the folder password, then shows it.
     DetailedLog,
     /// The state of one area of the session (remote access, suspicious
