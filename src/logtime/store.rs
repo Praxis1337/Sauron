@@ -394,7 +394,11 @@ fn infer_stale_logout(
 ) -> (i64, LogoutKind) {
     // 1. Same host: check local /var/log/wtmp for exact DEAD_PROCESS / BOOT_TIME!
     if rec.host == current_host {
-        if let Some(wtmp_end) = wtmp_logout_time(wtmp_path, &rec.tty, own_user, rec.login_at, now) {
+        // Only records from the last heartbeat on: the session was still
+        // running until then, so anything earlier (a greeter on the same
+        // display exiting at login, say) isn't its logout.
+        let since = rec.login_at.max(rec.last_seen_at);
+        if let Some(wtmp_end) = wtmp_logout_time(wtmp_path, &rec.tty, own_user, since, now) {
             return (wtmp_end.max(rec.login_at), LogoutKind::Wtmp);
         }
     }

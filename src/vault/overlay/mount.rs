@@ -11,6 +11,10 @@ pub(in crate::vault) fn mounted(path: &Path, tag: &str) -> Result<bool> {
         Err(e) if e.raw_os_error() == Some(libc::ENOTCONN) => path.to_path_buf(),
         other => other.map_err(err)?,
     };
+    mounted_in(&table, path, &actual, tag)
+}
+
+pub(super) fn mounted_in(table: &str, path: &Path, actual: &Path, tag: &str) -> Result<bool> {
     let encoded = actual
         .to_str()
         .ok_or("Invalid path")?
@@ -20,14 +24,14 @@ pub(in crate::vault) fn mounted(path: &Path, tag: &str) -> Result<bool> {
         .replace('\t', "\\011")
         .replace('\n', "\\012");
     for line in table.lines().rev() {
-        if line.split_whitespace().nth(4) != Some(&encoded) {
+        if line.split_ascii_whitespace().nth(4) != Some(&encoded) {
             continue;
         }
         let mut tail = line
             .split_once(" - ")
             .ok_or("Invalid mount record")?
             .1
-            .split_whitespace();
+            .split_ascii_whitespace();
         if tail.next() == Some("fuse.gocryptfs") && tail.next() == Some(tag) {
             return Ok(true);
         }
@@ -248,7 +252,7 @@ pub(in crate::vault) fn unmount_once(path: &Path, lazy: bool) -> Result<()> {
 }
 
 pub(in crate::vault) fn is_busy(error: &str) -> bool {
-    error.contains("Device or resource busy") || error.contains("busy")
+    crate::vault::is_busy_error(error)
 }
 
 /// Unmount a user-facing vault folder. Retries briefly for a program that just

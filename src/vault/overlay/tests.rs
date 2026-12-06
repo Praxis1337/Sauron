@@ -406,3 +406,166 @@ fn clear_locked_folder_refuses_unimported_mid_restore_and_removes_readonly_dirs(
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
     fs::remove_dir_all(&p.home_dir).unwrap();
 }
+
+#[test]
+fn mounted_in_matches_unicode_nonbreaking_space_path() {
+    let nbsp = PathBuf::from("/home/u/My\u{00A0}Folder");
+    let tag = "sg-aabbcc";
+    let table = format!(
+        "36 25 0:31 / /home/u/My\u{00A0}Folder rw - fuse.gocryptfs {tag} rw,user_id=1000\n"
+    );
+    assert!(mount::mounted_in(&table, &nbsp, &nbsp, tag).unwrap());
+    assert!(!mount::mounted_in(
+        &table,
+        Path::new("/home/u/Other"),
+        Path::new("/home/u/Other"),
+        tag
+    )
+    .unwrap());
+
+    let other_fs = "36 25 0:31 / /home/u/My\u{00A0}Folder rw - ext4 /dev/sda1 rw\n";
+    assert!(mount::mounted_in(other_fs, &nbsp, &nbsp, tag).is_err());
+}
+
+#[test]
+fn ensure_view_dir_creates_0700_and_rejects_symlinks() {
+    let base = std::env::temp_dir().join(format!("bc-view-{}", unique()));
+    fs::create_dir_all(&base).unwrap();
+
+    // Missing view dir is created with mode 0700.
+    let view = base.join("view");
+    sync::ensure_view_dir(&view).unwrap();
+    let meta = fs::symlink_metadata(&view).unwrap();
+    assert!(meta.is_dir());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+    // Idempotent when it already exists.
+    sync::ensure_view_dir(&view).unwrap();
+
+    // Symlink view dir is rejected.
+    let target = base.join("real");
+    fs::create_dir(&target).unwrap();
+    let link_view = base.join("link-view");
+    std::os::unix::fs::symlink(&target, &link_view).unwrap();
+    let err = sync::ensure_view_dir(&link_view).unwrap_err();
+    assert!(err.contains("symbolic link"), "{err}");
+
+    // Regular file as view is rejected.
+    let file_view = base.join("file-view");
+    fs::write(&file_view, b"x").unwrap();
+    let err = sync::ensure_view_dir(&file_view).unwrap_err();
+    assert!(err.contains("not a directory"), "{err}");
+
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn plan_resume_handles_stale_record_and_protects_non_empty_mount() {
+    let base = std::env::temp_dir().join(format!("bc-resume-{}", unique()));
+    let root = base.join("store");
+    let path = base.join("Private");
+    let stage = base.join(".screenguard-restore-sg-test");
+    let files = stage.join("files");
+    let record = root.join("restore-record");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&path).unwrap();
+
+    let mount_id = identity(&path).unwrap();
+
+    // 1. Stale restore-record (files gone, path matches mount_id and is empty) ->
+    // removes restore-record and empty stage dir, returns StartFresh.
+    fs::create_dir_all(&stage).unwrap();
+    fs::write(&record, "999:999").unwrap();
+    let action =
+        sync::plan_resume(&root, &path, &stage, &files, &record, &mount_id, &mount_id).unwrap();
+    assert_eq!(action, sync::ResumeAction::StartFresh);
+    assert!(!record.exists(), "stale restore-record should be removed");
+    assert!(
+        !stage.exists(),
+        "empty leftover stage dir should be removed"
+    );
+
+    // 2. If path is NOT empty when files is gone, refuse and keep restore-record.
+    fs::write(&record, "999:999").unwrap();
+    fs::write(path.join("stray"), b"keep").unwrap();
+    let err =
+        sync::plan_resume(&root, &path, &stage, &files, &record, &mount_id, &mount_id).unwrap_err();
+    assert!(err.contains("empty and unchanged"), "{err}");
+    assert!(record.exists(), "restore-record must be kept on refusal");
+    fs::remove_file(path.join("stray")).unwrap();
+
+    // 3. If current == restored, swap already happened -> AlreadySwapped.
+    fs::write(&record, &mount_id).unwrap();
+    let action =
+        sync::plan_resume(&root, &path, &stage, &files, &record, "0:0", &mount_id).unwrap();
+    assert_eq!(action, sync::ResumeAction::AlreadySwapped(mount_id.clone()));
+
+    // 4. If files exists with matching restored inode -> VerifyStaged.
+    fs::create_dir_all(&files).unwrap();
+    let files_id = identity(&files).unwrap();
+    fs::write(&record, &files_id).unwrap();
+    let action =
+        sync::plan_resume(&root, &path, &stage, &files, &record, &mount_id, &mount_id).unwrap();
+    assert_eq!(action, sync::ResumeAction::VerifyStaged(files_id));
+
+    // 5. If current matches neither restored nor mount_id -> refuse.
+    let err = sync::plan_resume(&root, &path, &stage, &files, &record, "0:0", "1:1").unwrap_err();
+    assert!(err.contains("identity changed"), "{err}");
+
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn resuming_missing_path_and_contextual_errors() {
+    let base = std::env::temp_dir().join(format!("bc-r03-r04-{}", unique()));
+    fs::create_dir_all(&base).unwrap();
+
+    // R-03: missing path while resuming returns the clear mid-removal message.
+    let missing = base.join("DeletedFolder");
+    let err = sync::check_resuming_path(&missing).unwrap_err();
+    assert!(
+        err.contains("was deleted while its encryption was being removed")
+            && err.contains(".screenguard-restore-"),
+        "{err}"
+    );
+
+    // R-04: missing mount-id includes the path instead of a bare os error 2.
+    let err = sync::read_mount_id(&base).unwrap_err();
+    assert!(err.contains("mount-id"), "{err}");
+
+    // R-04: missing rsync binary maps to a clear install message.
+    let msg = sync::map_rsync_spawn_err(io::Error::from(io::ErrorKind::NotFound));
+    assert!(msg.contains("rsync isn't installed"), "{msg}");
+
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_remove_encryption_recovers_missing_view_and_stale_restore_record() {
+    let home = std::env::temp_dir().join(format!("bc-live-rm-{}", unique()));
+    fs::create_dir_all(&home).unwrap();
+    let p = AppPaths::from_home(home.clone());
+    let src =
+        PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share/sauron/bin/gocryptfs");
+    fs::create_dir_all(p.data_dir.join("bin")).unwrap();
+    fs::copy(&src, p.data_dir.join("bin/gocryptfs")).unwrap();
+
+    let folder = p.home_dir.join("Secret");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("doc.txt"), b"hello-remove").unwrap();
+
+    lock(&p, std::slice::from_ref(&folder), "test-pass", true).unwrap();
+    let root = store(&p, &folder);
+    // Simulate R-01 (missing view/) and R-02 (stale restore-record with no staged files).
+    let view = root.join("view");
+    if view.exists() {
+        fs::remove_dir_all(&view).unwrap();
+    }
+    fs::write(root.join("restore-record"), "999:999").unwrap();
+
+    remove_encryption(&p, &folder, "test-pass").unwrap();
+    assert_eq!(fs::read(folder.join("doc.txt")).unwrap(), b"hello-remove");
+    assert!(!root.exists());
+
+    fs::remove_dir_all(&home).unwrap();
+}

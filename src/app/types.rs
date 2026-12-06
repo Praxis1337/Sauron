@@ -47,8 +47,9 @@ pub enum Msg {
     /// Lock a single unlocked item's folder(s) from the Vault inspector.
     LockItem(String, Vec<PathBuf>),
     /// Look again at who uses an item that couldn't be locked (the "in use"
-    /// sheet): locks it once nothing does.
-    LockBusyCheck,
+    /// sheet): locks it once nothing does. Carries the sheet's number, so
+    /// checks left over from an earlier sheet stop.
+    LockBusyCheck(u64),
     /// Hide the Vault page's banner.
     DismissBanner,
     /// Unlock only this item's folder(s) from the Vault inspector, this way.

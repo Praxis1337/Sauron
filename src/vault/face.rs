@@ -947,7 +947,7 @@ mod tests {
                 if let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") {
                     let mut ours: Vec<PathBuf> = mounts
                         .lines()
-                        .filter_map(|line| line.split_whitespace().nth(4))
+                        .filter_map(|line| line.split_ascii_whitespace().nth(4))
                         .map(|m| {
                             PathBuf::from(
                                 m.replace("\\040", " ")

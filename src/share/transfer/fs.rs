@@ -482,7 +482,7 @@ pub fn is_on_gocryptfs_mount_in(mountinfo: &str, canonical_target: &Path) -> boo
         let Some((left, right)) = line.split_once(" - ") else {
             continue;
         };
-        let Some(raw_mp) = left.split_whitespace().nth(4) else {
+        let Some(raw_mp) = left.split_ascii_whitespace().nth(4) else {
             continue;
         };
         let mp_unescaped = raw_mp
@@ -495,7 +495,7 @@ pub fn is_on_gocryptfs_mount_in(mountinfo: &str, canonical_target: &Path) -> boo
             let depth = mp_path.as_os_str().len();
             if depth >= best_len {
                 best_len = depth;
-                let fstype = right.split_whitespace().next().unwrap_or("");
+                let fstype = right.split_ascii_whitespace().next().unwrap_or("");
                 best_is_gocryptfs = fstype == "fuse.gocryptfs";
             }
         }

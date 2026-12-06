@@ -223,8 +223,14 @@ impl App {
     fn focus_save_notes(&mut self) {
         let f = &mut self.focus;
         f.notes_dirty = None;
-        let mut err = None;
+        let mut err: Option<String> = None;
         for n in f.notes.iter_mut() {
+            if n.read_only {
+                if !n.text.is_empty() {
+                    err = Some(read_only_note_error(n));
+                }
+                continue;
+            }
             let on_disk = std::fs::read_to_string(f.dir.join(n.file())).ok();
             if on_disk.as_deref() == Some(n.text.as_str()) {
                 continue;
@@ -235,12 +241,27 @@ impl App {
             }
             match files::write(&f.dir, &n.file(), &n.text) {
                 Ok(m) => n.modified = m,
-                Err(e) => err = Some(e),
+                Err(e) => err = Some(format!("Couldn't save {}: {e}", n.file())),
             }
         }
         match err {
-            Some(e) => f.error = format!("Couldn't save a note: {e}"),
+            Some(msg) => f.error = msg,
             None => f.saved_at = Some(Instant::now()),
+        }
+    }
+
+    /// Writes Focus edits still waiting out their 700 ms pause, so quitting
+    /// or restarting right after typing loses nothing.
+    pub(in crate::app) fn focus_flush_now(&mut self) {
+        if !self.focus.loaded {
+            return;
+        }
+        self.flush_pending_subtask();
+        if self.focus.tasks_dirty.is_some() {
+            self.focus_save_tasks();
+        }
+        if self.focus.notes_dirty.is_some() {
+            self.focus_save_notes();
         }
     }
 
@@ -250,12 +271,18 @@ impl App {
         if let Some(draft) = f.task_editor.as_mut() {
             let text = draft.new_step.trim().to_string();
             if !text.is_empty() {
-                draft.steps.push((text, false));
+                // Keep a tick it got from Home while still being typed.
+                let done = f
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == draft.id)
+                    .and_then(|t| t.steps.last())
+                    .is_some_and(|(s, d)| *s == text && *d);
+                draft.steps.push((text, done));
                 draft.new_step.clear();
                 let id = draft.id;
-                let steps = draft.steps.clone();
                 if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-                    t.steps = steps;
+                    t.steps = synced_steps(draft, &t.steps);
                     f.tasks_dirty = Some(Instant::now());
                 }
             }
@@ -346,7 +373,7 @@ impl App {
             if tasks_changed || notes_changed {
                 // Keep what's open, by name.
                 let open = f.notes.get(f.note).map(|n| n.name.clone());
-                let ids: Vec<(String, u64)> =
+                let mut ids: Vec<(String, u64)> =
                     f.tasks.iter().map(|t| (t.title.clone(), t.id)).collect();
                 let attached = f.attached_task().map(|t| t.title.clone());
                 let editing = f
@@ -360,9 +387,11 @@ impl App {
                 let mut next = f
                     .next_id
                     .max(ids.iter().map(|(_, i)| i + 1).max().unwrap_or(0));
+                // Each old id goes to one task only: two tasks with the same
+                // title must not end up sharing one.
                 for t in f.tasks.iter_mut() {
-                    match ids.iter().find(|(title, _)| *title == t.title) {
-                        Some((_, id)) => t.id = *id,
+                    match ids.iter().position(|(title, _)| *title == t.title) {
+                        Some(i) => t.id = ids.remove(i).1,
                         None => {
                             t.id = next;
                             next += 1;
@@ -430,7 +459,7 @@ impl App {
                     .iter()
                     .position(|t| t.id == b && t.section == section)
             })
-            .unwrap_or(0);
+            .unwrap_or(f.tasks.len());
         f.tasks.insert(at, task);
         f.moved.insert(id, Instant::now());
         f.tasks_dirty = Some(Instant::now());
@@ -1045,9 +1074,8 @@ impl App {
                     if let Some(step) = draft.steps.get_mut(idx) {
                         step.1 = !step.1;
                         let id = draft.id;
-                        let steps = draft.steps.clone();
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-                            t.steps = steps;
+                            t.steps = synced_steps(draft, &t.steps);
                             f.tasks_dirty = Some(Instant::now());
                         }
                     }
@@ -1059,9 +1087,8 @@ impl App {
                     if let Some(step) = draft.steps.get_mut(idx) {
                         step.0 = s;
                         let id = draft.id;
-                        let steps = draft.steps.clone();
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-                            t.steps = steps;
+                            t.steps = synced_steps(draft, &t.steps);
                             f.tasks_dirty = Some(Instant::now());
                         }
                     }
@@ -1078,9 +1105,8 @@ impl App {
                     if let Some(other) = target {
                         draft.steps.swap(idx, other);
                         let id = draft.id;
-                        let steps = draft.steps.clone();
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-                            t.steps = steps;
+                            t.steps = synced_steps(draft, &t.steps);
                             f.tasks_dirty = Some(Instant::now());
                         }
                     }
@@ -1092,9 +1118,8 @@ impl App {
                     if idx < draft.steps.len() {
                         draft.steps.remove(idx);
                         let id = draft.id;
-                        let steps = draft.steps.clone();
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-                            t.steps = steps;
+                            t.steps = synced_steps(draft, &t.steps);
                             f.tasks_dirty = Some(Instant::now());
                         }
                     }
@@ -1124,9 +1149,8 @@ impl App {
                         draft.steps.push((text, false));
                         draft.new_step.clear();
                         let id = draft.id;
-                        let steps = draft.steps.clone();
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-                            t.steps = steps;
+                            t.steps = synced_steps(draft, &t.steps);
                             f.tasks_dirty = Some(Instant::now());
                         }
                         return iced::widget::operation::focus(TASK_SUBTASK_FIELD);
@@ -1156,6 +1180,10 @@ impl App {
             FocusMsg::ToggleCheckbox(line) => {
                 let f = &mut self.focus;
                 let idx = f.note;
+                if let Some(n) = f.notes.get(idx).filter(|n| n.read_only) {
+                    f.error = read_only_note_error(n);
+                    return Cmd::none();
+                }
                 let Some(updated) = f
                     .notes
                     .get(idx)
@@ -1178,7 +1206,11 @@ impl App {
                     f.editor = text_editor::Content::with_text(&f.notes[i].text);
                     f.name_draft = f.notes[i].name.clone();
                     f.delete_armed = None;
-                    f.error.clear();
+                    if f.notes[i].read_only {
+                        f.error = read_only_note_error(&f.notes[i]);
+                    } else {
+                        f.error.clear();
+                    }
                 }
             }
             FocusMsg::NewNote => {
@@ -1191,6 +1223,7 @@ impl App {
                         name: name.clone(),
                         text: String::new(),
                         modified: None,
+                        read_only: false,
                     },
                 );
                 f.note = 0;
@@ -1211,6 +1244,12 @@ impl App {
             FocusMsg::Edit(a) => {
                 let f = &mut self.focus;
                 let edit = a.is_edit();
+                if edit {
+                    if let Some(n) = f.notes.get(f.note).filter(|n| n.read_only) {
+                        f.error = read_only_note_error(n);
+                        return Cmd::none();
+                    }
+                }
                 f.editor.perform(a);
                 if edit {
                     let text = f.editor.text();
@@ -1222,6 +1261,18 @@ impl App {
             }
             FocusMsg::Read(r) => self.focus.read = r,
             FocusMsg::OpenLink(name) => {
+                // `[[Ideas#Step 1|see]]` opens Ideas.
+                let name = files::link_target(&name).to_string();
+                // `[[Tasks]]` means the task list, never a note over Tasks.md.
+                if name.eq_ignore_ascii_case(files::TASKS_FILE.trim_end_matches(".md")) {
+                    let f = &mut self.focus;
+                    if f.part != Part::Tasks {
+                        f.part_from = f.part;
+                        f.part = Part::Tasks;
+                        f.part_at = Instant::now();
+                    }
+                    return Cmd::none();
+                }
                 // Links only show on Notes, but be sure that's open.
                 if self.focus.part != Part::Notes {
                     let f = &mut self.focus;
@@ -1241,9 +1292,20 @@ impl App {
                         f.note = i;
                         f.editor = text_editor::Content::with_text(&f.notes[i].text);
                         f.name_draft = f.notes[i].name.clone();
+                        if f.notes[i].read_only {
+                            f.error = read_only_note_error(&f.notes[i]);
+                        } else {
+                            f.error.clear();
+                        }
                     }
                     // A link to a note that doesn't exist yet makes it, as
-                    // Obsidian does.
+                    // Obsidian does, when the name can be a note's.
+                    None if files::name_problem(&name, &f.notes, None).is_some() => {
+                        f.error = format!(
+                            "[[{name}]] can't be a note: {}",
+                            files::name_problem(&name, &f.notes, None).unwrap_or_default()
+                        );
+                    }
                     None => {
                         f.name_draft = name.clone();
                         f.notes.insert(
@@ -1252,6 +1314,7 @@ impl App {
                                 name: name.clone(),
                                 text: format!("# {name}\n\n"),
                                 modified: None,
+                                read_only: false,
                             },
                         );
                         f.note = 0;
@@ -1263,6 +1326,25 @@ impl App {
         }
         Cmd::none()
     }
+}
+
+/// The task's steps as the editor has them, plus the step still being typed
+/// (shown on the card already), keeping a tick it got meanwhile.
+fn synced_steps(draft: &TaskDraft, current: &[(String, bool)]) -> Vec<(String, bool)> {
+    let mut steps = draft.steps.clone();
+    let pending = draft.new_step.trim();
+    if !pending.is_empty() {
+        let done = current.last().is_some_and(|(s, d)| s == pending && *d);
+        steps.push((pending.to_string(), done));
+    }
+    steps
+}
+
+fn read_only_note_error(n: &Note) -> String {
+    format!(
+        "{} is read-only because it could not be read as UTF-8 text.",
+        n.file()
+    )
 }
 
 /// The note name field, so New note can put the cursor in it.
@@ -1285,6 +1367,10 @@ impl App {
     /// `[[link]]` to it in the other notes, as Obsidian does.
     fn focus_rename(&mut self) -> Cmd<Msg> {
         let i = self.focus.note;
+        if let Some(n) = self.focus.notes.get(i).filter(|n| n.read_only) {
+            self.focus.error = read_only_note_error(n);
+            return Cmd::none();
+        }
         let Some(old) = self.focus.notes.get(i).map(|n| n.name.clone()) else {
             return Cmd::none();
         };
@@ -1306,6 +1392,9 @@ impl App {
         f.notes[i].name = new.clone();
         f.notes[i].modified = files::modified(&f.dir, &f.notes[i].file());
         for n in f.notes.iter_mut() {
+            if n.read_only {
+                continue;
+            }
             let updated = files::rename_links(&n.text, &old, &new);
             if updated != n.text {
                 n.text = updated;

@@ -176,6 +176,16 @@ impl App {
                     self.eyes.timer.reset(now);
                     return Task::none();
                 }
+                // Postponed or reset from the main window while the note was
+                // up: that choice wins.
+                if !self.eyes.timer.break_active {
+                    return Task::none();
+                }
+                // Screen locked meanwhile: that is a break, no popup behind it.
+                if self.logtime.snap.currently_locked {
+                    self.eyes.timer.reset(now);
+                    return Task::none();
+                }
                 match res {
                     Ok(WarningChoice::Snooze(mins)) => {
                         self.eyes.timer.postpone_mins(mins, now);

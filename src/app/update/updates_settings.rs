@@ -116,6 +116,9 @@ impl App {
                 }
                 self.update_status = match result {
                     Ok(()) => {
+                        // The same saving as quitting: the new copy starts
+                        // from what's on disk.
+                        self.flush_before_exit();
                         sauron::vault::log::remove_exports();
                         return on_window(iced::window::close);
                     }
@@ -353,6 +356,13 @@ impl App {
                     Switch::Sessions => self.c.watch_sessions = v,
                     Switch::Monitoring => {
                         self.c.monitoring = v;
+                        // Nothing watches now: don't keep showing what was seen.
+                        if !v {
+                            self.camera_in_use = false;
+                            self.microphone_in_use = false;
+                            self.own_camera_use = false;
+                            self.screenshots_unavailable = false;
+                        }
                         self.reset_watch();
                         self.pending.clear();
                         self.save();

@@ -294,7 +294,8 @@ impl canvas::Program<Msg> for ShareProgressRail {
                 color,
                 inbound,
             } => {
-                let fill_w = (w * frac.clamp(0.0, 1.0)).clamp(h, w);
+                // `max`/`min`, not `clamp`: a frame narrower than it is tall must not panic.
+                let fill_w = (w * frac.clamp(0.0, 1.0)).max(h).min(w);
                 frame.fill(&rounded_rect(0.0, 0.0, fill_w, h, r), color);
                 if fill_w > 12.0 {
                     let phase = (self.t * 0.78).fract();
@@ -314,7 +315,7 @@ impl canvas::Program<Msg> for ShareProgressRail {
                 }
             }
             RailMode::Indeterminate { color } => {
-                let pill_w = (w * 0.32).clamp(24.0, w);
+                let pill_w = (w * 0.32).max(24.0).min(w);
                 let pos = 0.5 - 0.5 * (self.t * 2.4).cos();
                 let x = pos * (w - pill_w);
                 frame.fill(&rounded_rect(x, 0.0, pill_w, h, r), color);

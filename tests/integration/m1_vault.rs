@@ -353,6 +353,111 @@ fn recover_old_archive_then_offer_import() {
 }
 
 #[test]
+fn legacy_recovery_creates_missing_parents_and_rejects_symlinks() {
+    use sha2::{Digest, Sha256};
+
+    let make_legacy = |label: &str, rel_parent: &str| {
+        let tmp = TestDir::new(label);
+        let p = AppPaths::from_home(tmp.path.clone());
+        let parent = p.home_dir.join(rel_parent);
+        let dir = parent.join("Private");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("note"), b"nested-secret").unwrap();
+        fs::create_dir_all(&p.vault_dir).unwrap();
+        fs::set_permissions(&p.vault_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let tar = p.home_dir.join("fixture.tar");
+        assert!(Command::new("/bin/tar")
+            .arg("-cf")
+            .arg(&tar)
+            .arg("-C")
+            .arg(&parent)
+            .arg("Private")
+            .status()
+            .unwrap()
+            .success());
+        let archive = p.vault_dir.join("vault_0.tar.enc");
+        assert!(Command::new("/usr/bin/openssl")
+            .args([
+                "enc",
+                "-aes-256-cbc",
+                "-pbkdf2",
+                "-iter",
+                "200000",
+                "-salt",
+                "-pass",
+                "pass:test-fixture",
+                "-in",
+            ])
+            .arg(&tar)
+            .arg("-out")
+            .arg(&archive)
+            .status()
+            .unwrap()
+            .success());
+        fs::remove_file(&tar).unwrap();
+        let sha = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
+        fs::write(
+            &p.manifest_file,
+            format!(
+                "count=1\n[entry_0]\noriginal_path={}\narchive_name=vault_0.tar.enc\nsha256={sha}\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        (tmp, p, dir, archive)
+    };
+
+    // 1. Missing nested parent folders are created as 0700 and the archive restores cleanly.
+    let (_tmp1, p1, dir1, archive1) = make_legacy("legacy-missing-parent", "Nested/Deep");
+    fs::remove_dir_all(p1.home_dir.join("Nested")).unwrap();
+    let res = vault::execute(
+        &p1,
+        Mode::Startup,
+        &[],
+        Zeroizing::new("test-fixture".into()),
+        None,
+    )
+    .unwrap();
+    assert!(res.decrypted);
+    assert_eq!(fs::read(dir1.join("note")).unwrap(), b"nested-secret");
+    assert_eq!(
+        fs::symlink_metadata(p1.home_dir.join("Nested"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::symlink_metadata(p1.home_dir.join("Nested/Deep"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert!(!archive1.exists());
+    assert!(!p1.manifest_file.exists());
+
+    // 2. Symlink in parent path is rejected and leaves archive + manifest intact.
+    let (_tmp2, p2, _dir2, archive2) = make_legacy("legacy-symlink-parent", "LinkParent/Deep");
+    fs::remove_dir_all(p2.home_dir.join("LinkParent")).unwrap();
+    let outside = p2.home_dir.join("Elsewhere");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, p2.home_dir.join("LinkParent")).unwrap();
+    let err = vault::execute(
+        &p2,
+        Mode::Startup,
+        &[],
+        Zeroizing::new("test-fixture".into()),
+        None,
+    );
+    assert!(err.is_err());
+    assert!(archive2.exists());
+    assert!(p2.manifest_file.exists());
+}
+
+#[test]
 #[ignore = "requires installed gocryptfs and a usable /dev/fuse"]
 fn real_mount_same_path_roundtrip() {
     roundtrip(false);
@@ -1310,4 +1415,35 @@ fn live_clear_locked_folder_safety() {
     );
     assert!(!docs.join("restored.txt").exists());
     assert!(!docs.join("stray-ro").exists());
+}
+
+#[test]
+fn a_folder_name_with_a_trailing_space_is_not_swapped_for_its_neighbour() {
+    let tmp = TestDir::new("trailing-space");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(home.join("Notes")).unwrap();
+    fs::create_dir_all(home.join("Notes ")).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+
+    // Names with edge spaces can't be kept in the manifest: refused, and
+    // never swapped for the neighbour without the space.
+    let spaced = home.join("Notes ");
+    let err = vault::add_path(&paths, &spaced.to_string_lossy(), &[]).unwrap_err();
+    assert!(err.contains("space"), "{err}");
+    // A typed path with stray spaces around it still works.
+    let added = vault::add_path(&paths, "  ~/Notes", &[]).unwrap();
+    assert_eq!(added, home.join("Notes"));
+}
+
+#[test]
+fn only_the_systems_own_wording_counts_as_busy() {
+    assert!(vault::is_busy_error(
+        "fusermount3: failed to unmount /home/u/notes: Device or resource busy"
+    ));
+    assert!(vault::is_busy_error(
+        "umount: /home/u/notes: target is busy."
+    ));
+    assert!(!vault::is_busy_error(
+        "Another filesystem occupies /home/example/busy-notes"
+    ));
 }

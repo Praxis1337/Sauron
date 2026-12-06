@@ -200,6 +200,7 @@ fn gocryptfs_mountinfo_check_verifies_deepest_mount() {
 91 45 0:52 / /home/student/Sauron-Share rw,nosuid,nodev - fuse.gocryptfs sg-123 rw
 99 91 0:55 / /home/student/Sauron-Share/unencrypted-submount rw - tmpfs tmpfs rw
 102 45 0:56 / /home/student/My\\040Vault rw - fuse.gocryptfs sg-456 rw
+103 45 0:57 / /home/student/My\u{00A0}Vault rw - fuse.gocryptfs sg-789 rw
 ";
     assert!(!transfer::is_on_gocryptfs_mount_in(
         sample,
@@ -222,6 +223,11 @@ fn gocryptfs_mountinfo_check_verifies_deepest_mount() {
     assert!(transfer::is_on_gocryptfs_mount_in(
         sample,
         Path::new("/home/student/My Vault/docs")
+    ));
+    // Non-ASCII whitespace (U+00A0) is written raw in mountinfo and must not split fields.
+    assert!(transfer::is_on_gocryptfs_mount_in(
+        sample,
+        Path::new("/home/student/My\u{00A0}Vault/docs")
     ));
 }
 

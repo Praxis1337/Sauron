@@ -279,6 +279,8 @@ pub struct App {
     /// been closing them (`None` until "Close … and lock").
     lock_busy_users: Vec<(u32, String)>,
     lock_busy_closing: Option<Instant>,
+    /// Counts "in use" sheets: only the latest one's checks keep going.
+    lock_busy_gen: u64,
     /// A browser to open once its profile is unlocked.
     pending_browser: Option<(String, Vec<String>)>,
     /// Browser setup: the chosen browsers, what encrypting them would do
@@ -479,6 +481,7 @@ impl App {
             locking: Vec::new(),
             lock_busy_users: Vec::new(),
             lock_busy_closing: None,
+            lock_busy_gen: 0,
             pending_browser: None,
             guide_picked: BTreeSet::new(),
             guide_plan: None,

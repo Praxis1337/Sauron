@@ -280,6 +280,42 @@ fn same_host_crash_recovers_exact_logout_from_wtmp() {
 }
 
 #[test]
+fn an_early_wtmp_record_on_the_same_display_is_not_the_logout() {
+    let tmp = temp_dir("wtmp-early");
+    let store = Store::open(&tmp).unwrap();
+    // A greeter's DEAD_PROCESS on :0 with no user, right at login, then the
+    // real logout later.
+    let record = |t: i32| {
+        let mut r = [0u8; 384];
+        r[0..2].copy_from_slice(&8i16.to_le_bytes());
+        r[8..10].copy_from_slice(b":0");
+        r[340..344].copy_from_slice(&t.to_le_bytes());
+        r
+    };
+    let wtmp = tmp.join("wtmp.bin");
+    let mut bytes = record(10_000).to_vec();
+    bytes.extend_from_slice(&record(13_000));
+    fs::write(&wtmp, bytes).unwrap();
+    let crashed = SessionRecord {
+        id: "c2r9p5-c36-10000".into(),
+        host: "c2r9p5".into(),
+        session: "c36".into(),
+        tty: ":0".into(),
+        source: Source::Campus42Lock,
+        login_at: 10_000,
+        last_seen_at: 12_900,
+        logout_at: None,
+        logout_kind: None,
+        locks: Vec::new(),
+    };
+    store.save_open(&crashed).unwrap();
+    let closed = store.reconcile_stale("c2r9p5", "c99", "student1", 15_000, &wtmp);
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].logout_at, Some(13_000));
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn resumes_same_ongoing_session_across_app_restart_without_fake_logout() {
     let tmp = temp_dir("resume");
     let store = Store::open(&tmp).unwrap();

@@ -114,6 +114,16 @@ impl App {
         self.flipped = Some(("share_vault_encrypt".into(), Instant::now()));
         if !on {
             self.c.share_encrypt_vault = false;
+            // A chosen folder inside the vault would keep files encrypted:
+            // off means back to the normal save folder.
+            if self
+                .c
+                .share_save_dir
+                .as_deref()
+                .is_some_and(|d| self.vault_mount_for(d).is_some())
+            {
+                self.c.share_save_dir = None;
+            }
             self.sync_share_save_dir();
             self.save();
             return Task::none();
@@ -182,7 +192,13 @@ impl App {
             Err(e) => {
                 self.clear_pending_grace();
                 self.log("vault_error", &e);
-                self.error = e;
+                // Started from the switch with the 3-minute password, no sheet
+                // is open to show the error: put it on the Share page.
+                if self.modal.is_none() {
+                    self.share.banner = Some((e, true));
+                } else {
+                    self.error = e;
+                }
             }
         }
         measure

@@ -162,9 +162,41 @@ fn parse_time(s: &str) -> u64 {
             total += h.parse::<u64>().unwrap_or(0) * 3600;
         } else if let Some(m) = part.strip_suffix('m') {
             total += m.parse::<u64>().unwrap_or(0) * 60;
+        } else if let Some(s) = part.strip_suffix('s') {
+            total += s.parse::<u64>().unwrap_or(0);
         }
     }
     total
+}
+
+/// Time spent as written in `Tasks.md`: minutes as `short_time` shows them,
+/// plus any leftover seconds, so a reload doesn't lose them.
+fn spent_text(secs: u64) -> String {
+    match (secs / 60, secs % 60) {
+        (0, s) => format!("{s}s"),
+        (_, 0) => short_time(secs),
+        (_, s) => format!("{} {s}s", short_time(secs)),
+    }
+}
+
+/// Splits `title 📅 date ⏱ time` in either order into (title, date, time).
+fn split_markers(rest: &str) -> (&str, &str, &str) {
+    let date_at = rest.find('📅');
+    let time_at = rest.find('⏱');
+    let first = [date_at, time_at].into_iter().flatten().min();
+    let title = first.map_or(rest, |i| &rest[..i]);
+    // A marker's value runs to the other marker, or to the end.
+    let value = |at: Option<usize>, mark: char, other: Option<usize>| -> &str {
+        let Some(i) = at else { return "" };
+        let start = i + mark.len_utf8();
+        let end = other.filter(|&o| o > i).unwrap_or(rest.len());
+        &rest[start..end]
+    };
+    (
+        title,
+        value(date_at, '📅', time_at),
+        value(time_at, '⏱', date_at),
+    )
 }
 
 /// Reads `Tasks.md`, including any saved empty lists comment and `## Archive`
@@ -231,15 +263,10 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
             }
             continue;
         }
-        // "title #tag 📅 date ⏱ 47m"
-        let (rest, spent) = match rest.split_once('⏱') {
-            Some((a, b)) => (a, parse_time(b)),
-            None => (rest, 0),
-        };
-        let (rest, date) = match rest.split_once('📅') {
-            Some((a, b)) => (a, b.trim().to_string()),
-            None => (rest, String::new()),
-        };
+        // "title #tag 📅 date ⏱ 47m", the two markers in either order.
+        let (rest, date, time) = split_markers(rest);
+        let spent = parse_time(time);
+        let date = date.trim().to_string();
         let mut list = None;
         let mut words = Vec::new();
         for w in rest.split_whitespace() {
@@ -281,20 +308,21 @@ pub fn parse_tasks(text: &str) -> Vec<Task> {
 /// Formats one task (and its indented steps) as Markdown lines.
 pub fn format_task_lines(t: &Task, done: bool) -> Vec<String> {
     let mut lines = Vec::with_capacity(1 + t.steps.len());
-    let title = t.title.replace(['\r', '\n'], " ");
+    // The markers would split the title on the next read.
+    let title = t.title.replace(['\r', '\n', '📅', '⏱'], " ");
     let mut line = format!("- [{}] {}", if done { "x" } else { " " }, title.trim());
     if let Some(l) = &t.list {
         if let Some(tag) = normalize_tag(l) {
             line.push_str(&format!(" #{tag}"));
         }
     }
-    let date = t.date.replace(['\r', '\n', '⏱'], " ");
+    let date = t.date.replace(['\r', '\n', '⏱', '📅'], " ");
     let date = date.trim();
     if !date.is_empty() {
         line.push_str(&format!(" 📅 {date}"));
     }
-    if t.spent >= 60 {
-        line.push_str(&format!(" ⏱ {}", short_time(t.spent)));
+    if t.spent > 0 {
+        line.push_str(&format!(" ⏱ {}", spent_text(t.spent)));
     }
     lines.push(line);
     for (step, step_done) in &t.steps {
@@ -388,6 +416,9 @@ pub struct Note {
     pub name: String,
     pub text: String,
     pub modified: Option<SystemTime>,
+    /// Set when the file couldn't be read as UTF-8; kept listed so links
+    /// won't create a new note over it, and refused by the editor and saver.
+    pub read_only: bool,
 }
 
 impl Note {
@@ -426,10 +457,15 @@ pub fn load_notes(dir: &Path) -> io::Result<Vec<Note>> {
         if name == TASKS_FILE.trim_end_matches(".md") || !path.is_file() {
             continue;
         }
+        let (text, read_only) = match fs::read_to_string(&path) {
+            Ok(text) => (text, false),
+            Err(_) => (String::new(), true),
+        };
         notes.push(Note {
             name: name.to_string(),
-            text: fs::read_to_string(&path).unwrap_or_default(),
+            text,
             modified: e.metadata().and_then(|m| m.modified()).ok(),
+            read_only,
         });
     }
     notes.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.name.cmp(&b.name)));
@@ -509,14 +545,20 @@ pub fn obsidian_uri(vault: &Path, note_file: &str) -> String {
 }
 
 /// `[[links]]` in a note's text, without the brackets (and any `|alias`).
+/// The note a link's inside points at: `Ideas` for `Ideas#Step 1|see`.
+/// A `#heading` or `^block` names a place in the note, not another note.
+pub fn link_target(inner: &str) -> &str {
+    let target = inner.split('|').next().unwrap_or(inner);
+    target.split(['#', '^']).next().unwrap_or(target).trim()
+}
+
 pub fn links(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(a) = rest.find("[[") {
         let after = &rest[a + 2..];
         let Some(b) = after.find("]]") else { break };
-        let inner = &after[..b];
-        let target = inner.split('|').next().unwrap_or(inner).trim();
+        let target = link_target(&after[..b]);
         if !target.is_empty() {
             out.push(target.to_string());
         }
@@ -560,7 +602,13 @@ pub fn name_problem(name: &str, notes: &[Note], current: Option<&str>) -> Option
 pub fn rename(dir: &Path, old: &str, new: &str) -> io::Result<()> {
     let from = dir.join(format!("{old}.md"));
     let to = dir.join(format!("{new}.md"));
-    if to.exists() && !old.eq_ignore_ascii_case(new) {
+    // Only a change of case on a case-insensitive disk may land on the same
+    // file; anywhere else an existing file is another note.
+    let same_file = |a: &Path, b: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        matches!((fs::metadata(a), fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+    };
+    if to.exists() && !same_file(&from, &to) {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "a note has that name",
@@ -590,8 +638,11 @@ pub fn rename_links(text: &str, old: &str, new: &str) -> String {
             None => (inner, None),
         };
         out.push_str("[[");
-        if target.trim().eq_ignore_ascii_case(old) {
+        // Keep a `#heading` or `^block` after the name.
+        let anchor_at = target.find(['#', '^']).unwrap_or(target.len());
+        if target[..anchor_at].trim().eq_ignore_ascii_case(old) {
             out.push_str(new);
+            out.push_str(&target[anchor_at..]);
         } else {
             out.push_str(target);
         }
@@ -676,6 +727,7 @@ mod tests {
             name: name.into(),
             text: text.into(),
             modified: None,
+            read_only: false,
         };
         let notes = vec![n("A", "x"), n("B", "[[A]]"), n("C", "[[a]] [[B]]")];
         assert_eq!(backlinks(&notes, "A"), 2);
@@ -692,6 +744,7 @@ mod tests {
             name: name.into(),
             text: String::new(),
             modified: None,
+            read_only: false,
         };
         let notes = vec![n("Plans"), n("Ideas")];
         assert!(name_problem("", &notes, None).is_some());
@@ -828,5 +881,85 @@ mod tests {
         assert_eq!(toggle_checkbox_line(md, 0), None);
         assert_eq!(toggle_checkbox_line(md, 4), None);
         assert_eq!(toggle_checkbox_line(md, 99), None);
+    }
+
+    #[test]
+    fn markers_in_either_order_and_seconds_survive_a_round_trip() {
+        let t = &parse_tasks("## Now\n- [ ] Exam ⏱ 30m 📅 Fri\n")[0];
+        assert_eq!(
+            (t.title.as_str(), t.date.as_str(), t.spent),
+            ("Exam", "Fri", 1800)
+        );
+        let task = Task {
+            id: 0,
+            title: "Meet 📅 later ⏱ soon".into(),
+            section: Section::Now,
+            list: None,
+            date: "Mon".into(),
+            spent: 95,
+            steps: Vec::new(),
+        };
+        let back = &parse_tasks(&format_tasks(&[task]))[0];
+        assert_eq!(back.date, "Mon");
+        assert_eq!(back.spent, 95);
+        assert!(!back.title.contains('📅') && !back.title.contains('⏱'));
+        let short = Task {
+            spent: 42,
+            ..back.clone()
+        };
+        assert_eq!(parse_tasks(&format_tasks(&[short]))[0].spent, 42);
+    }
+
+    #[test]
+    fn heading_and_block_links_point_at_their_note() {
+        assert_eq!(
+            links("see [[Ideas#Step 1]] and [[Ideas^abc|here]]"),
+            vec!["Ideas", "Ideas"]
+        );
+        assert_eq!(
+            rename_links(
+                "[[Ideas#Step 1|go]] [[Ideas]] [[Other#x]]",
+                "Ideas",
+                "Plans"
+            ),
+            "[[Plans#Step 1|go]] [[Plans]] [[Other#x]]"
+        );
+    }
+
+    #[test]
+    fn renaming_onto_a_case_twin_refuses_to_overwrite_it() {
+        let dir = std::env::temp_dir().join(format!("sg-focus-case-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Ideas.md"), "upper").unwrap();
+        fs::write(dir.join("ideas.md"), "lower").unwrap();
+        assert!(rename(&dir, "Ideas", "ideas").is_err());
+        assert_eq!(fs::read_to_string(dir.join("ideas.md")).unwrap(), "lower");
+        // A plain change of case with no twin still works.
+        fs::remove_file(dir.join("ideas.md")).unwrap();
+        rename(&dir, "Ideas", "ideas").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("ideas.md")).unwrap(), "upper");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn load_notes_marks_non_utf8_note_read_only_without_dropping_it() {
+        let dir = std::env::temp_dir().join(format!("sg-focus-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Good.md"), "hello").unwrap();
+        let raw = [0xff, 0xfe, 0x00, 0x61];
+        fs::write(dir.join("Binary.md"), raw).unwrap();
+
+        let notes = load_notes(&dir).unwrap();
+        let good = notes.iter().find(|n| n.name == "Good").unwrap();
+        assert_eq!(good.text, "hello");
+        assert!(!good.read_only);
+
+        let bin = notes.iter().find(|n| n.name == "Binary").unwrap();
+        assert_eq!(bin.text, "");
+        assert!(bin.read_only);
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
