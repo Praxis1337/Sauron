@@ -317,7 +317,7 @@ impl App {
             "not receiving"
         };
 
-        let is_selected = self.share.selected_peers.contains(&peer.host);
+        let is_selected = self.share.selected_peers.contains(&peer.ip);
         let circle_label = sauron::share::parse_post_coords(&peer.host)
             .map(|(c, _, _)| format!("C{c}"))
             .unwrap_or_else(|| {
@@ -362,14 +362,14 @@ impl App {
         let peer_circle: El = if peer.receiving && show_multi_pick {
             button(circle_box)
                 .padding(0)
-                .on_press(Msg::ShareTogglePeerSelect(peer.host.clone()))
+                .on_press(Msg::ShareTogglePeerSelect(peer.ip))
                 .style(button_paint(k, Btn::Plain))
                 .into()
         } else {
             circle_box.into()
         };
 
-        let session_open = peer.receiving && self.share.verified_pins.contains_key(&peer.host);
+        let session_open = peer.receiving && self.share.verified_pins.contains_key(&peer.ip);
         let mut sub_row = row![
             mono(&peer.host, k.secondary).size(11),
             label(format!("· {sub}"), 11, k.tertiary),
@@ -458,7 +458,7 @@ impl App {
                     }),
                 )
                 .padding([2, 2])
-                .on_press(Msg::ShareTogglePeerSelect(peer.host.clone()))
+                .on_press(Msg::ShareTogglePeerSelect(peer.ip))
                 .style(button_paint(k, Btn::Plain));
                 line = line.push(pick_btn);
             }

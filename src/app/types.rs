@@ -368,7 +368,7 @@ pub enum Msg {
     ShareTextChanged(String),
     ShareCopyText(u64),
     ShareRetry(u64),
-    ShareTogglePeerSelect(String),
+    ShareTogglePeerSelect(std::net::IpAddr),
     ShareClearPeerSelection,
     ShareSendSelected,
     /// Session active-time ("Log time") snapshot update.

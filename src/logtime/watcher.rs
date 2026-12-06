@@ -93,17 +93,14 @@ impl ShutdownHandle {
 
 pub struct Watcher {
     stop: Arc<AtomicBool>,
-    inotify_fd: i32,
 }
 
 impl Drop for Watcher {
     fn drop(&mut self) {
+        // Only ask the thread to stop: it owns the inotify fd and closes it
+        // itself once it is done polling. Closing it here could close a
+        // reused fd number that belongs to something else.
         self.stop.store(true, Ordering::SeqCst);
-        if self.inotify_fd >= 0 {
-            unsafe {
-                libc::close(self.inotify_fd);
-            }
-        }
     }
 }
 
@@ -122,6 +119,11 @@ pub fn watch(
     let stop_thread = Arc::clone(&stop);
 
     let inotify_fd = open_seat42_inotify();
+    // SAFETY: the fd was just opened by us and nothing else holds it; the
+    // thread keeps this owner alive while it polls and closes it on exit.
+    let inotify_owner = (inotify_fd >= 0).then(|| unsafe {
+        <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(inotify_fd)
+    });
 
     let shared_slot: Arc<Mutex<Option<(StoreHandle, SessionRecord)>>> = Arc::new(Mutex::new(None));
     let shutdown_handle = ShutdownHandle {
@@ -132,6 +134,7 @@ pub fn watch(
     std::thread::Builder::new()
         .name("sauron-logtime".into())
         .spawn(move || {
+            let _inotify_owner = inotify_owner;
             let probe = poll_local_session(own_uid, &own_user, start_epoch);
 
             // 1. Reconcile any unclosed sessions from previous runs or other posts.
@@ -280,7 +283,7 @@ pub fn watch(
         })
         .map_err(|e| e.to_string())?;
 
-    Ok(Watcher { stop, inotify_fd })
+    Ok(Watcher { stop })
 }
 
 /// Synchronize `rec.locks` with the latest probe (`42-lock` exact intervals or

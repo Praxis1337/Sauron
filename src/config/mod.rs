@@ -1102,7 +1102,29 @@ impl Config {
                 .map(std::net::IpAddr::V4)
                 .unwrap_or(std::net::IpAddr::V6(v6)),
         };
-        match (norm(ip), norm(net)) {
+        // An IPv4-mapped rule (`::ffff:10.0.0.0/104`) counts its prefix over
+        // 128 bits; once compared as IPv4 only the last 32 of them apply.
+        let (net_v4, prefix) = match net {
+            std::net::IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some() => {
+                if prefix < 96 {
+                    // Wider than the whole mapped range: compare as IPv6.
+                    let to_v6 = |a: std::net::IpAddr| match a {
+                        std::net::IpAddr::V4(v4) => v4.to_ipv6_mapped(),
+                        std::net::IpAddr::V6(v6) => v6,
+                    };
+                    let mask = if prefix == 0 {
+                        0
+                    } else {
+                        u128::MAX << (128 - u32::from(prefix))
+                    };
+                    return (u128::from(to_v6(ip)) & mask) == (u128::from(v6) & mask);
+                }
+                (norm(net), prefix - 96)
+            }
+            _ => (norm(net), prefix),
+        };
+        match (norm(ip), net_v4) {
+            (std::net::IpAddr::V4(_), std::net::IpAddr::V4(_)) if prefix > 32 => false,
             (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) => {
                 if prefix == 0 {
                     true

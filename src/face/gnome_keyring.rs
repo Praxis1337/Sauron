@@ -59,16 +59,23 @@ pub fn new_password() -> Result<Zeroizing<String>, String> {
 /// The AES key both sides derive from a Diffie-Hellman exchange: the shared
 /// number, big-endian and padded to 128 bytes, through HKDF-SHA256 with no
 /// salt and no info.
-fn session_key(private: &BigUint, their_public: &BigUint) -> [u8; 16] {
-    let shared = their_public.modpow(private, &BigUint::from_bytes_be(&PRIME));
-    let bytes = shared.to_bytes_be();
+/// `None` when the other side's public value is outside 2..=p-2: 0, 1 and
+/// p-1 would give a shared secret anyone can guess.
+fn session_key(private: &BigUint, their_public: &BigUint) -> Option<[u8; 16]> {
+    let prime = BigUint::from_bytes_be(&PRIME);
+    let two = BigUint::from(2u32);
+    if *their_public < two || *their_public > &prime - &two {
+        return None;
+    }
+    let shared = their_public.modpow(private, &prime);
+    let bytes = Zeroizing::new(shared.to_bytes_be());
     let mut padded = Zeroizing::new(vec![0; 128 - bytes.len().min(128)]);
     padded.extend_from_slice(&bytes);
     let mut key = [0; 16];
     hkdf::Hkdf::<sha2::Sha256>::new(None, &padded)
         .expand(&[], &mut key)
         .expect("16 bytes is a valid HKDF-SHA256 length");
-    key
+    Some(key)
 }
 
 fn encrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
@@ -112,7 +119,13 @@ impl Session {
         let (output, path): (OwnedValue, OwnedObjectPath) =
             reply.body().deserialize().map_err(|e| e.to_string())?;
         let theirs: Vec<u8> = output.try_into().map_err(|_| "Unexpected keyring reply")?;
-        let key = Zeroizing::new(session_key(&private, &BigUint::from_bytes_be(&theirs)));
+        if theirs.len() > PRIME.len() {
+            return Err("Unexpected keyring reply".into());
+        }
+        let key = Zeroizing::new(
+            session_key(&private, &BigUint::from_bytes_be(&theirs))
+                .ok_or("The keyring sent an unsafe session key")?,
+        );
         Ok(Self {
             connection,
             path,
@@ -207,7 +220,24 @@ mod tests {
         let b = BigUint::from_bytes_be(&random(128).unwrap());
         let (pa, pb) = (g.modpow(&a, &prime), g.modpow(&b, &prime));
         assert_eq!(session_key(&a, &pb), session_key(&b, &pa));
-        assert_ne!(session_key(&a, &pb), [0; 16]);
+        assert_ne!(session_key(&a, &pb), Some([0; 16]));
+        assert!(session_key(&a, &pb).is_some());
+    }
+
+    #[test]
+    fn weak_public_values_from_the_keyring_are_refused() {
+        let prime = BigUint::from_bytes_be(&PRIME);
+        let a = BigUint::from_bytes_be(&random(128).unwrap());
+        for weak in [
+            BigUint::from(0u32),
+            BigUint::from(1u32),
+            &prime - BigUint::from(1u32),
+            prime.clone(),
+            &prime + BigUint::from(5u32),
+        ] {
+            assert_eq!(session_key(&a, &weak), None);
+        }
+        assert!(session_key(&a, &BigUint::from(2u32)).is_some());
     }
 
     #[test]

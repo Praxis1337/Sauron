@@ -14,8 +14,11 @@ pub(in crate::vault) fn mounted(path: &Path, tag: &str) -> Result<bool> {
     let encoded = actual
         .to_str()
         .ok_or("Invalid path")?
+        // Escaped the way the kernel writes mountinfo.
         .replace('\\', "\\134")
-        .replace(' ', "\\040");
+        .replace(' ', "\\040")
+        .replace('\t', "\\011")
+        .replace('\n', "\\012");
     for line in table.lines().rev() {
         if line.split_whitespace().nth(4) != Some(&encoded) {
             continue;

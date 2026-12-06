@@ -219,8 +219,10 @@ pub fn password(p: &AppPaths, secret: &[u8; 32]) -> Result<Zeroizing<String>> {
         .map_err(|_| {
             "That isn't the phone set up for Sauron, or its passkey changed. Use your password, then set up your phone again.".to_string()
         })?;
-    String::from_utf8(plain.to_vec())
-        .map(Zeroizing::new)
+    // Checked in place: a failed `String::from_utf8` would hand back an
+    // unwiped copy of the secret.
+    std::str::from_utf8(&plain)
+        .map(|s| Zeroizing::new(s.to_owned()))
         .map_err(|_| "Phone unlock's record is damaged. Set up your phone again.".into())
 }
 

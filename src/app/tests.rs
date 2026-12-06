@@ -2215,11 +2215,14 @@ fn clear_folder_requires_password_or_grace_and_reopens_scoped_unlock() {
     assert!(app.notice.contains("Deleted 2 items"));
     let _ = app.update(Msg::Close);
 
-    // With an active 3-minute session, Confirm uses it directly and FolderCleared
-    // immediately kicks off a scoped unlock for that one folder alone.
+    // Even with an active 3-minute session, deleting asks for the password
+    // again; FolderCleared then kicks off a scoped unlock for that one folder.
     app.arm_pass_grace(Zeroizing::new("pw".into()));
     let _ = app.update(Msg::ClearFolderAsk(docs.clone()));
     let _ = app.view();
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy && app.error == "Enter your current folder password.");
+    let _ = app.update(Msg::Pass("pw".into()));
     let _ = app.update(Msg::Confirm);
     assert!(app.busy && app.error.is_empty());
     let _ = app.update(Msg::FolderCleared(docs.clone(), Ok(1)));

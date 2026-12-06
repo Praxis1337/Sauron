@@ -772,16 +772,14 @@ impl App {
                         return Task::none();
                     }
                     let path = path.clone();
-                    let pass = if !self.pass.is_empty() {
-                        let typed = std::mem::take(&mut self.pass);
-                        self.pending_grace_pass = Some(Zeroizing::new((*typed).clone()));
-                        typed
-                    } else if let Some(cached) = self.cached_pass() {
-                        cached
-                    } else {
+                    // Deleting can't be undone, so it always takes the typed
+                    // password: an open 3-minute session isn't enough.
+                    if self.pass.is_empty() {
                         self.error = "Enter your current folder password.".into();
                         return Task::none();
-                    };
+                    }
+                    let pass = std::mem::take(&mut self.pass);
+                    self.pending_grace_pass = Some(Zeroizing::new((*pass).clone()));
                     let paths = self.p.clone();
                     self.busy = true;
                     self.error.clear();

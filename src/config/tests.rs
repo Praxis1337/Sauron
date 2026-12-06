@@ -483,3 +483,19 @@ fn unit_sidebar_pins_and_folded_sections_roundtrip() {
     let loaded = Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap()).unwrap();
     assert!(loaded.ui.pins().is_empty());
 }
+
+#[test]
+fn ipv4_mapped_rules_use_the_right_prefix() {
+    use std::net::{IpAddr, Ipv4Addr};
+    let inside = IpAddr::V4(Ipv4Addr::new(10, 23, 4, 5));
+    let outside = IpAddr::V4(Ipv4Addr::new(10, 24, 4, 5));
+    // /112 over the mapped range is a /16 over IPv4.
+    assert!(Config::ip_matches_target(inside, "::ffff:10.23.0.0/112"));
+    assert!(!Config::ip_matches_target(outside, "::ffff:10.23.0.0/112"));
+    assert!(Config::ip_matches_target(inside, "::ffff:10.23.4.5/128"));
+    assert!(Config::ip_matches_target(inside, "::ffff:0.0.0.0/96"));
+    // Wider than the mapped range: still no panic, compared as IPv6.
+    assert!(Config::ip_matches_target(inside, "::ffff:10.23.0.0/80"));
+    assert!(Config::ip_matches_target(inside, "::ffff:0.0.0.0/0"));
+    assert!(!Config::ip_matches_target(inside, "2001:db8::/32"));
+}

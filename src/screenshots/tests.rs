@@ -274,3 +274,15 @@ fn describes_the_program() {
         "xwd took a picture of your screen (pid 42, uid 1000)"
     );
 }
+
+#[test]
+fn only_installed_compositors_are_trusted_with_the_compositor_selection() {
+    assert!(is_trusted_compositor_exe(Path::new("/usr/bin/gnome-shell")));
+    assert!(is_trusted_compositor_exe(Path::new("/usr/bin/picom")));
+    // Any client can grab _NET_WM_CM_S0: a lookalike name elsewhere isn't trusted.
+    assert!(!is_trusted_compositor_exe(Path::new("/tmp/gnome-shell")));
+    assert!(!is_trusted_compositor_exe(Path::new(
+        "/home/u/.local/bin/picom"
+    )));
+    assert!(!is_trusted_compositor_exe(Path::new("/usr/bin/python3")));
+}

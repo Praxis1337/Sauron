@@ -1,11 +1,5 @@
 use super::normalize_ip;
-use std::{
-    collections::BTreeSet,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs},
-    time::{Duration, Instant},
-};
-
-const GITHUB_DNS_TTL: Duration = Duration::from_secs(60);
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Official GitHub `git` SSH IPv4 ranges (`https://api.github.com/meta`).
 /// Only used to skip outbound connections to remote port 22 when
@@ -149,94 +143,5 @@ pub fn is_github_git_ip(ip: IpAddr) -> bool {
         IpAddr::V6(v6) => GITHUB_GIT_V6
             .iter()
             .any(|&(net, prefix)| in_v6_cidr(v6, net, prefix)),
-    }
-}
-
-/// True only for globally routable unicast addresses, so spoofed local DNS or
-/// `/etc/hosts` entries can never exempt private/LAN/loopback SSH tunnels.
-pub(super) fn is_public_unicast(ip: IpAddr) -> bool {
-    match normalize_ip(ip) {
-        IpAddr::V4(v4) => {
-            let [a, b, c, _] = v4.octets();
-            !v4.is_private()
-                && !v4.is_loopback()
-                && !v4.is_link_local()
-                && !v4.is_broadcast()
-                && !v4.is_documentation()
-                && !v4.is_multicast()
-                && !v4.is_unspecified()
-                && a != 0
-                && a < 240
-                && !(a == 100 && (64..=127).contains(&b))
-                && !(a == 192 && b == 0 && c == 0)
-                && !(a == 198 && (b == 18 || b == 19))
-        }
-        IpAddr::V6(v6) => {
-            let [s0, s1, ..] = v6.segments();
-            !v6.is_loopback()
-                && !v6.is_unspecified()
-                && !v6.is_multicast()
-                && (s0 & 0xfe00) != 0xfc00
-                && (s0 & 0xffc0) != 0xfe80
-                && !(s0 == 0x2001 && s1 == 0x0db8)
-        }
-    }
-}
-
-fn resolve_github_ips() -> BTreeSet<IpAddr> {
-    let mut found = BTreeSet::new();
-    for host in ["github.com", "ssh.github.com"] {
-        if let Ok(addrs) = (host, 22).to_socket_addrs() {
-            for addr in addrs {
-                let ip = normalize_ip(addr.ip());
-                if is_public_unicast(ip) {
-                    found.insert(ip);
-                }
-            }
-        }
-    }
-    found
-}
-
-#[derive(Default)]
-pub(super) struct GitHubCache {
-    pub(super) ips: BTreeSet<IpAddr>,
-    checked_at: Option<Instant>,
-}
-
-impl GitHubCache {
-    pub(super) fn matches(&mut self, ip: IpAddr, now: Instant, resolve_dns: bool) -> bool {
-        let ip = normalize_ip(ip);
-        if is_github_git_ip(ip) {
-            return true;
-        }
-        if !resolve_dns || !is_public_unicast(ip) {
-            return false;
-        }
-        self.matches_with(ip, now, resolve_github_ips)
-    }
-
-    pub(super) fn matches_with(
-        &mut self,
-        ip: IpAddr,
-        now: Instant,
-        lookup: impl FnOnce() -> BTreeSet<IpAddr>,
-    ) -> bool {
-        let ip = normalize_ip(ip);
-        if !is_public_unicast(ip) {
-            return false;
-        }
-        let fresh = self
-            .checked_at
-            .is_some_and(|at| now.saturating_duration_since(at) < GITHUB_DNS_TTL);
-        if !fresh {
-            self.ips = lookup()
-                .into_iter()
-                .map(normalize_ip)
-                .filter(|&addr| is_public_unicast(addr))
-                .collect();
-            self.checked_at = Some(now);
-        }
-        self.ips.contains(&ip)
     }
 }

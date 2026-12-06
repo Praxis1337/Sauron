@@ -655,6 +655,22 @@ pub fn install_and_restart_with(
     if dir.uid() != unsafe { libc::geteuid() } || dir.mode() & 0o022 != 0 {
         return Err("Updating requires a user-owned installation directory protected against other writers.".into());
     }
+    // Every folder above it must be safe too: whoever can rename one of them
+    // could swap the whole installation folder during the update.
+    let euid = unsafe { libc::geteuid() };
+    for ancestor in parent.ancestors().skip(1) {
+        let Ok(meta) = fs::metadata(ancestor) else {
+            return Err("Could not check the installation folder's parents.".into());
+        };
+        let others_write = meta.mode() & 0o022 != 0;
+        let sticky = meta.mode() & 0o1000 != 0;
+        if (meta.uid() != euid && meta.uid() != 0) || (others_write && !sticky) {
+            return Err(format!(
+                "Updating needs every folder above the installation to be protected against other writers ({} is not).",
+                ancestor.display()
+            ));
+        }
+    }
     let temp = work(parent)?;
     let archive = verified_archive(release, &temp)?;
     stage.store(INSTALLING, Relaxed);

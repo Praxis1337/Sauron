@@ -291,43 +291,10 @@ fn unit_github_ssh_skips_only_outbound_github_when_allowed() {
 }
 
 #[test]
-fn unit_github_dns_cache_rejects_private_ips_and_respects_ttl() {
-    let mut cache = GitHubCache::default();
-    let t0 = Instant::now();
-    let dynamic_pub: IpAddr = Ipv4Addr::new(93, 184, 216, 34).into();
+fn unit_github_ssh_exemption_uses_only_published_ranges() {
     let lan_ip: IpAddr = Ipv4Addr::new(10, 23, 1, 5).into();
-    let mut calls = 0usize;
-
-    // Spoofed LAN IP returned by resolver is never accepted.
-    assert!(!cache.matches_with(lan_ip, t0, || {
-        calls += 1;
-        BTreeSet::from([lan_ip, dynamic_pub])
-    }));
-    assert_eq!(calls, 0);
-
-    // Public IP returned by resolver is cached until TTL expires.
-    assert!(cache.matches_with(dynamic_pub, t0, || {
-        calls += 1;
-        BTreeSet::from([lan_ip, dynamic_pub])
-    }));
-    assert_eq!(calls, 1);
-    assert!(!cache.ips.contains(&lan_ip));
-    assert!(
-        cache.matches_with(dynamic_pub, t0 + Duration::from_secs(30), || {
-            calls += 1;
-            BTreeSet::new()
-        })
-    );
-    assert_eq!(calls, 1);
-
-    // After TTL, cache refreshes.
-    assert!(
-        !cache.matches_with(dynamic_pub, t0 + Duration::from_secs(61), || {
-            calls += 1;
-            BTreeSet::new()
-        })
-    );
-    assert_eq!(calls, 2);
+    // Any address a resolver might hand out is not enough on its own.
+    assert!(!is_github_git_ip(Ipv4Addr::new(93, 184, 216, 34).into()));
     assert!(is_github_git_ip(Ipv4Addr::new(140, 82, 121, 4).into()));
     assert!(is_github_git_ip(
         Ipv6Addr::new(0x2a0a, 0xa440, 0, 1, 0, 0, 0, 1).into()

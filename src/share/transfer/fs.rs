@@ -226,12 +226,16 @@ pub fn free_space_bytes(dir: &Path) -> Option<u64> {
 /// `/goinfre/$USER/Sauron-Share` if `/goinfre/$USER` exists (typically 30+ GB free),
 /// otherwise `~/Downloads`.
 pub fn default_save_dir(home: &Path) -> PathBuf {
-    if let Ok(user) = std::env::var("USER") {
-        if !user.is_empty() && !user.contains('/') && !user.contains("..") {
-            let goinfre_user = PathBuf::from("/goinfre").join(&user);
-            if goinfre_user.is_dir() {
-                return goinfre_user.join("Sauron-Share");
-            }
+    // The account's real name, not `$USER`, and only a folder that is really
+    // ours: a `/goinfre/<name>` someone else made must not receive our files.
+    let user = crate::logins::own_user();
+    if !user.is_empty() && !user.contains('/') && !user.contains("..") {
+        let goinfre_user = PathBuf::from("/goinfre").join(&user);
+        let ours = fs::symlink_metadata(&goinfre_user).is_ok_and(|m| {
+            m.is_dir() && m.uid() == unsafe { libc::getuid() } && m.mode() & 0o022 == 0
+        });
+        if ours {
+            return goinfre_user.join("Sauron-Share");
         }
     }
     home.join("Downloads")

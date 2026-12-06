@@ -57,12 +57,15 @@ pub async fn run_receiver(
     cancel: Arc<AtomicBool>,
     on_bad_code: impl FnOnce(),
     on_verified: impl FnOnce(),
-    register_pending: impl FnOnce(u64, oneshot::Sender<OfferDecision>),
+    // Returns false when the offer can't be shown (Receive was just turned off).
+    register_pending: impl FnOnce(u64, oneshot::Sender<OfferDecision>) -> bool,
     tx_events: mpsc::UnboundedSender<ShareEvent>,
 ) {
     let _ = stream.set_nodelay(true);
+    // Each handshake step has its own time limit (a silent peer after our
+    // reply counts as a wrong PIN); this outer limit is only a safety net.
     let mut ch = match tokio::time::timeout(
-        Duration::from_secs(10),
+        crate::share::crypto::HANDSHAKE_STEP_WAIT * 3,
         EncryptedChannel::handshake_receiver(stream, &pin),
     )
     .await
@@ -91,7 +94,11 @@ pub async fn run_receiver(
     };
 
     let (dec_tx, mut dec_rx) = oneshot::channel();
-    register_pending(id, dec_tx);
+    if !register_pending(id, dec_tx) {
+        let _ = ch.send_frame(FRAME_REJECT, b"Not receiving.").await;
+        let _ = ch.flush().await;
+        return;
+    }
 
     let _ = tx_events.send(ShareEvent::IncomingOffer {
         id,
@@ -549,6 +556,11 @@ async fn receive_payload(
                         top_entries.push(top);
                     }
                 }
+                if let Err(e) = path_fits_offer(offer, &canonical_rel, top_entries.len()) {
+                    drop(w_tx);
+                    let _ = writer_handle.await;
+                    return Err(ReceiveAbort::Fatal(e));
+                }
                 let remaining_after_resume = size.saturating_sub(resume_offset);
                 recv_bytes = recv_bytes.saturating_add(resume_offset);
                 if resume_offset > 0 {
@@ -563,7 +575,10 @@ async fn receive_payload(
                         rel_str,
                         rel_path,
                         size,
-                        executable,
+                        // A lone file never arrives runnable: the prompt showed a
+                        // name, not that it would be a program. Folders keep the
+                        // bit so shared projects and their scripts still work.
+                        executable: executable && offer.is_dir,
                         resume_offset,
                     })
                     .await
@@ -629,6 +644,15 @@ async fn receive_payload(
                     let _ = writer_handle.await;
                     return Err(ReceiveAbort::Fatal("Invalid completion digest.".into()));
                 }
+                // The prompt the user accepted named a file count and a size:
+                // deliver exactly that, not a part of it.
+                if files_seen != offer.file_count || recv_bytes != offer.total_bytes {
+                    drop(w_tx);
+                    let _ = writer_handle.await;
+                    return Err(ReceiveAbort::Fatal(
+                        "Sender sent less than it offered.".into(),
+                    ));
+                }
                 let mut expected = [0u8; 32];
                 expected.copy_from_slice(&data);
                 let _ = w_tx.send(WriterCmd::VerifyAndFinish(expected)).await;
@@ -645,6 +669,34 @@ async fn receive_payload(
                 return Err(ReceiveAbort::Fatal("Unexpected protocol frame.".into()));
             }
         }
+    }
+}
+
+/// Checks that a file's path matches what the accepted offer showed: a single
+/// file must carry the offered name, a folder's files must sit inside that
+/// folder, and an "N items" offer can't bring more than N top-level entries.
+pub(crate) fn path_fits_offer(offer: &Offer, rel: &str, top_count: usize) -> Result<(), String> {
+    let mismatch = || Err("Sender sent files that don't match the offer.".to_string());
+    if !offer.is_dir {
+        return if rel == offer.display_name && offer.file_count == 1 {
+            Ok(())
+        } else {
+            mismatch()
+        };
+    }
+    if let Some(root) = offer.display_name.strip_suffix('/') {
+        return match rel.strip_prefix(root) {
+            Some(rest) if rest.starts_with('/') && rest.len() > 1 => Ok(()),
+            _ => mismatch(),
+        };
+    }
+    let items = offer
+        .display_name
+        .strip_suffix(" items")
+        .and_then(|n| n.parse::<usize>().ok());
+    match items {
+        Some(n) if top_count <= n => Ok(()),
+        _ => mismatch(),
     }
 }
 

@@ -66,7 +66,8 @@ pub(in crate::app) struct ShareState {
     pub copied_text: Option<(u64, Instant)>,
     pub drag_hover: bool,
     pub peers: Vec<PeerInfo>,
-    pub selected_peers: BTreeSet<String>,
+    /// Picked posts, by address: two posts can claim the same name.
+    pub selected_peers: BTreeSet<std::net::IpAddr>,
     pub last_refresh: Option<Instant>,
     pub add_host: String,
     /// Hostname or IP currently being probed via "Other cluster post".
@@ -80,12 +81,17 @@ pub(in crate::app) struct ShareState {
     pub(super) pending_payload: Option<SendPayload>,
     /// Remaining unpaired peers in a multi-post send.
     pub(super) batch_queue: VecDeque<(PeerInfo, SendPayload)>,
-    /// Verified 6-digit PINs per peer host for the current session: once a
+    /// Verified 6-digit PINs per peer address for the current session: once a
     /// handshake succeeds, subsequent sends skip the PIN prompt until the
-    /// peer stops receiving or rotates their code.
-    pub verified_pins: HashMap<String, String>,
-    /// PIN used for each in-flight outgoing transfer until verified.
-    pub(super) pending_pins: HashMap<u64, String>,
+    /// peer stops receiving or rotates their code. Keyed by address, not by
+    /// the announced name, so another machine claiming the same name can't
+    /// pick up a saved code.
+    pub verified_pins: HashMap<std::net::IpAddr, String>,
+    /// Bytes and files auto-accepted since Receive was last turned on, so a
+    /// paired post can't fill the disk with many offers just under the limit.
+    pub(super) auto_accepted: (u64, u64),
+    /// Address and PIN used for each in-flight outgoing transfer until verified.
+    pub(super) pending_pins: HashMap<u64, (std::net::IpAddr, String)>,
     pub transfers: Vec<ShareTransfer>,
     pub choosing: bool,
     pub banner: Option<(String, bool)>,
@@ -136,6 +142,7 @@ impl ShareState {
             batch_queue: VecDeque::new(),
             verified_pins: HashMap::new(),
             pending_pins: HashMap::new(),
+            auto_accepted: (0, 0),
             transfers: Vec::new(),
             choosing: false,
             banner: None,
