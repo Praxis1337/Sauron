@@ -6,6 +6,7 @@ mod home;
 mod logs;
 pub(super) mod logtime;
 mod monitoring;
+pub(super) mod palette;
 mod phone;
 pub(super) mod share;
 pub(super) mod sidebar;
@@ -21,6 +22,11 @@ use std::time::{Duration, Instant};
 impl App {
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            // While the palette is open, Tab moves through its rows instead
+            // of moving keyboard focus behind the panel.
+            Msg::Focus(back) if self.palette.is_some() => {
+                return self.update(Msg::PaletteMove(if back { -1 } else { 1 }));
+            }
             Msg::Focus(true) => return iced::widget::operation::focus_previous(),
             Msg::Focus(false) => return iced::widget::operation::focus_next(),
             Msg::Frame => {
@@ -34,6 +40,7 @@ impl App {
                     self.welcome = None;
                 }
                 self.home_frame();
+                self.focus_open_held_folder();
             }
             Msg::WelcomeNext => {
                 if let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) {
@@ -107,6 +114,7 @@ impl App {
                     // A task card goes back, as with Esc; a held press is
                     // no click; a moved widget lands where it is.
                     self.focus.drag = None;
+                    self.focus.note_drag = None;
                     self.home.press = None;
                     if self.home.drag.is_some() {
                         return self.update(Msg::HomeRelease);
@@ -148,12 +156,26 @@ impl App {
                     return on_window(iced::window::close);
                 }
             }
+            Msg::ShowShortcuts => {
+                if self.modal.is_some() || self.welcome.is_some() {
+                    return Task::none();
+                }
+                if self.palette.is_some() {
+                    self.palette_dismiss();
+                }
+                let go = self.update(Msg::Tab(Tab::Settings));
+                let section = self.update(Msg::SettingsSection(5));
+                return Task::batch([go, section]);
+            }
             Msg::SettingsSection(i) => {
                 if self.settings_section != i {
                     self.confirm_dev_builds = false;
                     self.section_changed = Instant::now();
                 }
                 self.settings_section = i;
+                if i == 4 && self.focus.loaded {
+                    self.focus.trash = sauron::focus::list_trash(&self.focus.dir);
+                }
             }
             Msg::Tab(t) => {
                 if t != Tab::Home {
@@ -162,7 +184,7 @@ impl App {
                 if self.tab != t {
                     self.confirm_dev_builds = false;
                     self.tab_changed = Instant::now();
-                    self.side_motion.tab_from = Some(self.tab);
+                    self.side_visit(self.tab, t);
                 }
                 self.tab = t;
                 self.notice.clear();
@@ -173,6 +195,27 @@ impl App {
                 if t == Tab::LogTime && !self.c.logtime_setup_seen && self.modal.is_none() {
                     self.logtime.step_changed_at = Instant::now();
                     self.open(Modal::LogTimeSetup(LogTimeStep::HowItWorks));
+                }
+                if t == Tab::Focus {
+                    if !self.focus.loaded {
+                        self.focus_load();
+                    }
+                    self.focus.part = super::focus::Part::Tasks;
+                }
+                if t != Tab::Notes {
+                    self.focus.context = None;
+                    self.focus.new_menu = false;
+                    self.focus.renaming_folder = None;
+                    self.focus.folder_rename_draft.clear();
+                }
+                if t == Tab::Notes {
+                    if !self.focus.loaded {
+                        self.focus_load();
+                    }
+                    self.focus.part = super::focus::Part::Notes;
+                }
+                if t == Tab::Settings && self.settings_section == 4 && self.focus.loaded {
+                    self.focus.trash = sauron::focus::list_trash(&self.focus.dir);
                 }
                 if t == Tab::Vault {
                     return self.refresh_browsers();
@@ -197,16 +240,30 @@ impl App {
                     Msg::BackupOpened,
                 );
             }
+            // Esc closes the quick switcher or command palette first; the
+            // arrow keys move in it.
+            Msg::Close if self.palette.is_some() => self.palette_dismiss(),
+            Msg::SideArrow(step) if self.palette.is_some() => {
+                return self.update(Msg::PaletteMove(step));
+            }
+            Msg::PaletteOpen
+            | Msg::PaletteQuery(_)
+            | Msg::PaletteMove(_)
+            | Msg::PaletteSubmit
+            | Msg::PalettePick(_)
+            | Msg::PaletteClose => return self.handle_palette(msg),
             // Esc in the sidebar's search clears it first.
             Msg::Close
                 if crate::app::NEW_SIDEBAR
                     && self.modal.is_none()
                     && (self.side_search_open
                         || !self.side_query.is_empty()
-                        || self.side_motion.focused) =>
+                        || self.side.focused
+                        || self.side.panel) =>
             {
                 self.side_query.clear();
                 self.side_search_open = false;
+                self.side.panel = false;
                 return self.side_blur();
             }
             // Waiting for the phone: Close stops that first.
@@ -219,6 +276,31 @@ impl App {
             }
             // Esc while carrying a task card puts it back.
             Msg::Close if self.focus.drag.is_some() => self.focus.drag = None,
+            // Esc puts a carried note back, then closes a Notes menu, then
+            // stops naming a new note.
+            Msg::Close if self.focus.note_drag.is_some() => self.focus.note_drag = None,
+            Msg::Close if self.focus.new_menu || self.focus.context.is_some() => {
+                if self.focus.new_menu {
+                    self.focus.new_menu = false;
+                    self.focus.new_menu_at = Instant::now();
+                }
+                self.focus.context = None;
+            }
+            Msg::Close if self.modal.is_none() && self.focus.adding_folder => {
+                return self.update(Msg::Flow(focus::FocusMsg::StartAddFolder(false)));
+            }
+            Msg::Close if self.modal.is_none() && self.focus.renaming_folder.is_some() => {
+                return self.update(Msg::Flow(focus::FocusMsg::FolderRenameCancel));
+            }
+            Msg::Close if self.modal.is_none() && self.focus.naming => {
+                return self.update(Msg::Flow(focus::FocusMsg::NamingCancel));
+            }
+            Msg::Close
+                if self.modal.is_none() && self.tab == Tab::Notes && self.focus.trash_open =>
+            {
+                self.focus.trash_open = false;
+                self.focus.trash_armed = None;
+            }
             // The same as the editor's own close: keep a step being typed,
             // drop a new task left without a title.
             Msg::Close if self.modal.is_none() && self.focus.task_editor.is_some() => {
@@ -272,12 +354,23 @@ impl App {
             | Msg::SideSection(..)
             | Msg::SideHover(..)
             | Msg::SideProbe
-            | Msg::SideFocused(_) => {
+            | Msg::SideFocused(_)
+            | Msg::SideRelease
+            | Msg::SideArrow(_)
+            | Msg::SideRun(_)
+            | Msg::SideCtrl(_)
+            | Msg::SideJump(_)
+            | Msg::SideDragStart(_)
+            | Msg::SideDragMove(_)
+            | Msg::SideDragEnd
+            | Msg::SideIcons(_) => {
                 if !crate::app::NEW_SIDEBAR {
                     return Task::none();
                 }
                 return self.handle_sidebar(msg);
             }
+            // Back and forward between pages work with either sidebar.
+            Msg::SideBack | Msg::SideForward => return self.handle_sidebar(msg),
             Msg::StartResize => {
                 // The window manager runs the resize, like a framed window's
                 // corner: it sends sizes only as fast as the window can draw them.
@@ -345,7 +438,9 @@ impl App {
             | Msg::Preset(..)
             | Msg::StatusSettings
             | Msg::SetAccent(..)
-            | Msg::SetTheme(..) => return self.handle_updates_settings(msg),
+            | Msg::SetTheme(..)
+            | Msg::PinFavoriteAndStartup
+            | Msg::FavoriteAndStartupDone(..) => return self.handle_updates_settings(msg),
             Msg::Sessions(..)
             | Msg::Foreign(..)
             | Msg::Login(..)
@@ -371,9 +466,6 @@ impl App {
             | Msg::ItemLocked(..)
             | Msg::OpenFolder(..)
             | Msg::Path(..)
-            | Msg::ChooseFolder
-            | Msg::FolderChosen(..)
-            | Msg::Add
             | Msg::Remove(..)
             | Msg::ReviewBackup(..)
             | Msg::DeleteBackup(..)
@@ -382,6 +474,7 @@ impl App {
             | Msg::FolderCleared(..)
             | Msg::BackupOpened(..)
             | Msg::EncryptionRemoved(..)
+            | Msg::RemoveSkippingDamaged
             | Msg::Open(..)
             | Msg::Pass(..)
             | Msg::Again(..)
@@ -395,6 +488,8 @@ impl App {
             | Msg::Confirm
             | Msg::Done(..) => return self.handle_vault(msg),
             Msg::GuideAddTyped
+            | Msg::ConfirmAddFolder(..)
+            | Msg::SkipAddFolder
             | Msg::OpenBrowser(..)
             | Msg::CloseUsers
             | Msg::BrowserClosed(..)

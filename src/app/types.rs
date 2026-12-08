@@ -113,16 +113,19 @@ pub enum Msg {
     Confirm,
     Done(Result<VaultOutcome, String>),
     Path(String),
-    Add,
-    /// Open the desktop's folder chooser to pick a folder to protect.
-    ChooseFolder,
-    FolderChosen(Result<Option<String>, String>),
+    /// Add a folder to the setup despite its warnings.
+    ConfirmAddFolder(PathBuf),
+    /// Leave a warned-about folder out and go back to the setup.
+    SkipAddFolder,
     Remove(usize),
     ReviewBackup(PathBuf),
     DeleteBackup(PathBuf),
     BackupDeleted(Result<String, String>),
     BackupOpened(Result<(), String>),
-    EncryptionRemoved(Vec<PathBuf>, Result<String, String>),
+    EncryptionRemoved(Vec<PathBuf>, Result<String, sauron::vault::RemoveError>),
+    /// Retry removing encryption while skipping the unreadable damaged files
+    /// shown to the user.
+    RemoveSkippingDamaged,
     Background,
     /// Another launch of Sauron asked this copy to show its window.
     ShowWindow,
@@ -189,8 +192,8 @@ pub enum Msg {
     TrafficHover(bool),
     /// The sidebar's search: what's typed in it.
     SideQuery(String),
-    /// Ctrl+K, or the compact sidebar's search button: put the cursor in
-    /// the search (in a popover when the sidebar is folded to icons).
+    /// Legacy sidebar search trigger (replaced by the unified Ctrl+P palette).
+    #[allow(dead_code)]
     SideSearch,
     /// Enter in the search: open the first page it found.
     SideSubmit,
@@ -206,6 +209,36 @@ pub enum Msg {
     SideProbe,
     /// Whether the search field has the cursor.
     SideFocused(bool),
+    /// The left mouse button came up anywhere.
+    SideRelease,
+    /// Up (-1) or Down (1): move the search's highlighted row.
+    SideArrow(i32),
+    /// The unified command palette (Ctrl+P): open it, type in it, move the
+    /// highlight, and run the highlighted row.
+    PaletteOpen,
+    /// Ctrl+/: Settings, on the list of keyboard shortcuts.
+    ShowShortcuts,
+    PaletteQuery(String),
+    PaletteMove(i32),
+    PaletteSubmit,
+    PalettePick(usize),
+    PaletteClose,
+    /// Run one of search's actions.
+    SideRun(super::update::sidebar::SideAction),
+    /// Ctrl went down (`true`) or up: hold it to see page numbers.
+    SideCtrl(bool),
+    /// Ctrl+1 to Ctrl+9: open the sidebar's nth page.
+    SideJump(usize),
+    /// The mouse's Back or Forward button (or Alt+Left/Right).
+    SideBack,
+    SideForward,
+    /// A press on a pinned page: a click, or the start of a drag.
+    SideDragStart(Tab),
+    /// The pointer moved while a pin is held (window y).
+    SideDragMove(f32),
+    SideDragEnd,
+    /// Fold the sidebar to icons (`true`) or show the names again.
+    SideIcons(bool),
     /// Press on the corner grip: the window manager resizes the window.
     StartResize,
     Resized(Size),
@@ -326,6 +359,9 @@ pub enum Msg {
     /// Settings: save the app's logs for a bug report.
     BugReport,
     BugReportSaved(Result<PathBuf, String>),
+    /// Re-pin Sauron to GNOME favourites and enable Start at login.
+    PinFavoriteAndStartup,
+    FavoriteAndStartupDone(Result<String, String>),
     /// Open the detailed log, in full, in the text editor.
     LogInEditor,
     LogOpenedInEditor(Result<(), String>),
@@ -335,7 +371,7 @@ pub enum Msg {
     /// Ask to erase all encrypted storage (forgotten password).
     ErasePrompt,
     EraseText(String),
-    Reset(Result<String, String>),
+    Reset(Result<String, sauron::vault::RemoveError>),
     /// Cluster LAN Share service connected.
     ShareService(std::sync::Arc<tokio::sync::mpsc::UnboundedSender<sauron::share::ShareCmd>>),
     ShareEvent(sauron::share::ShareEvent),
@@ -564,6 +600,8 @@ pub(super) enum Modal {
     DeleteBackup(PathBuf),
     /// Deleting what appeared inside a locked folder, and how many items.
     ClearFolder(PathBuf, usize),
+    /// Warning before adding a risky folder (contains apps/launchers or is a hidden dotfile dir).
+    WarnAddFolder(PathBuf, Vec<String>),
     /// The detailed log: asks for the folder password, then shows it.
     DetailedLog,
     /// The state of one area of the session (remote access, suspicious

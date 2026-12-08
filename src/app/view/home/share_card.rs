@@ -11,7 +11,7 @@ use crate::{
     },
     icons::{icon, Icon},
     layers::clean_canvas,
-    theme::{alpha, boxed, button_paint, mix, pad, rgb, Btn, Colors},
+    theme::{alpha, boxed, button_paint, mix, pad, Btn, Colors},
 };
 use iced::{
     alignment,
@@ -35,37 +35,22 @@ fn share_card_paint(
     look: super::grid::TileLook,
 ) -> impl Fn(&Theme) -> container::Style + Copy {
     move |_| {
-        let base_bg = if k.dark { rgb(0x30302e) } else { Color::WHITE };
+        let base_bg = k.card;
         let (edge, shadow) = match tone {
-            TileTone::Normal => (
-                if k.dark { rgb(0x3a3936) } else { rgb(0xe8e3d7) },
-                iced::Shadow::default(),
-            ),
+            TileTone::Normal => (k.card_edge, iced::Shadow::default()),
             TileTone::Accent => (
                 alpha(k.accent, if k.dark { 0.42 } else { 0.34 }),
-                iced::Shadow {
-                    color: alpha(k.accent, if k.dark { 0.16 } else { 0.12 }),
-                    offset: iced::Vector::new(0.0, 6.0),
-                    blur_radius: 18.0,
-                },
+                iced::Shadow::default(),
             ),
             TileTone::Success => (
                 alpha(k.success, if k.dark { 0.42 } else { 0.34 }),
-                iced::Shadow {
-                    color: alpha(k.success, if k.dark { 0.15 } else { 0.12 }),
-                    offset: iced::Vector::new(0.0, 6.0),
-                    blur_radius: 18.0,
-                },
+                iced::Shadow::default(),
             ),
             TileTone::OfferGlow => {
                 let pulse = 0.5 + 0.5 * (t * 2.8).sin();
                 (
                     alpha(k.accent, if k.dark { 0.34 } else { 0.28 } + pulse * 0.28),
-                    iced::Shadow {
-                        color: alpha(k.accent, (if k.dark { 0.14 } else { 0.10 }) + pulse * 0.10),
-                        offset: iced::Vector::new(0.0, 6.0),
-                        blur_radius: 16.0 + pulse * 10.0,
-                    },
+                    iced::Shadow::default(),
                 )
             }
         };
@@ -141,7 +126,7 @@ impl App {
                 .into()
         };
 
-        let host_bg = if k.dark { rgb(0x3a3936) } else { rgb(0xf3efe5) };
+        let host_bg = k.chip;
         let pulse_alpha = 0.70 + 0.30 * (t * 3.4).sin().abs();
 
         let badge_kind: ShareBadgeKind;
@@ -511,12 +496,7 @@ impl App {
             if boxed_row {
                 container(r)
                     .padding([5, 8])
-                    .style(boxed(
-                        if k.dark { rgb(0x2a2a28) } else { rgb(0xf3efe5) },
-                        Color::TRANSPARENT,
-                        0.,
-                        9.,
-                    ))
+                    .style(boxed(k.chip, Color::TRANSPARENT, 0., 9.))
                     .into()
             } else {
                 r.into()
@@ -598,7 +578,7 @@ impl App {
                 } else {
                     column![
                         label("Your code", 11, k.tertiary),
-                        mono("— — —", k.tertiary).size(18),
+                        mono("— — —", k.tertiary).size(15),
                     ]
                     .spacing(4)
                     .into()

@@ -41,7 +41,13 @@ fn forget_folders(p: &AppPaths) -> Result<()> {
 
 /// Restore every encrypted folder as ordinary files, then forget the folder list.
 /// The password is checked on the first folder before anything changes.
-pub fn remove_all(p: &AppPaths, pass: &str) -> Result<String> {
+/// Callers may confirm skipping unreadable damaged files (identified by a prior
+/// `RemoveError::damaged`) for specific folders.
+pub fn remove_all_with_skip(
+    p: &AppPaths,
+    pass: &str,
+    skip_damaged: &[(PathBuf, Vec<String>)],
+) -> std::result::Result<String, overlay::RemoveError> {
     if legacy_count(p)? > 0 {
         return Err(
             "Unlock your folders once to recover the older vault format, then try again.".into(),
@@ -53,16 +59,38 @@ pub fn remove_all(p: &AppPaths, pass: &str) -> Result<String> {
         Vec::new()
     };
     let total = folders.len();
+    let mut skipped_notes: Vec<String> = Vec::new();
     for (done, path) in folders.iter().enumerate() {
-        overlay::remove_encryption(p, path, pass).map_err(|e| {
-            if done == 0 {
-                e
-            } else {
-                format!("{e} {done} of {total} folders were already restored.")
+        let folder_skips: &[String] = skip_damaged
+            .iter()
+            .find(|(f, _)| f == path)
+            .map(|(_, files)| files.as_slice())
+            .unwrap_or(&[]);
+        match overlay::remove_encryption_skipping(p, path, pass, folder_skips) {
+            Ok(msg) => {
+                if !folder_skips.is_empty() {
+                    skipped_notes.push(msg);
+                }
             }
-        })?;
+            Err(mut e) => {
+                if done > 0 {
+                    e.message = format!(
+                        "{} {done} of {total} folders were already restored.",
+                        e.message
+                    );
+                }
+                return Err(e);
+            }
+        }
     }
     forget_folders(p)?;
+    if !skipped_notes.is_empty() {
+        let mut summary = skipped_notes.join(" ");
+        if total > skipped_notes.len() {
+            summary.push_str(&format!(" All {total} folders are back as normal files."));
+        }
+        return Ok(summary);
+    }
     Ok(match total {
         0 => "No encrypted folders were set up. Your folder list is cleared.".into(),
         1 => "Encryption removed. Your folder is back as normal files.".into(),

@@ -1,6 +1,6 @@
 [package]
 name = "sauron"
-version = "0.6.9-beta"
+version = "0.7.0-beta"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
@@ -10,9 +10,9 @@ name = "sauron"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["new-sidebar"]
 # Enable the redesigned sidebar (search, pins, collapsible sections).
-# Add "new-sidebar" to `default` (or build with `--features new-sidebar`) to turn it on.
+# On by default; build with `--no-default-features` for the classic sidebar.
 new-sidebar = []
 
 [dependencies]

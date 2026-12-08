@@ -10,8 +10,10 @@ pub enum Tab {
     Share,
     /// Eyes Comfort: non-gamma screen dimming, color tint & 20-20-20 breaks.
     Eyes,
-    /// Focus & Flow: a focus timer, tasks and notes.
+    /// Focus & Flow: a focus timer and tasks.
     Focus,
+    /// Notes: Markdown vault with folders, links, and graph.
+    Notes,
     Settings,
 }
 
