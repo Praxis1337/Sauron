@@ -25,6 +25,12 @@ impl Section {
         }
     }
 
+    /// Whether the section shows a heading (and can fold). Today's pages
+    /// sit right under Home without one.
+    pub fn headed(self) -> bool {
+        self != Section::Today
+    }
+
     fn id(self) -> &'static str {
         match self {
             Section::Today => "today",
@@ -66,7 +72,13 @@ pub const PAGES: &[Page] = &[
         tab: Tab::Focus,
         name: "Focus",
         section: Some(Section::Today),
-        keywords: &["timer", "pomodoro", "sprint", "flow", "tasks", "notes"],
+        keywords: &["timer", "pomodoro", "sprint", "flow", "tasks"],
+    },
+    Page {
+        tab: Tab::Notes,
+        name: "Notes",
+        section: Some(Section::Today),
+        keywords: &["markdown", "obsidian", "write", "graph", "folders"],
     },
     Page {
         tab: Tab::Monitor,
@@ -118,8 +130,8 @@ pub fn pinnable(tab: Tab) -> bool {
     page(tab).section.is_some()
 }
 
-/// Pinned until the person changes it.
-pub const DEFAULT_PINS: [Tab; 2] = [Tab::LogTime, Tab::Focus];
+/// Pinned until the person changes it (none by default).
+pub const DEFAULT_PINS: [Tab; 0] = [];
 
 /// The pages of `section` that aren't pinned, in order.
 pub fn section_pages(section: Section, pins: &[Tab]) -> Vec<Tab> {
@@ -130,32 +142,99 @@ pub fn section_pages(section: Section, pins: &[Tab]) -> Vec<Tab> {
         .collect()
 }
 
+/// How well `query` (trimmed, lower case) matches a name and its keywords:
+/// 0 when the name starts with it, 1 when the name contains it, 2 when a
+/// keyword does; `None` when nothing does.
+pub fn rank(query: &str, name: &str, keywords: &[&str]) -> Option<u8> {
+    let name = name.to_lowercase();
+    if query.is_empty() {
+        None
+    } else if name.starts_with(query) {
+        Some(0)
+    } else if name.contains(query) {
+        Some(1)
+    } else if keywords.iter().any(|k| k.contains(query)) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// Where `query` sits in `name`, ignoring case: the byte range to show in
+/// bold, or `None` when the name doesn't hold it (a keyword matched).
+pub fn matched(query: &str, name: &str) -> Option<std::ops::Range<usize>> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    // Lower-casing can change byte lengths; compare char by char.
+    let chars: Vec<(usize, char)> = name.char_indices().collect();
+    let qn = q.chars().count();
+    (0..chars.len()).find_map(|i| {
+        let window: String = chars
+            .get(i..i + qn)?
+            .iter()
+            .flat_map(|(_, c)| c.to_lowercase())
+            .collect();
+        (window == q).then(|| {
+            let end = chars.get(i + qn).map_or(name.len(), |(b, _)| *b);
+            chars[i].0..end
+        })
+    })
+}
+
 /// The pages `query` finds, best first: names that start with it, then
 /// names that contain it, then pages one of whose keywords contains it.
 pub fn search(query: &str) -> Vec<Tab> {
     let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return Vec::new();
-    }
     let mut ranked: Vec<(u8, usize, Tab)> = PAGES
         .iter()
         .enumerate()
-        .filter_map(|(i, p)| {
-            let name = p.name.to_lowercase();
-            let rank = if name.starts_with(&q) {
-                0
-            } else if name.contains(&q) {
-                1
-            } else if p.keywords.iter().any(|k| k.contains(q.as_str())) {
-                2
-            } else {
-                return None;
-            };
-            Some((rank, i, p.tab))
-        })
+        .filter_map(|(i, p)| Some((rank(&q, p.name, p.keywords)?, i, p.tab)))
         .collect();
     ranked.sort_by_key(|(rank, i, _)| (*rank, *i));
     ranked.into_iter().map(|(_, _, t)| t).collect()
+}
+
+/// The pages the sidebar lists, top to bottom, as Ctrl+1 to Ctrl+9 count
+/// them: Home and Today's pages, the pins, then each section's pages, leaving out folded
+/// sections' pages (but never the page you're on).
+pub fn listed(pins: &[Tab], folded: &[Section], current: Tab) -> Vec<Tab> {
+    let mut out = vec![Tab::Home];
+    // Sections without a heading come right under Home, before the pins;
+    // they never fold.
+    for section in Section::ALL.into_iter().filter(|s| !s.headed()) {
+        out.extend(section_pages(section, pins));
+    }
+    out.extend(pins.iter().copied());
+    for section in Section::ALL.into_iter().filter(|s| s.headed()) {
+        let tabs = section_pages(section, pins);
+        if !folded.contains(&section) {
+            out.extend(tabs);
+        } else if tabs.contains(&current) {
+            out.push(current);
+        }
+    }
+    out
+}
+
+/// Something new on a page since an update: a dot shows beside the page
+/// until it's opened. The id is saved once seen, so give every piece of
+/// news its own (`"eyes-breaks"`, not just the page).
+pub struct News {
+    pub id: &'static str,
+    pub tab: Tab,
+}
+
+/// Add a row when a release brings something worth a look.
+pub const NEWS: &[News] = &[];
+
+/// The pages with news not yet seen.
+pub fn unseen_news(seen: &[String]) -> Vec<Tab> {
+    NEWS.iter()
+        .filter(|n| !seen.iter().any(|s| s == n.id))
+        .map(|n| n.tab)
+        .collect()
 }
 
 fn tab_id(tab: Tab) -> &'static str {
@@ -167,6 +246,7 @@ fn tab_id(tab: Tab) -> &'static str {
         Tab::Share => "share",
         Tab::Eyes => "eyes",
         Tab::Focus => "focus",
+        Tab::Notes => "notes",
         Tab::Settings => "settings",
     }
 }
@@ -231,6 +311,7 @@ mod tests {
             Tab::Share,
             Tab::Eyes,
             Tab::Focus,
+            Tab::Notes,
             Tab::Settings,
         ] {
             assert_eq!(PAGES.iter().filter(|p| p.tab == tab).count(), 1);
@@ -265,7 +346,62 @@ mod tests {
             section_pages(Section::Protect, &[Tab::Vault]),
             vec![Tab::Monitor]
         );
-        assert!(section_pages(Section::Today, &DEFAULT_PINS).is_empty());
+        assert!(DEFAULT_PINS.is_empty());
+        assert_eq!(
+            section_pages(Section::Today, &[Tab::LogTime, Tab::Focus]),
+            vec![Tab::Notes]
+        );
+    }
+
+    #[test]
+    fn matched_finds_the_typed_letters() {
+        assert_eq!(matched("lo", "Log time"), Some(0..2));
+        assert_eq!(matched(" TIME", "Log time"), Some(4..8));
+        assert_eq!(matched("x", "Log time"), None);
+        assert_eq!(matched("", "Log time"), None);
+    }
+
+    #[test]
+    fn listed_skips_folded_sections() {
+        let pins = [Tab::Focus];
+        assert_eq!(
+            listed(&pins, &[Section::Tools], Tab::Home),
+            vec![
+                Tab::Home,
+                Tab::LogTime,
+                Tab::Notes,
+                Tab::Focus,
+                Tab::Monitor,
+                Tab::Vault
+            ]
+        );
+        // Today has no heading, so it never folds.
+        assert_eq!(
+            listed(&[], &[Section::Today], Tab::Home),
+            vec![
+                Tab::Home,
+                Tab::LogTime,
+                Tab::Focus,
+                Tab::Notes,
+                Tab::Monitor,
+                Tab::Vault,
+                Tab::Share,
+                Tab::Eyes
+            ]
+        );
+        // Folded, the section keeps only the page you're on.
+        assert_eq!(
+            listed(&pins, &[Section::Tools], Tab::Eyes),
+            vec![
+                Tab::Home,
+                Tab::LogTime,
+                Tab::Notes,
+                Tab::Focus,
+                Tab::Monitor,
+                Tab::Vault,
+                Tab::Eyes
+            ]
+        );
     }
 
     #[test]

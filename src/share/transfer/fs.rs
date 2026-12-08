@@ -11,19 +11,109 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     ffi::CString,
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::Read,
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-        io::AsRawFd,
+        io::{AsRawFd, FromRawFd},
     },
     path::{Component, Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
+/// Linux `openat2(2)` request structure. Kept local so the project does not need
+/// another crate just for this syscall.
+#[repr(C)]
+struct OpenHow {
+    flags: u64,
+    mode: u64,
+    resolve: u64,
+}
+
+const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
+const RESOLVE_NO_SYMLINKS: u64 = 0x04;
+const RESOLVE_BENEATH: u64 = 0x08;
+
+/// Open a path relative to a pinned directory, refusing symlinks, magic links,
+/// absolute paths, and any resolution that escapes the selected directory.
+///
+/// This intentionally fails closed on kernels without `openat2` support.
+fn open_beneath(root: &File, relative: &Path, directory: bool) -> std::io::Result<File> {
+    if relative.as_os_str().is_empty()
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "unsafe relative source path",
+        ));
+    }
+
+    let path = CString::new(relative.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in source path"))?;
+    let flags = if directory {
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW
+    } else {
+        // O_NONBLOCK prevents a raced replacement with a FIFO from blocking
+        // the worker before fstat can reject the non-regular file.
+        libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK
+    };
+    let how = OpenHow {
+        flags: flags as u64,
+        mode: 0,
+        resolve: RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS,
+    };
+
+    // SAFETY: `root` is a live directory fd; `path` is NUL-terminated; `how`
+    // matches the kernel's open_how layout and remains valid for the syscall.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            root.as_raw_fd(),
+            path.as_ptr(),
+            &how as *const OpenHow,
+            std::mem::size_of::<OpenHow>(),
+        )
+    };
+    if fd < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ENOSYS) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "safe file transfer requires Linux openat2 support (kernel 5.6+)",
+            ));
+        }
+        return Err(error);
+    }
+
+    // SAFETY: successful openat2 returned a new owned file descriptor.
+    Ok(unsafe { File::from_raw_fd(fd as i32) })
+}
+
+/// Reopen a staged source using its pinned directory and verify it is still
+/// the same regular file observed during collection.
+pub(super) fn open_staged_file(staged: &StagedFile) -> std::io::Result<File> {
+    let file = open_beneath(&staged.source_root, &staged.source_rel_path, false)?;
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.dev() != staged.source_dev
+        || meta.ino() != staged.source_ino
+        || meta.len() != staged.size
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "selected file changed after collection",
+        ));
+    }
+    Ok(file)
+}
+
 /// Walk one or more user-selected files/folders into a flat, validated list of
-/// regular files (never following symlinks).
+/// regular files. Every traversal and later read is anchored to a pinned dirfd.
 pub fn collect_entries(paths: &[PathBuf]) -> Result<(String, bool, Vec<StagedFile>, u64), String> {
     if paths.is_empty() {
         return Err("Choose at least one file or folder first.".into());
@@ -31,6 +121,7 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<(String, bool, Vec<StagedFil
     let mut files = Vec::new();
     let mut total_bytes = 0u64;
     let mut used_roots = HashSet::new();
+    let mut single_is_dir = false;
 
     for root in paths {
         let meta = fs::symlink_metadata(root)
@@ -43,22 +134,88 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<(String, bool, Vec<StagedFil
             .and_then(|n| n.to_str())
             .ok_or_else(|| format!("Invalid filename: {}", root.display()))?;
         let unique_root = dedup_name(base_name, &mut used_roots);
+        if paths.len() == 1 {
+            single_is_dir = meta.is_dir();
+        }
 
         if meta.is_file() {
-            let size = meta.len();
-            let executable = (meta.permissions().mode() & 0o111) != 0;
             validate_rel_path(&unique_root)?;
+            let parent = root
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            // Resolve the selected file's parent once and keep that directory
+            // object pinned, even if its pathname is later renamed or replaced.
+            let source_root = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+                .open(parent)
+                .map_err(|e| format!("Could not open parent folder {}: {e}", parent.display()))?;
+            let source_root = Arc::new(source_root);
+            let source_rel_path = PathBuf::from(root.file_name().expect("validated filename"));
+            let source_file = open_beneath(&source_root, &source_rel_path, false)
+                .map_err(|e| format!("Could not safely open {}: {e}", root.display()))?;
+            let source_meta = source_file
+                .metadata()
+                .map_err(|e| format!("Could not inspect {}: {e}", root.display()))?;
+            if !source_meta.is_file()
+                || source_meta.dev() != meta.dev()
+                || source_meta.ino() != meta.ino()
+            {
+                return Err(format!(
+                    "Selection changed while preparing {}.",
+                    root.display()
+                ));
+            }
+            let size = source_meta.len();
+            let executable = (source_meta.permissions().mode() & 0o111) != 0;
             total_bytes = total_bytes
                 .checked_add(size)
                 .ok_or_else(|| "Selection is too large.".to_string())?;
             files.push(StagedFile {
                 abs_path: root.clone(),
+                source_root,
+                source_rel_path,
+                source_dev: source_meta.dev(),
+                source_ino: source_meta.ino(),
                 rel_path: unique_root,
                 size,
                 executable,
             });
         } else if meta.is_dir() {
-            walk_dir(root, &unique_root, 0, &mut files, &mut total_bytes)?;
+            // O_NOFOLLOW rejects a selected root that became a symlink between
+            // symlink_metadata and open; dev+ino confirms the same directory.
+            let source_root = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+                .open(root)
+                .map_err(|e| format!("Could not safely open folder {}: {e}", root.display()))?;
+            let source_meta = source_root
+                .metadata()
+                .map_err(|e| format!("Could not inspect folder {}: {e}", root.display()))?;
+            if !source_meta.is_dir()
+                || source_meta.dev() != meta.dev()
+                || source_meta.ino() != meta.ino()
+            {
+                return Err(format!(
+                    "Folder changed while preparing {}.",
+                    root.display()
+                ));
+            }
+            let source_root = Arc::new(source_root);
+            let walk_root = WalkRoot {
+                display: root,
+                fd: &source_root,
+            };
+            walk_dir(
+                walk_root,
+                source_root.as_ref(),
+                Path::new(""),
+                &unique_root,
+                0,
+                &mut files,
+                &mut total_bytes,
+            )?;
         } else {
             return Err(format!("Unsupported file type: {}", root.display()));
         }
@@ -74,12 +231,11 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<(String, bool, Vec<StagedFil
     }
 
     let (display_name, is_dir) = if paths.len() == 1 {
-        let meta = fs::symlink_metadata(&paths[0]).ok();
         let name = paths[0]
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("transfer");
-        if meta.is_some_and(|m| m.is_dir()) {
+        if single_is_dir {
             (format!("{name}/"), true)
         } else {
             (name.to_owned(), false)
@@ -104,8 +260,18 @@ fn dedup_name(base: &str, seen: &mut HashSet<String>) -> String {
     base.to_owned()
 }
 
+#[derive(Clone, Copy)]
+struct WalkRoot<'a> {
+    display: &'a Path,
+    fd: &'a Arc<File>,
+}
+
+/// Enumerate a pinned directory and resolve each child relative to the pinned
+/// selection root. The `/proc/self/fd` path refers to `dir_fd`, not its old name.
 fn walk_dir(
-    dir: &Path,
+    root: WalkRoot<'_>,
+    dir_fd: &File,
+    source_prefix: &Path,
     prefix: &str,
     depth: usize,
     out: &mut Vec<StagedFile>,
@@ -114,45 +280,77 @@ fn walk_dir(
     if depth >= MAX_PATH_DEPTH {
         return Err("Folder nesting is too deep to send.".into());
     }
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .map_err(|e| format!("Could not read folder {}: {e}", dir.display()))?
+    let proc_dir = PathBuf::from(format!("/proc/self/fd/{}", dir_fd.as_raw_fd()));
+    let mut entries: Vec<_> = fs::read_dir(&proc_dir)
+        .map_err(|e| {
+            format!(
+                "Could not read folder {}: {e}",
+                root.display.join(source_prefix).display()
+            )
+        })?
         .filter_map(Result::ok)
+        .map(|entry| entry.file_name())
         .collect();
-    entries.sort_by_key(|e| e.file_name());
+    entries.sort();
 
-    for entry in entries {
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            // Skip symlinks rather than leaking targets outside the folder.
-            continue;
-        }
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+    for entry_name in entries {
+        let Some(name) = entry_name.to_str().map(str::to_owned) else {
             continue;
         };
         let rel = format!("{prefix}/{name}");
-        if meta.is_dir() {
-            walk_dir(&path, &rel, depth + 1, out, total_bytes)?;
-        } else if meta.is_file() {
-            validate_rel_path(&rel)?;
-            let size = meta.len();
-            let executable = (meta.permissions().mode() & 0o111) != 0;
-            *total_bytes = total_bytes
-                .checked_add(size)
-                .ok_or_else(|| "Selection is too large.".to_string())?;
-            out.push(StagedFile {
-                abs_path: path,
-                rel_path: rel,
-                size,
-                executable,
-            });
-            if out.len() as u64 > MAX_FILES_PER_TRANSFER {
-                return Err(format!(
-                    "Too many files (limit is {MAX_FILES_PER_TRANSFER})."
-                ));
+        let source_rel_path = source_prefix.join(&entry_name);
+        let abs_path = root.display.join(&source_rel_path);
+
+        // Try a real directory first. openat2 refuses any symlink component,
+        // including a parent swapped after the directory was enumerated.
+        match open_beneath(root.fd, &source_rel_path, true) {
+            Ok(child_dir) => {
+                walk_dir(
+                    root,
+                    &child_dir,
+                    &source_rel_path,
+                    &rel,
+                    depth + 1,
+                    out,
+                    total_bytes,
+                )?;
+                continue;
             }
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Err(e.to_string()),
+            Err(_) => {}
+        }
+
+        let file = match open_beneath(root.fd, &source_rel_path, false) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Err(e.to_string()),
+            Err(_) => continue,
+        };
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("Could not inspect {}: {e}", abs_path.display()))?;
+        if !meta.is_file() {
+            continue;
+        }
+        validate_rel_path(&rel)?;
+        let size = meta.len();
+        let executable = (meta.permissions().mode() & 0o111) != 0;
+        *total_bytes = total_bytes
+            .checked_add(size)
+            .ok_or_else(|| "Selection is too large.".to_string())?;
+        out.push(StagedFile {
+            abs_path,
+            source_root: Arc::clone(root.fd),
+            source_rel_path,
+            source_dev: meta.dev(),
+            source_ino: meta.ino(),
+            rel_path: rel,
+            size,
+            executable,
+        });
+        if out.len() as u64 > MAX_FILES_PER_TRANSFER {
+            return Err(format!(
+                "Too many files (limit is {MAX_FILES_PER_TRANSFER})."
+            ));
         }
     }
     Ok(())

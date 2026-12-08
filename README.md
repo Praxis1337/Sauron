@@ -1,62 +1,194 @@
-# Sauron
+<div align="center">
+  <img src="assets/sauron.png" alt="Sauron logo" width="96" height="96" />
+  <h1>Sauron</h1>
+  <p><strong>Security, privacy, and daily workflow companion for Linux workstations — built for 1337 Rabat.</strong></p>
 
-**One app to rule them all. Built for 1337 Rabat.**
+  <p>
+    <a href="https://github.com/Praxis-13/Sauron/releases"><img src="https://img.shields.io/github/v/release/Praxis-13/Sauron?include_prereleases&style=flat-square&label=Release" alt="GitHub Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="MIT License" /></a>
+    <img src="https://img.shields.io/badge/Platform-Linux%20x86__64-informational?style=flat-square" alt="Linux x86_64" />
+    <img src="https://img.shields.io/badge/Rust-1.88%2B-orange.svg?style=flat-square" alt="Rust 1.88+" />
+    <a href="https://discord.gg/jwWfYKFNkX"><img src="https://img.shields.io/badge/Discord-PRAXIS%20Club-5865F2?style=flat-square&logo=discord&logoColor=white" alt="PRAXIS Club Discord" /></a>
+  </p>
 
-Sauron is the Linux desktop app the **PRAXIS community** builds and maintains for people who share the posts at 1337 Rabat. Open it to check your log time, send a project to the next row, find out what just used your microphone, or lock your browser profile before you leave.
+  <p>
+    <a href="https://github.com/Praxis-13/Sauron/releases">Download for Linux</a> ·
+    <a href="#screenshots">Screenshots</a> ·
+    <a href="#features">Features</a> ·
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#building-from-source">Build from Source</a> ·
+    <a href="docs/README.md">Documentation</a> ·
+    <a href="https://discord.gg/jwWfYKFNkX">Discord</a>
+  </p>
+</div>
 
-1337 Rabat comes first. What goes into Sauron next starts with the people who use it. If there's something you wish your post could do, come tell us. Everyone is welcome.
+---
 
-[Download Sauron for Linux](https://github.com/Praxis-13/Sauron/releases) · [Join the PRAXIS Club Discord](https://discord.gg/jwWfYKFNkX)
+**Sauron** is a native Linux desktop application built and maintained by the **PRAXIS community** for students sharing workstations at **1337 Rabat**. It brings session time tracking, local-network file sharing, real-time privacy alerts, encrypted folders and browser profiles, focus tools, and eye comfort into one lightweight Rust desktop app.
 
-## What you can do on your post
+<p align="center">
+  <img src="assets/screenshots/home.png" alt="Sauron Home Dashboard" width="90%" />
+</p>
 
-### Track your log time
+---
 
-Open **Log time** to see how much time you've logged today, this week, and this month. Each bar in the weekly chart represents a day. Today's timeline shows when your session was in use and when the screen was locked. If you lock your post for lunch, that break is excluded from your total. [Log time guide](docs/log-time.md)
+## Screenshots
 
-### Send files straight to another post
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/logtime.png" alt="Log Time" />
+      <br />
+      <strong>Log Time</strong> — Daily &amp; weekly active session tracking with lock-break exclusion
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/focus.png" alt="Focus &amp; Flow" />
+      <br />
+      <strong>Focus &amp; Flow</strong> — Kanban tasks, Markdown notes, and Sprint/Pomodoro timer
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/vault.png" alt="Encrypted Vault" />
+      <br />
+      <strong>Encrypted Vault</strong> — In-place <code>gocryptfs</code> folders &amp; protected browser profiles
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/share.png" alt="Cluster Share" />
+      <br />
+      <strong>Cluster Share</strong> — Encrypted LAN transfers with 6-digit PIN verification
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="assets/screenshots/monitor.png" alt="Privacy Watch" width="56%" />
+      <br />
+      <strong>Privacy Watch</strong> — Real-time alerts for screenshots, camera/mic use, and remote access
+    </td>
+  </tr>
+</table>
 
-**Cluster Share** sends files, whole folders, and text directly between posts at local-network speeds. To send a project to a teammate, have them turn on **Receive**. Choose the files on your post, select theirs, and enter their six-digit receive code. They see the offer and can accept it. The transfer is encrypted and travels across the campus network without a cloud upload. [Cluster Share guide](docs/share.md)
+---
 
-### See what's happening in your session
+## Features
 
-**Monitor** shows a pop-up when Sauron detects a screenshot, screen recording, microphone or camera use, or a remote connection such as SSH, VNC, or RDP. The pop-up tells you what triggered it and, when the system provides them, details such as the program name or remote address. Open the activity feed if you missed the alert. Coverage depends on what Linux and your desktop session expose to your account. [Monitor guide](docs/privacy-watch.md)
+| Module | What it does | Guide |
+| :--- | :--- | :--- |
+| **Log Time** | Tracks active workstation time across today, this week, and this month, automatically excluding screen-lock breaks and supporting Intra calibration. | [Log time guide](docs/log-time.md) |
+| **Privacy Watch** | Real-time pop-ups and an activity feed for screenshots, screen sharing/recording, camera & mic use, foreign logins, and remote connections (SSH, VNC, RDP). | [Monitor guide](docs/privacy-watch.md) |
+| **Encrypted Vault** | In-place `gocryptfs` folder encryption and guided browser profile protection with automatic re-locking when a browser closes. | [Vault guide](docs/encrypted-vault.md) · [Browser setup](docs/browser-encryption.md) |
+| **Unlock Methods** | Unlock vaults using a **vault password**, a **phone passkey** (FIDO2/CTAP2 hybrid QR + Bluetooth), or **face unlock** on compatible IR cameras. | [Unlock methods](docs/unlock-methods.md) |
+| **Cluster Share** | Peer-to-peer LAN transfers for files, folders, and text between campus posts using a 6-digit PIN (SPAKE2 + AES-256-GCM) with zero cloud uploads. | [Cluster Share guide](docs/share.md) |
+| **Focus & Flow** | Flow, Sprint, and Pomodoro timers paired with plain-Markdown tasks (`Tasks.md`) and notes compatible with Obsidian vaults. | — |
+| **Eyes Comfort** | Non-gamma X11 click-through screen dimming, color tints (Warm, Candle, Cool blue, Soft sage, Rose), and lock-aware 20-20-20 break reminders. | [Eyes Comfort guide](docs/eyes-comfort.md) |
+| **Signed Updates** | Ed25519-signed self-updates with SHA-256 verification, encrypted audit logs, and sanitized bug report generation. | [Updates & Releases](docs/updates-and-releases.md) |
 
-### Lock folders and browser profiles
+### Security & Privacy Notes
 
-**Vault** uses **gocryptfs** to encrypt folders. Choose a supported browser in the guided setup and Sauron handles its profile directory for you. When you launch the browser through its protected shortcut, Sauron prompts you to unlock it. When you close it, Sauron locks the profile once the folder is free. While unlocked, your browser uses its usual path for history, cookies, and saved passwords. [Vault guide](docs/encrypted-vault.md) · [Browser setup](docs/browser-encryption.md)
+- **Session grace period:** After entering your vault password, an in-memory **3-minute grace period** allows unlocking folders and browsers without re-prompting. Sensitive actions (password changes, managing Face/Phone unlock, or removing encryption) always re-prompt.
+- **Process hardening:** Sauron disables core dumps and `ptrace` attachment (`PR_SET_DUMPABLE = 0`) at startup to help protect in-memory secrets from same-user inspection.
+- **Threat model:** While a vault is unlocked, an administrator with `root` access on the host can read mounted plaintext files. Face unlock stores a copy of the vault password in the desktop Secret Service keyring. If initial setup retains a backup on `/goinfre`, that backup remains unencrypted until you remove it. See [VAULT.md](VAULT.md) for recovery details.
+- **Monitoring scope:** Privacy Watch coverage depends on what the Linux kernel and desktop session expose to your user account.
 
-Unlock with your **vault password**, pair a **phone passkey** and approve the request on your phone, or set up **face unlock** on a post with a compatible infrared camera. After typing your vault password, an in-memory **3-minute session grace period** lets you unlock folders and browsers without re-typing it (while sensitive actions like changing the password, managing Face/Phone unlock, or removing encryption always re-prompt). Face unlock keeps a copy of the vault password in the desktop keyring. An administrator with root access can read unlocked files on a running post. If setup keeps an original backup on `/goinfre`, that backup is unencrypted. [Unlock methods](docs/unlock-methods.md) · [Backup and recovery](VAULT.md)
+---
 
-### Rest your eyes during long sessions
+## Quick Start
 
-Open **Eyes** (or use the quick dimming slider on **Home**) to soften screen glare with a click-through dimming coat and optional color tints (Warm, Candle, Cool blue, Soft sage, Rose) without touching hardware display gamma. Turn on the **20-20-20 eye-break reminder** (20, 30, or 40 minutes) for a gentle 20-second look-away countdown that pauses automatically when you lock your post. [Eyes Comfort guide](docs/eyes-comfort.md)
+### Download Prebuilt Binary (Linux x86_64)
 
-## Run Sauron
-
-On a Linux x86_64 post, download `sauron-linux-x86_64.tar.gz` from the [GitHub releases](https://github.com/Praxis-13/Sauron/releases) page. Its SHA-256 checksum is printed in the release notes: put it in place of `<checksum>` and run the following in the same directory to check the download, extract it, and start Sauron as your own user.
+1. Download `sauron-linux-x86_64.tar.gz` from the [GitHub Releases](https://github.com/Praxis-13/Sauron/releases) page.
+2. Copy the SHA-256 checksum from the release notes into `<checksum>` below to verify, extract, and launch Sauron as your user:
 
 ```bash
-echo "<checksum>  sauron-linux-x86_64.tar.gz" | sha256sum -c &&
-  tar -xzf sauron-linux-x86_64.tar.gz &&
+echo "<checksum>  sauron-linux-x86_64.tar.gz" | sha256sum -c && \
+  tar -xzf sauron-linux-x86_64.tar.gz && \
   ./sauron
 ```
 
-Sauron gives the terminal back right away and keeps running in the background, even after you close the terminal; run `./sauron` again to bring its window forward. To keep it attached to the terminal (to watch its output), run `./sauron --foreground`.
+### CLI Options
 
-## Report a bug, request a feature, or contribute
+When started from a terminal, Sauron automatically detaches into the background so closing the terminal will not stop it. Running `./sauron` again brings the existing window forward.
 
-**Report bugs directly to the [PRAXIS Club Discord](https://discord.gg/jwWfYKFNkX).** Tell us your Sauron version, what you did, what you expected, and what happened on your post. If a log would help, open **Settings → Logs for a bug report → Open…** (saved at `~/.local/share/sauron/bug-report.txt`) and review the file before sharing it.
+```text
+Usage: sauron [OPTIONS]
 
-**Feature requests belong in the same server.** Describe the task you're trying to do on campus. A concrete example from your row is enough to start a discussion.
+Options:
+  --gui           Launch GUI on the default tab
+  --settings      Launch GUI directly on the Settings tab
+  --foreground    Stay attached to the terminal (view stdout/stderr)
+  --version, -V   Print version information and exit
+  --help, -h      Print help information
+```
 
-**Everyone can contribute.** Try a build, reproduce a bug, improve a guide, or open a pull request. If it's your first contribution, say hello on Discord. To work on the code, use Rust 1.88 or newer and run these checks from the repository root. [Contributor documentation](docs/README.md) · [Release guide](MAINTAINERS.md)
+---
+
+## Building from Source
+
+### Prerequisites
+
+- **Rust toolchain:** Rust **1.88** or newer
+- **System build dependencies (Debian/Ubuntu):**
+  ```bash
+  sudo apt-get update
+  sudo apt-get install -y build-essential pkg-config libdbus-1-dev libudev-dev
+  ```
+- **Runtime dependencies for Vault encryption:** `rsync`, `/dev/fuse` with `fusermount3` (or `fusermount`), and `gocryptfs` (can be installed per-user directly from **Settings → Encrypted directories**).
+
+### Build & Install
+
+```bash
+git clone https://github.com/Praxis-13/Sauron.git
+cd Sauron
+
+# Build the release binary
+cargo build --release --locked
+
+# Optional: install binary, desktop entry, icon, and autostart entry for the current user
+python3 install-user.py
+```
+
+`install-user.py` installs the binary to `~/.local/share/sauron-app/bin/sauron`, registers the `.desktop` launcher and icon, and configures autostart on graphical login.
+
+### Running Checks & Tests
 
 ```bash
 cargo fmt --check
+cargo clippy --locked --all-targets
 cargo test -j 2
 ```
 
-## Credits and license
+For live FUSE mount round-trip verification (requires `/dev/fuse`), see [VAULT.md](VAULT.md).
 
-Maintained by the PRAXIS community for 1337 Rabat. Thanks to SolarianStar and the Sauron contributors. Sauron is released under the [MIT License](LICENSE). The interface uses [Tabler Icons](assets/icons/LICENSE).
+---
+
+## Documentation
+
+Full technical guides, security models, and codebase maps live in [`docs/`](docs/README.md):
+
+- [Architecture & UI](docs/architecture.md) — Process modes, Iced MVU layout, configuration, and single-instance IPC
+- [Privacy Watch](docs/privacy-watch.md) — Network, session, device, and screenshot detectors
+- [Log Time](docs/log-time.md) — Active session tracking, lock detection, and Intra calibration
+- [Encrypted Vault](docs/encrypted-vault.md) & [VAULT.md](VAULT.md) — `gocryptfs` encryption, backups, and recovery
+- [Browser Encryption](docs/browser-encryption.md) — Protected browser profile wrapping and auto-lock
+- [Unlock Methods](docs/unlock-methods.md) — Phone passkey (FIDO2/BLE) and local ONNX face unlock
+- [Cluster Share](docs/share.md) — LAN peer discovery and encrypted transfers
+- [Eyes Comfort](docs/eyes-comfort.md) — Screen dimming overlay and 20-20-20 break timer
+- [Logging & Auditing](docs/logging-and-auditing.md) — Audit log, encrypted detailed log, and bug reports
+- [Maintainer Guide](MAINTAINERS.md) — Release checklist, changelogs, and CI publishing
+
+---
+
+## Support & Contributing
+
+- **Bug reports:** Join the [PRAXIS Club Discord](https://discord.gg/jwWfYKFNkX) and share your Sauron version, steps to reproduce, and what happened. To attach diagnostics, open **Settings → Logs for a bug report → Open…** (saved at `~/.local/share/sauron/bug-report.txt`) and review the file before sharing.
+- **Feature requests:** Share concrete campus workflow ideas in the Discord server — Sauron's roadmap is driven by what 1337 Rabat students need on their posts.
+- **Pull requests:** Contributions of code, bug fixes, tests, and documentation are always welcome. Make sure `cargo fmt --check` and `cargo test -j 2` pass before opening a PR.
+
+---
+
+## License & Credits
+
+Maintained by the **PRAXIS community** for **1337 Rabat**. Thanks to **SolarianStar** and all Sauron contributors.
+
+- Released under the [MIT License](LICENSE).
+- Interface icons from [Tabler Icons](assets/icons/LICENSE).

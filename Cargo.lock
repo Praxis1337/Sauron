@@ -4311,7 +4311,7 @@ dependencies = [
 
 [[package]]
 name = "sauron"
-version = "0.6.9-beta"
+version = "0.7.0-beta"
 dependencies = [
  "aes",
  "aes-gcm",

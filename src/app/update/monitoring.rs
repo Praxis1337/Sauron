@@ -1,4 +1,4 @@
-use super::super::{halo, notify, App, Detector, Modal, Msg};
+use super::super::{halo, App, Detector, Modal, Msg};
 use iced::Task;
 use sauron::{
     cli::Tab,
@@ -27,17 +27,22 @@ fn ignored_remote_label(c: &sauron::config::Config, text: &str) -> Option<String
     c.matching_ignore_label(ip)
 }
 
-/// True for routine Bocal SSH checks or Ubuntu's automatic `sshd` MOTD scripts
-/// (`/etc/update-motd.d`, `landscape-sysinfo`) triggered during Bocal logins.
+/// True for anything Bocal runs: the `bocal` account's own processes on a
+/// terminal or over SSH, whatever runs under them (`sudo`, Ansible's
+/// `become`, their children on that session's pts), and Ubuntu's automatic
+/// `sshd` MOTD scripts (`/etc/update-motd.d`, `landscape-sysinfo`) triggered
+/// during Bocal logins.
 fn is_routine_bocal_ssh(activity: &sauron::foreign::Activity) -> bool {
-    if activity.reason != sauron::foreign::Reason::Ssh {
-        return false;
-    }
-    if activity.user == "bocal" {
+    if activity.user == BOCAL || activity.parents.iter().any(|p| p == BOCAL) {
         return true;
     }
-    activity.uid == 0 && is_motd_command(&activity.command)
+    activity.reason == sauron::foreign::Reason::Ssh
+        && activity.uid == 0
+        && is_motd_command(&activity.command)
 }
+
+/// The account Bocal's staff sign in with.
+const BOCAL: &str = "bocal";
 
 /// True only when the command *is* one of the MOTD helpers, matched on the
 /// program and its arguments: a command that merely mentions them (`bash -c
@@ -69,7 +74,39 @@ fn is_motd_command(command: &str) -> bool {
             .all(|a| a.starts_with("--") && !a.contains(['/', ';', '|', '&', '`', '$']))
     };
 
-    let argv: Vec<&str> = command.split_ascii_whitespace().collect();
+    let mut argv: Vec<&str> = command.split_ascii_whitespace().collect();
+    // pam_motd at each SSH login runs
+    // `sh -c "/usr/bin/env -i PATH=… run-parts --lsbsysinit /etc/update-motd.d > /run/motd.dynamic.new"`:
+    // unwrap the shell, the clean environment and the redirect to its file,
+    // and check what's left like any other command.
+    if let [shell, "-c", rest @ ..] = argv.as_slice() {
+        if SHELLS.contains(shell) {
+            argv = rest.to_vec();
+        } else {
+            return false;
+        }
+        match argv.as_slice() {
+            [rest @ .., ">", "/run/motd.dynamic.new"] => argv = rest.to_vec(),
+            _ => return false,
+        }
+    }
+    if let ["/usr/bin/env" | "env", "-i", path, rest @ ..] = argv.as_slice() {
+        const SYSTEM: &[&str] = &[
+            "/usr/local/sbin",
+            "/usr/local/bin",
+            "/usr/sbin",
+            "/usr/bin",
+            "/sbin",
+            "/bin",
+        ];
+        let clean = path
+            .strip_prefix("PATH=")
+            .is_some_and(|dirs| dirs.split(':').all(|d| SYSTEM.contains(&d)));
+        if !clean {
+            return false;
+        }
+        argv = rest.to_vec();
+    }
     match argv.as_slice() {
         [run_parts, rest @ .., dir]
             if matches!(
@@ -112,7 +149,6 @@ impl App {
                 if let Ok(current) = result {
                     let previous = std::mem::replace(&mut self.sessions, current);
                     let fresh: Vec<_> = self.sessions.difference(&previous).cloned().collect();
-                    let mut notifications = Vec::new();
                     let mut windows = Vec::new();
                     for id in fresh {
                         if let Some(reason) = ignored_remote_label(&self.c, &id) {
@@ -130,13 +166,9 @@ impl App {
                         self.alert(detail.clone(), Detector::Sessions);
                         self.log("remote_session", &detail);
                         if self.c.auto_alert_modal {
-                            if !self.focused {
-                                notifications.push(detail.clone());
-                            }
                             windows.push(self.raise(Modal::Session(detail)));
                         }
                     }
-                    windows.push(notify(notifications));
                     return Task::batch(windows);
                 }
             }
@@ -164,12 +196,7 @@ impl App {
                 let detail = activity.summary();
                 self.alert(detail.clone(), Detector::Sessions);
                 if self.c.auto_alert_modal {
-                    let mut commands = Vec::new();
-                    if !self.focused {
-                        commands.push(notify(vec![detail.clone()]));
-                    }
-                    commands.push(self.raise(Modal::Foreign(detail)));
-                    return Task::batch(commands);
+                    return self.raise(Modal::Foreign(detail));
                 }
             }
             Msg::Login(login) => {
@@ -193,12 +220,7 @@ impl App {
                 );
                 self.alert(detail.clone(), Detector::Sessions);
                 if self.c.auto_alert_modal {
-                    let mut commands = Vec::new();
-                    if !self.focused {
-                        commands.push(notify(vec![detail.clone()]));
-                    }
-                    commands.push(self.raise(Modal::Session(detail)));
-                    return Task::batch(commands);
+                    return self.raise(Modal::Session(detail));
                 }
             }
             Msg::Processes(generation, result) => {
@@ -241,7 +263,6 @@ impl App {
                     let _ = self.audit.log_event("sharing_program_stopped", &detail);
                 }
                 let fresh: Vec<_> = self.sharers.difference(&previous).cloned().collect();
-                let mut notifications = Vec::new();
                 let mut windows = Vec::new();
                 for sharer in fresh {
                     let detail = sharer.detail();
@@ -253,13 +274,9 @@ impl App {
                         .get(&sharer.pid)
                         .is_some_and(|t| t.elapsed() < Duration::from_secs(60));
                     if self.c.auto_alert_modal && !shown {
-                        if !self.focused {
-                            notifications.push(detail.clone());
-                        }
                         windows.push(self.raise(Modal::Program(detail)));
                     }
                 }
-                windows.push(notify(notifications));
                 return Task::batch(windows);
             }
             Msg::Tick => {
@@ -332,7 +349,6 @@ impl App {
                         self.log("monitor_status", &detail);
                     }
                 }
-                let mut notifications = Vec::new();
                 let mut windows = Vec::new();
                 for (peer, reason) in ignored {
                     self.log_silent(
@@ -359,9 +375,6 @@ impl App {
                     let detail = format!("x11vnc screen sharing activity: {line}");
                     self.alert(detail.clone(), Detector::Vnc);
                     self.log("x11vnc", &line);
-                    if !self.focused && self.c.auto_alert_modal {
-                        notifications.push(detail.clone());
-                    }
                     if self.c.auto_alert_modal {
                         windows.push(self.raise(Modal::Program(detail)));
                     }
@@ -376,14 +389,10 @@ impl App {
                     }
                     self.alert(detail.clone(), Detector::for_protocol(peer.protocol));
                     self.log("remote_connection", &detail);
-                    if !self.focused && self.c.auto_alert_modal {
-                        notifications.push(detail);
-                    }
                     if self.c.auto_alert_modal {
                         windows.push(self.raise(Modal::Threat(peer, time)));
                     }
                 }
-                windows.push(notify(notifications));
                 return Task::batch(windows);
             }
             Msg::Simulate => {
@@ -434,17 +443,12 @@ impl App {
                             &detail,
                         );
                         if self.c.auto_alert_modal {
-                            let note = if self.focused {
-                                Task::none()
-                            } else {
-                                notify(vec![detail.clone()])
-                            };
                             let alert = if saved.recording {
                                 Modal::Recording(detail)
                             } else {
                                 Modal::Screenshot(detail)
                             };
-                            return Task::batch([note, self.raise(alert)]);
+                            return self.raise(alert);
                         }
                     }
                     Event::RecordingAsked(shot) => {
@@ -452,12 +456,7 @@ impl App {
                         self.alert(detail.clone(), Detector::Screenshots);
                         self.log("screen_recording", &detail);
                         if self.c.auto_alert_modal {
-                            let note = if self.focused {
-                                Task::none()
-                            } else {
-                                notify(vec![detail.clone()])
-                            };
-                            return Task::batch([note, self.raise(Modal::Recording(detail))]);
+                            return self.raise(Modal::Recording(detail));
                         }
                     }
                     Event::Unavailable(why) => {
@@ -486,12 +485,7 @@ impl App {
                         self.alert(detail.clone(), Detector::Screenshots);
                         self.log("screenshot", &detail);
                         if self.c.auto_alert_modal {
-                            let note = if self.focused {
-                                Task::none()
-                            } else {
-                                notify(vec![detail.clone()])
-                            };
-                            return Task::batch([note, self.raise(Modal::Screenshot(detail))]);
+                            return self.raise(Modal::Screenshot(detail));
                         }
                     }
                 }
@@ -543,12 +537,7 @@ impl App {
                         self.alert(who.clone(), Detector::Devices);
                         self.log("device_on", &who);
                         if self.c.auto_alert_modal {
-                            let note = if self.focused {
-                                Task::none()
-                            } else {
-                                notify(vec![who.clone()])
-                            };
-                            return Task::batch([note, self.raise(Modal::Device(device, who))]);
+                            return self.raise(Modal::Device(device, who));
                         }
                     }
                     Event::Off(device) => {
@@ -650,5 +639,18 @@ mod motd_tests {
             "/bin/sh /etc/update-motd.d/00-header ; id"
         ));
         assert!(!is_motd_command("nc -e /bin/sh landscape-sysinfo"));
+        // What pam_motd runs at each SSH login.
+        assert!(is_motd_command(
+            "sh -c /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin run-parts --lsbsysinit /etc/update-motd.d > /run/motd.dynamic.new"
+        ));
+        assert!(!is_motd_command(
+            "sh -c /usr/bin/env -i PATH=/tmp run-parts --lsbsysinit /etc/update-motd.d > /run/motd.dynamic.new"
+        ));
+        assert!(!is_motd_command(
+            "sh -c /usr/bin/env -i PATH=/usr/bin run-parts --lsbsysinit /etc/update-motd.d > /tmp/x"
+        ));
+        assert!(!is_motd_command(
+            "sh -c id ; run-parts --lsbsysinit /etc/update-motd.d > /run/motd.dynamic.new"
+        ));
     }
 }

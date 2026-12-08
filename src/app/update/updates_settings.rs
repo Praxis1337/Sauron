@@ -1,5 +1,6 @@
 use super::super::{
-    check_updates, on_window, prepare_banner, system_theme, App, Modal, Msg, Switch,
+    check_updates, off_runtime_result, on_window, prepare_banner, system_theme, App, Modal, Msg,
+    Switch,
 };
 use iced::Task;
 use sauron::{
@@ -483,6 +484,31 @@ impl App {
                 }
                 self.save();
             }
+            Msg::PinFavoriteAndStartup => {
+                if !sauron::updates::is_released() {
+                    self.notice =
+                        "Pinning and Start at login are available in released builds only.".into();
+                    return Task::none();
+                }
+                let home = self.p.home_dir.clone();
+                return Task::perform(
+                    off_runtime_result("pin favorite and startup", move || {
+                        sauron::desktop::pin_and_enable_startup(&home)
+                    }),
+                    Msg::FavoriteAndStartupDone,
+                );
+            }
+            Msg::FavoriteAndStartupDone(res) => match res {
+                Ok(msg) => {
+                    self.c.start_at_login = true;
+                    self.c.favorite_added = true;
+                    self.save();
+                    self.notice = msg;
+                }
+                Err(msg) => {
+                    self.notice = msg;
+                }
+            },
             _ => unreachable!(),
         }
         Task::none()

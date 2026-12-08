@@ -973,45 +973,17 @@ impl App {
     /// green and fading for a success, red and staying (with "Try again")
     /// for a failure.
     fn vault_banner<'a>(&'a self, k: Colors, b: &'a super::super::Banner) -> El<'a> {
-        let tone = if b.ok { k.success } else { k.danger };
-        let glyph = if b.ok { Icon::Check } else { Icon::AlertCircle };
-        let mut line = row![
-            container(icon(glyph, 14).color(tone))
-                .width(26)
-                .height(26)
-                .align_x(alignment::Horizontal::Center)
-                .align_y(alignment::Vertical::Center)
-                .style(fill(alpha(tone, 0.18), 8.)),
-            column![
-                strong(&b.title, 13, k.text),
-                label(&b.text, 12, k.secondary).wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-            ]
-            .spacing(1)
-            .width(Length::Fill),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-        if let Some(retry) = &b.retry {
-            line = line.push(btn(k, Btn::Push, None, "Try again", Some(retry.clone())));
-        }
-        line = line.push(
-            button(icon(Icon::X, 12).color(k.tertiary))
-                .padding([4, 6])
-                .on_press(Msg::DismissBanner)
-                .style(button_paint(k, Btn::Plain)),
-        );
-        container(container(line).padding([9, 12]))
-            .width(Length::Fill)
-            .clip(true)
-            .style(move |_: &Theme| container::Style {
-                background: Some(alpha(tone, 0.10).into()),
-                border: iced::Border {
-                    color: alpha(tone, 0.38),
-                    width: 1.,
-                    radius: 12.into(),
-                },
-                ..Default::default()
-            })
-            .into()
+        super::widgets::message_bar(
+            k,
+            if b.ok {
+                super::widgets::Tone::Success
+            } else {
+                super::widgets::Tone::Danger
+            },
+            Some(&b.title),
+            &b.text,
+            b.retry.clone().map(|m| ("Try again", m)),
+            Some(Msg::DismissBanner),
+        )
     }
 }

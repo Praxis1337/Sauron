@@ -162,20 +162,16 @@ impl App {
                 .style(button_paint(k, Btn::Plain))
                 .into()
         };
-        let mut title = column![text("Log time.")
-            .size(fit.title)
-            .color(k.text)
-            .font(serif_font())];
-        if fit.subtitle {
-            title = title.push(
-                container(label(
-                    "Time your session was in use. Locked time doesn't count.",
-                    14,
-                    k.secondary,
-                ))
-                .padding(pad(4., 0., 0., 1.)),
-            );
-        }
+        let title = super::widgets::page_intro_sized(
+            k,
+            "Log time",
+            if fit.subtitle {
+                "Time your session was in use. Locked time doesn't count."
+            } else {
+                ""
+            },
+            fit.title,
+        );
         // Without the footer, "How it works" sits beside the status pill.
         let mut header = row![title, fill_w()].align_y(Alignment::End).spacing(12);
         if !fit.footer {
@@ -217,7 +213,7 @@ impl App {
 /// first-time Log time setup popup.
 pub(in crate::app::view) fn week_start_pills<'a>(k: Colors, week_start: u8) -> El<'a> {
     let active_ws = week_start % 7;
-    let picker_bg = if k.dark { rgb(0x272624) } else { rgb(0xf2efe6) };
+    let picker_bg = k.chip;
     let mut pills = Row::new().spacing(2).align_y(Alignment::Center);
     for &d in &WEEK_ORDER {
         let selected = d == active_ws;
@@ -263,10 +259,10 @@ const WEEK_DAYS: [WeekDay; 7] = [
 ];
 
 fn week_start_dropdown<'a>(k: Colors, week_start: u8) -> El<'a> {
-    let field_bg = if k.dark { rgb(0x272624) } else { rgb(0xf2efe6) };
-    let edge = if k.dark { rgb(0x3a3936) } else { rgb(0xe3ded2) };
-    let menu_bg = if k.dark { rgb(0x2f2e2c) } else { Color::WHITE };
-    let hover_bg = if k.dark { rgb(0x45443f) } else { rgb(0xefebe1) };
+    let field_bg = k.chip;
+    let edge = k.nav_selected;
+    let menu_bg = k.card;
+    let hover_bg = k.nav_selected;
     pick_list(
         &WEEK_DAYS[..],
         Some(WeekDay(week_start % 7)),
@@ -580,18 +576,13 @@ impl App {
                 bar_tooltip_text(slot, date, week.avg_secs, recent_days, today_locked_secs);
             let tip = container(
                 column![
-                    strong(tip_title, 11, rgb(0xf5f4ef)),
-                    label(tip_body, 11, rgb(0xc9c5bb)),
+                    strong(tip_title, 11, k.tooltip_text),
+                    label(tip_body, 11, alpha(k.tooltip_text, 0.76)),
                 ]
                 .spacing(2),
             )
             .padding([6, 10])
-            .style(boxed(
-                if k.dark { rgb(0x1f1e1c) } else { rgb(0x26241f) },
-                if k.dark { rgb(0x4a4945) } else { rgb(0x3a3834) },
-                1.,
-                7.,
-            ));
+            .style(boxed(k.tooltip, k.tooltip_edge, 1., 8.));
             let bar_with_tip = tooltip(
                 column![value, bar_box]
                     .spacing(6)
@@ -869,7 +860,7 @@ impl App {
             TimelineView::Session => [0, 1, 2, 3, 4].map(|i| format_clock(tick_at(i))),
         };
 
-        let picker_bg = if k.dark { rgb(0x272624) } else { rgb(0xf2efe6) };
+        let picker_bg = k.chip;
         let range_btn = |v: TimelineView, name: &'static str| -> El<'a> {
             let selected = view == v;
             let lbl: El<'a> = if selected {
@@ -1133,11 +1124,7 @@ impl canvas::Program<Msg> for TimelineProgram {
         let track = CanvasPath::rounded_rectangle(Point::new(0., y0), Size::new(w, h), r.into());
         frame.fill(&track, self.k.track);
 
-        let locked_bg = if self.k.dark {
-            rgb(0x3a3834)
-        } else {
-            rgb(0xe8e3d8)
-        };
+        let locked_bg = self.k.card_edge;
         let stripe_col = if self.k.dark {
             alpha(Color::WHITE, 0.14)
         } else {
@@ -1224,17 +1211,9 @@ impl canvas::Program<Msg> for TimelineProgram {
             let px = (cx - pill_w * 0.5).clamp(2.0, (w - pill_w - 2.0).max(2.0));
             let py = 1.0f32;
 
-            let pill_bg = if self.k.dark {
-                rgb(0x22211f)
-            } else {
-                rgb(0x26241f)
-            };
-            let pill_edge = if self.k.dark {
-                rgb(0x4a4945)
-            } else {
-                rgb(0x3a3834)
-            };
-            let pill_fg = rgb(0xf5f4ef);
+            let pill_bg = self.k.tooltip;
+            let pill_edge = self.k.tooltip_edge;
+            let pill_fg = self.k.tooltip_text;
 
             let pill = CanvasPath::rounded_rectangle(
                 Point::new(px, py),
@@ -1331,11 +1310,7 @@ impl canvas::Program<Msg> for StripedSwatch {
         let mut frame = Frame::new(renderer, bounds.size());
         let w = bounds.width;
         let h = bounds.height;
-        let bg = if self.k.dark {
-            rgb(0x3a3834)
-        } else {
-            rgb(0xe8e3d8)
-        };
+        let bg = self.k.card_edge;
         let stripe = if self.k.dark {
             alpha(Color::WHITE, 0.18)
         } else {

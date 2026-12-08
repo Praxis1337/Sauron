@@ -554,6 +554,7 @@ fn live_remove_encryption_recovers_missing_view_and_stale_restore_record() {
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join("doc.txt"), b"hello-remove").unwrap();
 
+    private_tree(&p).unwrap();
     lock(&p, std::slice::from_ref(&folder), "test-pass", true).unwrap();
     let root = store(&p, &folder);
     // Simulate R-01 (missing view/) and R-02 (stale restore-record with no staged files).
@@ -565,6 +566,464 @@ fn live_remove_encryption_recovers_missing_view_and_stale_restore_record() {
 
     remove_encryption(&p, &folder, "test-pass").unwrap();
     assert_eq!(fs::read(folder.join("doc.txt")).unwrap(), b"hello-remove");
+    assert!(!root.exists());
+
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn remove_encryption_excludes_per_mount_trash_and_browser_caches() {
+    let work = Temp::new(&std::env::temp_dir()).unwrap();
+    let p = AppPaths::from_home(work.0.clone());
+    let chrome = p.home_dir.join(".config/google-chrome");
+    let regular = p.home_dir.join("Notes");
+
+    let chrome_skip = sync::remove_excludes_for(&p, &chrome);
+    assert!(chrome_skip.iter().any(|pat| pat == "/.Trash-*/"));
+    assert!(chrome_skip.iter().any(|pat| pat == "BrowserMetrics/"));
+    let regular_skip = sync::remove_excludes_for(&p, &regular);
+    assert_eq!(regular_skip, vec!["/.Trash-*/".to_string()]);
+
+    let src = work.0.join("view");
+    let dst = work.0.join("restored");
+    mkdir(&src).unwrap();
+    mkdir(&dst).unwrap();
+    fs::create_dir_all(src.join(".Trash-101700/files/BrowserMetrics")).unwrap();
+    fs::write(
+        src.join(".Trash-101700/files/BrowserMetrics/broken.pma"),
+        b"trash",
+    )
+    .unwrap();
+    fs::create_dir_all(src.join("BrowserMetrics")).unwrap();
+    fs::write(src.join("BrowserMetrics/live.pma"), b"cache").unwrap();
+    fs::create_dir_all(src.join("sub/.Trash-101700")).unwrap();
+    fs::write(src.join("sub/.Trash-101700/keep.txt"), b"nested").unwrap();
+    fs::write(src.join("Local State"), b"ok").unwrap();
+
+    sync_files(&src, &dst, &chrome_skip, SyncMode::CopyPlain).unwrap();
+    sync_files(&src, &dst, &chrome_skip, SyncMode::Verify).unwrap();
+
+    assert_eq!(fs::read(dst.join("Local State")).unwrap(), b"ok");
+    assert!(!dst.join(".Trash-101700").exists());
+    assert!(!dst.join("BrowserMetrics").exists());
+    assert_eq!(
+        fs::read(dst.join("sub/.Trash-101700/keep.txt")).unwrap(),
+        b"nested"
+    );
+}
+
+#[test]
+fn parses_rsync_eio_paths_escapes_literals_and_formats_real_paths() {
+    let view = Path::new("/home/mjaber/.local/share/sauron/vault/sg-969efd/view");
+    let stderr = r#"rsync: [sender] read errors mapping "/home/mjaber/.local/share/sauron/vault/sg-969efd/view/Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log": Input/output error (5)
+rsync: [sender] read errors mapping "/home/mjaber/.local/share/sauron/vault/sg-969efd/view/Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log": Input/output error (5)
+rsync: [sender] read errors mapping "/home/mjaber/.local/share/sauron/vault/sg-969efd/view/Default/Draft [1].log": Input/output error (5)
+rsync: [sender] opendir "/home/mjaber/.local/share/sauron/vault/sg-969efd/view/BadDir" failed: Input/output error (5)
+rsync: [sender] readlink_stat("/home/mjaber/.local/share/sauron/vault/sg-969efd/view/BadStat") failed: Input/output error (5)
+ERROR: Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log failed verification -- update discarded.
+rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1381) [sender=3.2.8]"#;
+
+    let parsed = sync::parse_rsync_eio_paths(stderr, view);
+    assert_eq!(
+        parsed,
+        vec![
+            "BadDir".to_string(),
+            "BadStat".to_string(),
+            "Default/Draft [1].log".to_string(),
+            "Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log".to_string(),
+        ]
+    );
+    assert!(!sync::is_safe_rel_path("../escape"));
+    assert!(!sync::is_safe_rel_path("/abs/path"));
+    assert_eq!(
+        sync::escape_rsync_literal("Default/Draft [1]*?.log"),
+        "/Default/Draft \\[1]\\*\\?.log"
+    );
+    // Without wildcards, rsync treats `\` literally — escaping it would match `\\` instead.
+    assert_eq!(
+        sync::escape_rsync_literal("notes\\draft.log"),
+        "/notes\\draft.log"
+    );
+    // With a wildcard present, rsync enables `\` escaping so both `\` and `[` are escaped.
+    assert_eq!(
+        sync::escape_rsync_literal("notes\\[1].log"),
+        "/notes\\\\\\[1].log"
+    );
+
+    let real_folder = Path::new("/home/mjaber/.config/BraveSoftware/Brave-Browser");
+    let msg = sync::format_damaged_error(real_folder, &parsed);
+    assert!(msg.contains("4 encrypted files failed"), "{msg}");
+    assert!(
+        msg.contains("/home/mjaber/.config/BraveSoftware/Brave-Browser/Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log"),
+        "{msg}"
+    );
+    assert!(
+        !msg.contains("/view/"),
+        "must not expose internal view path: {msg}"
+    );
+
+    // Real rsync skips only the exact literal paths (including backslashes,
+    // brackets, and non-ASCII names) without omitting healthy siblings.
+    let work = Temp::new(&std::env::temp_dir()).unwrap();
+    let src = work.0.join("src");
+    let dst = work.0.join("dst");
+    fs::create_dir_all(src.join("Default")).unwrap();
+    mkdir(&dst).unwrap();
+    fs::write(src.join("Default/Draft [1].log"), b"bad").unwrap();
+    fs::write(src.join("Default/Draft 1.log"), b"good-neighbour").unwrap();
+    fs::write(src.join("Default/Bookmarks"), b"keep").unwrap();
+    fs::write(src.join("notes\\draft.log"), b"bad-single-slash").unwrap();
+    fs::write(src.join("notes\\\\draft.log"), b"healthy-double-slash").unwrap();
+    fs::write(src.join("notes\\[1].log"), b"bad-slash-bracket").unwrap();
+    fs::write(src.join("notes\\\\[1].log"), b"healthy-double-bracket").unwrap();
+    fs::write(src.join("Default/café résumé [1].log"), b"bad-utf8").unwrap();
+    fs::write(src.join("Default/café résumé 1.log"), b"good-utf8").unwrap();
+    let skips = vec![
+        sync::escape_rsync_literal("Default/Draft [1].log"),
+        sync::escape_rsync_literal("notes\\draft.log"),
+        sync::escape_rsync_literal("notes\\[1].log"),
+        sync::escape_rsync_literal("Default/café résumé [1].log"),
+    ];
+    sync_files(&src, &dst, &skips, SyncMode::CopyPlain).unwrap();
+    sync_files(&src, &dst, &skips, SyncMode::Verify).unwrap();
+    assert!(!dst.join("Default/Draft [1].log").exists());
+    assert!(!dst.join("notes\\draft.log").exists());
+    assert!(!dst.join("notes\\[1].log").exists());
+    assert!(!dst.join("Default/café résumé [1].log").exists());
+    assert_eq!(
+        fs::read(dst.join("Default/Draft 1.log")).unwrap(),
+        b"good-neighbour"
+    );
+    assert_eq!(fs::read(dst.join("Default/Bookmarks")).unwrap(), b"keep");
+    assert_eq!(
+        fs::read(dst.join("notes\\\\draft.log")).unwrap(),
+        b"healthy-double-slash"
+    );
+    assert_eq!(
+        fs::read(dst.join("notes\\\\[1].log")).unwrap(),
+        b"healthy-double-bracket"
+    );
+    assert_eq!(
+        fs::read(dst.join("Default/café résumé 1.log")).unwrap(),
+        b"good-utf8"
+    );
+}
+
+#[test]
+fn mount_id_refresh_and_plan_resume_tolerate_workstation_st_dev_changes() {
+    let base = std::env::temp_dir().join(format!("bc-stdev-{}", unique()));
+    let root = base.join("store");
+    let path = base.join("Brave");
+    let stage = base.join(".screenguard-restore-sg-test");
+    let files = stage.join("files");
+    let record = root.join("restore-record");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&path).unwrap();
+
+    let current = identity(&path).unwrap();
+    let (_, ino) = current.split_once(':').unwrap();
+    let other_dev_same_ino = format!("999999:{ino}");
+
+    assert!(sync::same_inode(&current, &other_dev_same_ino));
+    assert!(!sync::same_inode(&current, "999999:0"));
+
+    // 1. Same inode with different st_dev refreshes mount-id cleanly on an empty dir.
+    let mut mount_id = other_dev_same_ino.clone();
+    sync::refresh_mount_id_if_safe(&root, &path, &mut mount_id, &current).unwrap();
+    assert_eq!(mount_id, current);
+    assert_eq!(fs::read_to_string(root.join("mount-id")).unwrap(), current);
+
+    // 2. Different inode WITHOUT IMPORTED marker is still refused.
+    let mut foreign = "12345:67890".to_string();
+    assert!(sync::refresh_mount_id_if_safe(&root, &path, &mut foreign, &current).is_err());
+
+    // 3. Different inode WITH IMPORTED marker on an empty owned dir refreshes cleanly.
+    fs::write(root.join(sync::IMPORTED), b"1\n").unwrap();
+    sync::refresh_mount_id_if_safe(&root, &path, &mut foreign, &current).unwrap();
+    assert_eq!(foreign, current);
+
+    // 4. Non-empty dir is ALWAYS refused even with IMPORTED and matching inode.
+    fs::write(path.join("stray"), b"nope").unwrap();
+    assert!(sync::refresh_mount_id_if_safe(&root, &path, &mut mount_id, &current).is_err());
+    fs::remove_file(path.join("stray")).unwrap();
+
+    // 5. plan_resume handles st_dev changes on AlreadySwapped and VerifyStaged.
+    fs::write(&record, &other_dev_same_ino).unwrap();
+    assert_eq!(
+        sync::plan_resume(&root, &path, &stage, &files, &record, "0:0", &current).unwrap(),
+        sync::ResumeAction::AlreadySwapped(current.clone())
+    );
+    fs::create_dir_all(&files).unwrap();
+    let files_id = identity(&files).unwrap();
+    let (_, files_ino) = files_id.split_once(':').unwrap();
+    fs::write(&record, format!("888888:{files_ino}")).unwrap();
+    assert_eq!(
+        sync::plan_resume(
+            &root,
+            &path,
+            &stage,
+            &files,
+            &record,
+            &other_dev_same_ino,
+            &current
+        )
+        .unwrap(),
+        sync::ResumeAction::VerifyStaged(files_id)
+    );
+
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn seal_and_verify_empty_locks_permissions_and_catches_stray_files() {
+    let base = std::env::temp_dir().join(format!("bc-seal-{}", unique()));
+    let empty_dir = base.join("empty");
+    let occupied_dir = base.join("occupied");
+    let link_path = base.join("link");
+    fs::create_dir_all(&empty_dir).unwrap();
+    fs::create_dir_all(&occupied_dir).unwrap();
+    fs::write(occupied_dir.join("stray.txt"), b"leftover").unwrap();
+    std::os::unix::fs::symlink(&empty_dir, &link_path).unwrap();
+
+    // Empty 0700 dir seals directly to 0000 and succeeds.
+    seal_and_verify_empty(&empty_dir).unwrap();
+    assert_eq!(
+        fs::symlink_metadata(&empty_dir).unwrap().mode() & 0o777,
+        0o000
+    );
+
+    // Already-0000 empty dir still verifies cleanly and stays 0000.
+    seal_and_verify_empty(&empty_dir).unwrap();
+    assert_eq!(
+        fs::symlink_metadata(&empty_dir).unwrap().mode() & 0o777,
+        0o000
+    );
+
+    // Non-empty dir seals to 0000 (preventing further writes) and reports plaintext files.
+    let err = seal_and_verify_empty(&occupied_dir).unwrap_err();
+    assert!(err.contains("Plaintext files remain"), "{err}");
+    assert_eq!(
+        fs::symlink_metadata(&occupied_dir).unwrap().mode() & 0o777,
+        0o000
+    );
+
+    // Symlink is refused.
+    assert!(seal_and_verify_empty(&link_path).is_err());
+
+    // Restore perms before cleanup.
+    guard(&empty_dir, false).unwrap();
+    guard(&occupied_dir, false).unwrap();
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_remove_encryption_detects_corrupt_gocryptfs_block_and_skips_on_confirm() {
+    let home = std::env::temp_dir().join(format!("bc-live-eio-{}", unique()));
+    fs::create_dir_all(&home).unwrap();
+    let p = AppPaths::from_home(home.clone());
+    let src =
+        PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share/sauron/bin/gocryptfs");
+    fs::create_dir_all(p.data_dir.join("bin")).unwrap();
+    fs::copy(&src, p.data_dir.join("bin/gocryptfs")).unwrap();
+
+    let folder = p.home_dir.join(".config/BraveSoftware/Brave-Browser");
+    fs::create_dir_all(folder.join("Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb"))
+        .unwrap();
+    fs::write(folder.join("Default/Bookmarks"), b"my-bookmarks-ok").unwrap();
+    // Give the disposable LevelDB log a distinct size so we can flip a byte in
+    // its encrypted backing file inside `cipher/`.
+    let marker_len = 8192usize;
+    fs::write(
+        folder.join("Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log"),
+        vec![0x5au8; marker_len],
+    )
+    .unwrap();
+
+    private_tree(&p).unwrap();
+    lock(&p, std::slice::from_ref(&folder), "test-pass", true).unwrap();
+    let root = store(&p, &folder);
+
+    // Corrupt a ciphertext block in the backing encrypted file for 000016.log.
+    let mut stack = vec![root.join("cipher")];
+    let mut corrupted = false;
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let ep = entry.path();
+            let name = entry.file_name();
+            if name == "gocryptfs.conf" || name == "gocryptfs.diriv" {
+                continue;
+            }
+            if ep.is_dir() {
+                stack.push(ep);
+            } else if ep.is_file() && fs::metadata(&ep).unwrap().len() > 4096 {
+                let mut bytes = fs::read(&ep).unwrap();
+                let last = bytes.len() - 1;
+                bytes[last] ^= 0xff;
+                fs::write(&ep, &bytes).unwrap();
+                corrupted = true;
+            }
+        }
+    }
+    assert!(corrupted, "failed to locate ciphertext file to corrupt");
+
+    // Also simulate a cross-workstation st_dev change in mount-id.
+    let cur = identity(&folder).unwrap();
+    let (_, ino) = cur.split_once(':').unwrap();
+    fs::write(root.join("mount-id"), format!("777777:{ino}")).unwrap();
+
+    // Step 1: strict Remove encryption fails with structured DamagedFiles and
+    // real unlocked path (never exposing the internal `view/` directory).
+    let err =
+        crate::vault::remove_items_with_skip(&p, std::slice::from_ref(&folder), "test-pass", &[])
+            .unwrap_err();
+    let damaged = err.damaged.unwrap_or_else(|| {
+        panic!(
+            "expected structured DamagedFiles error, got: {}",
+            err.message
+        )
+    });
+    assert_eq!(damaged.folder, folder);
+    assert_eq!(
+        damaged.files,
+        vec!["Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log".to_string()]
+    );
+    assert!(
+        err.message.contains("Brave-Browser/Default/IndexedDB"),
+        "{}",
+        err.message
+    );
+    assert!(!err.message.contains("/view/"), "{}", err.message);
+    assert!(root.exists(), "encrypted store must stay intact on refusal");
+
+    // Step 2: retrying with the confirmed damaged file list succeeds, restores
+    // every healthy file, verifies by checksum, and deletes encrypted storage.
+    let msg = crate::vault::remove_items_with_skip(
+        &p,
+        std::slice::from_ref(&folder),
+        "test-pass",
+        &[(damaged.folder, damaged.files)],
+    )
+    .unwrap();
+    assert!(msg.contains("Skipped 1 damaged unreadable file"), "{msg}");
+    assert_eq!(
+        fs::read(folder.join("Default/Bookmarks")).unwrap(),
+        b"my-bookmarks-ok"
+    );
+    assert!(!folder
+        .join("Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log")
+        .exists());
+    assert!(!root.exists());
+
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_remove_all_handles_corrupt_diriv_non_ascii_and_backslash_siblings() {
+    let home = std::env::temp_dir().join(format!("bc-live-all-{}", unique()));
+    fs::create_dir_all(&home).unwrap();
+    let p = AppPaths::from_home(home.clone());
+    let src =
+        PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share/sauron/bin/gocryptfs");
+    fs::create_dir_all(p.data_dir.join("bin")).unwrap();
+    fs::copy(&src, p.data_dir.join("bin/gocryptfs")).unwrap();
+
+    let folder = p.home_dir.join("VaultFolder");
+    fs::create_dir_all(folder.join("Default")).unwrap();
+    fs::create_dir_all(folder.join("BadDir")).unwrap();
+    fs::write(folder.join("Default/Bookmarks"), b"healthy-bookmarks").unwrap();
+    // Corruptible files have distinct sizes (> 8 KiB) so we can locate their
+    // ciphertext files reliably, while healthy siblings are tiny.
+    fs::write(
+        folder.join("Default/café résumé [1].log"),
+        vec![0x33u8; 12288],
+    )
+    .unwrap();
+    fs::write(folder.join("notes\\draft.log"), vec![0x44u8; 16384]).unwrap();
+    fs::write(folder.join("notes\\\\draft.log"), b"healthy-double-slash").unwrap();
+    fs::write(folder.join("BadDir/inside.txt"), b"inside-bad-dir").unwrap();
+
+    private_tree(&p).unwrap();
+    lock(&p, std::slice::from_ref(&folder), "test-pass", true).unwrap();
+    let root = store(&p, &folder);
+
+    // 1. Corrupt ciphertext blocks for the two large files (`café résumé [1].log` and `notes\draft.log`).
+    // 2. Corrupt `gocryptfs.diriv` inside the subdirectory that holds `BadDir/inside.txt`
+    //    (the dir with only 1 small file, distinct from `Default` which has 2 files).
+    let mut corrupted_files = 0usize;
+    let mut corrupted_diriv = false;
+    let mut stack = vec![root.join("cipher")];
+    while let Some(dir) = stack.pop() {
+        let entries: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+        let non_meta: Vec<_> = entries
+            .iter()
+            .filter(|e| e.file_name() != "gocryptfs.conf" && e.file_name() != "gocryptfs.diriv")
+            .collect();
+        if dir != root.join("cipher")
+            && non_meta.len() == 1
+            && non_meta[0].path().is_file()
+            && fs::metadata(non_meta[0].path()).unwrap().len() < 1024
+        {
+            let diriv = dir.join("gocryptfs.diriv");
+            fs::set_permissions(&diriv, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::write(&diriv, b"short").unwrap();
+            corrupted_diriv = true;
+            continue;
+        }
+        for entry in non_meta {
+            let ep = entry.path();
+            if ep.is_dir() {
+                stack.push(ep);
+            } else if ep.is_file() && fs::metadata(&ep).unwrap().len() > 8192 {
+                let mut bytes = fs::read(&ep).unwrap();
+                let last = bytes.len() - 1;
+                bytes[last] ^= 0xff;
+                fs::write(&ep, &bytes).unwrap();
+                corrupted_files += 1;
+            }
+        }
+    }
+    assert_eq!(corrupted_files, 2, "expected 2 corrupted ciphertext files");
+    assert!(
+        corrupted_diriv,
+        "expected to corrupt BadDir/gocryptfs.diriv"
+    );
+
+    // Step 1: `remove_all_with_skip` surfaces all 3 damaged entries cleanly with
+    // ungarbled UTF-8 (no `#303` octal escapes) and without aborting in space check.
+    let err = crate::vault::remove_all_with_skip(&p, "test-pass", &[]).unwrap_err();
+    let damaged = err.damaged.unwrap_or_else(|| {
+        panic!("expected structured DamagedFiles, got: {}", err.message);
+    });
+    assert_eq!(damaged.folder, folder);
+    assert_eq!(
+        damaged.files,
+        vec![
+            "BadDir".to_string(),
+            "Default/café résumé [1].log".to_string(),
+            "notes\\draft.log".to_string(),
+        ]
+    );
+    assert!(!err.message.contains("#303"), "{}", err.message);
+
+    // Step 2: Confirming the skip restores every healthy file — crucially
+    // including `notes\\draft.log` (two backslashes) — while omitting the 3 damaged paths.
+    let msg =
+        crate::vault::remove_all_with_skip(&p, "test-pass", &[(damaged.folder, damaged.files)])
+            .unwrap();
+    assert!(msg.contains("Skipped 3 damaged unreadable files"), "{msg}");
+    assert_eq!(
+        fs::read(folder.join("Default/Bookmarks")).unwrap(),
+        b"healthy-bookmarks"
+    );
+    assert_eq!(
+        fs::read(folder.join("notes\\\\draft.log")).unwrap(),
+        b"healthy-double-slash"
+    );
+    assert!(!folder.join("notes\\draft.log").exists());
+    assert!(!folder.join("Default/café résumé [1].log").exists());
+    assert!(!folder.join("BadDir").exists());
     assert!(!root.exists());
 
     fs::remove_dir_all(&home).unwrap();

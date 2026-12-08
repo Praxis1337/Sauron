@@ -17,7 +17,7 @@ impl App {
     /// the choice of browsers, the space check, the password, the work and
     /// the result.
     pub(super) fn browser_setup(&self, k: Colors, step: Guide) -> El<'_> {
-        let title = |s: &str| strong(s, 17, k.text);
+        let title = |s: &str| strong(s, 15, k.text);
         let para = |s: &str| label(s, 12, k.secondary);
         let current = match step {
             Guide::Vault | Guide::Browsers => 0,

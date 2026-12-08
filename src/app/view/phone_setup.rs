@@ -22,8 +22,8 @@ impl App {
             .height(26)
             .align_x(iced::alignment::Horizontal::Center)
             .align_y(iced::alignment::Vertical::Center)
-            .style(fill(k.tint(k.accent), 7.));
-        let mut head = row![badge, strong(title_text, 16, k.text), fill_w()]
+            .style(fill(k.tint(k.accent), 8.));
+        let mut head = row![badge, strong(title_text, 15, k.text), fill_w()]
             .spacing(8)
             .align_y(Alignment::Center);
         if let Some(idx) = step_index {

@@ -228,7 +228,7 @@ impl App {
         )
     }
     /// Time left in the 3-minute in-memory password grace window, if active.
-    pub(super) fn pass_grace_remaining(&self) -> Option<Duration> {
+    pub(in crate::app) fn pass_grace_remaining(&self) -> Option<Duration> {
         let (_, at) = self.pass_grace.as_ref()?;
         super::PASS_GRACE.checked_sub(at.elapsed())
     }
@@ -712,6 +712,14 @@ impl App {
             return false;
         }
         let quick = self.tab_changed.elapsed() < Duration::from_millis(280)
+            || self.palette.as_ref().is_some_and(|p| {
+                p.at.elapsed() < Duration::from_millis(280)
+                    || p.moved_at.elapsed().as_secs_f32() < super::update::palette::MOVE_SECS
+            })
+            || self
+                .palette_closing
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed().as_secs_f32() < super::update::palette::CLOSE_SECS)
             || self.section_changed.elapsed() < Duration::from_millis(280)
             || self
                 .flipped
@@ -729,7 +737,7 @@ impl App {
             // timeline sliding between Session and Full day.
             || self.logtime.week_changed_at.elapsed() < Duration::from_millis(320)
             || self.logtime.view_changed_at.elapsed() < Duration::from_millis(360)
-            || self.side_motion.busy()
+            || self.side.busy()
             || self
                 .flash
                 .as_ref()
@@ -740,7 +748,7 @@ impl App {
                 .is_some_and(|f| f.born.elapsed() < Duration::from_millis(400));
         quick
             || (self.tab == Tab::Home && self.home_animating())
-            || (self.tab == Tab::Focus && self.focus_animating())
+            || ((self.tab == Tab::Focus || self.tab == Tab::Notes) && self.focus_animating())
             || self.welcome.is_some()
             || self.busy
             || self.update_busy
@@ -798,12 +806,15 @@ impl App {
         self.again.zeroize();
         self.error.clear();
         self.opened = Instant::now();
+        self.palette = None;
+        self.palette_closing = None;
         self.phone = None;
         self.halo = None;
         self.log_confirm_clear = false;
         self.no_backup_asked = false;
         self.erase_confirm.clear();
         self.close_pids.clear();
+        self.remove_damaged = None;
         self.discord_copied_at = None;
         // Another sheet over an item's unlock: it's no longer that item's.
         if !self.unlock_item_starting {
@@ -929,6 +940,7 @@ impl App {
     pub(super) fn next(&mut self) {
         self.unlock_only = None;
         self.close_pids.clear();
+        self.remove_damaged = None;
         self.current_password.zeroize();
         self.pass.zeroize();
         self.again.zeroize();
@@ -958,14 +970,8 @@ impl App {
         self.tab = Tab::Vault;
         if self.legacy_vault {
             self.open(Modal::Pass(Mode::Decrypt));
-        } else if self.c.encrypt_dirs.is_empty()
-            || self
-                .c
-                .encrypt_dirs
-                .iter()
-                .any(|d| !vault::managed(&self.p, d))
-        {
-            self.open(Modal::Pass(Mode::Encrypt));
+        } else if self.vault_setup_needed() {
+            self.open_guide(None);
         } else {
             self.notice = "Your encrypted directories are already set up.".into();
         }
@@ -1047,6 +1053,7 @@ impl App {
             self.save();
         }
         self.focus_flush_now();
+        sauron::vault::flush_open_mounts(&self.p);
         if let Some(h) = &self.logtime.shutdown {
             h.flush_checkpoint();
         }

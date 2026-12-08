@@ -56,6 +56,9 @@ pub struct Activity {
     /// Set when this is probably normal (the desktop's own console, the
     /// login screen): still reported, marked as a possible false positive.
     pub maybe_normal: Option<&'static str>,
+    /// Accounts owning the processes it runs under, nearest first, each
+    /// once: `root` running `sudo` from bocal's shell has `["bocal"]`.
+    pub parents: Vec<String>,
 }
 
 impl Activity {
@@ -223,8 +226,22 @@ const DISPLAY_MANAGERS: &[&str] = &["lightdm", "gdm", "gdm3", "Debian-gdm", "sdd
 /// Process names of the OpenSSH server / per-session worker.
 const SSH_DAEMONS: &[&str] = &["sshd", "sshd-session"];
 
-fn is_ssh_descendant(pid: u32, tree: &HashMap<u32, (u32, bool)>) -> bool {
-    let Some(&(mut cur, is_own_sshd)) = tree.get(&pid) else {
+/// One process in the tree: its parent, whether it is `sshd`, and its owner
+/// when known.
+#[derive(Clone, Copy)]
+struct Node {
+    ppid: u32,
+    sshd: bool,
+    uid: Option<u32>,
+}
+
+fn is_ssh_descendant(pid: u32, tree: &HashMap<u32, Node>) -> bool {
+    let Some(&Node {
+        ppid: mut cur,
+        sshd: is_own_sshd,
+        ..
+    }) = tree.get(&pid)
+    else {
         return false;
     };
     // Skip sshd / sshd-session workers themselves; report the commands they run.
@@ -235,7 +252,12 @@ fn is_ssh_descendant(pid: u32, tree: &HashMap<u32, (u32, bool)>) -> bool {
         if cur <= 1 {
             return false;
         }
-        let Some(&(ppid, is_parent_sshd)) = tree.get(&cur) else {
+        let Some(&Node {
+            ppid,
+            sshd: is_parent_sshd,
+            ..
+        }) = tree.get(&cur)
+        else {
             return false;
         };
         if is_parent_sshd {
@@ -249,12 +271,34 @@ fn is_ssh_descendant(pid: u32, tree: &HashMap<u32, (u32, bool)>) -> bool {
     false
 }
 
-/// Cached benign process identity `(starttime, ppid, comm)` so unchanged
+/// Owners of `pid`'s parent processes, nearest first, each once.
+fn parent_uids(pid: u32, tree: &HashMap<u32, Node>) -> Vec<u32> {
+    let mut uids = Vec::new();
+    let mut cur = tree.get(&pid).map_or(0, |n| n.ppid);
+    for _ in 0..64 {
+        if cur <= 1 {
+            break;
+        }
+        let Some(node) = tree.get(&cur) else { break };
+        if let Some(uid) = node.uid {
+            if !uids.contains(&uid) {
+                uids.push(uid);
+            }
+        }
+        if node.ppid == cur {
+            break;
+        }
+        cur = node.ppid;
+    }
+    uids
+}
+
+/// Cached benign process identity `(starttime, ppid, comm, uid)` so unchanged
 /// long-lived daemons and kernel threads don't re-read `/proc/<pid>/cmdline`
 /// on every 250 ms poll.
 #[derive(Default)]
 struct ScanCache {
-    benign: HashMap<u32, (u64, u32, String)>,
+    benign: HashMap<u32, (u64, u32, String, u32)>,
 }
 
 pub fn scan(proc: &Path, own_uid: u32, names: &mut Names) -> Vec<Activity> {
@@ -277,7 +321,7 @@ fn scan_with_cache(
     }
 
     let mut entries = Vec::new();
-    let mut tree: HashMap<u32, (u32, bool)> = HashMap::new();
+    let mut tree: HashMap<u32, Node> = HashMap::new();
     let mut alive: HashSet<u32> = HashSet::new();
     // Consoles a desktop runs on, from wherever its display server runs.
     let mut desktops = HashSet::new();
@@ -320,7 +364,14 @@ fn scan_with_cache(
             .and_then(|(_, rest)| rest.rsplit_once(')'))
             .map_or("", |(name, _)| name);
         let is_sshd = SSH_DAEMONS.contains(&name);
-        tree.insert(pid, (ppid, is_sshd));
+        tree.insert(
+            pid,
+            Node {
+                ppid,
+                sshd: is_sshd,
+                uid: None,
+            },
+        );
 
         if tty_nr != 0 && DISPLAY_SERVERS.contains(&name) {
             let tty = tty_name(tty_nr);
@@ -335,8 +386,11 @@ fn scan_with_cache(
         }
         // Unchanged benign daemon with no TTY: skip metadata + cmdline reads.
         if tty_nr == 0 {
-            if let Some((c_start, c_ppid, c_name)) = cache.benign.get(&pid) {
+            if let Some((c_start, c_ppid, c_name, c_uid)) = cache.benign.get(&pid) {
                 if *c_start == starttime && *c_ppid == ppid && c_name == name {
+                    if let Some(node) = tree.get_mut(&pid) {
+                        node.uid = Some(*c_uid);
+                    }
                     continue;
                 }
             }
@@ -345,11 +399,14 @@ fn scan_with_cache(
         let Ok(meta) = fs::metadata(&dir) else {
             continue;
         };
+        if let Some(node) = tree.get_mut(&pid) {
+            node.uid = Some(meta.uid());
+        }
         if meta.uid() == own_uid {
             if tty_nr == 0 {
                 cache
                     .benign
-                    .insert(pid, (starttime, ppid, name.to_string()));
+                    .insert(pid, (starttime, ppid, name.to_string(), own_uid));
             }
             continue;
         }
@@ -400,9 +457,10 @@ fn scan_with_cache(
                 // Benign non-TTY background process: cache so we skip re-reading
                 // its cmdline on subsequent 250 ms ticks unless its identity changes.
                 if entry.tty == "?" {
-                    cache
-                        .benign
-                        .insert(entry.pid, (entry.starttime, entry.ppid, entry.name));
+                    cache.benign.insert(
+                        entry.pid,
+                        (entry.starttime, entry.ppid, entry.name, entry.uid),
+                    );
                 }
                 continue;
             };
@@ -412,6 +470,10 @@ fn scan_with_cache(
         } else {
             command
         };
+        let parents = parent_uids(entry.pid, &tree)
+            .into_iter()
+            .map(|uid| names.get(uid))
+            .collect();
         found.push(Activity {
             user: names.get(entry.uid),
             uid: entry.uid,
@@ -420,6 +482,7 @@ fn scan_with_cache(
             command,
             reason,
             maybe_normal: login_screen.then_some(LOGIN_SCREEN),
+            parents,
         });
     }
     cache.benign.retain(|pid, _| alive.contains(pid));
@@ -527,6 +590,7 @@ mod tests {
             command: format!("bash -c echo {hash}"),
             reason: Reason::Terminal,
             maybe_normal: None,
+            parents: Vec::new(),
         };
         let summary = activity.summary();
         assert!(summary.contains("bocal is active on terminal pts/0"));
@@ -621,6 +685,48 @@ mod tests {
         assert_eq!(other[0].command, "bash -c whoami");
         assert!(other[0].record().contains("SSH command"));
         assert!(other[0].record().contains("cmd='bash -c whoami'"));
+        fs::remove_dir_all(&proc).unwrap();
+    }
+
+    #[test]
+    fn names_the_accounts_a_process_runs_under() {
+        let proc = std::env::temp_dir().join(format!("bc-foreign-up-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&proc);
+        let make = |pid: u32, ppid: u32, comm: &str| {
+            let dir = proc.join(pid.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("stat"),
+                format!("{pid} ({comm}) S {ppid} 1 1 {} 0", 136 << 8),
+            )
+            .unwrap();
+            fs::write(dir.join("cmdline"), comm).unwrap();
+        };
+        make(300, 1, "bash");
+        make(301, 300, "sudo");
+        make(302, 301, "journalctl");
+        let tree: HashMap<u32, Node> = [(300, 1, 1500), (301, 300, 0), (302, 301, 0)]
+            .into_iter()
+            .map(|(pid, ppid, uid)| {
+                (
+                    pid,
+                    Node {
+                        ppid,
+                        sshd: false,
+                        uid: Some(uid),
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(parent_uids(302, &tree), [0, 1500]);
+        assert_eq!(parent_uids(300, &tree), Vec::<u32>::new());
+        // Scanning the files works the same way (all owned by this test's
+        // account, so every one is someone else's when seen as `me + 1`).
+        let me = unsafe { libc::getuid() };
+        let mut names = Names::default();
+        let found = scan(&proc, me + 1, &mut names);
+        let sudo = found.iter().find(|a| a.pid == 302).unwrap();
+        assert_eq!(sudo.parents, [names.get(me)]);
         fs::remove_dir_all(&proc).unwrap();
     }
 }

@@ -1,6 +1,7 @@
 mod appicon;
 mod banner;
 mod focus;
+mod focus_graph;
 mod glass;
 mod halo;
 mod helpers;
@@ -234,7 +235,11 @@ pub struct App {
     side_query: String,
     side_search_open: bool,
     side_hover: Option<Tab>,
-    side_motion: update::sidebar::SideMotion,
+    side: update::sidebar::SideState,
+    /// The quick switcher or command palette, while open.
+    palette: Option<update::palette::Palette>,
+    /// The palette just closed, fading out; it takes no input.
+    palette_closing: Option<(update::palette::Palette, Instant)>,
     window_size: Size,
     /// When UX state (`Config::ui`, e.g. window size) was last modified and awaits debounced save.
     ui_dirty_at: Option<Instant>,
@@ -299,6 +304,9 @@ pub struct App {
     guide_folders: Vec<PathBuf>,
     /// Protected items selected in the selective encryption-removal picker.
     remove_picked: BTreeSet<VaultPick>,
+    /// Unreadable encrypted files that blocked Remove encryption, shown in the
+    /// modal so the user can inspect their real paths or confirm skipping them.
+    remove_damaged: Option<vault::DamagedFiles>,
     /// Cluster LAN Share state (discovery, PIN, staged files, transfers).
     share: update::share::ShareState,
     /// Session active-time ("Log time") state and calibration notes.
@@ -462,7 +470,9 @@ impl App {
             side_query: String::new(),
             side_search_open: false,
             side_hover: None,
-            side_motion: Default::default(),
+            side: update::sidebar::SideState::new(),
+            palette: None,
+            palette_closing: None,
             window_size: Size::new(win_w, win_h),
             ui_dirty_at: None,
             home: Default::default(),
@@ -493,6 +503,7 @@ impl App {
             guide_notes: Vec::new(),
             guide_folders: Vec::new(),
             remove_picked: BTreeSet::new(),
+            remove_damaged: None,
             share,
             logtime,
             eyes,

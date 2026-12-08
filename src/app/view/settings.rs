@@ -528,7 +528,7 @@ impl App {
                         13,
                         k.text
                     ),
-                    container(strong(tag, 9, tag_color))
+                    container(strong(tag, 10, tag_color))
                         .padding([1, 7])
                         .style(boxed(
                             alpha(tag_color, 0.12),
@@ -683,6 +683,27 @@ impl App {
                 ),
                 setting(
                     k,
+                    "GNOME dock & startup",
+                    Some(if released {
+                        "Pin Sauron to GNOME's favourites bar, refresh its app-list entry, and turn on Start at login.".into()
+                    } else {
+                        "Released builds only.".into()
+                    }),
+                    if released {
+                        btn(
+                            k,
+                            Btn::Push,
+                            Some(Icon::Desktop),
+                            "Pin & enable",
+                            Some(Msg::PinFavoriteAndStartup),
+                        )
+                        .into()
+                    } else {
+                        Space::new().width(0).into()
+                    },
+                ),
+                setting(
+                    k,
                     "Turn off Sauron",
                     Some("Closing the window keeps Sauron running. Turning it off stops monitoring, Log time and Share until you open it again.".into()),
                     btn(
@@ -756,8 +777,11 @@ impl App {
                 Switch::Processes,
             ),
         ];
-        // Sections: 0 General, 1 Protection, 2 Encryption, 3 Share.
+        // Sections: 0 General, 1 Protection, 2 Encryption, 3 Share,
+        // 4 Focus and Notes, 5 Keyboard.
         let (name, groups): (&str, Vec<(&str, Vec<El>)>) = match self.settings_section {
+            4 => ("Focus and Notes", self.focus_settings(k)),
+            5 => ("Keyboard", self.keyboard_settings(k)),
             2 => {
                 let mut rows = encryption.into_iter();
                 let mut take = |n: usize| (&mut rows).take(n).collect::<Vec<El>>();
@@ -840,7 +864,7 @@ impl App {
                 let mut rows = general.into_iter();
                 let look = (&mut rows).take(2).collect();
                 let updates: Vec<El> = (&mut rows).take(2).collect();
-                let running = (&mut rows).take(2).collect();
+                let running = (&mut rows).take(3).collect();
                 let help = rows.collect();
                 let stack_thanks = self.stack(110.);
                 let maintainer = |handle: Option<image::Handle>,
@@ -978,6 +1002,127 @@ impl App {
         page.into()
     }
 
+    /// Settings › Focus and Notes: the timer's lengths and where notes live.
+    fn focus_settings(&self, k: Colors) -> Vec<(&'static str, Vec<El<'_>>)> {
+        use crate::app::update::focus::FocusMsg;
+        let sprint = self.c.focus_sprint_min;
+        let presets = crate::app::focus::SPRINT_PRESETS;
+        let lengths = segmented(
+            k,
+            vec![
+                (
+                    "25",
+                    Msg::Flow(FocusMsg::Sprint(presets[0])),
+                    sprint == presets[0],
+                ),
+                (
+                    "45",
+                    Msg::Flow(FocusMsg::Sprint(presets[1])),
+                    sprint == presets[1],
+                ),
+                (
+                    "60",
+                    Msg::Flow(FocusMsg::Sprint(presets[2])),
+                    sprint == presets[2],
+                ),
+                (
+                    "90",
+                    Msg::Flow(FocusMsg::Sprint(presets[3])),
+                    sprint == presets[3],
+                ),
+            ],
+            None,
+            Some(200.),
+        );
+        let fo = &self.focus;
+        let folder = fo.dir.display().to_string();
+        let trash = match fo.trash.len() {
+            0 => "Empty".to_string(),
+            1 => "1 note".to_string(),
+            n => format!("{n} notes"),
+        };
+        vec![
+            (
+                "Timer",
+                vec![
+                    setting(
+                        k,
+                        "Sprint length",
+                        Some(format!(
+                            "Minutes in one sprint{}.",
+                            if presets.contains(&sprint) {
+                                String::new()
+                            } else {
+                                format!(" (now {sprint}, set on the Focus page)")
+                            }
+                        )),
+                        lengths,
+                    ),
+                    setting(
+                        k,
+                        "Pomodoro",
+                        Some("Work and break, changed on the Focus page's Timer tab.".into()),
+                        label(
+                            format!(
+                                "{} / {} min",
+                                self.c.focus_pomo_work_min, self.c.focus_pomo_break_min
+                            ),
+                            12,
+                            k.secondary,
+                        )
+                        .into(),
+                    ),
+                ],
+            ),
+            (
+                "Notes",
+                vec![
+                    setting(
+                        k,
+                        "Notes folder",
+                        Some(folder),
+                        label("Markdown, opens in Obsidian", 12, k.secondary).into(),
+                    ),
+                    setting(
+                        k,
+                        "Trash",
+                        Some(
+                            "Deleted notes wait in the folder's .trash until you empty it.".into(),
+                        ),
+                        label(trash, 12, k.secondary).into(),
+                    ),
+                ],
+            ),
+        ]
+    }
+
+    /// Settings › Keyboard: every shortcut, in one list.
+    fn keyboard_settings(&self, k: Colors) -> Vec<(&'static str, Vec<El<'_>>)> {
+        let key = |keys: &'static str| -> El<'_> { super::widgets::keycap(k, keys) };
+        let row_of = |what: &str, keys: &'static str| setting(k, what, None, key(keys));
+        vec![
+            (
+                "Everywhere",
+                vec![
+                    row_of("Search pages, commands and notes", "Ctrl P"),
+                    row_of("Go to page 1 to 9", "Ctrl 1–9"),
+                    row_of("Back and forward", "Alt ← →"),
+                    row_of("These shortcuts", "Ctrl /"),
+                    row_of("Close a sheet or menu", "Esc"),
+                ],
+            ),
+            (
+                "Notes",
+                vec![
+                    row_of("New note", "Ctrl N"),
+                    row_of("New folder", "Ctrl Shift N"),
+                    row_of("Edit and Read", "Ctrl E"),
+                    row_of("Rename the open note", "F2"),
+                ],
+            ),
+        ]
+    }
+
     /// Settings row for encrypting received Cluster Share files using Vault
     /// (`gocryptfs`). Only rendered when Vault is turned on.
     fn share_vault_setting_row(&self, k: Colors) -> El<'_> {
@@ -1035,6 +1180,8 @@ impl App {
             (Icon::Shield, "Protection"),
             (Icon::Lock, "Encryption"),
             (Icon::Download, "Share"),
+            (Icon::Target, "Focus and Notes"),
+            (Icon::Keyboard, "Keyboard"),
         ]
         .into_iter()
         .enumerate()
@@ -1070,9 +1217,16 @@ impl App {
         if self.settings_tabs() {
             // Narrow: the sections become tabs across the top.
             let mut tabs = Row::new().spacing(2);
-            for (i, name) in ["General", "Protection", "Encryption", "Share"]
-                .into_iter()
-                .enumerate()
+            for (i, name) in [
+                "General",
+                "Protection",
+                "Encryption",
+                "Share",
+                "Focus",
+                "Keys",
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let on = self.settings_section == i;
                 tabs = tabs.push(

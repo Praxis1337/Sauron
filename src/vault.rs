@@ -33,7 +33,7 @@ mod space;
 pub use overlay::{
     change_password, clear_locked_folder, delete_backup, heal_missing, in_use, in_use_in,
     lock_folder, managed, occupied_entries, occupied_path, removal_paths, remove_encryption,
-    retained_backup, unlocked_dirs, OCCUPIED, STILL_OPEN,
+    retained_backup, unlocked_dirs, DamagedFiles, RemoveError, OCCUPIED, STILL_OPEN,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -49,6 +49,154 @@ pub struct VaultOutcome {
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+/// System and desktop directories inside `$HOME` that must never be encrypted
+/// because locking them breaks Sauron, GNOME app launchers, or session services.
+const RESERVED_HOME_DIRS: &[(&str, &str)] = &[
+    (".local/bin", "user binaries and installed tools"),
+    (".local/share/applications", "GNOME desktop app launchers"),
+    (".local/share/icons", "desktop and application icons"),
+    (
+        ".local/share/gnome-shell",
+        "GNOME Shell extensions and state",
+    ),
+    (
+        ".local/share/keyrings",
+        "the GNOME Keyring (used for Face ID and passwords)",
+    ),
+    (".config/autostart", "login autostart apps"),
+    (".config/dconf", "desktop settings"),
+    (".config/systemd", "user background services"),
+    (".dbus", "desktop session bus files"),
+    (".cache", "system and application caches"),
+    (".config/beaucold", "legacy Sauron configuration"),
+    (".local/share/beaucold", "legacy Sauron data"),
+    (".local/share/beaucold-face", "legacy Sauron Face ID data"),
+    (".config/screenguard", "legacy Sauron configuration"),
+    (".local/share/screenguard", "legacy Sauron data"),
+    (
+        ".local/share/screenguard-face",
+        "legacy Sauron Face ID data",
+    ),
+];
+
+/// Folders inside `$HOME` that commonly hold apps, launchers, or dev toolchains
+/// and should trigger a warning before being added to the Vault.
+const RISKY_APP_DIRS: &[&str] = &[
+    "Applications",
+    "bin",
+    "Desktop",
+    ".local/share/flatpak",
+    ".cargo",
+    ".rustup",
+    ".nvm",
+    ".pyenv",
+    ".npm",
+];
+
+fn unescape_mountinfo(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            let oct = &raw[i + 1..i + 4];
+            if let Ok(val) = u8::from_str_radix(oct, 8) {
+                out.push(val as char);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
+/// Returns the first active mount point inside `home` that overlaps `path`
+/// (equal to, inside, or a child of `path`).
+pub(crate) fn overlaps_active_mount(home: &Path, path: &Path, mountinfo: &str) -> Option<PathBuf> {
+    for line in mountinfo.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(target_raw) = fields.nth(4) else {
+            continue;
+        };
+        let target = PathBuf::from(unescape_mountinfo(target_raw));
+        // Ignore mounts outside `$HOME` (such as `/` or `$HOME` itself on NFS).
+        if !target.starts_with(home) || target == home {
+            continue;
+        }
+        if path.starts_with(&target) || target.starts_with(path) {
+            return Some(target);
+        }
+    }
+    None
+}
+
+/// Inspects a validated folder and returns user-facing warnings if encrypting
+/// it could hide apps from GNOME or break CLI/system tools while locked.
+pub fn path_warnings(p: &AppPaths, path: &Path) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let Ok(rel) = path.strip_prefix(&p.home_dir) else {
+        return warnings;
+    };
+    let rel_str = rel.to_string_lossy();
+
+    // Known browser profiles managed by Sauron don't need generic dotfile warnings.
+    if crate::browsers::for_profile(&p.home_dir, path).is_some() {
+        return warnings;
+    }
+
+    let is_known_app_dir = RISKY_APP_DIRS.iter().any(|&dir| {
+        let candidate = Path::new(dir);
+        rel.starts_with(candidate) || candidate.starts_with(rel)
+    });
+    let has_launchers = is_known_app_dir || contains_app_launchers(path);
+    if has_launchers {
+        warnings.push(
+            "This folder contains apps or desktop shortcuts. While locked, those apps may disappear from GNOME or stop launching until you unlock it."
+                .into(),
+        );
+    }
+
+    let is_hidden = rel_str.starts_with('.');
+    if is_hidden && !is_known_app_dir {
+        warnings.push(
+            "This is a hidden configuration folder. Tools or apps that read from it (such as ssh, git, or gpg) will fail while it is locked."
+                .into(),
+        );
+    }
+
+    warnings
+}
+
+/// Quick bounded scan (up to 2 directory levels, 256 entries) for `.desktop`
+/// launchers or `.AppImage` bundles.
+fn contains_app_launchers(root: &Path) -> bool {
+    let mut stack: Vec<(PathBuf, u8)> = vec![(root.to_path_buf(), 0)];
+    let mut seen = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > 256 {
+                return false;
+            }
+            let path = entry.path();
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                if ext.eq_ignore_ascii_case("desktop") || ext.eq_ignore_ascii_case("appimage") {
+                    return true;
+                }
+            }
+            if depth < 2 && entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    false
 }
 
 /// With `exists` false, trailing folders may be missing (a deleted protected folder,
@@ -96,9 +244,31 @@ fn validate(p: &AppPaths, path: &Path, exists: bool) -> Result<PathBuf> {
             _ => return Err(format!("Not a folder: {}", base.display())),
         }
     }
-    for reserved in [&p.config_dir, &p.data_dir, &p.face_dir] {
+    for reserved in [&p.config_dir, &p.data_dir, &p.vault_dir, &p.face_dir] {
         if base.starts_with(reserved) || reserved.starts_with(&base) {
             return Err("Sauron storage and its parent directories are reserved.".into());
+        }
+    }
+    for (rel_reserved, why) in RESERVED_HOME_DIRS {
+        let reserved = p.home_dir.join(rel_reserved);
+        if base.starts_with(&reserved) || reserved.starts_with(&base) {
+            return Err(format!(
+                "Cannot encrypt {}: this folder holds {why}.",
+                base.display()
+            ));
+        }
+    }
+    #[cfg(not(test))]
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            if exe_dir.starts_with(&p.home_dir)
+                && exe_dir != p.home_dir
+                && (base.starts_with(exe_dir) || exe_dir.starts_with(&base))
+            {
+                return Err(
+                    "Cannot encrypt the folder containing the running Sauron application.".into(),
+                );
+            }
         }
     }
     Ok(base)
@@ -142,6 +312,15 @@ pub fn add_path(p: &AppPaths, input: &str, others: &[PathBuf]) -> Result<PathBuf
     }
     let raw = trimmed;
     let normalized = validate(p, &raw, true)?;
+    if let Ok(mountinfo) = fs::read_to_string("/proc/self/mountinfo") {
+        if let Some(mount) = overlaps_active_mount(&p.home_dir, &normalized, &mountinfo) {
+            return Err(format!(
+                "Cannot encrypt {}: overlaps active mount {}.",
+                normalized.display(),
+                mount.display()
+            ));
+        }
+    }
     if others
         .iter()
         .any(|x| normalized.starts_with(x) || x.starts_with(&normalized))
@@ -617,6 +796,18 @@ fn audit_best_effort(
 /// their encrypted storage; every other encrypted folder stays as it is
 /// (open ones stay open, locked ones stay locked).
 pub fn remove_items(p: &AppPaths, dirs: &[PathBuf], pass: &str) -> Result<String> {
+    remove_items_with_skip(p, dirs, pass, &[]).map_err(|e| e.message)
+}
+
+/// Like [`remove_items`], optionally skipping caller-confirmed unreadable
+/// (`EIO`) files for specific folders and returning structured [`RemoveError`]
+/// details when a damaged file blocks removal.
+pub fn remove_items_with_skip(
+    p: &AppPaths,
+    dirs: &[PathBuf],
+    pass: &str,
+    skip_damaged: &[(PathBuf, Vec<String>)],
+) -> std::result::Result<String, RemoveError> {
     if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
         return Err("Enter your current directory password.".into());
     }
@@ -630,36 +821,37 @@ pub fn remove_items(p: &AppPaths, dirs: &[PathBuf], pass: &str) -> Result<String
     if targets.is_empty() {
         return Err("Choose at least one encrypted folder first.".into());
     }
-    let res: std::result::Result<(String, usize), (String, bool, usize)> = (|| {
-        let _lock = operation_lock(p).map_err(|e| (e, false, 0))?;
-        if legacy_count(p).map_err(|e| (e, false, 0))? > 0 {
+    let res: std::result::Result<(String, usize), (RemoveError, bool, usize)> = (|| {
+        let _lock = operation_lock(p).map_err(|e| (RemoveError::plain(e), false, 0))?;
+        if legacy_count(p).map_err(|e| (RemoveError::plain(e), false, 0))? > 0 {
             return Err((
-                "Unlock your folders once to recover the older vault format, then try again."
-                    .into(),
+                RemoveError::plain(
+                    "Unlock your folders once to recover the older vault format, then try again.",
+                ),
                 false,
                 0,
             ));
         }
-        let all = overlay::registered(p).map_err(|e| (e, false, 0))?;
+        let all = overlay::registered(p).map_err(|e| (RemoveError::plain(e), false, 0))?;
         if !targets.iter().all(|d| all.contains(d)) {
             return Err((
-                "One of the selected folders isn't encrypted.".into(),
+                RemoveError::plain("One of the selected folders isn't encrypted."),
                 false,
                 0,
             ));
         }
         // Check the password and open writers for every selected folder before
         // touching the first one.
-        face::check_password(p, &targets, pass).map_err(|e| (e, false, 0))?;
+        face::check_password(p, &targets, pass).map_err(|e| (RemoveError::plain(e), false, 0))?;
         for path in &targets {
-            if overlay::is_mounted(path).map_err(|e| (e, false, 0))?
+            if overlay::is_mounted(path).map_err(|e| (RemoveError::plain(e), false, 0))?
                 && !crate::browsers::users_of(Path::new("/proc"), path).is_empty()
             {
                 return Err((
-                    format!(
+                    RemoveError::plain(format!(
                         "Close the programs using {} first before removing its encryption.",
                         path.display()
-                    ),
+                    )),
                     false,
                     0,
                 ));
@@ -671,26 +863,33 @@ pub fn remove_items(p: &AppPaths, dirs: &[PathBuf], pass: &str) -> Result<String
         let mut had_backups = false;
         for (done, path) in targets.iter().enumerate() {
             let had_backup = retained_backup(p, path).is_some();
-            match overlay::remove_encryption_locked(p, path, pass) {
+            let folder_skips: &[String] = skip_damaged
+                .iter()
+                .find(|(f, _)| f == path)
+                .map_or(&[], |(_, files)| files.as_slice());
+            match overlay::remove_encryption_locked_skipping(p, path, pass, folder_skips) {
                 Ok(msg) => {
                     if total == 1 {
                         single_message = msg;
                     } else {
                         had_backups |= had_backup;
-                        if let Some(i) = msg.find("Encrypted storage cleanup at ") {
+                        if let Some(i) = msg.find("Skipped ") {
+                            cleanup_notes.push(msg[i..].to_string());
+                        } else if let Some(i) = msg.find("Encrypted storage cleanup at ") {
                             cleanup_notes.push(msg[i..].to_string());
                         }
                     }
                 }
-                Err(e) => {
+                Err(mut e) => {
                     overlay::reguard_locked(p);
                     let remaining = overlay::registered(p).map(|v| v.len()).unwrap_or(1);
-                    let msg = if done == 0 {
-                        e
-                    } else {
-                        format!("{e} {done} of {total} folders were already restored.")
-                    };
-                    return Err((msg, done > 0, remaining));
+                    if done > 0 {
+                        e.message = format!(
+                            "{} {done} of {total} folders were already restored.",
+                            e.message
+                        );
+                    }
+                    return Err((e, done > 0, remaining));
                 }
             }
         }
@@ -709,7 +908,9 @@ pub fn remove_items(p: &AppPaths, dirs: &[PathBuf], pass: &str) -> Result<String
             }
             m
         };
-        let remaining = overlay::registered(p).map_err(|e| (e, true, 1))?.len();
+        let remaining = overlay::registered(p)
+            .map_err(|e| (RemoveError::plain(e), true, 1))?
+            .len();
         if remaining > 0 {
             message.push_str(" Your other encrypted items stay protected.");
         }
@@ -727,25 +928,101 @@ pub fn remove_items(p: &AppPaths, dirs: &[PathBuf], pass: &str) -> Result<String
             }
             Ok(message)
         }
-        Err((mut err_msg, changed, remaining)) => {
+        Err((mut err_val, changed, remaining)) => {
             if changed {
                 if remaining == 0 {
-                    err_msg = clear_face_password(p, err_msg);
+                    err_val.message = clear_face_password(p, err_val.message);
                 } else {
                     for note in update_unlock_methods_after_folder_change(p, pass) {
-                        err_msg.push(' ');
-                        err_msg.push_str(&note);
+                        err_val.message.push(' ');
+                        err_val.message.push_str(&note);
                     }
                 }
             }
-            Err(err_msg)
+            Err(err_val)
         }
+    }
+}
+
+/// Best-effort flush of open Vault mounts and backing cipher storage without
+/// closing apps or unmounting (used on manual Quit or update restart).
+pub fn flush_open_mounts(p: &AppPaths) {
+    let Ok(open) = overlay::unlocked_dirs(p) else {
+        return;
+    };
+    if open.is_empty() {
+        return;
+    }
+    for dir in &open {
+        let _ = overlay::flush_filesystem(dir);
+    }
+    if p.vault_dir.is_dir() {
+        let _ = overlay::flush_filesystem(&p.vault_dir);
+    }
+}
+
+/// Best-effort clean flush and unmount of open Vault mounts when the desktop
+/// session is ending (`SIGTERM`/`SIGHUP`), preventing torn ciphertext blocks
+/// if systemd kills `gocryptfs` while browsers still have dirty buffers.
+pub fn flush_on_logout(p: &AppPaths) {
+    let Ok(open) = overlay::unlocked_dirs(p) else {
+        return;
+    };
+    if open.is_empty() {
+        return;
+    }
+    // 1. Flush FUSE page cache immediately and nudge processes using open mounts
+    //    with SIGTERM so browsers flush SQLite/LevelDB before SIGKILL arrives.
+    for dir in &open {
+        let _ = overlay::flush_filesystem(dir);
+        let pids = crate::browsers::users_of(Path::new("/proc"), dir);
+        if !pids.is_empty() {
+            crate::browsers::close(&pids);
+        }
+    }
+    // 2. Unmount each folder as soon as its users exit (bounded to ~1.5 s total).
+    let mut pending: Vec<PathBuf> = open.into_iter().collect();
+    for attempt in 0..16 {
+        pending.retain(|dir| {
+            if !crate::browsers::users_of(Path::new("/proc"), dir).is_empty() {
+                return true;
+            }
+            let _ = overlay::flush_filesystem(dir);
+            if overlay::unmount_once(dir, false).is_ok()
+                && !overlay::is_mounted(dir).unwrap_or(true)
+            {
+                let _ = overlay::seal_and_verify_empty(dir);
+                false
+            } else {
+                true
+            }
+        });
+        if pending.is_empty() || attempt == 15 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // 3. Final flush on any remaining open mounts and the backing cipher disk.
+    for dir in &pending {
+        let _ = overlay::flush_filesystem(dir);
+    }
+    if p.vault_dir.is_dir() {
+        let _ = overlay::flush_filesystem(&p.vault_dir);
     }
 }
 
 /// Restore every encrypted folder as ordinary files and reset the vault.
 pub fn remove_all(p: &AppPaths, pass: &str) -> Result<String> {
-    let message = reset::remove_all(p, pass)?;
+    remove_all_with_skip(p, pass, &[]).map_err(|e| e.message)
+}
+
+/// Like `remove_all`, allowing confirmed skips of damaged unreadable files.
+pub fn remove_all_with_skip(
+    p: &AppPaths,
+    pass: &str,
+    skip_damaged: &[(PathBuf, Vec<String>)],
+) -> std::result::Result<String, RemoveError> {
+    let message = reset::remove_all_with_skip(p, pass, skip_damaged)?;
     Ok(clear_face_password(p, message))
 }
 
@@ -1125,4 +1402,88 @@ fn execute_inner(
             .extend(update_unlock_methods_after_folder_change(p, &pass));
     }
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+
+    fn temp_paths(tag: &str) -> AppPaths {
+        let home = std::env::temp_dir().join(format!(
+            "sauron-vault-safety-{tag}-{}-{}",
+            std::process::id(),
+            UNIQUE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        AppPaths::from_home(home)
+    }
+
+    #[test]
+    fn hard_blocks_sauron_and_gnome_system_dirs() {
+        let p = temp_paths("hard-block");
+        for rel in [
+            ".config/sauron",
+            ".local/share/sauron",
+            ".local/share/sauron/vault",
+            ".local/share/applications",
+            ".local/bin",
+            ".local/share/keyrings",
+            ".config/autostart",
+            ".cache",
+        ] {
+            let dir = p.home_dir.join(rel);
+            fs::create_dir_all(&dir).unwrap();
+            let res = add_path(&p, &dir.to_string_lossy(), &[]);
+            assert!(res.is_err(), "expected {rel} to be hard-blocked");
+        }
+        let _ = fs::remove_dir_all(&p.home_dir);
+    }
+
+    #[test]
+    fn active_mount_overlap_is_detected() {
+        let home = Path::new("/home/student");
+        let mountinfo =
+            "120 45 0:50 / /home/student/Apps/MountedApp rw,nosuid - fuse.appimage app rw\n\
+                         121 45 0:51 / /home/student rw,relatime - nfs server:/home rw\n";
+        assert_eq!(
+            overlaps_active_mount(home, Path::new("/home/student/Apps"), mountinfo),
+            Some(PathBuf::from("/home/student/Apps/MountedApp"))
+        );
+        assert_eq!(
+            overlaps_active_mount(
+                home,
+                Path::new("/home/student/Apps/MountedApp/sub"),
+                mountinfo
+            ),
+            Some(PathBuf::from("/home/student/Apps/MountedApp"))
+        );
+        assert_eq!(
+            overlaps_active_mount(home, Path::new("/home/student/Notes"), mountinfo),
+            None
+        );
+    }
+
+    #[test]
+    fn warnings_flag_app_launchers_and_dotfiles_but_not_normal_folders() {
+        let p = temp_paths("warnings");
+        let notes = p.home_dir.join("Documents/Notes");
+        fs::create_dir_all(&notes).unwrap();
+        assert!(path_warnings(&p, &notes).is_empty());
+
+        let apps = p.home_dir.join("Applications");
+        fs::create_dir_all(&apps).unwrap();
+        assert!(!path_warnings(&p, &apps).is_empty());
+
+        let custom = p.home_dir.join("Tools");
+        fs::create_dir_all(&custom).unwrap();
+        fs::write(custom.join("mytool.desktop"), "[Desktop Entry]\n").unwrap();
+        assert!(!path_warnings(&p, &custom).is_empty());
+
+        let ssh = p.home_dir.join(".ssh");
+        fs::create_dir_all(&ssh).unwrap();
+        assert!(!path_warnings(&p, &ssh).is_empty());
+
+        let _ = fs::remove_dir_all(&p.home_dir);
+    }
 }

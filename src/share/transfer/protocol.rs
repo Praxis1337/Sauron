@@ -3,7 +3,7 @@
 use super::{MAX_FILES_PER_TRANSFER, MAX_PATH_BYTES, MAX_TEXT_BYTES};
 use crate::share::crypto::{is_unsafe_display_char, sanitize_peer_text, MAX_FRAME_PLAIN};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, fs::File, path::PathBuf, sync::Arc};
 
 pub(super) const FRAME_OFFER: u8 = 0x01;
 pub(super) const FRAME_ACCEPT: u8 = 0x02;
@@ -22,7 +22,15 @@ const OFFER_FLAG_TEXT: u8 = 2;
 /// A single regular file ready to stream.
 #[derive(Clone, Debug)]
 pub struct StagedFile {
+    /// Original path retained for diagnostics only; it is never reopened.
     pub abs_path: PathBuf,
+    /// Pinned directory containing the selected root (or selected folder).
+    pub(crate) source_root: Arc<File>,
+    /// Path relative to `source_root`, resolved with openat2 at read time.
+    pub(crate) source_rel_path: PathBuf,
+    /// File identity captured during collection; prevents in-root replacement.
+    pub(crate) source_dev: u64,
+    pub(crate) source_ino: u64,
     /// Relative path sent on the wire (forward-slash separated).
     pub rel_path: String,
     pub size: u64,

@@ -7,15 +7,18 @@
 //! timer's ring moves each second.
 
 use super::{
-    widgets::{btn, dot, ease_out, fill_w, label, mono, segmented, since, strong},
+    widgets::{
+        btn, caps, count_pill, dot, ease_out, fill_w, label, mono, page_intro, segmented, since,
+        strong,
+    },
     El, MAX_CONTENT_WIDE,
 };
 use crate::{
     app::{
-        focus::{Mode, Pane, Part, ROUNDS, SPRINT_PRESETS},
+        focus::{Mode, NoteTarget, Pane, ROUNDS, SPRINT_PRESETS},
         update::focus::{
-            FocusMsg, INLINE_TASK_TITLE_FIELD, LIST_FIELD, SPRINT_FIELD, TASK_NEW_LIST_FIELD,
-            TASK_SUBTASK_FIELD, TASK_TITLE_FIELD,
+            FocusMsg, FOLDER_FIELD, INLINE_TASK_TITLE_FIELD, LIST_FIELD, NOTE_READ_SCROLL,
+            SPRINT_FIELD, TASK_NEW_LIST_FIELD, TASK_SUBTASK_FIELD, TASK_TITLE_FIELD,
         },
         App, Msg,
     },
@@ -120,6 +123,285 @@ fn ring<'a>(frac: f32, color: Color, k: Colors, size: f32, width: f32) -> El<'a>
     )
 }
 
+/// One node in the interactive Notes graph canvas.
+struct GraphNode {
+    note_idx: usize,
+    name: String,
+    degree: usize,
+    /// Where it's shown now, in `[-1.0, 1.0]` (gliding to its place).
+    x: f32,
+    y: f32,
+}
+
+/// Interactive force-directed Notes graph rendered on an `iced::Canvas`.
+/// The layout comes from the kept [`GraphCache`]: building this costs no
+/// layout work, so hovering stays cheap.
+///
+/// [`GraphCache`]: crate::app::focus_graph::GraphCache
+struct NotesGraph {
+    nodes: Vec<GraphNode>,
+    /// Pairs of indices into `nodes`.
+    edges: Vec<(usize, usize)>,
+    active_node: Option<usize>,
+    hovered_node: Option<usize>,
+    /// The node the hover highlight is on (the hovered one, or the one it
+    /// is fading out from), and how lit it is, 0 to 1.
+    lit_node: Option<usize>,
+    lit: f32,
+    k: Colors,
+}
+
+impl NotesGraph {
+    fn build(fo: &crate::app::focus::FocusUi, active: Option<usize>, k: Colors) -> Self {
+        let notes = &fo.notes;
+        let mut cache = fo.graph_cache.borrow_mut();
+        cache.refresh(notes, active, fo.graph_local);
+        let shown = cache.positions();
+        let layout = &cache.layout;
+        let index_of: std::collections::HashMap<String, usize> = notes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.path(), i))
+            .collect();
+        // Layout order to note index; a note gone since is left out.
+        let mut slot = vec![None; layout.paths.len()];
+        let mut nodes = Vec::with_capacity(layout.paths.len());
+        for (i, path) in layout.paths.iter().enumerate() {
+            if let Some(&note_idx) = index_of.get(path) {
+                slot[i] = Some(nodes.len());
+                nodes.push(GraphNode {
+                    note_idx,
+                    name: notes[note_idx].name.clone(),
+                    degree: layout.degree[i],
+                    x: shown[i].0,
+                    y: shown[i].1,
+                });
+            }
+        }
+        let edges = layout
+            .edges
+            .iter()
+            .filter_map(|&(a, b)| Some((slot[a]?, slot[b]?)))
+            .collect();
+        let node_of = |note: Option<usize>| {
+            note.and_then(|n| nodes.iter().position(|node| node.note_idx == n))
+        };
+        let hovered_node = node_of(fo.graph_hover);
+        let t = ease_out(since(
+            fo.graph_hover_at,
+            crate::app::focus_graph::HOVER_SECS,
+        ));
+        let (lit_node, lit) = match (hovered_node, node_of(fo.graph_hover_prev)) {
+            (Some(h), _) => (Some(h), t),
+            (None, Some(p)) => (Some(p), 1. - t),
+            (None, None) => (None, 0.),
+        };
+        let active_node = layout.active.and_then(|a| slot[a]);
+        Self {
+            nodes,
+            edges,
+            active_node,
+            hovered_node,
+            lit_node,
+            lit,
+            k,
+        }
+    }
+
+    fn screen_pos(&self, node: &GraphNode, bounds: Rectangle) -> Point {
+        let pad_x = (bounds.width * 0.14).clamp(44., 90.);
+        let pad_y = (bounds.height * 0.16).clamp(36., 70.);
+        let hw = ((bounds.width - pad_x * 2.) / 2.).max(20.);
+        let hh = ((bounds.height - pad_y * 2.) / 2.).max(20.);
+        Point::new(
+            bounds.width / 2. + node.x * hw,
+            bounds.height / 2. + node.y * hh,
+        )
+    }
+
+    fn hit_test(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<usize> {
+        let p = cursor.position_in(bounds)?;
+        let mut best: Option<(usize, f32)> = None;
+        for (i, node) in self.nodes.iter().enumerate() {
+            let c = self.screen_pos(node, bounds);
+            let d = ((p.x - c.x).powi(2) + (p.y - c.y).powi(2)).sqrt();
+            if d <= 16. && best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((i, d));
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+}
+
+use crate::theme::mix;
+
+impl canvas::Program<Msg> for NotesGraph {
+    type State = ();
+
+    fn update(
+        &self,
+        _state: &mut Self::State,
+        event: &iced::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Msg>> {
+        match event {
+            iced::Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft) => {
+                let hit = self
+                    .hit_test(bounds, cursor)
+                    .map(|i| self.nodes[i].note_idx);
+                let prev = self.hovered_node.map(|i| self.nodes[i].note_idx);
+                if hit != prev {
+                    return Some(canvas::Action::publish(f(FocusMsg::GraphHover(hit))));
+                }
+            }
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(i) = self.hit_test(bounds, cursor) {
+                    return Some(canvas::Action::publish(f(FocusMsg::Note(
+                        self.nodes[i].note_idx,
+                    ))));
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        use canvas::{Frame, Path, Stroke, Text};
+        let mut frame = Frame::new(renderer, bounds.size());
+        // The hover lights its node and neighbours and dims the rest, by
+        // `lit` (fading in and out); with no hover, the open note's links
+        // show, as before.
+        let lit = self.lit;
+        let focus_i = self.lit_node.or(self.active_node);
+        let neighbours = |fi: usize, i: usize| {
+            i == fi
+                || self
+                    .edges
+                    .iter()
+                    .any(|&(a, b)| (a == fi && b == i) || (b == fi && a == i))
+        };
+        let near = |i: usize| focus_i.is_some_and(|fi| neighbours(fi, i));
+        let dim_by = |i: usize| match self.lit_node {
+            Some(fi) if !neighbours(fi, i) => lit,
+            _ => 0.,
+        };
+
+        for &(a, b) in &self.edges {
+            let pa = self.screen_pos(&self.nodes[a], bounds);
+            let pb = self.screen_pos(&self.nodes[b], bounds);
+            let on_focus = focus_i.is_some_and(|fi| a == fi || b == fi);
+            // How strongly this edge is lit: fully for the open note with no
+            // hover, by `lit` for the hovered one.
+            let hi = match (on_focus, self.lit_node) {
+                (false, _) => 0.,
+                (true, Some(_)) => lit.max(if self.active_node.is_some_and(|x| a == x || b == x) {
+                    1. - lit
+                } else {
+                    0.
+                }),
+                (true, None) => 1.,
+            };
+            let rest = mix(
+                alpha(self.k.tertiary, 0.38),
+                alpha(self.k.separator, 0.35),
+                if self.lit_node.is_some() { lit } else { 0. },
+            );
+            let color = mix(rest, alpha(self.k.accent, 0.72), hi);
+            frame.stroke(
+                &Path::line(pa, pb),
+                Stroke::default()
+                    .with_color(color)
+                    .with_width(1.1 + 0.65 * hi),
+            );
+        }
+
+        let show_all_labels = self.nodes.len() <= 28;
+        for (i, node) in self.nodes.iter().enumerate() {
+            let p = self.screen_pos(node, bounds);
+            let is_active = Some(i) == self.active_node;
+            let is_hovered = Some(i) == self.hovered_node;
+            // The node the hover light is on (also while it fades out).
+            let glow = if Some(i) == self.lit_node { lit } else { 0. };
+            let dim = dim_by(i);
+            let r = (5.0 + (node.degree.min(6) as f32) * 0.9)
+                + 2.2 * glow
+                + if is_active { 1.2 * (1. - glow) } else { 0. };
+
+            if is_active || glow > 0. {
+                let a = if is_active {
+                    0.16 + 0.08 * glow
+                } else {
+                    0.24 * glow
+                };
+                frame.fill(&Path::circle(p, r + 5.0), alpha(self.k.accent, a));
+            }
+            let base = if is_active {
+                self.k.accent
+            } else if near(i) && self.lit_node.is_some() {
+                mix(self.k.secondary, self.k.text, lit)
+            } else {
+                self.k.secondary
+            };
+            let fill_color = mix(
+                mix(base, self.k.accent, glow),
+                alpha(self.k.tertiary, 0.35),
+                dim,
+            );
+            frame.fill(&Path::circle(p, r), fill_color);
+
+            if show_all_labels || is_active || is_hovered || glow > 0. || near(i) {
+                let strong = is_active || glow > 0.5;
+                let label_color = mix(
+                    if is_active {
+                        self.k.text
+                    } else {
+                        mix(self.k.secondary, self.k.text, glow)
+                    },
+                    alpha(self.k.tertiary, 0.35),
+                    dim,
+                );
+                frame.fill_text(Text {
+                    content: node.name.clone(),
+                    position: Point::new(p.x, p.y + r + 5.0),
+                    color: label_color,
+                    size: iced::Pixels(11.0),
+                    font: crate::theme::ui_font(if strong {
+                        iced::font::Weight::Semibold
+                    } else {
+                        iced::font::Weight::Normal
+                    }),
+                    align_x: iced::widget::text::Alignment::Center,
+                    align_y: alignment::Vertical::Top,
+                    ..Text::default()
+                });
+            }
+        }
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if self.hit_test(bounds, cursor).is_some() {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
 /// A thin bar.
 fn meter<'a>(k: Colors, frac: f32, color: Color) -> El<'a> {
     let p = (frac.clamp(0., 1.) * 1000.).round() as u16;
@@ -143,12 +425,7 @@ fn meter<'a>(k: Colors, frac: f32, color: Color) -> El<'a> {
 }
 
 fn card_style(k: Colors) -> impl Fn(&Theme) -> container::Style + Copy {
-    boxed(
-        if k.dark { rgb(0x30302e) } else { Color::WHITE },
-        if k.dark { rgb(0x3a3936) } else { rgb(0xe8e3d7) },
-        1.,
-        12.,
-    )
+    boxed(k.card, k.card_edge, 1., 12.)
 }
 
 fn serif<'a>(s: impl ToString, size: f32, color: Color) -> iced::widget::Text<'a> {
@@ -202,11 +479,6 @@ const COLUMN_MIN: f32 = 200.;
 /// Padding inside the inspector.
 const IN_PAD: f32 = 16.;
 
-/// A small capitals heading.
-fn caps<'a>(s: &str, color: Color) -> iced::widget::Text<'a> {
-    strong(s.to_uppercase(), 11, color)
-}
-
 fn clock_text(s: u64) -> String {
     if s >= 3600 {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
@@ -245,20 +517,16 @@ fn chip_style(k: Colors, on: bool) -> impl Fn(&Theme, button::Status) -> button:
                     )
                 } else if hover {
                     alpha(k.track, 0.65)
-                } else if k.dark {
-                    rgb(0x30302e)
                 } else {
-                    Color::WHITE
+                    k.card
                 }
                 .into(),
             ),
             border: iced::Border {
                 color: if on {
                     alpha(k.accent, 0.38)
-                } else if k.dark {
-                    rgb(0x3a3936)
                 } else {
-                    rgb(0xe3ddd0)
+                    k.card_edge
                 },
                 width: 1.,
                 radius: 999.into(),
@@ -330,31 +598,47 @@ fn bare(_: &Theme, _: button::Status) -> button::Style {
 }
 
 impl App {
-    /// Focus & Flow: a toolbar, the page (Tasks or Notes), and the
-    /// inspector on the right.
+    /// Focus & Flow: tasks board and the timer/task inspector on the right.
     pub(super) fn focus_page(&self, k: Colors) -> El<'_> {
         let fo = &self.focus;
-        let rise = (1. - ease_out(since(fo.part_at, 0.3))) * 8.;
         let mut main = Column::new().spacing(10).height(Length::Fill);
         if !fo.error.is_empty() {
-            main = main.push(
-                container(
-                    row![
-                        icon(Icon::AlertCircle, 13).color(k.warning),
-                        label(&fo.error, 12, k.secondary),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .padding([8, 12])
-                .width(Length::Fill)
-                .style(fill(alpha(k.warning, 0.12), 10.)),
-            );
+            main = main.push(super::widgets::message_bar(
+                k,
+                super::widgets::Tone::Warning,
+                None,
+                &fo.error,
+                None,
+                None,
+            ));
         }
-        main = main.push(match fo.part {
-            Part::Tasks => self.focus_tasks(k),
-            Part::Notes => self.focus_notes(k),
-        });
+        main = main.push(self.focus_tasks(k));
+        // The page heading, as on every page; the one primary button beside it.
+        let open = fo
+            .tasks
+            .iter()
+            .filter(|t| (fo.list.is_none() || t.list == fo.list) && t.section != Section::Done)
+            .count();
+        let sub = match (&fo.list, open) {
+            (Some(l), n) => format!("{n} open in {}. A timer keeps you on them.", list_name(l)),
+            (None, 0) => "Nothing open. Add a task, then a timer keeps you on it.".to_string(),
+            (None, 1) => "1 open task. A timer keeps you on it.".to_string(),
+            (None, n) => format!("{n} open tasks. A timer keeps you on them."),
+        };
+        let heading = row![
+            page_intro(k, "Focus", sub),
+            fill_w(),
+            btn(
+                k,
+                Btn::Primary,
+                Some(Icon::Plus),
+                "New task",
+                Some(f(FocusMsg::CreateTask(None)))
+            )
+            .padding([6, 14]),
+        ]
+        .spacing(16)
+        .align_y(Alignment::End);
         let side = if fo.inspector {
             self.focus_inspector(k)
         } else {
@@ -362,12 +646,10 @@ impl App {
         };
         let page = container(
             column![
+                heading,
                 self.focus_toolbar(k),
                 row![
-                    container(main)
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .padding(pad(rise, 0., 0., 0.)),
+                    container(main).width(Length::Fill).height(Length::Fill),
                     side,
                 ]
                 .spacing(16)
@@ -431,91 +713,98 @@ impl App {
         }
     }
 
-    /// Tasks/Notes, the lists (or note search), and the inspector's button.
+    /// Full-width Notes vault page (shares the same Obsidian-compatible folder
+    /// as Focus tasks).
+    pub(super) fn notes_page(&self, k: Colors) -> El<'_> {
+        let fo = &self.focus;
+        let mut col = Column::new().spacing(10).height(Length::Fill);
+        if !fo.error.is_empty() {
+            col = col.push(super::widgets::message_bar(
+                k,
+                super::widgets::Tone::Warning,
+                None,
+                &fo.error,
+                None,
+                None,
+            ));
+        }
+        // A move just made: the shared message bar, with Undo for a while.
+        if let Some(m) = fo
+            .note_moved
+            .as_ref()
+            .filter(|m| m.at.elapsed() < crate::app::focus::NoteMoved::SHOWN)
+        {
+            let place = if m.to.is_empty() {
+                "the top level".to_string()
+            } else {
+                m.to.clone()
+            };
+            col = col.push(super::widgets::message_bar(
+                k,
+                super::widgets::Tone::Info,
+                None,
+                format!("Moved {} to {place}.", m.name),
+                Some(("Undo", f(FocusMsg::UndoMove))),
+                None,
+            ));
+        }
+        col = col.push(self.focus_notes(k));
+        container(col)
+            .padding(pad(0., 0., 8., 0.))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    /// The lists filter bar and the inspector's button.
     fn focus_toolbar(&self, k: Colors) -> El<'_> {
         let fo = &self.focus;
-        let pages = segmented(
-            k,
-            Part::ALL
-                .iter()
-                .map(|p| (p.name(), f(FocusMsg::Part(*p)), fo.part == *p))
-                .collect(),
-            Some((fo.part_from.index(), since(fo.part_at, 0.26))),
-            Some(170.),
-        );
-        let middle: El<'_> = match fo.part {
-            Part::Tasks => {
-                let mut chips = Row::new().spacing(6).align_y(Alignment::Center);
-                chips = chips.push(self.focus_list_chip(k, None));
-                for tag in fo.lists() {
-                    chips = chips.push(self.focus_list_chip(k, Some(tag)));
-                }
-                if fo.adding_list {
-                    chips = chips.push(
-                        row![
-                            text_input("New list…", &fo.list_draft)
-                                .id(LIST_FIELD)
-                                .on_input(|s| f(FocusMsg::ListDraft(s)))
-                                .on_submit(f(FocusMsg::AddList))
-                                .size(12)
-                                .padding([4, 8])
-                                .width(120)
-                                .style(crate::theme::entry_paint(k)),
-                            small(k, "Add", Some(f(FocusMsg::AddList))),
-                            button(icon(Icon::X, 11).color(k.tertiary))
-                                .padding([4, 5])
-                                .on_press(f(FocusMsg::StartAddList(false)))
-                                .style(button_paint(k, Btn::Plain)),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    );
-                } else {
-                    chips = chips.push(
-                        button(
-                            row![
-                                icon(Icon::Plus, 11).color(k.tertiary),
-                                text("List").size(12).color(k.secondary),
-                            ]
-                            .spacing(5)
-                            .align_y(Alignment::Center),
-                        )
-                        .padding([4, 10])
-                        .on_press(f(FocusMsg::StartAddList(true)))
-                        .style(chip_style(k, false)),
-                    );
-                }
-                scrollable(chips)
-                    .direction(scrollable::Direction::Horizontal(
-                        scrollable::Scrollbar::new().width(2).scroller_width(2),
-                    ))
-                    .width(Length::Fill)
-                    .into()
-            }
-            Part::Notes => row![
-                container(
-                    text_input("Search notes", &fo.note_query)
-                        .on_input(|s| f(FocusMsg::NoteQuery(s)))
+        let mut chips = Row::new().spacing(6).align_y(Alignment::Center);
+        chips = chips.push(self.focus_list_chip(k, None));
+        for tag in fo.lists() {
+            chips = chips.push(self.focus_list_chip(k, Some(tag)));
+        }
+        if fo.adding_list {
+            chips = chips.push(
+                row![
+                    text_input("New list…", &fo.list_draft)
+                        .id(LIST_FIELD)
+                        .on_input(|s| f(FocusMsg::ListDraft(s)))
+                        .on_submit(f(FocusMsg::AddList))
                         .size(12)
-                        .padding([5, 10])
+                        .padding([4, 8])
+                        .width(120)
                         .style(crate::theme::entry_paint(k)),
+                    small(k, "Add", Some(f(FocusMsg::AddList))),
+                    button(icon(Icon::X, 11).color(k.tertiary))
+                        .padding([4, 5])
+                        .on_press(f(FocusMsg::StartAddList(false)))
+                        .style(button_paint(k, Btn::Plain)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        } else {
+            chips = chips.push(
+                button(
+                    row![
+                        icon(Icon::Plus, 11).color(k.tertiary),
+                        text("List").size(12).color(k.secondary),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
                 )
-                .max_width(280),
-                btn(
-                    k,
-                    Btn::Push,
-                    Some(Icon::Plus),
-                    "New note",
-                    Some(f(FocusMsg::NewNote))
-                )
-                .padding([5, 10]),
-                fill_w(),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
+                .padding([4, 10])
+                .on_press(f(FocusMsg::StartAddList(true)))
+                .style(chip_style(k, false)),
+            );
+        }
+        let middle: El<'_> = scrollable(chips)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(2).scroller_width(2),
+            ))
             .width(Length::Fill)
-            .into(),
-        };
+            .into();
         // The inspector's button: a window with its right pane filled in
         // while the inspector shows, as on macOS.
         let open = fo.inspector;
@@ -540,12 +829,12 @@ impl App {
                     || matches!(st, button::Status::Hovered | button::Status::Pressed))
                 .then(|| alpha(k.track, 0.9).into()),
                 border: iced::Border {
-                    radius: 7.into(),
+                    radius: 8.into(),
                     ..Default::default()
                 },
                 ..Default::default()
             });
-        row![pages, middle, toggle]
+        row![middle, toggle]
             .spacing(12)
             .align_y(Alignment::Center)
             .into()
@@ -628,32 +917,11 @@ impl App {
     /// Tasks: Now, Next and Done side by side, as cards.
     fn focus_tasks(&self, k: Colors) -> El<'_> {
         let fo = &self.focus;
-        let title = fo
-            .list
-            .as_deref()
-            .map(list_name)
-            .unwrap_or_else(|| "Tasks".into());
         let shown: Vec<&Task> = fo
             .tasks
             .iter()
             .filter(|t| fo.list.is_none() || t.list == fo.list)
             .collect();
-        let open = shown.iter().filter(|t| t.section != Section::Done).count();
-        let head = row![
-            serif(title, 26., k.text),
-            label(format!("{open} open"), 12, k.tertiary),
-            fill_w(),
-            btn(
-                k,
-                Btn::Primary,
-                Some(Icon::Plus),
-                "New task",
-                Some(f(FocusMsg::CreateTask(None)))
-            )
-            .padding([6, 14]),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center);
         let clear_armed = fo
             .clear_done_armed
             .is_some_and(|at| at.elapsed().as_secs_f32() < 4.);
@@ -669,8 +937,8 @@ impl App {
         for s in Section::ALL {
             let items: Vec<&Task> = shown.iter().copied().filter(|t| t.section == s).collect();
             let mut header = row![
-                strong(s.name(), 13, k.text),
-                label(items.len(), 11, k.tertiary),
+                caps(s.name(), k.secondary),
+                count_pill(k, items.len()),
                 fill_w(),
             ]
             .spacing(6)
@@ -792,7 +1060,7 @@ impl App {
         } else {
             cols.into()
         };
-        column![head, cols].spacing(14).height(Length::Fill).into()
+        cols
     }
 
     /// One task as a card: click it to see it in the inspector.
@@ -813,7 +1081,7 @@ impl App {
                         row![
                             btn(
                                 k,
-                                Btn::Primary,
+                                Btn::Push,
                                 Some(Icon::Check),
                                 "Add",
                                 can_save.then(|| f(FocusMsg::FinishInlineTitle))
@@ -828,7 +1096,7 @@ impl App {
                 )
                 .padding([10, 12])
                 .width(Length::Fill)
-                .style(boxed(k.group, alpha(k.accent, 0.7), 1.5, 11.));
+                .style(boxed(k.group, alpha(k.accent, 0.7), 1.5, 12.));
                 return card.into();
             }
         }
@@ -913,6 +1181,47 @@ impl App {
             }
         }
         let mut c = column![top, meta_row].spacing(6);
+        // Any `[[Note]]` links inside the task title become clickable chips
+        // that jump straight to that note.
+        let note_links = files::links(&t.title);
+        if !note_links.is_empty() {
+            let mut chips = Row::new().spacing(6).align_y(Alignment::Center);
+            chips = chips.push(Space::new().width(21));
+            for target in note_links {
+                let label_text = target.rsplit('/').next().unwrap_or(&target).to_string();
+                chips = chips.push(
+                    button(
+                        row![
+                            icon(Icon::FileText, 11).color(k.accent),
+                            text(label_text).size(11).color(k.accent),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([2, 7])
+                    .on_press(f(FocusMsg::OpenLink(target)))
+                    .style(move |_: &Theme, st| button::Style {
+                        background: Some(
+                            alpha(
+                                k.accent,
+                                if matches!(st, button::Status::Hovered | button::Status::Pressed) {
+                                    0.18
+                                } else {
+                                    0.10
+                                },
+                            )
+                            .into(),
+                        ),
+                        border: iced::Border {
+                            radius: 8.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                );
+            }
+            c = c.push(chips);
+        }
         if !done && !t.steps.is_empty() {
             c = c.push(
                 container(meter(k, steps_done as f32 / t.steps.len() as f32, k.accent))
@@ -932,8 +1241,8 @@ impl App {
                 );
             }
         }
-        let card_bg = if k.dark { rgb(0x30302e) } else { Color::WHITE };
-        let edge = if k.dark { rgb(0x3a3936) } else { rgb(0xe8e3d7) };
+        let card_bg = k.card;
+        let edge = k.card_edge;
         let drag = fo.drag.as_ref().filter(|d| d.lifted);
         // The card being carried leaves a tinted space behind.
         let carried = drag.is_some_and(|d| d.id == t.id);
@@ -958,16 +1267,8 @@ impl App {
                         edge
                     },
                     width: 1.,
-                    radius: 10.into(),
-                },
-                shadow: if selected && !carried {
-                    iced::Shadow {
-                        color: alpha(k.accent, 0.10),
-                        offset: iced::Vector::ZERO,
-                        blur_radius: 6.,
-                    }
-                } else {
-                    iced::Shadow::default()
+                    // A row card, like every card in a list.
+                    radius: 14.into(),
                 },
                 text_color: Some(k.text),
                 ..Default::default()
@@ -1013,17 +1314,13 @@ impl App {
             .width(w)
             .padding([10, 12])
             .style(move |_: &Theme| container::Style {
-                background: Some(if k.dark { rgb(0x30302e) } else { Color::WHITE }.into()),
+                background: Some(k.card.into()),
                 border: iced::Border {
                     color: k.accent,
                     width: 1.5,
-                    radius: 11.into(),
+                    radius: 12.into(),
                 },
-                shadow: iced::Shadow {
-                    color: alpha(Color::BLACK, 0.18),
-                    offset: iced::Vector::new(0., 10.),
-                    blur_radius: 24.,
-                },
+                shadow: iced::Shadow::default(),
                 ..Default::default()
             })
             .into()
@@ -1107,12 +1404,12 @@ impl App {
         let (mc, state, locked, pulse) = self.focus_timer_look(k);
         row![
             dot(alpha(mc, pulse), 7.),
-            serif(clock_text(t.shown()), 18., k.text),
+            serif(clock_text(t.shown()), 22., k.text),
             label(state, 11, if locked { k.warning } else { k.tertiary }),
             fill_w(),
             btn(
                 k,
-                if t.running { Btn::Push } else { Btn::Primary },
+                Btn::Push,
                 Some(if t.running { Icon::Pause } else { Icon::Play }),
                 if t.running { "Pause" } else { "Start" },
                 Some(f(FocusMsg::Toggle)),
@@ -1211,7 +1508,7 @@ impl App {
             row![
                 btn(
                     k,
-                    Btn::Primary,
+                    Btn::Push,
                     Some(if t.running { Icon::Pause } else { Icon::Play }),
                     if t.running { "Pause" } else { "Start" },
                     Some(f(FocusMsg::Toggle)),
@@ -1442,7 +1739,7 @@ impl App {
                             background: (selected || matches!(st, button::Status::Hovered))
                                 .then(|| alpha(k.track, 0.8).into()),
                             border: iced::Border {
-                                radius: 7.into(),
+                                radius: 8.into(),
                                 ..Default::default()
                             },
                             ..Default::default()
@@ -1465,32 +1762,116 @@ impl App {
         scrollable(c).height(Length::Fill).into()
     }
 
-    fn focus_notes(&self, k: Colors) -> El<'_> {
+    fn focus_notes<'a>(&'a self, k: Colors) -> El<'a> {
         let fo = &self.focus;
-        let head = row![
-            container(serif("Notes", 26., k.text)).width(Length::Fill),
-            segmented(
+        // One New button for notes and folders; its menu drops in under it.
+        let new_btn = button(
+            row![
+                icon(Icon::Plus, 12).color(Color::WHITE),
+                text("New").size(13).color(Color::WHITE),
+                super::widgets::mini_glyph(
+                    super::widgets::MiniKind::Chevron(if fo.new_menu { 1. } else { 0. }),
+                    9.,
+                    Color::WHITE,
+                ),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 10])
+        .on_press(f(FocusMsg::NewMenu(!fo.new_menu)))
+        .style(button_paint(k, Btn::Primary));
+        // The page heading, as on every page; New is its one primary button.
+        let heading = row![
+            page_intro(
                 k,
-                vec![
-                    ("Edit", f(FocusMsg::Read(false)), !fo.read),
-                    ("Read", f(FocusMsg::Read(true)), fo.read),
-                ],
-                None,
-                Some(130.),
+                "Notes",
+                "Markdown files in folders, the same ones Obsidian opens."
             ),
+            fill_w(),
+            new_btn,
         ]
-        .spacing(10)
+        .spacing(16)
+        .align_y(Alignment::End);
+        let mut head = row![
+            container(
+                text_input("Search notes", &fo.note_query)
+                    .on_input(|s| f(FocusMsg::NoteQuery(s)))
+                    .size(12)
+                    .padding([5, 10])
+                    .style(crate::theme::entry_paint(k)),
+            )
+            .max_width(220),
+            fill_w(),
+        ]
+        .spacing(8)
         .align_y(Alignment::Center);
-        let query = fo.note_query.trim().to_lowercase();
-        let mut list = Column::new().spacing(2);
-        for (i, n) in fo.notes.iter().enumerate() {
-            if !query.is_empty()
-                && !n.name.to_lowercase().contains(&query)
-                && !n.text.to_lowercase().contains(&query)
+        // If a Focus timer is running, show a subtle live pill that jumps back
+        // to Focus on click.
+        if fo.timer.running {
+            let s = fo.timer.shown();
+            let color = mode_color(k, fo.timer.mode);
+            head = head.push(
+                button(
+                    row![
+                        ring(fo.timer.progress(), color, k, 14., 2.),
+                        mono(format!("{}:{:02}", s / 60, s % 60), color),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([5, 9])
+                .on_press(Msg::Tab(sauron::cli::Tab::Focus))
+                .style(button_paint(k, Btn::Push)),
+            );
+        }
+        head = head.push(segmented(
+            k,
+            vec![
+                (
+                    "Edit",
+                    f(FocusMsg::Read(false)),
+                    !fo.read && !fo.graph && !fo.trash_open,
+                ),
+                (
+                    "Read",
+                    f(FocusMsg::Read(true)),
+                    fo.read && !fo.graph && !fo.trash_open,
+                ),
+                (
+                    "Graph",
+                    f(FocusMsg::Graph(true)),
+                    fo.graph && !fo.trash_open,
+                ),
+            ],
             {
-                continue;
+                let t = since(fo.mode_at, crate::app::focus::NOTE_MODE_SECS);
+                (t < 1.).then_some((fo.mode_from, t))
+            },
+            Some(195.),
+        ));
+        let query = fo.note_query.trim().to_lowercase();
+        let carrying = fo.note_drag.as_ref().filter(|d| d.lifted.is_some());
+        let dropping_on =
+            |target: &str| carrying.is_some_and(|d| d.over.as_deref() == Some(target));
+        // `k` is passed in: rows of a folder that is folding or unfolding
+        // fade with it.
+        let note_row = |i: usize, n: &'a files::Note, indent: f32, k: Colors| -> El<'a> {
+            let on = !fo.trash_open && fo.note == i;
+            // A note just made (or being renamed) is named right here.
+            if on && fo.naming {
+                return container(
+                    text_input("Note name", &fo.naming_draft)
+                        .id(crate::app::update::focus::LIST_NAME_FIELD)
+                        .on_input(|s| f(FocusMsg::NamingDraft(s)))
+                        .on_submit(f(FocusMsg::NamingDone))
+                        .size(13)
+                        .padding([6, 9])
+                        .style(crate::theme::entry_paint(k)),
+                )
+                .padding(pad(1., 0., 1., indent))
+                .into();
             }
-            let on = fo.note == i;
             let first = n
                 .text
                 .lines()
@@ -1498,45 +1879,345 @@ impl App {
                 .find(|l| !l.is_empty() && *l != n.name)
                 .unwrap_or("Empty")
                 .to_string();
+            // The note (or a note inside a carried folder) stays in place, dimmed.
+            let carried = carrying.is_some_and(|d| {
+                if d.is_folder {
+                    files::note_in_folder(n, &d.path)
+                } else {
+                    d.path == n.path()
+                }
+            });
+            let k = if carried { k.faded(0.4) } else { k };
+            let card = container(
+                column![
+                    row![
+                        container(strong(&n.name, 13, k.text).wrapping(text::Wrapping::None))
+                            .width(Length::Fill)
+                            .clip(true),
+                        label(ago(n.modified), 11, k.tertiary),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    label(first, 11, k.tertiary).wrapping(text::Wrapping::None),
+                ]
+                .spacing(2),
+            )
+            .width(Length::Fill)
+            .padding([7, 10])
+            .style(move |_: &Theme| container::Style {
+                background: on.then(|| alpha(k.track, 0.8).into()),
+                border: iced::Border {
+                    radius: 8.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            // Press: a click opens it, moving carries it to a folder.
+            let mut area = mouse_area(card)
+                .on_press(f(FocusMsg::NotePress(i)))
+                .on_right_press(f(FocusMsg::Context(Some(NoteTarget::Note(n.path())))))
+                .interaction(if carrying.is_some() {
+                    mouse::Interaction::Grabbing
+                } else {
+                    mouse::Interaction::Pointer
+                });
+            if carrying.is_some() {
+                // Over a note: its folder is where it would land.
+                let folder = n.folder.clone();
+                area = area
+                    .on_enter(f(FocusMsg::NoteOver(Some(folder.clone()))))
+                    .on_move(move |_| f(FocusMsg::NoteOver(Some(folder.clone()))))
+                    .on_exit(f(FocusMsg::NoteLeave(n.folder.clone())));
+            }
+            let mut col = Column::new().push(container(area).padding(pad(0., 0., 0., indent)));
+            if let Some((NoteTarget::Note(p), moving)) = &fo.context {
+                if *p == n.path() {
+                    col = col.push(container(self.note_menu(k, n, *moving)).padding(pad(
+                        2.,
+                        0.,
+                        4.,
+                        indent + 8.,
+                    )));
+                }
+            }
+            col.into()
+        };
+        let shown = |n: &files::Note| {
+            query.is_empty()
+                || n.name.to_lowercase().contains(&query)
+                || n.folder.to_lowercase().contains(&query)
+                || n.text.to_lowercase().contains(&query)
+        };
+        // The inline name field for a new folder.
+        let folder_input = |indent: f32| -> El<'a> {
+            let grow = ease_out(since(
+                fo.folder_input_at,
+                crate::app::focus::FOLDER_INPUT_SECS,
+            ));
+            let k = k.faded(grow.max(0.2));
+            container(
+                row![
+                    icon(Icon::Folder, 12).color(k.accent),
+                    text_input("Folder name", &fo.folder_draft)
+                        .id(FOLDER_FIELD)
+                        .on_input(|s| f(FocusMsg::FolderDraft(s)))
+                        .on_submit(f(FocusMsg::CreateFolder))
+                        .size(12)
+                        .padding([5, 8])
+                        .style(crate::theme::entry_paint(k)),
+                    button(icon(Icon::X, 11).color(k.tertiary))
+                        .padding([4, 5])
+                        .on_press(f(FocusMsg::StartAddFolder(false)))
+                        .style(button_paint(k, Btn::Plain)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding(pad(2., 0., 2., indent + 6. * (1. - grow)))
+            .into()
+        };
+        let mut list = Column::new().spacing(2);
+        // Carrying a note or nested folder out of a folder: a place to drop it at the top.
+        let from_folder = carrying.is_some_and(|d| {
+            if d.is_folder {
+                d.path.contains('/')
+            } else {
+                fo.notes
+                    .iter()
+                    .find(|n| n.path() == d.path)
+                    .is_some_and(|n| !n.folder.is_empty())
+            }
+        });
+        if from_folder {
+            let hot = dropping_on("");
             list = list.push(
-                button(
-                    column![
+                mouse_area(
+                    container(label("Move to the top level", 11, k.accent))
+                        .width(Length::Fill)
+                        .padding([9, 10])
+                        .align_x(alignment::Horizontal::Center)
+                        .style(move |_: &Theme| container::Style {
+                            background: Some(alpha(k.accent, if hot { 0.14 } else { 0.06 }).into()),
+                            border: iced::Border {
+                                color: alpha(k.accent, if hot { 0.9 } else { 0.35 }),
+                                width: 1.,
+                                radius: 8.into(),
+                            },
+                            ..Default::default()
+                        }),
+                )
+                .on_enter(f(FocusMsg::NoteOver(Some(String::new()))))
+                .on_move(|_| f(FocusMsg::NoteOver(Some(String::new()))))
+                .on_exit(f(FocusMsg::NoteLeave(String::new()))),
+            );
+        }
+        if fo.adding_folder && fo.folder_parent.is_empty() {
+            list = list.push(folder_input(0.));
+        }
+        // Notes at the top of the vault first, then each folder's.
+        for (i, n) in fo.notes.iter().enumerate() {
+            if n.folder.is_empty() && shown(n) {
+                list = list.push(note_row(i, n, 0., k));
+            }
+        }
+        let folder_list = fo.folder_list();
+        for folder in folder_list.iter().cloned() {
+            if query.is_empty()
+                && files::ancestor_folders(&folder)
+                    .iter()
+                    .any(|a| fo.folded_folders.contains(*a))
+            {
+                continue;
+            }
+            let total_in_tree = fo
+                .notes
+                .iter()
+                .filter(|n| files::note_in_folder(n, &folder) && shown(n))
+                .count();
+            // An empty folder still shows (it's a real folder on disk); a
+            // search hides folders with no match.
+            if total_in_tree == 0 && !query.is_empty() {
+                continue;
+            }
+            let empty = !fo.notes.iter().any(|n| files::note_in_folder(n, &folder))
+                && !folder_list
+                    .iter()
+                    .any(|other| other.starts_with(&format!("{folder}/")));
+            let inside: Vec<usize> = (0..fo.notes.len())
+                .filter(|&i| fo.notes[i].folder == folder && shown(&fo.notes[i]))
+                .collect();
+            // A search shows every match, folded or not.
+            let folded = query.is_empty() && fo.folded_folders.contains(&folder);
+            // How open the folder is, 0 to 1, easing after a fold or unfold.
+            let open = {
+                let t = fo
+                    .fold_at
+                    .get(&folder)
+                    .map_or(1., |at| since(*at, crate::app::focus::FOLD_SECS));
+                let e = ease_out(t);
+                if !query.is_empty() {
+                    1.
+                } else if folded {
+                    1. - e
+                } else {
+                    e
+                }
+            };
+            let depth = folder.matches('/').count() as f32;
+            let title = folder.rsplit('/').next().unwrap_or(&folder).to_string();
+            let hot = dropping_on(&folder);
+            let hovered = carrying.is_none() && fo.hover_folder.as_deref() == Some(folder.as_str());
+            let carried_folder =
+                carrying.is_some_and(|d| d.is_folder && files::folder_in_folder(&folder, &d.path));
+            let kf = if carried_folder { k.faded(0.4) } else { k };
+            // A folder that refused a drop shakes from side to side.
+            let shake = fo
+                .refused
+                .as_ref()
+                .filter(|(r, _)| *r == folder)
+                .map_or(0., |(_, at)| {
+                    let t = since(*at, crate::app::focus::SHAKE_SECS);
+                    (t * std::f32::consts::PI * 6.).sin() * 5. * (1. - t)
+                });
+            if fo.renaming_folder.as_deref() == Some(folder.as_str()) {
+                list = list.push(
+                    container(
                         row![
-                            container(strong(&n.name, 13, k.text).wrapping(text::Wrapping::None))
-                                .width(Length::Fill)
-                                .clip(true),
-                            label(ago(n.modified), 11, k.tertiary),
+                            icon(Icon::Folder, 12).color(k.accent),
+                            text_input("Folder name", &fo.folder_rename_draft)
+                                .id(crate::app::update::focus::LIST_FOLDER_NAME_FIELD)
+                                .on_input(|s| f(FocusMsg::FolderRenameDraft(s)))
+                                .on_submit(f(FocusMsg::FolderRenameDone))
+                                .size(12)
+                                .padding([5, 8])
+                                .style(crate::theme::entry_paint(k)),
+                            button(icon(Icon::X, 11).color(k.tertiary))
+                                .padding([4, 5])
+                                .on_press(f(FocusMsg::FolderRenameCancel))
+                                .style(button_paint(k, Btn::Plain)),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
-                        label(first, 11, k.tertiary).wrapping(text::Wrapping::None),
-                    ]
-                    .spacing(2),
-                )
-                .width(Length::Fill)
-                .padding([7, 10])
-                .on_press(f(FocusMsg::Note(i)))
-                .style(move |_: &Theme, _| button::Style {
-                    background: on.then(|| alpha(k.track, 0.8).into()),
-                    border: iced::Border {
-                        radius: 8.into(),
+                    )
+                    .padding(pad(2., 0., 2., 10. + 12. * depth)),
+                );
+            } else {
+                let mut folder_line = row![
+                    super::widgets::mini_glyph(
+                        super::widgets::MiniKind::Chevron(open),
+                        10.,
+                        kf.tertiary
+                    ),
+                    icon(Icon::Folder, 12).color(if hot { kf.accent } else { kf.secondary }),
+                    container(
+                        strong(title, 12, if hot { kf.text } else { kf.secondary })
+                            .wrapping(text::Wrapping::None)
+                    )
+                    .width(Length::Fill)
+                    .clip(true),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+                if hovered {
+                    folder_line = folder_line.push(
+                        button(icon(Icon::Plus, 11).color(kf.tertiary))
+                            .padding([1, 4])
+                            .on_press(f(FocusMsg::NewNoteIn(folder.clone())))
+                            .style(button_paint(kf, Btn::Plain)),
+                    );
+                }
+                folder_line = folder_line.push(label(total_in_tree.to_string(), 11, kf.tertiary));
+                let folder_row = container(folder_line)
+                    .width(Length::Fill)
+                    .padding(pad(8., 10., 4., 10. + 12. * depth + shake.max(-10.)))
+                    .style(move |_: &Theme| container::Style {
+                        background: if hot {
+                            Some(alpha(kf.accent, 0.12).into())
+                        } else if hovered {
+                            Some(alpha(kf.track, 0.5).into())
+                        } else {
+                            None
+                        },
+                        border: if hot {
+                            iced::Border {
+                                color: alpha(kf.accent, 0.9),
+                                width: 1.,
+                                radius: 8.into(),
+                            }
+                        } else {
+                            iced::Border {
+                                radius: 8.into(),
+                                ..Default::default()
+                            }
+                        },
                         ..Default::default()
-                    },
-                    ..Default::default()
-                }),
-            );
+                    });
+                let mut area = mouse_area(folder_row)
+                    .on_press(f(FocusMsg::FolderPress(folder.clone())))
+                    .on_right_press(f(FocusMsg::Context(Some(NoteTarget::Folder(
+                        folder.clone(),
+                    )))))
+                    .interaction(if carrying.is_some() {
+                        mouse::Interaction::Grabbing
+                    } else {
+                        mouse::Interaction::Pointer
+                    });
+                if carrying.is_some() {
+                    let target = folder.clone();
+                    area = area
+                        .on_enter(f(FocusMsg::NoteOver(Some(target.clone()))))
+                        .on_move(move |_| f(FocusMsg::NoteOver(Some(target.clone()))))
+                        .on_exit(f(FocusMsg::NoteLeave(folder.clone())));
+                } else {
+                    area = area
+                        .on_enter(f(FocusMsg::HoverFolder(Some(folder.clone()))))
+                        .on_exit(f(FocusMsg::HoverFolder(None)));
+                }
+                list = list.push(area);
+            }
+            if let Some((NoteTarget::Folder(c), moving)) = &fo.context {
+                if *c == folder {
+                    list = list.push(
+                        container(self.folder_menu(k, &folder, folded, empty, *moving))
+                            .padding(pad(2., 0., 4., 18. + 12. * depth)),
+                    );
+                }
+            }
+            if fo.adding_folder && fo.folder_parent == folder {
+                list = list.push(folder_input(12. + 12. * depth));
+            }
+            // Still shown while folding, fading out; fading in on unfold.
+            if !folded || open > 0. {
+                for i in inside {
+                    list = list.push(note_row(
+                        i,
+                        &fo.notes[i],
+                        12. + 12. * depth + 6. * (1. - open),
+                        k.faded(open),
+                    ));
+                }
+            }
         }
-        if fo.notes.is_empty() {
+        if fo.notes.is_empty() && !fo.adding_folder {
             list = list.push(container(label("No notes yet.", 12, k.tertiary)).padding([8, 10]));
         }
         let note = fo.notes.get(fo.note);
-        let body: El<'_> = if note.is_none() {
+        // After switching Edit, Read or Graph, the new view fades in.
+        let kb = k.faded(ease_out(since(
+            fo.mode_at,
+            crate::app::focus::NOTE_MODE_SECS,
+        )));
+        let body: El<'_> = if fo.trash_open {
+            self.notes_trash_view(kb)
+        } else if fo.graph {
+            self.notes_graph_view(kb)
+        } else if note.is_none() {
             container(
                 column![
                     label("Nothing to show yet.", 13, k.secondary),
                     btn(
                         k,
-                        Btn::Primary,
+                        Btn::Push,
                         Some(Icon::Plus),
                         "New note",
                         Some(f(FocusMsg::NewNote))
@@ -1551,7 +2232,7 @@ impl App {
             .align_y(alignment::Vertical::Center)
             .into()
         } else if fo.read {
-            self.note_read_view(k, note.map(|n| n.text.as_str()).unwrap_or(""))
+            self.note_read_view(kb, note.map(|n| n.text.as_str()).unwrap_or(""))
         } else {
             text_editor(&fo.editor)
                 .on_action(|a| f(FocusMsg::Edit(a)))
@@ -1560,34 +2241,30 @@ impl App {
                 .size(12)
                 .height(Length::Fill)
                 .padding([16, 18])
-                .style(editor_style(k))
+                .style(editor_style(kb))
                 .into()
         };
         // The note's name (its file name): type and press Enter to rename.
-        let armed = fo
-            .delete_armed
-            .is_some_and(|(i, at)| i == fo.note && at.elapsed().as_secs_f32() < 4.);
-        let name_row: El<'_> = if note.is_none() {
+        let no_note_chrome = fo.graph || fo.trash_open;
+        let armed = !no_note_chrome
+            && fo
+                .delete_armed
+                .is_some_and(|(i, at)| i == fo.note && at.elapsed().as_secs_f32() < 4.);
+        let name_row: El<'_> = if no_note_chrome || note.is_none() {
             Space::new().into()
         } else {
-            let changed = note.is_some_and(|n| n.name != fo.name_draft.trim());
+            let changed = note.is_some_and(|n| n.path() != fo.name_draft.trim());
             row![
                 text_input("Note name", &fo.name_draft)
                     .id(crate::app::update::focus::NAME_FIELD)
                     .on_input(|s| f(FocusMsg::Name(s)))
                     .on_submit(f(FocusMsg::Rename))
-                    .size(18)
+                    .size(22)
                     .padding([4, 8])
                     .font(crate::theme::serif_font())
                     .style(crate::theme::entry_paint(k)),
                 if changed {
-                    Element::from(btn(
-                        k,
-                        Btn::Primary,
-                        None,
-                        "Rename",
-                        Some(f(FocusMsg::Rename)),
-                    ))
+                    Element::from(btn(k, Btn::Push, None, "Rename", Some(f(FocusMsg::Rename))))
                 } else {
                     Element::from(label(".md", 12, k.tertiary))
                 },
@@ -1612,52 +2289,221 @@ impl App {
             .align_y(Alignment::Center)
             .into()
         };
-        let body: El<'_> = column![
-            container(name_row).padding(pad(12., 16., 0., 16.)),
-            if armed {
-                Element::from(
-                    container(label(
-                        "Press again to delete. It goes to the .trash folder, so you can still get it back.",
-                        11,
-                        k.danger,
-                    ))
-                    .padding(pad(4., 16., 0., 18.)),
-                )
-            } else {
-                Element::from(Space::new())
-            },
-            body,
-        ]
-        .height(Length::Fill)
-        .into();
-        let backlinks = note
-            .map(|n| files::backlinks(&fo.notes, &n.name))
-            .unwrap_or(0);
-        let foot = row![
-            label(
-                self.focus_where(&note.map(|n| n.file()).unwrap_or_default()),
-                11,
-                k.accent
-            )
-            .width(Length::Fill),
-            label(
-                match backlinks {
-                    0 => String::new(),
-                    1 => "1 backlink".into(),
-                    n => format!("{n} backlinks"),
+        let body: El<'_> = if no_note_chrome {
+            body
+        } else {
+            column![
+                container(name_row).padding(pad(12., 16., 0., 16.)),
+                if armed {
+                    Element::from(
+                        container(label(
+                            "Press again to delete. It goes to the .trash folder, so you can still get it back.",
+                            11,
+                            k.danger,
+                        ))
+                        .padding(pad(4., 16., 0., 18.)),
+                    )
+                } else {
+                    Element::from(Space::new())
                 },
-                11,
-                k.tertiary
-            ),
+                body,
+            ]
+            .height(Length::Fill)
+            .into()
+        };
+        let backlink_ids: Vec<usize> = if no_note_chrome {
+            Vec::new()
+        } else {
+            note.map(|n| files::backlink_notes(&fo.notes, &n.path()))
+                .unwrap_or_default()
+        };
+        // How open the backlinks panel is, 0 to 1: it slides open and shut.
+        let bl_open = {
+            let e = ease_out(since(fo.backlinks_at, crate::app::focus::BACKLINKS_SECS));
+            if fo.backlinks_open {
+                e
+            } else {
+                1. - e
+            }
+        };
+        let backlinks_panel: El<'_> = if !no_note_chrome && bl_open > 0. && !backlink_ids.is_empty()
+        {
+            let k = k.faded(bl_open);
+            let mut chips = Row::new().spacing(6).align_y(Alignment::Center);
+            for &bi in &backlink_ids {
+                let bn = &fo.notes[bi];
+                let caption = if bn.folder.is_empty() {
+                    bn.name.clone()
+                } else {
+                    format!("{}/{}", bn.folder, bn.name)
+                };
+                chips = chips.push(
+                    button(
+                        row![
+                            icon(Icon::FileText, 11).color(k.accent),
+                            text(caption).size(11).color(k.text),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 8])
+                    .on_press(f(FocusMsg::Note(bi)))
+                    .style(button_paint(k, Btn::Push)),
+                );
+            }
+            container(
+                column![
+                    caps("Linked from", k.secondary),
+                    scrollable(chips)
+                        .direction(scrollable::Direction::Horizontal(
+                            scrollable::Scrollbar::new().width(2).scroller_width(2),
+                        ))
+                        .width(Length::Fill),
+                ]
+                .spacing(6),
+            )
+            .width(Length::Fill)
+            .padding(pad(8. - 6. * (1. - bl_open), 18., 8., 18.))
+            .max_height(70. * bl_open)
+            .clip(true)
+            .style(fill(alpha(k.track, 0.45), 0.))
+            .into()
+        } else {
+            Space::new().into()
+        };
+        let backlink_btn: El<'_> = match backlink_ids.len() {
+            0 => Space::new().into(),
+            n => {
+                let word = if n == 1 {
+                    "1 backlink".to_string()
+                } else {
+                    format!("{n} backlinks")
+                };
+                button(
+                    row![
+                        label(
+                            word,
+                            11,
+                            if fo.backlinks_open {
+                                k.accent
+                            } else {
+                                k.tertiary
+                            }
+                        ),
+                        super::widgets::mini_glyph(
+                            super::widgets::MiniKind::Chevron(bl_open),
+                            9.,
+                            if fo.backlinks_open {
+                                k.accent
+                            } else {
+                                k.tertiary
+                            },
+                        ),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([2, 6])
+                .on_press(f(FocusMsg::ToggleBacklinks))
+                .style(button_paint(k, Btn::Plain))
+                .into()
+            }
+        };
+        let where_file = if fo.trash_open {
+            ".trash".to_string()
+        } else if fo.graph {
+            String::new()
+        } else {
+            note.map(|n| n.file()).unwrap_or_default()
+        };
+        let foot = row![
+            label(self.focus_where(&where_file), 11, k.accent).width(Length::Fill),
+            backlink_btn,
             label(self.focus_saved_word(), 11, k.tertiary),
         ]
-        .spacing(12);
-        column![
+        .spacing(12)
+        .align_y(Alignment::Center);
+        // The list follows the mouse while a note is pressed, draws the
+        // carried note under the pointer, and shows Undo after a move.
+        let list_area: El<'_> = {
+            let mut layers = Stack::new()
+                .push(scrollable(list).height(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill);
+            if let Some(d) = carrying {
+                let drag_title: Option<(bool, String)> = if d.is_folder {
+                    let leaf = d.path.rsplit('/').next().unwrap_or(&d.path).to_string();
+                    Some((true, leaf))
+                } else {
+                    fo.notes
+                        .iter()
+                        .find(|n| n.path() == d.path)
+                        .map(|n| (false, n.name.clone()))
+                };
+                if let Some((is_folder, title)) = drag_title {
+                    let lift = ease_out(d.lifted.map_or(1., |at| since(at, 0.12)));
+                    let target = match d.over.as_deref() {
+                        Some("") => "Move to the top level".to_string(),
+                        Some(folder) => format!("Move to {folder}"),
+                        None if is_folder => "Drop on another folder".to_string(),
+                        None => "Drop on a folder".to_string(),
+                    };
+                    let card_bg = k.card;
+                    let heading: El<'_> = if is_folder {
+                        row![
+                            icon(Icon::Folder, 12).color(k.accent),
+                            strong(title, 13, k.text).wrapping(text::Wrapping::None),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .into()
+                    } else {
+                        strong(title, 13, k.text)
+                            .wrapping(text::Wrapping::None)
+                            .into()
+                    };
+                    layers = layers.push(
+                        pin(container(
+                            column![
+                                heading,
+                                label(target, 11, k.accent).wrapping(text::Wrapping::None),
+                            ]
+                            .spacing(2),
+                        )
+                        .width(190)
+                        .padding([7, 10])
+                        .style(move |_: &Theme| container::Style {
+                            background: Some(card_bg.into()),
+                            border: iced::Border {
+                                color: alpha(k.accent, 0.35),
+                                width: 1.,
+                                radius: 8.into(),
+                            },
+                            shadow: iced::Shadow::default(),
+                            ..Default::default()
+                        }))
+                        .x((d.at.x + 8.).clamp(4., 24.))
+                        .y(d.at.y + 4. - 4. * lift),
+                    );
+                }
+            }
+            let layers: El<'_> = layers.into();
+            if fo.note_drag.is_some() {
+                mouse_area(layers)
+                    .on_move(|p| f(FocusMsg::NoteMove(p)))
+                    .on_exit(f(FocusMsg::NoteOver(None)))
+                    .into()
+            } else {
+                layers
+            }
+        };
+        let page = column![
+            heading,
             head,
             container(
                 row![
-                    container(scrollable(list).height(Length::Fill))
-                        .width(220)
+                    container(column![list_area, self.trash_row(k)].spacing(4))
+                        .width(232)
                         .height(Length::Fill)
                         .padding(8),
                     container(Space::new().width(1).height(Length::Fill))
@@ -1667,6 +2513,7 @@ impl App {
                     container(
                         column![
                             container(body).height(Length::Fill),
+                            backlinks_panel,
                             container(foot).padding([8, 18]),
                         ]
                         .width(Length::Fill),
@@ -1674,14 +2521,7 @@ impl App {
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .style(move |_: &Theme| container::Style {
-                        background: Some(
-                            if k.dark {
-                                rgb(0x252523)
-                            } else {
-                                rgb(0xf8f5ee)
-                            }
-                            .into(),
-                        ),
+                        background: Some(k.card_inset.into(),),
                         border: iced::Border {
                             radius: iced::border::Radius {
                                 top_left: 0.,
@@ -1702,6 +2542,464 @@ impl App {
             .style(card_style(k)),
         ]
         .spacing(12)
+        .height(Length::Fill);
+        let page: El<'_> = if fo.context.is_some() {
+            // A click outside the open right-click menu dismisses it.
+            mouse_area(page)
+                .on_press(f(FocusMsg::Context(None)))
+                .on_right_press(f(FocusMsg::Context(None)))
+                .into()
+        } else {
+            page.into()
+        };
+        // The New menu drops in under its button; a click anywhere else
+        // closes it.
+        let menu_t = ease_out(since(fo.new_menu_at, crate::app::focus::MENU_SECS));
+        let shown_menu = if fo.new_menu { menu_t } else { 1. - menu_t };
+        if shown_menu <= 0. {
+            return page;
+        }
+        let km = k.faded(shown_menu);
+        let mut layers = Stack::new()
+            .push(page)
+            .width(Length::Fill)
+            .height(Length::Fill);
+        if fo.new_menu {
+            layers = layers.push(
+                mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                    .on_press(f(FocusMsg::NewMenu(false))),
+            );
+        }
+        let here = fo
+            .notes
+            .get(fo.note)
+            .map(|n| n.folder.clone())
+            .unwrap_or_default();
+        let mut items = Column::new()
+            .spacing(1)
+            .push(menu_row(
+                km,
+                Icon::FileText,
+                "Note",
+                Some("Ctrl N"),
+                f(FocusMsg::NewNoteIn(String::new())),
+                false,
+            ))
+            .push(menu_row(
+                km,
+                Icon::Folder,
+                "Folder",
+                Some("Ctrl Shift N"),
+                f(FocusMsg::NewFolderIn(String::new())),
+                false,
+            ));
+        if !here.is_empty() {
+            items = items.push(menu_rule(km)).push(menu_row(
+                km,
+                Icon::Plus,
+                &format!("Note in {}", here.rsplit('/').next().unwrap_or(&here)),
+                None,
+                f(FocusMsg::NewNoteIn(here.clone())),
+                false,
+            ));
+        }
+        layers = layers.push(
+            // Under the New button, at the heading's right end.
+            container(iced::widget::opaque(menu_card(km, items, 210.)))
+                .width(Length::Fill)
+                .align_x(alignment::Horizontal::Right)
+                .padding(pad(70. - 4. * (1. - shown_menu), 0., 0., 0.)),
+        );
+        layers.into()
+    }
+
+    /// The Trash row at the foot of the notes list, with its count.
+    fn trash_row(&self, k: Colors) -> El<'_> {
+        let fo = &self.focus;
+        let on = fo.trash_open;
+        let mut line = row![
+            icon(Icon::Trash, 12).color(if on { k.text } else { k.secondary }),
+            text("Trash")
+                .size(13)
+                .color(if on { k.text } else { k.secondary }),
+            fill_w(),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if !fo.trash.is_empty() {
+            line = line.push(count_pill(k, fo.trash.len()));
+        }
+        container(
+            button(line)
+                .width(Length::Fill)
+                .padding([7, 10])
+                .on_press(f(FocusMsg::ShowTrash(!on)))
+                .style(move |_: &Theme, st| button::Style {
+                    background: (on || matches!(st, button::Status::Hovered))
+                        .then(|| k.nav_selected.into()),
+                    border: iced::Border {
+                        radius: 8.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+        )
+        .padding(pad(4., 0., 0., 0.))
+        .into()
+    }
+
+    /// The trash, in place of the note: each note with Restore and Delete
+    /// for good, and Empty for all of them.
+    fn notes_trash_view(&self, k: Colors) -> El<'_> {
+        let fo = &self.focus;
+        let armed = |what: &str| {
+            fo.trash_armed
+                .as_ref()
+                .is_some_and(|(a, at)| a == what && at.elapsed().as_secs_f32() < 4.)
+        };
+        let mut head = row![column![
+            text("Trash")
+                .size(22)
+                .color(k.text)
+                .font(crate::theme::serif_font()),
+            label(
+                "Kept in the focus/.trash folder, where Obsidian keeps its own.",
+                11,
+                k.tertiary
+            ),
+        ]
+        .spacing(2)
+        .width(Length::Fill),]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if !fo.trash.is_empty() {
+            let sure = armed("");
+            head = head.push(
+                button(
+                    text(if sure {
+                        "Press again to empty"
+                    } else {
+                        "Empty"
+                    })
+                    .size(13)
+                    .color(k.danger),
+                )
+                .padding([6, 12])
+                .on_press(f(FocusMsg::EmptyTrash))
+                .style(button_paint(k, Btn::Push)),
+            );
+        }
+        let mut rows = Column::new().spacing(0);
+        if fo.trash.is_empty() {
+            rows = rows
+                .push(container(label("Nothing in the trash.", 12, k.tertiary)).padding([14, 4]));
+        }
+        for t in &fo.trash {
+            let subtitle = trash_subtitle(&t.folder, t.when);
+            let sure = armed(&t.file);
+            rows = rows.push(
+                container(
+                    row![
+                        column![
+                            strong(&t.name, 13, k.text).wrapping(text::Wrapping::None),
+                            label(subtitle, 11, k.tertiary),
+                        ]
+                        .spacing(2)
+                        .width(Length::Fill),
+                        btn(
+                            k,
+                            Btn::Push,
+                            Some(Icon::Restore),
+                            "Restore",
+                            Some(f(FocusMsg::RestoreNote(t.file.clone()))),
+                        )
+                        .padding([5, 10]),
+                        button(
+                            text(if sure { "Delete for good?" } else { "Delete" })
+                                .size(12)
+                                .color(if sure { k.danger } else { k.tertiary }),
+                        )
+                        .padding([5, 8])
+                        .on_press(f(FocusMsg::DeleteTrashed(t.file.clone())))
+                        .style(button_paint(k, Btn::Plain)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([10, 4]),
+            );
+            rows = rows.push(
+                container(Space::new().width(Length::Fill).height(1)).style(fill(k.separator, 0.)),
+            );
+        }
+        container(column![head, scrollable(rows).height(Length::Fill)].spacing(12))
+            .padding([16, 20])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    /// The right-click menu of a note in the list.
+    fn note_menu<'a>(&'a self, k: Colors, n: &'a files::Note, moving: bool) -> El<'a> {
+        let path = n.path();
+        let mut items = Column::new()
+            .spacing(1)
+            .push(menu_row(
+                k,
+                Icon::Plus,
+                "New note here",
+                None,
+                f(FocusMsg::NewNoteIn(n.folder.clone())),
+                false,
+            ))
+            .push(menu_row(
+                k,
+                Icon::Folder,
+                "New folder here",
+                None,
+                f(FocusMsg::NewFolderIn(n.folder.clone())),
+                false,
+            ))
+            .push(menu_rule(k))
+            .push(menu_row(
+                k,
+                Icon::ChevronRight,
+                "Move to…",
+                None,
+                f(FocusMsg::ContextMoveList),
+                false,
+            ));
+        if moving {
+            // Every other place it could go: the top level, then the folders.
+            let mut places = vec![String::new()];
+            places.extend(self.focus.folder_list());
+            for place in places.into_iter().filter(|p| *p != n.folder) {
+                let shown = if place.is_empty() {
+                    "Top level".to_string()
+                } else {
+                    place.clone()
+                };
+                items = items.push(
+                    container(menu_row(
+                        k,
+                        Icon::Folder,
+                        &shown,
+                        None,
+                        f(FocusMsg::MoveNote(path.clone(), place)),
+                        false,
+                    ))
+                    .padding(pad(0., 0., 0., 14.)),
+                );
+            }
+        }
+        items = items
+            .push(menu_row(
+                k,
+                Icon::FileText,
+                "Rename",
+                None,
+                f(FocusMsg::RenameNote(path.clone())),
+                false,
+            ))
+            .push(menu_rule(k))
+            .push(menu_row(
+                k,
+                Icon::Trash,
+                "Move to trash",
+                None,
+                f(FocusMsg::TrashNote(path)),
+                true,
+            ));
+        iced::widget::opaque(menu_card(k, items, 200.))
+    }
+
+    /// The right-click menu of a folder in the list.
+    fn folder_menu<'a>(
+        &'a self,
+        k: Colors,
+        folder: &str,
+        folded: bool,
+        empty: bool,
+        moving: bool,
+    ) -> El<'a> {
+        let old_parent = folder.rsplit_once('/').map_or("", |(p, _)| p);
+        let mut places: Vec<String> = Vec::new();
+        if !old_parent.is_empty() {
+            places.push(String::new());
+        }
+        for other in self.focus.folder_list() {
+            if other != old_parent && !files::folder_in_folder(&other, folder) {
+                places.push(other);
+            }
+        }
+        let mut items = Column::new()
+            .spacing(1)
+            .push(menu_row(
+                k,
+                Icon::Plus,
+                "New note here",
+                None,
+                f(FocusMsg::NewNoteIn(folder.to_string())),
+                false,
+            ))
+            .push(menu_row(
+                k,
+                Icon::Folder,
+                "New folder here",
+                None,
+                f(FocusMsg::NewFolderIn(folder.to_string())),
+                false,
+            ))
+            .push(menu_rule(k));
+        if !places.is_empty() {
+            items = items.push(menu_row(
+                k,
+                Icon::ChevronRight,
+                "Move to…",
+                None,
+                f(FocusMsg::ContextMoveList),
+                false,
+            ));
+            if moving {
+                for place in places {
+                    let shown = if place.is_empty() {
+                        "Top level".to_string()
+                    } else {
+                        place.clone()
+                    };
+                    items = items.push(
+                        container(menu_row(
+                            k,
+                            Icon::Folder,
+                            &shown,
+                            None,
+                            f(FocusMsg::MoveFolder(folder.to_string(), place)),
+                            false,
+                        ))
+                        .padding(pad(0., 0., 0., 14.)),
+                    );
+                }
+            }
+        }
+        items = items
+            .push(menu_row(
+                k,
+                Icon::FileText,
+                "Rename",
+                None,
+                f(FocusMsg::RenameFolder(folder.to_string())),
+                false,
+            ))
+            .push(menu_row(
+                k,
+                Icon::List,
+                if folded { "Unfold" } else { "Fold" },
+                None,
+                f(FocusMsg::FoldFolder(folder.to_string())),
+                false,
+            ));
+        if empty {
+            items = items.push(menu_rule(k)).push(menu_row(
+                k,
+                Icon::Trash,
+                "Delete folder",
+                None,
+                f(FocusMsg::DeleteFolder(folder.to_string())),
+                true,
+            ));
+        }
+        iced::widget::opaque(menu_card(k, items, 200.))
+    }
+
+    /// Interactive force-directed Notes graph (`All notes` or `Local`).
+    fn notes_graph_view(&self, k: Colors) -> El<'_> {
+        let fo = &self.focus;
+        let notes = &fo.notes;
+        let folders = files::folders(notes).len();
+        let active = notes.get(fo.note).map(|_| fo.note);
+        let top = row![
+            segmented(
+                k,
+                vec![
+                    ("All notes", f(FocusMsg::GraphLocal(false)), !fo.graph_local),
+                    ("Local", f(FocusMsg::GraphLocal(true)), fo.graph_local),
+                ],
+                None,
+                Some(160.),
+            ),
+            fill_w(),
+            label(
+                if let Some(hi) = fo.graph_hover.and_then(|i| notes.get(i)) {
+                    let count = files::links(&hi.text).len() + files::backlinks(notes, &hi.path());
+                    format!("{} · {count} connections (click to open)", hi.path())
+                } else {
+                    format!(
+                        "{} notes · {} links · {} folders · click any node to open",
+                        notes.len(),
+                        files::link_count(notes),
+                        folders
+                    )
+                },
+                11,
+                k.tertiary,
+            ),
+            btn(
+                k,
+                Btn::Push,
+                None,
+                if notes.is_empty() {
+                    "Back to Notes"
+                } else {
+                    "Back to note"
+                },
+                Some(f(FocusMsg::Graph(false))),
+            )
+            .padding([5, 10]),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        if notes.is_empty() {
+            return column![
+                container(top).padding(pad(12., 16., 8., 16.)),
+                container(
+                    column![
+                        icon(Icon::Graph, 28).color(k.tertiary),
+                        serif("Graph", 22., k.text),
+                        label(
+                            "Create notes and connect them with [[links]] to see your graph here.",
+                            12,
+                            k.secondary
+                        ),
+                        btn(
+                            k,
+                            Btn::Push,
+                            Some(Icon::Plus),
+                            "New note",
+                            Some(f(FocusMsg::NewNote))
+                        ),
+                    ]
+                    .spacing(10)
+                    .align_x(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(alignment::Horizontal::Center)
+                .align_y(alignment::Vertical::Center),
+            ]
+            .height(Length::Fill)
+            .into();
+        }
+
+        let program = NotesGraph::build(fo, active, k);
+        column![
+            container(top).padding(pad(12., 16., 6., 16.)),
+            container(clean_canvas(
+                canvas(program).width(Length::Fill).height(Length::Fill),
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill),
+        ]
         .height(Length::Fill)
         .into()
     }
@@ -1710,9 +3008,50 @@ impl App {
     /// [[links]] (which open that note) and #tags in colour.
     fn note_read_view(&self, k: Colors, textv: &str) -> El<'_> {
         let mut col = Column::new().spacing(4);
+        // Lines of a ``` code block, gathered until it closes.
+        let mut code: Option<Vec<&str>> = None;
+        let code_block = |lines: &[&str]| -> El<'_> {
+            container(
+                text(lines.join("\n"))
+                    .size(12)
+                    .color(k.text)
+                    .font(iced::Font::MONOSPACE),
+            )
+            .width(Length::Fill)
+            .padding([8, 10])
+            .style(boxed(k.card_inset, k.card_edge, 1., 8.))
+            .into()
+        };
         for (line_idx, line) in textv.lines().enumerate() {
-            let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
             let trimmed = line.trim_start();
+            if trimmed.starts_with("```") {
+                match code.take() {
+                    Some(lines) => col = col.push(code_block(&lines)),
+                    None => code = Some(Vec::new()),
+                }
+                continue;
+            }
+            if let Some(lines) = code.as_mut() {
+                lines.push(line);
+                continue;
+            }
+            let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+            // A rule: ---, *** or ___ alone.
+            let bare: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+            if bare.len() >= 3
+                && (bare.chars().all(|c| c == '-')
+                    || bare.chars().all(|c| c == '*')
+                    || bare.chars().all(|c| c == '_'))
+            {
+                col = col.push(
+                    container(
+                        container(Space::new().width(Length::Fill).height(1))
+                            .style(fill(k.separator, 0.)),
+                    )
+                    .padding([6, 0]),
+                );
+                continue;
+            }
             let checkbox = if let Some(b) = trimmed
                 .strip_prefix("- [x] ")
                 .or_else(|| trimmed.strip_prefix("- [X] "))
@@ -1723,102 +3062,64 @@ impl App {
                     .strip_prefix("- [ ] ")
                     .map(|b| (false, b.to_string()))
             };
-            let (size, heading, body, text_color) = if let Some((checked, ref b)) = checkbox {
-                (
-                    13.,
-                    false,
-                    b.clone(),
-                    if checked { k.tertiary } else { k.text },
-                )
-            } else if let Some(b) = line.strip_prefix("# ") {
-                (22., true, b.to_string(), k.text)
-            } else if let Some(b) = line.strip_prefix("## ") {
-                (17., true, b.to_string(), k.text)
-            } else if let Some(b) = trimmed.strip_prefix("- ") {
-                (13., false, format!("•  {b}"), k.text)
-            } else {
-                (13., false, line.to_string(), k.text)
-            };
-            if checkbox.is_none() && body.trim().is_empty() {
+            // A numbered list item: "1. " … keeps its number.
+            let numbered = trimmed.split_once(". ").filter(|(n, _)| {
+                !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit())
+            });
+            let quote = trimmed
+                .strip_prefix("> ")
+                .or_else(|| (trimmed == ">").then_some(""));
+            let bullet = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("* "))
+                .or_else(|| trimmed.strip_prefix("+ "));
+            // Headings: the note's title level in serif, the rest in the UI
+            // font, all on the type scale.
+            let (size, heading, serif_head, body, text_color) =
+                if let Some((checked, ref b)) = checkbox {
+                    (
+                        13.,
+                        false,
+                        false,
+                        b.clone(),
+                        if checked { k.tertiary } else { k.text },
+                    )
+                } else if let Some(b) = line.strip_prefix("# ") {
+                    (22., true, true, b.to_string(), k.text)
+                } else if let Some(b) = line.strip_prefix("## ") {
+                    (15., true, false, b.to_string(), k.text)
+                } else if let Some(b) = line.strip_prefix("### ") {
+                    (13., true, false, b.to_string(), k.text)
+                } else if let Some(b) = line
+                    .strip_prefix("#### ")
+                    .or_else(|| line.strip_prefix("##### "))
+                    .or_else(|| line.strip_prefix("###### "))
+                {
+                    (13., true, false, b.to_string(), k.secondary)
+                } else if let Some(b) = bullet {
+                    (13., false, false, format!("•  {b}"), k.text)
+                } else if let Some((n, b)) = numbered {
+                    (13., false, false, format!("{n}.  {b}"), k.text)
+                } else if let Some(b) = quote {
+                    (13., false, false, b.to_string(), k.secondary)
+                } else {
+                    (13., false, false, line.to_string(), k.text)
+                };
+            if checkbox.is_none() && quote.is_none() && body.trim().is_empty() {
                 col = col.push(Space::new().height(6));
                 continue;
             }
-            let font = if heading {
+            let font = if serif_head {
                 crate::theme::serif_font()
+            } else if heading {
+                crate::theme::ui_font(iced::font::Weight::Semibold)
             } else {
                 crate::theme::ui_font(iced::font::Weight::Normal)
             };
-            // Split into plain text, [[links]] and #tags.
-            let mut spans = Vec::new();
-            let mut rest = body.as_str();
-            while !rest.is_empty() {
-                let link = rest.find("[[");
-                let tag = rest
-                    .char_indices()
-                    .find(|(i, c)| {
-                        *c == '#'
-                            && (*i == 0 || rest[..*i].ends_with(' '))
-                            && rest[i + 1..].starts_with(|ch: char| ch.is_alphanumeric())
-                    })
-                    .map(|(i, _)| i);
-                let next = match (link, tag) {
-                    (Some(a), Some(b)) => a.min(b),
-                    (Some(a), None) => a,
-                    (None, Some(b)) => b,
-                    (None, None) => rest.len(),
-                };
-                if next > 0 {
-                    spans.push(
-                        span(rest[..next].to_string())
-                            .font(font)
-                            .color(text_color)
-                            .size(size),
-                    );
-                    rest = &rest[next..];
-                    continue;
-                }
-                if rest.starts_with("[[") {
-                    match rest.find("]]") {
-                        Some(end) => {
-                            let inner = &rest[2..end];
-                            let target = inner.split('|').next().unwrap_or(inner).to_string();
-                            let shown = inner.split('|').nth(1).unwrap_or(inner).to_string();
-                            spans.push(
-                                span(shown)
-                                    .font(font)
-                                    .color(k.accent)
-                                    .size(size)
-                                    .underline(true)
-                                    .link(target),
-                            );
-                            rest = &rest[end + 2..];
-                        }
-                        None => {
-                            spans.push(
-                                span(rest.to_string())
-                                    .font(font)
-                                    .color(text_color)
-                                    .size(size),
-                            );
-                            rest = "";
-                        }
-                    }
-                } else {
-                    let end = rest[1..]
-                        .find(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '/'))
-                        .map(|e| e + 1)
-                        .unwrap_or(rest.len());
-                    spans.push(
-                        span(rest[..end].to_string())
-                            .font(font)
-                            .color(rgb(0x4a6fd0))
-                            .size(size),
-                    );
-                    rest = &rest[end..];
-                }
-            }
+            let spans = inline_spans(&body, font, size, text_color, k);
             let rendered =
                 rich_text(spans).on_link_click(|target: String| f(FocusMsg::OpenLink(target)));
+            let list_pad = (indent.min(8) as f32) * 8.;
             if let Some((checked, _)) = checkbox {
                 let box_btn = button(
                     container(if checked {
@@ -1844,20 +3145,60 @@ impl App {
                 .padding(0)
                 .on_press(f(FocusMsg::ToggleCheckbox(line_idx)))
                 .style(button_paint(k, Btn::Plain));
-                let left_pad = (indent.min(8) as f32) * 8.;
                 col = col.push(
                     container(
                         row![box_btn, rendered]
                             .spacing(8)
                             .align_y(Alignment::Center),
                     )
-                    .padding(pad(1., 0., 1., left_pad)),
+                    .padding(pad(1., 0., 1., list_pad)),
                 );
+            } else if quote.is_some() {
+                col = col.push(
+                    row![
+                        // One line's height: each quoted line gets its bar.
+                        container(Space::new().width(3).height(size * 1.4))
+                            .style(fill(k.separator, 2.)),
+                        rendered,
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                );
+            } else if heading
+                && self
+                    .focus
+                    .highlight_heading
+                    .as_deref()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(body.trim()))
+            {
+                col = col.push(
+                    container(
+                        row![
+                            container(Space::new().width(3).height(size + 4.))
+                                .style(fill(k.accent, 2.)),
+                            rendered,
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([4, 8])
+                    .style(fill(alpha(k.accent, 0.12), 8.)),
+                );
+            } else if heading {
+                col = col.push(container(rendered).padding(pad(6., 0., 0., 0.)));
+            } else if numbered.is_some() || bullet.is_some() {
+                col = col.push(container(rendered).padding(pad(0., 0., 0., list_pad)));
             } else {
                 col = col.push(rendered);
             }
         }
+        // A code block left open runs to the end of the note.
+        if let Some(lines) = code {
+            col = col.push(code_block(&lines));
+        }
         scrollable(container(col).padding([16, 20]).width(Length::Fill))
+            .id(NOTE_READ_SCROLL)
             .height(Length::Fill)
             .into()
     }
@@ -2154,7 +3495,7 @@ impl App {
                                             Color::TRANSPARENT
                                         },
                                         width: if is_today && !is_sel { 1. } else { 0. },
-                                        radius: 6.into(),
+                                        radius: 8.into(),
                                     },
                                     ..Default::default()
                                 }
@@ -2325,7 +3666,7 @@ impl App {
             } else {
                 btn(
                     k,
-                    Btn::Primary,
+                    Btn::Push,
                     Some(Icon::Play),
                     "Attach timer",
                     Some(f(FocusMsg::Attach(draft.id))),
@@ -2362,5 +3703,279 @@ fn editor_style(k: Colors) -> impl Fn(&Theme, text_editor::Status) -> text_edito
         placeholder: k.tertiary,
         value: k.text,
         selection: alpha(k.accent, 0.3),
+    }
+}
+
+/// A floating menu: rows on the raised card, with a border and no shadow
+/// (the design system lifts only the switch knob and the segment pill).
+/// The same look as the Ctrl+P palette.
+fn menu_card<'a>(k: Colors, items: Column<'a, Msg>, width: f32) -> El<'a> {
+    container(items)
+        .width(width)
+        .padding(5)
+        .style(boxed(k.card, k.control_edge, 1., 12.))
+        .into()
+}
+
+/// One row of a menu: icon, words, an optional shortcut.
+fn menu_row<'a>(
+    k: Colors,
+    glyph: Icon,
+    words: &str,
+    keys: Option<&'static str>,
+    msg: Msg,
+    danger: bool,
+) -> El<'a> {
+    let color = if danger { k.danger } else { k.text };
+    let mut line = row![
+        icon(glyph, 12).color(if danger { k.danger } else { k.secondary }),
+        text(words.to_string()).size(13).color(color),
+        fill_w(),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if let Some(keys) = keys {
+        line = line.push(super::widgets::keycap(k, keys));
+    }
+    button(line)
+        .width(Length::Fill)
+        .padding([6, 8])
+        .on_press(msg)
+        .style(button_paint(k, Btn::Plain))
+        .into()
+}
+
+/// A thin line between groups of menu rows.
+fn menu_rule<'a>(k: Colors) -> El<'a> {
+    container(Space::new().width(Length::Fill).height(1))
+        .padding([3, 6])
+        .style(fill(k.separator, 0.))
+        .into()
+}
+
+fn trash_subtitle(folder: &str, when: Option<std::time::SystemTime>) -> String {
+    let from = if folder.is_empty() {
+        "Top level"
+    } else {
+        folder
+    };
+    let when = ago(when);
+    if when.is_empty() {
+        from.to_string()
+    } else {
+        format!("{from} · {when}")
+    }
+}
+
+fn find_star_close(inner: &str) -> Option<usize> {
+    inner.match_indices('*').find_map(|(j, _)| {
+        let valid = j > 0
+            && !inner[..j].ends_with('*')
+            && !inner[..j].ends_with(char::is_whitespace)
+            && !inner[j + 1..].starts_with('*');
+        valid.then_some(j)
+    })
+}
+
+fn find_under_close(inner: &str) -> Option<usize> {
+    inner.match_indices('_').find_map(|(j, _)| {
+        let after_ok = inner[j + 1..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        let valid = j > 0
+            && !inner[..j].ends_with('_')
+            && !inner[..j].ends_with(char::is_whitespace)
+            && after_ok;
+        valid.then_some(j)
+    })
+}
+
+/// One line of Markdown as styled spans: [[links]] (clickable), #tags,
+/// **bold**, *italic* or _italic_, and `code`.
+fn inline_spans<'a>(
+    body: &str,
+    font: iced::Font,
+    size: f32,
+    color: Color,
+    k: Colors,
+) -> Vec<iced::widget::text::Span<'a, String>> {
+    let mut spans = Vec::new();
+    let mut rest = body;
+    let plain = |t: &str, font: iced::Font, color: Color| {
+        span(t.to_string()).font(font).color(color).size(size)
+    };
+    let bold = iced::Font {
+        weight: iced::font::Weight::Semibold,
+        ..font
+    };
+    let italic = iced::Font {
+        style: iced::font::Style::Italic,
+        ..font
+    };
+    while !rest.is_empty() {
+        let tag = rest
+            .char_indices()
+            .find(|(i, c)| {
+                *c == '#'
+                    && (*i == 0 || rest[..*i].ends_with(' '))
+                    && rest[i + 1..].starts_with(|ch: char| ch.is_alphanumeric())
+            })
+            .map(|(i, _)| i);
+        // The first marker that opens something closed later on the line.
+        let closes = |open: &str, close: &str| {
+            rest.find(open)
+                .filter(|&i| rest[i + open.len()..].find(close).is_some_and(|j| j > 0))
+        };
+        let star_italic = rest.match_indices('*').find_map(|(i, _)| {
+            let open_ok = !rest[..i].ends_with('*')
+                && !rest[i + 1..].starts_with('*')
+                && !rest[i + 1..].starts_with(char::is_whitespace);
+            (open_ok && find_star_close(&rest[i + 1..]).is_some()).then_some(i)
+        });
+        let under_italic = rest.match_indices('_').find_map(|(i, _)| {
+            let before_ok = rest[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            let open_ok = before_ok
+                && !rest[i + 1..].starts_with('_')
+                && !rest[i + 1..].starts_with(char::is_whitespace);
+            (open_ok && find_under_close(&rest[i + 1..]).is_some()).then_some(i)
+        });
+        let marks = [
+            rest.find("[["),
+            tag,
+            closes("**", "**"),
+            closes("`", "`"),
+            star_italic,
+            under_italic,
+        ];
+        let next = marks.iter().flatten().copied().min().unwrap_or(rest.len());
+        if next > 0 {
+            spans.push(plain(&rest[..next], font, color));
+            rest = &rest[next..];
+            continue;
+        }
+        if rest.starts_with("[[") {
+            match rest.find("]]") {
+                Some(end) => {
+                    let inner = &rest[2..end];
+                    let target = inner.split('|').next().unwrap_or(inner).to_string();
+                    let shown = inner.split('|').nth(1).unwrap_or(inner).to_string();
+                    spans.push(
+                        span(shown)
+                            .font(font)
+                            .color(k.accent)
+                            .size(size)
+                            .underline(true)
+                            .link(target),
+                    );
+                    rest = &rest[end + 2..];
+                }
+                None => {
+                    spans.push(plain(rest, font, color));
+                    rest = "";
+                }
+            }
+        } else if let Some(inner) = rest.strip_prefix("**") {
+            let end = inner.find("**").unwrap_or(inner.len());
+            spans.push(plain(&inner[..end], bold, color));
+            rest = inner.get(end + 2..).unwrap_or("");
+        } else if let Some(inner) = rest.strip_prefix('`') {
+            let end = inner.find('`').unwrap_or(inner.len());
+            spans.push(plain(&inner[..end], iced::Font::MONOSPACE, k.secondary));
+            rest = inner.get(end + 1..).unwrap_or("");
+        } else if let Some(inner) = rest.strip_prefix('*') {
+            let end = find_star_close(inner).unwrap_or(inner.len());
+            spans.push(plain(&inner[..end], italic, color));
+            rest = inner.get(end + 1..).unwrap_or("");
+        } else if let Some(inner) = rest.strip_prefix('_') {
+            let end = find_under_close(inner).unwrap_or(inner.len());
+            spans.push(plain(&inner[..end], italic, color));
+            rest = inner.get(end + 1..).unwrap_or("");
+        } else {
+            // A #tag.
+            let end = rest[1..]
+                .find(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '/'))
+                .map(|e| e + 1)
+                .unwrap_or(rest.len());
+            spans.push(plain(&rest[..end], font, rgb(0x4a6fd0)));
+            rest = &rest[end..];
+        }
+    }
+    spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_colors() -> Colors {
+        Colors::new(sauron::config::ThemeMode::Dark)
+    }
+
+    #[test]
+    fn inline_spans_handles_underscores_and_unclosed_bold() {
+        let k = test_colors();
+        let base = crate::theme::ui_font(iced::font::Weight::Normal);
+
+        // 5a: `_italic_` after a snake_case word is still italicized.
+        let spans = inline_spans("foo_bar _italic_ end", base, 13., k.text, k);
+        assert!(
+            spans.iter().any(|s| {
+                s.text == "italic" && s.font.is_some_and(|f| f.style == iced::font::Style::Italic)
+            }),
+            "expected _italic_ after foo_bar to be italic, got: {:?}",
+            spans.iter().map(|s| (&s.text, s.font)).collect::<Vec<_>>()
+        );
+
+        // 5b: Leading-underscore identifier `_my_var` is NOT mangled into italic `my` + `var`.
+        let spans = inline_spans("_my_var stays plain", base, 13., k.text, k);
+        assert!(
+            spans
+                .iter()
+                .all(|s| s.font.is_none_or(|f| f.style != iced::font::Style::Italic)),
+            "expected _my_var to stay plain, got: {:?}",
+            spans.iter().map(|s| (&s.text, s.font)).collect::<Vec<_>>()
+        );
+        let joined: String = spans.iter().map(|s| s.text.as_ref()).collect();
+        assert_eq!(joined, "_my_var stays plain");
+
+        // 5c: `*italic*` after an unclosed `**` is still italicized.
+        let spans = inline_spans("**unclosed and *italic* text", base, 13., k.text, k);
+        assert!(
+            spans.iter().any(|s| {
+                s.text == "italic" && s.font.is_some_and(|f| f.style == iced::font::Style::Italic)
+            }),
+            "expected *italic* after unclosed ** to be italic, got: {:?}",
+            spans.iter().map(|s| (&s.text, s.font)).collect::<Vec<_>>()
+        );
+
+        // Extra edge cases: dunder identifiers and arithmetic stay plain, while
+        // punctuated `_hello_` and `_my_var_` italicize cleanly.
+        let dunder = inline_spans("call __init__ and 2 * 3 * 4", base, 13., k.text, k);
+        assert!(dunder
+            .iter()
+            .all(|s| s.font.is_none_or(|f| f.style != iced::font::Style::Italic)));
+        let punct = inline_spans("(_hello_) and _my_var_", base, 13., k.text, k);
+        let italics: Vec<&str> = punct
+            .iter()
+            .filter(|s| s.font.is_some_and(|f| f.style == iced::font::Style::Italic))
+            .map(|s| s.text.as_ref())
+            .collect();
+        assert_eq!(italics, vec!["hello", "my_var"]);
+    }
+
+    #[test]
+    fn trash_subtitle_omits_separator_when_time_is_missing() {
+        assert_eq!(trash_subtitle("", None), "Top level");
+        assert_eq!(trash_subtitle("School", None), "School");
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        assert_eq!(trash_subtitle("", Some(future)), "Top level");
+        assert_eq!(
+            trash_subtitle("School", Some(std::time::SystemTime::now())),
+            "School · now"
+        );
     }
 }

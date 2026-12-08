@@ -13,16 +13,29 @@ pub(super) struct Estimate {
 }
 
 impl Estimate {
-    fn include(&mut self, source: &Path, block: u64, dst_dev: u64) -> Result<()> {
+    fn include(&mut self, source: &Path, block: u64, dst_dev: u64, ignore_eio: bool) -> Result<()> {
         let mut pending = vec![source.to_owned()];
         let mut links = HashMap::new();
         while let Some(path) = pending.pop() {
-            let m = fs::symlink_metadata(&path).map_err(err)?;
+            let m = match fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) if ignore_eio && e.raw_os_error() == Some(libc::EIO) => continue,
+                Err(e) => return Err(err(e)),
+            };
             self.bytes = self.bytes.saturating_add(block);
             self.inodes = self.inodes.saturating_add(2);
             if m.is_dir() {
-                for child in fs::read_dir(path).map_err(err)? {
-                    pending.push(child.map_err(err)?.path());
+                let entries = match fs::read_dir(&path) {
+                    Ok(rd) => rd,
+                    Err(e) if ignore_eio && e.raw_os_error() == Some(libc::EIO) => continue,
+                    Err(e) => return Err(err(e)),
+                };
+                for child in entries {
+                    match child {
+                        Ok(c) => pending.push(c.path()),
+                        Err(e) if ignore_eio && e.raw_os_error() == Some(libc::EIO) => continue,
+                        Err(e) => return Err(err(e)),
+                    }
                 }
             } else {
                 let seen = if m.nlink() > 1 {
@@ -100,16 +113,24 @@ pub(super) fn sizes(source: &Path, dst: &Path) -> Result<Estimate> {
         source,
         stat.f_frsize.max(1),
         fs::metadata(dst).map_err(err)?.dev(),
+        false,
     )?;
     Ok(estimate)
 }
 
-pub(super) fn check_copy<'a>(sources: impl Iterator<Item = &'a Path>, dst: &Path) -> Result<()> {
+/// Estimate destination space for restoring plaintext, skipping entries that
+/// fail with `EIO` (e.g. a damaged encrypted file or corrupt directory IV
+/// during recovery) so `rsync` can run and surface the exact damaged paths for
+/// user-confirmed recovery.
+pub(super) fn check_copy_ignoring_eio<'a>(
+    sources: impl Iterator<Item = &'a Path>,
+    dst: &Path,
+) -> Result<()> {
     let stat = filesystem_space(dst)?;
     let dev = fs::metadata(dst).map_err(err)?.dev();
     let mut estimate = Estimate::default();
     for source in sources {
-        estimate.include(source, stat.f_frsize.max(1), dev)?;
+        estimate.include(source, stat.f_frsize.max(1), dev, true)?;
     }
     estimate.check(
         dst,
@@ -143,9 +164,9 @@ mod tests {
         fs::write(temp.0.join("note"), vec![0; 8192]).unwrap();
         std::os::unix::fs::symlink("/", temp.0.join("link")).unwrap();
         let mut estimate = Estimate::default();
-        estimate.include(&temp.0, 4096, 0).unwrap();
+        estimate.include(&temp.0, 4096, 0, false).unwrap();
         let first = estimate.bytes;
-        estimate.include(&temp.0, 4096, 0).unwrap();
+        estimate.include(&temp.0, 4096, 0, false).unwrap();
         assert_eq!(estimate.bytes, 2 * first);
         assert!(estimate.check(&temp.0, first, None).is_err());
         assert!(estimate.check(&temp.0, estimate.bytes, Some(1)).is_err());

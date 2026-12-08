@@ -4,7 +4,7 @@
 
 use crate::{
     app::Msg,
-    theme::{alpha, rgb, Colors},
+    theme::{alpha, Colors},
 };
 use iced::{mouse, widget::canvas, Color, Point, Radians, Rectangle, Renderer, Theme};
 use std::f32::consts::PI;
@@ -114,13 +114,7 @@ impl canvas::Program<Msg> for ShareBadgeCanvas {
             ShareBadgeKind::Receiving | ShareBadgeKind::Listening | ShareBadgeKind::Done { .. } => {
                 alpha(k.success, if k.dark { 0.17 } else { 0.14 })
             }
-            ShareBadgeKind::Nearby | ShareBadgeKind::Idle => {
-                if k.dark {
-                    rgb(0x3a3936)
-                } else {
-                    rgb(0xf3efe5)
-                }
-            }
+            ShareBadgeKind::Nearby | ShareBadgeKind::Idle => k.chip,
         };
         let badge_rect = rounded_rect(0.0, 0.0, side, side, 22.0 * s);
         frame.fill(&badge_rect, bg);

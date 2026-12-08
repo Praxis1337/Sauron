@@ -17,7 +17,7 @@ use super::{widgets::*, El};
 use crate::{
     app::{glass, App, Msg, Switch},
     icons::{icon, Icon},
-    theme::{alpha, button_paint, fill, pad, rgb, Btn, Colors},
+    theme::{alpha, button_paint, fill, pad, Btn, Colors},
 };
 use iced::{
     alignment,
@@ -132,13 +132,7 @@ impl App {
                 .align_x(alignment::Horizontal::Center)
                 .align_y(alignment::Vertical::Center)
                 .style(fill(
-                    if alert {
-                        alpha(k.accent, 0.16)
-                    } else if k.dark {
-                        rgb(0x3a3936)
-                    } else {
-                        rgb(0xf3efe5)
-                    },
+                    if alert { alpha(k.accent, 0.16) } else { k.chip },
                     12.,
                 ));
             button(
@@ -235,11 +229,8 @@ impl App {
             None => String::new(),
         };
         column![
-            text(heading)
-                .size(40)
-                .color(k.text)
-                .font(crate::theme::serif_font()),
-            container(label(sub, 14, k.secondary)).padding(pad(6., 0., 0., 1.)),
+            // Its live state is the subtitle: "Your post is quiet. …"
+            super::widgets::page_intro(k, "Monitor", format!("{heading} {sub}")),
             container(grid).padding(pad(30., 0., 0., 0.)),
             container(actions).padding(pad(20., 0., 0., 0.)),
             Space::new().height(Length::Fill),
@@ -281,13 +272,7 @@ impl App {
                 .align_x(alignment::Horizontal::Center)
                 .align_y(alignment::Vertical::Center)
                 .style(fill(
-                    if alert {
-                        alpha(k.accent, 0.16)
-                    } else if k.dark {
-                        rgb(0x3a3936)
-                    } else {
-                        rgb(0xf3efe5)
-                    },
+                    if alert { alpha(k.accent, 0.16) } else { k.chip },
                     12.,
                 ))
                 .into()
