@@ -453,6 +453,9 @@ impl App {
                             .into();
                     return Task::none();
                 }
+                if matches!(self.modal, Some(Modal::RemoveAll)) {
+                    return self.start_remove_all(vec![(damaged.folder, damaged.files)]);
+                }
                 return self.start_remove_encryption(vec![(damaged.folder, damaged.files)]);
             }
             // Setting up goes through the guided setup, never the old
@@ -598,6 +601,7 @@ impl App {
                 let measure = self.refresh_browsers();
                 match result {
                     Ok(message) => {
+                        self.remove_damaged = None;
                         self.clear_pass_grace();
                         if self.c.share_encrypt_vault && !self.share_vault_enabled() {
                             self.c.share_encrypt_vault = false;
@@ -609,9 +613,14 @@ impl App {
                         self.erase_confirm.clear();
                         self.next();
                     }
-                    Err(error) => {
-                        self.log("vault_error", &error);
-                        self.error = error;
+                    Err(err) => {
+                        self.log("vault_error", &err.message);
+                        if let Some(damaged) = err.damaged {
+                            self.remove_damaged = Some(damaged);
+                            self.error.clear();
+                        } else {
+                            self.error = err.message;
+                        }
                     }
                 }
                 return measure;
@@ -632,22 +641,8 @@ impl App {
                     return Task::none();
                 }
                 if matches!(self.modal, Some(Modal::RemoveAll)) && !self.busy {
-                    if self.pass.is_empty() {
-                        self.error = "Enter your folder password.".into();
-                        return Task::none();
-                    }
-                    self.busy = true;
-                    self.error.clear();
-                    let paths = self.p.clone();
-                    let pass = std::mem::take(&mut self.pass);
-                    return Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(move || vault::remove_all(&paths, &pass))
-                                .await
-                                .map_err(|e| e.to_string())?
-                        },
-                        Msg::Reset,
-                    );
+                    self.remove_damaged = None;
+                    return self.start_remove_all(Vec::new());
                 }
                 if matches!(self.modal, Some(Modal::EraseVault)) && !self.busy {
                     if self.erase_confirm.trim() != "ERASE" {
@@ -659,9 +654,11 @@ impl App {
                     let paths = self.p.clone();
                     return Task::perform(
                         async move {
-                            tokio::task::spawn_blocking(move || vault::erase(&paths))
-                                .await
-                                .map_err(|e| e.to_string())?
+                            tokio::task::spawn_blocking(move || {
+                                vault::erase(&paths).map_err(vault::RemoveError::plain)
+                            })
+                            .await
+                            .map_err(|e| vault::RemoveError::plain(e.to_string()))?
                         },
                         Msg::Reset,
                     );
@@ -1168,6 +1165,30 @@ impl App {
                 (folders, result)
             },
             |(folders, result)| Msg::EncryptionRemoved(folders, result),
+        )
+    }
+
+    fn start_remove_all(&mut self, skip_damaged: Vec<(PathBuf, Vec<String>)>) -> Task<Msg> {
+        if self.busy {
+            return Task::none();
+        }
+        if self.pass.is_empty() {
+            self.error = "Enter your folder password.".into();
+            return Task::none();
+        }
+        self.busy = true;
+        self.error.clear();
+        let paths = self.p.clone();
+        let pass = std::mem::take(&mut self.pass);
+        Task::perform(
+            async move {
+                off_runtime("remove all encryption", move || {
+                    vault::remove_all_with_skip(&paths, &pass, &skip_damaged)
+                })
+                .await
+                .unwrap_or_else(|e| Err(vault::RemoveError::plain(e)))
+            },
+            Msg::Reset,
         )
     }
 }

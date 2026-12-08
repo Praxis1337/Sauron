@@ -1013,7 +1013,16 @@ pub fn flush_on_logout(p: &AppPaths) {
 
 /// Restore every encrypted folder as ordinary files and reset the vault.
 pub fn remove_all(p: &AppPaths, pass: &str) -> Result<String> {
-    let message = reset::remove_all(p, pass)?;
+    remove_all_with_skip(p, pass, &[]).map_err(|e| e.message)
+}
+
+/// Like `remove_all`, allowing confirmed skips of damaged unreadable files.
+pub fn remove_all_with_skip(
+    p: &AppPaths,
+    pass: &str,
+    skip_damaged: &[(PathBuf, Vec<String>)],
+) -> std::result::Result<String, RemoveError> {
+    let message = reset::remove_all_with_skip(p, pass, skip_damaged)?;
     Ok(clear_face_password(p, message))
 }
 

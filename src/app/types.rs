@@ -371,7 +371,7 @@ pub enum Msg {
     /// Ask to erase all encrypted storage (forgotten password).
     ErasePrompt,
     EraseText(String),
-    Reset(Result<String, String>),
+    Reset(Result<String, sauron::vault::RemoveError>),
     /// Cluster LAN Share service connected.
     ShareService(std::sync::Arc<tokio::sync::mpsc::UnboundedSender<sauron::share::ShareCmd>>),
     ShareEvent(sauron::share::ShareEvent),

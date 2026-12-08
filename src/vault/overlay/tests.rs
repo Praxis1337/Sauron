@@ -618,6 +618,8 @@ fn parses_rsync_eio_paths_escapes_literals_and_formats_real_paths() {
     let stderr = r#"rsync: [sender] read errors mapping "/home/mjaber/.local/share/sauron/vault/sg-969efd/view/Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log": Input/output error (5)
 rsync: [sender] read errors mapping "/home/mjaber/.local/share/sauron/vault/sg-969efd/view/Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log": Input/output error (5)
 rsync: [sender] read errors mapping "/home/mjaber/.local/share/sauron/vault/sg-969efd/view/Default/Draft [1].log": Input/output error (5)
+rsync: [sender] opendir "/home/mjaber/.local/share/sauron/vault/sg-969efd/view/BadDir" failed: Input/output error (5)
+rsync: [sender] readlink_stat("/home/mjaber/.local/share/sauron/vault/sg-969efd/view/BadStat") failed: Input/output error (5)
 ERROR: Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log failed verification -- update discarded.
 rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1381) [sender=3.2.8]"#;
 
@@ -625,6 +627,8 @@ rsync error: some files/attrs were not transferred (see previous errors) (code 2
     assert_eq!(
         parsed,
         vec![
+            "BadDir".to_string(),
+            "BadStat".to_string(),
             "Default/Draft [1].log".to_string(),
             "Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log".to_string(),
         ]
@@ -635,10 +639,20 @@ rsync error: some files/attrs were not transferred (see previous errors) (code 2
         sync::escape_rsync_literal("Default/Draft [1]*?.log"),
         "/Default/Draft \\[1]\\*\\?.log"
     );
+    // Without wildcards, rsync treats `\` literally — escaping it would match `\\` instead.
+    assert_eq!(
+        sync::escape_rsync_literal("notes\\draft.log"),
+        "/notes\\draft.log"
+    );
+    // With a wildcard present, rsync enables `\` escaping so both `\` and `[` are escaped.
+    assert_eq!(
+        sync::escape_rsync_literal("notes\\[1].log"),
+        "/notes\\\\\\[1].log"
+    );
 
     let real_folder = Path::new("/home/mjaber/.config/BraveSoftware/Brave-Browser");
     let msg = sync::format_damaged_error(real_folder, &parsed);
-    assert!(msg.contains("2 encrypted files failed"), "{msg}");
+    assert!(msg.contains("4 encrypted files failed"), "{msg}");
     assert!(
         msg.contains("/home/mjaber/.config/BraveSoftware/Brave-Browser/Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log"),
         "{msg}"
@@ -648,7 +662,8 @@ rsync error: some files/attrs were not transferred (see previous errors) (code 2
         "must not expose internal view path: {msg}"
     );
 
-    // Real rsync skips only the exact bracketed literal path and verifies the rest.
+    // Real rsync skips only the exact literal paths (including backslashes,
+    // brackets, and non-ASCII names) without omitting healthy siblings.
     let work = Temp::new(&std::env::temp_dir()).unwrap();
     let src = work.0.join("src");
     let dst = work.0.join("dst");
@@ -657,15 +672,41 @@ rsync error: some files/attrs were not transferred (see previous errors) (code 2
     fs::write(src.join("Default/Draft [1].log"), b"bad").unwrap();
     fs::write(src.join("Default/Draft 1.log"), b"good-neighbour").unwrap();
     fs::write(src.join("Default/Bookmarks"), b"keep").unwrap();
-    let skips = vec![sync::escape_rsync_literal("Default/Draft [1].log")];
+    fs::write(src.join("notes\\draft.log"), b"bad-single-slash").unwrap();
+    fs::write(src.join("notes\\\\draft.log"), b"healthy-double-slash").unwrap();
+    fs::write(src.join("notes\\[1].log"), b"bad-slash-bracket").unwrap();
+    fs::write(src.join("notes\\\\[1].log"), b"healthy-double-bracket").unwrap();
+    fs::write(src.join("Default/café résumé [1].log"), b"bad-utf8").unwrap();
+    fs::write(src.join("Default/café résumé 1.log"), b"good-utf8").unwrap();
+    let skips = vec![
+        sync::escape_rsync_literal("Default/Draft [1].log"),
+        sync::escape_rsync_literal("notes\\draft.log"),
+        sync::escape_rsync_literal("notes\\[1].log"),
+        sync::escape_rsync_literal("Default/café résumé [1].log"),
+    ];
     sync_files(&src, &dst, &skips, SyncMode::CopyPlain).unwrap();
     sync_files(&src, &dst, &skips, SyncMode::Verify).unwrap();
     assert!(!dst.join("Default/Draft [1].log").exists());
+    assert!(!dst.join("notes\\draft.log").exists());
+    assert!(!dst.join("notes\\[1].log").exists());
+    assert!(!dst.join("Default/café résumé [1].log").exists());
     assert_eq!(
         fs::read(dst.join("Default/Draft 1.log")).unwrap(),
         b"good-neighbour"
     );
     assert_eq!(fs::read(dst.join("Default/Bookmarks")).unwrap(), b"keep");
+    assert_eq!(
+        fs::read(dst.join("notes\\\\draft.log")).unwrap(),
+        b"healthy-double-slash"
+    );
+    assert_eq!(
+        fs::read(dst.join("notes\\\\[1].log")).unwrap(),
+        b"healthy-double-bracket"
+    );
+    assert_eq!(
+        fs::read(dst.join("Default/café résumé 1.log")).unwrap(),
+        b"good-utf8"
+    );
 }
 
 #[test]
@@ -872,6 +913,117 @@ fn live_remove_encryption_detects_corrupt_gocryptfs_block_and_skips_on_confirm()
     assert!(!folder
         .join("Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log")
         .exists());
+    assert!(!root.exists());
+
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_remove_all_handles_corrupt_diriv_non_ascii_and_backslash_siblings() {
+    let home = std::env::temp_dir().join(format!("bc-live-all-{}", unique()));
+    fs::create_dir_all(&home).unwrap();
+    let p = AppPaths::from_home(home.clone());
+    let src =
+        PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share/sauron/bin/gocryptfs");
+    fs::create_dir_all(p.data_dir.join("bin")).unwrap();
+    fs::copy(&src, p.data_dir.join("bin/gocryptfs")).unwrap();
+
+    let folder = p.home_dir.join("VaultFolder");
+    fs::create_dir_all(folder.join("Default")).unwrap();
+    fs::create_dir_all(folder.join("BadDir")).unwrap();
+    fs::write(folder.join("Default/Bookmarks"), b"healthy-bookmarks").unwrap();
+    // Corruptible files have distinct sizes (> 8 KiB) so we can locate their
+    // ciphertext files reliably, while healthy siblings are tiny.
+    fs::write(
+        folder.join("Default/café résumé [1].log"),
+        vec![0x33u8; 12288],
+    )
+    .unwrap();
+    fs::write(folder.join("notes\\draft.log"), vec![0x44u8; 16384]).unwrap();
+    fs::write(folder.join("notes\\\\draft.log"), b"healthy-double-slash").unwrap();
+    fs::write(folder.join("BadDir/inside.txt"), b"inside-bad-dir").unwrap();
+
+    private_tree(&p).unwrap();
+    lock(&p, std::slice::from_ref(&folder), "test-pass", true).unwrap();
+    let root = store(&p, &folder);
+
+    // 1. Corrupt ciphertext blocks for the two large files (`café résumé [1].log` and `notes\draft.log`).
+    // 2. Corrupt `gocryptfs.diriv` inside the subdirectory that holds `BadDir/inside.txt`
+    //    (the dir with only 1 small file, distinct from `Default` which has 2 files).
+    let mut corrupted_files = 0usize;
+    let mut corrupted_diriv = false;
+    let mut stack = vec![root.join("cipher")];
+    while let Some(dir) = stack.pop() {
+        let entries: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+        let non_meta: Vec<_> = entries
+            .iter()
+            .filter(|e| e.file_name() != "gocryptfs.conf" && e.file_name() != "gocryptfs.diriv")
+            .collect();
+        if dir != root.join("cipher")
+            && non_meta.len() == 1
+            && non_meta[0].path().is_file()
+            && fs::metadata(non_meta[0].path()).unwrap().len() < 1024
+        {
+            let diriv = dir.join("gocryptfs.diriv");
+            fs::set_permissions(&diriv, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::write(&diriv, b"short").unwrap();
+            corrupted_diriv = true;
+            continue;
+        }
+        for entry in non_meta {
+            let ep = entry.path();
+            if ep.is_dir() {
+                stack.push(ep);
+            } else if ep.is_file() && fs::metadata(&ep).unwrap().len() > 8192 {
+                let mut bytes = fs::read(&ep).unwrap();
+                let last = bytes.len() - 1;
+                bytes[last] ^= 0xff;
+                fs::write(&ep, &bytes).unwrap();
+                corrupted_files += 1;
+            }
+        }
+    }
+    assert_eq!(corrupted_files, 2, "expected 2 corrupted ciphertext files");
+    assert!(
+        corrupted_diriv,
+        "expected to corrupt BadDir/gocryptfs.diriv"
+    );
+
+    // Step 1: `remove_all_with_skip` surfaces all 3 damaged entries cleanly with
+    // ungarbled UTF-8 (no `#303` octal escapes) and without aborting in space check.
+    let err = crate::vault::remove_all_with_skip(&p, "test-pass", &[]).unwrap_err();
+    let damaged = err.damaged.unwrap_or_else(|| {
+        panic!("expected structured DamagedFiles, got: {}", err.message);
+    });
+    assert_eq!(damaged.folder, folder);
+    assert_eq!(
+        damaged.files,
+        vec![
+            "BadDir".to_string(),
+            "Default/café résumé [1].log".to_string(),
+            "notes\\draft.log".to_string(),
+        ]
+    );
+    assert!(!err.message.contains("#303"), "{}", err.message);
+
+    // Step 2: Confirming the skip restores every healthy file — crucially
+    // including `notes\\draft.log` (two backslashes) — while omitting the 3 damaged paths.
+    let msg =
+        crate::vault::remove_all_with_skip(&p, "test-pass", &[(damaged.folder, damaged.files)])
+            .unwrap();
+    assert!(msg.contains("Skipped 3 damaged unreadable files"), "{msg}");
+    assert_eq!(
+        fs::read(folder.join("Default/Bookmarks")).unwrap(),
+        b"healthy-bookmarks"
+    );
+    assert_eq!(
+        fs::read(folder.join("notes\\\\draft.log")).unwrap(),
+        b"healthy-double-slash"
+    );
+    assert!(!folder.join("notes\\draft.log").exists());
+    assert!(!folder.join("Default/café résumé [1].log").exists());
+    assert!(!folder.join("BadDir").exists());
     assert!(!root.exists());
 
     fs::remove_dir_all(&home).unwrap();

@@ -517,6 +517,8 @@ impl App {
                 Command::Rename => {
                     let go = self.palette_to_notes();
                     self.focus.graph = false;
+                    self.focus.trash_open = false;
+                    self.focus.trash_armed = None;
                     Task::batch([
                         go,
                         iced::widget::operation::focus(crate::app::update::focus::NAME_FIELD),

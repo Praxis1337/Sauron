@@ -893,53 +893,7 @@ impl App {
                     );
                 }
                 if let Some(damaged) = &self.remove_damaged {
-                    let count = damaged.files.len();
-                    let mut list = Column::new().spacing(4);
-                    list = list
-                        .push(strong(
-                            if count == 1 {
-                                "1 damaged file could not be decrypted".to_string()
-                            } else {
-                                format!("{count} damaged files could not be decrypted")
-                            },
-                            12,
-                            k.danger,
-                        ))
-                        .push(label(
-                            "Your other files are intact. You can unlock this folder to delete the damaged files yourself, or enter your password above and skip them to restore every healthy file.",
-                            11,
-                            k.secondary,
-                        ));
-                    for rel in damaged.files.iter().take(6) {
-                        list = list.push(
-                            mono(
-                                tilde_path(&self.p.home_dir, &damaged.folder.join(rel)),
-                                k.text,
-                            )
-                            .size(11),
-                        );
-                    }
-                    if count > 6 {
-                        list =
-                            list.push(label(format!("… and {} more", count - 6), 11, k.tertiary));
-                    }
-                    list = list.push(btn(
-                        k,
-                        Btn::Destructive,
-                        Some(Icon::AlertTriangle),
-                        &if count == 1 {
-                            "Skip 1 damaged file & remove encryption".to_string()
-                        } else {
-                            format!("Skip {count} damaged files & remove encryption")
-                        },
-                        (!self.busy).then_some(Msg::RemoveSkippingDamaged),
-                    ));
-                    body = body.push(
-                        container(list)
-                            .width(Length::Fill)
-                            .padding([10, 12])
-                            .style(boxed(alpha(k.danger, 0.08), alpha(k.danger, 0.28), 1., 10.)),
-                    );
+                    body = body.push(self.damaged_files_box(k, damaged, false));
                 }
                 if !self.error.is_empty() {
                     body = body.push(label(&self.error, 12, k.danger));
@@ -1504,6 +1458,9 @@ impl App {
                         .align_y(Alignment::Center),
                     );
                 }
+                if let Some(damaged) = &self.remove_damaged {
+                    body = body.push(self.damaged_files_box(k, damaged, true));
+                }
                 if !self.error.is_empty() {
                     body = body.push(label(&self.error, 12, k.danger));
                 }
@@ -1511,7 +1468,15 @@ impl App {
                     .push(self.buttons(
                         k,
                         ("Cancel", Msg::Close),
-                        ("Remove all encryption", Btn::Destructive, Msg::Confirm),
+                        (
+                            if self.busy {
+                                "Restoring…"
+                            } else {
+                                "Remove all encryption"
+                            },
+                            Btn::Destructive,
+                            Msg::Confirm,
+                        ),
                     ))
                     .into();
             }
@@ -1578,5 +1543,58 @@ impl App {
             body = body.push(label(&self.error, 12, k.danger));
         }
         body.into()
+    }
+
+    fn damaged_files_box(&self, k: Colors, damaged: &vault::DamagedFiles, all: bool) -> El<'_> {
+        let count = damaged.files.len();
+        let mut list = Column::new().spacing(4);
+        list = list
+            .push(strong(
+                if count == 1 {
+                    "1 damaged file could not be decrypted".to_string()
+                } else {
+                    format!("{count} damaged files could not be decrypted")
+                },
+                12,
+                k.danger,
+            ))
+            .push(label(
+                "Your other files are intact. You can unlock this folder to delete the damaged files yourself, or enter your password above and skip them to restore every healthy file.",
+                11,
+                k.secondary,
+            ));
+        for rel in damaged.files.iter().take(6) {
+            list = list.push(
+                mono(
+                    tilde_path(&self.p.home_dir, &damaged.folder.join(rel)),
+                    k.text,
+                )
+                .size(11),
+            );
+        }
+        if count > 6 {
+            list = list.push(label(format!("… and {} more", count - 6), 11, k.tertiary));
+        }
+        let suffix = if all {
+            "remove all encryption"
+        } else {
+            "remove encryption"
+        };
+        list = list.push(btn(
+            k,
+            Btn::Destructive,
+            Some(Icon::AlertTriangle),
+            &if count == 1 {
+                format!("Skip 1 damaged file & {suffix}")
+            } else {
+                format!("Skip {count} damaged files & {suffix}")
+            },
+            (!self.busy).then_some(Msg::RemoveSkippingDamaged),
+        ));
+        container(list)
+            .width(Length::Fill)
+            .padding([10, 12])
+            .style(boxed(alpha(k.danger, 0.08), alpha(k.danger, 0.28), 1., 10.))
+            .into()
     }
 }

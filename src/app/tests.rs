@@ -4531,14 +4531,84 @@ fn settings_pin_favorite_and_startup_updates_config_and_notice() {
     let _ = app.update(Msg::Tab(Tab::Settings));
     let _ = app.view();
 
+    // Non-release builds refuse to overwrite desktop entries and leave config unchanged.
     let _ = app.update(Msg::PinFavoriteAndStartup);
-    assert!(app.c.start_at_login);
-    assert!(app.c.favorite_added);
+    assert!(!app.c.start_at_login);
+    assert!(!app.c.favorite_added);
+    assert!(
+        app.notice.contains("released builds only"),
+        "{}",
+        app.notice
+    );
 
+    // Errors from the background action do not mark start_at_login or favorite_added true.
+    let _ = app.update(Msg::FavoriteAndStartupDone(Err(
+        "Could not enable Start at login: denied".into(),
+    )));
+    assert!(!app.c.start_at_login);
+    assert!(!app.c.favorite_added);
+    assert!(app.notice.contains("denied"), "{}", app.notice);
+
+    // Only a successful completion updates config and shows confirmation.
     let _ = app.update(Msg::FavoriteAndStartupDone(Ok(
         "Pinned Sauron to GNOME favourites and enabled Start at login.".into(),
     )));
+    assert!(app.c.start_at_login);
+    assert!(app.c.favorite_added);
     assert!(app.notice.contains("GNOME favourites"));
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn remove_all_modal_handles_damaged_files_and_skip_recovery() {
+    let (mut app, home) = home_app("remove-all-damaged");
+    let brave = home.join(".config/BraveSoftware/Brave-Browser");
+    std::fs::create_dir_all(&brave).unwrap();
+    app.c.encrypt_dirs = vec![brave.clone()];
+
+    let _ = app.update(Msg::RemoveAllPrompt);
+    assert!(matches!(app.modal, Some(Modal::RemoveAll)));
+    assert!(app.remove_damaged.is_none());
+
+    let damaged = vault::DamagedFiles {
+        folder: brave.clone(),
+        files: vec!["Default/café résumé [1].log".to_string()],
+    };
+    let _ = app.update(Msg::Reset(Err(vault::RemoveError {
+        message: "1 encrypted file failed its integrity check".into(),
+        damaged: Some(damaged.clone()),
+    })));
+    assert_eq!(app.remove_damaged.as_ref(), Some(&damaged));
+    assert!(app.error.is_empty());
+    let _ = app.view();
+
+    // Skip without password prompts for password and keeps the damaged list.
+    let _ = app.update(Msg::RemoveSkippingDamaged);
+    assert!(app.error.contains("password"), "{}", app.error);
+    assert_eq!(app.remove_damaged.as_ref(), Some(&damaged));
+
+    // Success clears remove_damaged and closes the modal.
+    let _ = app.update(Msg::Reset(Ok("Encryption removed.".into())));
+    assert!(app.remove_damaged.is_none());
+    assert!(app.modal.is_none());
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn palette_rename_closes_trash_view() {
+    let (mut app, home) = home_app("palette-rename-trash");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    app.focus.trash_open = true;
+    app.focus.trash_armed = Some(("Exam.md".into(), Instant::now()));
+
+    let _ = app.update(Msg::PaletteOpen);
+    let _ = app.update(Msg::PaletteQuery("rename note".into()));
+    let _ = app.update(Msg::PaletteSubmit);
+    assert!(!app.focus.trash_open);
+    assert!(app.focus.trash_armed.is_none());
+    assert!(!app.focus.graph);
 
     std::fs::remove_dir_all(home).unwrap();
 }

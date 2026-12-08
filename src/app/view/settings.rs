@@ -684,15 +684,23 @@ impl App {
                 setting(
                     k,
                     "GNOME dock & startup",
-                    Some("Pin Sauron to GNOME's favourites bar, refresh its app-list entry, and turn on Start at login.".into()),
-                    btn(
-                        k,
-                        Btn::Push,
-                        Some(Icon::Desktop),
-                        "Pin & enable",
-                        Some(Msg::PinFavoriteAndStartup),
-                    )
-                    .into(),
+                    Some(if released {
+                        "Pin Sauron to GNOME's favourites bar, refresh its app-list entry, and turn on Start at login.".into()
+                    } else {
+                        "Released builds only.".into()
+                    }),
+                    if released {
+                        btn(
+                            k,
+                            Btn::Push,
+                            Some(Icon::Desktop),
+                            "Pin & enable",
+                            Some(Msg::PinFavoriteAndStartup),
+                        )
+                        .into()
+                    } else {
+                        Space::new().width(0).into()
+                    },
                 ),
                 setting(
                     k,

@@ -875,7 +875,10 @@ pub fn write(dir: &Path, file: &str, text: &str) -> io::Result<Option<SystemTime
         .unwrap_or_default();
     let tmp = parent.join(format!(".{base}.sauron-tmp"));
     fs::write(&tmp, text)?;
-    fs::rename(&tmp, &path)?;
+    if let Err(e) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     Ok(fs::metadata(&path).and_then(|m| m.modified()).ok())
 }
 
@@ -1143,7 +1146,6 @@ pub fn trash(dir: &Path, path: &str) -> io::Result<Option<PathBuf>> {
         to = bin.join(format!("{name} {i}.md"));
         i += 1;
     }
-    fs::rename(&from, &to)?;
     // Remember where it came from and its original name, so Restore can put it
     // back under the right name even if another folder trashed a same-named note.
     let folder = path.rsplit_once('/').map_or("", |(f, _)| f);
@@ -1154,7 +1156,10 @@ pub fn trash(dir: &Path, path: &str) -> io::Result<Option<PathBuf>> {
     let when = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let mut index = read_trash_index(dir);
+    let index_path = bin.join(TRASH_INDEX);
+    let had_index = index_path.exists();
+    let prev_index = read_trash_index(dir);
+    let mut index = prev_index.clone();
     index.retain(|e| e.file != file);
     index.push(TrashEntry {
         file,
@@ -1162,7 +1167,17 @@ pub fn trash(dir: &Path, path: &str) -> io::Result<Option<PathBuf>> {
         when,
         name: Some(name.to_string()),
     });
+    // Record the trash metadata before moving the note so an unwritable index
+    // fails cleanly without stranding the note in `.trash` without its folder.
     write_trash_index(dir, &index)?;
+    if let Err(e) = fs::rename(&from, &to) {
+        if had_index {
+            let _ = write_trash_index(dir, &prev_index);
+        } else {
+            let _ = fs::remove_file(&index_path);
+        }
+        return Err(e);
+    }
     Ok(Some(to))
 }
 
@@ -1171,6 +1186,7 @@ pub fn trash(dir: &Path, path: &str) -> io::Result<Option<PathBuf>> {
 /// `file\tfolder\tunix time[\toriginal name]` lines.
 const TRASH_INDEX: &str = ".sauron-trash";
 
+#[derive(Clone)]
 struct TrashEntry {
     file: String,
     folder: String,
@@ -1339,7 +1355,7 @@ pub fn restore(dir: &Path, t: &Trashed, notes: &[Note]) -> io::Result<String> {
     fs::rename(&from, &to)?;
     let mut index = read_trash_index(dir);
     index.retain(|e| e.file != t.file);
-    write_trash_index(dir, &index)?;
+    let _ = write_trash_index(dir, &index);
     Ok(path)
 }
 
@@ -1354,7 +1370,8 @@ pub fn delete_trashed(dir: &Path, file: &str) -> io::Result<()> {
     fs::remove_file(dir.join(".trash").join(file))?;
     let mut index = read_trash_index(dir);
     index.retain(|e| e.file != file);
-    write_trash_index(dir, &index)
+    let _ = write_trash_index(dir, &index);
+    Ok(())
 }
 
 /// Indices of other notes that link to `target` (a note's path or name).
@@ -1928,6 +1945,70 @@ mod tests {
             "from obsidian"
         );
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn trash_unwritable_index_leaves_note_in_original_folder() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("sg-focus-trash-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("School")).unwrap();
+        fs::create_dir_all(dir.join(".trash")).unwrap();
+        fs::write(dir.join("School/Exam.md"), "exam notes").unwrap();
+
+        // Make the atomic temp file for `.sauron-trash` unwritable so
+        // `write_trash_index` returns Permission denied.
+        let tmp_index = dir.join(".trash/..sauron-trash.sauron-tmp");
+        fs::write(&tmp_index, "").unwrap();
+        fs::set_permissions(&tmp_index, fs::Permissions::from_mode(0o444)).unwrap();
+
+        let err = trash(&dir, "School/Exam").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        // The note must remain untouched in `School/` and never stranded in `.trash/`.
+        assert_eq!(
+            fs::read_to_string(dir.join("School/Exam.md")).unwrap(),
+            "exam notes"
+        );
+        assert!(!dir.join(".trash/Exam.md").exists());
+
+        // Also verify failure when `.sauron-trash` itself is a directory (EISDIR on rename).
+        fs::set_permissions(&tmp_index, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::remove_file(&tmp_index).unwrap();
+        fs::create_dir(dir.join(".trash/.sauron-trash")).unwrap();
+        assert!(trash(&dir, "School/Exam").is_err());
+        assert_eq!(
+            fs::read_to_string(dir.join("School/Exam.md")).unwrap(),
+            "exam notes"
+        );
+        assert!(!dir.join(".trash/Exam.md").exists());
+        assert!(
+            !tmp_index.exists(),
+            "temp file should be cleaned on rename failure"
+        );
+        fs::remove_dir(dir.join(".trash/.sauron-trash")).unwrap();
+
+        // After clearing the write failure, trash + restore preserves `School/Exam`.
+        trash(&dir, "School/Exam").unwrap();
+        let item = list_trash(&dir).remove(0);
+        assert_eq!(
+            (item.folder.as_str(), item.name.as_str()),
+            ("School", "Exam")
+        );
+
+        // Even if the index becomes unwritable later, restore still succeeds
+        // rather than reporting an error after already moving the note back.
+        fs::write(&tmp_index, "").unwrap();
+        fs::set_permissions(&tmp_index, fs::Permissions::from_mode(0o444)).unwrap();
+        let restored = restore(&dir, &item, &[]).unwrap();
+        assert_eq!(restored, "School/Exam");
+        assert_eq!(
+            fs::read_to_string(dir.join("School/Exam.md")).unwrap(),
+            "exam notes"
+        );
+
+        fs::set_permissions(&tmp_index, fs::Permissions::from_mode(0o644)).unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 }
