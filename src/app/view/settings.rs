@@ -683,6 +683,19 @@ impl App {
                 ),
                 setting(
                     k,
+                    "GNOME dock & startup",
+                    Some("Pin Sauron to GNOME's favourites bar, refresh its app-list entry, and turn on Start at login.".into()),
+                    btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Desktop),
+                        "Pin & enable",
+                        Some(Msg::PinFavoriteAndStartup),
+                    )
+                    .into(),
+                ),
+                setting(
+                    k,
                     "Turn off Sauron",
                     Some("Closing the window keeps Sauron running. Turning it off stops monitoring, Log time and Share until you open it again.".into()),
                     btn(
@@ -843,7 +856,7 @@ impl App {
                 let mut rows = general.into_iter();
                 let look = (&mut rows).take(2).collect();
                 let updates: Vec<El> = (&mut rows).take(2).collect();
-                let running = (&mut rows).take(2).collect();
+                let running = (&mut rows).take(3).collect();
                 let help = rows.collect();
                 let stack_thanks = self.stack(110.);
                 let maintainer = |handle: Option<image::Handle>,

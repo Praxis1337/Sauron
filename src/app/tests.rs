@@ -4522,3 +4522,23 @@ fn remove_encryption_modal_surfaces_damaged_files_and_skip_recovery() {
 
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn settings_pin_favorite_and_startup_updates_config_and_notice() {
+    let (mut app, home) = home_app("pin-fav-startup");
+    app.c.start_at_login = false;
+    app.c.favorite_added = false;
+    let _ = app.update(Msg::Tab(Tab::Settings));
+    let _ = app.view();
+
+    let _ = app.update(Msg::PinFavoriteAndStartup);
+    assert!(app.c.start_at_login);
+    assert!(app.c.favorite_added);
+
+    let _ = app.update(Msg::FavoriteAndStartupDone(Ok(
+        "Pinned Sauron to GNOME favourites and enabled Start at login.".into(),
+    )));
+    assert!(app.notice.contains("GNOME favourites"));
+
+    std::fs::remove_dir_all(home).unwrap();
+}

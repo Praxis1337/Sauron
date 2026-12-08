@@ -359,6 +359,9 @@ pub enum Msg {
     /// Settings: save the app's logs for a bug report.
     BugReport,
     BugReportSaved(Result<PathBuf, String>),
+    /// Re-pin Sauron to GNOME favourites and enable Start at login.
+    PinFavoriteAndStartup,
+    FavoriteAndStartupDone(Result<String, String>),
     /// Open the detailed log, in full, in the text editor.
     LogInEditor,
     LogOpenedInEditor(Result<(), String>),

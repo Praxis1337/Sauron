@@ -1,5 +1,6 @@
 use super::super::{
-    check_updates, on_window, prepare_banner, system_theme, App, Modal, Msg, Switch,
+    check_updates, off_runtime_result, on_window, prepare_banner, system_theme, App, Modal, Msg,
+    Switch,
 };
 use iced::Task;
 use sauron::{
@@ -482,6 +483,23 @@ impl App {
                     self.system_theme = system_theme();
                 }
                 self.save();
+            }
+            Msg::PinFavoriteAndStartup => {
+                self.c.start_at_login = true;
+                self.c.favorite_added = true;
+                self.save();
+                let home = self.p.home_dir.clone();
+                return Task::perform(
+                    off_runtime_result("pin favorite and startup", move || {
+                        sauron::desktop::pin_and_enable_startup(&home)
+                    }),
+                    Msg::FavoriteAndStartupDone,
+                );
+            }
+            Msg::FavoriteAndStartupDone(res) => {
+                self.notice = match res {
+                    Ok(msg) | Err(msg) => msg,
+                };
             }
             _ => unreachable!(),
         }
