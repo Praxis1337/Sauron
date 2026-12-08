@@ -20,6 +20,10 @@ pub struct UiPrefs {
     pub sidebar_pins: Option<Vec<crate::cli::Tab>>,
     /// Sidebar sections folded shut.
     pub sidebar_collapsed: Vec<crate::sidebar::Section>,
+    /// The sidebar folded to icons by choice, even with room for names.
+    pub sidebar_icons: bool,
+    /// News already seen: ids from `crate::sidebar::NEWS`.
+    pub sidebar_seen: Vec<String>,
 }
 
 impl Default for UiPrefs {
@@ -30,6 +34,8 @@ impl Default for UiPrefs {
             home: None,
             sidebar_pins: None,
             sidebar_collapsed: Vec::new(),
+            sidebar_icons: false,
+            sidebar_seen: Vec::new(),
         }
     }
 }

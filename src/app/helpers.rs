@@ -729,7 +729,7 @@ impl App {
             // timeline sliding between Session and Full day.
             || self.logtime.week_changed_at.elapsed() < Duration::from_millis(320)
             || self.logtime.view_changed_at.elapsed() < Duration::from_millis(360)
-            || self.side_motion.busy()
+            || self.side.busy()
             || self
                 .flash
                 .as_ref()
@@ -958,14 +958,8 @@ impl App {
         self.tab = Tab::Vault;
         if self.legacy_vault {
             self.open(Modal::Pass(Mode::Decrypt));
-        } else if self.c.encrypt_dirs.is_empty()
-            || self
-                .c
-                .encrypt_dirs
-                .iter()
-                .any(|d| !vault::managed(&self.p, d))
-        {
-            self.open(Modal::Pass(Mode::Encrypt));
+        } else if self.vault_setup_needed() {
+            self.open_guide(None);
         } else {
             self.notice = "Your encrypted directories are already set up.".into();
         }

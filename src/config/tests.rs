@@ -478,6 +478,12 @@ fn unit_sidebar_pins_and_folded_sections_roundtrip() {
     assert_eq!(loaded.ui.pins(), vec![Tab::Vault, Tab::Monitor]);
     assert_eq!(loaded.ui.sidebar_collapsed, vec![Section::Tools]);
 
+    cfg.ui.sidebar_icons = true;
+    cfg.ui.sidebar_seen = vec!["eyes-2".into()];
+    let loaded = Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap()).unwrap();
+    assert!(loaded.ui.sidebar_icons);
+    assert_eq!(loaded.ui.sidebar_seen, vec!["eyes-2".to_string()]);
+
     // Everything unpinned stays unpinned.
     cfg.ui.sidebar_pins = Some(Vec::new());
     let loaded = Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap()).unwrap();

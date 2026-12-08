@@ -1130,7 +1130,7 @@ impl App {
                 }
                 body = body.push(self.buttons(
                     k,
-                    ("Cancel", Msg::Close),
+                    ("Cancel", Msg::SkipAddFolder),
                     (
                         "Add anyway",
                         Btn::Primary,
@@ -1279,13 +1279,6 @@ impl App {
                     .into();
             }
             Modal::Pass(mode) => {
-                let setup = *mode == Mode::Encrypt
-                    && (self.c.encrypt_dirs.is_empty()
-                        || self
-                            .c
-                            .encrypt_dirs
-                            .iter()
-                            .any(|d| !vault::managed(&self.p, d)));
                 let one = self.unlock_only.as_ref().filter(|_| mode.decrypting());
                 let one_heading = one.map(|(name, _)| format!("Unlock {name}"));
                 let one_text = one.map(|(name, _)| {
@@ -1299,7 +1292,6 @@ impl App {
                     ),
                     Mode::Startup => (Icon::LockOpen, "Unlock your encrypted folders", "Opens your protected folders at their usual paths, or recovers an older archive."),
                     Mode::Decrypt => (Icon::LockOpen, "Unlock encrypted folders", "Enter your folder password to open your folders."),
-                    Mode::Encrypt if setup => (Icon::ShieldLock, "Set up folder encryption", "Choose folders and a password. Use your current password when adding to an existing set. Close apps using these folders first. The unencrypted originals go to this computer's local disk (/goinfre) as a backup, to upload somewhere safe or delete."),
                     Mode::Encrypt => (Icon::Lock, "Lock folders", "Close apps using these folders before they're locked."),
                 };
                 body = body
@@ -1351,40 +1343,6 @@ impl App {
                         )
                         .padding([0, 0]),
                     );
-                }
-                if *mode == Mode::Encrypt
-                    && (self.c.encrypt_dirs.is_empty() || self.needs_passphrase(*mode))
-                {
-                    for dir in &self.c.encrypt_dirs {
-                        body = body.push(
-                            row![
-                                icon(Icon::Folder, 14).color(k.secondary),
-                                mono(dir.display(), k.text)
-                            ]
-                            .spacing(6),
-                        );
-                    }
-                    if !self.busy {
-                        body = body.push(
-                            row![
-                                field(k, "~/Private", &self.dir)
-                                    .on_input(Msg::Path)
-                                    .on_submit(Msg::Add),
-                                btn(
-                                    k,
-                                    Btn::Push,
-                                    Some(Icon::Folder),
-                                    "Choose…",
-                                    (!self.choosing_folder).then_some(Msg::ChooseFolder)
-                                ),
-                                btn(k, Btn::Push, Some(Icon::Plus), "Add folder", Some(Msg::Add)),
-                            ]
-                            .spacing(8),
-                        );
-                        if !self.dir_error.is_empty() {
-                            body = body.push(label(&self.dir_error, 12, k.danger));
-                        }
-                    }
                 }
                 if self.needs_passphrase(*mode)
                     || (*mode == Mode::Encrypt && self.c.encrypt_dirs.is_empty())
@@ -1455,7 +1413,6 @@ impl App {
                 }
                 let confirm = match mode {
                     Mode::Startup | Mode::Decrypt => "Unlock",
-                    Mode::Encrypt if setup => "Protect",
                     Mode::Encrypt => "Lock",
                 };
                 return body

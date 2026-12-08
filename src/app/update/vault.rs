@@ -46,9 +46,12 @@ impl App {
                     self.tab = Tab::Vault;
                     return self.update(Msg::BrowserGuide(None));
                 }
-                if self.needs_passphrase(Mode::Encrypt) {
-                    self.open(Modal::Pass(Mode::Encrypt));
-                    return Task::none();
+                // Nothing encrypted yet, only folders waiting to be: the
+                // guided setup does that. Else Lock all locks what's
+                // encrypted and leaves the waiting folders be.
+                if !self.has_encrypted_folders() {
+                    self.tab = Tab::Vault;
+                    return self.update(Msg::BrowserGuide(None));
                 }
                 if self.open_dirs.is_empty() {
                     self.notice = "All protected items are already locked.".into();
@@ -83,7 +86,13 @@ impl App {
                 }
                 self.busy = true;
                 let p = self.p.clone();
-                let dirs = self.c.encrypt_dirs.clone();
+                let dirs: Vec<PathBuf> = self
+                    .c
+                    .encrypt_dirs
+                    .iter()
+                    .filter(|d| vault::managed(&self.p, d))
+                    .cloned()
+                    .collect();
                 let audit = self.audit.clone();
                 return Task::perform(
                     off_runtime_result("lock all", move || {
@@ -297,52 +306,6 @@ impl App {
                 self.dir_error.clear();
                 self.dir = s;
             }
-            Msg::ChooseFolder => {
-                if self.choosing_folder || self.busy {
-                    return Task::none();
-                }
-                self.choosing_folder = true;
-                self.dir_error.clear();
-                let home = self.p.home_dir.clone();
-                let job = move || crate::picker::choose_folder(&home);
-                return Task::perform(off_runtime_result("folder picker", job), Msg::FolderChosen);
-            }
-            Msg::FolderChosen(result) => {
-                self.choosing_folder = false;
-                match result {
-                    // Adding checks the folder exactly as a typed path is checked.
-                    Ok(Some(path)) => {
-                        self.dir = path;
-                        return self.update(Msg::Add);
-                    }
-                    Ok(None) => (),
-                    Err(e) => self.dir_error = e,
-                }
-            }
-            Msg::Add => match vault::add_path(&self.p, &self.dir, &self.c.encrypt_dirs) {
-                Ok(p) => {
-                    let warnings = vault::path_warnings(&self.p, &p);
-                    if warnings.is_empty() {
-                        self.c.encrypt_dirs.push(p);
-                        self.dir.clear();
-                        self.dir_error.clear();
-                        self.save();
-                    } else {
-                        self.dir_error.clear();
-                        self.open(Modal::WarnAddFolder(p, warnings));
-                    }
-                }
-                Err(e) => self.dir_error = e,
-            },
-            Msg::ConfirmAddFolder(p) => {
-                if !self.c.encrypt_dirs.contains(&p) {
-                    self.c.encrypt_dirs.push(p);
-                    self.dir.clear();
-                    self.dir_error.clear();
-                    self.save();
-                }
-                self.next();
-            }
             Msg::Remove(i) => {
                 if let Some(path) = self.c.encrypt_dirs.get(i).cloned() {
                     if vault::managed(&self.p, &path) {
@@ -470,6 +433,12 @@ impl App {
                     }
                 }
                 return measure;
+            }
+            // Setting up goes through the guided setup, never the old
+            // folder-and-password sheet.
+            Msg::Open(Mode::Encrypt) if self.vault_setup_needed() && !self.busy => {
+                self.tab = Tab::Vault;
+                return self.update(Msg::BrowserGuide(None));
             }
             Msg::Open(m) => {
                 let grace_eligible = !self.busy

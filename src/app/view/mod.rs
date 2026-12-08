@@ -93,7 +93,12 @@ impl App {
 
     /// Narrow window: the sidebar folds to icons.
     pub(super) fn compact(&self) -> bool {
-        self.window_size.width < 860.
+        self.window_size.width < 860. || (crate::app::NEW_SIDEBAR && self.c.ui.sidebar_icons)
+    }
+
+    /// The window has room for the sidebar's names.
+    pub(super) fn roomy(&self) -> bool {
+        self.window_size.width >= 860.
     }
 
     pub(super) fn side_width(&self) -> f32 {
