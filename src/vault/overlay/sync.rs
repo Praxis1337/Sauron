@@ -17,6 +17,15 @@ pub(in crate::vault) fn excludes_for(p: &AppPaths, path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// What `remove_encryption_locked` leaves out when restoring plaintext:
+/// browser caches plus any per-mount FreeDesktop trash folder (`/.Trash-<uid>/`)
+/// left behind when files were deleted from the unlocked mount in a file manager.
+pub(in crate::vault) fn remove_excludes_for(p: &AppPaths, path: &Path) -> Vec<String> {
+    let mut skip = excludes_for(p, path);
+    skip.push("/.Trash-*/".into());
+    skip
+}
+
 /// [`sync_contents`], leaving out what matches `excludes` (rsync patterns)
 /// on both sides.
 pub(in crate::vault) fn sync_excluding(
@@ -41,6 +50,227 @@ pub(in crate::vault) enum SyncMode {
     VerifyRemaining,
 }
 
+/// Encrypted files inside a folder that failed their cryptographic integrity
+/// check (`EIO`) and could not be read during encryption removal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DamagedFiles {
+    pub folder: PathBuf,
+    /// Clean paths relative to `folder` (no leading `/`, no `..`).
+    pub files: Vec<String>,
+}
+
+/// Failure returned by encryption removal. When unreadable encrypted files
+/// caused the failure, `damaged` carries their exact relative paths so the UI
+/// can display real locations and offer an explicit skip-and-restore action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoveError {
+    pub message: String,
+    pub damaged: Option<DamagedFiles>,
+}
+
+impl RemoveError {
+    pub fn plain(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            damaged: None,
+        }
+    }
+}
+
+impl From<String> for RemoveError {
+    fn from(message: String) -> Self {
+        Self::plain(message)
+    }
+}
+
+impl From<&str> for RemoveError {
+    fn from(message: &str) -> Self {
+        Self::plain(message)
+    }
+}
+
+enum SyncErr {
+    IoIntegrity(String),
+    Other(String),
+}
+
+pub(super) fn is_safe_rel_path(rel: &str) -> bool {
+    use std::path::Component;
+    !rel.is_empty()
+        && !rel.starts_with('/')
+        && !rel.bytes().any(|b| matches!(b, 0 | b'\n' | b'\r'))
+        && Path::new(rel)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// Escape an exact relative path for `rsync --exclude` anchored at the transfer
+/// root (`/`), so metacharacters like `[1]` or `*` match only that literal path.
+///
+/// In rsync's pattern matcher, `\` is only treated as an escape character when
+/// the pattern contains at least one wildcard (`*`, `?`, or `[`). Without any
+/// wildcard, `\` is matched literally — escaping `\` in that case would match
+/// `\\` instead of `\` and skip the wrong sibling file.
+pub(super) fn escape_rsync_literal(rel: &str) -> String {
+    let has_wild = rel.contains(['*', '?', '[']);
+    let mut out = String::with_capacity(rel.len() + 4);
+    out.push('/');
+    for ch in rel.chars() {
+        if has_wild && matches!(ch, '\\' | '*' | '?' | '[') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Extract relative paths inside `view_root` that failed with `Input/output error (5)`
+/// from rsync's stderr.
+pub(super) fn parse_rsync_eio_paths(stderr: &str, view_root: &Path) -> Vec<String> {
+    let prefix = format!("{}/", view_root.to_string_lossy().trim_end_matches('/'));
+    let mut found = Vec::new();
+    for line in stderr.lines() {
+        let trimmed = line.trim();
+        if let Some(end_quote) = trimmed
+            .rfind("\": Input/output error (5)")
+            .or_else(|| trimmed.rfind("\" failed: Input/output error (5)"))
+            .or_else(|| trimmed.rfind("\") failed: Input/output error (5)"))
+        {
+            if let Some(start_quote) = trimmed[..end_quote].find('"') {
+                let raw = &trimmed[start_quote + 1..end_quote];
+                let rel = raw
+                    .strip_prefix(&prefix)
+                    .unwrap_or(raw)
+                    .trim_start_matches('/');
+                if is_safe_rel_path(rel) {
+                    found.push(rel.to_string());
+                }
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("ERROR: ") {
+            if let Some(rel) = rest.strip_suffix(" failed verification -- update discarded.") {
+                let rel = rel.trim_start_matches('/');
+                if is_safe_rel_path(rel) {
+                    found.push(rel.to_string());
+                }
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn dir_excluded_from_scan(rel: &str, name: &str, depth: usize, excludes: &[String]) -> bool {
+    if depth == 0 && name.starts_with(".Trash-") {
+        return true;
+    }
+    excludes.iter().any(|pat| {
+        let pat = pat.trim_end_matches('/');
+        if let Some(sub) = pat.strip_prefix("**/") {
+            rel == sub || rel.ends_with(&format!("/{sub}"))
+        } else if let Some(anchored) = pat.strip_prefix('/') {
+            rel == anchored
+        } else {
+            !pat.contains('*') && name == pat
+        }
+    })
+}
+
+/// Fallback scan of `view_root` to find every file or directory returning `EIO`
+/// (never follows symlinks, respects the same exclude patterns).
+pub(super) fn scan_eio_paths(view_root: &Path, excludes: &[String]) -> Vec<String> {
+    use std::io::Read;
+    let mut found = Vec::new();
+    let mut stack: Vec<(PathBuf, String, usize)> =
+        vec![(view_root.to_path_buf(), String::new(), 0)];
+    let mut buf = [0u8; 64 * 1024];
+    while let Some((dir, rel_dir, depth)) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.raw_os_error() == Some(libc::EIO) => {
+                if is_safe_rel_path(&rel_dir) {
+                    found.push(rel_dir);
+                }
+                continue;
+            }
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let rel = if rel_dir.is_empty() {
+                name_str.to_string()
+            } else {
+                format!("{rel_dir}/{name_str}")
+            };
+            let path = entry.path();
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => {
+                    if is_safe_rel_path(&rel) {
+                        found.push(rel);
+                    }
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                if !dir_excluded_from_scan(&rel, name_str, depth, excludes) {
+                    stack.push((path, rel, depth + 1));
+                }
+            } else if meta.is_file() {
+                let mut eio = false;
+                match File::open(&path) {
+                    Ok(mut f) => loop {
+                        match f.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(_) => (),
+                            Err(e) if e.raw_os_error() == Some(libc::EIO) => {
+                                eio = true;
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                    },
+                    Err(e) if e.raw_os_error() == Some(libc::EIO) => eio = true,
+                    Err(_) => (),
+                }
+                if eio && is_safe_rel_path(&rel) {
+                    found.push(rel);
+                }
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+pub(super) fn format_damaged_error(folder: &Path, rel_paths: &[String]) -> String {
+    let n = rel_paths.len();
+    let mut out = if n == 1 {
+        "1 encrypted file failed its integrity check and cannot be read:\n".to_string()
+    } else {
+        format!("{n} encrypted files failed their integrity check and cannot be read:\n")
+    };
+    for rel in rel_paths.iter().take(6) {
+        out.push_str(&format!("• {}\n", folder.join(rel).display()));
+    }
+    if n > 6 {
+        out.push_str(&format!("• … and {} more\n", n - 6));
+    }
+    out.push_str(
+        "\nYour other files are intact. You can unlock the folder and permanently delete \
+         these files yourself, or skip them below to restore every healthy file.",
+    );
+    out
+}
+
 pub(super) fn map_rsync_spawn_err(e: io::Error) -> String {
     if e.kind() == io::ErrorKind::NotFound {
         "rsync isn't installed or couldn't be found. Install rsync and try again.".into()
@@ -49,17 +279,17 @@ pub(super) fn map_rsync_spawn_err(e: io::Error) -> String {
     }
 }
 
-pub(in crate::vault) fn sync_files(
+fn sync_files_checked(
     from: &Path,
     to: &Path,
     excludes: &[String],
     mode: SyncMode,
-) -> Result<()> {
+) -> std::result::Result<(), SyncErr> {
     let mut cmd = crate::tools::command("rsync");
     for pattern in excludes {
         cmd.arg(format!("--exclude={pattern}"));
     }
-    cmd.arg("-aHAX").arg("--numeric-ids");
+    cmd.arg("-aHAX").arg("-8").arg("--numeric-ids");
     let verify = matches!(mode, SyncMode::Verify | SyncMode::VerifyRemaining);
     if matches!(mode, SyncMode::CopyPlain) {
         cmd.arg("--sparse");
@@ -79,17 +309,35 @@ pub(in crate::vault) fn sync_files(
         .arg(from.join(""))
         .arg(to.join(""))
         .output()
-        .map_err(map_rsync_spawn_err)?;
+        .map_err(|e| SyncErr::Other(map_rsync_spawn_err(e)))?;
     if !out.status.success() {
-        return Err(format!(
-            "rsync failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        if stderr.contains("Input/output error (5)") {
+            return Err(SyncErr::IoIntegrity(stderr));
+        }
+        return Err(SyncErr::Other(format!("rsync failed: {stderr}")));
     }
     if verify && !out.stdout.is_empty() {
-        return Err("Imported files differ from the originals. Close writers and retry.".into());
+        return Err(SyncErr::Other(
+            "Imported files differ from the originals. Close writers and retry.".into(),
+        ));
     }
     Ok(())
+}
+
+pub(in crate::vault) fn sync_files(
+    from: &Path,
+    to: &Path,
+    excludes: &[String],
+    mode: SyncMode,
+) -> Result<()> {
+    sync_files_checked(from, to, excludes, mode).map_err(|e| match e {
+        SyncErr::IoIntegrity(stderr) => format!(
+            "An encrypted file failed its integrity check (Input/output error). \
+             If it is a disposable browser file, unlock the folder and permanently delete that file (Shift+Delete), then retry.\n{stderr}"
+        ),
+        SyncErr::Other(msg) => msg,
+    })
 }
 pub(in crate::vault) fn exchange(a: &Path, b: &Path) -> Result<()> {
     let a = CString::new(a.as_os_str().as_bytes()).map_err(err)?;
@@ -406,16 +654,25 @@ pub(in crate::vault) fn flush_filesystem(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn remove_encryption(p: &AppPaths, selected: &Path, pass: &str) -> Result<String> {
+pub fn remove_encryption_skipping(
+    p: &AppPaths,
+    selected: &Path,
+    pass: &str,
+    skip_damaged: &[String],
+) -> std::result::Result<String, RemoveError> {
     if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
         return Err("Enter your current directory password.".into());
     }
     let _lock = operation_lock(p)?;
-    let removed = remove_encryption_locked(p, selected, pass);
+    let removed = remove_encryption_locked_skipping(p, selected, pass, skip_damaged);
     if removed.is_err() {
         reguard_locked(p);
     }
     removed
+}
+
+pub fn remove_encryption(p: &AppPaths, selected: &Path, pass: &str) -> Result<String> {
+    remove_encryption_skipping(p, selected, pass, &[]).map_err(|e| e.message)
 }
 
 pub(super) fn ensure_view_dir(view: &Path) -> Result<()> {
@@ -467,6 +724,58 @@ pub(super) fn read_mount_id(root: &Path) -> Result<String> {
         .map_err(|e| format!("Could not read {}: {e}", mount_id_path.display()))
 }
 
+pub(super) fn same_inode(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.split_once(':'), b.split_once(':')) {
+        (Some((_, ino_a)), Some((_, ino_b))) => !ino_a.is_empty() && ino_a == ino_b,
+        _ => false,
+    }
+}
+
+/// Update `mount-id` for the current machine when `path` is confirmed to be an
+/// empty, user-owned, non-symlink directory and either its inode matches (only
+/// `st_dev` changed across cluster workstations/reboots) or the vault's import
+/// is already complete (`IMPORTED`).
+pub(super) fn refresh_mount_id_if_safe(
+    root: &Path,
+    path: &Path,
+    mount_id: &mut String,
+    current: &str,
+) -> Result<()> {
+    if fs::read_dir(path)
+        .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?
+        .next()
+        .is_some()
+    {
+        return Err(format!(
+            "The original mount point must be empty and unchanged: {}",
+            path.display()
+        ));
+    }
+    if current == mount_id.as_str() {
+        return Ok(());
+    }
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?;
+    let owned_dir =
+        meta.is_dir() && !meta.file_type().is_symlink() && meta.uid() == unsafe { libc::geteuid() };
+    let imported = root.join(IMPORTED).is_file();
+    if owned_dir && (same_inode(current, mount_id) || imported) {
+        let temporary = root.join(format!(".mount-id-{}", unique()));
+        put(&temporary, current.as_bytes())?;
+        fs::rename(&temporary, root.join("mount-id")).map_err(err)?;
+        sync_dir(root)?;
+        *mount_id = current.to_string();
+        return Ok(());
+    }
+    Err(format!(
+        "The original mount point must be empty and unchanged: {}",
+        path.display()
+    ))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ResumeAction {
     AlreadySwapped(String),
@@ -480,11 +789,11 @@ pub(super) enum ResumeAction {
 /// `restore-record` records the inode of `.screenguard-restore-<tag>/files`
 /// after copying from the encrypted view and before exchanging it with `path`.
 /// - If `path` already has that inode, the swap already completed.
-/// - If `path` still has `mount_id` and `files` exists with that inode, verify
-///   and finish the swap.
-/// - If `path` still has `mount_id`, is empty, and `files` is gone, the swap
-///   never happened and the encrypted cipher is still intact: remove the stale
-///   `restore-record` (and any empty `stage` dir) and start a fresh restore.
+/// - If `path` still has `mount_id`'s inode and `files` exists with the
+///   recorded inode, verify and finish the swap.
+/// - If `path` still has `mount_id`'s inode, is empty, and `files` is gone, the
+///   swap never happened and the encrypted cipher is still intact: remove the
+///   stale `restore-record` (and any empty `stage` dir) and start a fresh restore.
 pub(super) fn plan_resume(
     root: &Path,
     path: &Path,
@@ -496,10 +805,10 @@ pub(super) fn plan_resume(
 ) -> Result<ResumeAction> {
     let restored = fs::read_to_string(record)
         .map_err(|e| format!("Could not read {}: {e}", record.display()))?;
-    if current == restored {
-        return Ok(ResumeAction::AlreadySwapped(restored));
+    if same_inode(current, &restored) {
+        return Ok(ResumeAction::AlreadySwapped(current.to_string()));
     }
-    if current != mount_id {
+    if !same_inode(current, mount_id) {
         return Err("Restore directory identity changed. The encrypted data has been kept.".into());
     }
     let files_exist = files
@@ -534,17 +843,18 @@ pub(super) fn plan_resume(
     }
     let staged_id =
         identity(files).map_err(|e| format!("Could not inspect {}: {e}", files.display()))?;
-    if staged_id != restored {
+    if !same_inode(&staged_id, &restored) {
         return Err("Restore directory identity changed. The encrypted data has been kept.".into());
     }
-    Ok(ResumeAction::VerifyStaged(restored))
+    Ok(ResumeAction::VerifyStaged(staged_id))
 }
 
-pub(in crate::vault) fn remove_encryption_locked(
+pub(in crate::vault) fn remove_encryption_locked_skipping(
     p: &AppPaths,
     selected: &Path,
     pass: &str,
-) -> Result<String> {
+    skip_damaged: &[String],
+) -> std::result::Result<String, RemoveError> {
     if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
         return Err("Enter your current directory password.".into());
     }
@@ -556,6 +866,17 @@ pub(in crate::vault) fn remove_encryption_locked(
     {
         return Err("Vault registration does not match the selected folder.".into());
     }
+    // Validate caller-confirmed skip paths before touching anything.
+    let mut confirmed_skip: Vec<String> = Vec::new();
+    for rel in skip_damaged {
+        if !is_safe_rel_path(rel) {
+            return Err(format!("Invalid skipped file path: {rel}").into());
+        }
+        confirmed_skip.push(rel.clone());
+    }
+    confirmed_skip.sort();
+    confirmed_skip.dedup();
+
     // Check the password before touching the mount or folder permissions, so a
     // wrong password leaves an open folder open and a locked folder closed.
     face::check_password(p, std::slice::from_ref(&path), pass)?;
@@ -570,7 +891,8 @@ pub(in crate::vault) fn remove_encryption_locked(
         return Err(format!(
             "Close the programs using {} first before removing its encryption.",
             path.display()
-        ));
+        )
+        .into());
     }
     if !resuming {
         ensure_mount_point(p, &path)?;
@@ -578,7 +900,7 @@ pub(in crate::vault) fn remove_encryption_locked(
         check_resuming_path(&path)?;
     }
     guard(&path, false)?;
-    let mount_id = read_mount_id(&root)?;
+    let mut mount_id = read_mount_id(&root)?;
     if !resuming {
         finish_import(p, &path, pass)?;
     }
@@ -590,36 +912,89 @@ pub(in crate::vault) fn remove_encryption_locked(
     crypt(p, &root.join("cipher"), Some(&view), &tag, pass)?;
     let stage = parent.join(format!(".screenguard-restore-{tag}"));
     let files = stage.join("files");
-    let prepared = (|| {
+    let mut skip = remove_excludes_for(p, &path);
+    for rel in &confirmed_skip {
+        skip.push(escape_rsync_literal(rel));
+    }
+    let map_sync = |res: std::result::Result<(), SyncErr>,
+                    view: &Path,
+                    path: &Path,
+                    skip: &[String],
+                    confirmed_skip: &[String]|
+     -> std::result::Result<(), RemoveError> {
+        match res {
+            Ok(()) => Ok(()),
+            Err(SyncErr::Other(msg)) => Err(RemoveError::plain(msg)),
+            Err(SyncErr::IoIntegrity(stderr)) => {
+                let mut damaged = parse_rsync_eio_paths(&stderr, view);
+                if damaged.is_empty() {
+                    damaged = scan_eio_paths(view, skip);
+                }
+                if damaged.is_empty() {
+                    return Err(RemoveError::plain(format!(
+                        "An encrypted file in {} failed its integrity check (Input/output error).\n{stderr}",
+                        path.display()
+                    )));
+                }
+                for prev in confirmed_skip {
+                    if !damaged.contains(prev) {
+                        damaged.push(prev.clone());
+                    }
+                }
+                damaged.sort();
+                damaged.dedup();
+                let message = format_damaged_error(path, &damaged);
+                Err(RemoveError {
+                    message,
+                    damaged: Some(DamagedFiles {
+                        folder: path.to_path_buf(),
+                        files: damaged,
+                    }),
+                })
+            }
+        }
+    };
+    let prepared: std::result::Result<String, RemoveError> = (|| {
         let current =
             identity(&path).map_err(|e| format!("Could not inspect {}: {e}", path.display()))?;
         if resuming {
             match plan_resume(&root, &path, &stage, &files, &record, &mount_id, &current)? {
                 ResumeAction::AlreadySwapped(restored) => return Ok(restored),
                 ResumeAction::VerifyStaged(restored) => {
-                    sync_contents(&view, &files, true)?;
+                    if current != mount_id && same_inode(&current, &mount_id) {
+                        mount_id = current.clone();
+                    }
+                    map_sync(
+                        sync_files_checked(&view, &files, &skip, SyncMode::Verify),
+                        &view,
+                        &path,
+                        &skip,
+                        &confirmed_skip,
+                    )?;
                     return Ok(restored);
                 }
                 ResumeAction::StartFresh => {}
             }
         }
-        if current != mount_id
-            || fs::read_dir(&path)
-                .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?
-                .next()
-                .is_some()
-        {
-            return Err(format!(
-                "The original mount point must be empty and unchanged: {}",
-                path.display()
-            ));
-        }
-        space::check_copy(std::iter::once(view.as_path()), parent)?;
+        refresh_mount_id_if_safe(&root, &path, &mut mount_id, &current)?;
+        space::check_copy_ignoring_eio(std::iter::once(view.as_path()), parent)?;
         mkdir(&stage).map_err(|e| format!("Cannot create private restore folder {}: {e}. If it is left over from an interrupted copy, move it somewhere private and retry", stage.display()))?;
-        let copy = (|| {
+        let copy: std::result::Result<String, RemoveError> = (|| {
             mkdir(&files)?;
-            sync_contents(&view, &files, false)?;
-            sync_contents(&view, &files, true)?;
+            map_sync(
+                sync_files_checked(&view, &files, &skip, SyncMode::CopyPlain),
+                &view,
+                &path,
+                &skip,
+                &confirmed_skip,
+            )?;
+            map_sync(
+                sync_files_checked(&view, &files, &skip, SyncMode::Verify),
+                &view,
+                &path,
+                &skip,
+                &confirmed_skip,
+            )?;
             flush_filesystem(&files)?;
             let restored = identity(&files)
                 .map_err(|e| format!("Could not inspect {}: {e}", files.display()))?;
@@ -697,6 +1072,20 @@ pub(in crate::vault) fn remove_encryption_locked(
         "Encryption removed. Your current files are in {}.",
         path.display()
     );
+    if !confirmed_skip.is_empty() {
+        let n = confirmed_skip.len();
+        let preview: Vec<&str> = confirmed_skip.iter().take(3).map(String::as_str).collect();
+        let extra = if n > 3 {
+            format!(" (+{} more)", n - 3)
+        } else {
+            String::new()
+        };
+        message.push_str(&format!(
+            " Skipped {n} damaged unreadable file{}: {}{extra}.",
+            if n == 1 { "" } else { "s" },
+            preview.join(", ")
+        ));
+    }
     if let Err(error) =
         sync_dir(&p.vault_dir).and_then(|_| remove_staged_tree(&retired).map_err(err))
     {

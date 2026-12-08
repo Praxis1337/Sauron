@@ -10,20 +10,9 @@ use iced::{Element, Theme};
 /// warm border, no shadow.
 fn card_style(k: Colors, radius: f32, tint: Option<Color>) -> container::Style {
     container::Style {
-        background: Some(
-            tint.unwrap_or(if k.dark {
-                Color::from_rgb8(48, 48, 46)
-            } else {
-                Color::WHITE
-            })
-            .into(),
-        ),
+        background: Some(tint.unwrap_or(k.card).into()),
         border: iced::Border {
-            color: if k.dark {
-                Color::from_rgb8(58, 57, 54)
-            } else {
-                Color::from_rgb8(232, 227, 215)
-            },
+            color: k.card_edge,
             width: 1.,
             radius: radius.into(),
         },
@@ -60,14 +49,7 @@ pub fn card(k: Colors, radius: f32, tint: Option<Color>) -> impl Fn(&Theme) -> c
     move |_| {
         let mut style = card_style(k, radius, tint);
         if tint.is_none() {
-            style.background = Some(
-                if k.dark {
-                    Color::from_rgb8(42, 42, 40)
-                } else {
-                    Color::from_rgb8(251, 250, 246)
-                }
-                .into(),
-            );
+            style.background = Some(k.card_inset.into());
         }
         style
     }

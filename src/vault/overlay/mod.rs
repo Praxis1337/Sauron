@@ -11,12 +11,15 @@ pub use mount::{
     unlocked_dirs, OCCUPIED, STILL_OPEN,
 };
 pub(super) use mount::{
-    enroll_and_unlock, guard, is_mounted, lock, locked_count, reguard_locked, unlock, unmount,
+    enroll_and_unlock, guard, is_mounted, lock, locked_count, reguard_locked,
+    seal_and_verify_empty, unlock, unmount, unmount_once,
 };
 pub use password::change_password;
 pub(super) use password::{finish_password_change, rewrap_copy};
-pub use sync::{removal_paths, remove_encryption};
-pub(super) use sync::{remove_encryption_locked, sync_contents};
+pub(super) use sync::{flush_filesystem, remove_encryption_locked_skipping, sync_contents};
+pub use sync::{
+    removal_paths, remove_encryption, remove_encryption_skipping, DamagedFiles, RemoveError,
+};
 
 use super::*;
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! Pipelined TCP sender tasks for encrypted file/folder and text transfers.
 
 use super::{
-    fs::collect_entries,
+    fs::{collect_entries, open_staged_file},
     protocol::{
         compute_resume_id, decode_resume_entries, encode_file_header, encode_offer,
         manifest_update_header, snippet_preview, Offer, StagedFile, FRAME_ACCEPT, FRAME_ACK,
@@ -17,10 +17,8 @@ use crate::share::{
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    fs::OpenOptions,
     io::{Read, Seek, SeekFrom},
     net::SocketAddr,
-    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -242,11 +240,7 @@ fn sender_read_loop(
         }
         manifest_update_header(&mut manifest, &file.rel_path, file.size);
 
-        let mut f = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&file.abs_path)
-        {
+        let mut f = match open_staged_file(file) {
             Ok(f) => f,
             Err(e) => {
                 let _ = tx.blocking_send(SenderItem::Error(format!(

@@ -1,8 +1,9 @@
-# User-facing "What's new" lines for Sauron 0.6.9-beta hotfix.
+# User-facing "What's new" lines for Sauron 0.7.0-beta.
 # Blank lines and "#" comments are ignored; see MAINTAINERS.md for details.
 
-- Fixed "No such file or directory" errors when removing encryption from a folder or browser
-- Fixed Vault setup and lock status for folders with unusual spaces or shared ~/.local permissions
-- Fixed legacy archive recovery when a destination's parent folder is missing
-- Unreadable Focus notes now open as read-only so they can't be accidentally overwritten
-- General security and stability fixes across Vault, LAN Share, and monitoring
+- Notes: drag notes and folders to reorganize (with Undo), inline rename (F2), empty folders, and a built-in Trash to restore deleted notes
+- Notes: richer Markdown Read view (bold, italic, inline and fenced code, blockquotes, numbered lists) and Ctrl+E to toggle Edit/Read
+- Settings: new Focus and Notes section, plus a Keyboard shortcuts reference (Ctrl+/)
+- Vault: Remove encryption now shows real paths for damaged files and lets you skip them to restore all healthy files, with safer logout flushing and cross-workstation fixes
+- Sidebar: cleaner layout with no live status timers or default pins, plus unified icons and surfaces across pages
+- Security & stability: Cluster Share file verification hardening and fixes across Notes, Ctrl+P, and Vault

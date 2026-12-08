@@ -3,9 +3,64 @@ use super::super::{
 };
 use iced::Task;
 use sauron::vault::{self, Mode};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 impl App {
+    /// Adds a folder to the setup, or first asks about it when encrypting
+    /// it could hide apps or break tools while it's locked.
+    fn guide_add(&mut self, folder: PathBuf) {
+        let warnings = vault::path_warnings(&self.p, &folder);
+        if warnings.is_empty() {
+            self.guide_folders.push(folder);
+        } else {
+            self.open(Modal::WarnAddFolder(folder, warnings));
+        }
+    }
+
+    /// The guided setup: what to protect, then a password. Folders and
+    /// browsers already on the list but not encrypted yet come chosen.
+    pub(in crate::app) fn open_guide(&mut self, picked: Option<&'static str>) {
+        self.refresh_vault();
+        self.guide_picked = picked.into_iter().collect();
+        self.guide_folders.clear();
+        let home = self.p.home_dir.clone();
+        for dir in self.c.encrypt_dirs.clone() {
+            if vault::managed(&self.p, &dir) {
+                continue;
+            }
+            match sauron::browsers::BROWSERS
+                .iter()
+                .find(|b| b.profile_dir(&home) == dir)
+            {
+                Some(b) => {
+                    self.guide_picked.insert(b.id);
+                }
+                None => self.guide_folders.push(dir),
+            }
+        }
+        self.guide_plan = None;
+        self.guide_notes.clear();
+        // The explanation the first time; once the setup was finished,
+        // straight to choosing.
+        self.open(Modal::BrowserSetup(if self.c.browser_intro_seen {
+            Guide::Choose
+        } else {
+            Guide::Vault
+        }));
+    }
+
+    /// Nothing is encrypted yet, or folders on the list still wait to be:
+    /// protecting them goes through the guided setup.
+    pub(in crate::app) fn vault_setup_needed(&self) -> bool {
+        self.c.encrypt_dirs.is_empty()
+            || self
+                .c
+                .encrypt_dirs
+                .iter()
+                .any(|d| !vault::managed(&self.p, d))
+    }
+
     pub(super) fn handle_browsers(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::GuideAddTyped => {
@@ -17,14 +72,21 @@ impl App {
                 taken.extend(self.guide_folders.iter().cloned());
                 match vault::add_path(&self.p, &self.dir, &taken) {
                     Ok(folder) => {
-                        self.guide_folders.push(folder);
                         self.dir.clear();
                         self.dir_error.clear();
                         self.error.clear();
+                        self.guide_add(folder);
                     }
                     Err(e) => self.error = e,
                 }
             }
+            Msg::ConfirmAddFolder(folder) => {
+                if !self.guide_folders.contains(&folder) {
+                    self.guide_folders.push(folder);
+                }
+                self.open(Modal::BrowserSetup(Guide::Choose));
+            }
+            Msg::SkipAddFolder => self.open(Modal::BrowserSetup(Guide::Choose)),
             Msg::OpenBrowser(id, args) => {
                 let Some(browser) = sauron::browsers::BROWSERS.iter().find(|b| b.id == id) else {
                     return Task::none();
@@ -132,18 +194,7 @@ impl App {
             Msg::BrowsersMeasured(found) => self.browsers = found,
             Msg::BrowserGuide(picked) => {
                 let measure = self.refresh_browsers();
-                self.refresh_vault();
-                self.guide_picked = picked.into_iter().collect();
-                self.guide_folders.clear();
-                self.guide_plan = None;
-                self.guide_notes.clear();
-                // The explanation the first time; once the setup was finished,
-                // straight to choosing.
-                self.open(Modal::BrowserSetup(if self.c.browser_intro_seen {
-                    Guide::Choose
-                } else {
-                    Guide::Vault
-                }));
+                self.open_guide(picked);
                 return measure;
             }
             Msg::GuideChooseFolder => {
@@ -169,7 +220,7 @@ impl App {
                         taken.extend(self.guide_profiles());
                         taken.extend(self.guide_folders.iter().cloned());
                         match vault::add_path(&self.p, &path, &taken) {
-                            Ok(folder) => self.guide_folders.push(folder),
+                            Ok(folder) => self.guide_add(folder),
                             Err(e) => self.error = e,
                         }
                     }
