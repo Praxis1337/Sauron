@@ -11,6 +11,7 @@ mod focus;
 mod home;
 mod logtime;
 mod modals;
+mod palette;
 mod phone_setup;
 mod settings;
 mod share;
@@ -97,7 +98,7 @@ impl App {
     }
 
     /// The window has room for the sidebar's names.
-    pub(super) fn roomy(&self) -> bool {
+    pub(in crate::app) fn roomy(&self) -> bool {
         self.window_size.width >= 860.
     }
 
@@ -193,6 +194,7 @@ impl App {
             Tab::Share => self.share(k),
             Tab::Eyes => self.eyes(k),
             Tab::Focus => self.focus_page(k),
+            Tab::Notes => self.notes_page(k),
             Tab::Settings => self.settings_split(k),
         };
         // The empty strip along the top moves the window, like a title bar;
@@ -213,8 +215,8 @@ impl App {
                 container(body)
                     .max_width(match self.tab {
                         Tab::Home => f32::INFINITY,
-                        // Three task columns and the inspector need room.
-                        Tab::Focus => MAX_CONTENT_WIDE,
+                        // Focus columns and Notes vault/graph need room.
+                        Tab::Focus | Tab::Notes => MAX_CONTENT_WIDE,
                         _ => MAX_CONTENT,
                     })
                     .width(Length::Fill)
@@ -238,6 +240,9 @@ impl App {
             .height(Length::Fill);
         if crate::app::NEW_SIDEBAR && self.compact() && self.side_search_open {
             base = base.push(self.side_popover(k));
+        }
+        if self.palette_showing() && self.modal.is_none() {
+            base = base.push(self.palette_view(k));
         }
         let base: El = base.into();
         let page = match &self.modal {

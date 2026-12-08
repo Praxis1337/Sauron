@@ -127,6 +127,30 @@ pub fn accent_colors(accent: sauron::config::Accent) -> (u32, u32) {
 }
 
 impl Colors {
+    /// The same colours at `t` of their opacity, for something fading out
+    /// as a whole (iced has no opacity for a whole widget).
+    pub fn faded(self, t: f32) -> Self {
+        let t = t.clamp(0., 1.);
+        let f = |c: Color| Color { a: c.a * t, ..c };
+        Self {
+            dark: self.dark,
+            window: f(self.window),
+            group: f(self.group),
+            separator: f(self.separator),
+            text: f(self.text),
+            secondary: f(self.secondary),
+            tertiary: f(self.tertiary),
+            accent: f(self.accent),
+            danger: f(self.danger),
+            success: f(self.success),
+            warning: f(self.warning),
+            control_edge: f(self.control_edge),
+            track: f(self.track),
+            field: f(self.field),
+            field_edge: f(self.field_edge),
+        }
+    }
+
     pub fn new(mode: ThemeMode) -> Self {
         let dark = mode == ThemeMode::Dark;
         let c = |d, l| rgb(if dark { d } else { l });

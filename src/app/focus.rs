@@ -12,7 +12,11 @@ use sauron::{
         DEFAULT_LISTS, DEFAULT_POMO_BREAK_MIN, DEFAULT_POMO_WORK_MIN, DEFAULT_SPRINT_MIN,
     },
 };
-use std::{collections::HashMap, path::PathBuf, time::Instant, time::SystemTime};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    time::{Duration, Instant, SystemTime},
+};
 
 /// The two pages, switched in the toolbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -22,6 +26,7 @@ pub enum Part {
     Notes,
 }
 
+#[allow(dead_code)]
 impl Part {
     pub const ALL: [Part; 2] = [Part::Tasks, Part::Notes];
 
@@ -265,6 +270,53 @@ impl TaskDrag {
     pub const LIFT: f32 = 5.;
 }
 
+/// A note pressed in the Notes list, and carried once the mouse moves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteDrag {
+    /// The note, by path (indexes shift when notes are saved).
+    pub path: String,
+    /// Where the mouse first moved after the press, and where it is now
+    /// (in the list's own coordinates).
+    pub start: Option<iced::Point>,
+    pub at: iced::Point,
+    /// Moved far enough to be a drag rather than a click, and when.
+    pub lifted: Option<Instant>,
+    /// Where it would land: a folder, or `""` for the top level.
+    pub over: Option<String>,
+    /// When the pointer reached `over`, so a folded folder opens if held.
+    pub over_at: Instant,
+}
+
+impl NoteDrag {
+    /// How far the mouse moves before a press becomes a drag.
+    pub const LIFT: f32 = 4.;
+    /// How long to hold over a folded folder before it opens.
+    pub const OPEN_AFTER: Duration = Duration::from_millis(600);
+}
+
+/// A note just moved, kept so the move can be undone for a few seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteMoved {
+    pub name: String,
+    /// Where it is now, and the folder it came from (`""`: the top level).
+    pub path: String,
+    pub from: String,
+    pub to: String,
+    pub at: Instant,
+}
+
+impl NoteMoved {
+    /// How long Undo stays.
+    pub const SHOWN: Duration = Duration::from_secs(6);
+}
+
+/// What a right-click opened its menu on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteTarget {
+    Note(String),
+    Folder(String),
+}
+
 /// The selected task, as the inspector's Task tab edits it.
 #[derive(Debug, Clone)]
 pub struct TaskDraft {
@@ -307,6 +359,21 @@ impl TaskDraft {
         }
     }
 }
+
+/// How long the Notes view switch (pill slide, view fade) takes.
+pub const NOTE_MODE_SECS: f32 = 0.24;
+/// How long a folder takes to fold or unfold.
+pub const FOLD_SECS: f32 = 0.2;
+/// How long the backlinks panel takes to slide open or shut.
+pub const BACKLINKS_SECS: f32 = 0.22;
+/// How long the new-folder input takes to grow in.
+pub const FOLDER_INPUT_SECS: f32 = 0.18;
+/// How long the New menu takes to drop in.
+pub const MENU_SECS: f32 = 0.14;
+/// How long the Undo toast takes to rise in.
+pub const TOAST_SECS: f32 = 0.16;
+/// How long a folder shakes when it refuses a drop.
+pub const SHAKE_SECS: f32 = 0.36;
 
 /// Focus & Flow's state.
 pub struct FocusUi {
@@ -372,6 +439,58 @@ pub struct FocusUi {
     pub read: bool,
     /// The open note's name as typed, before it's renamed.
     pub name_draft: String,
+    /// The graph shows in place of the note.
+    pub graph: bool,
+    /// Graph scope: true = local (open note + neighbors), false = full vault.
+    pub graph_local: bool,
+    /// Note hovered in the graph canvas.
+    pub graph_hover: Option<usize>,
+    /// The note hovered before, and when the hover changed: one fades out
+    /// as the other lights up.
+    pub graph_hover_prev: Option<usize>,
+    pub graph_hover_at: Instant,
+    /// The graph's layout, kept between redraws (worked out from `view`,
+    /// which only reads the app, hence the cell).
+    pub graph_cache: std::cell::RefCell<super::focus_graph::GraphCache>,
+    /// Show the clickable backlinks panel under the note, and when that
+    /// last changed (it slides open and shut).
+    pub backlinks_open: bool,
+    pub backlinks_at: Instant,
+    /// The Notes view before (0 Edit, 1 Read, 2 Graph) and when it changed:
+    /// the switch's pill slides and the new view fades in.
+    pub mode_from: usize,
+    pub mode_at: Instant,
+    /// When each folder was last folded or unfolded, so it animates.
+    pub fold_at: HashMap<String, Instant>,
+    /// When the "+ Folder" input last opened, so it grows in.
+    pub folder_input_at: Instant,
+    /// Heading jumped to from the palette (highlighted in Read view).
+    pub highlight_heading: Option<String>,
+    /// Inline new-folder input in the notes list, and the folder it goes in.
+    pub adding_folder: bool,
+    pub folder_draft: String,
+    pub folder_parent: String,
+    /// Folders on disk, empty ones included (others come from their notes).
+    pub disk_folders: Vec<String>,
+    /// A note being carried in the notes list, to drop on a folder.
+    pub note_drag: Option<NoteDrag>,
+    /// The last move, for its Undo.
+    pub note_moved: Option<NoteMoved>,
+    /// The New menu is open, and when it last opened or closed.
+    pub new_menu: bool,
+    pub new_menu_at: Instant,
+    /// The folder under the pointer, which shows its own +.
+    pub hover_folder: Option<String>,
+    /// The open note is being named right in the list (just made), and the
+    /// name as typed.
+    pub naming: bool,
+    pub naming_draft: String,
+    /// A right-click menu: on what, and whether its Move to list is open.
+    pub context: Option<(NoteTarget, bool)>,
+    /// A folder that refused a drop (a note there has that name): it shakes.
+    pub refused: Option<(String, Instant)>,
+    /// Folders folded in the notes list.
+    pub folded_folders: std::collections::HashSet<String>,
     /// Delete was pressed once on this note: press again (soon) to delete.
     pub delete_armed: Option<(usize, Instant)>,
     pub timer: Timer,
@@ -425,6 +544,33 @@ impl Default for FocusUi {
             read: false,
             name_draft: String::new(),
             delete_armed: None,
+            folded_folders: std::collections::HashSet::new(),
+            graph: false,
+            graph_local: false,
+            graph_hover: None,
+            graph_hover_prev: None,
+            graph_hover_at: then,
+            graph_cache: Default::default(),
+            backlinks_open: false,
+            backlinks_at: then,
+            mode_from: 0,
+            mode_at: then,
+            fold_at: HashMap::new(),
+            folder_input_at: then,
+            highlight_heading: None,
+            adding_folder: false,
+            folder_draft: String::new(),
+            folder_parent: String::new(),
+            disk_folders: Vec::new(),
+            note_drag: None,
+            note_moved: None,
+            new_menu: false,
+            new_menu_at: then,
+            hover_folder: None,
+            naming: false,
+            naming_draft: String::new(),
+            context: None,
+            refused: None,
             timer: Timer::default(),
             last_tick: None,
             attached: None,
@@ -444,6 +590,50 @@ impl std::fmt::Debug for FocusUi {
 }
 
 impl FocusUi {
+    /// After switching Edit, Read or Graph: remember where from, to slide.
+    pub fn note_mode_moved(&mut self, before: usize) {
+        if self.mode() != before {
+            self.mode_from = before;
+            self.mode_at = Instant::now();
+        }
+    }
+
+    /// The Notes page's own motion: the view switch, folders folding,
+    /// the backlinks panel, the new-folder input.
+    pub fn notes_animating(&self) -> bool {
+        let within = |t: Instant, secs: f32| t.elapsed().as_secs_f32() < secs;
+        within(self.mode_at, NOTE_MODE_SECS)
+            || within(self.backlinks_at, BACKLINKS_SECS)
+            || within(self.folder_input_at, FOLDER_INPUT_SECS)
+            || self.fold_at.values().any(|&t| within(t, FOLD_SECS))
+            || within(self.new_menu_at, MENU_SECS)
+            || self.note_drag.as_ref().is_some_and(|d| d.lifted.is_some())
+            || self
+                .note_moved
+                .as_ref()
+                .is_some_and(|m| within(m.at, TOAST_SECS))
+            || self
+                .refused
+                .as_ref()
+                .is_some_and(|(_, t)| within(*t, SHAKE_SECS))
+    }
+
+    /// Every folder in the notes list, empty ones included.
+    pub fn folder_list(&self) -> Vec<String> {
+        sauron::focus::all_folders(&self.notes, &self.disk_folders)
+    }
+
+    /// Which Notes view shows: 0 Edit, 1 Read, 2 Graph.
+    pub fn mode(&self) -> usize {
+        if self.graph {
+            2
+        } else if self.read {
+            1
+        } else {
+            0
+        }
+    }
+
     /// Seeds timer lengths from saved `settings.ini`.
     pub fn from_config(cfg: &Config) -> Self {
         let sprint = clamp_sprint_min(cfg.focus_sprint_min);
@@ -470,7 +660,7 @@ impl FocusUi {
         let (text, name) = self
             .notes
             .get(i)
-            .map(|n| (n.text.as_str(), n.name.clone()))
+            .map(|n| (n.text.as_str(), n.path()))
             .unwrap_or(("", String::new()));
         self.editor = text_editor::Content::with_text(text);
         self.name_draft = name;

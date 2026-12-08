@@ -41,6 +41,11 @@ const CHROMIUM_CACHES: &[&str] = &[
     "DawnGraphiteCache",
     "DawnWebGPUCache",
     "component_crx_cache",
+    // Disposable mmap'd UMA telemetry & crash dumps: rebuilt by Chromium,
+    // and a torn mmap write in gocryptfs causes EIO / SIGBUS crashes.
+    "BrowserMetrics",
+    "DeferredBrowserMetrics",
+    "Crashpad",
     // Not "Service Worker/CacheStorage": web apps keep offline data there.
     "Service Worker/ScriptCache",
 ];

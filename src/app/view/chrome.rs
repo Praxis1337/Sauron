@@ -25,12 +25,13 @@ use sauron::{
 use std::time::Instant;
 
 /// A page's glyph in the sidebar.
-fn tab_icon(tab: Tab) -> Icon {
+pub(super) fn tab_icon(tab: Tab) -> Icon {
     match tab {
         Tab::Home => Icon::Desktop,
         Tab::Monitor => Icon::Radar,
         Tab::LogTime => Icon::Activity,
         Tab::Focus => Icon::Play,
+        Tab::Notes => Icon::FileText,
         Tab::Vault => Icon::Lock,
         Tab::Share => Icon::Download,
         Tab::Eyes => Icon::Eye,
@@ -152,7 +153,7 @@ fn short_hm(secs: u64) -> String {
 }
 
 /// A page or action name, the letters search matched in bold.
-fn name_text<'a>(
+pub(super) fn name_text<'a>(
     name: &str,
     hit: Option<std::ops::Range<usize>>,
     fg: Color,
@@ -305,6 +306,9 @@ impl App {
             Tab::LogTime if self.logtime.snap.today_secs >= 60 => {
                 Some(format!("{} today", short_hm(self.logtime.snap.today_secs)))
             }
+            Tab::Notes if !self.focus.notes.is_empty() => {
+                Some(format!("{} notes", self.focus.notes.len()))
+            }
             _ => None,
         }
     }
@@ -333,6 +337,9 @@ impl App {
             }
             Tab::LogTime if self.logtime.snap.today_secs >= 60 => {
                 Some(label(short_hm(self.logtime.snap.today_secs), 11, k.tertiary).into())
+            }
+            Tab::Notes if !self.focus.notes.is_empty() => {
+                Some(label(self.focus.notes.len().to_string(), 11, k.tertiary).into())
             }
             _ => None,
         }
@@ -384,23 +391,20 @@ impl App {
                 )
                 .width(Length::Fill)
                 .padding([9, 0])
-                .on_press(Msg::SideSearch)
-                .style(button_paint(k, Btn::Nav(self.side_search_open))),
-                side_tip(k, "Search  Ctrl K"),
+                .on_press(Msg::PaletteOpen)
+                .style(button_paint(k, Btn::Nav(self.palette.is_some()))),
+                side_tip(k, "Search  Ctrl P"),
                 tooltip::Position::Right,
             )
             .gap(10)
             .into()
         } else {
-            // The halo's ring takes 3px of the gap below.
-            container(self.side_search_field(k))
-                .padding(pad(0., 0., 3., 0.))
+            container(self.side_search_trigger(k))
+                .padding(pad(0., 0., 8., 0.))
                 .into()
         };
         let pages: El = if compact {
             self.side_icons(k)
-        } else if self.side_panel_open() {
-            self.side_results(k)
         } else {
             self.side_list(k)
         };
@@ -466,44 +470,75 @@ impl App {
             .into()
     }
 
-    /// The search box: a magnifier, the field, and the shortcut while empty.
-    /// Having the cursor, it takes the accent border and a soft halo, and
-    /// the shortcut slides out.
+    /// The sidebar's search trigger: opens the unified Ctrl+P command palette.
+    fn side_search_trigger(&self, k: Colors) -> El<'_> {
+        let content = row![
+            mini_glyph(MiniKind::Search, 14., k.tertiary),
+            label("Search…", 13, k.tertiary),
+            fill_w(),
+            container(label("Ctrl P", 10, k.tertiary))
+                .padding([1, 5])
+                .style(crate::theme::boxed(
+                    Color::TRANSPARENT,
+                    alpha(k.secondary, 0.28 * k.secondary.a),
+                    1.,
+                    4.,
+                )),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let bg = if k.dark {
+            alpha(Color::WHITE, 0.04)
+        } else {
+            alpha(Color::BLACK, 0.035)
+        };
+        let bg_hover = if k.dark {
+            alpha(Color::WHITE, 0.075)
+        } else {
+            alpha(Color::BLACK, 0.06)
+        };
+        let edge = k.field_edge;
+        button(content)
+            .width(Length::Fill)
+            .padding(pad(6., 8., 6., 10.))
+            .on_press(Msg::PaletteOpen)
+            .style(move |_, status| {
+                let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(if hover { bg_hover } else { bg }.into()),
+                    border: iced::Border {
+                        color: edge,
+                        width: 0.5,
+                        radius: 8.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .into()
+    }
+
+    /// The search box: a magnifier and the field. Having the cursor, it
+    /// takes the accent border and a soft halo.
     fn side_search_field(&self, k: Colors) -> El<'_> {
         let f = self.side_focus();
         let paint = entry_paint(k);
-        // While empty, the text stops short of the Ctrl K hint.
-        let right = if self.side_query.is_empty() { 52. } else { 8. };
         let field = text_input("Search", &self.side_query)
             .id(SEARCH_FIELD)
             .on_input(Msg::SideQuery)
             .on_submit(Msg::SideSubmit)
             .size(13)
-            .padding(pad(6., right, 6., 30.))
+            .padding(pad(6., 8., 6., 30.))
             .style(move |t, status| {
                 let mut a = paint(t, status);
                 a.border.color = mix(k.field_edge, alpha(k.accent, 0.65), f);
                 a.border.width = 0.5 + f;
                 a
             });
-        let mut over = row![mini_glyph(MiniKind::Search, 14., k.tertiary), fill_w()]
+        let over = row![mini_glyph(MiniKind::Search, 14., k.tertiary), fill_w()]
             .align_y(Alignment::Center)
             .padding(pad(0., 3., 0., 9.));
-        if self.side_query.is_empty() && f < 1. {
-            let hint = alpha(k.tertiary, k.tertiary.a * (1. - f));
-            over = over
-                .push(container(label("Ctrl K", 10, hint)).padding([0, 4]).style(
-                    crate::theme::boxed(
-                        Color::TRANSPARENT,
-                        alpha(k.secondary, 0.3 * (1. - f) * k.secondary.a),
-                        1.,
-                        4.,
-                    ),
-                ))
-                .push(Space::new().width(4. * (1. - f)));
-        }
-        // The field sets the size; the glyph and hint sit over it and let
-        // clicks through.
+        // The field sets the size; the glyph sits over it and lets clicks
+        // through.
         let stack = Stack::new().push(field).push(
             container(over)
                 .height(Length::Fill)
@@ -958,6 +993,7 @@ impl App {
             (Tab::Home, Icon::Desktop, "Home"),
             (Tab::LogTime, Icon::Activity, "Log time"),
             (Tab::Focus, Icon::Play, "Focus"),
+            (Tab::Notes, Icon::FileText, "Notes"),
             (Tab::Vault, Icon::Lock, "Vault"),
             (Tab::Share, Icon::Download, "Share"),
             (Tab::Settings, Icon::Settings, "Settings"),

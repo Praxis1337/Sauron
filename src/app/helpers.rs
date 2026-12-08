@@ -228,7 +228,7 @@ impl App {
         )
     }
     /// Time left in the 3-minute in-memory password grace window, if active.
-    pub(super) fn pass_grace_remaining(&self) -> Option<Duration> {
+    pub(in crate::app) fn pass_grace_remaining(&self) -> Option<Duration> {
         let (_, at) = self.pass_grace.as_ref()?;
         super::PASS_GRACE.checked_sub(at.elapsed())
     }
@@ -712,6 +712,14 @@ impl App {
             return false;
         }
         let quick = self.tab_changed.elapsed() < Duration::from_millis(280)
+            || self.palette.as_ref().is_some_and(|p| {
+                p.at.elapsed() < Duration::from_millis(280)
+                    || p.moved_at.elapsed().as_secs_f32() < super::update::palette::MOVE_SECS
+            })
+            || self
+                .palette_closing
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed().as_secs_f32() < super::update::palette::CLOSE_SECS)
             || self.section_changed.elapsed() < Duration::from_millis(280)
             || self
                 .flipped
@@ -740,7 +748,7 @@ impl App {
                 .is_some_and(|f| f.born.elapsed() < Duration::from_millis(400));
         quick
             || (self.tab == Tab::Home && self.home_animating())
-            || (self.tab == Tab::Focus && self.focus_animating())
+            || ((self.tab == Tab::Focus || self.tab == Tab::Notes) && self.focus_animating())
             || self.welcome.is_some()
             || self.busy
             || self.update_busy
@@ -798,6 +806,8 @@ impl App {
         self.again.zeroize();
         self.error.clear();
         self.opened = Instant::now();
+        self.palette = None;
+        self.palette_closing = None;
         self.phone = None;
         self.halo = None;
         self.log_confirm_clear = false;

@@ -81,10 +81,14 @@ pub(in crate::vault) fn sync_files(
         .output()
         .map_err(map_rsync_spawn_err)?;
     if !out.status.success() {
-        return Err(format!(
-            "rsync failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("Input/output error (5)") {
+            return Err(format!(
+                "An encrypted file failed its integrity check (Input/output error). \
+                 If it is a disposable browser file, unlock the folder and delete that file, then retry.\n{stderr}"
+            ));
+        }
+        return Err(format!("rsync failed: {stderr}"));
     }
     if verify && !out.stdout.is_empty() {
         return Err("Imported files differ from the originals. Close writers and retry.".into());
@@ -590,6 +594,7 @@ pub(in crate::vault) fn remove_encryption_locked(
     crypt(p, &root.join("cipher"), Some(&view), &tag, pass)?;
     let stage = parent.join(format!(".screenguard-restore-{tag}"));
     let files = stage.join("files");
+    let skip = excludes_for(p, &path);
     let prepared = (|| {
         let current =
             identity(&path).map_err(|e| format!("Could not inspect {}: {e}", path.display()))?;
@@ -597,7 +602,7 @@ pub(in crate::vault) fn remove_encryption_locked(
             match plan_resume(&root, &path, &stage, &files, &record, &mount_id, &current)? {
                 ResumeAction::AlreadySwapped(restored) => return Ok(restored),
                 ResumeAction::VerifyStaged(restored) => {
-                    sync_contents(&view, &files, true)?;
+                    sync_files(&view, &files, &skip, SyncMode::Verify)?;
                     return Ok(restored);
                 }
                 ResumeAction::StartFresh => {}
@@ -618,8 +623,8 @@ pub(in crate::vault) fn remove_encryption_locked(
         mkdir(&stage).map_err(|e| format!("Cannot create private restore folder {}: {e}. If it is left over from an interrupted copy, move it somewhere private and retry", stage.display()))?;
         let copy = (|| {
             mkdir(&files)?;
-            sync_contents(&view, &files, false)?;
-            sync_contents(&view, &files, true)?;
+            sync_files(&view, &files, &skip, SyncMode::CopyPlain)?;
+            sync_files(&view, &files, &skip, SyncMode::Verify)?;
             flush_filesystem(&files)?;
             let restored = identity(&files)
                 .map_err(|e| format!("Could not inspect {}: {e}", files.display()))?;

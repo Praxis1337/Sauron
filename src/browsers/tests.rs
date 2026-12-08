@@ -22,6 +22,9 @@ fn knows_profiles_and_cache_patterns() {
     assert!(for_profile(home, &home.join(".config")).is_none());
     let patterns = chrome.excludes();
     assert!(patterns.contains(&"Code Cache/".to_string()));
+    assert!(patterns.contains(&"BrowserMetrics/".to_string()));
+    assert!(patterns.contains(&"DeferredBrowserMetrics/".to_string()));
+    assert!(patterns.contains(&"Crashpad/".to_string()));
     assert!(patterns.contains(&"**/Service Worker/ScriptCache/".to_string()));
     assert!(!patterns.iter().any(|p| p.contains("CacheStorage")));
 }
@@ -114,7 +117,7 @@ fn a_browser_installed_at_home_is_wrapped_in_place_and_put_back_exactly() {
     let wrapped = fs::read_to_string(apps.join("zen-browser.desktop")).unwrap();
     assert!(
         wrapped.contains(&format!(
-            "Exec=\"/opt/sauron\" --browser zen --program {}/run_zen.sh --new-window %u",
+            "Exec=/opt/sauron --browser zen --program {}/run_zen.sh --new-window %u",
             home.display()
         )),
         "{wrapped}"
@@ -199,12 +202,19 @@ fn clears_caches_inside_and_outside_the_profile_only() {
     let profile = chrome.profile_dir(&home);
     fs::create_dir_all(profile.join("Default/Code Cache/js")).unwrap();
     fs::write(profile.join("Default/Code Cache/js/a"), vec![0u8; 1000]).unwrap();
+    fs::create_dir_all(profile.join("BrowserMetrics")).unwrap();
+    fs::write(
+        profile.join("BrowserMetrics/BrowserMetrics-6B16E3AA.pma"),
+        vec![0u8; 400],
+    )
+    .unwrap();
     fs::create_dir_all(profile.join("Default/Service Worker/CacheStorage")).unwrap();
     fs::write(profile.join("Default/History"), b"keep me").unwrap();
     fs::create_dir_all(home.join(".cache/google-chrome/Default")).unwrap();
     fs::write(home.join(".cache/google-chrome/Default/x"), vec![0u8; 500]).unwrap();
-    assert_eq!(chrome.clear_caches(&home), 1500);
+    assert_eq!(chrome.clear_caches(&home), 1900);
     assert!(!profile.join("Default/Code Cache").exists());
+    assert!(!profile.join("BrowserMetrics").exists());
     // Web apps' offline data stays.
     assert!(profile.join("Default/Service Worker/CacheStorage").exists());
     assert!(!home.join(".cache/google-chrome").exists());

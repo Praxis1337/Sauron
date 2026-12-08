@@ -9,7 +9,7 @@ use sauron::{
 };
 use std::time::{Duration, Instant};
 
-/// The search field's id, so Ctrl+K can put the cursor in it.
+/// The search field's id, so the compact search button can focus it.
 pub(in crate::app) const SEARCH_FIELD: &str = "sidebar-search";
 
 /// Search focus: 180ms in, 140ms out.
@@ -299,6 +299,7 @@ impl App {
                 }
             }
             Msg::SideSearch => {
+                self.palette = None;
                 if self.compact() && !self.side_search_open {
                     self.side_search_open = true;
                     self.side.open_at = Some(Instant::now());

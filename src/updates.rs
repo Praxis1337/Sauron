@@ -608,6 +608,15 @@ fn replace_and_start(target: &Path, staged: &Path, running: &fs::Metadata) -> Re
         ));
     }
     if migrating {
+        // Point protected browser launchers at the renamed `sauron` binary
+        // before removing the legacy binary so GNOME never hides them.
+        if let Ok(paths) = crate::config::AppPaths::from_env() {
+            if let Ok(registered) = crate::vault::registered_folders(&paths) {
+                crate::browsers::sync_launchers(&paths.home_dir, &destination, |b| {
+                    !crate::vault::browser_folders_in(&registered, &paths.home_dir, b).is_empty()
+                });
+            }
+        }
         let _ = fs::remove_file(target);
     }
     Ok(())

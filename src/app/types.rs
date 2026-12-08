@@ -189,8 +189,8 @@ pub enum Msg {
     TrafficHover(bool),
     /// The sidebar's search: what's typed in it.
     SideQuery(String),
-    /// Ctrl+K, or the compact sidebar's search button: put the cursor in
-    /// the search (in a popover when the sidebar is folded to icons).
+    /// Legacy sidebar search trigger (replaced by the unified Ctrl+P palette).
+    #[allow(dead_code)]
     SideSearch,
     /// Enter in the search: open the first page it found.
     SideSubmit,
@@ -210,6 +210,14 @@ pub enum Msg {
     SideRelease,
     /// Up (-1) or Down (1): move the search's highlighted row.
     SideArrow(i32),
+    /// The unified command palette (Ctrl+P): open it, type in it, move the
+    /// highlight, and run the highlighted row.
+    PaletteOpen,
+    PaletteQuery(String),
+    PaletteMove(i32),
+    PaletteSubmit,
+    PalettePick(usize),
+    PaletteClose,
     /// Run one of search's actions.
     SideRun(super::update::sidebar::SideAction),
     /// Ctrl went down (`true`) or up: hold it to see page numbers.
