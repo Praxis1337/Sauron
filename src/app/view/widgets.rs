@@ -135,6 +135,8 @@ pub(super) enum MiniKind {
     /// A chevron turned from pointing right (`0.`) to pointing down
     /// (`1.`, an open section); in between while a section folds.
     Chevron(f32),
+    /// A small progress ring: how far round (0 to 1), on a track colour.
+    Ring(f32, Color),
 }
 
 pub(super) struct MiniGlyph {
@@ -269,6 +271,26 @@ impl canvas::Program<Msg> for MiniGlyph {
                     b.line_to(at(-a * 0.8, a * 1.6));
                 });
                 frame.stroke(&chevron, stroke(sw).with_line_join(canvas::LineJoin::Round));
+            }
+            MiniKind::Ring(frac, track) => {
+                use canvas::path::Arc;
+                let w = (s * 0.16).max(1.6);
+                let center = Point::new(cx, cy);
+                let radius = (s - w) / 2.;
+                let ring = |c: Color| stroke(w).with_color(c);
+                frame.stroke(&Path::circle(center, radius), ring(track));
+                if frac > 0.002 {
+                    let top = -std::f32::consts::FRAC_PI_2;
+                    let arc = Path::new(|b| {
+                        b.arc(Arc {
+                            center,
+                            radius,
+                            start_angle: iced::Radians(top),
+                            end_angle: iced::Radians(top + std::f32::consts::TAU * frac.min(1.)),
+                        })
+                    });
+                    frame.stroke(&arc, ring(self.color));
+                }
             }
             MiniKind::Discord(eye_bg) => {
                 let scale = s / 24.0;

@@ -29,16 +29,14 @@ fn setup_prompts_after_install_and_skips_an_existing_install() {
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Settings));
     let _ = app.update(Msg::GocryptfsInstalled(Ok("Installed".into())));
-    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Encrypt))));
-    let _ = app.update(Msg::Confirm);
-    assert!(!app.busy && !app.error.is_empty());
+    assert!(matches!(app.modal, Some(Modal::BrowserSetup(_))));
     let _ = app.update(Msg::Close);
     let bin = app.p.data_dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::copy("/bin/true", bin.join("gocryptfs")).unwrap();
     let _ = app.update(Msg::InstallGocryptfs);
     assert!(!app.installing_helper);
-    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Encrypt))));
+    assert!(matches!(app.modal, Some(Modal::BrowserSetup(_))));
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -189,27 +187,6 @@ fn screenshots_alert_once_and_respect_the_setting() {
 }
 
 #[test]
-fn a_chosen_folder_is_added_like_a_typed_one() {
-    let home = std::env::temp_dir().join(format!("sg-choose-{}", std::process::id()));
-    std::fs::create_dir_all(home.join("Private")).unwrap();
-    let paths = AppPaths::from_home(home.clone());
-    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
-    let before = app.c.encrypt_dirs.len();
-    let _ = app.update(Msg::FolderChosen(Ok(None)));
-    assert_eq!(app.c.encrypt_dirs.len(), before);
-    let _ = app.update(Msg::FolderChosen(Err("No folder chooser".into())));
-    assert_eq!(app.dir_error, "No folder chooser");
-    let chosen = home.join("Private").display().to_string();
-    let _ = app.update(Msg::FolderChosen(Ok(Some(chosen))));
-    assert!(app.dir_error.is_empty(), "{}", app.dir_error);
-    assert_eq!(app.c.encrypt_dirs.last(), Some(&home.join("Private")));
-    // Folders outside the home folder are refused, as when typed.
-    let _ = app.update(Msg::FolderChosen(Ok(Some("/etc".into()))));
-    assert!(!app.dir_error.is_empty());
-    std::fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
 fn alerts_open_one_window_at_a_time_and_fall_back_to_the_sheet() {
     let home = std::env::temp_dir().join(format!("sg-alerts-{}", std::process::id()));
     std::fs::create_dir(&home).unwrap();
@@ -352,6 +329,7 @@ fn another_accounts_shell_alerts_and_the_log_keeps_the_whole_command() {
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
     app.c.auto_alert_modal = false;
+    app.c.allow_bocal = false;
     let hash = "f".repeat(64);
     let activity = sauron::foreign::Activity {
         user: "bocal".into(),
@@ -361,6 +339,7 @@ fn another_accounts_shell_alerts_and_the_log_keeps_the_whole_command() {
         command: format!("bash -c curl {hash}"),
         reason: sauron::foreign::Reason::Terminal,
         maybe_normal: None,
+        parents: Vec::new(),
     };
     let before = app.unseen;
     let _ = app.update(Msg::Foreign(activity));
@@ -446,6 +425,7 @@ fn console_activity_only_reaches_the_detailed_log() {
         command: "/usr/lib/xorg/Xorg -core :0 vt7".into(),
         reason: sauron::foreign::Reason::Terminal,
         maybe_normal: Some("the desktop's display server"),
+        parents: Vec::new(),
     };
     let _ = app.update(Msg::Foreign(xorg));
     assert_eq!(
@@ -1822,6 +1802,7 @@ fn bocal_subnet_is_ignored_by_default_and_can_be_re_enabled_in_settings() {
         command: "iperf3 -c 10.23.1.3 -p 5242".into(),
         reason: sauron::foreign::Reason::Ssh,
         maybe_normal: None,
+        parents: Vec::new(),
     }));
     let _ = app.update(Msg::Foreign(sauron::foreign::Activity {
         user: "root".into(),
@@ -1831,6 +1812,29 @@ fn bocal_subnet_is_ignored_by_default_and_can_be_re_enabled_in_settings() {
         command: "run-parts --lsbsysinit /etc/update-motd.d".into(),
         reason: sauron::foreign::Reason::Ssh,
         maybe_normal: None,
+        parents: Vec::new(),
+    }));
+    // Commands on Bocal's own SSH terminal, and root's under its sudo
+    // (Ansible's become), stay silent too.
+    let _ = app.update(Msg::Foreign(sauron::foreign::Activity {
+        user: "bocal".into(),
+        uid: 1000,
+        pid: 4244,
+        tty: "pts/4".into(),
+        command: "-bash".into(),
+        reason: sauron::foreign::Reason::Terminal,
+        maybe_normal: None,
+        parents: Vec::new(),
+    }));
+    let _ = app.update(Msg::Foreign(sauron::foreign::Activity {
+        user: "root".into(),
+        uid: 0,
+        pid: 4245,
+        tty: "pts/4".into(),
+        command: "journalctl -n 50 --no-pager".into(),
+        reason: sauron::foreign::Reason::Terminal,
+        maybe_normal: None,
+        parents: vec!["root".into(), "bocal".into()],
     }));
     assert_eq!(app.unseen, 0);
     let audit_txt = std::fs::read_to_string(&paths.audit_log).unwrap();
@@ -2270,12 +2274,14 @@ fn directory_setup_and_encrypt_folder_add_without_relocking_existing_vault() {
     app.modal = None;
     app.refresh_vault();
 
-    // directory_setup checks legacy_vault, NOT count != Ok(0):
-    // with Alpha locked (count == Ok(1)) and Beta unmanaged, it opens Encrypt.
+    // directory_setup checks legacy_vault, NOT count != Ok(0): with Alpha
+    // locked (count == Ok(1)) and Beta unmanaged, the guided setup opens
+    // with Beta chosen.
     assert_eq!(app.count, Ok(1));
     assert!(!app.legacy_vault);
     app.directory_setup();
-    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Encrypt))));
+    assert!(matches!(app.modal, Some(Modal::BrowserSetup(_))));
+    assert_eq!(app.guide_folders, vec![beta.clone()]);
     app.next();
 
     // With a legacy vault present, directory_setup still asks to Decrypt first.
@@ -2288,54 +2294,12 @@ fn directory_setup_and_encrypt_folder_add_without_relocking_existing_vault() {
     // folders_to_add selects only unmanaged Beta when the vault already has Alpha.
     assert_eq!(app.folders_to_add(), vec![beta.clone()]);
 
-    // Even when Alpha is open and held in use by another process, encrypting Beta
-    // via the password sheet or the 3-minute session routes through add_folders
-    // (not blocked on Alpha).
-    app.open_dirs.insert(alpha.clone());
-    let mut alpha_holder = std::process::Command::new("sleep")
-        .arg("10")
-        .stdin(std::process::Stdio::from(
-            std::fs::File::open(alpha.join("note")).unwrap(),
-        ))
-        .spawn()
-        .unwrap();
-
+    // Encrypting Beta goes through the guided setup too, never the old
+    // folder-and-password sheet, and nothing starts until it's run.
     let _ = app.update(Msg::Open(Mode::Encrypt));
-    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Encrypt))));
-    let _ = app.update(Msg::Pass("pw".into()));
-    let _ = app.update(Msg::Again("pw".into()));
-    let _ = app.update(Msg::Confirm);
-    assert!(app.busy && app.error.is_empty());
-    app.busy = false;
-    app.next();
-
-    // Same via the 3-minute password session.
-    app.arm_pass_grace(Zeroizing::new("pw".into()));
-    let _ = app.update(Msg::Open(Mode::Encrypt));
-    assert!(app.busy && app.modal.is_none() && app.error.is_empty());
-    app.busy = false;
-
-    // A file open in the new unmanaged folder Beta itself DOES block encrypting Beta.
-    let mut beta_holder = std::process::Command::new("sleep")
-        .arg("10")
-        .stdin(std::process::Stdio::from(
-            std::fs::File::open(beta.join("note")).unwrap(),
-        ))
-        .spawn()
-        .unwrap();
-    let _ = app.update(Msg::Open(Mode::Encrypt));
-    let blocked_grace = !app.busy
-        && matches!(app.modal, Some(Modal::Pass(Mode::Encrypt)))
-        && app.error.starts_with("Close ");
-    let _ = beta_holder.kill();
-    let _ = beta_holder.wait();
-    let _ = alpha_holder.kill();
-    let _ = alpha_holder.wait();
-    assert!(
-        blocked_grace,
-        "expected Beta in-use error, got: {}",
-        app.error
-    );
+    assert!(matches!(app.modal, Some(Modal::BrowserSetup(_))));
+    assert_eq!(app.guide_folders, vec![beta.clone()]);
+    assert!(!app.busy);
     app.next();
 
     // When all folders are managed, folders_to_add is empty so Lock behavior stays intact.
@@ -3426,5 +3390,54 @@ fn focus_read_only_note_refuses_edits_saves_and_open_link_overwrite() {
         "original non-UTF-8 file must never be overwritten"
     );
 
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_risky_folder_in_the_setup_asks_first_and_returns_to_the_setup() {
+    let home = std::env::temp_dir().join(format!(
+        "sg-guide-warn-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::create_dir_all(home.join("Notes")).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    app.c.browser_intro_seen = true;
+    app.open_guide(None);
+
+    // A plain folder goes straight in.
+    app.dir = home.join("Notes").to_string_lossy().into_owned();
+    let _ = app.update(Msg::GuideAddTyped);
+    assert_eq!(app.guide_folders, vec![home.join("Notes")]);
+
+    // A hidden configuration folder asks; Cancel leaves it out.
+    app.dir = home.join(".ssh").to_string_lossy().into_owned();
+    let _ = app.update(Msg::GuideAddTyped);
+    assert!(matches!(app.modal, Some(Modal::WarnAddFolder(..))));
+    let _ = app.update(Msg::SkipAddFolder);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::BrowserSetup(Guide::Choose))
+    ));
+    assert_eq!(app.guide_folders.len(), 1);
+
+    // Add anyway keeps it, and the setup carries on.
+    app.dir = home.join(".ssh").to_string_lossy().into_owned();
+    let _ = app.update(Msg::GuideAddTyped);
+    let Some(Modal::WarnAddFolder(path, _)) = &app.modal else {
+        panic!("expected the warning");
+    };
+    let path = path.clone();
+    let _ = app.update(Msg::ConfirmAddFolder(path));
+    assert!(matches!(
+        app.modal,
+        Some(Modal::BrowserSetup(Guide::Choose))
+    ));
+    assert_eq!(
+        app.guide_folders,
+        vec![home.join("Notes"), home.join(".ssh")]
+    );
     std::fs::remove_dir_all(home).unwrap();
 }

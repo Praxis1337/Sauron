@@ -401,6 +401,8 @@ impl Config {
         let mut parsed_home_layout: Option<crate::home_layout::Layout> = None;
         let mut parsed_sidebar_pins: Option<Vec<crate::cli::Tab>> = None;
         let mut parsed_sidebar_collapsed: Option<Vec<crate::sidebar::Section>> = None;
+        let mut parsed_sidebar_icons: Option<bool> = None;
+        let mut parsed_sidebar_seen: Option<Vec<String>> = None;
         let mut parsed_eye_dim_enabled: Option<bool> = None;
         let mut parsed_eye_dim_level: Option<u8> = None;
         let mut parsed_eye_tint: Option<crate::eye_comfort::EyeTint> = None;
@@ -788,6 +790,21 @@ impl Config {
                         &String::from_utf8_lossy(val_bytes),
                     ))
                 }
+                "sidebar_icons" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_sidebar_icons = Some(v),
+                    Err(e) if lenient => warnings.push(e.to_string()),
+                    Err(e) => return Err(e),
+                },
+                "sidebar_seen" => {
+                    parsed_sidebar_seen = Some(
+                        String::from_utf8_lossy(val_bytes)
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect(),
+                    )
+                }
                 "eye_dim_enabled" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_eye_dim_enabled = Some(v),
                     Err(err) if lenient => {
@@ -1001,6 +1018,12 @@ impl Config {
         }
         if let Some(sections) = parsed_sidebar_collapsed {
             cfg.ui.sidebar_collapsed = sections;
+        }
+        if let Some(v) = parsed_sidebar_icons {
+            cfg.ui.sidebar_icons = v;
+        }
+        if let Some(seen) = parsed_sidebar_seen {
+            cfg.ui.sidebar_seen = seen;
         }
         let (cw, ch) = cfg.ui.clamped_window_size();
         cfg.ui.window_width = cw as u32;
@@ -1321,6 +1344,14 @@ impl Config {
                     crate::sidebar::sections_to_ini(&self.ui.sidebar_collapsed)
                 )
                 .as_bytes(),
+            );
+        }
+        if self.ui.sidebar_icons {
+            out.extend_from_slice(b"sidebar_icons=true\n");
+        }
+        if !self.ui.sidebar_seen.is_empty() {
+            out.extend_from_slice(
+                format!("sidebar_seen={}\n", self.ui.sidebar_seen.join(",")).as_bytes(),
             );
         }
         out.extend_from_slice(

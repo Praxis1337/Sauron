@@ -12,7 +12,7 @@ path = "src/main.rs"
 [features]
 default = ["new-sidebar"]
 # Enable the redesigned sidebar (search, pins, collapsible sections).
-# Remove "new-sidebar" from `default` (or build with `--no-default-features`) to fall back to the classic sidebar.
+# On by default; build with `--no-default-features` for the classic sidebar.
 new-sidebar = []
 
 [dependencies]
