@@ -356,6 +356,9 @@ impl App {
                     Switch::Sessions => self.c.watch_sessions = v,
                     Switch::Monitoring => {
                         self.c.monitoring = v;
+                        if v {
+                            self.side.watch_since = Some(Instant::now());
+                        }
                         // Nothing watches now: don't keep showing what was seen.
                         if !v {
                             self.camera_in_use = false;

@@ -234,7 +234,7 @@ pub struct App {
     side_query: String,
     side_search_open: bool,
     side_hover: Option<Tab>,
-    side_motion: update::sidebar::SideMotion,
+    side: update::sidebar::SideState,
     window_size: Size,
     /// When UX state (`Config::ui`, e.g. window size) was last modified and awaits debounced save.
     ui_dirty_at: Option<Instant>,
@@ -462,7 +462,7 @@ impl App {
             side_query: String::new(),
             side_search_open: false,
             side_hover: None,
-            side_motion: Default::default(),
+            side: update::sidebar::SideState::new(),
             window_size: Size::new(win_w, win_h),
             ui_dirty_at: None,
             home: Default::default(),

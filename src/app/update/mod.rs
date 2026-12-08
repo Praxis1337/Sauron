@@ -162,7 +162,7 @@ impl App {
                 if self.tab != t {
                     self.confirm_dev_builds = false;
                     self.tab_changed = Instant::now();
-                    self.side_motion.tab_from = Some(self.tab);
+                    self.side_visit(self.tab, t);
                 }
                 self.tab = t;
                 self.notice.clear();
@@ -203,10 +203,12 @@ impl App {
                     && self.modal.is_none()
                     && (self.side_search_open
                         || !self.side_query.is_empty()
-                        || self.side_motion.focused) =>
+                        || self.side.focused
+                        || self.side.panel) =>
             {
                 self.side_query.clear();
                 self.side_search_open = false;
+                self.side.panel = false;
                 return self.side_blur();
             }
             // Waiting for the phone: Close stops that first.
@@ -272,12 +274,23 @@ impl App {
             | Msg::SideSection(..)
             | Msg::SideHover(..)
             | Msg::SideProbe
-            | Msg::SideFocused(_) => {
+            | Msg::SideFocused(_)
+            | Msg::SideRelease
+            | Msg::SideArrow(_)
+            | Msg::SideRun(_)
+            | Msg::SideCtrl(_)
+            | Msg::SideJump(_)
+            | Msg::SideDragStart(_)
+            | Msg::SideDragMove(_)
+            | Msg::SideDragEnd
+            | Msg::SideIcons(_) => {
                 if !crate::app::NEW_SIDEBAR {
                     return Task::none();
                 }
                 return self.handle_sidebar(msg);
             }
+            // Back and forward between pages work with either sidebar.
+            Msg::SideBack | Msg::SideForward => return self.handle_sidebar(msg),
             Msg::StartResize => {
                 // The window manager runs the resize, like a framed window's
                 // corner: it sends sizes only as fast as the window can draw them.
@@ -371,10 +384,6 @@ impl App {
             | Msg::ItemLocked(..)
             | Msg::OpenFolder(..)
             | Msg::Path(..)
-            | Msg::ChooseFolder
-            | Msg::FolderChosen(..)
-            | Msg::Add
-            | Msg::ConfirmAddFolder(..)
             | Msg::Remove(..)
             | Msg::ReviewBackup(..)
             | Msg::DeleteBackup(..)
@@ -396,6 +405,8 @@ impl App {
             | Msg::Confirm
             | Msg::Done(..) => return self.handle_vault(msg),
             Msg::GuideAddTyped
+            | Msg::ConfirmAddFolder(..)
+            | Msg::SkipAddFolder
             | Msg::OpenBrowser(..)
             | Msg::CloseUsers
             | Msg::BrowserClosed(..)

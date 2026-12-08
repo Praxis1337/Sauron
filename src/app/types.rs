@@ -113,11 +113,10 @@ pub enum Msg {
     Confirm,
     Done(Result<VaultOutcome, String>),
     Path(String),
-    Add,
+    /// Add a folder to the setup despite its warnings.
     ConfirmAddFolder(PathBuf),
-    /// Open the desktop's folder chooser to pick a folder to protect.
-    ChooseFolder,
-    FolderChosen(Result<Option<String>, String>),
+    /// Leave a warned-about folder out and go back to the setup.
+    SkipAddFolder,
     Remove(usize),
     ReviewBackup(PathBuf),
     DeleteBackup(PathBuf),
@@ -207,6 +206,26 @@ pub enum Msg {
     SideProbe,
     /// Whether the search field has the cursor.
     SideFocused(bool),
+    /// The left mouse button came up anywhere.
+    SideRelease,
+    /// Up (-1) or Down (1): move the search's highlighted row.
+    SideArrow(i32),
+    /// Run one of search's actions.
+    SideRun(super::update::sidebar::SideAction),
+    /// Ctrl went down (`true`) or up: hold it to see page numbers.
+    SideCtrl(bool),
+    /// Ctrl+1 to Ctrl+9: open the sidebar's nth page.
+    SideJump(usize),
+    /// The mouse's Back or Forward button (or Alt+Left/Right).
+    SideBack,
+    SideForward,
+    /// A press on a pinned page: a click, or the start of a drag.
+    SideDragStart(Tab),
+    /// The pointer moved while a pin is held (window y).
+    SideDragMove(f32),
+    SideDragEnd,
+    /// Fold the sidebar to icons (`true`) or show the names again.
+    SideIcons(bool),
     /// Press on the corner grip: the window manager resizes the window.
     StartResize,
     Resized(Size),

@@ -147,6 +147,50 @@ impl App {
                 iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
                     iced::mouse::Button::Left,
                 )) if crate::app::NEW_SIDEBAR => Some(Msg::SideProbe),
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) if crate::app::NEW_SIDEBAR => Some(Msg::SideRelease),
+                // The mouse's side buttons go back and forward between pages.
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                    iced::mouse::Button::Back,
+                )) => Some(Msg::SideBack),
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                    iced::mouse::Button::Forward,
+                )) => Some(Msg::SideForward),
+                iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m))
+                    if crate::app::NEW_SIDEBAR =>
+                {
+                    Some(Msg::SideCtrl(m.control()))
+                }
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Character(c),
+                    modifiers,
+                    ..
+                }) if crate::app::NEW_SIDEBAR
+                    && modifiers.control()
+                    && c.len() == 1
+                    && c.as_str() >= "1"
+                    && c.as_str() <= "9" =>
+                {
+                    c.parse().ok().map(Msg::SideJump)
+                }
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(named),
+                    modifiers,
+                    ..
+                }) if named != iced::keyboard::key::Named::Escape => match named {
+                    iced::keyboard::key::Named::ArrowUp if crate::app::NEW_SIDEBAR => {
+                        Some(Msg::SideArrow(-1))
+                    }
+                    iced::keyboard::key::Named::ArrowDown if crate::app::NEW_SIDEBAR => {
+                        Some(Msg::SideArrow(1))
+                    }
+                    iced::keyboard::key::Named::ArrowLeft if modifiers.alt() => Some(Msg::SideBack),
+                    iced::keyboard::key::Named::ArrowRight if modifiers.alt() => {
+                        Some(Msg::SideForward)
+                    }
+                    _ => None,
+                },
                 iced::Event::Window(iced::window::Event::CloseRequested) => Some(Msg::Background),
                 iced::Event::Window(iced::window::Event::Focused) => Some(Msg::WindowFocus(true)),
                 iced::Event::Window(iced::window::Event::Unfocused) => {
@@ -175,6 +219,20 @@ impl App {
                     iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                         iced::mouse::Button::Left,
                     )) => Some(Msg::HomeRelease),
+                    _ => None,
+                })
+            } else {
+                Subscription::none()
+            },
+            // Sidebar: a held pin follows the pointer until the button comes up.
+            if self.side.drag.is_some() {
+                iced::event::listen_with(|e, _, _| match e {
+                    iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                        Some(Msg::SideDragMove(position.y))
+                    }
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                        iced::mouse::Button::Left,
+                    )) => Some(Msg::SideDragEnd),
                     _ => None,
                 })
             } else {
