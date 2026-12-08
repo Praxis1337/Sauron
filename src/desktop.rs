@@ -217,32 +217,48 @@ fn with_sauron_pinned(current: &str) -> Option<String> {
     })
 }
 
-/// Pin Sauron to GNOME's dock favourites. Best effort: without GNOME's
-/// `gsettings` nothing happens.
-fn pin_favorite() {
+/// Pin Sauron to GNOME's dock favourites. Returns `Ok(true)` if newly added,
+/// `Ok(false)` if already present, or `Err` if GNOME's `gsettings` isn't
+/// available or failed.
+fn pin_favorite_checked() -> Result<bool, String> {
     let gsettings = crate::tools::path("gsettings");
     if !gsettings.is_file() {
-        return;
+        return Err("gsettings not found".into());
     }
-    let Ok(out) = crate::tools::command("gsettings")
+    let out = crate::tools::command("gsettings")
         .args(["get", "org.gnome.shell", "favorite-apps"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
-    else {
-        return;
-    };
+        .map_err(|e| e.to_string())?;
     if !out.status.success() {
-        return;
+        return Err("could not read GNOME favourites".into());
     }
-    if let Some(list) = with_sauron_pinned(&String::from_utf8_lossy(&out.stdout)) {
-        let _ = crate::tools::command("gsettings")
-            .args(["set", "org.gnome.shell", "favorite-apps", &list])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+    let current = String::from_utf8_lossy(&out.stdout);
+    if current.trim().contains("'sauron.desktop'") {
+        return Ok(false);
     }
+    let Some(list) = with_sauron_pinned(&current) else {
+        return Err("unexpected GNOME favourites format".into());
+    };
+    let status = crate::tools::command("gsettings")
+        .args(["set", "org.gnome.shell", "favorite-apps", &list])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(true)
+    } else {
+        Err("could not update GNOME favourites".into())
+    }
+}
+
+/// Pin Sauron to GNOME's dock favourites. Best effort: without GNOME's
+/// `gsettings` nothing happens.
+fn pin_favorite() {
+    let _ = pin_favorite_checked();
 }
 
 /// Remove pre-rename desktop entries so BeauCold / ScreenGuard don't linger
@@ -278,6 +294,30 @@ pub fn integrate(home: &Path, start_at_login: bool, pin: bool) {
     // GNOME only keeps favourites it can find in the app list.
     if pin && listed {
         pin_favorite();
+    }
+}
+
+/// Re-register Sauron's desktop launcher, enable Start at login, and pin it to
+/// GNOME's dock favourites on explicit user request from Settings.
+pub fn pin_and_enable_startup(home: &Path) -> Result<String, String> {
+    let program =
+        this_program().ok_or_else(|| "Could not locate the Sauron binary.".to_string())?;
+    let _ = place_icon(&icon_path(home));
+    let entry = launcher_entry(&program)
+        .ok_or_else(|| "Could not build the app-list entry.".to_string())?;
+    place_text(&launcher_path(home), &entry)
+        .map_err(|e| format!("Could not write app-list entry: {e}"))?;
+    set_autostart(home, true).map_err(|e| format!("Could not enable Start at login: {e}"))?;
+    remove_legacy_entries(home);
+    match pin_favorite_checked() {
+        Ok(true) => Ok("Pinned Sauron to GNOME favourites and enabled Start at login.".into()),
+        Ok(false) => {
+            Ok("Sauron is already in GNOME favourites; startup and app entry refreshed.".into())
+        }
+        Err(_) => Ok(
+            "Enabled Start at login and refreshed app entry (GNOME favourites unavailable here)."
+                .into(),
+        ),
     }
 }
 

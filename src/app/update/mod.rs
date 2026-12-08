@@ -438,7 +438,9 @@ impl App {
             | Msg::Preset(..)
             | Msg::StatusSettings
             | Msg::SetAccent(..)
-            | Msg::SetTheme(..) => return self.handle_updates_settings(msg),
+            | Msg::SetTheme(..)
+            | Msg::PinFavoriteAndStartup
+            | Msg::FavoriteAndStartupDone(..) => return self.handle_updates_settings(msg),
             Msg::Sessions(..)
             | Msg::Foreign(..)
             | Msg::Login(..)
