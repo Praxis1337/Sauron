@@ -1,8 +1,8 @@
-# User-facing "What's new" lines for Sauron 0.6.9-beta hotfix.
+# User-facing "What's new" lines for Sauron 0.7.0-beta.
 # Blank lines and "#" comments are ignored; see MAINTAINERS.md for details.
 
-- Fixed "No such file or directory" errors when removing encryption from a folder or browser
-- Fixed Vault setup and lock status for folders with unusual spaces or shared ~/.local permissions
-- Fixed legacy archive recovery when a destination's parent folder is missing
-- Unreadable Focus notes now open as read-only so they can't be accidentally overwritten
-- General security and stability fixes across Vault, LAN Share, and monitoring
+- New sidebar is now on by default: Log time and Focus sit under Home, and folding works on the section you're in
+- Sidebar search results stay on one line with your typed letters in bold
+- Commands from Bocal SSH sessions (including sudo and Ansible under them) are now ignored
+- Monitor alerts now show the popup only, without an extra desktop notification
+- Folder warnings are now shown in the setup guide

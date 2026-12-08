@@ -1,6 +1,6 @@
 [package]
 name = "sauron"
-version = "0.6.9-beta"
+version = "0.7.0-beta"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
