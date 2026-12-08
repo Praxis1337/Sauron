@@ -6,6 +6,7 @@ mod home;
 mod logs;
 pub(super) mod logtime;
 mod monitoring;
+pub(super) mod palette;
 mod phone;
 pub(super) mod share;
 pub(super) mod sidebar;
@@ -21,6 +22,11 @@ use std::time::{Duration, Instant};
 impl App {
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            // While the palette is open, Tab moves through its rows instead
+            // of moving keyboard focus behind the panel.
+            Msg::Focus(back) if self.palette.is_some() => {
+                return self.update(Msg::PaletteMove(if back { -1 } else { 1 }));
+            }
             Msg::Focus(true) => return iced::widget::operation::focus_previous(),
             Msg::Focus(false) => return iced::widget::operation::focus_next(),
             Msg::Frame => {
@@ -34,6 +40,7 @@ impl App {
                     self.welcome = None;
                 }
                 self.home_frame();
+                self.focus_open_held_folder();
             }
             Msg::WelcomeNext => {
                 if let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) {
@@ -107,6 +114,7 @@ impl App {
                     // A task card goes back, as with Esc; a held press is
                     // no click; a moved widget lands where it is.
                     self.focus.drag = None;
+                    self.focus.note_drag = None;
                     self.home.press = None;
                     if self.home.drag.is_some() {
                         return self.update(Msg::HomeRelease);
@@ -174,6 +182,18 @@ impl App {
                     self.logtime.step_changed_at = Instant::now();
                     self.open(Modal::LogTimeSetup(LogTimeStep::HowItWorks));
                 }
+                if t == Tab::Focus {
+                    if !self.focus.loaded {
+                        self.focus_load();
+                    }
+                    self.focus.part = super::focus::Part::Tasks;
+                }
+                if t == Tab::Notes {
+                    if !self.focus.loaded {
+                        self.focus_load();
+                    }
+                    self.focus.part = super::focus::Part::Notes;
+                }
                 if t == Tab::Vault {
                     return self.refresh_browsers();
                 }
@@ -197,6 +217,18 @@ impl App {
                     Msg::BackupOpened,
                 );
             }
+            // Esc closes the quick switcher or command palette first; the
+            // arrow keys move in it.
+            Msg::Close if self.palette.is_some() => self.palette_dismiss(),
+            Msg::SideArrow(step) if self.palette.is_some() => {
+                return self.update(Msg::PaletteMove(step));
+            }
+            Msg::PaletteOpen
+            | Msg::PaletteQuery(_)
+            | Msg::PaletteMove(_)
+            | Msg::PaletteSubmit
+            | Msg::PalettePick(_)
+            | Msg::PaletteClose => return self.handle_palette(msg),
             // Esc in the sidebar's search clears it first.
             Msg::Close
                 if crate::app::NEW_SIDEBAR
@@ -221,6 +253,17 @@ impl App {
             }
             // Esc while carrying a task card puts it back.
             Msg::Close if self.focus.drag.is_some() => self.focus.drag = None,
+            // Esc puts a carried note back, then closes a Notes menu, then
+            // stops naming a new note.
+            Msg::Close if self.focus.note_drag.is_some() => self.focus.note_drag = None,
+            Msg::Close if self.focus.new_menu || self.focus.context.is_some() => {
+                self.focus.new_menu = false;
+                self.focus.new_menu_at = Instant::now();
+                self.focus.context = None;
+            }
+            Msg::Close if self.modal.is_none() && self.focus.naming => {
+                return self.update(Msg::Flow(focus::FocusMsg::NamingCancel));
+            }
             // The same as the editor's own close: keep a step being typed,
             // drop a new task left without a title.
             Msg::Close if self.modal.is_none() && self.focus.task_editor.is_some() => {

@@ -1,6 +1,7 @@
 mod appicon;
 mod banner;
 mod focus;
+mod focus_graph;
 mod glass;
 mod halo;
 mod helpers;
@@ -235,6 +236,10 @@ pub struct App {
     side_search_open: bool,
     side_hover: Option<Tab>,
     side: update::sidebar::SideState,
+    /// The quick switcher or command palette, while open.
+    palette: Option<update::palette::Palette>,
+    /// The palette just closed, fading out; it takes no input.
+    palette_closing: Option<(update::palette::Palette, Instant)>,
     window_size: Size,
     /// When UX state (`Config::ui`, e.g. window size) was last modified and awaits debounced save.
     ui_dirty_at: Option<Instant>,
@@ -463,6 +468,8 @@ impl App {
             side_search_open: false,
             side_hover: None,
             side: update::sidebar::SideState::new(),
+            palette: None,
+            palette_closing: None,
             window_size: Size::new(win_w, win_h),
             ui_dirty_at: None,
             home: Default::default(),

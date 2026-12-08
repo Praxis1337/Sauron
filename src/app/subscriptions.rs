@@ -133,15 +133,18 @@ impl App {
                     modifiers,
                     ..
                 }) => Some(Msg::Focus(modifiers.shift())),
+                // Ctrl+P opens the unified command palette (commands, pages, notes).
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key: iced::keyboard::Key::Character(c),
                     modifiers,
                     ..
-                }) if crate::app::NEW_SIDEBAR
-                    && modifiers.control()
-                    && c.as_str().eq_ignore_ascii_case("k") =>
+                }) if modifiers.control()
+                    && !modifiers.shift()
+                    && !modifiers.alt()
+                    && !modifiers.logo()
+                    && c.as_str().eq_ignore_ascii_case("p") =>
                 {
-                    Some(Msg::SideSearch)
+                    Some(Msg::PaletteOpen)
                 }
                 // The sidebar's search shows when it has the cursor.
                 iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
@@ -179,12 +182,8 @@ impl App {
                     modifiers,
                     ..
                 }) if named != iced::keyboard::key::Named::Escape => match named {
-                    iced::keyboard::key::Named::ArrowUp if crate::app::NEW_SIDEBAR => {
-                        Some(Msg::SideArrow(-1))
-                    }
-                    iced::keyboard::key::Named::ArrowDown if crate::app::NEW_SIDEBAR => {
-                        Some(Msg::SideArrow(1))
-                    }
+                    iced::keyboard::key::Named::ArrowUp => Some(Msg::SideArrow(-1)),
+                    iced::keyboard::key::Named::ArrowDown => Some(Msg::SideArrow(1)),
                     iced::keyboard::key::Named::ArrowLeft if modifiers.alt() => Some(Msg::SideBack),
                     iced::keyboard::key::Named::ArrowRight if modifiers.alt() => {
                         Some(Msg::SideForward)
@@ -245,6 +244,17 @@ impl App {
                     iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                         iced::mouse::Button::Left,
                     )) => Some(Msg::Flow(crate::app::update::focus::FocusMsg::CardRelease)),
+                    _ => None,
+                })
+            } else {
+                Subscription::none()
+            },
+            // Notes: a pressed note lets go wherever the button comes up.
+            if self.focus.note_drag.is_some() {
+                iced::event::listen_with(|e, _, _| match e {
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                        iced::mouse::Button::Left,
+                    )) => Some(Msg::Flow(crate::app::update::focus::FocusMsg::NoteRelease)),
                     _ => None,
                 })
             } else {
