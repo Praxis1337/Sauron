@@ -16,7 +16,14 @@ use std::{
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_temp_id() -> u64 {
+    TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+}
 
 /// The 512 px icon, built into the program.
 const ICON: &[u8] = include_bytes!("../assets/sauron.png");
@@ -33,7 +40,11 @@ fn place_icon(path: &Path) -> std::io::Result<()> {
     }
     let folder = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
-    let temporary = folder.join(format!(".sauron-{}.png", std::process::id()));
+    let temporary = folder.join(format!(
+        ".sauron-{}-{}.png",
+        std::process::id(),
+        next_temp_id()
+    ));
     let written = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -165,7 +176,11 @@ fn place_text(path: &Path, contents: &str) -> std::io::Result<()> {
     }
     let folder = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
-    let temporary = folder.join(format!(".sauron-{}.desktop.tmp", std::process::id()));
+    let temporary = folder.join(format!(
+        ".sauron-{}-{}.desktop.tmp",
+        std::process::id(),
+        next_temp_id()
+    ));
     let written = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -374,5 +389,28 @@ mod tests {
         assert_eq!(fs::read(&icon).unwrap(), ICON);
         assert_eq!(fs::read_dir(icon.parent().unwrap()).unwrap().count(), 1);
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn concurrent_place_text_never_collides_on_temp_filename() {
+        let dir = std::env::temp_dir().join(format!("bc-desktop-race-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("sauron.desktop");
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let p = target.clone();
+                std::thread::spawn(move || {
+                    for j in 0..10 {
+                        place_text(&p, &format!("entry-{i}-{j}\n")).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(target.is_file());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

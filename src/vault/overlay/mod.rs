@@ -17,7 +17,9 @@ pub(super) use mount::{
 pub use password::change_password;
 pub(super) use password::{finish_password_change, rewrap_copy};
 pub(super) use sync::{flush_filesystem, remove_encryption_locked_skipping, sync_contents};
-pub use sync::{removal_paths, remove_encryption, DamagedFiles, RemoveError};
+pub use sync::{
+    removal_paths, remove_encryption, remove_encryption_skipping, DamagedFiles, RemoveError,
+};
 
 use super::*;
 #[cfg(test)]

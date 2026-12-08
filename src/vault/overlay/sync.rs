@@ -106,11 +106,17 @@ pub(super) fn is_safe_rel_path(rel: &str) -> bool {
 
 /// Escape an exact relative path for `rsync --exclude` anchored at the transfer
 /// root (`/`), so metacharacters like `[1]` or `*` match only that literal path.
+///
+/// In rsync's pattern matcher, `\` is only treated as an escape character when
+/// the pattern contains at least one wildcard (`*`, `?`, or `[`). Without any
+/// wildcard, `\` is matched literally — escaping `\` in that case would match
+/// `\\` instead of `\` and skip the wrong sibling file.
 pub(super) fn escape_rsync_literal(rel: &str) -> String {
+    let has_wild = rel.contains(['*', '?', '[']);
     let mut out = String::with_capacity(rel.len() + 4);
     out.push('/');
     for ch in rel.chars() {
-        if matches!(ch, '\\' | '*' | '?' | '[') {
+        if has_wild && matches!(ch, '\\' | '*' | '?' | '[') {
             out.push('\\');
         }
         out.push(ch);
@@ -125,7 +131,11 @@ pub(super) fn parse_rsync_eio_paths(stderr: &str, view_root: &Path) -> Vec<Strin
     let mut found = Vec::new();
     for line in stderr.lines() {
         let trimmed = line.trim();
-        if let Some(end_quote) = trimmed.rfind("\": Input/output error (5)") {
+        if let Some(end_quote) = trimmed
+            .rfind("\": Input/output error (5)")
+            .or_else(|| trimmed.rfind("\" failed: Input/output error (5)"))
+            .or_else(|| trimmed.rfind("\") failed: Input/output error (5)"))
+        {
             if let Some(start_quote) = trimmed[..end_quote].find('"') {
                 let raw = &trimmed[start_quote + 1..end_quote];
                 let rel = raw
@@ -196,8 +206,15 @@ pub(super) fn scan_eio_paths(view_root: &Path, excludes: &[String]) -> Vec<Strin
                 format!("{rel_dir}/{name_str}")
             };
             let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => {
+                    if is_safe_rel_path(&rel) {
+                        found.push(rel);
+                    }
+                    continue;
+                }
+                Err(_) => continue,
             };
             if meta.file_type().is_symlink() {
                 continue;
@@ -272,7 +289,7 @@ fn sync_files_checked(
     for pattern in excludes {
         cmd.arg(format!("--exclude={pattern}"));
     }
-    cmd.arg("-aHAX").arg("--numeric-ids");
+    cmd.arg("-aHAX").arg("-8").arg("--numeric-ids");
     let verify = matches!(mode, SyncMode::Verify | SyncMode::VerifyRemaining);
     if matches!(mode, SyncMode::CopyPlain) {
         cmd.arg("--sparse");
@@ -637,16 +654,25 @@ pub(in crate::vault) fn flush_filesystem(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn remove_encryption(p: &AppPaths, selected: &Path, pass: &str) -> Result<String> {
+pub fn remove_encryption_skipping(
+    p: &AppPaths,
+    selected: &Path,
+    pass: &str,
+    skip_damaged: &[String],
+) -> std::result::Result<String, RemoveError> {
     if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
         return Err("Enter your current directory password.".into());
     }
     let _lock = operation_lock(p)?;
-    let removed = remove_encryption_locked(p, selected, pass);
+    let removed = remove_encryption_locked_skipping(p, selected, pass, skip_damaged);
     if removed.is_err() {
         reguard_locked(p);
     }
     removed
+}
+
+pub fn remove_encryption(p: &AppPaths, selected: &Path, pass: &str) -> Result<String> {
+    remove_encryption_skipping(p, selected, pass, &[]).map_err(|e| e.message)
 }
 
 pub(super) fn ensure_view_dir(view: &Path) -> Result<()> {
@@ -823,14 +849,6 @@ pub(super) fn plan_resume(
     Ok(ResumeAction::VerifyStaged(staged_id))
 }
 
-pub(in crate::vault) fn remove_encryption_locked(
-    p: &AppPaths,
-    selected: &Path,
-    pass: &str,
-) -> Result<String> {
-    remove_encryption_locked_skipping(p, selected, pass, &[]).map_err(|e| e.message)
-}
-
 pub(in crate::vault) fn remove_encryption_locked_skipping(
     p: &AppPaths,
     selected: &Path,
@@ -959,7 +977,7 @@ pub(in crate::vault) fn remove_encryption_locked_skipping(
             }
         }
         refresh_mount_id_if_safe(&root, &path, &mut mount_id, &current)?;
-        space::check_copy(std::iter::once(view.as_path()), parent)?;
+        space::check_copy_ignoring_eio(std::iter::once(view.as_path()), parent)?;
         mkdir(&stage).map_err(|e| format!("Cannot create private restore folder {}: {e}. If it is left over from an interrupted copy, move it somewhere private and retry", stage.display()))?;
         let copy: std::result::Result<String, RemoveError> = (|| {
             mkdir(&files)?;
