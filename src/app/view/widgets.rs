@@ -2,7 +2,7 @@ use super::super::{glass, Msg};
 use super::El;
 use crate::{
     icons::{icon, Icon},
-    theme::{alpha, button_paint, entry_paint, fill, pad, rgb, ui_font, Btn, Colors},
+    theme::{alpha, boxed, button_paint, entry_paint, fill, pad, rgb, ui_font, Btn, Colors},
 };
 use iced::{
     alignment,
@@ -135,8 +135,6 @@ pub(super) enum MiniKind {
     /// A chevron turned from pointing right (`0.`) to pointing down
     /// (`1.`, an open section); in between while a section folds.
     Chevron(f32),
-    /// A small progress ring: how far round (0 to 1), on a track colour.
-    Ring(f32, Color),
 }
 
 pub(super) struct MiniGlyph {
@@ -272,26 +270,6 @@ impl canvas::Program<Msg> for MiniGlyph {
                 });
                 frame.stroke(&chevron, stroke(sw).with_line_join(canvas::LineJoin::Round));
             }
-            MiniKind::Ring(frac, track) => {
-                use canvas::path::Arc;
-                let w = (s * 0.16).max(1.6);
-                let center = Point::new(cx, cy);
-                let radius = (s - w) / 2.;
-                let ring = |c: Color| stroke(w).with_color(c);
-                frame.stroke(&Path::circle(center, radius), ring(track));
-                if frac > 0.002 {
-                    let top = -std::f32::consts::FRAC_PI_2;
-                    let arc = Path::new(|b| {
-                        b.arc(Arc {
-                            center,
-                            radius,
-                            start_angle: iced::Radians(top),
-                            end_angle: iced::Radians(top + std::f32::consts::TAU * frac.min(1.)),
-                        })
-                    });
-                    frame.stroke(&arc, ring(self.color));
-                }
-            }
             MiniKind::Discord(eye_bg) => {
                 let scale = s / 24.0;
                 let ox = cx - 12.0 * scale;
@@ -325,14 +303,30 @@ pub(super) fn mini_glyph<'a>(kind: MiniKind, size: f32, color: Color) -> El<'a> 
     crate::layers::clean_canvas(canvas(MiniGlyph { kind, color }).width(size).height(size))
 }
 
-/// Page heading (serif) and its subtitle.
-pub(super) fn page_intro<'a>(k: Colors, title: &'static str, sub: &str) -> El<'a> {
-    column![
-        glass::title(k, title),
-        container(label(sub, 14, k.secondary)).padding(pad(2., 4., 0., 1.)),
-    ]
-    .spacing(0)
-    .into()
+/// The one page heading: the page's name in serif 40, then one subtitle
+/// line in 14, 2 px under it. Every page starts with it.
+pub(super) fn page_intro<'a>(k: Colors, title: &'static str, sub: impl ToString) -> El<'a> {
+    page_intro_sized(k, title, sub, 40.)
+}
+
+/// [`page_intro`] at another title size, only for a window too short for
+/// 40 (Log time shrinks it to fit).
+pub(super) fn page_intro_sized<'a>(
+    k: Colors,
+    title: &'static str,
+    sub: impl ToString,
+    size: f32,
+) -> El<'a> {
+    let sub = sub.to_string();
+    let mut col = column![text(title)
+        .size(size)
+        .color(k.text)
+        .font(crate::theme::serif_font())]
+    .spacing(0);
+    if !sub.is_empty() {
+        col = col.push(container(label(sub, 14, k.secondary)).padding(pad(2., 4., 0., 1.)));
+    }
+    col.into()
 }
 
 pub(super) fn mono<'a>(s: impl ToString, color: Color) -> iced::widget::Text<'a> {
@@ -458,31 +452,7 @@ pub(super) fn segmented<'a>(
         Some(w) => ((w - 6.) / n).max(40.),
         None => (segmented_width(&names) - 6.) / n,
     };
-    let chosen = options.iter().position(|o| o.2).unwrap_or(0) as f32;
-    let at = match from {
-        Some((before, t)) => {
-            let e = ease_in_out(t);
-            before as f32 + (chosen - before as f32) * e
-        }
-        None => chosen,
-    };
-    let pill_bg = if k.dark { rgb(0x4a4945) } else { Color::WHITE };
-    let pill = container(Space::new().width(seg).height(Length::Fill)).style(move |_: &Theme| {
-        container::Style {
-            background: Some(pill_bg.into()),
-            border: iced::Border {
-                radius: 8.into(),
-                ..Default::default()
-            },
-            shadow: iced::Shadow {
-                color: Color::from_rgba(0., 0., 0., if k.dark { 0.3 } else { 0.08 }),
-                offset: iced::Vector::new(0., 1.),
-                blur_radius: 3.,
-            },
-            ..Default::default()
-        }
-    });
-    let under = row![Space::new().width(at * seg), pill].height(Length::Fill);
+    let chosen = options.iter().position(|o| o.2);
     let mut labels = Row::new();
     for (name, msg, on) in options {
         labels = labels.push(
@@ -500,19 +470,83 @@ pub(super) fn segmented<'a>(
             .style(|_: &Theme, _| button::Style::default()),
         );
     }
-    // The labels set the size; the pill slides underneath them. (A stack
-    // takes its size from its first layer, and the pill has none of its own.)
-    container(iced::widget::Stack::new().push(labels).push_under(under))
+    // The labels set the size; the pill slides underneath them when one is
+    // chosen. (A stack takes its size from its first layer, and the pill has
+    // none of its own.)
+    let mut stack = iced::widget::Stack::new().push(labels);
+    if let Some(chosen) = chosen {
+        let chosen = chosen as f32;
+        let at = match from {
+            Some((before, t)) => {
+                let e = ease_in_out(t);
+                before as f32 + (chosen - before as f32) * e
+            }
+            None => chosen,
+        };
+        let pill_bg = k.segment_pill;
+        let pill =
+            container(Space::new().width(seg).height(Length::Fill)).style(move |_: &Theme| {
+                container::Style {
+                    background: Some(pill_bg.into()),
+                    border: iced::Border {
+                        radius: 8.into(),
+                        ..Default::default()
+                    },
+                    shadow: iced::Shadow {
+                        color: Color::from_rgba(0., 0., 0., if k.dark { 0.3 } else { 0.08 }),
+                        offset: iced::Vector::new(0., 1.),
+                        blur_radius: 3.,
+                    },
+                    ..Default::default()
+                }
+            });
+        let under = row![Space::new().width(at * seg), pill].height(Length::Fill);
+        stack = stack.push_under(under);
+    }
+    container(stack)
         .padding(3)
         .style(fill(alpha(k.track, 0.7), 10.))
         .into()
 }
 
+/// The one capitals caption (11, semibold): group headings, widget
+/// headings, column names. Secondary colour, or a status colour.
+pub(in crate::app::view) fn caps<'a>(s: &str, color: Color) -> iced::widget::Text<'a> {
+    strong(s.to_uppercase(), 11, color)
+}
+
 /// Section caption above a grouped list (uppercase, Apple inspector style).
 pub(super) fn caption<'a>(k: Colors, s: &str) -> El<'a> {
-    container(strong(s.to_uppercase(), 11, k.secondary))
+    container(caps(s, k.secondary))
         .padding(pad(0., 2., 0., 2.))
         .into()
+}
+
+/// A key on a key cap: Ctrl P, F2, a page's number. One look everywhere
+/// (sidebar, palette, menus, Settings › Keyboard).
+pub(in crate::app::view) fn keycap<'a>(k: Colors, keys: impl ToString) -> El<'a> {
+    container(
+        text(keys.to_string())
+            .size(10)
+            .color(k.secondary)
+            .font(crate::theme::ui_font(iced::font::Weight::Semibold)),
+    )
+    .padding([1, 5])
+    .style(boxed(k.chip, k.control_edge, 1., 4.))
+    .into()
+}
+
+/// A small count in a chip-coloured pill, beside a caption or a name.
+pub(in crate::app::view) fn count_pill<'a>(k: Colors, n: impl ToString) -> El<'a> {
+    container(
+        text(n.to_string())
+            .size(10)
+            .color(k.secondary)
+            .font(crate::theme::ui_font(iced::font::Weight::Semibold)),
+    )
+    .padding([1, 6])
+    .style(crate::theme::fill(k.chip, 999.))
+    .into()
 }
 
 /// A selectable card row, outlined in the accent colour while selected.
@@ -816,4 +850,70 @@ impl canvas::Program<Msg> for Spinner {
         );
         vec![frame.into_geometry()]
     }
+}
+
+/// What a message is about, which sets its colour and icon.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::view) enum Tone {
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
+
+/// The one message bar every page uses: a soft tint of its tone behind
+/// the words, a 1px edge of the same tone, 12 px corners. An optional bold
+/// title, an action (Undo, Try again) and a close button.
+pub(in crate::app::view) fn message_bar<'a>(
+    k: Colors,
+    tone: Tone,
+    title: Option<&str>,
+    text_line: impl ToString,
+    action: Option<(&str, Msg)>,
+    dismiss: Option<Msg>,
+) -> El<'a> {
+    let (color, glyph) = match tone {
+        Tone::Info => (k.accent, Icon::InfoCircle),
+        Tone::Success => (k.success, Icon::Check),
+        Tone::Warning => (k.warning, Icon::AlertTriangle),
+        Tone::Danger => (k.danger, Icon::AlertCircle),
+    };
+    let words: El<'a> = match title {
+        Some(t) => column![
+            strong(t.to_string(), 13, k.text),
+            label(text_line.to_string(), 12, k.secondary)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(1)
+        .width(Length::Fill)
+        .into(),
+        None => label(text_line.to_string(), 12, k.text)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            .width(Length::Fill)
+            .into(),
+    };
+    let mut line = row![icon(glyph, 14).color(color), words]
+        .spacing(8)
+        .align_y(Alignment::Center);
+    if let Some((name, msg)) = action {
+        line = line.push(
+            button(strong(name.to_string(), 13, color))
+                .padding([2, 4])
+                .on_press(msg)
+                .style(button_paint(k, Btn::Plain)),
+        );
+    }
+    if let Some(msg) = dismiss {
+        line = line.push(
+            button(icon(Icon::X, 12).color(k.tertiary))
+                .padding([4, 6])
+                .on_press(msg)
+                .style(button_paint(k, Btn::Plain)),
+        );
+    }
+    container(line)
+        .width(Length::Fill)
+        .padding([9, 14])
+        .style(boxed(alpha(color, 0.10), alpha(color, 0.28), 1., 12.))
+        .into()
 }

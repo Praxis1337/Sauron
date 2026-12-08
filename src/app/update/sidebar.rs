@@ -136,16 +136,11 @@ pub(in crate::app) struct SideState {
     pub ctrl_at: Option<Instant>,
     /// A pinned page held by the mouse.
     pub drag: Option<PinDrag>,
-    /// Since when monitoring has run.
-    pub watch_since: Option<Instant>,
 }
 
 impl SideState {
     pub(in crate::app) fn new() -> Self {
-        Self {
-            watch_since: Some(Instant::now()),
-            ..Self::default()
-        }
+        Self::default()
     }
 
     /// Whether anything in the sidebar is still moving.

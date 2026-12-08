@@ -814,6 +814,7 @@ impl App {
         self.no_backup_asked = false;
         self.erase_confirm.clear();
         self.close_pids.clear();
+        self.remove_damaged = None;
         self.discord_copied_at = None;
         // Another sheet over an item's unlock: it's no longer that item's.
         if !self.unlock_item_starting {
@@ -939,6 +940,7 @@ impl App {
     pub(super) fn next(&mut self) {
         self.unlock_only = None;
         self.close_pids.clear();
+        self.remove_damaged = None;
         self.current_password.zeroize();
         self.pass.zeroize();
         self.again.zeroize();
@@ -1051,6 +1053,7 @@ impl App {
             self.save();
         }
         self.focus_flush_now();
+        sauron::vault::flush_open_mounts(&self.p);
         if let Some(h) = &self.logtime.shutdown {
             h.flush_checkpoint();
         }

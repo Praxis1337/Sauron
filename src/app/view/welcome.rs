@@ -384,7 +384,7 @@ impl App {
                     ),
                     line(
                         text(sub)
-                            .size(17)
+                            .size(15)
                             .font(sans)
                             .line_height(1.5)
                             .color(col(SUB, b))
@@ -496,7 +496,7 @@ impl App {
                     ),
                     line(
                         text("Sauron is in beta and keeps growing. Here's some of what we're thinking about next, and room for your ideas.")
-                            .size(17)
+                            .size(15)
                             .font(sans)
                             .line_height(1.5)
                             .color(col(SUB, b))
@@ -542,7 +542,7 @@ impl App {
                                         if dashed { 0.2 } else { 0.12 } * p * alpha,
                                     ),
                                     width: 1.,
-                                    radius: 18.into(),
+                                    radius: 16.into(),
                                 },
                                 ..Default::default()
                             })
@@ -586,7 +586,7 @@ impl App {
                             column![
                                 row![
                                     text(name)
-                                        .size(16)
+                                        .size(15)
                                         .font(ui_font(Weight::Semibold))
                                         .color(col(TEXT, p)),
                                     pill,
@@ -685,7 +685,7 @@ impl App {
                     border: iced::Border {
                         color: col(peach, if agreed { c } else { 0.55 * c }),
                         width: 1.5,
-                        radius: 5.into(),
+                        radius: 4.into(),
                     },
                     ..Default::default()
                 });

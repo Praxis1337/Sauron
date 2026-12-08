@@ -1,4 +1,4 @@
-//! Tabler icons (MIT, see assets/icons/LICENSE), bundled as a 43-glyph subset.
+//! Tabler icons (MIT, see assets/icons/LICENSE), bundled as a 51-glyph subset.
 //!
 //! To add an icon, look up its codepoint in tabler-icons.css from
 //! @tabler/icons-webfont 3.19.0, add it below, and rebuild the subset with
@@ -48,6 +48,21 @@ pub enum Icon {
     ShieldLock,
     World,
     Resize,
+    /// Log time.
+    Clock,
+    /// The notes graph.
+    Graph,
+    /// The Focus page.
+    Target,
+    /// The Notes page.
+    Notebook,
+    /// Undo, Restore.
+    Restore,
+    /// Keyboard shortcuts.
+    Keyboard,
+    /// Fold the sidebar to icons, and bring its names back.
+    SidebarCollapse,
+    SidebarExpand,
 }
 
 impl Icon {
@@ -90,6 +105,14 @@ impl Icon {
             ShieldLock => 0xed58,
             World => 0xeb54,
             Resize => 0xeecf,
+            Clock => 0xea70,
+            Graph => 0xf098,
+            Target => 0xeb35,
+            Notebook => 0xeb96,
+            Restore => 0xeb77,
+            Keyboard => 0xebd6,
+            SidebarCollapse => 0xf004,
+            SidebarExpand => 0xf005,
         };
         char::from_u32(code).unwrap_or(' ')
     }

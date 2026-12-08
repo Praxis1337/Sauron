@@ -1,5 +1,5 @@
 use super::super::{
-    halo, off_runtime_result, App, FaceCheck, Modal, Msg, PhoneStep, Setup, UnlockHow,
+    halo, off_runtime, off_runtime_result, App, FaceCheck, Modal, Msg, PhoneStep, Setup, UnlockHow,
 };
 use iced::Task;
 use sauron::{
@@ -408,6 +408,7 @@ impl App {
                 let measure = self.refresh_browsers();
                 match result {
                     Ok(message) => {
+                        self.remove_damaged = None;
                         self.c.encrypt_dirs.retain(|dir| !folders.contains(dir));
                         if !self.has_encrypted_folders() {
                             self.clear_pass_grace();
@@ -424,15 +425,35 @@ impl App {
                         self.notice = message;
                         self.next();
                     }
-                    Err(error) => {
-                        self.log("vault_error", &error);
-                        self.error = error;
+                    Err(err) => {
+                        self.log("vault_error", &err.message);
+                        if let Some(damaged) = err.damaged {
+                            self.remove_damaged = Some(damaged);
+                            self.error.clear();
+                        } else {
+                            self.error = err.message;
+                        }
                         if let Some(Modal::RemoveEncryption(_, remaining)) = &mut self.modal {
                             remaining.retain(|f| vault::managed(&self.p, f));
                         }
                     }
                 }
                 return measure;
+            }
+            Msg::RemoveSkippingDamaged => {
+                if self.busy {
+                    return Task::none();
+                }
+                let Some(damaged) = self.remove_damaged.clone() else {
+                    return Task::none();
+                };
+                if self.pass.is_empty() {
+                    self.error =
+                        "Enter your current directory password to confirm skipping damaged files."
+                            .into();
+                    return Task::none();
+                }
+                return self.start_remove_encryption(vec![(damaged.folder, damaged.files)]);
             }
             // Setting up goes through the guided setup, never the old
             // folder-and-password sheet.
@@ -809,69 +830,9 @@ impl App {
                         Msg::BackupDeleted,
                     );
                 }
-                if let Some(Modal::RemoveEncryption(_, folders)) = &self.modal {
-                    if self.busy {
-                        return Task::none();
-                    }
-                    let folders: Vec<PathBuf> = folders
-                        .iter()
-                        .filter(|f| vault::managed(&self.p, f))
-                        .cloned()
-                        .collect();
-                    if folders.is_empty() {
-                        self.next();
-                        return Task::none();
-                    }
-                    if self.share_transfer_uses(&folders) {
-                        self.error = "Wait for the active Share transfer to finish (or cancel it) before removing encryption from this folder.".into();
-                        return Task::none();
-                    }
-                    let busy = vault::in_use_in(&self.p, &folders).unwrap_or_default();
-                    if !busy.is_empty() {
-                        let names: Vec<String> = busy
-                            .iter()
-                            .map(|(folder, users)| {
-                                match sauron::browsers::for_profile(&self.p.home_dir, folder) {
-                                    Some(b) => b.name.to_string(),
-                                    None => {
-                                        let mut programs: Vec<&str> =
-                                            users.iter().map(|(_, n)| n.as_str()).collect();
-                                        programs.dedup();
-                                        format!("{} (in {})", programs.join(", "), folder.display())
-                                    }
-                                }
-                            })
-                            .collect();
-                        self.close_pids = busy
-                            .iter()
-                            .flat_map(|(_, users)| users.iter().map(|(pid, _)| *pid))
-                            .collect();
-                        self.error = format!(
-                            "Close {} first: it still has files open.",
-                            names.join(" and ")
-                        );
-                        return Task::none();
-                    }
-                    if self.pass.is_empty() {
-                        self.error = "Enter your current directory password.".into();
-                        return Task::none();
-                    }
-                    let paths = self.p.clone();
-                    let pass = std::mem::take(&mut self.pass);
-                    self.busy = true;
-                    self.close_pids.clear();
-                    self.error.clear();
-                    return Task::perform(
-                        async move {
-                            let selected = folders.clone();
-                            let result = off_runtime_result("remove encryption", move || {
-                                vault::remove_items(&paths, &selected, &pass)
-                            })
-                            .await;
-                            (folders, result)
-                        },
-                        |(folders, result)| Msg::EncryptionRemoved(folders, result),
-                    );
+                if matches!(self.modal, Some(Modal::RemoveEncryption(..))) {
+                    self.remove_damaged = None;
+                    return self.start_remove_encryption(Vec::new());
                 }
                 if matches!(self.modal, Some(Modal::ChangePassword)) && !self.busy {
                     if self.current_password.is_empty()
@@ -1139,6 +1100,75 @@ impl App {
             _ => unreachable!(),
         }
         Task::none()
+    }
+
+    fn start_remove_encryption(&mut self, skip_damaged: Vec<(PathBuf, Vec<String>)>) -> Task<Msg> {
+        let Some(Modal::RemoveEncryption(_, folders)) = &self.modal else {
+            return Task::none();
+        };
+        if self.busy {
+            return Task::none();
+        }
+        let folders: Vec<PathBuf> = folders
+            .iter()
+            .filter(|f| vault::managed(&self.p, f))
+            .cloned()
+            .collect();
+        if folders.is_empty() {
+            self.next();
+            return Task::none();
+        }
+        if self.share_transfer_uses(&folders) {
+            self.error = "Wait for the active Share transfer to finish (or cancel it) before removing encryption from this folder.".into();
+            return Task::none();
+        }
+        let busy = vault::in_use_in(&self.p, &folders).unwrap_or_default();
+        if !busy.is_empty() {
+            let names: Vec<String> = busy
+                .iter()
+                .map(|(folder, users)| {
+                    match sauron::browsers::for_profile(&self.p.home_dir, folder) {
+                        Some(b) => b.name.to_string(),
+                        None => {
+                            let mut programs: Vec<&str> =
+                                users.iter().map(|(_, n)| n.as_str()).collect();
+                            programs.dedup();
+                            format!("{} (in {})", programs.join(", "), folder.display())
+                        }
+                    }
+                })
+                .collect();
+            self.close_pids = busy
+                .iter()
+                .flat_map(|(_, users)| users.iter().map(|(pid, _)| *pid))
+                .collect();
+            self.error = format!(
+                "Close {} first: it still has files open.",
+                names.join(" and ")
+            );
+            return Task::none();
+        }
+        if self.pass.is_empty() {
+            self.error = "Enter your current directory password.".into();
+            return Task::none();
+        }
+        let paths = self.p.clone();
+        let pass = std::mem::take(&mut self.pass);
+        self.busy = true;
+        self.close_pids.clear();
+        self.error.clear();
+        Task::perform(
+            async move {
+                let selected = folders.clone();
+                let result = off_runtime("remove encryption", move || {
+                    vault::remove_items_with_skip(&paths, &selected, &pass, &skip_damaged)
+                })
+                .await
+                .unwrap_or_else(|e| Err(vault::RemoveError::plain(e)));
+                (folders, result)
+            },
+            |(folders, result)| Msg::EncryptionRemoved(folders, result),
+        )
     }
 }
 

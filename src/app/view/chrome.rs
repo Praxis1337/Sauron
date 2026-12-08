@@ -29,9 +29,9 @@ pub(super) fn tab_icon(tab: Tab) -> Icon {
     match tab {
         Tab::Home => Icon::Desktop,
         Tab::Monitor => Icon::Radar,
-        Tab::LogTime => Icon::Activity,
-        Tab::Focus => Icon::Play,
-        Tab::Notes => Icon::FileText,
+        Tab::LogTime => Icon::Clock,
+        Tab::Focus => Icon::Target,
+        Tab::Notes => Icon::Notebook,
         Tab::Vault => Icon::Lock,
         Tab::Share => Icon::Download,
         Tab::Eyes => Icon::Eye,
@@ -41,14 +41,9 @@ pub(super) fn tab_icon(tab: Tab) -> Icon {
 
 /// A page's name beside the folded sidebar, in the chart tooltip's colours.
 fn side_tip<'a>(k: Colors, name: impl ToString) -> El<'a> {
-    container(strong(name.to_string(), 11, rgb(0xf5f4ef)))
+    container(strong(name.to_string(), 11, k.tooltip_text))
         .padding([4, 8])
-        .style(crate::theme::boxed(
-            if k.dark { rgb(0x1f1e1c) } else { rgb(0x26241f) },
-            if k.dark { rgb(0x4a4945) } else { rgb(0x3a3834) },
-            1.,
-            8.,
-        ))
+        .style(crate::theme::boxed(k.tooltip, k.tooltip_edge, 1., 8.))
         .into()
 }
 
@@ -122,34 +117,9 @@ fn nav_paint(
     }
 }
 
-/// A thin clay bar at the left of the selected page.
-fn sel_bar<'a>(k: Colors, sel: f32) -> El<'a> {
-    container(Space::new().width(3).height(16))
-        .style(fill(alpha(k.accent, k.accent.a * sel.clamp(0., 1.)), 2.))
-        .into()
-}
-
 /// A page's number on a key cap, while Ctrl is held.
 fn keycap<'a>(k: Colors, n: usize) -> El<'a> {
-    container(strong(n, 10, k.text))
-        .padding([1, 5])
-        .style(crate::theme::boxed(
-            if k.dark { rgb(0x30302e) } else { Color::WHITE },
-            if k.dark { rgb(0x4a4945) } else { rgb(0xd8d3c6) },
-            1.,
-            5.,
-        ))
-        .into()
-}
-
-/// Hours and minutes, short: `3h 12m`, or `12m` under an hour.
-fn short_hm(secs: u64) -> String {
-    let (h, m) = (secs / 3600, secs / 60 % 60);
-    if h > 0 {
-        format!("{h}h {m:02}m")
-    } else {
-        format!("{m}m")
-    }
+    super::widgets::keycap(k, n)
 }
 
 /// A page or action name, the letters search matched in bold.
@@ -192,11 +162,11 @@ fn row_paint(
     lifted: bool,
 ) -> impl Fn(&Theme) -> container::Style + Copy {
     move |_| {
-        let on = if k.dark { rgb(0x3a3936) } else { rgb(0xe3dfd2) };
+        let on = k.nav_selected;
         let shade = if k.dark { Color::WHITE } else { Color::BLACK };
         let hover_fill = alpha(shade, if k.dark { 0.05 } else { 0.04 });
         let background = if lifted {
-            Some(if k.dark { rgb(0x30302e) } else { Color::WHITE })
+            Some(k.card)
         } else if sel > 0. {
             let c = alpha(on, sel);
             Some(if hover {
@@ -211,18 +181,15 @@ fn row_paint(
         };
         container::Style {
             background: background.map(Into::into),
+            // A carried page shows by its accent border (no shadows).
             border: iced::Border {
+                color: if lifted {
+                    alpha(k.accent, 0.5)
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: if lifted { 1. } else { 0. },
                 radius: 9.into(),
-                ..Default::default()
-            },
-            shadow: if lifted {
-                iced::Shadow {
-                    color: alpha(Color::BLACK, if k.dark { 0.4 } else { 0.16 }),
-                    offset: iced::Vector::new(0., 6.),
-                    blur_radius: 16.,
-                }
-            } else {
-                iced::Shadow::default()
             },
             ..Default::default()
         }
@@ -288,58 +255,13 @@ impl App {
         ease_out(prog(self.flash.as_ref().map(|f| f.1), 0., POP))
     }
 
-    /// What a page is up to, in a few words, for the folded sidebar's
-    /// names: `2 to review`, `18:42 left`, `3h 12m today`.
+    /// Unread counts in words, for the folded sidebar's tooltips:
+    /// `2 to review`, `1 offered`.
     fn side_state(&self, tab: Tab) -> Option<String> {
         match tab {
             Tab::Monitor if self.unseen > 0 => Some(format!("{} to review", self.unseen)),
             Tab::Share if self.share.pending_offers() > 0 => {
                 Some(format!("{} offered", self.share.pending_offers()))
-            }
-            Tab::Focus if self.focus.timer.running => {
-                let s = self.focus.timer.shown();
-                Some(match self.focus.timer.length() {
-                    Some(_) => format!("{}:{:02} left", s / 60, s % 60),
-                    None => format!("{}:{:02} in flow", s / 60, s % 60),
-                })
-            }
-            Tab::LogTime if self.logtime.snap.today_secs >= 60 => {
-                Some(format!("{} today", short_hm(self.logtime.snap.today_secs)))
-            }
-            Tab::Notes if !self.focus.notes.is_empty() => {
-                Some(format!("{} notes", self.focus.notes.len()))
-            }
-            _ => None,
-        }
-    }
-
-    /// Live state at a page's right end: Focus's clock and ring while a
-    /// session is on, Log time's hours today.
-    fn side_live(&self, k: Colors, tab: Tab) -> Option<El<'_>> {
-        match tab {
-            Tab::Focus => {
-                let t = &self.focus.timer;
-                if !t.running && (t.elapsed <= 0. || t.finished) {
-                    return None;
-                }
-                let s = t.shown();
-                let color = if t.running { k.accent } else { k.tertiary };
-                let track = alpha(k.secondary, 0.25 * k.secondary.a);
-                Some(
-                    row![
-                        label(format!("{}:{:02}", s / 60, s % 60), 11, color),
-                        mini_glyph(MiniKind::Ring(t.progress(), track), 13., color),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center)
-                    .into(),
-                )
-            }
-            Tab::LogTime if self.logtime.snap.today_secs >= 60 => {
-                Some(label(short_hm(self.logtime.snap.today_secs), 11, k.tertiary).into())
-            }
-            Tab::Notes if !self.focus.notes.is_empty() => {
-                Some(label(self.focus.notes.len().to_string(), 11, k.tertiary).into())
             }
             _ => None,
         }
@@ -353,8 +275,8 @@ impl App {
             return self.classic_sidebar(k);
         }
         let compact = self.compact();
-        let side_bg = if k.dark { rgb(0x1f1e1d) } else { rgb(0xefece3) };
-        let edge = if k.dark { rgb(0x33322f) } else { rgb(0xe3dfd3) };
+        let side_bg = k.sidebar;
+        let edge = k.sidebar_edge;
         let brand: El = if compact {
             container(icon(Icon::Shield, 18).color(k.accent))
                 .width(Length::Fill)
@@ -369,8 +291,8 @@ impl App {
                     .font(crate::theme::serif_font()),
                 fill_w(),
                 tooltip(
-                    button(label("«", 15, k.tertiary))
-                        .padding([0, 6])
+                    button(icon(Icon::SidebarCollapse, 15).color(k.tertiary))
+                        .padding([2, 4])
                         .on_press(Msg::SideIcons(true))
                         .style(button_paint(k, Btn::Plain)),
                     side_tip(k, "Show icons only"),
@@ -422,7 +344,7 @@ impl App {
             footer = footer.push(
                 tooltip(
                     button(
-                        container(label("»", 15, k.tertiary))
+                        container(icon(Icon::SidebarExpand, 15).color(k.tertiary))
                             .width(Length::Fill)
                             .align_x(alignment::Horizontal::Center),
                     )
@@ -476,27 +398,14 @@ impl App {
             mini_glyph(MiniKind::Search, 14., k.tertiary),
             label("Search…", 13, k.tertiary),
             fill_w(),
-            container(label("Ctrl P", 10, k.tertiary))
-                .padding([1, 5])
-                .style(crate::theme::boxed(
-                    Color::TRANSPARENT,
-                    alpha(k.secondary, 0.28 * k.secondary.a),
-                    1.,
-                    4.,
-                )),
+            super::widgets::keycap(k, "Ctrl P"),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        let bg = if k.dark {
-            alpha(Color::WHITE, 0.04)
-        } else {
-            alpha(Color::BLACK, 0.035)
-        };
-        let bg_hover = if k.dark {
-            alpha(Color::WHITE, 0.075)
-        } else {
-            alpha(Color::BLACK, 0.06)
-        };
+        // A text field's look (field at 80%, 55% in dark, a 0.5px edge,
+        // 10px corners), as it opens the search.
+        let bg = alpha(k.field, if k.dark { 0.55 } else { 0.8 });
+        let bg_hover = alpha(k.field, 1.);
         let edge = k.field_edge;
         button(content)
             .width(Length::Fill)
@@ -509,7 +418,7 @@ impl App {
                     border: iced::Border {
                         color: edge,
                         width: 0.5,
-                        radius: 8.into(),
+                        radius: 10.into(),
                     },
                     ..Default::default()
                 }
@@ -565,8 +474,7 @@ impl App {
     }
 
     /// One page. At its right end, by priority: its number while Ctrl is
-    /// held, its pin while the pointer is on it, its count, or what it's
-    /// up to.
+    /// held, its pin while the pointer is on it, or its unread count.
     fn side_item(&self, k: Colors, tab: Tab, opts: RowOpts) -> El<'_> {
         let page = sidebar::page(tab);
         let news = sidebar::unseen_news(&self.c.ui.sidebar_seen).contains(&tab);
@@ -584,24 +492,20 @@ impl App {
                 Some(state) => format!("{} · {state}", page.name),
                 None => page.name.to_owned(),
             };
-            return row![
-                sel_bar(k, sel),
-                tooltip(
-                    button(
-                        container(glyph)
-                            .width(Length::Fill)
-                            .align_x(alignment::Horizontal::Center),
-                    )
-                    .width(Length::Fill)
-                    .padding([10, 0])
-                    .on_press(Msg::Tab(tab))
-                    .style(nav_paint(k, sel)),
-                    side_tip(k, tip),
-                    tooltip::Position::Right,
+            return row![tooltip(
+                button(
+                    container(glyph)
+                        .width(Length::Fill)
+                        .align_x(alignment::Horizontal::Center),
                 )
-                .gap(10),
-            ]
-            .spacing(1)
+                .width(Length::Fill)
+                .padding([10, 0])
+                .on_press(Msg::Tab(tab))
+                .style(nav_paint(k, sel)),
+                side_tip(k, tip),
+                tooltip::Position::Right,
+            )
+            .gap(10)]
             .align_y(Alignment::Center)
             .into();
         }
@@ -654,14 +558,13 @@ impl App {
                 .push(Space::new().width(4. * (1. - hp)));
         } else if count > 0 {
             inner = inner.push(badge(k, count, self.side_pop(tab)));
-        } else if let Some(live) = self.side_live(k, tab) {
-            inner = inner.push(live);
         }
-        let item = row![sel_bar(k, sel), Space::new().width(7), inner.height(18)]
-            .align_y(Alignment::Center);
+        // The selected page is its nav-selected fill alone, as the design
+        // system draws it: no bar beside it.
+        let item = inner.height(18);
         let body = container(item)
             .width(Length::Fill)
-            .padding(pad(9., 10., 9., 0.))
+            .padding(pad(9., 10., 9., 10.))
             .style(row_paint(k, sel, hover, opts.lifted));
         // A pinned page can be dragged; a press on it waits to see which.
         let press = if pinned && !opts.result {
@@ -685,7 +588,7 @@ impl App {
         name: &'static str,
         fold: Option<(Section, bool)>,
     ) -> El<'a> {
-        let mut head = row![strong(name.to_uppercase(), 11, k.secondary)]
+        let mut head = row![super::widgets::caps(name, k.secondary)]
             .spacing(6)
             .align_y(Alignment::Center);
         let Some((section, folded)) = fold else {
@@ -859,9 +762,9 @@ impl App {
         .spacing(10)
         .align_y(Alignment::Center)
         .height(18);
-        button(row![sel_bar(k, sel), Space::new().width(7), inner].align_y(Alignment::Center))
+        button(inner)
             .width(Length::Fill)
-            .padding(pad(9., 10., 9., 0.))
+            .padding(pad(9., 10., 9., 10.))
             .on_press(Msg::SideRun(a))
             .style(nav_paint(k, sel))
             .into()
@@ -964,8 +867,8 @@ impl App {
         )
         .padding(8)
         .style(crate::theme::boxed(
-            alpha(if k.dark { rgb(0x30302e) } else { Color::WHITE }, p),
-            alpha(if k.dark { rgb(0x3a3936) } else { rgb(0xe8e3d7) }, p),
+            alpha(k.card, p),
+            alpha(k.card_edge, p),
             1.,
             12.,
         ));
@@ -991,9 +894,9 @@ impl App {
         let mut nav = Column::new().spacing(2);
         for (tab, glyph, name) in [
             (Tab::Home, Icon::Desktop, "Home"),
-            (Tab::LogTime, Icon::Activity, "Log time"),
-            (Tab::Focus, Icon::Play, "Focus"),
-            (Tab::Notes, Icon::FileText, "Notes"),
+            (Tab::LogTime, Icon::Clock, "Log time"),
+            (Tab::Focus, Icon::Target, "Focus"),
+            (Tab::Notes, Icon::Notebook, "Notes"),
             (Tab::Vault, Icon::Lock, "Vault"),
             (Tab::Share, Icon::Download, "Share"),
             (Tab::Settings, Icon::Settings, "Settings"),
@@ -1069,8 +972,8 @@ impl App {
             .into()
         };
         let edge_pad = if compact { 10. } else { 12. };
-        let side_bg = if k.dark { rgb(0x1f1e1d) } else { rgb(0xefece3) };
-        let edge = if k.dark { rgb(0x33322f) } else { rgb(0xe3dfd3) };
+        let side_bg = k.sidebar;
+        let edge = k.sidebar_edge;
         let sep = container(Space::new().width(Length::Fill).height(1)).style(fill(edge, 0.));
         let divider = container(sep).padding(pad(4., 4., 4., 4.));
         let column = column![
@@ -1151,14 +1054,6 @@ impl App {
                     if self.unseen == 1 { "" } else { "s" }
                 ),
             )
-        } else if crate::app::NEW_SIDEBAR {
-            let secs = self.side.watch_since.map_or(0, |t| t.elapsed().as_secs());
-            let span = if secs < 60 {
-                "just started".to_string()
-            } else {
-                short_hm(secs)
-            };
-            (k.success, format!("Watching · {span}"))
         } else {
             (k.success, "All good on this post".to_string())
         };

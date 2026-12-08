@@ -853,9 +853,13 @@ pub fn rename_folder(dir: &Path, old: &str, new: &str) -> io::Result<()> {
             "another folder has that name",
         ));
     }
-    if from.exists() {
-        fs::rename(from, to)?;
+    if !from.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "folder no longer exists",
+        ));
     }
+    fs::rename(from, to)?;
     Ok(())
 }
 
@@ -1140,7 +1144,217 @@ pub fn trash(dir: &Path, path: &str) -> io::Result<Option<PathBuf>> {
         i += 1;
     }
     fs::rename(&from, &to)?;
+    // Remember where it came from and its original name, so Restore can put it
+    // back under the right name even if another folder trashed a same-named note.
+    let folder = path.rsplit_once('/').map_or("", |(f, _)| f);
+    let file = to
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let when = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut index = read_trash_index(dir);
+    index.retain(|e| e.file != file);
+    index.push(TrashEntry {
+        file,
+        folder: folder.to_string(),
+        when,
+        name: Some(name.to_string()),
+    });
+    write_trash_index(dir, &index)?;
     Ok(Some(to))
+}
+
+/// Where Sauron notes each trashed note's folder and original name (a hidden
+/// file in the trash, which Obsidian ignores):
+/// `file\tfolder\tunix time[\toriginal name]` lines.
+const TRASH_INDEX: &str = ".sauron-trash";
+
+struct TrashEntry {
+    file: String,
+    folder: String,
+    when: u64,
+    name: Option<String>,
+}
+
+fn read_trash_index(dir: &Path) -> Vec<TrashEntry> {
+    fs::read_to_string(dir.join(".trash").join(TRASH_INDEX))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let mut p = l.splitn(4, '\t');
+            let file = p.next()?.to_string();
+            let folder = p.next()?.to_string();
+            let when = p.next()?.parse().ok()?;
+            let name = p
+                .next()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_string);
+            (!file.is_empty() && !file.contains('/') && folder_problem_or_top(&folder)).then_some(
+                TrashEntry {
+                    file,
+                    folder,
+                    when,
+                    name,
+                },
+            )
+        })
+        .collect()
+}
+
+fn folder_problem_or_top(folder: &str) -> bool {
+    folder.is_empty() || folder_problem(folder).is_none()
+}
+
+fn write_trash_index(dir: &Path, index: &[TrashEntry]) -> io::Result<()> {
+    let text: String = index
+        .iter()
+        .map(|e| match e.name.as_deref() {
+            Some(name) if !name.contains(['\t', '\r', '\n']) => {
+                format!("{}\t{}\t{}\t{name}\n", e.file, e.folder, e.when)
+            }
+            _ => format!("{}\t{}\t{}\n", e.file, e.folder, e.when),
+        })
+        .collect();
+    write(&dir.join(".trash"), TRASH_INDEX, &text).map(|_| ())
+}
+
+/// A note in the trash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trashed {
+    /// Its file's name in the trash (`Exam plan 2.md`).
+    pub file: String,
+    /// The name it had, and the folder it was in (`""`: the top level;
+    /// also for notes trashed before Sauron kept track, or by Obsidian).
+    pub name: String,
+    pub folder: String,
+    /// When it was trashed, as far as known.
+    pub when: Option<SystemTime>,
+}
+
+/// The notes in the trash, the most recently trashed first.
+pub fn list_trash(dir: &Path) -> Vec<Trashed> {
+    let index = read_trash_index(dir);
+    let Ok(entries) = fs::read_dir(dir.join(".trash")) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Trashed> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| {
+            let file = e.file_name().to_str()?.to_string();
+            let stem = file.strip_suffix(".md")?.to_string();
+            if stem.starts_with('.') {
+                return None;
+            }
+            let known = index.iter().find(|k| k.file == file);
+            let when = known
+                .map(|k| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(k.when))
+                .or_else(|| e.metadata().and_then(|m| m.modified()).ok());
+            let name = known.and_then(|k| k.name.clone()).unwrap_or(stem);
+            Some(Trashed {
+                file,
+                name,
+                folder: known.map(|k| k.folder.clone()).unwrap_or_default(),
+                when,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.when.cmp(&a.when).then(a.name.cmp(&b.name)));
+    out
+}
+
+fn sanitize_restore_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#' | '^' | '[' | ']' => '-',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_start_matches('.').trim();
+    if trimmed.is_empty() {
+        "Restored note".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn fit_restore_name(base: &str, suffix: &str) -> String {
+    let max_base = 120usize.saturating_sub(suffix.chars().count());
+    let prefix: String = base.chars().take(max_base).collect();
+    let prefix = prefix.trim_end();
+    let prefix = if prefix.is_empty() { "Note" } else { prefix };
+    format!("{prefix}{suffix}")
+}
+
+/// Puts a trashed note back in its folder. A name already taken there gets
+/// " (restored)". Returns the note's new path (`School/Exam plan`).
+pub fn restore(dir: &Path, t: &Trashed, notes: &[Note]) -> io::Result<String> {
+    if t.file.contains('/') || t.file.starts_with('.') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a trashed note",
+        ));
+    }
+    if let Some(problem) = folder_problem(&t.folder) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
+    }
+    let from = dir.join(".trash").join(&t.file);
+    let base = sanitize_restore_name(&t.name);
+    let mut name = fit_restore_name(&base, "");
+    let mut n = 1;
+    let taken = |name: &str| {
+        let p = if t.folder.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}/{name}", t.folder)
+        };
+        path_problem(&t.folder, name, notes, None).is_some() || dir.join(format!("{p}.md")).exists()
+    };
+    while taken(&name) {
+        let suffix = if n == 1 {
+            " (restored)".to_string()
+        } else {
+            format!(" (restored {n})")
+        };
+        name = fit_restore_name(&base, &suffix);
+        n += 1;
+        if n > 50 {
+            return Err(io::Error::other("no free name to restore it under"));
+        }
+    }
+    let path = if t.folder.is_empty() {
+        name
+    } else {
+        format!("{}/{name}", t.folder)
+    };
+    let to = dir.join(format!("{path}.md"));
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::rename(&from, &to)?;
+    let mut index = read_trash_index(dir);
+    index.retain(|e| e.file != t.file);
+    write_trash_index(dir, &index)?;
+    Ok(path)
+}
+
+/// Deletes a trashed note for good.
+pub fn delete_trashed(dir: &Path, file: &str) -> io::Result<()> {
+    if file.contains('/') || file.starts_with('.') || !file.ends_with(".md") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a trashed note",
+        ));
+    }
+    fs::remove_file(dir.join(".trash").join(file))?;
+    let mut index = read_trash_index(dir);
+    index.retain(|e| e.file != file);
+    write_trash_index(dir, &index)
 }
 
 /// Indices of other notes that link to `target` (a note's path or name).
@@ -1618,6 +1832,102 @@ mod tests {
         rename_folder(&dir, "School", "Archive/School").unwrap();
         assert!(dir.join("Archive/School/C/Pipes.md").is_file());
         assert!(!dir.join("School").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn trashed_notes_restore_to_their_folder_under_a_free_name() {
+        let dir = std::env::temp_dir().join(format!("sg-focus-trash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("School")).unwrap();
+        fs::write(dir.join("School/Exam plan.md"), "plan").unwrap();
+        trash(&dir, "School/Exam plan").unwrap();
+        let listed = list_trash(&dir);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].name.as_str(), listed[0].folder.as_str()),
+            ("Exam plan", "School")
+        );
+        // A new note took the name meanwhile: it comes back beside it.
+        fs::write(dir.join("School/Exam plan.md"), "new").unwrap();
+        let notes = vec![Note {
+            name: "Exam plan".into(),
+            folder: "School".into(),
+            ..Note::default()
+        }];
+        let path = restore(&dir, &listed[0], &notes).unwrap();
+        assert_eq!(path, "School/Exam plan (restored)");
+        assert_eq!(
+            fs::read_to_string(dir.join("School/Exam plan (restored).md")).unwrap(),
+            "plan"
+        );
+        assert!(list_trash(&dir).is_empty());
+        // Delete for good removes it and its line in the index.
+        trash(&dir, "School/Exam plan").unwrap();
+        let t = list_trash(&dir).remove(0);
+        delete_trashed(&dir, &t.file).unwrap();
+        assert!(list_trash(&dir).is_empty());
+        assert!(delete_trashed(&dir, "../escape.md").is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn restore_handles_long_names_external_chars_and_cross_folder_duplicates() {
+        let dir = std::env::temp_dir().join(format!("sg-focus-trash-edge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("School")).unwrap();
+        fs::create_dir_all(dir.join("Work")).unwrap();
+
+        // 8c: Two folders trash notes with the same base name; restoring the
+        // second to Work must recover "Work/Exam plan", not "Work/Exam plan 2".
+        fs::write(dir.join("School/Exam plan.md"), "school").unwrap();
+        fs::write(dir.join("Work/Exam plan.md"), "work").unwrap();
+        trash(&dir, "School/Exam plan").unwrap();
+        trash(&dir, "Work/Exam plan").unwrap();
+        let listed = list_trash(&dir);
+        let work_item = listed.iter().find(|t| t.folder == "Work").unwrap();
+        assert_eq!(work_item.name, "Exam plan");
+        let restored = restore(&dir, work_item, &[]).unwrap();
+        assert_eq!(restored, "Work/Exam plan");
+        assert_eq!(
+            fs::read_to_string(dir.join("Work/Exam plan.md")).unwrap(),
+            "work"
+        );
+
+        // 8a: A 115-char note colliding on restore still succeeds within 120 chars.
+        let long = "a".repeat(115);
+        fs::write(dir.join(format!("{long}.md")), "old").unwrap();
+        trash(&dir, &long).unwrap();
+        fs::write(dir.join(format!("{long}.md")), "current").unwrap();
+        let notes = vec![Note {
+            name: long.clone(),
+            folder: String::new(),
+            ..Note::default()
+        }];
+        let long_item = list_trash(&dir)
+            .into_iter()
+            .find(|t| t.file == format!("{long}.md"))
+            .unwrap();
+        let restored_long = restore(&dir, &long_item, &notes).unwrap();
+        assert!(restored_long.chars().count() <= 120);
+        assert_eq!(
+            fs::read_to_string(dir.join(format!("{restored_long}.md"))).unwrap(),
+            "old"
+        );
+
+        // 8b: Externally trashed file with characters Sauron disallows (e.g. `:` / `[`).
+        fs::write(dir.join(".trash/Draft: v1 [obs].md"), "from obsidian").unwrap();
+        let ext_item = list_trash(&dir)
+            .into_iter()
+            .find(|t| t.file == "Draft: v1 [obs].md")
+            .unwrap();
+        let restored_ext = restore(&dir, &ext_item, &notes).unwrap();
+        assert!(path_problem("", &restored_ext, &notes, None).is_none());
+        assert_eq!(
+            fs::read_to_string(dir.join(format!("{restored_ext}.md"))).unwrap(),
+            "from obsidian"
+        );
+
         fs::remove_dir_all(&dir).unwrap();
     }
 }

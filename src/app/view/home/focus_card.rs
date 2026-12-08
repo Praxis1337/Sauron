@@ -204,7 +204,7 @@ impl App {
                 column![
                     head(String::new()),
                     container(
-                        serif(&title, 18., k.text)
+                        serif(&title, 22., k.text)
                             .wrapping(text::Wrapping::WordOrGlyph)
                             .width(Length::Fill),
                     )
@@ -267,7 +267,7 @@ impl App {
                             ]
                             .spacing(7)
                             .width(Length::Fill),
-                            column![serif(&clock, 30., k.text), play(34.)]
+                            column![serif(&clock, 32., k.text), play(34.)]
                                 .spacing(8)
                                 .align_x(Alignment::End),
                         ]
@@ -287,7 +287,7 @@ impl App {
                 column![
                     head(String::new()),
                     container(
-                        serif(&title, 19., k.text)
+                        serif(&title, 22., k.text)
                             .wrapping(text::Wrapping::WordOrGlyph)
                             .width(Length::Fill),
                     )
@@ -300,7 +300,7 @@ impl App {
                         .clip(true),
                     Space::new().height(Length::Fill),
                     bar(k, progress, color, 3.),
-                    row![serif(&clock, 26., k.text), fill_w(), play(34.)]
+                    row![serif(&clock, 28., k.text), fill_w(), play(34.)]
                         .width(Length::Fill)
                         .align_y(Alignment::Center),
                 ]
@@ -341,7 +341,7 @@ impl App {
                         label(mode, 11, k.tertiary),
                     ]
                     .align_y(Alignment::Center),
-                    container(serif(&title, 25., k.text).wrapping(text::Wrapping::None))
+                    container(serif(&title, 22., k.text).wrapping(text::Wrapping::None))
                         .width(Length::Fill)
                         .clip(true),
                     steps(((h - 210.) / 22.).clamp(1., 4.) as usize),
@@ -361,7 +361,7 @@ impl App {
                 }
                 c = c.push(
                     row![
-                        serif(&clock, 30., k.text),
+                        serif(&clock, 32., k.text),
                         container(bar(k, progress, color, 3.)).width(Length::Fill),
                         play(34.),
                     ]

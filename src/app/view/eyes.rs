@@ -350,7 +350,14 @@ impl App {
             .push(reminder_card);
 
         if !self.notice.is_empty() {
-            page = page.push(label(&self.notice, 12, k.secondary));
+            page = page.push(super::widgets::message_bar(
+                k,
+                super::widgets::Tone::Info,
+                None,
+                &self.notice,
+                None,
+                None,
+            ));
         }
 
         scrollable(
@@ -397,7 +404,7 @@ impl App {
             row![
                 badge,
                 column![
-                    strong("The 20-20-20 Rule", 16, k.text),
+                    strong("The 20-20-20 Rule", 15, k.text),
                     label("Prevent digital eye strain during long coding sessions", 12, k.secondary),
                 ]
                 .spacing(2)
