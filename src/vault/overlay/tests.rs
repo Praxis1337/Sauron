@@ -569,3 +569,44 @@ fn live_remove_encryption_recovers_missing_view_and_stale_restore_record() {
 
     fs::remove_dir_all(&home).unwrap();
 }
+
+#[test]
+fn remove_encryption_excludes_per_mount_trash_and_browser_caches() {
+    let work = Temp::new(&std::env::temp_dir()).unwrap();
+    let p = AppPaths::from_home(work.0.clone());
+    let chrome = p.home_dir.join(".config/google-chrome");
+    let regular = p.home_dir.join("Notes");
+
+    let chrome_skip = sync::remove_excludes_for(&p, &chrome);
+    assert!(chrome_skip.iter().any(|pat| pat == "/.Trash-*/"));
+    assert!(chrome_skip.iter().any(|pat| pat == "BrowserMetrics/"));
+    let regular_skip = sync::remove_excludes_for(&p, &regular);
+    assert_eq!(regular_skip, vec!["/.Trash-*/".to_string()]);
+
+    let src = work.0.join("view");
+    let dst = work.0.join("restored");
+    mkdir(&src).unwrap();
+    mkdir(&dst).unwrap();
+    fs::create_dir_all(src.join(".Trash-101700/files/BrowserMetrics")).unwrap();
+    fs::write(
+        src.join(".Trash-101700/files/BrowserMetrics/broken.pma"),
+        b"trash",
+    )
+    .unwrap();
+    fs::create_dir_all(src.join("BrowserMetrics")).unwrap();
+    fs::write(src.join("BrowserMetrics/live.pma"), b"cache").unwrap();
+    fs::create_dir_all(src.join("sub/.Trash-101700")).unwrap();
+    fs::write(src.join("sub/.Trash-101700/keep.txt"), b"nested").unwrap();
+    fs::write(src.join("Local State"), b"ok").unwrap();
+
+    sync_files(&src, &dst, &chrome_skip, SyncMode::CopyPlain).unwrap();
+    sync_files(&src, &dst, &chrome_skip, SyncMode::Verify).unwrap();
+
+    assert_eq!(fs::read(dst.join("Local State")).unwrap(), b"ok");
+    assert!(!dst.join(".Trash-101700").exists());
+    assert!(!dst.join("BrowserMetrics").exists());
+    assert_eq!(
+        fs::read(dst.join("sub/.Trash-101700/keep.txt")).unwrap(),
+        b"nested"
+    );
+}

@@ -1864,8 +1864,14 @@ impl App {
                 .find(|l| !l.is_empty() && *l != n.name)
                 .unwrap_or("Empty")
                 .to_string();
-            // The note being carried stays in its place, dimmed.
-            let carried = carrying.is_some_and(|d| d.path == n.path());
+            // The note (or a note inside a carried folder) stays in place, dimmed.
+            let carried = carrying.is_some_and(|d| {
+                if d.is_folder {
+                    files::note_in_folder(n, &d.path)
+                } else {
+                    d.path == n.path()
+                }
+            });
             let k = if carried { k.faded(0.4) } else { k };
             let card = container(
                 column![
@@ -1953,10 +1959,17 @@ impl App {
             .into()
         };
         let mut list = Column::new().spacing(2);
-        // Carrying a note out of a folder: a place to drop it at the top.
-        let from_folder = carrying
-            .and_then(|d| fo.notes.iter().find(|n| n.path() == d.path))
-            .is_some_and(|n| !n.folder.is_empty());
+        // Carrying a note or nested folder out of a folder: a place to drop it at the top.
+        let from_folder = carrying.is_some_and(|d| {
+            if d.is_folder {
+                d.path.contains('/')
+            } else {
+                fo.notes
+                    .iter()
+                    .find(|n| n.path() == d.path)
+                    .is_some_and(|n| !n.folder.is_empty())
+            }
+        });
         if from_folder {
             let hot = dropping_on("");
             list = list.push(
@@ -2034,6 +2047,9 @@ impl App {
             let title = folder.rsplit('/').next().unwrap_or(&folder).to_string();
             let hot = dropping_on(&folder);
             let hovered = carrying.is_none() && fo.hover_folder.as_deref() == Some(folder.as_str());
+            let carried_folder =
+                carrying.is_some_and(|d| d.is_folder && files::folder_in_folder(&folder, &d.path));
+            let kf = if carried_folder { k.faded(0.4) } else { k };
             // A folder that refused a drop shakes from side to side.
             let shake = fo
                 .refused
@@ -2043,67 +2059,102 @@ impl App {
                     let t = since(*at, crate::app::focus::SHAKE_SECS);
                     (t * std::f32::consts::PI * 6.).sin() * 5. * (1. - t)
                 });
-            let mut folder_line = row![
-                super::widgets::mini_glyph(
-                    super::widgets::MiniKind::Chevron(open),
-                    10.,
-                    k.tertiary
-                ),
-                icon(Icon::Folder, 12).color(if hot { k.accent } else { k.secondary }),
-                container(
-                    strong(title, 12, if hot { k.text } else { k.secondary })
-                        .wrapping(text::Wrapping::None)
-                )
-                .width(Length::Fill)
-                .clip(true),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
-            if hovered {
-                folder_line = folder_line.push(
-                    button(icon(Icon::Plus, 11).color(k.tertiary))
-                        .padding([1, 4])
-                        .on_press(f(FocusMsg::NewNoteIn(folder.clone())))
-                        .style(button_paint(k, Btn::Plain)),
+            if fo.renaming_folder.as_deref() == Some(folder.as_str()) {
+                list = list.push(
+                    container(
+                        row![
+                            icon(Icon::Folder, 12).color(k.accent),
+                            text_input("Folder name", &fo.folder_rename_draft)
+                                .id(crate::app::update::focus::LIST_FOLDER_NAME_FIELD)
+                                .on_input(|s| f(FocusMsg::FolderRenameDraft(s)))
+                                .on_submit(f(FocusMsg::FolderRenameDone))
+                                .size(12)
+                                .padding([5, 8])
+                                .style(crate::theme::entry_paint(k)),
+                            button(icon(Icon::X, 11).color(k.tertiary))
+                                .padding([4, 5])
+                                .on_press(f(FocusMsg::FolderRenameCancel))
+                                .style(button_paint(k, Btn::Plain)),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(pad(2., 0., 2., 10. + 12. * depth)),
                 );
+            } else {
+                let mut folder_line = row![
+                    super::widgets::mini_glyph(
+                        super::widgets::MiniKind::Chevron(open),
+                        10.,
+                        kf.tertiary
+                    ),
+                    icon(Icon::Folder, 12).color(if hot { kf.accent } else { kf.secondary }),
+                    container(
+                        strong(title, 12, if hot { kf.text } else { kf.secondary })
+                            .wrapping(text::Wrapping::None)
+                    )
+                    .width(Length::Fill)
+                    .clip(true),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+                if hovered {
+                    folder_line = folder_line.push(
+                        button(icon(Icon::Plus, 11).color(kf.tertiary))
+                            .padding([1, 4])
+                            .on_press(f(FocusMsg::NewNoteIn(folder.clone())))
+                            .style(button_paint(kf, Btn::Plain)),
+                    );
+                }
+                folder_line = folder_line.push(label(total_in_tree.to_string(), 11, kf.tertiary));
+                let folder_row = container(folder_line)
+                    .width(Length::Fill)
+                    .padding(pad(8., 10., 4., 10. + 12. * depth + shake.max(-10.)))
+                    .style(move |_: &Theme| container::Style {
+                        background: if hot {
+                            Some(alpha(kf.accent, 0.12).into())
+                        } else if hovered {
+                            Some(alpha(kf.track, 0.5).into())
+                        } else {
+                            None
+                        },
+                        border: if hot {
+                            iced::Border {
+                                color: alpha(kf.accent, 0.9),
+                                width: 1.,
+                                radius: 8.into(),
+                            }
+                        } else {
+                            iced::Border {
+                                radius: 8.into(),
+                                ..Default::default()
+                            }
+                        },
+                        ..Default::default()
+                    });
+                let mut area = mouse_area(folder_row)
+                    .on_press(f(FocusMsg::FolderPress(folder.clone())))
+                    .on_enter(f(FocusMsg::HoverFolder(Some(folder.clone()))))
+                    .on_exit(f(FocusMsg::HoverFolder(None)))
+                    .on_right_press(f(FocusMsg::Context(Some(NoteTarget::Folder(
+                        folder.clone(),
+                    )))))
+                    .interaction(if carrying.is_some() {
+                        mouse::Interaction::Grabbing
+                    } else {
+                        mouse::Interaction::Pointer
+                    });
+                if carrying.is_some() {
+                    let target = folder.clone();
+                    area = area.on_move(move |_| f(FocusMsg::NoteOver(Some(target.clone()))));
+                }
+                list = list.push(area);
             }
-            folder_line = folder_line.push(label(total_in_tree.to_string(), 11, k.tertiary));
-            let folder_btn = button(folder_line)
-                .width(Length::Fill)
-                .padding(pad(8., 10., 4., 10. + 12. * depth + shake.max(-10.)))
-                .on_press(f(FocusMsg::FoldFolder(folder.clone())))
-                .style(move |t: &Theme, st| {
-                    let mut style = button_paint(k, Btn::Plain)(t, st);
-                    if hot {
-                        style.background = Some(alpha(k.accent, 0.12).into());
-                        style.border = iced::Border {
-                            color: alpha(k.accent, 0.9),
-                            width: 1.,
-                            radius: 8.into(),
-                        };
-                    }
-                    style
-                });
-            let mut area = mouse_area(folder_btn)
-                .on_enter(f(FocusMsg::HoverFolder(Some(folder.clone()))))
-                .on_exit(f(FocusMsg::HoverFolder(None)))
-                .on_right_press(f(FocusMsg::Context(Some(NoteTarget::Folder(
-                    folder.clone(),
-                )))));
-            if carrying.is_some() {
-                let target = folder.clone();
-                area = area.on_move(move |_| f(FocusMsg::NoteOver(Some(target.clone()))));
-            }
-            list = list.push(area);
-            if let Some((NoteTarget::Folder(c), _)) = &fo.context {
+            if let Some((NoteTarget::Folder(c), moving)) = &fo.context {
                 if *c == folder {
                     list = list.push(
-                        container(self.folder_menu(k, &folder, folded, empty)).padding(pad(
-                            2.,
-                            0.,
-                            4.,
-                            18. + 12. * depth,
-                        )),
+                        container(self.folder_menu(k, &folder, folded, empty, *moving))
+                            .padding(pad(2., 0., 4., 18. + 12. * depth)),
                     );
                 }
             }
@@ -2355,18 +2406,41 @@ impl App {
                 .width(Length::Fill)
                 .height(Length::Fill);
             if let Some(d) = carrying {
-                if let Some(n) = fo.notes.iter().find(|n| n.path() == d.path) {
+                let drag_title: Option<(bool, String)> = if d.is_folder {
+                    let leaf = d.path.rsplit('/').next().unwrap_or(&d.path).to_string();
+                    Some((true, leaf))
+                } else {
+                    fo.notes
+                        .iter()
+                        .find(|n| n.path() == d.path)
+                        .map(|n| (false, n.name.clone()))
+                };
+                if let Some((is_folder, title)) = drag_title {
                     let lift = ease_out(d.lifted.map_or(1., |at| since(at, 0.12)));
                     let target = match d.over.as_deref() {
                         Some("") => "Move to the top level".to_string(),
                         Some(folder) => format!("Move to {folder}"),
+                        None if is_folder => "Drop on another folder".to_string(),
                         None => "Drop on a folder".to_string(),
                     };
                     let card_bg = if k.dark { rgb(0x30302e) } else { Color::WHITE };
+                    let heading: El<'_> = if is_folder {
+                        row![
+                            icon(Icon::Folder, 12).color(k.accent),
+                            strong(title, 13, k.text).wrapping(text::Wrapping::None),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .into()
+                    } else {
+                        strong(title, 13, k.text)
+                            .wrapping(text::Wrapping::None)
+                            .into()
+                    };
                     layers = layers.push(
                         pin(container(
                             column![
-                                strong(&n.name, 13, k.text).wrapping(text::Wrapping::None),
+                                heading,
                                 label(target, 11, k.accent).wrapping(text::Wrapping::None),
                             ]
                             .spacing(2),
@@ -2408,11 +2482,14 @@ impl App {
                     container(
                         container(
                             row![
-                                text(format!("Moved {} to {place}", m.name))
-                                    .size(12)
-                                    .color(alpha(rgb(0xf5f4ef), rise))
-                                    .wrapping(text::Wrapping::None),
-                                fill_w(),
+                                container(
+                                    text(format!("Moved {} to {place}", m.name))
+                                        .size(12)
+                                        .color(alpha(rgb(0xf5f4ef), rise))
+                                        .wrapping(text::Wrapping::None),
+                                )
+                                .width(Length::Fill)
+                                .clip(true),
                                 button(text("Undo").size(12).color(alpha(k.accent, rise)))
                                     .padding([2, 4])
                                     .on_press(f(FocusMsg::UndoMove))
@@ -2488,12 +2565,18 @@ impl App {
         ]
         .spacing(12)
         .height(Length::Fill);
+        let page: El<'_> = if fo.context.is_some() {
+            // A click outside the open right-click menu dismisses it.
+            mouse_area(page).on_press(f(FocusMsg::Context(None))).into()
+        } else {
+            page.into()
+        };
         // The New menu drops in under its button; a click anywhere else
         // closes it.
         let menu_t = ease_out(since(fo.new_menu_at, crate::app::focus::MENU_SECS));
         let shown_menu = if fo.new_menu { menu_t } else { 1. - menu_t };
         if shown_menu <= 0. {
-            return page.into();
+            return page;
         }
         let km = k.faded(shown_menu);
         let mut layers = Stack::new()
@@ -2621,11 +2704,28 @@ impl App {
                 f(FocusMsg::TrashNote(path)),
                 true,
             ));
-        menu_card(k, items, 200.)
+        iced::widget::opaque(menu_card(k, items, 200.))
     }
 
     /// The right-click menu of a folder in the list.
-    fn folder_menu<'a>(&'a self, k: Colors, folder: &str, folded: bool, empty: bool) -> El<'a> {
+    fn folder_menu<'a>(
+        &'a self,
+        k: Colors,
+        folder: &str,
+        folded: bool,
+        empty: bool,
+        moving: bool,
+    ) -> El<'a> {
+        let old_parent = folder.rsplit_once('/').map_or("", |(p, _)| p);
+        let mut places: Vec<String> = Vec::new();
+        if !old_parent.is_empty() {
+            places.push(String::new());
+        }
+        for other in self.focus.folder_list() {
+            if other != old_parent && !files::folder_in_folder(&other, folder) {
+                places.push(other);
+            }
+        }
         let mut items = Column::new()
             .spacing(1)
             .push(menu_row(
@@ -2644,7 +2744,46 @@ impl App {
                 f(FocusMsg::NewFolderIn(folder.to_string())),
                 false,
             ))
-            .push(menu_rule(k))
+            .push(menu_rule(k));
+        if !places.is_empty() {
+            items = items.push(menu_row(
+                k,
+                Icon::ChevronRight,
+                "Move to…",
+                None,
+                f(FocusMsg::ContextMoveList),
+                false,
+            ));
+            if moving {
+                for place in places {
+                    let shown = if place.is_empty() {
+                        "Top level".to_string()
+                    } else {
+                        place.clone()
+                    };
+                    items = items.push(
+                        container(menu_row(
+                            k,
+                            Icon::Folder,
+                            &shown,
+                            None,
+                            f(FocusMsg::MoveFolder(folder.to_string(), place)),
+                            false,
+                        ))
+                        .padding(pad(0., 0., 0., 14.)),
+                    );
+                }
+            }
+        }
+        items = items
+            .push(menu_row(
+                k,
+                Icon::FileText,
+                "Rename",
+                None,
+                f(FocusMsg::RenameFolder(folder.to_string())),
+                false,
+            ))
             .push(menu_row(
                 k,
                 Icon::List,
@@ -2663,7 +2802,7 @@ impl App {
                 true,
             ));
         }
-        menu_card(k, items, 200.)
+        iced::widget::opaque(menu_card(k, items, 200.))
     }
 
     /// Interactive force-directed Notes graph (`All notes` or `Local`).

@@ -17,6 +17,15 @@ pub(in crate::vault) fn excludes_for(p: &AppPaths, path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// What `remove_encryption_locked` leaves out when restoring plaintext:
+/// browser caches plus any per-mount FreeDesktop trash folder (`/.Trash-<uid>/`)
+/// left behind when files were deleted from the unlocked mount in a file manager.
+pub(in crate::vault) fn remove_excludes_for(p: &AppPaths, path: &Path) -> Vec<String> {
+    let mut skip = excludes_for(p, path);
+    skip.push("/.Trash-*/".into());
+    skip
+}
+
 /// [`sync_contents`], leaving out what matches `excludes` (rsync patterns)
 /// on both sides.
 pub(in crate::vault) fn sync_excluding(
@@ -85,7 +94,7 @@ pub(in crate::vault) fn sync_files(
         if stderr.contains("Input/output error (5)") {
             return Err(format!(
                 "An encrypted file failed its integrity check (Input/output error). \
-                 If it is a disposable browser file, unlock the folder and delete that file, then retry.\n{stderr}"
+                 If it is a disposable browser file, unlock the folder and permanently delete that file (Shift+Delete), then retry.\n{stderr}"
             ));
         }
         return Err(format!("rsync failed: {stderr}"));
@@ -594,7 +603,7 @@ pub(in crate::vault) fn remove_encryption_locked(
     crypt(p, &root.join("cipher"), Some(&view), &tag, pass)?;
     let stage = parent.join(format!(".screenguard-restore-{tag}"));
     let files = stage.join("files");
-    let skip = excludes_for(p, &path);
+    let skip = remove_excludes_for(p, &path);
     let prepared = (|| {
         let current =
             identity(&path).map_err(|e| format!("Could not inspect {}: {e}", path.display()))?;

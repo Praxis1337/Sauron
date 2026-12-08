@@ -249,6 +249,30 @@ impl App {
             } else {
                 Subscription::none()
             },
+            // Notes: Ctrl+N starts a new note (as shown in the New menu).
+            if self.tab == sauron::cli::Tab::Notes
+                && self.modal.is_none()
+                && self.welcome.is_none()
+                && self.palette.is_none()
+            {
+                iced::event::listen_with(|e, _, _| match e {
+                    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                        key: iced::keyboard::Key::Character(c),
+                        modifiers,
+                        ..
+                    }) if modifiers.control()
+                        && !modifiers.shift()
+                        && !modifiers.alt()
+                        && !modifiers.logo()
+                        && c.as_str().eq_ignore_ascii_case("n") =>
+                    {
+                        Some(Msg::Flow(crate::app::update::focus::FocusMsg::NewNote))
+                    }
+                    _ => None,
+                })
+            } else {
+                Subscription::none()
+            },
             // Notes: a pressed note lets go wherever the button comes up.
             if self.focus.note_drag.is_some() {
                 iced::event::listen_with(|e, _, _| match e {
