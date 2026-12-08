@@ -249,7 +249,7 @@ impl App {
             Command::Edit => open && (!on_notes || self.focus.read || self.focus.graph),
             Command::Graph => !on_notes || !self.focus.graph,
             Command::FoldAll => {
-                let folders = files::folders(notes);
+                let folders = self.focus.folder_list();
                 !folders.is_empty()
                     && folders
                         .iter()
@@ -274,6 +274,13 @@ impl App {
         let Some(p) = &self.palette else {
             return Vec::new();
         };
+        self.palette_hits_for(p)
+    }
+
+    /// Same as [`palette_hits`](Self::palette_hits), for an explicit palette
+    /// state (used while the closing copy fades out after `self.palette` is
+    /// cleared).
+    pub(in crate::app) fn palette_hits_for(&self, p: &Palette) -> Vec<PaletteHit> {
         let notes = &self.focus.notes;
         let q = p.query.trim().to_lowercase();
         if q.is_empty() {
@@ -495,11 +502,19 @@ impl App {
                 Command::Tasks => self.update(Msg::Tab(Tab::Focus)),
                 Command::ShowFolder => self.update(Msg::OpenFolder(self.focus.dir.clone())),
                 Command::FoldAll => {
-                    self.focus.folded_folders = self.focus.folder_list().into_iter().collect();
+                    let now = Instant::now();
+                    for folder in self.focus.folder_list() {
+                        if self.focus.folded_folders.insert(folder.clone()) {
+                            self.focus.fold_at.insert(folder, now);
+                        }
+                    }
                     self.palette_to_notes()
                 }
                 Command::UnfoldAll => {
-                    self.focus.folded_folders.clear();
+                    let now = Instant::now();
+                    for folder in self.focus.folded_folders.drain() {
+                        self.focus.fold_at.insert(folder, now);
+                    }
                     self.palette_to_notes()
                 }
                 Command::FocusTimer => self.update(Msg::Flow(FocusMsg::Toggle)),

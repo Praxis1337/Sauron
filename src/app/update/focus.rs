@@ -131,13 +131,15 @@ pub enum FocusMsg {
     CreateFolder,
     /// A note pressed in the list: a click opens it, moving carries it.
     NotePress(usize),
+    /// A folder pressed in the list: a click folds/unfolds it, moving carries it.
+    FolderPress(String),
     NoteMove(iced::Point),
-    /// The carried note over a folder, or the top level (`""`); `None`:
-    /// over nothing it can land on.
+    /// The carried note or folder over a folder, or the top level (`""`);
+    /// `None`: over nothing it can land on.
     NoteOver(Option<String>),
-    /// The button let go: drop the note (or open it, if it never moved).
+    /// The button let go: drop the carried item (or click it, if it never moved).
     NoteRelease,
-    /// Put the last moved note back.
+    /// Put the last moved note or folder back.
     UndoMove,
     /// Open or close the New menu.
     NewMenu(bool),
@@ -154,12 +156,20 @@ pub enum FocusMsg {
     NamingCancel,
     /// Open (or close, with `None`) a right-click menu.
     Context(Option<NoteTarget>),
-    /// Show the folders a note can move to, in its menu.
+    /// Show the folders a note or folder can move to, in its menu.
     ContextMoveList,
     /// Move a note (by path) into a folder (`""`: the top level).
     MoveNote(String, String),
+    /// Move a folder (by path) into another folder (`""`: the top level).
+    MoveFolder(String, String),
     /// Rename a note (by path) right in the list.
     RenameNote(String),
+    /// Rename a folder (by path) right in the list.
+    RenameFolder(String),
+    /// The leaf name typed while renaming a folder in the list.
+    FolderRenameDraft(String),
+    FolderRenameDone,
+    FolderRenameCancel,
     /// Send a note (by path) to the trash.
     TrashNote(String),
     /// Remove an empty folder.
@@ -300,7 +310,10 @@ impl App {
                 continue;
             }
             match files::write(&f.dir, &n.file(), &n.text) {
-                Ok(m) => n.modified = m,
+                Ok(m) => {
+                    n.modified = m;
+                    record_disk_folder(&mut f.disk_folders, &n.folder);
+                }
                 Err(e) => err = Some(format!("Couldn't save {}: {e}", n.file())),
             }
         }
@@ -467,6 +480,16 @@ impl App {
                     f.editor = text_editor::Content::with_text(&f.notes[i].text);
                     f.name_draft = f.notes[i].path();
                 }
+            } else {
+                // Empty folders added or removed outside Sauron still refresh
+                // without disturbing open edits.
+                let mut disk_now = files::load_folders(&f.dir);
+                disk_now.sort();
+                let mut disk_prev = f.disk_folders.clone();
+                disk_prev.sort();
+                if disk_now != disk_prev {
+                    self.focus.disk_folders = disk_now;
+                }
             }
         }
         alert_cmd
@@ -577,7 +600,10 @@ impl App {
                 }
                 f.task_picker = false;
             }
-            FocusMsg::NoteQuery(q) => self.focus.note_query = q,
+            FocusMsg::NoteQuery(q) => {
+                self.focus.context = None;
+                self.focus.note_query = q;
+            }
             FocusMsg::CardPress(id) => {
                 self.focus.drag = Some(TaskDrag {
                     id,
@@ -1278,8 +1304,30 @@ impl App {
                 };
                 let f = &mut self.focus;
                 f.context = None;
+                f.renaming_folder = None;
+                f.folder_rename_draft.clear();
                 f.note_drag = Some(NoteDrag {
                     path,
+                    is_folder: false,
+                    start: None,
+                    at: iced::Point::ORIGIN,
+                    lifted: None,
+                    over: None,
+                    over_at: Instant::now(),
+                });
+            }
+            FocusMsg::FolderPress(folder) => {
+                if folder.is_empty() {
+                    return Cmd::none();
+                }
+                self.focus_cancel_naming();
+                let f = &mut self.focus;
+                f.context = None;
+                f.renaming_folder = None;
+                f.folder_rename_draft.clear();
+                f.note_drag = Some(NoteDrag {
+                    path: folder,
+                    is_folder: true,
                     start: None,
                     at: iced::Point::ORIGIN,
                     lifted: None,
@@ -1299,6 +1347,17 @@ impl App {
             }
             FocusMsg::NoteOver(target) => {
                 if let Some(d) = self.focus.note_drag.as_mut().filter(|d| d.lifted.is_some()) {
+                    // A folder can't land inside itself, its own subfolders, or
+                    // the parent it is already in.
+                    let target = if d.is_folder {
+                        let old_parent = d.path.rsplit_once('/').map_or("", |(p, _)| p);
+                        target.filter(|t| {
+                            t.as_str() != old_parent
+                                && (t.is_empty() || !files::folder_in_folder(t, &d.path))
+                        })
+                    } else {
+                        target
+                    };
                     if d.over != target {
                         d.over = target;
                         d.over_at = Instant::now();
@@ -1309,20 +1368,31 @@ impl App {
                 let Some(d) = self.focus.note_drag.take() else {
                     return Cmd::none();
                 };
-                // Never moved: a click, which opens the note.
+                // Never moved: a click (folds a folder, or opens a note).
                 if d.lifted.is_none() {
+                    if d.is_folder {
+                        return self.handle_focus(FocusMsg::FoldFolder(d.path));
+                    }
                     if let Some(i) = self.focus.notes.iter().position(|n| n.path() == d.path) {
                         return self.handle_focus(FocusMsg::Note(i));
                     }
                     return Cmd::none();
                 }
                 if let Some(target) = d.over {
-                    return self.focus_move_note(&d.path, &target);
+                    return if d.is_folder {
+                        self.focus_move_folder(&d.path, &target)
+                    } else {
+                        self.focus_move_note(&d.path, &target)
+                    };
                 }
             }
             FocusMsg::UndoMove => {
                 if let Some(m) = self.focus.note_moved.take() {
-                    let cmd = self.focus_move_note(&m.path, &m.from);
+                    let cmd = if m.is_folder {
+                        self.focus_move_folder(&m.path, &m.from)
+                    } else {
+                        self.focus_move_note(&m.path, &m.from)
+                    };
                     // Undoing isn't a move to undo again.
                     self.focus.note_moved = None;
                     return cmd;
@@ -1337,10 +1407,14 @@ impl App {
                 f.context = None;
             }
             FocusMsg::NewNoteIn(folder) => {
+                self.focus_cancel_naming();
                 let f = &mut self.focus;
                 f.new_menu = false;
                 f.context = None;
                 f.adding_folder = false;
+                f.folder_parent.clear();
+                f.renaming_folder = None;
+                f.folder_rename_draft.clear();
                 let name = files::new_note_name(&f.notes);
                 unfold_folder_chain(&mut f.folded_folders, &folder);
                 if !folder.is_empty() {
@@ -1369,10 +1443,12 @@ impl App {
                 return iced::widget::operation::focus(LIST_NAME_FIELD);
             }
             FocusMsg::NewFolderIn(parent) => {
+                self.focus_cancel_naming();
                 let f = &mut self.focus;
                 f.new_menu = false;
                 f.context = None;
-                f.naming = false;
+                f.renaming_folder = None;
+                f.folder_rename_draft.clear();
                 if !parent.is_empty() {
                     unfold_folder_chain(&mut f.folded_folders, &parent);
                     f.folded_folders.remove(&parent);
@@ -1408,6 +1484,21 @@ impl App {
                 let cmd = self.focus_rename();
                 if self.focus.error.is_empty() {
                     self.focus.naming = false;
+                    let f = &mut self.focus;
+                    if let Some(n) = f.notes.get_mut(f.note) {
+                        // A brand-new note that the user explicitly named
+                        // stays on disk even before body text is typed.
+                        if !n.read_only && !f.dir.join(n.file()).exists() {
+                            match files::write(&f.dir, &n.file(), &n.text) {
+                                Ok(m) => {
+                                    n.modified = m;
+                                    record_disk_folder(&mut f.disk_folders, &n.folder);
+                                    f.saved_at = Some(Instant::now());
+                                }
+                                Err(e) => f.error = format!("Couldn't save {}: {e}", n.file()),
+                            }
+                        }
+                    }
                 }
                 return cmd;
             }
@@ -1428,11 +1519,22 @@ impl App {
             }
             FocusMsg::MoveNote(path, folder) => {
                 self.focus.context = None;
+                self.focus.renaming_folder = None;
+                self.focus.folder_rename_draft.clear();
                 return self.focus_move_note(&path, &folder);
             }
+            FocusMsg::MoveFolder(path, target) => {
+                self.focus.context = None;
+                self.focus.renaming_folder = None;
+                self.focus.folder_rename_draft.clear();
+                return self.focus_move_folder(&path, &target);
+            }
             FocusMsg::RenameNote(path) => {
+                self.focus_cancel_naming();
                 let f = &mut self.focus;
                 f.context = None;
+                f.renaming_folder = None;
+                f.folder_rename_draft.clear();
                 if let Some(i) = f.notes.iter().position(|n| n.path() == path) {
                     if f.notes[i].read_only {
                         f.error = read_only_note_error(&f.notes[i]);
@@ -1445,9 +1547,62 @@ impl App {
                     return iced::widget::operation::focus(LIST_NAME_FIELD);
                 }
             }
+            FocusMsg::RenameFolder(folder) => {
+                self.focus_cancel_naming();
+                let f = &mut self.focus;
+                f.new_menu = false;
+                f.context = None;
+                f.adding_folder = false;
+                f.folder_parent.clear();
+                f.error.clear();
+                if f.folder_list().iter().any(|existing| existing == &folder) {
+                    let leaf = folder.rsplit('/').next().unwrap_or(&folder).to_string();
+                    f.renaming_folder = Some(folder);
+                    f.folder_rename_draft = leaf;
+                    return iced::widget::operation::focus(LIST_FOLDER_NAME_FIELD);
+                }
+            }
+            FocusMsg::FolderRenameDraft(s) => {
+                self.focus.folder_rename_draft = s;
+                self.focus.error.clear();
+            }
+            FocusMsg::FolderRenameDone => {
+                let Some(old) = self.focus.renaming_folder.clone() else {
+                    return Cmd::none();
+                };
+                let leaf = self.focus.folder_rename_draft.trim().to_string();
+                if leaf.is_empty() {
+                    self.focus.error = "A folder needs a name.".into();
+                    return Cmd::none();
+                }
+                if leaf.contains('/') {
+                    self.focus.error =
+                        "Folder names can't have /. Drag or use Move to… to nest folders.".into();
+                    return Cmd::none();
+                }
+                let new = match old.rsplit_once('/') {
+                    Some((parent, _)) => format!("{parent}/{leaf}"),
+                    None => leaf,
+                };
+                if new == old {
+                    self.focus.renaming_folder = None;
+                    self.focus.folder_rename_draft.clear();
+                    self.focus.error.clear();
+                    return Cmd::none();
+                }
+                return self.focus_rename_folder(&old, &new, None);
+            }
+            FocusMsg::FolderRenameCancel => {
+                self.focus.renaming_folder = None;
+                self.focus.folder_rename_draft.clear();
+                self.focus.error.clear();
+            }
             FocusMsg::TrashNote(path) => {
+                self.focus_cancel_naming();
                 let f = &mut self.focus;
                 f.context = None;
+                f.renaming_folder = None;
+                f.folder_rename_draft.clear();
                 if let Some(i) = f.notes.iter().position(|n| n.path() == path) {
                     f.note = i;
                     // Its menu asked once already: no second press.
@@ -1457,6 +1612,8 @@ impl App {
             }
             FocusMsg::Note(i) => {
                 self.focus.context = None;
+                self.focus.renaming_folder = None;
+                self.focus.folder_rename_draft.clear();
                 let i = self.focus_leave_naming(i);
                 let f = &mut self.focus;
                 if i < f.notes.len() {
@@ -1478,12 +1635,14 @@ impl App {
             }
             FocusMsg::NewNote => return self.handle_focus(FocusMsg::NewNoteIn(String::new())),
             FocusMsg::Name(s) => {
+                self.focus.context = None;
                 self.focus.name_draft = s;
                 self.focus.error.clear();
             }
             FocusMsg::Rename => return self.focus_rename(),
             FocusMsg::FoldFolder(folder) => {
                 let f = &mut self.focus;
+                f.context = None;
                 if !f.folded_folders.remove(&folder) {
                     f.folded_folders.insert(folder.clone());
                 }
@@ -1492,6 +1651,7 @@ impl App {
             FocusMsg::Delete => self.focus_delete(),
             FocusMsg::Edit(a) => {
                 let f = &mut self.focus;
+                f.context = None;
                 let edit = a.is_edit();
                 if edit {
                     if let Some(n) = f.notes.get(f.note).filter(|n| n.read_only) {
@@ -1509,6 +1669,7 @@ impl App {
                 }
             }
             FocusMsg::Read(r) => {
+                self.focus.context = None;
                 let before = self.focus.mode();
                 self.focus.read = r;
                 self.focus.graph = false;
@@ -1518,6 +1679,7 @@ impl App {
                 }
             }
             FocusMsg::Graph(on) => {
+                self.focus.context = None;
                 let before = self.focus.mode();
                 self.focus.graph = on;
                 self.focus.graph_hover = None;
@@ -1536,10 +1698,13 @@ impl App {
                 }
             }
             FocusMsg::ToggleBacklinks => {
+                self.focus.context = None;
                 self.focus.backlinks_open = !self.focus.backlinks_open;
                 self.focus.backlinks_at = Instant::now();
             }
             FocusMsg::JumpHeading(i, heading) => {
+                self.focus.renaming_folder = None;
+                self.focus.folder_rename_draft.clear();
                 let i = self.focus_leave_naming(i);
                 let f = &mut self.focus;
                 if i < f.notes.len() {
@@ -1579,6 +1744,9 @@ impl App {
             FocusMsg::StartAddFolder(on) => {
                 self.focus.adding_folder = on;
                 self.focus.folder_draft.clear();
+                if !on {
+                    self.focus.folder_parent.clear();
+                }
                 self.focus.error.clear();
                 if on {
                     return iced::widget::operation::focus(FOLDER_FIELD);
@@ -1615,9 +1783,7 @@ impl App {
                     f.error = format!("Couldn't make the folder: {e}");
                     return Cmd::none();
                 }
-                if !f.disk_folders.contains(&folder) {
-                    f.disk_folders.push(folder.clone());
-                }
+                record_disk_folder(&mut f.disk_folders, &folder);
                 f.adding_folder = false;
                 f.folder_draft.clear();
                 f.folder_parent.clear();
@@ -1628,9 +1794,15 @@ impl App {
             FocusMsg::DeleteFolder(folder) => {
                 let f = &mut self.focus;
                 f.context = None;
+                if f.renaming_folder.as_deref() == Some(folder.as_str()) {
+                    f.renaming_folder = None;
+                    f.folder_rename_draft.clear();
+                }
                 match files::remove_folder(&f.dir, &folder) {
                     Ok(()) => {
                         f.disk_folders.retain(|d| *d != folder);
+                        f.folded_folders.remove(&folder);
+                        f.fold_at.remove(&folder);
                         f.error.clear();
                     }
                     Err(_) => {
@@ -1640,6 +1812,10 @@ impl App {
                 }
             }
             FocusMsg::OpenLink(name) => {
+                self.focus_cancel_naming();
+                self.focus.context = None;
+                self.focus.renaming_folder = None;
+                self.focus.folder_rename_draft.clear();
                 // `[[Ideas#Step 1|see]]` opens Ideas.
                 let name = files::link_target(&name).to_string();
                 // `[[Tasks]]` means the task list, never a note over Tasks.md.
@@ -1743,10 +1919,29 @@ fn unfold_folder_chain(folded: &mut std::collections::HashSet<String>, folder: &
     }
 }
 
+/// Records `folder` and every parent folder above it as present on disk so
+/// deleting a nested empty folder (or moving the last note out) doesn't hide
+/// a parent directory that still exists on disk.
+fn record_disk_folder(disk_folders: &mut Vec<String>, folder: &str) {
+    if folder.is_empty() {
+        return;
+    }
+    for ancestor in files::ancestor_folders(folder) {
+        if !disk_folders.iter().any(|d| d == ancestor) {
+            disk_folders.push(ancestor.to_string());
+        }
+    }
+    if !disk_folders.iter().any(|d| d == folder) {
+        disk_folders.push(folder.to_string());
+    }
+}
+
 /// The note name field, so New note can put the cursor in it.
 pub(in crate::app) const NAME_FIELD: &str = "focus-note-name";
 /// The name field of a note just made, in the notes list.
 pub(in crate::app) const LIST_NAME_FIELD: &str = "focus-list-note-name";
+/// The inline rename field of a folder in the notes list.
+pub(in crate::app) const LIST_FOLDER_NAME_FIELD: &str = "focus-list-folder-name";
 /// The inline "+ Folder" input in the Notes toolbar.
 pub(in crate::app) const FOLDER_FIELD: &str = "focus-folder-name";
 /// The note read-view scrollable, so heading jumps can scroll to a heading.
@@ -1817,6 +2012,7 @@ impl App {
         f.notes[i].name = new_name.clone();
         f.notes[i].folder = folder.clone();
         f.notes[i].modified = files::modified(&f.dir, &f.notes[i].file());
+        record_disk_folder(&mut f.disk_folders, &folder);
         unfold_folder_chain(&mut f.folded_folders, &folder);
         let bare_target = if other_has_new_name {
             &new_path
@@ -1855,6 +2051,7 @@ impl App {
     /// links to it working, and offers Undo. A note with that name already
     /// there: nothing moves, and the folder shakes.
     pub(in crate::app) fn focus_move_note(&mut self, path: &str, folder: &str) -> Cmd<Msg> {
+        self.focus_cancel_naming();
         let f = &mut self.focus;
         let Some(i) = f.notes.iter().position(|n| n.path() == path) else {
             return Cmd::none();
@@ -1886,6 +2083,7 @@ impl App {
             let now_path = f.notes.get(f.note).map(Note::path).unwrap_or_default();
             f.note_moved = Some(NoteMoved {
                 name,
+                is_folder: false,
                 path: now_path,
                 from,
                 to: folder.to_string(),
@@ -1898,15 +2096,154 @@ impl App {
         cmd
     }
 
-    /// While a note is carried over a folded folder for a moment, open it.
+    /// Moves folder `old` into `target` (`""`: the top level), keeping links
+    /// and subfolder structure intact, and offers Undo. A folder with that name
+    /// already there: nothing moves, and the target folder shakes.
+    pub(in crate::app) fn focus_move_folder(&mut self, old: &str, target: &str) -> Cmd<Msg> {
+        self.focus_cancel_naming();
+        let old_parent = old.rsplit_once('/').map_or("", |(p, _)| p).to_string();
+        if old_parent == target {
+            return Cmd::none();
+        }
+        if !target.is_empty() && files::folder_in_folder(target, old) {
+            self.focus.error = "Can't move a folder into itself.".into();
+            self.focus.refused = Some((target.to_string(), Instant::now()));
+            return Cmd::none();
+        }
+        let leaf = old.rsplit('/').next().unwrap_or(old).to_string();
+        let new = if target.is_empty() {
+            leaf.clone()
+        } else {
+            format!("{target}/{leaf}")
+        };
+        let cmd = self.focus_rename_folder(old, &new, Some(target));
+        let f = &mut self.focus;
+        if f.error.is_empty() {
+            f.note_moved = Some(NoteMoved {
+                name: leaf,
+                is_folder: true,
+                path: new,
+                from: old_parent,
+                to: target.to_string(),
+                at: Instant::now(),
+            });
+            if !target.is_empty() {
+                f.fold_at.insert(target.to_string(), Instant::now());
+            }
+        }
+        cmd
+    }
+
+    /// Renames or moves folder `old` to `new` on disk, updating every note and
+    /// subfolder beneath it, explicit `[[old/...]]` links, and fold state.
+    fn focus_rename_folder(
+        &mut self,
+        old: &str,
+        new: &str,
+        shake_target: Option<&str>,
+    ) -> Cmd<Msg> {
+        let existing = self.focus.folder_list();
+        if let Some(why) = files::folder_move_problem(old, new, &existing, &self.focus.dir) {
+            self.focus.error = match shake_target {
+                Some(_) => {
+                    let leaf = old.rsplit('/').next().unwrap_or(old);
+                    format!("Can't move {leaf} there: {}", why.to_lowercase())
+                }
+                None => why.into(),
+            };
+            if let Some(target) = shake_target {
+                self.focus.refused = Some((target.to_string(), Instant::now()));
+            }
+            return Cmd::none();
+        }
+        self.focus_save_notes();
+        let f = &mut self.focus;
+        if let Err(e) = files::rename_folder(&f.dir, old, new) {
+            f.error = format!("Couldn't rename the folder: {e}");
+            if let Some(target) = shake_target {
+                f.refused = Some((target.to_string(), Instant::now()));
+            }
+            return Cmd::none();
+        }
+        // Rebase every note inside `old` (and its subfolders).
+        for n in f.notes.iter_mut() {
+            if let Some(rebased) = files::rebase_folder_path(&n.folder, old, new) {
+                n.folder = rebased;
+                n.modified = files::modified(&f.dir, &n.file());
+            }
+        }
+        // Rewrite explicit `[[old/...]]` links across every writable note.
+        let mut links_changed = false;
+        for (idx, n) in f.notes.iter_mut().enumerate() {
+            if n.read_only {
+                continue;
+            }
+            let updated = files::rename_folder_links(&n.text, old, new);
+            if updated != n.text {
+                n.text = updated;
+                links_changed = true;
+                if idx == f.note {
+                    f.editor = text_editor::Content::with_text(&n.text);
+                }
+            }
+        }
+        if let Some(open) = f.notes.get(f.note) {
+            f.name_draft = open.path();
+        }
+        // Update tracked on-disk folders, keeping any untouched parents.
+        for d in f.disk_folders.iter_mut() {
+            if let Some(rebased) = files::rebase_folder_path(d, old, new) {
+                *d = rebased;
+            }
+        }
+        record_disk_folder(&mut f.disk_folders, new);
+        f.disk_folders.sort();
+        f.disk_folders.dedup();
+        // Preserve fold state across the rename/move and reveal the destination.
+        f.folded_folders = f
+            .folded_folders
+            .drain()
+            .map(|k| files::rebase_folder_path(&k, old, new).unwrap_or(k))
+            .collect();
+        f.fold_at = f
+            .fold_at
+            .drain()
+            .map(|(k, v)| (files::rebase_folder_path(&k, old, new).unwrap_or(k), v))
+            .collect();
+        if let Some((parent, _)) = new.rsplit_once('/') {
+            unfold_folder_chain(&mut f.folded_folders, parent);
+        }
+        if let Some(h) = f.hover_folder.as_deref() {
+            if let Some(rebased) = files::rebase_folder_path(h, old, new) {
+                f.hover_folder = Some(rebased);
+            }
+        }
+        f.renaming_folder = None;
+        f.folder_rename_draft.clear();
+        f.error.clear();
+        if links_changed {
+            self.focus_save_notes();
+        } else {
+            self.focus.saved_at = Some(Instant::now());
+        }
+        Cmd::none()
+    }
+
+    /// While a note or folder is carried over a folded folder for a moment, open it.
     pub(in crate::app) fn focus_open_held_folder(&mut self) {
         let f = &mut self.focus;
         let Some(folder) = f
             .note_drag
             .as_ref()
             .filter(|d| d.lifted.is_some() && d.over_at.elapsed() >= NoteDrag::OPEN_AFTER)
-            .and_then(|d| d.over.clone())
-            .filter(|o| !o.is_empty())
+            .and_then(|d| {
+                let over = d.over.as_deref()?;
+                if over.is_empty() || (d.is_folder && files::folder_in_folder(over, &d.path)) {
+                    None
+                } else {
+                    Some(over.to_string())
+                }
+            })
         else {
             return;
         };
@@ -1967,6 +2304,7 @@ impl App {
             return;
         }
         f.delete_armed = None;
+        f.naming = false;
         let path = f.notes[i].path();
         if let Err(e) = files::trash(&f.dir, &path) {
             f.error = format!("Couldn't delete the note: {e}");

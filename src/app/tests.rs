@@ -3872,3 +3872,268 @@ fn notes_move_into_folders_by_drag_menu_and_undo() {
     assert!(!app.focus.folder_list().contains(&"Empty".to_string()));
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn notes_palette_menus_empty_folders_and_naming_edge_cases() {
+    use crate::app::{
+        focus::NoteTarget,
+        update::{
+            focus::FocusMsg,
+            palette::{Command, PaletteHit},
+        },
+    };
+    let (mut app, home) = home_app("notes-polish");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    let long_ago = Instant::now() - Duration::from_secs(2);
+
+    // Closing Ctrl+P keeps its hits for the fade-out copy instead of flashing empty.
+    let _ = app.update(Msg::PaletteOpen);
+    let _ = app.update(Msg::PaletteQuery("graph".into()));
+    let _ = app.update(Msg::Close);
+    assert!(app.palette.is_none());
+    let closing = &app.palette_closing.as_ref().unwrap().0;
+    assert!(app
+        .palette_hits_for(closing)
+        .contains(&PaletteHit::Command(Command::Graph)));
+    let _ = app.view();
+
+    // Esc on a right-click menu closes it without flashing the New menu open.
+    app.focus.new_menu = false;
+    app.focus.new_menu_at = long_ago;
+    let _ = app.update(Msg::Flow(FocusMsg::NewFolderIn(String::new())));
+    let _ = app.update(Msg::Flow(FocusMsg::FolderDraft("A/B".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::CreateFolder));
+    assert!(dir.join("A/B").is_dir());
+
+    let _ = app.update(Msg::Flow(FocusMsg::Context(Some(NoteTarget::Folder(
+        "A".into(),
+    )))));
+    let _ = app.update(Msg::Close);
+    assert!(app.focus.context.is_none());
+    assert!(!app.focus.new_menu);
+    assert_eq!(app.focus.new_menu_at, long_ago);
+
+    // Folding from a folder's right-click menu closes the menu.
+    let _ = app.update(Msg::Flow(FocusMsg::Context(Some(NoteTarget::Folder(
+        "A".into(),
+    )))));
+    let _ = app.update(Msg::Flow(FocusMsg::FoldFolder("A".into())));
+    assert!(app.focus.context.is_none());
+    let _ = app.update(Msg::Flow(FocusMsg::FoldFolder("A".into())));
+
+    // Esc closes the inline New folder input and clears its parent.
+    let _ = app.update(Msg::Flow(FocusMsg::NewFolderIn("A".into())));
+    assert!(app.focus.adding_folder && app.focus.folder_parent == "A");
+    let _ = app.update(Msg::Close);
+    assert!(!app.focus.adding_folder && app.focus.folder_parent.is_empty());
+
+    // Deleting a nested empty folder (A/B) keeps its empty parent (A) visible.
+    let _ = app.update(Msg::Flow(FocusMsg::DeleteFolder("A/B".into())));
+    assert!(!dir.join("A/B").exists() && dir.join("A").is_dir());
+    assert!(app.focus.folder_list().contains(&"A".to_string()));
+
+    // Fold all folders is offered in Ctrl+P even when only empty folders exist.
+    let _ = app.update(Msg::PaletteOpen);
+    let _ = app.update(Msg::PaletteQuery("fold all".into()));
+    assert!(app
+        .palette_hits()
+        .contains(&PaletteHit::Command(Command::FoldAll)));
+    let _ = app.update(Msg::PaletteSubmit);
+    assert!(app.focus.folded_folders.contains("A"));
+    assert!(app.focus.fold_at.contains_key("A"));
+
+    // External empty folder creation refreshes via focus_tick without a note edit.
+    std::fs::create_dir_all(dir.join("ExternalEmpty")).unwrap();
+    app.focus.tasks_dirty = None;
+    app.focus.notes_dirty = None;
+    app.ticks = 3;
+    let _ = app.focus_tick();
+    assert!(app
+        .focus
+        .folder_list()
+        .contains(&"ExternalEmpty".to_string()));
+
+    // Confirming an inline note name persists it to disk even when empty.
+    let _ = app.update(Msg::Flow(FocusMsg::NewNoteIn("A".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::NamingDraft("EmptyNamed".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::NamingDone));
+    assert!(dir.join("A/EmptyNamed.md").is_file());
+    app.focus_load();
+    assert!(app.focus.notes.iter().any(|n| n.path() == "A/EmptyNamed"));
+
+    // Starting another action mid-naming cleans up the abandoned unsaved note.
+    let count_before = app.focus.notes.len();
+    let _ = app.update(Msg::Flow(FocusMsg::NewNoteIn(String::new())));
+    assert_eq!(app.focus.notes.len(), count_before + 1);
+    let _ = app.update(Msg::Flow(FocusMsg::NewFolderIn(String::new())));
+    assert_eq!(app.focus.notes.len(), count_before);
+    assert!(!app.focus.naming);
+    let _ = app.update(Msg::Close);
+
+    // Moving a note into a brand-new folder via top rename tracks that folder on disk.
+    let i = app
+        .focus
+        .notes
+        .iter()
+        .position(|n| n.path() == "A/EmptyNamed")
+        .unwrap();
+    let _ = app.update(Msg::Flow(FocusMsg::Note(i)));
+    let _ = app.update(Msg::Flow(FocusMsg::Name("MovedDir/EmptyNamed".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::Rename));
+    let _ = app.update(Msg::Flow(FocusMsg::MoveNote(
+        "MovedDir/EmptyNamed".into(),
+        String::new(),
+    )));
+    assert!(app.focus.folder_list().contains(&"MovedDir".to_string()));
+    let _ = app.view();
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn folders_can_be_dragged_renamed_moved_and_undone() {
+    use crate::app::{focus::NoteTarget, update::focus::FocusMsg};
+    let (mut app, home) = home_app("folder-drag-rename");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    let long_ago = Instant::now() - Duration::from_secs(2);
+
+    let make_folder = |app: &mut App, path: &str| {
+        let _ = app.update(Msg::Flow(FocusMsg::NewFolderIn(String::new())));
+        let _ = app.update(Msg::Flow(FocusMsg::FolderDraft(path.into())));
+        let _ = app.update(Msg::Flow(FocusMsg::CreateFolder));
+    };
+    let make_note = |app: &mut App, folder: &str, name: &str, text: &str| {
+        let _ = app.update(Msg::Flow(FocusMsg::NewNoteIn(folder.into())));
+        let _ = app.update(Msg::Flow(FocusMsg::NamingDraft(name.into())));
+        let _ = app.update(Msg::Flow(FocusMsg::NamingDone));
+        let _ = app.update(Msg::Flow(FocusMsg::Edit(
+            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
+                std::sync::Arc::new(text.into()),
+            )),
+        )));
+        app.focus.notes_dirty = Some(Instant::now() - Duration::from_secs(1));
+        let _ = app.focus_tick();
+    };
+
+    make_folder(&mut app, "School/C");
+    make_folder(&mut app, "Archive");
+    make_note(&mut app, "School/C", "Pipes", "# Pipes");
+    make_note(
+        &mut app,
+        "",
+        "Index",
+        "see [[School/C/Pipes]] and [[Pipes]]",
+    );
+    assert!(dir.join("School/C/Pipes.md").is_file());
+
+    // Pressing and releasing a folder without dragging folds and unfolds it.
+    let _ = app.update(Msg::Flow(FocusMsg::FolderPress("School".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteMove(iced::Point::new(10., 10.))));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteRelease));
+    assert!(app.focus.folded_folders.contains("School"));
+    let _ = app.update(Msg::Flow(FocusMsg::FolderPress("School".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteRelease));
+    assert!(!app.focus.folded_folders.contains("School"));
+
+    // Dragging School onto folded Archive: held over Archive opens it; dropping
+    // moves School (with School/C/Pipes), rewrites links, and offers Undo.
+    app.focus.folded_folders.insert("Archive".into());
+    let pipes_idx = app
+        .focus
+        .notes
+        .iter()
+        .position(|n| n.path() == "School/C/Pipes")
+        .unwrap();
+    let _ = app.update(Msg::Flow(FocusMsg::Note(pipes_idx)));
+    let _ = app.update(Msg::Flow(FocusMsg::FolderPress("School".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteMove(iced::Point::new(10., 10.))));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteMove(iced::Point::new(20., 50.))));
+    assert!(app.focus.note_drag.as_ref().unwrap().lifted.is_some());
+    // Hovering over itself or its own subfolder is ignored.
+    let _ = app.update(Msg::Flow(FocusMsg::NoteOver(Some("School/C".into()))));
+    assert!(app.focus.note_drag.as_ref().unwrap().over.is_none());
+    let _ = app.update(Msg::Flow(FocusMsg::NoteOver(Some("Archive".into()))));
+    app.focus.note_drag.as_mut().unwrap().over_at = long_ago;
+    let _ = app.update(Msg::Frame);
+    assert!(!app.focus.folded_folders.contains("Archive"));
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::NoteRelease));
+
+    assert!(dir.join("Archive/School/C/Pipes.md").is_file());
+    assert!(!dir.join("School").exists());
+    assert_eq!(app.focus.name_draft, "Archive/School/C/Pipes");
+    let index = app.focus.notes.iter().find(|n| n.name == "Index").unwrap();
+    assert_eq!(index.text, "see [[Archive/School/C/Pipes]] and [[Pipes]]");
+    assert_eq!(
+        app.focus
+            .note_moved
+            .as_ref()
+            .map(|m| (m.is_folder, m.path.as_str())),
+        Some((true, "Archive/School"))
+    );
+    let _ = app.view();
+
+    // Undo puts School and all links right back.
+    let _ = app.update(Msg::Flow(FocusMsg::UndoMove));
+    assert!(dir.join("School/C/Pipes.md").is_file());
+    assert!(!dir.join("Archive/School").exists());
+    assert!(app.focus.note_moved.is_none());
+    let index = app.focus.notes.iter().find(|n| n.name == "Index").unwrap();
+    assert_eq!(index.text, "see [[School/C/Pipes]] and [[Pipes]]");
+
+    // Dragging nested School/C to the top level promotes it to C.
+    let _ = app.update(Msg::Flow(FocusMsg::FolderPress("School/C".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteMove(iced::Point::new(10., 10.))));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteMove(iced::Point::new(20., 50.))));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteOver(Some(String::new()))));
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::NoteRelease));
+    assert!(dir.join("C/Pipes.md").is_file() && dir.join("School").is_dir());
+    assert!(app.focus.folder_list().contains(&"School".to_string()));
+    assert!(app.focus.folder_list().contains(&"C".to_string()));
+
+    // Moving onto a folder that already has a same-named child shakes and refuses.
+    make_folder(&mut app, "Archive/C");
+    let _ = app.update(Msg::Flow(FocusMsg::MoveFolder(
+        "C".into(),
+        "Archive".into(),
+    )));
+    assert!(dir.join("C/Pipes.md").is_file());
+    assert_eq!(app.focus.refused.as_ref().unwrap().0, "Archive");
+    assert!(!app.focus.error.is_empty());
+
+    // Right-click folder menu expands Move to… and supports inline Rename + Esc cancel.
+    let _ = app.update(Msg::Flow(FocusMsg::Context(Some(NoteTarget::Folder(
+        "C".into(),
+    )))));
+    let _ = app.update(Msg::Flow(FocusMsg::ContextMoveList));
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::RenameFolder("C".into())));
+    assert_eq!(app.focus.renaming_folder.as_deref(), Some("C"));
+    let _ = app.view();
+    // Slashes are refused in inline rename.
+    let _ = app.update(Msg::Flow(FocusMsg::FolderRenameDraft("Bad/Name".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::FolderRenameDone));
+    assert!(!app.focus.error.is_empty());
+    assert_eq!(app.focus.renaming_folder.as_deref(), Some("C"));
+    // Valid rename updates disk, notes, fold state, and explicit links.
+    app.focus.folded_folders.insert("C".into());
+    let _ = app.update(Msg::Flow(FocusMsg::FolderRenameDraft("Systems".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::FolderRenameDone));
+    assert!(app.focus.renaming_folder.is_none());
+    assert!(dir.join("Systems/Pipes.md").is_file() && !dir.join("C").exists());
+    assert!(app.focus.folded_folders.contains("Systems"));
+    let index = app.focus.notes.iter().find(|n| n.name == "Index").unwrap();
+    assert_eq!(index.text, "see [[Systems/Pipes]] and [[Pipes]]");
+
+    // Esc cancels inline folder rename without touching disk.
+    let _ = app.update(Msg::Flow(FocusMsg::RenameFolder("Systems".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::FolderRenameDraft("Other".into())));
+    let _ = app.update(Msg::Close);
+    assert!(app.focus.renaming_folder.is_none());
+    assert!(dir.join("Systems/Pipes.md").is_file());
+
+    std::fs::remove_dir_all(home).unwrap();
+}

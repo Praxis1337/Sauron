@@ -188,6 +188,12 @@ impl App {
                     }
                     self.focus.part = super::focus::Part::Tasks;
                 }
+                if t != Tab::Notes {
+                    self.focus.context = None;
+                    self.focus.new_menu = false;
+                    self.focus.renaming_folder = None;
+                    self.focus.folder_rename_draft.clear();
+                }
                 if t == Tab::Notes {
                     if !self.focus.loaded {
                         self.focus_load();
@@ -257,9 +263,17 @@ impl App {
             // stops naming a new note.
             Msg::Close if self.focus.note_drag.is_some() => self.focus.note_drag = None,
             Msg::Close if self.focus.new_menu || self.focus.context.is_some() => {
-                self.focus.new_menu = false;
-                self.focus.new_menu_at = Instant::now();
+                if self.focus.new_menu {
+                    self.focus.new_menu = false;
+                    self.focus.new_menu_at = Instant::now();
+                }
                 self.focus.context = None;
+            }
+            Msg::Close if self.modal.is_none() && self.focus.adding_folder => {
+                return self.update(Msg::Flow(focus::FocusMsg::StartAddFolder(false)));
+            }
+            Msg::Close if self.modal.is_none() && self.focus.renaming_folder.is_some() => {
+                return self.update(Msg::Flow(focus::FocusMsg::FolderRenameCancel));
             }
             Msg::Close if self.modal.is_none() && self.focus.naming => {
                 return self.update(Msg::Flow(focus::FocusMsg::NamingCancel));
