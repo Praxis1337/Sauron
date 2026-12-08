@@ -74,7 +74,39 @@ fn is_motd_command(command: &str) -> bool {
             .all(|a| a.starts_with("--") && !a.contains(['/', ';', '|', '&', '`', '$']))
     };
 
-    let argv: Vec<&str> = command.split_ascii_whitespace().collect();
+    let mut argv: Vec<&str> = command.split_ascii_whitespace().collect();
+    // pam_motd at each SSH login runs
+    // `sh -c "/usr/bin/env -i PATH=… run-parts --lsbsysinit /etc/update-motd.d > /run/motd.dynamic.new"`:
+    // unwrap the shell, the clean environment and the redirect to its file,
+    // and check what's left like any other command.
+    if let [shell, "-c", rest @ ..] = argv.as_slice() {
+        if SHELLS.contains(shell) {
+            argv = rest.to_vec();
+        } else {
+            return false;
+        }
+        match argv.as_slice() {
+            [rest @ .., ">", "/run/motd.dynamic.new"] => argv = rest.to_vec(),
+            _ => return false,
+        }
+    }
+    if let ["/usr/bin/env" | "env", "-i", path, rest @ ..] = argv.as_slice() {
+        const SYSTEM: &[&str] = &[
+            "/usr/local/sbin",
+            "/usr/local/bin",
+            "/usr/sbin",
+            "/usr/bin",
+            "/sbin",
+            "/bin",
+        ];
+        let clean = path
+            .strip_prefix("PATH=")
+            .is_some_and(|dirs| dirs.split(':').all(|d| SYSTEM.contains(&d)));
+        if !clean {
+            return false;
+        }
+        argv = rest.to_vec();
+    }
     match argv.as_slice() {
         [run_parts, rest @ .., dir]
             if matches!(
@@ -607,5 +639,18 @@ mod motd_tests {
             "/bin/sh /etc/update-motd.d/00-header ; id"
         ));
         assert!(!is_motd_command("nc -e /bin/sh landscape-sysinfo"));
+        // What pam_motd runs at each SSH login.
+        assert!(is_motd_command(
+            "sh -c /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin run-parts --lsbsysinit /etc/update-motd.d > /run/motd.dynamic.new"
+        ));
+        assert!(!is_motd_command(
+            "sh -c /usr/bin/env -i PATH=/tmp run-parts --lsbsysinit /etc/update-motd.d > /run/motd.dynamic.new"
+        ));
+        assert!(!is_motd_command(
+            "sh -c /usr/bin/env -i PATH=/usr/bin run-parts --lsbsysinit /etc/update-motd.d > /tmp/x"
+        ));
+        assert!(!is_motd_command(
+            "sh -c id ; run-parts --lsbsysinit /etc/update-motd.d > /run/motd.dynamic.new"
+        ));
     }
 }
