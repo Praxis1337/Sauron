@@ -72,7 +72,13 @@ pub const PAGES: &[Page] = &[
         tab: Tab::Focus,
         name: "Focus",
         section: Some(Section::Today),
-        keywords: &["timer", "pomodoro", "sprint", "flow", "tasks", "notes"],
+        keywords: &["timer", "pomodoro", "sprint", "flow", "tasks"],
+    },
+    Page {
+        tab: Tab::Notes,
+        name: "Notes",
+        section: Some(Section::Today),
+        keywords: &["markdown", "obsidian", "write", "graph", "folders"],
     },
     Page {
         tab: Tab::Monitor,
@@ -240,6 +246,7 @@ fn tab_id(tab: Tab) -> &'static str {
         Tab::Share => "share",
         Tab::Eyes => "eyes",
         Tab::Focus => "focus",
+        Tab::Notes => "notes",
         Tab::Settings => "settings",
     }
 }
@@ -304,6 +311,7 @@ mod tests {
             Tab::Share,
             Tab::Eyes,
             Tab::Focus,
+            Tab::Notes,
             Tab::Settings,
         ] {
             assert_eq!(PAGES.iter().filter(|p| p.tab == tab).count(), 1);
@@ -338,7 +346,10 @@ mod tests {
             section_pages(Section::Protect, &[Tab::Vault]),
             vec![Tab::Monitor]
         );
-        assert!(section_pages(Section::Today, &DEFAULT_PINS).is_empty());
+        assert_eq!(
+            section_pages(Section::Today, &DEFAULT_PINS),
+            vec![Tab::Notes]
+        );
     }
 
     #[test]
@@ -357,6 +368,7 @@ mod tests {
             vec![
                 Tab::Home,
                 Tab::LogTime,
+                Tab::Notes,
                 Tab::Focus,
                 Tab::Monitor,
                 Tab::Vault
@@ -369,6 +381,7 @@ mod tests {
                 Tab::Home,
                 Tab::LogTime,
                 Tab::Focus,
+                Tab::Notes,
                 Tab::Monitor,
                 Tab::Vault,
                 Tab::Share,
@@ -381,6 +394,7 @@ mod tests {
             vec![
                 Tab::Home,
                 Tab::LogTime,
+                Tab::Notes,
                 Tab::Focus,
                 Tab::Monitor,
                 Tab::Vault,

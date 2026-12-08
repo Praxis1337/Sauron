@@ -6,7 +6,10 @@
 //! waiting to be saved.
 
 use crate::app::{
-    focus::{Mode, Pane, Part, TaskDraft, TaskDrag, TimerEvent, ROUNDS, SPRINT_PRESETS},
+    focus::{
+        Mode, NoteDrag, NoteMoved, NoteTarget, Pane, Part, TaskDraft, TaskDrag, TimerEvent, ROUNDS,
+        SPRINT_PRESETS,
+    },
     notify, App, Msg,
 };
 use iced::{widget::text_editor, Task as Cmd};
@@ -16,7 +19,8 @@ use std::time::{Duration, Instant};
 /// What the Focus page asks for.
 #[derive(Debug, Clone)]
 pub enum FocusMsg {
-    /// The page: Tasks or Notes.
+    /// The page: Tasks or Notes (maps to `Tab::Focus` / `Tab::Notes`).
+    #[cfg_attr(not(test), allow(dead_code))]
     Part(Part),
     /// The inspector's tab.
     Pane(Pane),
@@ -109,6 +113,57 @@ pub enum FocusMsg {
     Delete,
     /// Open a note by name (a `[[link]]` in the read view).
     OpenLink(String),
+    /// Fold or unfold a folder in the notes list.
+    FoldFolder(String),
+    /// Show the graph in place of the note, or the note again.
+    Graph(bool),
+    /// Switch the graph between all notes (`false`) and local neighborhood (`true`).
+    GraphLocal(bool),
+    /// Hover a node in the graph canvas.
+    GraphHover(Option<usize>),
+    /// Show or hide the clickable backlinks panel.
+    ToggleBacklinks,
+    /// Open a note in Read view and jump to a heading inside it.
+    JumpHeading(usize, String),
+    /// Inline "+ Folder" prompt in Notes: creates a folder (or moves the open note into it).
+    StartAddFolder(bool),
+    FolderDraft(String),
+    CreateFolder,
+    /// A note pressed in the list: a click opens it, moving carries it.
+    NotePress(usize),
+    NoteMove(iced::Point),
+    /// The carried note over a folder, or the top level (`""`); `None`:
+    /// over nothing it can land on.
+    NoteOver(Option<String>),
+    /// The button let go: drop the note (or open it, if it never moved).
+    NoteRelease,
+    /// Put the last moved note back.
+    UndoMove,
+    /// Open or close the New menu.
+    NewMenu(bool),
+    /// A new note in this folder (`""`: the top level), named in the list.
+    NewNoteIn(String),
+    /// A new folder inside this one (`""`: at the top level), named in the list.
+    NewFolderIn(String),
+    /// The pointer over a folder row, which then shows its +.
+    HoverFolder(Option<String>),
+    /// The name typed for a note just made, kept with Enter.
+    NamingDraft(String),
+    NamingDone,
+    /// Esc while naming: an empty new note goes away again.
+    NamingCancel,
+    /// Open (or close, with `None`) a right-click menu.
+    Context(Option<NoteTarget>),
+    /// Show the folders a note can move to, in its menu.
+    ContextMoveList,
+    /// Move a note (by path) into a folder (`""`: the top level).
+    MoveNote(String, String),
+    /// Rename a note (by path) right in the list.
+    RenameNote(String),
+    /// Send a note (by path) to the trash.
+    TrashNote(String),
+    /// Remove an empty folder.
+    DeleteFolder(String),
 }
 
 /// Plain-word desktop notification for a timer phase transition.
@@ -177,6 +232,10 @@ impl App {
         let f = &mut self.focus;
         f.dir = dir.clone();
         f.loaded = true;
+        // The folder is a vault of its own: it opens in Obsidian as it is.
+        if let Err(e) = files::ensure_vault(&dir) {
+            f.error = format!("Couldn't set up {}: {e}", dir.display());
+        }
         let text = std::fs::read_to_string(dir.join(files::TASKS_FILE)).unwrap_or_default();
         let doc = files::parse_tasks_doc(&text);
         f.tasks = doc.tasks;
@@ -189,6 +248,7 @@ impl App {
         }
         f.next_id = f.tasks.len() as u64;
         f.tasks_seen = files::modified(&dir, files::TASKS_FILE);
+        f.disk_folders = files::load_folders(&dir);
         match files::load_notes(&dir) {
             Ok(notes) => f.notes = notes,
             Err(e) => {
@@ -361,18 +421,12 @@ impl App {
             let notes_changed =
                 f.notes.iter().any(|n| {
                     n.modified.is_some() && files::modified(&f.dir, &n.file()) != n.modified
-                }) || std::fs::read_dir(&f.dir)
-                    .map(|d| {
-                        d.filter_map(Result::ok)
-                            .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
-                            .count()
-                    })
-                    .unwrap_or(0)
+                }) || files::count_md(&f.dir)
                     != f.notes.iter().filter(|n| n.modified.is_some()).count()
                         + usize::from(f.tasks_seen.is_some());
             if tasks_changed || notes_changed {
-                // Keep what's open, by name.
-                let open = f.notes.get(f.note).map(|n| n.name.clone());
+                // Keep what's open, by where it is.
+                let open = f.notes.get(f.note).map(Note::path);
                 let mut ids: Vec<(String, u64)> =
                     f.tasks.iter().map(|t| (t.title.clone(), t.id)).collect();
                 let attached = f.attached_task().map(|t| t.title.clone());
@@ -408,9 +462,10 @@ impl App {
                         .find(|t| t.title == title)
                         .map(TaskDraft::from_task);
                 }
-                if let Some(i) = open.and_then(|n| f.notes.iter().position(|x| x.name == n)) {
+                if let Some(i) = open.and_then(|n| f.notes.iter().position(|x| x.path() == n)) {
                     f.note = i;
                     f.editor = text_editor::Content::with_text(&f.notes[i].text);
+                    f.name_draft = f.notes[i].path();
                 }
             }
         }
@@ -429,6 +484,20 @@ impl App {
                 .any(|t| t.elapsed() < Duration::from_millis(400))
             || f.saved_at
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(1200))
+            || (self.tab == sauron::cli::Tab::Notes && f.notes_animating())
+            || (self.tab == sauron::cli::Tab::Notes && f.graph && self.graph_animating())
+    }
+
+    /// The graph's nodes gliding to a new layout, or a hover fading. Also
+    /// brings the layout up to date, so a change starts gliding at once.
+    fn graph_animating(&self) -> bool {
+        let f = &self.focus;
+        let active = f.notes.get(f.note).map(|_| f.note);
+        let gliding = f
+            .graph_cache
+            .borrow_mut()
+            .refresh(&f.notes, active, f.graph_local);
+        gliding || f.graph_hover_at.elapsed().as_secs_f32() < crate::app::focus_graph::HOVER_SECS
     }
 
     /// Puts a carried task in `section`, just before the card `before` (at
@@ -494,6 +563,10 @@ impl App {
                     f.list = None;
                     f.clear_done_armed = None;
                 }
+                self.tab = match p {
+                    Part::Tasks => sauron::cli::Tab::Focus,
+                    Part::Notes => sauron::cli::Tab::Notes,
+                };
             }
             FocusMsg::Pane(p) => self.focus_pane(p),
             FocusMsg::Inspector(open) => {
@@ -1199,13 +1272,203 @@ impl App {
                 }
                 f.notes_dirty = Some(Instant::now());
             }
+            FocusMsg::NotePress(i) => {
+                let Some(path) = self.focus.notes.get(i).map(Note::path) else {
+                    return Cmd::none();
+                };
+                let f = &mut self.focus;
+                f.context = None;
+                f.note_drag = Some(NoteDrag {
+                    path,
+                    start: None,
+                    at: iced::Point::ORIGIN,
+                    lifted: None,
+                    over: None,
+                    over_at: Instant::now(),
+                });
+            }
+            FocusMsg::NoteMove(p) => {
+                if let Some(d) = self.focus.note_drag.as_mut() {
+                    let start = *d.start.get_or_insert(p);
+                    d.at = p;
+                    if d.lifted.is_none() && start.distance(p) > NoteDrag::LIFT {
+                        d.lifted = Some(Instant::now());
+                    }
+                }
+                self.focus_open_held_folder();
+            }
+            FocusMsg::NoteOver(target) => {
+                if let Some(d) = self.focus.note_drag.as_mut().filter(|d| d.lifted.is_some()) {
+                    if d.over != target {
+                        d.over = target;
+                        d.over_at = Instant::now();
+                    }
+                }
+            }
+            FocusMsg::NoteRelease => {
+                let Some(d) = self.focus.note_drag.take() else {
+                    return Cmd::none();
+                };
+                // Never moved: a click, which opens the note.
+                if d.lifted.is_none() {
+                    if let Some(i) = self.focus.notes.iter().position(|n| n.path() == d.path) {
+                        return self.handle_focus(FocusMsg::Note(i));
+                    }
+                    return Cmd::none();
+                }
+                if let Some(target) = d.over {
+                    return self.focus_move_note(&d.path, &target);
+                }
+            }
+            FocusMsg::UndoMove => {
+                if let Some(m) = self.focus.note_moved.take() {
+                    let cmd = self.focus_move_note(&m.path, &m.from);
+                    // Undoing isn't a move to undo again.
+                    self.focus.note_moved = None;
+                    return cmd;
+                }
+            }
+            FocusMsg::NewMenu(open) => {
+                let f = &mut self.focus;
+                if f.new_menu != open {
+                    f.new_menu = open;
+                    f.new_menu_at = Instant::now();
+                }
+                f.context = None;
+            }
+            FocusMsg::NewNoteIn(folder) => {
+                let f = &mut self.focus;
+                f.new_menu = false;
+                f.context = None;
+                f.adding_folder = false;
+                let name = files::new_note_name(&f.notes);
+                unfold_folder_chain(&mut f.folded_folders, &folder);
+                if !folder.is_empty() {
+                    f.folded_folders.remove(&folder);
+                }
+                // Newest first: it goes on top of its folder.
+                f.notes.insert(
+                    0,
+                    Note {
+                        name: name.clone(),
+                        folder,
+                        text: String::new(),
+                        ..Note::default()
+                    },
+                );
+                f.note = 0;
+                f.read = false;
+                f.editor = text_editor::Content::new();
+                f.graph = false;
+                f.name_draft = f.notes[0].path();
+                f.delete_armed = None;
+                f.notes_dirty = Some(Instant::now());
+                // Named right where it will live, in the list.
+                f.naming = true;
+                f.naming_draft = name;
+                return iced::widget::operation::focus(LIST_NAME_FIELD);
+            }
+            FocusMsg::NewFolderIn(parent) => {
+                let f = &mut self.focus;
+                f.new_menu = false;
+                f.context = None;
+                f.naming = false;
+                if !parent.is_empty() {
+                    unfold_folder_chain(&mut f.folded_folders, &parent);
+                    f.folded_folders.remove(&parent);
+                }
+                f.folder_parent = parent;
+                f.folder_draft.clear();
+                f.error.clear();
+                f.adding_folder = true;
+                f.folder_input_at = Instant::now();
+                return iced::widget::operation::focus(FOLDER_FIELD);
+            }
+            FocusMsg::HoverFolder(folder) => self.focus.hover_folder = folder,
+            FocusMsg::NamingDraft(s) => {
+                self.focus.naming_draft = s;
+                self.focus.error.clear();
+            }
+            FocusMsg::NamingDone => {
+                let f = &mut self.focus;
+                let Some(folder) = f.notes.get(f.note).map(|n| n.folder.clone()) else {
+                    f.naming = false;
+                    return Cmd::none();
+                };
+                let name = f.naming_draft.trim().to_string();
+                if name.is_empty() {
+                    f.error = "A note needs a name.".into();
+                    return Cmd::none();
+                }
+                f.name_draft = if folder.is_empty() {
+                    name
+                } else {
+                    format!("{folder}/{name}")
+                };
+                let cmd = self.focus_rename();
+                if self.focus.error.is_empty() {
+                    self.focus.naming = false;
+                }
+                return cmd;
+            }
+            FocusMsg::NamingCancel => self.focus_cancel_naming(),
+            FocusMsg::Context(target) => {
+                let f = &mut self.focus;
+                f.new_menu = false;
+                f.context = match target {
+                    Some(t) if f.context.as_ref().is_some_and(|(c, _)| *c == t) => None,
+                    Some(t) => Some((t, false)),
+                    None => None,
+                };
+            }
+            FocusMsg::ContextMoveList => {
+                if let Some((_, list)) = self.focus.context.as_mut() {
+                    *list = !*list;
+                }
+            }
+            FocusMsg::MoveNote(path, folder) => {
+                self.focus.context = None;
+                return self.focus_move_note(&path, &folder);
+            }
+            FocusMsg::RenameNote(path) => {
+                let f = &mut self.focus;
+                f.context = None;
+                if let Some(i) = f.notes.iter().position(|n| n.path() == path) {
+                    if f.notes[i].read_only {
+                        f.error = read_only_note_error(&f.notes[i]);
+                        return Cmd::none();
+                    }
+                    f.note = i;
+                    f.open_note(i);
+                    f.naming = true;
+                    f.naming_draft = f.notes[i].name.clone();
+                    return iced::widget::operation::focus(LIST_NAME_FIELD);
+                }
+            }
+            FocusMsg::TrashNote(path) => {
+                let f = &mut self.focus;
+                f.context = None;
+                if let Some(i) = f.notes.iter().position(|n| n.path() == path) {
+                    f.note = i;
+                    // Its menu asked once already: no second press.
+                    f.delete_armed = Some((i, Instant::now()));
+                    self.focus_delete();
+                }
+            }
             FocusMsg::Note(i) => {
+                self.focus.context = None;
+                let i = self.focus_leave_naming(i);
                 let f = &mut self.focus;
                 if i < f.notes.len() {
                     f.note = i;
                     f.editor = text_editor::Content::with_text(&f.notes[i].text);
-                    f.name_draft = f.notes[i].name.clone();
+                    f.name_draft = f.notes[i].path();
+                    let folder = f.notes[i].folder.clone();
+                    unfold_folder_chain(&mut f.folded_folders, &folder);
                     f.delete_armed = None;
+                    f.graph = false;
+                    f.graph_hover = None;
+                    f.highlight_heading = None;
                     if f.notes[i].read_only {
                         f.error = read_only_note_error(&f.notes[i]);
                     } else {
@@ -1213,33 +1476,19 @@ impl App {
                     }
                 }
             }
-            FocusMsg::NewNote => {
-                let f = &mut self.focus;
-                let name = files::new_note_name(&f.notes);
-                // Newest first: it goes on top.
-                f.notes.insert(
-                    0,
-                    Note {
-                        name: name.clone(),
-                        text: String::new(),
-                        modified: None,
-                        read_only: false,
-                    },
-                );
-                f.note = 0;
-                f.read = false;
-                f.editor = text_editor::Content::new();
-                f.name_draft = name;
-                f.delete_armed = None;
-                f.notes_dirty = Some(Instant::now());
-                // Straight into naming it.
-                return iced::widget::operation::focus(NAME_FIELD);
-            }
+            FocusMsg::NewNote => return self.handle_focus(FocusMsg::NewNoteIn(String::new())),
             FocusMsg::Name(s) => {
                 self.focus.name_draft = s;
                 self.focus.error.clear();
             }
             FocusMsg::Rename => return self.focus_rename(),
+            FocusMsg::FoldFolder(folder) => {
+                let f = &mut self.focus;
+                if !f.folded_folders.remove(&folder) {
+                    f.folded_folders.insert(folder.clone());
+                }
+                f.fold_at.insert(folder, Instant::now());
+            }
             FocusMsg::Delete => self.focus_delete(),
             FocusMsg::Edit(a) => {
                 let f = &mut self.focus;
@@ -1259,7 +1508,137 @@ impl App {
                     f.notes_dirty = Some(Instant::now());
                 }
             }
-            FocusMsg::Read(r) => self.focus.read = r,
+            FocusMsg::Read(r) => {
+                let before = self.focus.mode();
+                self.focus.read = r;
+                self.focus.graph = false;
+                self.focus.note_mode_moved(before);
+                if !r {
+                    self.focus.highlight_heading = None;
+                }
+            }
+            FocusMsg::Graph(on) => {
+                let before = self.focus.mode();
+                self.focus.graph = on;
+                self.focus.graph_hover = None;
+                self.focus.note_mode_moved(before);
+            }
+            FocusMsg::GraphLocal(local) => {
+                self.focus.graph_local = local;
+                self.focus.graph_hover = None;
+            }
+            FocusMsg::GraphHover(node) => {
+                let f = &mut self.focus;
+                if f.graph_hover != node {
+                    f.graph_hover_prev = f.graph_hover;
+                    f.graph_hover = node;
+                    f.graph_hover_at = Instant::now();
+                }
+            }
+            FocusMsg::ToggleBacklinks => {
+                self.focus.backlinks_open = !self.focus.backlinks_open;
+                self.focus.backlinks_at = Instant::now();
+            }
+            FocusMsg::JumpHeading(i, heading) => {
+                let i = self.focus_leave_naming(i);
+                let f = &mut self.focus;
+                if i < f.notes.len() {
+                    f.note = i;
+                    f.editor = text_editor::Content::with_text(&f.notes[i].text);
+                    f.name_draft = f.notes[i].path();
+                    let folder = f.notes[i].folder.clone();
+                    unfold_folder_chain(&mut f.folded_folders, &folder);
+                    f.delete_armed = None;
+                    f.graph = false;
+                    f.read = true;
+                    f.highlight_heading = Some(heading.clone());
+                    let total_lines = f.notes[i].text.lines().count().max(1);
+                    let target_line = f.notes[i].text.lines().position(|line| {
+                        line.strip_prefix('#')
+                            .map(|h| h.trim_start_matches('#'))
+                            .filter(|h| h.starts_with(' '))
+                            .is_some_and(|h| h.trim().eq_ignore_ascii_case(&heading))
+                    });
+                    if f.notes[i].read_only {
+                        f.error = read_only_note_error(&f.notes[i]);
+                    } else {
+                        f.error.clear();
+                    }
+                    if let Some(line) = target_line {
+                        let y = (line as f32 / total_lines as f32).clamp(0., 1.);
+                        return iced::widget::operation::snap_to(
+                            NOTE_READ_SCROLL,
+                            iced::widget::scrollable::RelativeOffset { x: 0., y },
+                        );
+                    }
+                }
+            }
+            FocusMsg::StartAddFolder(true) => {
+                return self.handle_focus(FocusMsg::NewFolderIn(String::new()));
+            }
+            FocusMsg::StartAddFolder(on) => {
+                self.focus.adding_folder = on;
+                self.focus.folder_draft.clear();
+                self.focus.error.clear();
+                if on {
+                    return iced::widget::operation::focus(FOLDER_FIELD);
+                }
+            }
+            FocusMsg::FolderDraft(s) => {
+                self.focus.folder_draft = s;
+                self.focus.error.clear();
+            }
+            FocusMsg::CreateFolder => {
+                let typed = if self.focus.folder_parent.is_empty() {
+                    self.focus.folder_draft.clone()
+                } else {
+                    format!("{}/{}", self.focus.folder_parent, self.focus.folder_draft)
+                };
+                let folder = typed
+                    .split('/')
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if folder.is_empty() {
+                    self.focus.adding_folder = false;
+                    return Cmd::none();
+                }
+                if let Some(why) = files::folder_problem(&folder) {
+                    self.focus.error = why.into();
+                    return Cmd::none();
+                }
+                // Just the folder, made on disk: notes go in it later (its +,
+                // a drag, or Move to).
+                let f = &mut self.focus;
+                if let Err(e) = files::make_folder(&f.dir, &folder) {
+                    f.error = format!("Couldn't make the folder: {e}");
+                    return Cmd::none();
+                }
+                if !f.disk_folders.contains(&folder) {
+                    f.disk_folders.push(folder.clone());
+                }
+                f.adding_folder = false;
+                f.folder_draft.clear();
+                f.folder_parent.clear();
+                unfold_folder_chain(&mut f.folded_folders, &folder);
+                f.folded_folders.remove(&folder);
+                f.fold_at.insert(folder, Instant::now());
+            }
+            FocusMsg::DeleteFolder(folder) => {
+                let f = &mut self.focus;
+                f.context = None;
+                match files::remove_folder(&f.dir, &folder) {
+                    Ok(()) => {
+                        f.disk_folders.retain(|d| *d != folder);
+                        f.error.clear();
+                    }
+                    Err(_) => {
+                        f.error =
+                            format!("{folder} isn't empty: move or delete what's in it first.");
+                    }
+                }
+            }
             FocusMsg::OpenLink(name) => {
                 // `[[Ideas#Step 1|see]]` opens Ideas.
                 let name = files::link_target(&name).to_string();
@@ -1271,27 +1650,29 @@ impl App {
                         f.part = Part::Tasks;
                         f.part_at = Instant::now();
                     }
+                    self.tab = sauron::cli::Tab::Focus;
                     return Cmd::none();
                 }
-                // Links only show on Notes, but be sure that's open.
-                if self.focus.part != Part::Notes {
+                // Switch to the Notes page.
+                if self.focus.part != Part::Notes || self.tab != sauron::cli::Tab::Notes {
                     let f = &mut self.focus;
                     f.part_from = f.part;
                     f.part = Part::Notes;
                     f.part_at = Instant::now();
                     f.read = true;
+                    self.tab = sauron::cli::Tab::Notes;
                 }
                 let f = &mut self.focus;
                 f.delete_armed = None;
-                match f
-                    .notes
-                    .iter()
-                    .position(|n| n.name.eq_ignore_ascii_case(&name))
-                {
+                let (folder, base) = files::split_path(&name);
+                match files::find_note(&f.notes, &name) {
                     Some(i) => {
                         f.note = i;
+                        f.graph = false;
                         f.editor = text_editor::Content::with_text(&f.notes[i].text);
-                        f.name_draft = f.notes[i].name.clone();
+                        f.name_draft = f.notes[i].path();
+                        let note_folder = f.notes[i].folder.clone();
+                        unfold_folder_chain(&mut f.folded_folders, &note_folder);
                         if f.notes[i].read_only {
                             f.error = read_only_note_error(&f.notes[i]);
                         } else {
@@ -1299,26 +1680,29 @@ impl App {
                         }
                     }
                     // A link to a note that doesn't exist yet makes it, as
-                    // Obsidian does, when the name can be a note's.
-                    None if files::name_problem(&name, &f.notes, None).is_some() => {
+                    // Obsidian does, when the path can be a note's.
+                    None if files::path_problem(&folder, &base, &f.notes, None).is_some() => {
                         f.error = format!(
                             "[[{name}]] can't be a note: {}",
-                            files::name_problem(&name, &f.notes, None).unwrap_or_default()
+                            files::path_problem(&folder, &base, &f.notes, None).unwrap_or_default()
                         );
                     }
                     None => {
-                        f.name_draft = name.clone();
+                        unfold_folder_chain(&mut f.folded_folders, &folder);
                         f.notes.insert(
                             0,
                             Note {
-                                name: name.clone(),
-                                text: format!("# {name}\n\n"),
-                                modified: None,
-                                read_only: false,
+                                name: base.clone(),
+                                folder,
+                                text: format!("# {base}\n\n"),
+                                ..Note::default()
                             },
                         );
+                        f.name_draft = f.notes[0].path();
                         f.note = 0;
+                        f.graph = false;
                         f.editor = text_editor::Content::with_text(&f.notes[0].text);
+                        f.error.clear();
                         f.notes_dirty = Some(Instant::now());
                     }
                 }
@@ -1347,8 +1731,26 @@ fn read_only_note_error(n: &Note) -> String {
     )
 }
 
+/// Unfolds `folder` and every parent folder above it so a note inside it is
+/// visible in the notes list.
+fn unfold_folder_chain(folded: &mut std::collections::HashSet<String>, folder: &str) {
+    if folder.is_empty() {
+        return;
+    }
+    folded.remove(folder);
+    for ancestor in files::ancestor_folders(folder) {
+        folded.remove(ancestor);
+    }
+}
+
 /// The note name field, so New note can put the cursor in it.
 pub(in crate::app) const NAME_FIELD: &str = "focus-note-name";
+/// The name field of a note just made, in the notes list.
+pub(in crate::app) const LIST_NAME_FIELD: &str = "focus-list-note-name";
+/// The inline "+ Folder" input in the Notes toolbar.
+pub(in crate::app) const FOLDER_FIELD: &str = "focus-folder-name";
+/// The note read-view scrollable, so heading jumps can scroll to a heading.
+pub(in crate::app) const NOTE_READ_SCROLL: &str = "focus-note-read-scroll";
 /// The new-list field in the Focus sidebar.
 pub(in crate::app) const LIST_FIELD: &str = "focus-list-name";
 /// The custom sprint minutes field on the Timer page.
@@ -1371,40 +1773,182 @@ impl App {
             self.focus.error = read_only_note_error(n);
             return Cmd::none();
         }
-        let Some(old) = self.focus.notes.get(i).map(|n| n.name.clone()) else {
+        let Some((old_folder, old_name, old_path)) = self
+            .focus
+            .notes
+            .get(i)
+            .map(|n| (n.folder.clone(), n.name.clone(), n.path()))
+        else {
             return Cmd::none();
         };
-        let new = self.focus.name_draft.trim().to_string();
-        if new == old {
+        // `School/Exam plan` moves it into the School folder.
+        let (folder, new_name) = files::split_path(&self.focus.name_draft);
+        let new_path = if folder.is_empty() {
+            new_name.clone()
+        } else {
+            format!("{folder}/{new_name}")
+        };
+        if new_path == old_path {
             return Cmd::none();
         }
-        if let Some(why) = files::name_problem(&new, &self.focus.notes, Some(&old)) {
+        if let Some(why) =
+            files::path_problem(&folder, &new_name, &self.focus.notes, Some(&old_path))
+        {
             self.focus.error = why.into();
             return Cmd::none();
         }
         // Save everything first, so the file on disk is the latest.
         self.focus_save_notes();
         let f = &mut self.focus;
-        if let Err(e) = files::rename(&f.dir, &old, &new) {
+        if let Err(e) = files::rename(&f.dir, &old_path, &new_path) {
             f.error = format!("Couldn't rename the note: {e}");
             return Cmd::none();
         }
-        f.notes[i].name = new.clone();
+        let other_has_old_name = f
+            .notes
+            .iter()
+            .enumerate()
+            .any(|(idx, n)| idx != i && n.name.eq_ignore_ascii_case(&old_name));
+        let other_has_new_name = f
+            .notes
+            .iter()
+            .enumerate()
+            .any(|(idx, n)| idx != i && n.name.eq_ignore_ascii_case(&new_name));
+        f.notes[i].name = new_name.clone();
+        f.notes[i].folder = folder.clone();
         f.notes[i].modified = files::modified(&f.dir, &f.notes[i].file());
+        unfold_folder_chain(&mut f.folded_folders, &folder);
+        let bare_target = if other_has_new_name {
+            &new_path
+        } else {
+            &new_name
+        };
         for n in f.notes.iter_mut() {
             if n.read_only {
                 continue;
             }
-            let updated = files::rename_links(&n.text, &old, &new);
+            let mut updated = n.text.clone();
+            // Rewrite explicit `[[Folder/Note]]` path links whenever the path changes.
+            if !old_folder.is_empty() {
+                updated = files::rename_links(&updated, &old_path, &new_path);
+            }
+            // Rewrite bare `[[Note]]` links when the note's name changed (or when
+            // moving a root note into a folder where another note shares its name).
+            if (!other_has_old_name && new_name != old_name)
+                || (old_folder.is_empty() && !folder.is_empty() && other_has_new_name)
+            {
+                updated = files::rename_links(&updated, &old_name, bare_target);
+            }
             if updated != n.text {
                 n.text = updated;
             }
         }
         f.editor = text_editor::Content::with_text(&f.notes[i].text);
-        f.name_draft = new;
+        f.name_draft = new_path;
         f.error.clear();
+        f.naming = false;
         self.focus_save_notes();
         Cmd::none()
+    }
+
+    /// Moves a note (by path) into `folder` (`""`: the top level), keeping
+    /// links to it working, and offers Undo. A note with that name already
+    /// there: nothing moves, and the folder shakes.
+    pub(in crate::app) fn focus_move_note(&mut self, path: &str, folder: &str) -> Cmd<Msg> {
+        let f = &mut self.focus;
+        let Some(i) = f.notes.iter().position(|n| n.path() == path) else {
+            return Cmd::none();
+        };
+        let (name, from) = (f.notes[i].name.clone(), f.notes[i].folder.clone());
+        if from == folder {
+            return Cmd::none();
+        }
+        if f.notes[i].read_only {
+            f.error = read_only_note_error(&f.notes[i]);
+            return Cmd::none();
+        }
+        if let Some(why) = files::path_problem(folder, &name, &f.notes, Some(path)) {
+            f.error = format!("Can't move {name} there: {}", why.to_lowercase());
+            f.refused = Some((folder.to_string(), Instant::now()));
+            return Cmd::none();
+        }
+        // Keep what's typed in the open note before switching to this one.
+        f.note = i;
+        f.open_note(i);
+        f.name_draft = if folder.is_empty() {
+            name.clone()
+        } else {
+            format!("{folder}/{name}")
+        };
+        let cmd = self.focus_rename();
+        let f = &mut self.focus;
+        if f.error.is_empty() {
+            let now_path = f.notes.get(f.note).map(Note::path).unwrap_or_default();
+            f.note_moved = Some(NoteMoved {
+                name,
+                path: now_path,
+                from,
+                to: folder.to_string(),
+                at: Instant::now(),
+            });
+            if !folder.is_empty() {
+                f.fold_at.insert(folder.to_string(), Instant::now());
+            }
+        }
+        cmd
+    }
+
+    /// While a note is carried over a folded folder for a moment, open it.
+    pub(in crate::app) fn focus_open_held_folder(&mut self) {
+        let f = &mut self.focus;
+        let Some(folder) = f
+            .note_drag
+            .as_ref()
+            .filter(|d| d.lifted.is_some() && d.over_at.elapsed() >= NoteDrag::OPEN_AFTER)
+            .and_then(|d| d.over.clone())
+            .filter(|o| !o.is_empty())
+        else {
+            return;
+        };
+        if f.folded_folders.remove(&folder) {
+            f.fold_at.insert(folder, Instant::now());
+        }
+    }
+
+    /// Opening another note (index `i`) ends naming the new one, which may
+    /// remove it; returns where note `i` is afterwards.
+    fn focus_leave_naming(&mut self, i: usize) -> usize {
+        if !self.focus.naming || i == self.focus.note {
+            return i;
+        }
+        let Some(path) = self.focus.notes.get(i).map(Note::path) else {
+            return i;
+        };
+        self.focus_cancel_naming();
+        self.focus
+            .notes
+            .iter()
+            .position(|n| n.path() == path)
+            .unwrap_or(i)
+    }
+
+    /// Stops naming a note in the list; a new note left empty goes away.
+    fn focus_cancel_naming(&mut self) {
+        let f = &mut self.focus;
+        if !f.naming {
+            return;
+        }
+        f.naming = false;
+        f.error.clear();
+        let i = f.note;
+        let unsaved = f.notes.get(i).is_some_and(|n| {
+            n.text.is_empty() && !f.dir.join(n.file()).exists() && n.modified.is_none()
+        });
+        if unsaved {
+            f.notes.remove(i);
+            f.note = 0;
+            f.open_note(0);
+        }
     }
 
     /// Deletes the open note on the second press: the file goes to the
@@ -1423,8 +1967,8 @@ impl App {
             return;
         }
         f.delete_armed = None;
-        let name = f.notes[i].name.clone();
-        if let Err(e) = files::trash(&f.dir, &name) {
+        let path = f.notes[i].path();
+        if let Err(e) = files::trash(&f.dir, &path) {
             f.error = format!("Couldn't delete the note: {e}");
             return;
         }

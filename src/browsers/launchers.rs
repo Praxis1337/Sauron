@@ -57,8 +57,38 @@ const LAUNCHERS: &[&str] = &[
     "pkexec",
 ];
 
-/// An argument for an app menu entry's `Exec=` line, quoted.
+/// An argument for an app menu entry's `Exec=` line. Only quoted when the
+/// path contains whitespace or desktop-entry reserved characters, so GLib's
+/// `GDesktopAppInfo.get_executable()` sees the plain path without literal
+/// quotes.
 fn exec_argument(text: &str) -> String {
+    let needs_quotes = text.is_empty()
+        || text.chars().any(|c| {
+            matches!(
+                c,
+                ' ' | '\t'
+                    | '\n'
+                    | '"'
+                    | '\''
+                    | '\\'
+                    | '>'
+                    | '<'
+                    | '~'
+                    | '|'
+                    | '&'
+                    | ';'
+                    | '$'
+                    | '*'
+                    | '?'
+                    | '#'
+                    | '('
+                    | ')'
+                    | '`'
+            )
+        });
+    if !needs_quotes {
+        return text.replace('%', "%%");
+    }
     let quoted: String = text
         .chars()
         .flat_map(|c| {
