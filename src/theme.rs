@@ -90,6 +90,26 @@ pub struct Colors {
     pub track: Color,
     pub field: Color,
     pub field_edge: Color,
+    /// The one raised surface: cards, tiles, menus.
+    pub card: Color,
+    /// The 1px warm border on every card and tile.
+    pub card_edge: Color,
+    /// A group inside a card, and the Notes paper.
+    pub card_inset: Color,
+    /// Chips, pills and small wells.
+    pub chip: Color,
+    pub sidebar: Color,
+    pub sidebar_edge: Color,
+    /// The selected page, note or row.
+    pub nav_selected: Color,
+    /// The pill that slides under the chosen segment.
+    pub segment_pill: Color,
+    /// A push button's soft fill.
+    pub control_fill: Color,
+    /// Tooltips, chart labels and the side tips (dark in both themes).
+    pub tooltip: Color,
+    pub tooltip_edge: Color,
+    pub tooltip_text: Color,
 }
 
 /// The chosen accent, shared by every window of this process.
@@ -148,6 +168,18 @@ impl Colors {
             track: f(self.track),
             field: f(self.field),
             field_edge: f(self.field_edge),
+            card: f(self.card),
+            card_edge: f(self.card_edge),
+            card_inset: f(self.card_inset),
+            chip: f(self.chip),
+            sidebar: f(self.sidebar),
+            sidebar_edge: f(self.sidebar_edge),
+            nav_selected: f(self.nav_selected),
+            segment_pill: f(self.segment_pill),
+            control_fill: f(self.control_fill),
+            tooltip: f(self.tooltip),
+            tooltip_edge: f(self.tooltip_edge),
+            tooltip_text: f(self.tooltip_text),
         }
     }
 
@@ -173,6 +205,18 @@ impl Colors {
             track: c(0x3a3936, 0xe6e1d5),
             field: c(0x1f1e1d, 0xffffff),
             field_edge: c(0x4a4945, 0xddd8ca),
+            card: c(0x30302e, 0xffffff),
+            card_edge: c(0x3a3936, 0xe8e3d7),
+            card_inset: c(0x2a2a28, 0xfbfaf6),
+            chip: c(0x3a3936, 0xf3efe5),
+            sidebar: c(0x1f1e1d, 0xefece3),
+            sidebar_edge: c(0x33322f, 0xe3dfd3),
+            nav_selected: c(0x3a3936, 0xe3dfd2),
+            segment_pill: c(0x4a4945, 0xffffff),
+            control_fill: c(0x30302e, 0xfaf8f2),
+            tooltip: c(0x1f1e1c, 0x26241f),
+            tooltip_edge: c(0x4a4945, 0x3a3834),
+            tooltip_text: c(0xf5f4ef, 0xf5f4ef),
         }
     }
     /// Soft tint of a status color, used behind text of that color.

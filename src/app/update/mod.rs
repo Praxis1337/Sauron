@@ -156,12 +156,26 @@ impl App {
                     return on_window(iced::window::close);
                 }
             }
+            Msg::ShowShortcuts => {
+                if self.modal.is_some() || self.welcome.is_some() {
+                    return Task::none();
+                }
+                if self.palette.is_some() {
+                    self.palette_dismiss();
+                }
+                let go = self.update(Msg::Tab(Tab::Settings));
+                let section = self.update(Msg::SettingsSection(5));
+                return Task::batch([go, section]);
+            }
             Msg::SettingsSection(i) => {
                 if self.settings_section != i {
                     self.confirm_dev_builds = false;
                     self.section_changed = Instant::now();
                 }
                 self.settings_section = i;
+                if i == 4 && self.focus.loaded {
+                    self.focus.trash = sauron::focus::list_trash(&self.focus.dir);
+                }
             }
             Msg::Tab(t) => {
                 if t != Tab::Home {
@@ -199,6 +213,9 @@ impl App {
                         self.focus_load();
                     }
                     self.focus.part = super::focus::Part::Notes;
+                }
+                if t == Tab::Settings && self.settings_section == 4 && self.focus.loaded {
+                    self.focus.trash = sauron::focus::list_trash(&self.focus.dir);
                 }
                 if t == Tab::Vault {
                     return self.refresh_browsers();
@@ -277,6 +294,12 @@ impl App {
             }
             Msg::Close if self.modal.is_none() && self.focus.naming => {
                 return self.update(Msg::Flow(focus::FocusMsg::NamingCancel));
+            }
+            Msg::Close
+                if self.modal.is_none() && self.tab == Tab::Notes && self.focus.trash_open =>
+            {
+                self.focus.trash_open = false;
+                self.focus.trash_armed = None;
             }
             // The same as the editor's own close: keep a step being typed,
             // drop a new task left without a title.
@@ -449,6 +472,7 @@ impl App {
             | Msg::FolderCleared(..)
             | Msg::BackupOpened(..)
             | Msg::EncryptionRemoved(..)
+            | Msg::RemoveSkippingDamaged
             | Msg::Open(..)
             | Msg::Pass(..)
             | Msg::Again(..)

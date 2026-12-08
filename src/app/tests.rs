@@ -4137,3 +4137,388 @@ fn folders_can_be_dragged_renamed_moved_and_undone() {
 
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn new_system_edge_case_regressions() {
+    use crate::app::update::{
+        focus::FocusMsg,
+        palette::{Command, PaletteHit},
+    };
+    let (mut app, home) = home_app("repro-bugs");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    let long_ago = Instant::now() - Duration::from_secs(2);
+
+    // Seed an existing note and two folders.
+    std::fs::write(dir.join("Important.md"), "keep me").unwrap();
+    std::fs::create_dir_all(dir.join("School")).unwrap();
+    std::fs::create_dir_all(dir.join("Archive")).unwrap();
+    app.focus_load();
+
+    // Bug 1: external 3s reload while inline-naming a brand-new note must not
+    // wipe the new note and make Enter rename `Important.md`.
+    let _ = app.update(Msg::Flow(FocusMsg::NewNoteIn(String::new())));
+    assert!(app.focus.naming);
+    app.focus.notes_dirty = Some(long_ago);
+    let _ = app.focus_tick(); // settles 700ms save without writing empty Untitled
+    std::fs::write(dir.join("Tasks.md"), "## Now\n- [ ] External edit\n").unwrap();
+    app.ticks = 3;
+    let _ = app.focus_tick();
+    let _ = app.update(Msg::Flow(FocusMsg::NamingDraft("Scratch".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::NamingDone));
+    assert!(
+        dir.join("Important.md").is_file(),
+        "Bug 1: Important.md was hijacked/renamed during inline naming!"
+    );
+    assert!(
+        dir.join("Scratch.md").is_file(),
+        "Bug 1: new note Scratch.md should exist"
+    );
+
+    // Bug 2: leaving a folder row clears `over` unless `over` already moved to
+    // another target (preventing drops in empty sidebar whitespace).
+    let scratch_i = app
+        .focus
+        .notes
+        .iter()
+        .position(|n| n.path() == "Scratch")
+        .unwrap();
+    let _ = app.update(Msg::Flow(FocusMsg::NotePress(scratch_i)));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteMove(iced::Point::new(10., 10.))));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteMove(iced::Point::new(20., 50.))));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteOver(Some("School".into()))));
+    assert_eq!(
+        app.focus.note_drag.as_ref().unwrap().over.as_deref(),
+        Some("School")
+    );
+    // Moving directly onto Archive then receiving late NoteLeave("School") keeps Archive.
+    let _ = app.update(Msg::Flow(FocusMsg::NoteOver(Some("Archive".into()))));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteLeave("School".into())));
+    assert_eq!(
+        app.focus.note_drag.as_ref().unwrap().over.as_deref(),
+        Some("Archive")
+    );
+    // Leaving Archive into empty sidebar space clears `over` so release doesn't drop.
+    let _ = app.update(Msg::Flow(FocusMsg::NoteLeave("Archive".into())));
+    assert!(app.focus.note_drag.as_ref().unwrap().over.is_none());
+    let _ = app.update(Msg::Flow(FocusMsg::NoteRelease));
+    assert!(dir.join("Scratch.md").is_file());
+
+    // Bug 3: picking a state-toggling command in Ctrl+P keeps its frozen row in
+    // the closing fade snapshot instead of losing it on the next frame.
+    let _ = app.update(Msg::PaletteOpen);
+    let _ = app.update(Msg::PaletteQuery("show the graph".into()));
+    let before = app.palette_hits();
+    assert_eq!(before[0], PaletteHit::Command(Command::Graph));
+    let _ = app.update(Msg::PaletteSubmit);
+    assert!(app.focus.graph);
+    let closing = &app.palette_closing.as_ref().unwrap().0;
+    assert_eq!(
+        closing.closing_rows.first().map(|r| &r.hit),
+        Some(&PaletteHit::Command(Command::Graph))
+    );
+    let _ = app.view();
+
+    // Bug 4: Undo after deleting a moved empty folder must not create a phantom folder.
+    let _ = app.update(Msg::Flow(FocusMsg::MoveFolder(
+        "School".into(),
+        "Archive".into(),
+    )));
+    assert!(dir.join("Archive/School").is_dir());
+    let _ = app.update(Msg::Flow(FocusMsg::DeleteFolder("Archive/School".into())));
+    assert!(!dir.join("Archive/School").exists());
+    assert!(app.focus.note_moved.is_none());
+    let _ = app.update(Msg::Flow(FocusMsg::UndoMove));
+    assert!(!app.focus.folder_list().contains(&"School".to_string()));
+    // Direct rename_folder on a missing folder also refuses with NotFound.
+    assert!(sauron::focus::rename_folder(&dir, "MissingFolder", "NewFolder").is_err());
+
+    // Bug 5: pressing Enter on a blank `New folder here` input cancels cleanly
+    // without touching the parent folder's fold state or animation.
+    let _ = app.update(Msg::Flow(FocusMsg::NewFolderIn("Archive".into())));
+    app.focus.fold_at.insert("Archive".into(), long_ago);
+    let _ = app.update(Msg::Flow(FocusMsg::FolderDraft("   ".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::CreateFolder));
+    assert!(!app.focus.adding_folder && app.focus.folder_parent.is_empty());
+    assert_eq!(app.focus.fold_at.get("Archive").copied(), Some(long_ago));
+
+    // Bug 6: adding or deleting notes clears stale graph_hover / graph_hover_prev.
+    let _ = app.update(Msg::Flow(FocusMsg::Graph(true)));
+    let _ = app.update(Msg::Flow(FocusMsg::GraphHover(Some(0))));
+    let _ = app.update(Msg::Flow(FocusMsg::NewNoteIn(String::new())));
+    assert!(app.focus.graph_hover.is_none() && app.focus.graph_hover_prev.is_none());
+    let _ = app.update(Msg::Close); // cancel Untitled
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn notes_trash_markdown_and_shortcuts_in_the_app() {
+    use crate::app::update::focus::FocusMsg;
+    let (mut app, home) = home_app("trash-view");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let _ = app.update(Msg::Flow(FocusMsg::NewNoteIn(String::new())));
+    let _ = app.update(Msg::Flow(FocusMsg::NamingDraft("Plan".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::NamingDone));
+    let _ = app.update(Msg::Flow(FocusMsg::Edit(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
+            std::sync::Arc::new(
+                "# Plan\n## Step\n### Sub\n**bold** *it* `code` [[Plan]] #tag\n> quote\n1. one\n---\n```\nlet x = 1;\n```\n".into(),
+            ),
+        )),
+    )));
+    app.focus.notes_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    // Ctrl+E reads it; the richer Markdown draws without trouble.
+    let _ = app.update(Msg::Flow(FocusMsg::ToggleRead));
+    assert!(app.focus.read);
+    let _ = app.view();
+    let _ = app.update(Msg::Flow(FocusMsg::ToggleRead));
+    assert!(!app.focus.read);
+    // F2 names it in the list.
+    let _ = app.update(Msg::Flow(FocusMsg::RenameOpen));
+    assert!(app.focus.naming);
+    let _ = app.update(Msg::Close);
+    // Trash it (menu), see it in the trash, restore it.
+    let _ = app.update(Msg::Flow(FocusMsg::TrashNote("Plan".into())));
+    assert!(app.focus.notes.iter().all(|n| n.name != "Plan"));
+    assert_eq!(app.focus.trash.len(), 1);
+    let _ = app.update(Msg::Flow(FocusMsg::ShowTrash(true)));
+    let _ = app.view();
+    let file = app.focus.trash[0].file.clone();
+    let _ = app.update(Msg::Flow(FocusMsg::RestoreNote(file)));
+    assert!(app.focus.trash.is_empty() && !app.focus.trash_open);
+    assert_eq!(app.focus.notes[app.focus.note].name, "Plan");
+    // Empty asks twice.
+    let _ = app.update(Msg::Flow(FocusMsg::TrashNote("Plan".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::EmptyTrash));
+    assert_eq!(app.focus.trash.len(), 1, "first press only arms it");
+    let _ = app.update(Msg::Flow(FocusMsg::EmptyTrash));
+    assert!(app.focus.trash.is_empty());
+    // Ctrl+/ opens Settings on the shortcuts; the new sections draw.
+    let _ = app.update(Msg::ShowShortcuts);
+    assert_eq!((app.tab, app.settings_section), (Tab::Settings, 5));
+    let _ = app.view();
+    let _ = app.update(Msg::SettingsSection(4));
+    let _ = app.view();
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn trash_exits_on_mode_or_note_actions_and_esc() {
+    use crate::app::update::focus::FocusMsg;
+    let (mut app, home) = home_app("trash-stuck");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    std::fs::write(app.focus.dir.join("Alpha.md"), "# Heading\nBody").unwrap();
+    app.focus_load();
+
+    // Clicking Edit, Read, Ctrl+E, Graph, NewNote, OpenLink, JumpHeading,
+    // RenameNote, or Esc all exit Trash.
+    let _ = app.update(Msg::Flow(FocusMsg::ShowTrash(true)));
+    assert!(app.focus.trash_open);
+    let _ = app.update(Msg::Flow(FocusMsg::Read(false)));
+    assert!(!app.focus.trash_open, "Read(false) left Trash stuck open");
+
+    let _ = app.update(Msg::Flow(FocusMsg::ShowTrash(true)));
+    let _ = app.update(Msg::Flow(FocusMsg::Read(true)));
+    assert!(!app.focus.trash_open, "Read(true) left Trash stuck open");
+
+    let _ = app.update(Msg::Flow(FocusMsg::ShowTrash(true)));
+    let _ = app.update(Msg::Flow(FocusMsg::ToggleRead));
+    assert!(!app.focus.trash_open, "ToggleRead left Trash stuck open");
+
+    let _ = app.update(Msg::Flow(FocusMsg::ShowTrash(true)));
+    let _ = app.update(Msg::Flow(FocusMsg::Graph(true)));
+    assert!(
+        !app.focus.trash_open && app.focus.graph,
+        "Graph(true) left Trash stuck open"
+    );
+
+    let _ = app.update(Msg::Flow(FocusMsg::ShowTrash(true)));
+    let _ = app.update(Msg::Flow(FocusMsg::NewNoteIn(String::new())));
+    assert!(!app.focus.trash_open, "NewNoteIn left Trash stuck open");
+    let _ = app.update(Msg::Close); // cancel Untitled
+
+    let _ = app.update(Msg::Flow(FocusMsg::ShowTrash(true)));
+    let _ = app.update(Msg::Flow(FocusMsg::OpenLink("Alpha".into())));
+    assert!(!app.focus.trash_open, "OpenLink left Trash stuck open");
+
+    let _ = app.update(Msg::Flow(FocusMsg::ShowTrash(true)));
+    let _ = app.update(Msg::Flow(FocusMsg::JumpHeading(0, "Heading".into())));
+    assert!(!app.focus.trash_open, "JumpHeading left Trash stuck open");
+
+    let _ = app.update(Msg::Flow(FocusMsg::ShowTrash(true)));
+    let _ = app.update(Msg::Flow(FocusMsg::RenameNote("Alpha".into())));
+    assert!(!app.focus.trash_open, "RenameNote left Trash stuck open");
+    let _ = app.update(Msg::Close); // cancel rename
+
+    let _ = app.update(Msg::Flow(FocusMsg::ShowTrash(true)));
+    let _ = app.update(Msg::Close);
+    assert!(!app.focus.trash_open, "Esc left Trash stuck open");
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn f2_does_not_delete_new_note_or_fire_in_trash_and_graph() {
+    use crate::app::update::focus::FocusMsg;
+    let (mut app, home) = home_app("f2-naming");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    std::fs::write(app.focus.dir.join("Existing.md"), "keep").unwrap();
+    app.focus_load();
+    let before = app.focus.notes.len();
+
+    // Start creating a new note, then press F2 while already naming it.
+    let _ = app.update(Msg::Flow(FocusMsg::NewNoteIn(String::new())));
+    assert!(app.focus.naming);
+    assert_eq!(app.focus.notes.len(), before + 1);
+    let _ = app.update(Msg::Flow(FocusMsg::RenameOpen));
+    assert!(
+        app.focus.naming && app.focus.notes.len() == before + 1,
+        "F2 while naming a new note deleted the note!"
+    );
+    let _ = app.update(Msg::Close);
+
+    // F2 should not start renaming while Trash or Graph is open.
+    let _ = app.update(Msg::Flow(FocusMsg::ShowTrash(true)));
+    let _ = app.update(Msg::Flow(FocusMsg::RenameOpen));
+    assert!(
+        !app.focus.naming,
+        "F2 should be ignored while Trash is open"
+    );
+
+    let _ = app.update(Msg::Flow(FocusMsg::ShowTrash(false)));
+    let _ = app.update(Msg::Flow(FocusMsg::Graph(true)));
+    let _ = app.update(Msg::Flow(FocusMsg::RenameOpen));
+    assert!(
+        !app.focus.naming,
+        "F2 should be ignored while Graph is open"
+    );
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn restore_preserves_read_only_records_folder_and_clears_graph_hover() {
+    use crate::app::update::focus::FocusMsg;
+    let (mut app, home) = home_app("restore-ro");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    std::fs::create_dir_all(app.focus.dir.join("Binary")).unwrap();
+    std::fs::write(app.focus.dir.join("Binary/Raw.md"), [0xff, 0xfe, 0x00]).unwrap();
+    app.focus_load();
+    assert!(app.focus.notes[0].read_only);
+
+    // Trash it, then remove the now-empty folder.
+    let _ = app.update(Msg::Flow(FocusMsg::TrashNote("Binary/Raw".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::DeleteFolder("Binary".into())));
+    assert!(!app.focus.disk_folders.contains(&"Binary".to_string()));
+    app.focus.graph_hover = Some(0);
+    app.focus.graph_hover_prev = Some(0);
+
+    let file = app.focus.trash[0].file.clone();
+    let _ = app.update(Msg::Flow(FocusMsg::RestoreNote(file)));
+    assert!(
+        app.focus.notes[0].read_only,
+        "Restored non-UTF-8 note lost read_only protection!"
+    );
+    assert!(
+        !app.focus.error.is_empty(),
+        "Restored read-only note should display its read-only warning"
+    );
+    assert!(
+        app.focus.disk_folders.contains(&"Binary".to_string()),
+        "Restored note's recreated folder missing from disk_folders"
+    );
+    assert!(
+        app.focus.graph_hover.is_none() && app.focus.graph_hover_prev.is_none(),
+        "RestoreNote left stale graph_hover indices"
+    );
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn ctrl_slash_dismisses_palette_and_settings_refreshes_trash_count() {
+    let (mut app, home) = home_app("shortcuts-palette");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+
+    // Bug 7: Ctrl+/ while Command Palette is open must not leave palette floating over Settings.
+    let _ = app.update(Msg::PaletteOpen);
+    assert!(app.palette.is_some());
+    let _ = app.update(Msg::ShowShortcuts);
+    assert!(
+        app.palette.is_none(),
+        "Ctrl+/ left Command Palette open over Settings"
+    );
+    assert_eq!((app.tab, app.settings_section), (Tab::Settings, 5));
+
+    // Bug 12: External change in .trash/ is picked up when viewing Settings › Focus and Notes.
+    std::fs::create_dir_all(app.focus.dir.join(".trash")).unwrap();
+    std::fs::write(app.focus.dir.join(".trash/External.md"), "obsidian").unwrap();
+    let _ = app.update(Msg::SettingsSection(4));
+    assert_eq!(
+        app.focus.trash.len(),
+        1,
+        "Settings › Focus and Notes did not refresh external .trash count"
+    );
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn remove_encryption_modal_surfaces_damaged_files_and_skip_recovery() {
+    use sha2::{Digest, Sha256};
+    let (mut app, home) = home_app("remove-damaged-ui");
+    let brave = home.join(".config/BraveSoftware/Brave-Browser");
+    std::fs::create_dir_all(&brave).unwrap();
+    let store = app.p.vault_dir.join(format!(
+        "sg-{:x}",
+        Sha256::digest(brave.as_os_str().as_encoded_bytes())
+    ));
+    std::fs::create_dir_all(store.join("cipher")).unwrap();
+    std::fs::write(store.join("path"), brave.as_os_str().as_encoded_bytes()).unwrap();
+    std::fs::write(store.join("mount-id"), "1:1").unwrap();
+    app.c.encrypt_dirs = vec![brave.clone()];
+
+    let _ = app.update(Msg::UnprotectItem("Brave".into(), vec![brave.clone()]));
+    assert!(matches!(app.modal, Some(Modal::RemoveEncryption(..))));
+    assert!(app.remove_damaged.is_none());
+
+    // Damaged-file error populates remove_damaged and renders cleanly in the modal.
+    let damaged = vault::DamagedFiles {
+        folder: brave.clone(),
+        files: vec!["Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000016.log".to_string()],
+    };
+    let _ = app.update(Msg::EncryptionRemoved(
+        vec![brave.clone()],
+        Err(vault::RemoveError {
+            message: "1 encrypted file failed its integrity check".into(),
+            damaged: Some(damaged.clone()),
+        }),
+    ));
+    assert_eq!(app.remove_damaged.as_ref(), Some(&damaged));
+    assert!(app.error.is_empty());
+    let _ = app.view();
+
+    // Clicking Skip without entering password prompts for password and keeps damaged list.
+    let _ = app.update(Msg::RemoveSkippingDamaged);
+    assert!(app.error.contains("password"), "{}", app.error);
+    assert_eq!(app.remove_damaged.as_ref(), Some(&damaged));
+
+    // Wrong password error preserves remove_damaged so user can retry Skip without losing it.
+    let _ = app.update(Msg::EncryptionRemoved(
+        vec![brave.clone()],
+        Err(vault::RemoveError::plain(
+            "Wrong password. Check it and try again.",
+        )),
+    ));
+    assert!(app.error.contains("Wrong password"));
+    assert_eq!(app.remove_damaged.as_ref(), Some(&damaged));
+
+    // Closing the modal clears remove_damaged.
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
+    assert!(app.remove_damaged.is_none());
+
+    std::fs::remove_dir_all(home).unwrap();
+}

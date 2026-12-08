@@ -122,7 +122,10 @@ pub enum Msg {
     DeleteBackup(PathBuf),
     BackupDeleted(Result<String, String>),
     BackupOpened(Result<(), String>),
-    EncryptionRemoved(Vec<PathBuf>, Result<String, String>),
+    EncryptionRemoved(Vec<PathBuf>, Result<String, sauron::vault::RemoveError>),
+    /// Retry removing encryption while skipping the unreadable damaged files
+    /// shown to the user.
+    RemoveSkippingDamaged,
     Background,
     /// Another launch of Sauron asked this copy to show its window.
     ShowWindow,
@@ -213,6 +216,8 @@ pub enum Msg {
     /// The unified command palette (Ctrl+P): open it, type in it, move the
     /// highlight, and run the highlighted row.
     PaletteOpen,
+    /// Ctrl+/: Settings, on the list of keyboard shortcuts.
+    ShowShortcuts,
     PaletteQuery(String),
     PaletteMove(i32),
     PaletteSubmit,

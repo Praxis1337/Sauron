@@ -137,6 +137,9 @@ pub enum FocusMsg {
     /// The carried note or folder over a folder, or the top level (`""`);
     /// `None`: over nothing it can land on.
     NoteOver(Option<String>),
+    /// The carried note or folder left a drop target (clears `over` only if it
+    /// was still pointing at that target).
+    NoteLeave(String),
     /// The button let go: drop the carried item (or click it, if it never moved).
     NoteRelease,
     /// Put the last moved note or folder back.
@@ -174,6 +177,18 @@ pub enum FocusMsg {
     TrashNote(String),
     /// Remove an empty folder.
     DeleteFolder(String),
+    /// Ctrl+E: switch the open note between Edit and Read.
+    ToggleRead,
+    /// F2: rename the open note right in the list.
+    RenameOpen,
+    /// Show the trash in place of the note, or the note again.
+    ShowTrash(bool),
+    /// Put a trashed note (by its file in the trash) back where it was.
+    RestoreNote(String),
+    /// Delete a trashed note for good (press twice).
+    DeleteTrashed(String),
+    /// Delete everything in the trash for good (press twice).
+    EmptyTrash,
 }
 
 /// Plain-word desktop notification for a timer phase transition.
@@ -259,6 +274,7 @@ impl App {
         f.next_id = f.tasks.len() as u64;
         f.tasks_seen = files::modified(&dir, files::TASKS_FILE);
         f.disk_folders = files::load_folders(&dir);
+        f.trash = files::list_trash(&dir);
         match files::load_notes(&dir) {
             Ok(notes) => f.notes = notes,
             Err(e) => {
@@ -267,6 +283,8 @@ impl App {
             }
         }
         f.note = f.note.min(f.notes.len().saturating_sub(1));
+        f.graph_hover = None;
+        f.graph_hover_prev = None;
         f.open_note(f.note);
         if f.attached.is_some_and(|id| f.task(id).is_none()) {
             f.attached = None;
@@ -427,9 +445,15 @@ impl App {
             self.focus_save_notes();
         }
         // Changed in Obsidian (or elsewhere)? Read again, unless something
-        // here waits to be saved.
+        // here waits to be saved or the user is actively naming/dragging.
         let f = &self.focus;
-        if self.ticks.is_multiple_of(3) && f.tasks_dirty.is_none() && f.notes_dirty.is_none() {
+        if self.ticks.is_multiple_of(3)
+            && f.tasks_dirty.is_none()
+            && f.notes_dirty.is_none()
+            && !f.naming
+            && f.renaming_folder.is_none()
+            && f.note_drag.is_none()
+        {
             let tasks_changed = files::modified(&f.dir, files::TASKS_FILE) != f.tasks_seen;
             let notes_changed =
                 f.notes.iter().any(|n| {
@@ -1364,6 +1388,16 @@ impl App {
                     }
                 }
             }
+            FocusMsg::NoteLeave(target) => {
+                if let Some(d) = self
+                    .focus
+                    .note_drag
+                    .as_mut()
+                    .filter(|d| d.over.as_deref() == Some(target.as_str()))
+                {
+                    d.over = None;
+                }
+            }
             FocusMsg::NoteRelease => {
                 let Some(d) = self.focus.note_drag.take() else {
                     return Cmd::none();
@@ -1411,6 +1445,8 @@ impl App {
                 let f = &mut self.focus;
                 f.new_menu = false;
                 f.context = None;
+                f.trash_open = false;
+                f.trash_armed = None;
                 f.adding_folder = false;
                 f.folder_parent.clear();
                 f.renaming_folder = None;
@@ -1434,6 +1470,8 @@ impl App {
                 f.read = false;
                 f.editor = text_editor::Content::new();
                 f.graph = false;
+                f.graph_hover = None;
+                f.graph_hover_prev = None;
                 f.name_draft = f.notes[0].path();
                 f.delete_armed = None;
                 f.notes_dirty = Some(Instant::now());
@@ -1533,6 +1571,8 @@ impl App {
                 self.focus_cancel_naming();
                 let f = &mut self.focus;
                 f.context = None;
+                f.trash_open = false;
+                f.trash_armed = None;
                 f.renaming_folder = None;
                 f.folder_rename_draft.clear();
                 if let Some(i) = f.notes.iter().position(|n| n.path() == path) {
@@ -1612,6 +1652,8 @@ impl App {
             }
             FocusMsg::Note(i) => {
                 self.focus.context = None;
+                self.focus.trash_open = false;
+                self.focus.trash_armed = None;
                 self.focus.renaming_folder = None;
                 self.focus.folder_rename_draft.clear();
                 let i = self.focus_leave_naming(i);
@@ -1625,6 +1667,7 @@ impl App {
                     f.delete_armed = None;
                     f.graph = false;
                     f.graph_hover = None;
+                    f.graph_hover_prev = None;
                     f.highlight_heading = None;
                     if f.notes[i].read_only {
                         f.error = read_only_note_error(&f.notes[i]);
@@ -1670,6 +1713,8 @@ impl App {
             }
             FocusMsg::Read(r) => {
                 self.focus.context = None;
+                self.focus.trash_open = false;
+                self.focus.trash_armed = None;
                 let before = self.focus.mode();
                 self.focus.read = r;
                 self.focus.graph = false;
@@ -1680,14 +1725,18 @@ impl App {
             }
             FocusMsg::Graph(on) => {
                 self.focus.context = None;
+                self.focus.trash_open = false;
+                self.focus.trash_armed = None;
                 let before = self.focus.mode();
                 self.focus.graph = on;
                 self.focus.graph_hover = None;
+                self.focus.graph_hover_prev = None;
                 self.focus.note_mode_moved(before);
             }
             FocusMsg::GraphLocal(local) => {
                 self.focus.graph_local = local;
                 self.focus.graph_hover = None;
+                self.focus.graph_hover_prev = None;
             }
             FocusMsg::GraphHover(node) => {
                 let f = &mut self.focus;
@@ -1703,6 +1752,8 @@ impl App {
                 self.focus.backlinks_at = Instant::now();
             }
             FocusMsg::JumpHeading(i, heading) => {
+                self.focus.trash_open = false;
+                self.focus.trash_armed = None;
                 self.focus.renaming_folder = None;
                 self.focus.folder_rename_draft.clear();
                 let i = self.focus_leave_naming(i);
@@ -1757,10 +1808,23 @@ impl App {
                 self.focus.error.clear();
             }
             FocusMsg::CreateFolder => {
+                let draft: Vec<&str> = self
+                    .focus
+                    .folder_draft
+                    .split('/')
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                if draft.is_empty() {
+                    self.focus.adding_folder = false;
+                    self.focus.folder_draft.clear();
+                    self.focus.folder_parent.clear();
+                    return Cmd::none();
+                }
                 let typed = if self.focus.folder_parent.is_empty() {
-                    self.focus.folder_draft.clone()
+                    draft.join("/")
                 } else {
-                    format!("{}/{}", self.focus.folder_parent, self.focus.folder_draft)
+                    format!("{}/{}", self.focus.folder_parent, draft.join("/"))
                 };
                 let folder = typed
                     .split('/')
@@ -1768,10 +1832,6 @@ impl App {
                     .filter(|p| !p.is_empty())
                     .collect::<Vec<_>>()
                     .join("/");
-                if folder.is_empty() {
-                    self.focus.adding_folder = false;
-                    return Cmd::none();
-                }
                 if let Some(why) = files::folder_problem(&folder) {
                     self.focus.error = why.into();
                     return Cmd::none();
@@ -1791,6 +1851,122 @@ impl App {
                 f.folded_folders.remove(&folder);
                 f.fold_at.insert(folder, Instant::now());
             }
+            FocusMsg::ToggleRead => {
+                let read = !self.focus.read || self.focus.graph;
+                return self.handle_focus(FocusMsg::Read(read));
+            }
+            FocusMsg::RenameOpen => {
+                let f = &self.focus;
+                if f.trash_open || f.graph {
+                    return Cmd::none();
+                }
+                if f.naming {
+                    return iced::widget::operation::focus(LIST_NAME_FIELD);
+                }
+                if let Some(path) = f.notes.get(f.note).map(Note::path) {
+                    return self.handle_focus(FocusMsg::RenameNote(path));
+                }
+            }
+            FocusMsg::ShowTrash(on) => {
+                if on {
+                    self.focus_cancel_naming();
+                }
+                let f = &mut self.focus;
+                f.trash_open = on;
+                f.trash_armed = None;
+                f.context = None;
+                if on {
+                    f.new_menu = false;
+                    f.adding_folder = false;
+                    f.folder_parent.clear();
+                    f.renaming_folder = None;
+                    f.folder_rename_draft.clear();
+                    f.delete_armed = None;
+                    f.trash = files::list_trash(&f.dir);
+                    f.graph = false;
+                }
+            }
+            FocusMsg::RestoreNote(file) => {
+                let f = &mut self.focus;
+                let Some(t) = f.trash.iter().find(|t| t.file == file).cloned() else {
+                    return Cmd::none();
+                };
+                match files::restore(&f.dir, &t, &f.notes) {
+                    Ok(path) => {
+                        let (folder, name) = files::split_path(&path);
+                        let file_path = f.dir.join(format!("{path}.md"));
+                        let (text, read_only) = match std::fs::read_to_string(&file_path) {
+                            Ok(text) => (text, false),
+                            Err(_) => (String::new(), true),
+                        };
+                        let modified = files::modified(&f.dir, &format!("{path}.md"));
+                        f.notes.insert(
+                            0,
+                            Note {
+                                name,
+                                folder: folder.clone(),
+                                text,
+                                modified,
+                                read_only,
+                            },
+                        );
+                        record_disk_folder(&mut f.disk_folders, &folder);
+                        if !folder.is_empty() {
+                            unfold_folder_chain(&mut f.folded_folders, &folder);
+                            f.folded_folders.remove(&folder);
+                        }
+                        f.graph_hover = None;
+                        f.graph_hover_prev = None;
+                        f.trash = files::list_trash(&f.dir);
+                        f.note_moved = None;
+                        // Open it, so you see it's back.
+                        f.trash_open = false;
+                        f.trash_armed = None;
+                        f.note = 0;
+                        f.open_note(0);
+                        if f.notes[0].read_only {
+                            f.error = read_only_note_error(&f.notes[0]);
+                        } else {
+                            f.error.clear();
+                        }
+                    }
+                    Err(e) => f.error = format!("Couldn't restore {}: {e}", t.name),
+                }
+            }
+            FocusMsg::DeleteTrashed(file) => {
+                let f = &mut self.focus;
+                let armed = f
+                    .trash_armed
+                    .as_ref()
+                    .is_some_and(|(a, at)| *a == file && at.elapsed() < Duration::from_secs(4));
+                if !armed {
+                    f.trash_armed = Some((file, Instant::now()));
+                    return Cmd::none();
+                }
+                f.trash_armed = None;
+                if let Err(e) = files::delete_trashed(&f.dir, &file) {
+                    f.error = format!("Couldn't delete it: {e}");
+                }
+                f.trash = files::list_trash(&f.dir);
+            }
+            FocusMsg::EmptyTrash => {
+                let f = &mut self.focus;
+                let armed = f
+                    .trash_armed
+                    .as_ref()
+                    .is_some_and(|(a, at)| a.is_empty() && at.elapsed() < Duration::from_secs(4));
+                if !armed {
+                    f.trash_armed = Some((String::new(), Instant::now()));
+                    return Cmd::none();
+                }
+                f.trash_armed = None;
+                for t in std::mem::take(&mut f.trash) {
+                    if let Err(e) = files::delete_trashed(&f.dir, &t.file) {
+                        f.error = format!("Couldn't delete {}: {e}", t.name);
+                    }
+                }
+                f.trash = files::list_trash(&f.dir);
+            }
             FocusMsg::DeleteFolder(folder) => {
                 let f = &mut self.focus;
                 f.context = None;
@@ -1803,6 +1979,12 @@ impl App {
                         f.disk_folders.retain(|d| *d != folder);
                         f.folded_folders.remove(&folder);
                         f.fold_at.remove(&folder);
+                        if f.note_moved
+                            .as_ref()
+                            .is_some_and(|m| files::folder_in_folder(&m.path, &folder))
+                        {
+                            f.note_moved = None;
+                        }
                         f.error.clear();
                     }
                     Err(_) => {
@@ -1839,6 +2021,8 @@ impl App {
                     self.tab = sauron::cli::Tab::Notes;
                 }
                 let f = &mut self.focus;
+                f.trash_open = false;
+                f.trash_armed = None;
                 f.delete_armed = None;
                 let (folder, base) = files::split_path(&name);
                 match files::find_note(&f.notes, &name) {
@@ -1877,6 +2061,8 @@ impl App {
                         f.name_draft = f.notes[0].path();
                         f.note = 0;
                         f.graph = false;
+                        f.graph_hover = None;
+                        f.graph_hover_prev = None;
                         f.editor = text_editor::Content::with_text(&f.notes[0].text);
                         f.error.clear();
                         f.notes_dirty = Some(Instant::now());
@@ -2041,6 +2227,12 @@ impl App {
         }
         f.editor = text_editor::Content::with_text(&f.notes[i].text);
         f.name_draft = new_path;
+        if f.note_moved
+            .as_ref()
+            .is_some_and(|m| !m.is_folder && m.path == old_path)
+        {
+            f.note_moved = None;
+        }
         f.error.clear();
         f.naming = false;
         self.focus_save_notes();
@@ -2101,6 +2293,9 @@ impl App {
     /// already there: nothing moves, and the target folder shakes.
     pub(in crate::app) fn focus_move_folder(&mut self, old: &str, target: &str) -> Cmd<Msg> {
         self.focus_cancel_naming();
+        if !self.focus.folder_list().iter().any(|f| f == old) {
+            return Cmd::none();
+        }
         let old_parent = old.rsplit_once('/').map_or("", |(p, _)| p).to_string();
         if old_parent == target {
             return Cmd::none();
@@ -2220,6 +2415,12 @@ impl App {
         }
         f.renaming_folder = None;
         f.folder_rename_draft.clear();
+        if f.note_moved
+            .as_ref()
+            .is_some_and(|m| files::folder_in_folder(&m.path, old))
+        {
+            f.note_moved = None;
+        }
         f.error.clear();
         if links_changed {
             self.focus_save_notes();
@@ -2284,6 +2485,8 @@ impl App {
         if unsaved {
             f.notes.remove(i);
             f.note = 0;
+            f.graph_hover = None;
+            f.graph_hover_prev = None;
             f.open_note(0);
         }
     }
@@ -2310,8 +2513,17 @@ impl App {
             f.error = format!("Couldn't delete the note: {e}");
             return;
         }
+        f.trash = files::list_trash(&f.dir);
         f.notes.remove(i);
         f.note = i.min(f.notes.len().saturating_sub(1));
+        f.graph_hover = None;
+        f.graph_hover_prev = None;
+        if f.note_moved
+            .as_ref()
+            .is_some_and(|m| !m.is_folder && m.path == path)
+        {
+            f.note_moved = None;
+        }
         f.open_note(f.note);
         f.saved_at = Some(Instant::now());
     }

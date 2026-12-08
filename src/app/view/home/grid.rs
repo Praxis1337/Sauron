@@ -17,7 +17,7 @@ use crate::{
 use iced::{
     alignment, mouse,
     widget::{button, column, container, mouse_area, pin, row, text, Row, Space, Stack},
-    Alignment, Color, Length, Rectangle, Shadow, Theme, Vector,
+    Alignment, Color, Length, Rectangle, Shadow, Theme,
 };
 use sauron::home_layout::{Placed, Shape, Widget};
 
@@ -35,32 +35,11 @@ impl TileLook {
     /// The border and shadow on top of a widget's own.
     pub fn edge_and_shadow(&self, k: Colors, edge: Color, shadow: Shadow) -> (Color, Shadow) {
         if self.warn {
-            (
-                k.warning,
-                Shadow {
-                    color: alpha(k.warning, 0.22),
-                    offset: Vector::ZERO,
-                    blur_radius: 10.,
-                },
-            )
+            (k.warning, Shadow::default())
         } else if self.lifted {
-            (
-                k.accent,
-                Shadow {
-                    color: alpha(Color::BLACK, if k.dark { 0.5 } else { 0.22 }),
-                    offset: Vector::new(0., 14.),
-                    blur_radius: 32.,
-                },
-            )
+            (k.accent, Shadow::default())
         } else if self.editing {
-            (
-                k.control_edge,
-                Shadow {
-                    color: alpha(Color::BLACK, if k.dark { 0.3 } else { 0.1 }),
-                    offset: Vector::new(0., 6.),
-                    blur_radius: 18.,
-                },
-            )
+            (k.control_edge, Shadow::default())
         } else {
             (edge, shadow)
         }
@@ -75,11 +54,10 @@ pub(in crate::app::view) fn tile_style(
     radius: f32,
 ) -> impl Fn(&Theme) -> container::Style + Copy {
     move |_| {
-        let bg = match (alert, k.dark) {
-            (true, false) => mix(Color::WHITE, k.accent, 0.07),
-            (true, true) => mix(rgb(0x30302e), k.accent, 0.12),
-            (false, false) => Color::WHITE,
-            (false, true) => rgb(0x30302e),
+        let bg = if alert {
+            mix(k.card, k.accent, if k.dark { 0.12 } else { 0.07 })
+        } else {
+            k.card
         };
         let shade = if k.dark { Color::WHITE } else { Color::BLACK };
         let bg = if look.hovered {
@@ -87,11 +65,14 @@ pub(in crate::app::view) fn tile_style(
         } else {
             bg
         };
-        let edge = match (alert, k.dark) {
-            (true, false) => mix(Color::WHITE, k.accent, 0.32),
-            (true, true) => mix(rgb(0x3a3936), k.accent, 0.4),
-            (false, false) => rgb(0xe8e3d7),
-            (false, true) => rgb(0x3a3936),
+        let edge = if alert {
+            mix(
+                if k.dark { k.card_edge } else { k.card },
+                k.accent,
+                if k.dark { 0.4 } else { 0.32 },
+            )
+        } else {
+            k.card_edge
         };
         let (edge, shadow) = look.edge_and_shadow(k, edge, Shadow::default());
         container::Style {
@@ -108,10 +89,7 @@ pub(in crate::app::view) fn tile_style(
     }
 }
 
-/// A small spaced-out heading in a colour ("SESSION").
-pub(in crate::app::view) fn caps<'a>(s: &str, color: Color) -> iced::widget::Text<'a> {
-    strong(s.to_uppercase(), 11, color)
-}
+pub(in crate::app::view) use super::super::widgets::caps;
 
 impl App {
     /// Home: a greeting, Customize, and the widgets.
@@ -353,7 +331,7 @@ impl App {
                 pin(container(Space::new())
                     .width(r.width)
                     .height(r.height)
-                    .style(boxed(bg, edge, 2., 18.)))
+                    .style(boxed(bg, edge, 2., 16.)))
                 .x(r.x)
                 .y(r.y),
             );
@@ -613,12 +591,12 @@ impl App {
 /// The icon a widget goes by.
 fn widget_icon(w: Widget) -> Icon {
     match w {
-        Widget::LogTime => Icon::Activity,
+        Widget::LogTime => Icon::Clock,
         Widget::Session => Icon::Shield,
         Widget::Vault => Icon::Lock,
         Widget::Share => Icon::Download,
         Widget::Eyes => Icon::Eye,
-        Widget::Focus => Icon::Play,
+        Widget::Focus => Icon::Target,
     }
 }
 

@@ -10,13 +10,13 @@ use super::{
 use crate::{
     app::{
         update::palette::{
-            Command, Palette, PaletteHit, CLOSE_SECS, MOVE_SECS, PALETTE_FIELD, ROW_SECS,
-            STAGGER_SECS,
+            Command, Palette, PaletteHit, PaletteRowSnap, CLOSE_SECS, MOVE_SECS, PALETTE_FIELD,
+            ROW_SECS, STAGGER_SECS,
         },
         App, Msg,
     },
     icons::{icon, Icon},
-    theme::{alpha, boxed, entry_paint, pad, rgb, Colors},
+    theme::{alpha, boxed, entry_paint, pad, Colors},
 };
 use iced::{
     alignment,
@@ -89,7 +89,7 @@ impl App {
         let over = row![
             mini_glyph(MiniKind::Search, 15., k.tertiary),
             fill_w(),
-            label("Ctrl P", 10, k.tertiary),
+            super::widgets::keycap(k, "Ctrl P"),
         ]
         .align_y(Alignment::Center)
         .padding(pad(0., 10., 0., 11.));
@@ -99,11 +99,18 @@ impl App {
                 .align_y(alignment::Vertical::Center),
         );
 
-        let hits = self.palette_hits_for(p);
+        let rows: Vec<PaletteRowSnap> = if live {
+            self.palette_hits_for(p)
+                .into_iter()
+                .map(|hit| self.palette_row_snap(&hit))
+                .collect()
+        } else {
+            p.closing_rows.clone()
+        };
         let mut list = Column::new().spacing(1);
         // The highlight fades from the row it left to the new one.
         let moved = ease_out(since(p.moved_at, MOVE_SECS));
-        for (i, hit) in hits.iter().enumerate() {
+        for (i, row_snap) in rows.iter().enumerate() {
             let lit = if i == p.cursor {
                 moved
             } else if i == p.moved_from && moved < 1. {
@@ -123,7 +130,7 @@ impl App {
             list = list.push(self.palette_row(
                 k.faded(arrive),
                 &p.query,
-                hit,
+                row_snap,
                 i,
                 RowLook {
                     on: i == p.cursor,
@@ -133,15 +140,15 @@ impl App {
                 },
             ));
         }
-        if hits.is_empty() {
+        if rows.is_empty() {
             list = list
                 .push(container(label("Nothing matches that.", 12, k.secondary)).padding([10, 10]));
         }
         let foot =
             label("↑↓ move · Enter run · Esc close", 11, k.tertiary).wrapping(text::Wrapping::None);
-        let fade = |c: Color| Color { a: c.a * left, ..c };
-        let surface = fade(if k.dark { rgb(0x30302e) } else { Color::WHITE });
-        let edge = fade(if k.dark { rgb(0x3a3936) } else { rgb(0xe8e3d7) });
+        // `k` is already faded while it closes.
+        let surface = k.card;
+        let edge = k.control_edge;
         let panel = container(
             column![field, list, container(foot).padding(pad(4., 6., 0., 6.))]
                 .spacing(8)
@@ -186,9 +193,10 @@ impl App {
             Command::NewFolder | Command::ShowFolder | Command::FoldAll | Command::UnfoldAll => {
                 Icon::Folder
             }
-            Command::Rename | Command::Edit | Command::Notes => Icon::FileText,
+            Command::Rename | Command::Edit => Icon::FileText,
+            Command::Notes => Icon::Notebook,
             Command::Read => Icon::Eye,
-            Command::Graph => Icon::Activity,
+            Command::Graph => Icon::Graph,
             Command::Tasks => Icon::Check,
             Command::FocusTimer if self.focus.timer.running => Icon::Pause,
             Command::FocusTimer => Icon::Play,
@@ -208,35 +216,18 @@ impl App {
         }
     }
 
-    fn palette_row(
-        &self,
-        k: Colors,
-        query: &str,
-        hit: &PaletteHit,
-        i: usize,
-        look: RowLook,
-    ) -> El<'_> {
-        let RowLook {
-            on,
-            lit,
-            nudge,
-            live,
-        } = look;
+    /// Computes display fields for one palette hit so live rendering and the
+    /// closing fade snapshot share the exact same appearance.
+    pub(in crate::app) fn palette_row_snap(&self, hit: &PaletteHit) -> PaletteRowSnap {
         let notes = &self.focus.notes;
-        let fg = crate::theme::mix(
-            k.secondary,
-            k.text,
-            if on { lit.max(0.5) } else { lit * 0.5 },
-        );
         let (glyph, title, aside): (Icon, String, String) = match hit {
             PaletteHit::Page(tab) => (
                 tab_icon(*tab),
                 sidebar::page(*tab).name.into(),
                 "Page".into(),
             ),
-            PaletteHit::Jump(j) => {
-                let n = &notes[j.note];
-                match &j.heading {
+            PaletteHit::Jump(j) => match notes.get(j.note) {
+                Some(n) => match &j.heading {
                     Some(h) => (Icon::List, format!("{} › {h}", n.name), "heading".into()),
                     None => (
                         Icon::FileText,
@@ -247,8 +238,9 @@ impl App {
                             n.folder.clone()
                         },
                     ),
-                }
-            }
+                },
+                None => (Icon::FileText, String::new(), "Note".into()),
+            },
             PaletteHit::Create(name) => (Icon::Plus, format!("Create “{name}”"), "New note".into()),
             PaletteHit::Command(c) => (
                 self.palette_command_icon(*c),
@@ -256,18 +248,49 @@ impl App {
                 c.area().into(),
             ),
         };
-        let accent = matches!(hit, PaletteHit::Create(_));
+        PaletteRowSnap {
+            hit: hit.clone(),
+            glyph,
+            title,
+            aside,
+            accent: matches!(hit, PaletteHit::Create(_)),
+        }
+    }
+
+    fn palette_row(
+        &self,
+        k: Colors,
+        query: &str,
+        row_snap: &PaletteRowSnap,
+        i: usize,
+        look: RowLook,
+    ) -> El<'_> {
+        let RowLook {
+            on,
+            lit,
+            nudge,
+            live,
+        } = look;
+        let fg = crate::theme::mix(
+            k.secondary,
+            k.text,
+            if on { lit.max(0.5) } else { lit * 0.5 },
+        );
+        let glyph = row_snap.glyph;
+        let title = &row_snap.title;
+        let aside = &row_snap.aside;
+        let accent = row_snap.accent;
         let color = if accent { k.accent } else { fg };
         let label_el = if accent {
-            text(title)
+            text(title.clone())
                 .size(13)
                 .color(color)
                 .wrapping(text::Wrapping::None)
                 .into()
         } else {
             name_text(
-                &title,
-                sidebar::matched(query, &title),
+                title,
+                sidebar::matched(query, title),
                 color,
                 k.text,
                 Weight::Normal,
@@ -280,7 +303,7 @@ impl App {
         .spacing(10)
         .align_y(Alignment::Center);
         if !aside.is_empty() {
-            inner = inner.push(label(aside, 11, k.tertiary).wrapping(text::Wrapping::None));
+            inner = inner.push(label(aside.clone(), 11, k.tertiary).wrapping(text::Wrapping::None));
         }
         let shade = if k.dark { Color::WHITE } else { Color::BLACK };
         button(container(inner).clip(true))
@@ -293,7 +316,7 @@ impl App {
                 button::Style {
                     background: (a > 0.).then(|| alpha(shade, a).into()),
                     border: iced::Border {
-                        radius: 7.into(),
+                        radius: 8.into(),
                         ..Default::default()
                     },
                     ..Default::default()

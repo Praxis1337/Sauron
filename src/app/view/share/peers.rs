@@ -452,9 +452,9 @@ impl App {
                     .align_x(alignment::Horizontal::Center)
                     .align_y(alignment::Vertical::Center)
                     .style(if is_selected {
-                        boxed(k.accent, k.accent, 1., 5.)
+                        boxed(k.accent, k.accent, 1., 4.)
                     } else {
-                        boxed(k.window, k.control_edge, 1., 5.)
+                        boxed(k.window, k.control_edge, 1., 4.)
                     }),
                 )
                 .padding([2, 2])

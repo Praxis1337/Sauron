@@ -120,7 +120,7 @@ impl App {
             if !cfg!(test) {
                 Subscription::batch([
                     share_watch(),
-                    logtime_watch(self.p.data_dir.clone(), self.user_name.clone()),
+                    logtime_watch(self.p.clone(), self.user_name.clone()),
                 ])
             } else {
                 Subscription::none()
@@ -145,6 +145,18 @@ impl App {
                     && c.as_str().eq_ignore_ascii_case("p") =>
                 {
                     Some(Msg::PaletteOpen)
+                }
+                // Ctrl+/ shows every shortcut (Settings › Keyboard).
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Character(c),
+                    modifiers,
+                    ..
+                }) if modifiers.control()
+                    && !modifiers.alt()
+                    && !modifiers.logo()
+                    && c.as_str() == "/" =>
+                {
+                    Some(Msg::ShowShortcuts)
                 }
                 // The sidebar's search shows when it has the cursor.
                 iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
@@ -255,20 +267,49 @@ impl App {
                 && self.welcome.is_none()
                 && self.palette.is_none()
             {
-                iced::event::listen_with(|e, _, _| match e {
-                    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                        key: iced::keyboard::Key::Character(c),
+                iced::event::listen_with(|e, status, _| {
+                    use crate::app::update::focus::FocusMsg;
+                    use iced::keyboard::{key::Named, Key};
+                    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                        key,
                         modifiers,
                         ..
-                    }) if modifiers.control()
-                        && !modifiers.shift()
-                        && !modifiers.alt()
-                        && !modifiers.logo()
-                        && c.as_str().eq_ignore_ascii_case("n") =>
-                    {
-                        Some(Msg::Flow(crate::app::update::focus::FocusMsg::NewNote))
+                    }) = e
+                    else {
+                        return None;
+                    };
+                    let plain = !modifiers.alt() && !modifiers.logo();
+                    match key {
+                        // Ctrl+N a note, Ctrl+Shift+N a folder.
+                        Key::Character(c)
+                            if plain && modifiers.control() && c.eq_ignore_ascii_case("n") =>
+                        {
+                            Some(Msg::Flow(if modifiers.shift() {
+                                FocusMsg::NewFolderIn(String::new())
+                            } else {
+                                FocusMsg::NewNote
+                            }))
+                        }
+                        // Ctrl+E: Edit and Read, back and forth.
+                        Key::Character(c)
+                            if plain
+                                && modifiers.control()
+                                && !modifiers.shift()
+                                && c.eq_ignore_ascii_case("e") =>
+                        {
+                            Some(Msg::Flow(FocusMsg::ToggleRead))
+                        }
+                        // F2 renames the open note, unless a field took it.
+                        Key::Named(Named::F2)
+                            if plain
+                                && !modifiers.control()
+                                && !modifiers.shift()
+                                && status == iced::event::Status::Ignored =>
+                        {
+                            Some(Msg::Flow(FocusMsg::RenameOpen))
+                        }
+                        _ => None,
                     }
-                    _ => None,
                 })
             } else {
                 Subscription::none()
@@ -313,20 +354,22 @@ fn share_watch() -> Subscription<Msg> {
     })
 }
 
-fn logtime_watch(data_dir: PathBuf, user: String) -> Subscription<Msg> {
+fn logtime_watch(paths: sauron::config::AppPaths, user: String) -> Subscription<Msg> {
     use iced::futures::SinkExt;
     Subscription::run_with(
-        ("logtime watch", (data_dir, user)),
-        |(_, (data_dir, user))| {
-            let data_dir = data_dir.clone();
+        Keyed(
+            ("logtime watch", paths.data_dir.clone(), user.clone()),
+            (paths, user),
+        ),
+        |Keyed(_, (paths, user))| {
+            let paths = paths.clone();
             let user = user.clone();
             iced::stream::channel(32, async move |mut output| {
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-                let _watcher =
-                    sauron::logtime::watcher::watch(data_dir, user, move |snap, handle| {
-                        let _ = tx.send((snap, handle));
-                    })
-                    .ok();
+                let _watcher = sauron::logtime::watcher::watch(paths, user, move |snap, handle| {
+                    let _ = tx.send((snap, handle));
+                })
+                .ok();
                 loop {
                     match rx.recv().await {
                         Some((snap, handle)) => {

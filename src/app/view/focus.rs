@@ -7,7 +7,10 @@
 //! timer's ring moves each second.
 
 use super::{
-    widgets::{btn, dot, ease_out, fill_w, label, mono, segmented, since, strong},
+    widgets::{
+        btn, caps, count_pill, dot, ease_out, fill_w, label, mono, page_intro, segmented, since,
+        strong,
+    },
     El, MAX_CONTENT_WIDE,
 };
 use crate::{
@@ -422,12 +425,7 @@ fn meter<'a>(k: Colors, frac: f32, color: Color) -> El<'a> {
 }
 
 fn card_style(k: Colors) -> impl Fn(&Theme) -> container::Style + Copy {
-    boxed(
-        if k.dark { rgb(0x30302e) } else { Color::WHITE },
-        if k.dark { rgb(0x3a3936) } else { rgb(0xe8e3d7) },
-        1.,
-        12.,
-    )
+    boxed(k.card, k.card_edge, 1., 12.)
 }
 
 fn serif<'a>(s: impl ToString, size: f32, color: Color) -> iced::widget::Text<'a> {
@@ -481,11 +479,6 @@ const COLUMN_MIN: f32 = 200.;
 /// Padding inside the inspector.
 const IN_PAD: f32 = 16.;
 
-/// A small capitals heading.
-fn caps<'a>(s: &str, color: Color) -> iced::widget::Text<'a> {
-    strong(s.to_uppercase(), 11, color)
-}
-
 fn clock_text(s: u64) -> String {
     if s >= 3600 {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
@@ -524,20 +517,16 @@ fn chip_style(k: Colors, on: bool) -> impl Fn(&Theme, button::Status) -> button:
                     )
                 } else if hover {
                     alpha(k.track, 0.65)
-                } else if k.dark {
-                    rgb(0x30302e)
                 } else {
-                    Color::WHITE
+                    k.card
                 }
                 .into(),
             ),
             border: iced::Border {
                 color: if on {
                     alpha(k.accent, 0.38)
-                } else if k.dark {
-                    rgb(0x3a3936)
                 } else {
-                    rgb(0xe3ddd0)
+                    k.card_edge
                 },
                 width: 1.,
                 radius: 999.into(),
@@ -614,21 +603,42 @@ impl App {
         let fo = &self.focus;
         let mut main = Column::new().spacing(10).height(Length::Fill);
         if !fo.error.is_empty() {
-            main = main.push(
-                container(
-                    row![
-                        icon(Icon::AlertCircle, 13).color(k.warning),
-                        label(&fo.error, 12, k.secondary),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .padding([8, 12])
-                .width(Length::Fill)
-                .style(fill(alpha(k.warning, 0.12), 10.)),
-            );
+            main = main.push(super::widgets::message_bar(
+                k,
+                super::widgets::Tone::Warning,
+                None,
+                &fo.error,
+                None,
+                None,
+            ));
         }
         main = main.push(self.focus_tasks(k));
+        // The page heading, as on every page; the one primary button beside it.
+        let open = fo
+            .tasks
+            .iter()
+            .filter(|t| (fo.list.is_none() || t.list == fo.list) && t.section != Section::Done)
+            .count();
+        let sub = match (&fo.list, open) {
+            (Some(l), n) => format!("{n} open in {}. A timer keeps you on them.", list_name(l)),
+            (None, 0) => "Nothing open. Add a task, then a timer keeps you on it.".to_string(),
+            (None, 1) => "1 open task. A timer keeps you on it.".to_string(),
+            (None, n) => format!("{n} open tasks. A timer keeps you on them."),
+        };
+        let heading = row![
+            page_intro(k, "Focus", sub),
+            fill_w(),
+            btn(
+                k,
+                Btn::Primary,
+                Some(Icon::Plus),
+                "New task",
+                Some(f(FocusMsg::CreateTask(None)))
+            )
+            .padding([6, 14]),
+        ]
+        .spacing(16)
+        .align_y(Alignment::End);
         let side = if fo.inspector {
             self.focus_inspector(k)
         } else {
@@ -636,6 +646,7 @@ impl App {
         };
         let page = container(
             column![
+                heading,
                 self.focus_toolbar(k),
                 row![
                     container(main).width(Length::Fill).height(Length::Fill),
@@ -708,19 +719,34 @@ impl App {
         let fo = &self.focus;
         let mut col = Column::new().spacing(10).height(Length::Fill);
         if !fo.error.is_empty() {
-            col = col.push(
-                container(
-                    row![
-                        icon(Icon::AlertCircle, 13).color(k.warning),
-                        label(&fo.error, 12, k.secondary),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .padding([8, 12])
-                .width(Length::Fill)
-                .style(fill(alpha(k.warning, 0.12), 10.)),
-            );
+            col = col.push(super::widgets::message_bar(
+                k,
+                super::widgets::Tone::Warning,
+                None,
+                &fo.error,
+                None,
+                None,
+            ));
+        }
+        // A move just made: the shared message bar, with Undo for a while.
+        if let Some(m) = fo
+            .note_moved
+            .as_ref()
+            .filter(|m| m.at.elapsed() < crate::app::focus::NoteMoved::SHOWN)
+        {
+            let place = if m.to.is_empty() {
+                "the top level".to_string()
+            } else {
+                m.to.clone()
+            };
+            col = col.push(super::widgets::message_bar(
+                k,
+                super::widgets::Tone::Info,
+                None,
+                format!("Moved {} to {place}.", m.name),
+                Some(("Undo", f(FocusMsg::UndoMove))),
+                None,
+            ));
         }
         col = col.push(self.focus_notes(k));
         container(col)
@@ -803,7 +829,7 @@ impl App {
                     || matches!(st, button::Status::Hovered | button::Status::Pressed))
                 .then(|| alpha(k.track, 0.9).into()),
                 border: iced::Border {
-                    radius: 7.into(),
+                    radius: 8.into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -891,32 +917,11 @@ impl App {
     /// Tasks: Now, Next and Done side by side, as cards.
     fn focus_tasks(&self, k: Colors) -> El<'_> {
         let fo = &self.focus;
-        let title = fo
-            .list
-            .as_deref()
-            .map(list_name)
-            .unwrap_or_else(|| "Tasks".into());
         let shown: Vec<&Task> = fo
             .tasks
             .iter()
             .filter(|t| fo.list.is_none() || t.list == fo.list)
             .collect();
-        let open = shown.iter().filter(|t| t.section != Section::Done).count();
-        let head = row![
-            serif(title, 26., k.text),
-            label(format!("{open} open"), 12, k.tertiary),
-            fill_w(),
-            btn(
-                k,
-                Btn::Primary,
-                Some(Icon::Plus),
-                "New task",
-                Some(f(FocusMsg::CreateTask(None)))
-            )
-            .padding([6, 14]),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center);
         let clear_armed = fo
             .clear_done_armed
             .is_some_and(|at| at.elapsed().as_secs_f32() < 4.);
@@ -932,8 +937,8 @@ impl App {
         for s in Section::ALL {
             let items: Vec<&Task> = shown.iter().copied().filter(|t| t.section == s).collect();
             let mut header = row![
-                strong(s.name(), 13, k.text),
-                label(items.len(), 11, k.tertiary),
+                caps(s.name(), k.secondary),
+                count_pill(k, items.len()),
                 fill_w(),
             ]
             .spacing(6)
@@ -1055,7 +1060,7 @@ impl App {
         } else {
             cols.into()
         };
-        column![head, cols].spacing(14).height(Length::Fill).into()
+        cols
     }
 
     /// One task as a card: click it to see it in the inspector.
@@ -1076,7 +1081,7 @@ impl App {
                         row![
                             btn(
                                 k,
-                                Btn::Primary,
+                                Btn::Push,
                                 Some(Icon::Check),
                                 "Add",
                                 can_save.then(|| f(FocusMsg::FinishInlineTitle))
@@ -1091,7 +1096,7 @@ impl App {
                 )
                 .padding([10, 12])
                 .width(Length::Fill)
-                .style(boxed(k.group, alpha(k.accent, 0.7), 1.5, 11.));
+                .style(boxed(k.group, alpha(k.accent, 0.7), 1.5, 12.));
                 return card.into();
             }
         }
@@ -1208,7 +1213,7 @@ impl App {
                             .into(),
                         ),
                         border: iced::Border {
-                            radius: 6.into(),
+                            radius: 8.into(),
                             ..Default::default()
                         },
                         ..Default::default()
@@ -1236,8 +1241,8 @@ impl App {
                 );
             }
         }
-        let card_bg = if k.dark { rgb(0x30302e) } else { Color::WHITE };
-        let edge = if k.dark { rgb(0x3a3936) } else { rgb(0xe8e3d7) };
+        let card_bg = k.card;
+        let edge = k.card_edge;
         let drag = fo.drag.as_ref().filter(|d| d.lifted);
         // The card being carried leaves a tinted space behind.
         let carried = drag.is_some_and(|d| d.id == t.id);
@@ -1262,16 +1267,8 @@ impl App {
                         edge
                     },
                     width: 1.,
-                    radius: 10.into(),
-                },
-                shadow: if selected && !carried {
-                    iced::Shadow {
-                        color: alpha(k.accent, 0.10),
-                        offset: iced::Vector::ZERO,
-                        blur_radius: 6.,
-                    }
-                } else {
-                    iced::Shadow::default()
+                    // A row card, like every card in a list.
+                    radius: 14.into(),
                 },
                 text_color: Some(k.text),
                 ..Default::default()
@@ -1317,17 +1314,13 @@ impl App {
             .width(w)
             .padding([10, 12])
             .style(move |_: &Theme| container::Style {
-                background: Some(if k.dark { rgb(0x30302e) } else { Color::WHITE }.into()),
+                background: Some(k.card.into()),
                 border: iced::Border {
                     color: k.accent,
                     width: 1.5,
-                    radius: 11.into(),
+                    radius: 12.into(),
                 },
-                shadow: iced::Shadow {
-                    color: alpha(Color::BLACK, 0.18),
-                    offset: iced::Vector::new(0., 10.),
-                    blur_radius: 24.,
-                },
+                shadow: iced::Shadow::default(),
                 ..Default::default()
             })
             .into()
@@ -1411,12 +1404,12 @@ impl App {
         let (mc, state, locked, pulse) = self.focus_timer_look(k);
         row![
             dot(alpha(mc, pulse), 7.),
-            serif(clock_text(t.shown()), 18., k.text),
+            serif(clock_text(t.shown()), 22., k.text),
             label(state, 11, if locked { k.warning } else { k.tertiary }),
             fill_w(),
             btn(
                 k,
-                if t.running { Btn::Push } else { Btn::Primary },
+                Btn::Push,
                 Some(if t.running { Icon::Pause } else { Icon::Play }),
                 if t.running { "Pause" } else { "Start" },
                 Some(f(FocusMsg::Toggle)),
@@ -1515,7 +1508,7 @@ impl App {
             row![
                 btn(
                     k,
-                    Btn::Primary,
+                    Btn::Push,
                     Some(if t.running { Icon::Pause } else { Icon::Play }),
                     if t.running { "Pause" } else { "Start" },
                     Some(f(FocusMsg::Toggle)),
@@ -1746,7 +1739,7 @@ impl App {
                             background: (selected || matches!(st, button::Status::Hovered))
                                 .then(|| alpha(k.track, 0.8).into()),
                             border: iced::Border {
-                                radius: 7.into(),
+                                radius: 8.into(),
                                 ..Default::default()
                             },
                             ..Default::default()
@@ -1788,9 +1781,19 @@ impl App {
         .padding([5, 10])
         .on_press(f(FocusMsg::NewMenu(!fo.new_menu)))
         .style(button_paint(k, Btn::Primary));
-        let mut head = row![
-            serif("Notes", 26., k.text),
+        // The page heading, as on every page; New is its one primary button.
+        let heading = row![
+            page_intro(
+                k,
+                "Notes",
+                "Markdown files in folders, the same ones Obsidian opens."
+            ),
+            fill_w(),
             new_btn,
+        ]
+        .spacing(16)
+        .align_y(Alignment::End);
+        let mut head = row![
             container(
                 text_input("Search notes", &fo.note_query)
                     .on_input(|s| f(FocusMsg::NoteQuery(s)))
@@ -1825,9 +1828,21 @@ impl App {
         head = head.push(segmented(
             k,
             vec![
-                ("Edit", f(FocusMsg::Read(false)), !fo.read && !fo.graph),
-                ("Read", f(FocusMsg::Read(true)), fo.read && !fo.graph),
-                ("Graph", f(FocusMsg::Graph(true)), fo.graph),
+                (
+                    "Edit",
+                    f(FocusMsg::Read(false)),
+                    !fo.read && !fo.graph && !fo.trash_open,
+                ),
+                (
+                    "Read",
+                    f(FocusMsg::Read(true)),
+                    fo.read && !fo.graph && !fo.trash_open,
+                ),
+                (
+                    "Graph",
+                    f(FocusMsg::Graph(true)),
+                    fo.graph && !fo.trash_open,
+                ),
             ],
             {
                 let t = since(fo.mode_at, crate::app::focus::NOTE_MODE_SECS);
@@ -1842,7 +1857,7 @@ impl App {
         // `k` is passed in: rows of a folder that is folding or unfolding
         // fade with it.
         let note_row = |i: usize, n: &'a files::Note, indent: f32, k: Colors| -> El<'a> {
-            let on = fo.note == i;
+            let on = !fo.trash_open && fo.note == i;
             // A note just made (or being renamed) is named right here.
             if on && fo.naming {
                 return container(
@@ -1909,7 +1924,10 @@ impl App {
             if carrying.is_some() {
                 // Over a note: its folder is where it would land.
                 let folder = n.folder.clone();
-                area = area.on_move(move |_| f(FocusMsg::NoteOver(Some(folder.clone()))));
+                area = area
+                    .on_enter(f(FocusMsg::NoteOver(Some(folder.clone()))))
+                    .on_move(move |_| f(FocusMsg::NoteOver(Some(folder.clone()))))
+                    .on_exit(f(FocusMsg::NoteLeave(n.folder.clone())));
             }
             let mut col = Column::new().push(container(area).padding(pad(0., 0., 0., indent)));
             if let Some((NoteTarget::Note(p), moving)) = &fo.context {
@@ -1988,7 +2006,9 @@ impl App {
                             ..Default::default()
                         }),
                 )
-                .on_move(|_| f(FocusMsg::NoteOver(Some(String::new())))),
+                .on_enter(f(FocusMsg::NoteOver(Some(String::new()))))
+                .on_move(|_| f(FocusMsg::NoteOver(Some(String::new()))))
+                .on_exit(f(FocusMsg::NoteLeave(String::new()))),
             );
         }
         if fo.adding_folder && fo.folder_parent.is_empty() {
@@ -2134,8 +2154,6 @@ impl App {
                     });
                 let mut area = mouse_area(folder_row)
                     .on_press(f(FocusMsg::FolderPress(folder.clone())))
-                    .on_enter(f(FocusMsg::HoverFolder(Some(folder.clone()))))
-                    .on_exit(f(FocusMsg::HoverFolder(None)))
                     .on_right_press(f(FocusMsg::Context(Some(NoteTarget::Folder(
                         folder.clone(),
                     )))))
@@ -2146,7 +2164,14 @@ impl App {
                     });
                 if carrying.is_some() {
                     let target = folder.clone();
-                    area = area.on_move(move |_| f(FocusMsg::NoteOver(Some(target.clone()))));
+                    area = area
+                        .on_enter(f(FocusMsg::NoteOver(Some(target.clone()))))
+                        .on_move(move |_| f(FocusMsg::NoteOver(Some(target.clone()))))
+                        .on_exit(f(FocusMsg::NoteLeave(folder.clone())));
+                } else {
+                    area = area
+                        .on_enter(f(FocusMsg::HoverFolder(Some(folder.clone()))))
+                        .on_exit(f(FocusMsg::HoverFolder(None)));
                 }
                 list = list.push(area);
             }
@@ -2182,7 +2207,9 @@ impl App {
             fo.mode_at,
             crate::app::focus::NOTE_MODE_SECS,
         )));
-        let body: El<'_> = if fo.graph {
+        let body: El<'_> = if fo.trash_open {
+            self.notes_trash_view(kb)
+        } else if fo.graph {
             self.notes_graph_view(kb)
         } else if note.is_none() {
             container(
@@ -2190,7 +2217,7 @@ impl App {
                     label("Nothing to show yet.", 13, k.secondary),
                     btn(
                         k,
-                        Btn::Primary,
+                        Btn::Push,
                         Some(Icon::Plus),
                         "New note",
                         Some(f(FocusMsg::NewNote))
@@ -2218,11 +2245,12 @@ impl App {
                 .into()
         };
         // The note's name (its file name): type and press Enter to rename.
-        let armed = !fo.graph
+        let no_note_chrome = fo.graph || fo.trash_open;
+        let armed = !no_note_chrome
             && fo
                 .delete_armed
                 .is_some_and(|(i, at)| i == fo.note && at.elapsed().as_secs_f32() < 4.);
-        let name_row: El<'_> = if fo.graph || note.is_none() {
+        let name_row: El<'_> = if no_note_chrome || note.is_none() {
             Space::new().into()
         } else {
             let changed = note.is_some_and(|n| n.path() != fo.name_draft.trim());
@@ -2231,18 +2259,12 @@ impl App {
                     .id(crate::app::update::focus::NAME_FIELD)
                     .on_input(|s| f(FocusMsg::Name(s)))
                     .on_submit(f(FocusMsg::Rename))
-                    .size(18)
+                    .size(22)
                     .padding([4, 8])
                     .font(crate::theme::serif_font())
                     .style(crate::theme::entry_paint(k)),
                 if changed {
-                    Element::from(btn(
-                        k,
-                        Btn::Primary,
-                        None,
-                        "Rename",
-                        Some(f(FocusMsg::Rename)),
-                    ))
+                    Element::from(btn(k, Btn::Push, None, "Rename", Some(f(FocusMsg::Rename))))
                 } else {
                     Element::from(label(".md", 12, k.tertiary))
                 },
@@ -2267,7 +2289,7 @@ impl App {
             .align_y(Alignment::Center)
             .into()
         };
-        let body: El<'_> = if fo.graph {
+        let body: El<'_> = if no_note_chrome {
             body
         } else {
             column![
@@ -2289,7 +2311,7 @@ impl App {
             .height(Length::Fill)
             .into()
         };
-        let backlink_ids: Vec<usize> = if fo.graph {
+        let backlink_ids: Vec<usize> = if no_note_chrome {
             Vec::new()
         } else {
             note.map(|n| files::backlink_notes(&fo.notes, &n.path()))
@@ -2304,7 +2326,8 @@ impl App {
                 1. - e
             }
         };
-        let backlinks_panel: El<'_> = if !fo.graph && bl_open > 0. && !backlink_ids.is_empty() {
+        let backlinks_panel: El<'_> = if !no_note_chrome && bl_open > 0. && !backlink_ids.is_empty()
+        {
             let k = k.faded(bl_open);
             let mut chips = Row::new().spacing(6).align_y(Alignment::Center);
             for &bi in &backlink_ids {
@@ -2330,7 +2353,7 @@ impl App {
             }
             container(
                 column![
-                    label("LINKED FROM", 10, k.tertiary),
+                    caps("Linked from", k.secondary),
                     scrollable(chips)
                         .direction(scrollable::Direction::Horizontal(
                             scrollable::Scrollbar::new().width(2).scroller_width(2),
@@ -2386,7 +2409,9 @@ impl App {
                 .into()
             }
         };
-        let where_file = if fo.graph {
+        let where_file = if fo.trash_open {
+            ".trash".to_string()
+        } else if fo.graph {
             String::new()
         } else {
             note.map(|n| n.file()).unwrap_or_default()
@@ -2423,7 +2448,7 @@ impl App {
                         None if is_folder => "Drop on another folder".to_string(),
                         None => "Drop on a folder".to_string(),
                     };
-                    let card_bg = if k.dark { rgb(0x30302e) } else { Color::WHITE };
+                    let card_bg = k.card;
                     let heading: El<'_> = if is_folder {
                         row![
                             icon(Icon::Folder, 12).color(k.accent),
@@ -2454,59 +2479,13 @@ impl App {
                                 width: 1.,
                                 radius: 8.into(),
                             },
-                            shadow: iced::Shadow {
-                                color: alpha(Color::BLACK, 0.14 * lift),
-                                offset: iced::Vector::new(0., 6. * lift),
-                                blur_radius: 16. * lift,
-                            },
+                            shadow: iced::Shadow::default(),
                             ..Default::default()
                         }))
-                        .x(d.at.x + 8.)
+                        .x((d.at.x + 8.).clamp(4., 24.))
                         .y(d.at.y + 4. - 4. * lift),
                     );
                 }
-            }
-            if let Some(m) = fo
-                .note_moved
-                .as_ref()
-                .filter(|m| m.at.elapsed() < crate::app::focus::NoteMoved::SHOWN)
-            {
-                let rise = ease_out(since(m.at, crate::app::focus::TOAST_SECS));
-                let place = if m.to.is_empty() {
-                    "the top level".to_string()
-                } else {
-                    m.to.clone()
-                };
-                let toast_bg = if k.dark { rgb(0x1f1e1c) } else { rgb(0x26241f) };
-                layers = layers.push(
-                    container(
-                        container(
-                            row![
-                                container(
-                                    text(format!("Moved {} to {place}", m.name))
-                                        .size(12)
-                                        .color(alpha(rgb(0xf5f4ef), rise))
-                                        .wrapping(text::Wrapping::None),
-                                )
-                                .width(Length::Fill)
-                                .clip(true),
-                                button(text("Undo").size(12).color(alpha(k.accent, rise)))
-                                    .padding([2, 4])
-                                    .on_press(f(FocusMsg::UndoMove))
-                                    .style(button_paint(k, Btn::Plain)),
-                            ]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                        )
-                        .width(Length::Fill)
-                        .padding([7, 10])
-                        .style(fill(alpha(toast_bg, rise), 10.)),
-                    )
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_y(alignment::Vertical::Bottom)
-                    .padding(pad(0., 0., 4. + 8. * (1. - rise), 0.)),
-                );
             }
             let layers: El<'_> = layers.into();
             if fo.note_drag.is_some() {
@@ -2519,43 +2498,42 @@ impl App {
             }
         };
         let page = column![
+            heading,
             head,
             container(
                 row![
-                        container(list_area)
-                            .width(232)
-                            .height(Length::Fill)
-                            .padding(8),
-                        container(Space::new().width(1).height(Length::Fill))
-                            .style(fill(k.separator, 0.)),
-                        // The note itself sits on its own paper tone, apart
-                        // from the list.
-                        container(
-                            column![
-                                container(body).height(Length::Fill),
-                                backlinks_panel,
-                                container(foot).padding([8, 18]),
-                            ]
-                            .width(Length::Fill),
-                        )
-                        .width(Length::Fill)
+                    container(column![list_area, self.trash_row(k)].spacing(4))
+                        .width(232)
                         .height(Length::Fill)
-                        .style(move |_: &Theme| container::Style {
-                            background: Some(
-                                if k.dark { rgb(0x252523) } else { rgb(0xf8f5ee) }.into(),
-                            ),
-                            border: iced::Border {
-                                radius: iced::border::Radius {
-                                    top_left: 0.,
-                                    top_right: 11.,
-                                    bottom_right: 11.,
-                                    bottom_left: 0.,
-                                },
-                                ..Default::default()
+                        .padding(8),
+                    container(Space::new().width(1).height(Length::Fill))
+                        .style(fill(k.separator, 0.)),
+                    // The note itself sits on its own paper tone, apart
+                    // from the list.
+                    container(
+                        column![
+                            container(body).height(Length::Fill),
+                            backlinks_panel,
+                            container(foot).padding([8, 18]),
+                        ]
+                        .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_: &Theme| container::Style {
+                        background: Some(k.card_inset.into(),),
+                        border: iced::Border {
+                            radius: iced::border::Radius {
+                                top_left: 0.,
+                                top_right: 11.,
+                                bottom_right: 11.,
+                                bottom_left: 0.,
                             },
                             ..Default::default()
-                        }),
-                    ]
+                        },
+                        ..Default::default()
+                    }),
+                ]
                 .height(Length::Fill),
             )
             .width(Length::Fill)
@@ -2567,7 +2545,10 @@ impl App {
         .height(Length::Fill);
         let page: El<'_> = if fo.context.is_some() {
             // A click outside the open right-click menu dismisses it.
-            mouse_area(page).on_press(f(FocusMsg::Context(None))).into()
+            mouse_area(page)
+                .on_press(f(FocusMsg::Context(None)))
+                .on_right_press(f(FocusMsg::Context(None)))
+                .into()
         } else {
             page.into()
         };
@@ -2608,7 +2589,7 @@ impl App {
                 km,
                 Icon::Folder,
                 "Folder",
-                None,
+                Some("Ctrl Shift N"),
                 f(FocusMsg::NewFolderIn(String::new())),
                 false,
             ));
@@ -2623,14 +2604,139 @@ impl App {
             ));
         }
         layers = layers.push(
-            container(iced::widget::opaque(menu_card(km, items, 210.))).padding(pad(
-                40. - 4. * (1. - shown_menu),
-                0.,
-                0.,
-                96.,
-            )),
+            // Under the New button, at the heading's right end.
+            container(iced::widget::opaque(menu_card(km, items, 210.)))
+                .width(Length::Fill)
+                .align_x(alignment::Horizontal::Right)
+                .padding(pad(70. - 4. * (1. - shown_menu), 0., 0., 0.)),
         );
         layers.into()
+    }
+
+    /// The Trash row at the foot of the notes list, with its count.
+    fn trash_row(&self, k: Colors) -> El<'_> {
+        let fo = &self.focus;
+        let on = fo.trash_open;
+        let mut line = row![
+            icon(Icon::Trash, 12).color(if on { k.text } else { k.secondary }),
+            text("Trash")
+                .size(13)
+                .color(if on { k.text } else { k.secondary }),
+            fill_w(),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if !fo.trash.is_empty() {
+            line = line.push(count_pill(k, fo.trash.len()));
+        }
+        container(
+            button(line)
+                .width(Length::Fill)
+                .padding([7, 10])
+                .on_press(f(FocusMsg::ShowTrash(!on)))
+                .style(move |_: &Theme, st| button::Style {
+                    background: (on || matches!(st, button::Status::Hovered))
+                        .then(|| k.nav_selected.into()),
+                    border: iced::Border {
+                        radius: 8.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+        )
+        .padding(pad(4., 0., 0., 0.))
+        .into()
+    }
+
+    /// The trash, in place of the note: each note with Restore and Delete
+    /// for good, and Empty for all of them.
+    fn notes_trash_view(&self, k: Colors) -> El<'_> {
+        let fo = &self.focus;
+        let armed = |what: &str| {
+            fo.trash_armed
+                .as_ref()
+                .is_some_and(|(a, at)| a == what && at.elapsed().as_secs_f32() < 4.)
+        };
+        let mut head = row![column![
+            text("Trash")
+                .size(22)
+                .color(k.text)
+                .font(crate::theme::serif_font()),
+            label(
+                "Kept in the focus/.trash folder, where Obsidian keeps its own.",
+                11,
+                k.tertiary
+            ),
+        ]
+        .spacing(2)
+        .width(Length::Fill),]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if !fo.trash.is_empty() {
+            let sure = armed("");
+            head = head.push(
+                button(
+                    text(if sure {
+                        "Press again to empty"
+                    } else {
+                        "Empty"
+                    })
+                    .size(13)
+                    .color(k.danger),
+                )
+                .padding([6, 12])
+                .on_press(f(FocusMsg::EmptyTrash))
+                .style(button_paint(k, Btn::Push)),
+            );
+        }
+        let mut rows = Column::new().spacing(0);
+        if fo.trash.is_empty() {
+            rows = rows
+                .push(container(label("Nothing in the trash.", 12, k.tertiary)).padding([14, 4]));
+        }
+        for t in &fo.trash {
+            let subtitle = trash_subtitle(&t.folder, t.when);
+            let sure = armed(&t.file);
+            rows = rows.push(
+                container(
+                    row![
+                        column![
+                            strong(&t.name, 13, k.text).wrapping(text::Wrapping::None),
+                            label(subtitle, 11, k.tertiary),
+                        ]
+                        .spacing(2)
+                        .width(Length::Fill),
+                        btn(
+                            k,
+                            Btn::Push,
+                            Some(Icon::Restore),
+                            "Restore",
+                            Some(f(FocusMsg::RestoreNote(t.file.clone()))),
+                        )
+                        .padding([5, 10]),
+                        button(
+                            text(if sure { "Delete for good?" } else { "Delete" })
+                                .size(12)
+                                .color(if sure { k.danger } else { k.tertiary }),
+                        )
+                        .padding([5, 8])
+                        .on_press(f(FocusMsg::DeleteTrashed(t.file.clone())))
+                        .style(button_paint(k, Btn::Plain)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([10, 4]),
+            );
+            rows = rows.push(
+                container(Space::new().width(Length::Fill).height(1)).style(fill(k.separator, 0.)),
+            );
+        }
+        container(column![head, scrollable(rows).height(Length::Fill)].spacing(12))
+            .padding([16, 20])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     /// The right-click menu of a note in the list.
@@ -2858,7 +2964,7 @@ impl App {
                 container(top).padding(pad(12., 16., 8., 16.)),
                 container(
                     column![
-                        icon(Icon::Activity, 28).color(k.tertiary),
+                        icon(Icon::Graph, 28).color(k.tertiary),
                         serif("Graph", 22., k.text),
                         label(
                             "Create notes and connect them with [[links]] to see your graph here.",
@@ -2867,7 +2973,7 @@ impl App {
                         ),
                         btn(
                             k,
-                            Btn::Primary,
+                            Btn::Push,
                             Some(Icon::Plus),
                             "New note",
                             Some(f(FocusMsg::NewNote))
@@ -2902,9 +3008,50 @@ impl App {
     /// [[links]] (which open that note) and #tags in colour.
     fn note_read_view(&self, k: Colors, textv: &str) -> El<'_> {
         let mut col = Column::new().spacing(4);
+        // Lines of a ``` code block, gathered until it closes.
+        let mut code: Option<Vec<&str>> = None;
+        let code_block = |lines: &[&str]| -> El<'_> {
+            container(
+                text(lines.join("\n"))
+                    .size(12)
+                    .color(k.text)
+                    .font(iced::Font::MONOSPACE),
+            )
+            .width(Length::Fill)
+            .padding([8, 10])
+            .style(boxed(k.card_inset, k.card_edge, 1., 8.))
+            .into()
+        };
         for (line_idx, line) in textv.lines().enumerate() {
-            let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
             let trimmed = line.trim_start();
+            if trimmed.starts_with("```") {
+                match code.take() {
+                    Some(lines) => col = col.push(code_block(&lines)),
+                    None => code = Some(Vec::new()),
+                }
+                continue;
+            }
+            if let Some(lines) = code.as_mut() {
+                lines.push(line);
+                continue;
+            }
+            let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+            // A rule: ---, *** or ___ alone.
+            let bare: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+            if bare.len() >= 3
+                && (bare.chars().all(|c| c == '-')
+                    || bare.chars().all(|c| c == '*')
+                    || bare.chars().all(|c| c == '_'))
+            {
+                col = col.push(
+                    container(
+                        container(Space::new().width(Length::Fill).height(1))
+                            .style(fill(k.separator, 0.)),
+                    )
+                    .padding([6, 0]),
+                );
+                continue;
+            }
             let checkbox = if let Some(b) = trimmed
                 .strip_prefix("- [x] ")
                 .or_else(|| trimmed.strip_prefix("- [X] "))
@@ -2915,102 +3062,64 @@ impl App {
                     .strip_prefix("- [ ] ")
                     .map(|b| (false, b.to_string()))
             };
-            let (size, heading, body, text_color) = if let Some((checked, ref b)) = checkbox {
-                (
-                    13.,
-                    false,
-                    b.clone(),
-                    if checked { k.tertiary } else { k.text },
-                )
-            } else if let Some(b) = line.strip_prefix("# ") {
-                (22., true, b.to_string(), k.text)
-            } else if let Some(b) = line.strip_prefix("## ") {
-                (17., true, b.to_string(), k.text)
-            } else if let Some(b) = trimmed.strip_prefix("- ") {
-                (13., false, format!("•  {b}"), k.text)
-            } else {
-                (13., false, line.to_string(), k.text)
-            };
-            if checkbox.is_none() && body.trim().is_empty() {
+            // A numbered list item: "1. " … keeps its number.
+            let numbered = trimmed.split_once(". ").filter(|(n, _)| {
+                !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit())
+            });
+            let quote = trimmed
+                .strip_prefix("> ")
+                .or_else(|| (trimmed == ">").then_some(""));
+            let bullet = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("* "))
+                .or_else(|| trimmed.strip_prefix("+ "));
+            // Headings: the note's title level in serif, the rest in the UI
+            // font, all on the type scale.
+            let (size, heading, serif_head, body, text_color) =
+                if let Some((checked, ref b)) = checkbox {
+                    (
+                        13.,
+                        false,
+                        false,
+                        b.clone(),
+                        if checked { k.tertiary } else { k.text },
+                    )
+                } else if let Some(b) = line.strip_prefix("# ") {
+                    (22., true, true, b.to_string(), k.text)
+                } else if let Some(b) = line.strip_prefix("## ") {
+                    (15., true, false, b.to_string(), k.text)
+                } else if let Some(b) = line.strip_prefix("### ") {
+                    (13., true, false, b.to_string(), k.text)
+                } else if let Some(b) = line
+                    .strip_prefix("#### ")
+                    .or_else(|| line.strip_prefix("##### "))
+                    .or_else(|| line.strip_prefix("###### "))
+                {
+                    (13., true, false, b.to_string(), k.secondary)
+                } else if let Some(b) = bullet {
+                    (13., false, false, format!("•  {b}"), k.text)
+                } else if let Some((n, b)) = numbered {
+                    (13., false, false, format!("{n}.  {b}"), k.text)
+                } else if let Some(b) = quote {
+                    (13., false, false, b.to_string(), k.secondary)
+                } else {
+                    (13., false, false, line.to_string(), k.text)
+                };
+            if checkbox.is_none() && quote.is_none() && body.trim().is_empty() {
                 col = col.push(Space::new().height(6));
                 continue;
             }
-            let font = if heading {
+            let font = if serif_head {
                 crate::theme::serif_font()
+            } else if heading {
+                crate::theme::ui_font(iced::font::Weight::Semibold)
             } else {
                 crate::theme::ui_font(iced::font::Weight::Normal)
             };
-            // Split into plain text, [[links]] and #tags.
-            let mut spans = Vec::new();
-            let mut rest = body.as_str();
-            while !rest.is_empty() {
-                let link = rest.find("[[");
-                let tag = rest
-                    .char_indices()
-                    .find(|(i, c)| {
-                        *c == '#'
-                            && (*i == 0 || rest[..*i].ends_with(' '))
-                            && rest[i + 1..].starts_with(|ch: char| ch.is_alphanumeric())
-                    })
-                    .map(|(i, _)| i);
-                let next = match (link, tag) {
-                    (Some(a), Some(b)) => a.min(b),
-                    (Some(a), None) => a,
-                    (None, Some(b)) => b,
-                    (None, None) => rest.len(),
-                };
-                if next > 0 {
-                    spans.push(
-                        span(rest[..next].to_string())
-                            .font(font)
-                            .color(text_color)
-                            .size(size),
-                    );
-                    rest = &rest[next..];
-                    continue;
-                }
-                if rest.starts_with("[[") {
-                    match rest.find("]]") {
-                        Some(end) => {
-                            let inner = &rest[2..end];
-                            let target = inner.split('|').next().unwrap_or(inner).to_string();
-                            let shown = inner.split('|').nth(1).unwrap_or(inner).to_string();
-                            spans.push(
-                                span(shown)
-                                    .font(font)
-                                    .color(k.accent)
-                                    .size(size)
-                                    .underline(true)
-                                    .link(target),
-                            );
-                            rest = &rest[end + 2..];
-                        }
-                        None => {
-                            spans.push(
-                                span(rest.to_string())
-                                    .font(font)
-                                    .color(text_color)
-                                    .size(size),
-                            );
-                            rest = "";
-                        }
-                    }
-                } else {
-                    let end = rest[1..]
-                        .find(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '/'))
-                        .map(|e| e + 1)
-                        .unwrap_or(rest.len());
-                    spans.push(
-                        span(rest[..end].to_string())
-                            .font(font)
-                            .color(rgb(0x4a6fd0))
-                            .size(size),
-                    );
-                    rest = &rest[end..];
-                }
-            }
+            let spans = inline_spans(&body, font, size, text_color, k);
             let rendered =
                 rich_text(spans).on_link_click(|target: String| f(FocusMsg::OpenLink(target)));
+            let list_pad = (indent.min(8) as f32) * 8.;
             if let Some((checked, _)) = checkbox {
                 let box_btn = button(
                     container(if checked {
@@ -3036,14 +3145,24 @@ impl App {
                 .padding(0)
                 .on_press(f(FocusMsg::ToggleCheckbox(line_idx)))
                 .style(button_paint(k, Btn::Plain));
-                let left_pad = (indent.min(8) as f32) * 8.;
                 col = col.push(
                     container(
                         row![box_btn, rendered]
                             .spacing(8)
                             .align_y(Alignment::Center),
                     )
-                    .padding(pad(1., 0., 1., left_pad)),
+                    .padding(pad(1., 0., 1., list_pad)),
+                );
+            } else if quote.is_some() {
+                col = col.push(
+                    row![
+                        // One line's height: each quoted line gets its bar.
+                        container(Space::new().width(3).height(size * 1.4))
+                            .style(fill(k.separator, 2.)),
+                        rendered,
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
                 );
             } else if heading
                 && self
@@ -3064,11 +3183,19 @@ impl App {
                     )
                     .width(Length::Fill)
                     .padding([4, 8])
-                    .style(fill(alpha(k.accent, 0.12), 6.)),
+                    .style(fill(alpha(k.accent, 0.12), 8.)),
                 );
+            } else if heading {
+                col = col.push(container(rendered).padding(pad(6., 0., 0., 0.)));
+            } else if numbered.is_some() || bullet.is_some() {
+                col = col.push(container(rendered).padding(pad(0., 0., 0., list_pad)));
             } else {
                 col = col.push(rendered);
             }
+        }
+        // A code block left open runs to the end of the note.
+        if let Some(lines) = code {
+            col = col.push(code_block(&lines));
         }
         scrollable(container(col).padding([16, 20]).width(Length::Fill))
             .id(NOTE_READ_SCROLL)
@@ -3368,7 +3495,7 @@ impl App {
                                             Color::TRANSPARENT
                                         },
                                         width: if is_today && !is_sel { 1. } else { 0. },
-                                        radius: 6.into(),
+                                        radius: 8.into(),
                                     },
                                     ..Default::default()
                                 }
@@ -3539,7 +3666,7 @@ impl App {
             } else {
                 btn(
                     k,
-                    Btn::Primary,
+                    Btn::Push,
                     Some(Icon::Play),
                     "Attach timer",
                     Some(f(FocusMsg::Attach(draft.id))),
@@ -3579,36 +3706,14 @@ fn editor_style(k: Colors) -> impl Fn(&Theme, text_editor::Status) -> text_edito
     }
 }
 
-/// A floating menu: rows on the raised card, under a soft shadow.
+/// A floating menu: rows on the raised card, with a border and no shadow
+/// (the design system lifts only the switch knob and the segment pill).
+/// The same look as the Ctrl+P palette.
 fn menu_card<'a>(k: Colors, items: Column<'a, Msg>, width: f32) -> El<'a> {
-    let card_bg = if k.dark { rgb(0x30302e) } else { Color::WHITE };
-    let edge = if k.dark { rgb(0x3a3936) } else { rgb(0xe8e3d7) };
     container(items)
         .width(width)
         .padding(5)
-        .style(move |_: &Theme| container::Style {
-            background: Some(
-                Color {
-                    a: card_bg.a * k.text.a,
-                    ..card_bg
-                }
-                .into(),
-            ),
-            border: iced::Border {
-                color: Color {
-                    a: edge.a * k.text.a,
-                    ..edge
-                },
-                width: 1.,
-                radius: 12.into(),
-            },
-            shadow: iced::Shadow {
-                color: alpha(Color::BLACK, 0.08 * k.text.a),
-                offset: iced::Vector::new(0., 6.),
-                blur_radius: 18.,
-            },
-            ..Default::default()
-        })
+        .style(boxed(k.card, k.control_edge, 1., 12.))
         .into()
 }
 
@@ -3630,7 +3735,7 @@ fn menu_row<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
     if let Some(keys) = keys {
-        line = line.push(label(keys, 11, k.tertiary));
+        line = line.push(super::widgets::keycap(k, keys));
     }
     button(line)
         .width(Length::Fill)
@@ -3646,4 +3751,231 @@ fn menu_rule<'a>(k: Colors) -> El<'a> {
         .padding([3, 6])
         .style(fill(k.separator, 0.))
         .into()
+}
+
+fn trash_subtitle(folder: &str, when: Option<std::time::SystemTime>) -> String {
+    let from = if folder.is_empty() {
+        "Top level"
+    } else {
+        folder
+    };
+    let when = ago(when);
+    if when.is_empty() {
+        from.to_string()
+    } else {
+        format!("{from} · {when}")
+    }
+}
+
+fn find_star_close(inner: &str) -> Option<usize> {
+    inner.match_indices('*').find_map(|(j, _)| {
+        let valid = j > 0
+            && !inner[..j].ends_with('*')
+            && !inner[..j].ends_with(char::is_whitespace)
+            && !inner[j + 1..].starts_with('*');
+        valid.then_some(j)
+    })
+}
+
+fn find_under_close(inner: &str) -> Option<usize> {
+    inner.match_indices('_').find_map(|(j, _)| {
+        let after_ok = inner[j + 1..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        let valid = j > 0
+            && !inner[..j].ends_with('_')
+            && !inner[..j].ends_with(char::is_whitespace)
+            && after_ok;
+        valid.then_some(j)
+    })
+}
+
+/// One line of Markdown as styled spans: [[links]] (clickable), #tags,
+/// **bold**, *italic* or _italic_, and `code`.
+fn inline_spans<'a>(
+    body: &str,
+    font: iced::Font,
+    size: f32,
+    color: Color,
+    k: Colors,
+) -> Vec<iced::widget::text::Span<'a, String>> {
+    let mut spans = Vec::new();
+    let mut rest = body;
+    let plain = |t: &str, font: iced::Font, color: Color| {
+        span(t.to_string()).font(font).color(color).size(size)
+    };
+    let bold = iced::Font {
+        weight: iced::font::Weight::Semibold,
+        ..font
+    };
+    let italic = iced::Font {
+        style: iced::font::Style::Italic,
+        ..font
+    };
+    while !rest.is_empty() {
+        let tag = rest
+            .char_indices()
+            .find(|(i, c)| {
+                *c == '#'
+                    && (*i == 0 || rest[..*i].ends_with(' '))
+                    && rest[i + 1..].starts_with(|ch: char| ch.is_alphanumeric())
+            })
+            .map(|(i, _)| i);
+        // The first marker that opens something closed later on the line.
+        let closes = |open: &str, close: &str| {
+            rest.find(open)
+                .filter(|&i| rest[i + open.len()..].find(close).is_some_and(|j| j > 0))
+        };
+        let star_italic = rest.match_indices('*').find_map(|(i, _)| {
+            let open_ok = !rest[..i].ends_with('*')
+                && !rest[i + 1..].starts_with('*')
+                && !rest[i + 1..].starts_with(char::is_whitespace);
+            (open_ok && find_star_close(&rest[i + 1..]).is_some()).then_some(i)
+        });
+        let under_italic = rest.match_indices('_').find_map(|(i, _)| {
+            let before_ok = rest[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            let open_ok = before_ok
+                && !rest[i + 1..].starts_with('_')
+                && !rest[i + 1..].starts_with(char::is_whitespace);
+            (open_ok && find_under_close(&rest[i + 1..]).is_some()).then_some(i)
+        });
+        let marks = [
+            rest.find("[["),
+            tag,
+            closes("**", "**"),
+            closes("`", "`"),
+            star_italic,
+            under_italic,
+        ];
+        let next = marks.iter().flatten().copied().min().unwrap_or(rest.len());
+        if next > 0 {
+            spans.push(plain(&rest[..next], font, color));
+            rest = &rest[next..];
+            continue;
+        }
+        if rest.starts_with("[[") {
+            match rest.find("]]") {
+                Some(end) => {
+                    let inner = &rest[2..end];
+                    let target = inner.split('|').next().unwrap_or(inner).to_string();
+                    let shown = inner.split('|').nth(1).unwrap_or(inner).to_string();
+                    spans.push(
+                        span(shown)
+                            .font(font)
+                            .color(k.accent)
+                            .size(size)
+                            .underline(true)
+                            .link(target),
+                    );
+                    rest = &rest[end + 2..];
+                }
+                None => {
+                    spans.push(plain(rest, font, color));
+                    rest = "";
+                }
+            }
+        } else if let Some(inner) = rest.strip_prefix("**") {
+            let end = inner.find("**").unwrap_or(inner.len());
+            spans.push(plain(&inner[..end], bold, color));
+            rest = inner.get(end + 2..).unwrap_or("");
+        } else if let Some(inner) = rest.strip_prefix('`') {
+            let end = inner.find('`').unwrap_or(inner.len());
+            spans.push(plain(&inner[..end], iced::Font::MONOSPACE, k.secondary));
+            rest = inner.get(end + 1..).unwrap_or("");
+        } else if let Some(inner) = rest.strip_prefix('*') {
+            let end = find_star_close(inner).unwrap_or(inner.len());
+            spans.push(plain(&inner[..end], italic, color));
+            rest = inner.get(end + 1..).unwrap_or("");
+        } else if let Some(inner) = rest.strip_prefix('_') {
+            let end = find_under_close(inner).unwrap_or(inner.len());
+            spans.push(plain(&inner[..end], italic, color));
+            rest = inner.get(end + 1..).unwrap_or("");
+        } else {
+            // A #tag.
+            let end = rest[1..]
+                .find(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '/'))
+                .map(|e| e + 1)
+                .unwrap_or(rest.len());
+            spans.push(plain(&rest[..end], font, rgb(0x4a6fd0)));
+            rest = &rest[end..];
+        }
+    }
+    spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_colors() -> Colors {
+        Colors::new(sauron::config::ThemeMode::Dark)
+    }
+
+    #[test]
+    fn inline_spans_handles_underscores_and_unclosed_bold() {
+        let k = test_colors();
+        let base = crate::theme::ui_font(iced::font::Weight::Normal);
+
+        // 5a: `_italic_` after a snake_case word is still italicized.
+        let spans = inline_spans("foo_bar _italic_ end", base, 13., k.text, k);
+        assert!(
+            spans.iter().any(|s| {
+                s.text == "italic" && s.font.is_some_and(|f| f.style == iced::font::Style::Italic)
+            }),
+            "expected _italic_ after foo_bar to be italic, got: {:?}",
+            spans.iter().map(|s| (&s.text, s.font)).collect::<Vec<_>>()
+        );
+
+        // 5b: Leading-underscore identifier `_my_var` is NOT mangled into italic `my` + `var`.
+        let spans = inline_spans("_my_var stays plain", base, 13., k.text, k);
+        assert!(
+            spans
+                .iter()
+                .all(|s| s.font.is_none_or(|f| f.style != iced::font::Style::Italic)),
+            "expected _my_var to stay plain, got: {:?}",
+            spans.iter().map(|s| (&s.text, s.font)).collect::<Vec<_>>()
+        );
+        let joined: String = spans.iter().map(|s| s.text.as_ref()).collect();
+        assert_eq!(joined, "_my_var stays plain");
+
+        // 5c: `*italic*` after an unclosed `**` is still italicized.
+        let spans = inline_spans("**unclosed and *italic* text", base, 13., k.text, k);
+        assert!(
+            spans.iter().any(|s| {
+                s.text == "italic" && s.font.is_some_and(|f| f.style == iced::font::Style::Italic)
+            }),
+            "expected *italic* after unclosed ** to be italic, got: {:?}",
+            spans.iter().map(|s| (&s.text, s.font)).collect::<Vec<_>>()
+        );
+
+        // Extra edge cases: dunder identifiers and arithmetic stay plain, while
+        // punctuated `_hello_` and `_my_var_` italicize cleanly.
+        let dunder = inline_spans("call __init__ and 2 * 3 * 4", base, 13., k.text, k);
+        assert!(dunder
+            .iter()
+            .all(|s| s.font.is_none_or(|f| f.style != iced::font::Style::Italic)));
+        let punct = inline_spans("(_hello_) and _my_var_", base, 13., k.text, k);
+        let italics: Vec<&str> = punct
+            .iter()
+            .filter(|s| s.font.is_some_and(|f| f.style == iced::font::Style::Italic))
+            .map(|s| s.text.as_ref())
+            .collect();
+        assert_eq!(italics, vec!["hello", "my_var"]);
+    }
+
+    #[test]
+    fn trash_subtitle_omits_separator_when_time_is_missing() {
+        assert_eq!(trash_subtitle("", None), "Top level");
+        assert_eq!(trash_subtitle("School", None), "School");
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        assert_eq!(trash_subtitle("", Some(future)), "Top level");
+        assert_eq!(
+            trash_subtitle("School", Some(std::time::SystemTime::now())),
+            "School · now"
+        );
+    }
 }

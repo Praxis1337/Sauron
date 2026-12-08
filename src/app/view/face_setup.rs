@@ -13,7 +13,7 @@ use sauron::vault::{self};
 
 impl App {
     pub(super) fn face_setup(&self, k: Colors, step: Setup) -> El<'_> {
-        let title = |s: &str| strong(s, 17, k.text);
+        let title = |s: &str| strong(s, 15, k.text);
         let para = |s: &str| label(s, 12, k.secondary);
         let current = match step {
             Setup::Intro => 0,
@@ -245,7 +245,7 @@ impl App {
                 body = body
                     .push(container(ring).width(Length::Fill).align_x(iced::alignment::Horizontal::Center))
                     .push(
-                        strong("Face unlock is ready", 16, k.text)
+                        strong("Face unlock is ready", 15, k.text)
                             .width(Length::Fill)
                             .align_x(alignment::Horizontal::Center),
                     )

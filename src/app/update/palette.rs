@@ -2,7 +2,10 @@
 //! jump to any note or heading, or create a new note — from anywhere in the
 //! app.
 
-use crate::app::{types::Switch, update::focus::FocusMsg, App, Msg};
+use crate::{
+    app::{types::Switch, update::focus::FocusMsg, App, Msg},
+    icons::Icon,
+};
 use iced::Task;
 use sauron::{cli::Tab, config::ThemeMode, focus as files, sidebar, vault::Mode};
 use std::time::{Duration, Instant};
@@ -82,6 +85,8 @@ const ALL_COMMANDS: &[Command] = &[
     Command::SettingsSection(1),
     Command::SettingsSection(2),
     Command::SettingsSection(3),
+    Command::SettingsSection(4),
+    Command::SettingsSection(5),
     Command::CheckUpdates,
     Command::OpenAuditLog,
     Command::BugReport,
@@ -155,6 +160,12 @@ impl Command {
             }
             Command::SettingsSection(2) => &["settings", "encryption", "vault", "face", "phone"],
             Command::SettingsSection(3) => &["settings", "share", "lan", "transfer", "pin"],
+            Command::SettingsSection(4) => {
+                &["settings", "focus", "notes", "timer", "sprint", "trash"]
+            }
+            Command::SettingsSection(5) => {
+                &["settings", "keyboard", "shortcuts", "keys", "hotkeys"]
+            }
             Command::SettingsSection(_) => &["settings"],
             Command::CheckUpdates => &["update", "version", "upgrade", "release"],
             Command::OpenAuditLog => &["audit", "logs", "history", "security", "events"],
@@ -174,6 +185,18 @@ pub enum PaletteHit {
     Command(Command),
 }
 
+/// One frozen palette row kept while the closed palette fades out, so running
+/// a state-changing command never flashes `"Nothing matches that."` mid-fade.
+#[derive(Clone)]
+pub(in crate::app) struct PaletteRowSnap {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub hit: PaletteHit,
+    pub glyph: Icon,
+    pub title: String,
+    pub aside: String,
+    pub accent: bool,
+}
+
 pub(in crate::app) struct Palette {
     pub query: String,
     pub cursor: usize,
@@ -182,6 +205,8 @@ pub(in crate::app) struct Palette {
     /// The row the highlight came from, and when: it fades across.
     pub moved_from: usize,
     pub moved_at: Instant,
+    /// Snapshot of rows captured on dismiss for the fade-out copy.
+    pub closing_rows: Vec<PaletteRowSnap>,
 }
 
 /// How long the palette takes to fade out once closed.
@@ -231,6 +256,8 @@ impl App {
             Command::SettingsSection(1) => "Settings: Protection",
             Command::SettingsSection(2) => "Settings: Encryption",
             Command::SettingsSection(3) => "Settings: Share",
+            Command::SettingsSection(4) => "Settings: Focus and Notes",
+            Command::SettingsSection(5) => "Keyboard shortcuts",
             Command::SettingsSection(_) => "Settings",
             Command::CheckUpdates => "Check for updates",
             Command::OpenAuditLog => "Open audit log",
@@ -401,6 +428,7 @@ impl App {
                     at: now,
                     moved_from: 0,
                     moved_at: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
+                    closing_rows: Vec::new(),
                 });
                 return iced::widget::operation::focus(PALETTE_FIELD);
             }
@@ -438,9 +466,14 @@ impl App {
     }
 
     /// Closes the palette at once (it takes no more keys), leaving a copy
-    /// to fade out over [`CLOSE_SECS`].
+    /// with frozen rows to fade out over [`CLOSE_SECS`].
     pub(in crate::app) fn palette_dismiss(&mut self) {
-        if let Some(p) = self.palette.take() {
+        if let Some(mut p) = self.palette.take() {
+            p.closing_rows = self
+                .palette_hits_for(&p)
+                .into_iter()
+                .map(|hit| self.palette_row_snap(&hit))
+                .collect();
             self.palette_closing = Some((p, Instant::now()));
         }
     }

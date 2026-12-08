@@ -230,6 +230,73 @@ pub(in crate::vault) fn guard(path: &Path, closed: bool) -> Result<()> {
     Ok(())
 }
 
+/// Atomically seal an unmounted vault folder (`0o000`) while verifying it is
+/// empty: opens a directory fd (never following symlinks), verifies ownership,
+/// immediately `fchmod(fd, 0o000)` to close the post-unmount write window,
+/// then reads directory entries from that already-open fd.
+pub(in crate::vault) fn seal_and_verify_empty(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path).map_err(err)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } {
+        return Err(format!("Unsafe mount point: {}", path.display()));
+    }
+    // Already guarded (0o000): briefly open permissions so we can obtain the fd.
+    if meta.mode() & 0o777 == 0 {
+        guard(path, false)?;
+    }
+    let cpath = CString::new(path.as_os_str().as_bytes()).map_err(err)?;
+    // SAFETY: valid NUL-terminated path and constant flags.
+    let fd = unsafe {
+        libc::open(
+            cpath.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(err(io::Error::last_os_error()));
+    }
+    // Immediately seal to 0o000 before reading entries, closing the race window
+    // where a lingering browser helper could drop plaintext files after unmount.
+    // SAFETY: `fd` is an open directory descriptor we own.
+    if unsafe { libc::fchmod(fd, 0o000) } != 0 {
+        let e = io::Error::last_os_error();
+        unsafe { libc::close(fd) };
+        return Err(err(e));
+    }
+    // `fdopendir` takes ownership of `fd` on success.
+    // SAFETY: `fd` is a valid open directory fd.
+    let dir = unsafe { libc::fdopendir(fd) };
+    if dir.is_null() {
+        let e = io::Error::last_os_error();
+        unsafe { libc::close(fd) };
+        return Err(err(e));
+    }
+    let mut non_empty = false;
+    loop {
+        // SAFETY: `dir` is a valid DIR*; clear errno before each readdir call.
+        unsafe { *libc::__errno_location() = 0 };
+        let entry = unsafe { libc::readdir(dir) };
+        if entry.is_null() {
+            let e = io::Error::last_os_error();
+            unsafe { libc::closedir(dir) };
+            if e.raw_os_error().unwrap_or(0) != 0 {
+                return Err(err(e));
+            }
+            break;
+        }
+        // SAFETY: `d_name` is a NUL-terminated C string inside `dirent`.
+        let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if name.to_bytes() != b"." && name.to_bytes() != b".." {
+            non_empty = true;
+            unsafe { libc::closedir(dir) };
+            break;
+        }
+    }
+    if non_empty {
+        return Err(format!("Plaintext files remain at {}", path.display()));
+    }
+    Ok(())
+}
+
 /// Close every encrypted folder that's locked (not mounted) and empty
 /// again, after something failed part way with its mount point open.
 pub(in crate::vault) fn reguard_locked(p: &AppPaths) {
@@ -459,10 +526,8 @@ pub(in crate::vault) fn lock_all(
             browser.clear_caches(&p.home_dir);
         }
         unmount(path, &id(path))?;
-        if fs::read_dir(path).map_err(err)?.next().is_some() {
-            return Err(format!("Plaintext files remain at {}", path.display()));
-        }
-        guard(path, true)?;
+        seal_and_verify_empty(path)?;
+        let _ = sync::flush_filesystem(&store(p, path).join("cipher"));
         if let Some(kept) = retained_backup(p, path) {
             let note = backup::reminder(path, &kept);
             if !warnings.contains(&note) {
@@ -560,7 +625,8 @@ pub fn lock_folder(p: &AppPaths, path: &Path) -> Result<()> {
         return Err(format!("{} isn't an encrypted folder.", path.display()));
     }
     let tag = id(path);
-    if mounted(path, &tag)? {
+    let was_mounted = mounted(path, &tag)?;
+    if was_mounted {
         // Opened again since it closed: leave it open.
         if !crate::browsers::users_of(Path::new("/proc"), path).is_empty() {
             return Err(STILL_OPEN.into());
@@ -573,21 +639,17 @@ pub fn lock_folder(p: &AppPaths, path: &Path) -> Result<()> {
         // Deleted while locked: its files are safe in the vault.
         return Ok(());
     }
-    // Already locked, it's closed (no access): open it just to check it's
-    // empty, then close it again.
-    let checked = ensure_mount_point(p, path)
-        .and_then(|_| guard(path, false))
-        .and_then(|_| {
-            if fs::read_dir(path).map_err(err)?.next().is_some() {
-                return Err(format!("Plaintext files remain at {}", path.display()));
-            }
-            Ok(())
-        });
+    // Seal to 0o000 immediately after unmount before verifying emptiness, then
+    // flush the backing cipher directory to cluster storage.
+    let checked = ensure_mount_point(p, path).and_then(|_| seal_and_verify_empty(path));
+    if was_mounted {
+        let _ = sync::flush_filesystem(&store(p, path).join("cipher"));
+    }
     if let Err(e) = checked {
         reguard_locked(p);
         return Err(e);
     }
-    guard(path, true)
+    Ok(())
 }
 
 /// [`lock_folder`] found the folder in use again.

@@ -33,7 +33,7 @@ mod space;
 pub use overlay::{
     change_password, clear_locked_folder, delete_backup, heal_missing, in_use, in_use_in,
     lock_folder, managed, occupied_entries, occupied_path, removal_paths, remove_encryption,
-    retained_backup, unlocked_dirs, OCCUPIED, STILL_OPEN,
+    retained_backup, unlocked_dirs, DamagedFiles, RemoveError, OCCUPIED, STILL_OPEN,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -796,6 +796,18 @@ fn audit_best_effort(
 /// their encrypted storage; every other encrypted folder stays as it is
 /// (open ones stay open, locked ones stay locked).
 pub fn remove_items(p: &AppPaths, dirs: &[PathBuf], pass: &str) -> Result<String> {
+    remove_items_with_skip(p, dirs, pass, &[]).map_err(|e| e.message)
+}
+
+/// Like [`remove_items`], optionally skipping caller-confirmed unreadable
+/// (`EIO`) files for specific folders and returning structured [`RemoveError`]
+/// details when a damaged file blocks removal.
+pub fn remove_items_with_skip(
+    p: &AppPaths,
+    dirs: &[PathBuf],
+    pass: &str,
+    skip_damaged: &[(PathBuf, Vec<String>)],
+) -> std::result::Result<String, RemoveError> {
     if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
         return Err("Enter your current directory password.".into());
     }
@@ -809,36 +821,37 @@ pub fn remove_items(p: &AppPaths, dirs: &[PathBuf], pass: &str) -> Result<String
     if targets.is_empty() {
         return Err("Choose at least one encrypted folder first.".into());
     }
-    let res: std::result::Result<(String, usize), (String, bool, usize)> = (|| {
-        let _lock = operation_lock(p).map_err(|e| (e, false, 0))?;
-        if legacy_count(p).map_err(|e| (e, false, 0))? > 0 {
+    let res: std::result::Result<(String, usize), (RemoveError, bool, usize)> = (|| {
+        let _lock = operation_lock(p).map_err(|e| (RemoveError::plain(e), false, 0))?;
+        if legacy_count(p).map_err(|e| (RemoveError::plain(e), false, 0))? > 0 {
             return Err((
-                "Unlock your folders once to recover the older vault format, then try again."
-                    .into(),
+                RemoveError::plain(
+                    "Unlock your folders once to recover the older vault format, then try again.",
+                ),
                 false,
                 0,
             ));
         }
-        let all = overlay::registered(p).map_err(|e| (e, false, 0))?;
+        let all = overlay::registered(p).map_err(|e| (RemoveError::plain(e), false, 0))?;
         if !targets.iter().all(|d| all.contains(d)) {
             return Err((
-                "One of the selected folders isn't encrypted.".into(),
+                RemoveError::plain("One of the selected folders isn't encrypted."),
                 false,
                 0,
             ));
         }
         // Check the password and open writers for every selected folder before
         // touching the first one.
-        face::check_password(p, &targets, pass).map_err(|e| (e, false, 0))?;
+        face::check_password(p, &targets, pass).map_err(|e| (RemoveError::plain(e), false, 0))?;
         for path in &targets {
-            if overlay::is_mounted(path).map_err(|e| (e, false, 0))?
+            if overlay::is_mounted(path).map_err(|e| (RemoveError::plain(e), false, 0))?
                 && !crate::browsers::users_of(Path::new("/proc"), path).is_empty()
             {
                 return Err((
-                    format!(
+                    RemoveError::plain(format!(
                         "Close the programs using {} first before removing its encryption.",
                         path.display()
-                    ),
+                    )),
                     false,
                     0,
                 ));
@@ -850,26 +863,33 @@ pub fn remove_items(p: &AppPaths, dirs: &[PathBuf], pass: &str) -> Result<String
         let mut had_backups = false;
         for (done, path) in targets.iter().enumerate() {
             let had_backup = retained_backup(p, path).is_some();
-            match overlay::remove_encryption_locked(p, path, pass) {
+            let folder_skips: &[String] = skip_damaged
+                .iter()
+                .find(|(f, _)| f == path)
+                .map_or(&[], |(_, files)| files.as_slice());
+            match overlay::remove_encryption_locked_skipping(p, path, pass, folder_skips) {
                 Ok(msg) => {
                     if total == 1 {
                         single_message = msg;
                     } else {
                         had_backups |= had_backup;
-                        if let Some(i) = msg.find("Encrypted storage cleanup at ") {
+                        if let Some(i) = msg.find("Skipped ") {
+                            cleanup_notes.push(msg[i..].to_string());
+                        } else if let Some(i) = msg.find("Encrypted storage cleanup at ") {
                             cleanup_notes.push(msg[i..].to_string());
                         }
                     }
                 }
-                Err(e) => {
+                Err(mut e) => {
                     overlay::reguard_locked(p);
                     let remaining = overlay::registered(p).map(|v| v.len()).unwrap_or(1);
-                    let msg = if done == 0 {
-                        e
-                    } else {
-                        format!("{e} {done} of {total} folders were already restored.")
-                    };
-                    return Err((msg, done > 0, remaining));
+                    if done > 0 {
+                        e.message = format!(
+                            "{} {done} of {total} folders were already restored.",
+                            e.message
+                        );
+                    }
+                    return Err((e, done > 0, remaining));
                 }
             }
         }
@@ -888,7 +908,9 @@ pub fn remove_items(p: &AppPaths, dirs: &[PathBuf], pass: &str) -> Result<String
             }
             m
         };
-        let remaining = overlay::registered(p).map_err(|e| (e, true, 1))?.len();
+        let remaining = overlay::registered(p)
+            .map_err(|e| (RemoveError::plain(e), true, 1))?
+            .len();
         if remaining > 0 {
             message.push_str(" Your other encrypted items stay protected.");
         }
@@ -906,19 +928,86 @@ pub fn remove_items(p: &AppPaths, dirs: &[PathBuf], pass: &str) -> Result<String
             }
             Ok(message)
         }
-        Err((mut err_msg, changed, remaining)) => {
+        Err((mut err_val, changed, remaining)) => {
             if changed {
                 if remaining == 0 {
-                    err_msg = clear_face_password(p, err_msg);
+                    err_val.message = clear_face_password(p, err_val.message);
                 } else {
                     for note in update_unlock_methods_after_folder_change(p, pass) {
-                        err_msg.push(' ');
-                        err_msg.push_str(&note);
+                        err_val.message.push(' ');
+                        err_val.message.push_str(&note);
                     }
                 }
             }
-            Err(err_msg)
+            Err(err_val)
         }
+    }
+}
+
+/// Best-effort flush of open Vault mounts and backing cipher storage without
+/// closing apps or unmounting (used on manual Quit or update restart).
+pub fn flush_open_mounts(p: &AppPaths) {
+    let Ok(open) = overlay::unlocked_dirs(p) else {
+        return;
+    };
+    if open.is_empty() {
+        return;
+    }
+    for dir in &open {
+        let _ = overlay::flush_filesystem(dir);
+    }
+    if p.vault_dir.is_dir() {
+        let _ = overlay::flush_filesystem(&p.vault_dir);
+    }
+}
+
+/// Best-effort clean flush and unmount of open Vault mounts when the desktop
+/// session is ending (`SIGTERM`/`SIGHUP`), preventing torn ciphertext blocks
+/// if systemd kills `gocryptfs` while browsers still have dirty buffers.
+pub fn flush_on_logout(p: &AppPaths) {
+    let Ok(open) = overlay::unlocked_dirs(p) else {
+        return;
+    };
+    if open.is_empty() {
+        return;
+    }
+    // 1. Flush FUSE page cache immediately and nudge processes using open mounts
+    //    with SIGTERM so browsers flush SQLite/LevelDB before SIGKILL arrives.
+    for dir in &open {
+        let _ = overlay::flush_filesystem(dir);
+        let pids = crate::browsers::users_of(Path::new("/proc"), dir);
+        if !pids.is_empty() {
+            crate::browsers::close(&pids);
+        }
+    }
+    // 2. Unmount each folder as soon as its users exit (bounded to ~1.5 s total).
+    let mut pending: Vec<PathBuf> = open.into_iter().collect();
+    for attempt in 0..16 {
+        pending.retain(|dir| {
+            if !crate::browsers::users_of(Path::new("/proc"), dir).is_empty() {
+                return true;
+            }
+            let _ = overlay::flush_filesystem(dir);
+            if overlay::unmount_once(dir, false).is_ok()
+                && !overlay::is_mounted(dir).unwrap_or(true)
+            {
+                let _ = overlay::seal_and_verify_empty(dir);
+                false
+            } else {
+                true
+            }
+        });
+        if pending.is_empty() || attempt == 15 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // 3. Final flush on any remaining open mounts and the backing cipher disk.
+    for dir in &pending {
+        let _ = overlay::flush_filesystem(dir);
+    }
+    if p.vault_dir.is_dir() {
+        let _ = overlay::flush_filesystem(&p.vault_dir);
     }
 }
 

@@ -373,8 +373,6 @@ pub const BACKLINKS_SECS: f32 = 0.22;
 pub const FOLDER_INPUT_SECS: f32 = 0.18;
 /// How long the New menu takes to drop in.
 pub const MENU_SECS: f32 = 0.14;
-/// How long the Undo toast takes to rise in.
-pub const TOAST_SECS: f32 = 0.16;
 /// How long a folder shakes when it refuses a drop.
 pub const SHAKE_SECS: f32 = 0.36;
 
@@ -475,6 +473,12 @@ pub struct FocusUi {
     pub folder_parent: String,
     /// Folders on disk, empty ones included (others come from their notes).
     pub disk_folders: Vec<String>,
+    /// The trash shows in place of the note, and what's in it.
+    pub trash_open: bool,
+    pub trash: Vec<sauron::focus::Trashed>,
+    /// "Delete for good" (a trashed file) or Empty (`""`) pressed once:
+    /// press again soon to do it.
+    pub trash_armed: Option<(String, Instant)>,
     /// A note being carried in the notes list, to drop on a folder.
     pub note_drag: Option<NoteDrag>,
     /// The last move, for its Undo.
@@ -569,6 +573,9 @@ impl Default for FocusUi {
             folder_draft: String::new(),
             folder_parent: String::new(),
             disk_folders: Vec::new(),
+            trash_open: false,
+            trash: Vec::new(),
+            trash_armed: None,
             note_drag: None,
             note_moved: None,
             new_menu: false,
@@ -617,10 +624,6 @@ impl FocusUi {
             || self.fold_at.values().any(|&t| within(t, FOLD_SECS))
             || within(self.new_menu_at, MENU_SECS)
             || self.note_drag.as_ref().is_some_and(|d| d.lifted.is_some())
-            || self
-                .note_moved
-                .as_ref()
-                .is_some_and(|m| within(m.at, TOAST_SECS))
             || self
                 .refused
                 .as_ref()

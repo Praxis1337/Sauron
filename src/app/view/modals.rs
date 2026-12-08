@@ -91,15 +91,15 @@ impl App {
             LogTimeStep::Limitations => 1,
             LogTimeStep::WeekStart => 2,
         };
-        let badge = container(icon(Icon::Activity, 14).color(k.accent))
+        let badge = container(icon(Icon::Clock, 14).color(k.accent))
             .width(26)
             .height(26)
             .align_x(alignment::Horizontal::Center)
             .align_y(alignment::Vertical::Center)
-            .style(fill(k.tint(k.accent), 7.));
+            .style(fill(k.tint(k.accent), 8.));
         let head = row![
             badge,
-            strong("Log time", 16, k.text),
+            strong("Log time", 15, k.text),
             fill_w(),
             label(format!("Step {} of 3", idx + 1), 12, k.tertiary),
         ]
@@ -145,7 +145,7 @@ impl App {
                 stage,
                 self.phone_fact(
                     k,
-                    Icon::Activity,
+                    Icon::Clock,
                     k.accent,
                     "Counts only active time",
                     "Reads your post's lock supervisor so every screen-locked interval is subtracted automatically.",
@@ -338,7 +338,7 @@ impl App {
                     background: Some(bg.into()),
                     text_color: copy_fg,
                     border: iced::Border {
-                        radius: 7.into(),
+                        radius: 8.into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -349,7 +349,7 @@ impl App {
         let invite_box = container(invite_row)
             .width(Length::Fill)
             .padding([8, 12])
-            .style(boxed(k.window, k.separator, 1., 11.));
+            .style(boxed(k.window, k.separator, 1., 12.));
 
         let close_btn = btn(k, Btn::Push, None, "Close", Some(Msg::Close));
         let open_btn = btn(
@@ -444,7 +444,7 @@ impl App {
         // iced only centres single lines, so longer text is wrapped here.
         for line in crate::popup::wrap(title, 40) {
             block = block.push(
-                strong(line, 16, k.text)
+                strong(line, 15, k.text)
                     .width(Length::Fill)
                     .align_x(alignment::Horizontal::Center),
             );
@@ -593,7 +593,7 @@ impl App {
 
     pub(super) fn form(&self, k: Colors, m: &Modal) -> El<'_> {
         let mut body = Column::new().spacing(12);
-        let title = |s: &str| strong(s, 17, k.text);
+        let title = |s: &str| strong(s, 15, k.text);
         let para = |s: &str| label(s, 12, k.secondary);
         match m {
             Modal::PhoneSetup(step) => return self.phone_setup(k, *step),
@@ -793,10 +793,7 @@ impl App {
                     container(who)
                         .padding([10, 12])
                         .width(Length::Fill)
-                        .style(fill(
-                            if k.dark { rgb(0x2a2a28) } else { rgb(0xf3f1ea) },
-                            12.,
-                        )),
+                        .style(fill(k.card_inset, 12.)),
                 );
                 body = body.push(if self.lock_busy_closing.is_some() {
                     iced::Element::from(
@@ -893,6 +890,55 @@ impl App {
                         ]
                         .spacing(10)
                         .align_y(Alignment::Center),
+                    );
+                }
+                if let Some(damaged) = &self.remove_damaged {
+                    let count = damaged.files.len();
+                    let mut list = Column::new().spacing(4);
+                    list = list
+                        .push(strong(
+                            if count == 1 {
+                                "1 damaged file could not be decrypted".to_string()
+                            } else {
+                                format!("{count} damaged files could not be decrypted")
+                            },
+                            12,
+                            k.danger,
+                        ))
+                        .push(label(
+                            "Your other files are intact. You can unlock this folder to delete the damaged files yourself, or enter your password above and skip them to restore every healthy file.",
+                            11,
+                            k.secondary,
+                        ));
+                    for rel in damaged.files.iter().take(6) {
+                        list = list.push(
+                            mono(
+                                tilde_path(&self.p.home_dir, &damaged.folder.join(rel)),
+                                k.text,
+                            )
+                            .size(11),
+                        );
+                    }
+                    if count > 6 {
+                        list =
+                            list.push(label(format!("… and {} more", count - 6), 11, k.tertiary));
+                    }
+                    list = list.push(btn(
+                        k,
+                        Btn::Destructive,
+                        Some(Icon::AlertTriangle),
+                        &if count == 1 {
+                            "Skip 1 damaged file & remove encryption".to_string()
+                        } else {
+                            format!("Skip {count} damaged files & remove encryption")
+                        },
+                        (!self.busy).then_some(Msg::RemoveSkippingDamaged),
+                    ));
+                    body = body.push(
+                        container(list)
+                            .width(Length::Fill)
+                            .padding([10, 12])
+                            .style(boxed(alpha(k.danger, 0.08), alpha(k.danger, 0.28), 1., 10.)),
                     );
                 }
                 if !self.error.is_empty() {
