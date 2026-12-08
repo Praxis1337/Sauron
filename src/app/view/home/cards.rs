@@ -38,13 +38,7 @@ pub(super) fn badge<'a>(k: Colors, glyph: Icon, lit: bool, size: f32) -> El<'a> 
         .align_x(alignment::Horizontal::Center)
         .align_y(alignment::Vertical::Center)
         .style(fill(
-            if lit {
-                alpha(k.accent, 0.16)
-            } else if k.dark {
-                rgb(0x3a3936)
-            } else {
-                rgb(0xf3efe5)
-            },
+            if lit { alpha(k.accent, 0.16) } else { k.chip },
             size * 0.28,
         ))
         .into()
@@ -167,7 +161,7 @@ impl App {
                     [18, 20],
                     column![
                         row![
-                            badge(k, Icon::Activity, false, 30.),
+                            badge(k, Icon::Clock, false, 30.),
                             strong("Log time", 14, k.text),
                             fill_w(),
                             label("This week", 11, k.tertiary),
@@ -178,7 +172,7 @@ impl App {
                             column![serif(today, 40., k.text), today_sub].spacing(4),
                             fill_w(),
                             column![
-                                serif(week_total, 24., k.text),
+                                serif(week_total, 22., k.text),
                                 label("This week", 12, k.secondary)
                             ]
                             .spacing(4)
@@ -201,13 +195,13 @@ impl App {
                 [14, 16],
                 column![
                     row![
-                        badge(k, Icon::Activity, false, 30.),
+                        badge(k, Icon::Clock, false, 30.),
                         fill_w(),
                         dot(if locked { k.warning } else { k.accent }, 8.)
                     ]
                     .align_y(Alignment::Center),
                     Space::new().height(Length::Fill),
-                    serif(today, 30., k.text),
+                    serif(today, 32., k.text),
                     label(
                         if locked {
                             "Today · locked"
@@ -367,7 +361,7 @@ impl App {
                 ]
                 .align_y(Alignment::Center),
                 Space::new().height(Length::Fill),
-                serif(state, 24., k.text),
+                serif(state, 22., k.text),
                 row![dot(color, 7.), single_line(sub, 11, k.tertiary)]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -475,7 +469,7 @@ impl App {
             let head = container(
                 column![
                     icon(Icon::Lock, 20).color(k.accent),
-                    serif(state, 26., k.text),
+                    serif(state, 28., k.text),
                     single_line(sub, 12, k.secondary),
                 ]
                 .spacing(6),
@@ -664,7 +658,7 @@ impl App {
                 ]
                 .align_y(Alignment::Center),
                 Space::new().height(Length::Fill),
-                serif(big, 26., k.text),
+                serif(big, 28., k.text),
                 single_line(break_line, 12, k.secondary),
             ]
             .spacing(4),

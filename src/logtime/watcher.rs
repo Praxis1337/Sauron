@@ -106,11 +106,12 @@ impl Drop for Watcher {
 
 /// Start the background Log Time watcher thread.
 pub fn watch(
-    data_dir: PathBuf,
+    paths: crate::config::AppPaths,
     own_user: String,
     send: impl Fn(Snapshot, ShutdownHandle) + Send + 'static,
 ) -> Result<Watcher, String> {
     install_signal_hooks();
+    let data_dir = paths.data_dir.clone();
     let store = Store::open(&data_dir).map_err(|e| format!("logtime storage: {e}"))?;
     let own_uid = unsafe { libc::getuid() };
     let start_epoch = current_unix_secs();
@@ -221,6 +222,7 @@ pub fn watch(
             while !stop_thread.load(Ordering::SeqCst) {
                 if TERM_RECEIVED.load(Ordering::SeqCst) {
                     shutdown_handle.flush_graceful_logout();
+                    crate::vault::flush_on_logout(&paths);
                     std::process::exit(0);
                 }
 
@@ -231,6 +233,7 @@ pub fn watch(
                 }
                 if TERM_RECEIVED.load(Ordering::SeqCst) {
                     shutdown_handle.flush_graceful_logout();
+                    crate::vault::flush_on_logout(&paths);
                     std::process::exit(0);
                 }
 

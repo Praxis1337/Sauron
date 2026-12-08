@@ -60,11 +60,7 @@ struct VaultItem {
 
 /// A slightly darker box inside a card.
 fn inset(k: Colors) -> Color {
-    if k.dark {
-        rgb(0x2a2a28)
-    } else {
-        rgb(0xf3efe5)
-    }
+    k.chip
 }
 
 /// A box of controls inside a card.
@@ -157,7 +153,7 @@ impl App {
             [14, 16],
             column![
                 row![
-                    badge(k, Icon::Activity, false, 26.),
+                    badge(k, Icon::Clock, false, 26.),
                     strong("Log time", 13, k.text)
                 ]
                 .spacing(8)
@@ -268,7 +264,7 @@ impl App {
                 ]
                 .align_y(Alignment::Center),
                 Space::new().height(8),
-                serif(s.state, 26., k.text),
+                serif(s.state, 28., k.text),
                 single_line(s.sub, 11, k.tertiary),
                 Space::new().height(8),
                 areas,
@@ -359,7 +355,7 @@ impl App {
                 row![
                     badge(k, Icon::Shield, s.alert, 52.),
                     column![
-                        serif(s.state, 26., k.text),
+                        serif(s.state, 28., k.text),
                         single_line(format!("{} · {}", s.sub, s.tag), 11, k.tertiary),
                     ]
                     .spacing(3),
@@ -657,7 +653,7 @@ impl App {
             column![
                 row![
                     self.vault_emblem(k, any_open, 40.),
-                    column![serif(state, 24., k.text), single_line(sub, 11, k.tertiary)]
+                    column![serif(state, 22., k.text), single_line(sub, 11, k.tertiary)]
                         .spacing(2)
                         .width(Length::Fill),
                     action,
@@ -780,7 +776,7 @@ impl App {
             [14, 14],
             column![
                 caps("Eyes Comfort", rgb(0xe8c27a)),
-                serif(break_line, 20., k.text),
+                serif(break_line, 22., k.text),
                 group(
                     k,
                     column![
@@ -891,7 +887,7 @@ impl App {
                     ),
                 ]
                 .align_y(Alignment::Center),
-                serif(title, 24., k.text),
+                serif(title, 22., k.text),
                 group(
                     k,
                     column![

@@ -130,8 +130,8 @@ pub fn pinnable(tab: Tab) -> bool {
     page(tab).section.is_some()
 }
 
-/// Pinned until the person changes it.
-pub const DEFAULT_PINS: [Tab; 2] = [Tab::LogTime, Tab::Focus];
+/// Pinned until the person changes it (none by default).
+pub const DEFAULT_PINS: [Tab; 0] = [];
 
 /// The pages of `section` that aren't pinned, in order.
 pub fn section_pages(section: Section, pins: &[Tab]) -> Vec<Tab> {
@@ -346,8 +346,9 @@ mod tests {
             section_pages(Section::Protect, &[Tab::Vault]),
             vec![Tab::Monitor]
         );
+        assert!(DEFAULT_PINS.is_empty());
         assert_eq!(
-            section_pages(Section::Today, &DEFAULT_PINS),
+            section_pages(Section::Today, &[Tab::LogTime, Tab::Focus]),
             vec![Tab::Notes]
         );
     }

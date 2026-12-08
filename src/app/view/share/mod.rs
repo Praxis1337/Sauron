@@ -13,9 +13,7 @@ use crate::{
 };
 use iced::{
     alignment,
-    widget::{
-        button, canvas, column, container, row, scrollable, text, text_input, Column, Row, Stack,
-    },
+    widget::{button, canvas, column, container, row, scrollable, text_input, Column, Row, Stack},
     Alignment, Color, Length, Point, Rectangle, Renderer, Theme,
 };
 use sauron::share::format_bytes;
@@ -150,18 +148,11 @@ impl App {
         .padding([6, 14])
         .style(boxed(k.group, k.separator, 1., 999.));
 
-        let title_col = column![
-            text("Share on the cluster.")
-                .size(40)
-                .color(k.text)
-                .font(crate::theme::serif_font()),
-            container(label(
-                "Send big files straight to another post over the local network. They never leave the cluster.",
-                14,
-                k.secondary,
-            ))
-            .padding(pad(6., 0., 0., 1.)),
-        ]
+        let title_col = container(super::widgets::page_intro(
+            k,
+            "Share",
+            "Send big files straight to another post over the local network. They never leave the cluster.",
+        ))
         .width(Length::Fill);
 
         let header: El = if self.content_width() < 680. {
@@ -181,26 +172,18 @@ impl App {
             column![header, container(drop_zone).padding(pad(20., 0., 0., 0.))].width(Length::Fill);
 
         if let Some((msg, is_err)) = &self.share.banner {
-            let tone = if *is_err { k.danger } else { k.accent };
-            let notice_box = container(
-                row![
-                    icon(
-                        if *is_err {
-                            Icon::AlertCircle
-                        } else {
-                            Icon::InfoCircle
-                        },
-                        14,
-                    )
-                    .color(tone),
-                    label(msg, 12, k.text).width(Length::Fill),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding([9, 14])
-            .style(boxed(alpha(tone, 0.10), alpha(tone, 0.28), 1., 12.));
+            let notice_box = super::widgets::message_bar(
+                k,
+                if *is_err {
+                    super::widgets::Tone::Danger
+                } else {
+                    super::widgets::Tone::Info
+                },
+                None,
+                msg,
+                None,
+                None,
+            );
             page = page.push(container(notice_box).padding(pad(12., 0., 0., 0.)));
         }
 

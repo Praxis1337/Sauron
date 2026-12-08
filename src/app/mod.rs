@@ -304,6 +304,9 @@ pub struct App {
     guide_folders: Vec<PathBuf>,
     /// Protected items selected in the selective encryption-removal picker.
     remove_picked: BTreeSet<VaultPick>,
+    /// Unreadable encrypted files that blocked Remove encryption, shown in the
+    /// modal so the user can inspect their real paths or confirm skipping them.
+    remove_damaged: Option<vault::DamagedFiles>,
     /// Cluster LAN Share state (discovery, PIN, staged files, transfers).
     share: update::share::ShareState,
     /// Session active-time ("Log time") state and calibration notes.
@@ -500,6 +503,7 @@ impl App {
             guide_notes: Vec::new(),
             guide_folders: Vec::new(),
             remove_picked: BTreeSet::new(),
+            remove_damaged: None,
             share,
             logtime,
             eyes,
