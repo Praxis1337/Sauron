@@ -270,11 +270,13 @@ impl TaskDrag {
     pub const LIFT: f32 = 5.;
 }
 
-/// A note pressed in the Notes list, and carried once the mouse moves.
+/// A note or folder pressed in the Notes list, and carried once the mouse moves.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoteDrag {
-    /// The note, by path (indexes shift when notes are saved).
+    /// The note or folder, by path (indexes shift when notes are saved).
     pub path: String,
+    /// Carrying a folder (`true`) rather than a note (`false`).
+    pub is_folder: bool,
     /// Where the mouse first moved after the press, and where it is now
     /// (in the list's own coordinates).
     pub start: Option<iced::Point>,
@@ -294,10 +296,11 @@ impl NoteDrag {
     pub const OPEN_AFTER: Duration = Duration::from_millis(600);
 }
 
-/// A note just moved, kept so the move can be undone for a few seconds.
+/// A note or folder just moved, kept so the move can be undone for a few seconds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoteMoved {
     pub name: String,
+    pub is_folder: bool,
     /// Where it is now, and the folder it came from (`""`: the top level).
     pub path: String,
     pub from: String,
@@ -485,6 +488,10 @@ pub struct FocusUi {
     /// name as typed.
     pub naming: bool,
     pub naming_draft: String,
+    /// A folder currently being renamed right in the list (its full path), and
+    /// the new leaf name as typed.
+    pub renaming_folder: Option<String>,
+    pub folder_rename_draft: String,
     /// A right-click menu: on what, and whether its Move to list is open.
     pub context: Option<(NoteTarget, bool)>,
     /// A folder that refused a drop (a note there has that name): it shakes.
@@ -569,6 +576,8 @@ impl Default for FocusUi {
             hover_folder: None,
             naming: false,
             naming_draft: String::new(),
+            renaming_folder: None,
+            folder_rename_draft: String::new(),
             context: None,
             refused: None,
             timer: Timer::default(),

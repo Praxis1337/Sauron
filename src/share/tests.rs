@@ -1007,3 +1007,262 @@ async fn cross_cluster_lookup_times_out_cleanly_and_ignores_stale_timeouts() {
         "superseded lookup must not overwrite newer lookup banner: {failed_msgs:?}"
     );
 }
+
+#[tokio::test]
+async fn parent_symlink_swap_after_offer_never_leaks_canary() {
+    let root = std::env::temp_dir().join(format!("bc-share-toctou-parent-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let selected = root.join("selected");
+    let canary = root.join("canary");
+    let dst = root.join("received");
+    for d in [&selected, &canary, &dst] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let file = selected.join("report.txt");
+    fs::write(&file, b"PUBLIC!").unwrap();
+    fs::write(canary.join("report.txt"), b"CANARY!").unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let pin = "482917".to_string();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let (dec_tx, mut dec_rx) = mpsc::unbounded_channel();
+    let rx_events = ev_tx.clone();
+    let rpin = pin.clone();
+    let receiver = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        transfer::run_receiver(
+            1,
+            peer.ip(),
+            false,
+            stream,
+            rpin,
+            Arc::new(AtomicBool::new(false)),
+            || panic!("unexpected bad pin"),
+            || {},
+            move |_id, d| {
+                let _ = dec_tx.send(d);
+                true
+            },
+            rx_events,
+        )
+        .await;
+    });
+    let sender = tokio::spawn(async move {
+        transfer::run_sender(
+            2,
+            "c2r9p4".into(),
+            "c2r9p3".into(),
+            addr,
+            pin,
+            vec![file],
+            Arc::new(AtomicBool::new(false)),
+            ev_tx,
+        )
+        .await;
+    });
+
+    let decision = tokio::time::timeout(Duration::from_secs(10), dec_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    // Swap the parent directory for a symlink to another folder before accept.
+    fs::rename(&selected, root.join("selected-original")).unwrap();
+    symlink(&canary, &selected).unwrap();
+    let _ = decision.send(transfer::OfferDecision::Accept {
+        save_dir: dst.clone(),
+        require_gocryptfs: false,
+    });
+
+    let outcome = loop {
+        let ev = tokio::time::timeout(Duration::from_secs(15), ev_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match ev {
+            ShareEvent::TransferDone {
+                id: 1,
+                saved_to: Some(p),
+                ..
+            } => break String::from_utf8_lossy(&fs::read(p).unwrap()).into_owned(),
+            ShareEvent::TransferFailed { id, error } => break format!("FAILED id={id}: {error}"),
+            ShareEvent::TransferCancelled { id } => break format!("CANCELLED id={id}"),
+            _ => {}
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), sender).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), receiver).await;
+    let _ = fs::remove_dir_all(&root);
+    assert!(
+        !outcome.contains("CANARY"),
+        "parent symlink swap leaked canary: {outcome}"
+    );
+    assert_eq!(outcome, "PUBLIC!");
+}
+
+#[tokio::test]
+async fn nested_folder_symlink_swap_and_file_replacement_after_offer_are_refused() {
+    // 1. Nested subfolder swapped for a symlink after offer.
+    let root = std::env::temp_dir().join(format!("bc-share-toctou-nested-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let selected = root.join("selected");
+    let canary = root.join("canary");
+    let dst = root.join("received");
+    for d in [&selected, &canary, &dst] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::create_dir_all(selected.join("nested")).unwrap();
+    fs::write(selected.join("nested/report.txt"), b"PUBLIC!").unwrap();
+    fs::write(canary.join("report.txt"), b"CANARY!").unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let pin = "482918".to_string();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let (dec_tx, mut dec_rx) = mpsc::unbounded_channel();
+    let rx_events = ev_tx.clone();
+    let rpin = pin.clone();
+    let receiver = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        transfer::run_receiver(
+            1,
+            peer.ip(),
+            false,
+            stream,
+            rpin,
+            Arc::new(AtomicBool::new(false)),
+            || panic!("unexpected bad pin"),
+            || {},
+            move |_id, d| {
+                let _ = dec_tx.send(d);
+                true
+            },
+            rx_events,
+        )
+        .await;
+    });
+    let selected_send = selected.clone();
+    let sender = tokio::spawn(async move {
+        transfer::run_sender(
+            2,
+            "c2r9p4".into(),
+            "c2r9p3".into(),
+            addr,
+            pin,
+            vec![selected_send],
+            Arc::new(AtomicBool::new(false)),
+            ev_tx,
+        )
+        .await;
+    });
+
+    let decision = tokio::time::timeout(Duration::from_secs(10), dec_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    fs::rename(selected.join("nested"), root.join("nested-original")).unwrap();
+    symlink(&canary, selected.join("nested")).unwrap();
+    let _ = decision.send(transfer::OfferDecision::Accept {
+        save_dir: dst.clone(),
+        require_gocryptfs: false,
+    });
+
+    let failed = loop {
+        let ev = tokio::time::timeout(Duration::from_secs(15), ev_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match ev {
+            ShareEvent::TransferDone {
+                id: 1,
+                saved_to: Some(p),
+                ..
+            } => panic!(
+                "nested symlink swap must not succeed, got {:?}",
+                fs::read(p.join("nested/report.txt"))
+            ),
+            ShareEvent::TransferFailed { .. } => break true,
+            _ => {}
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), sender).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), receiver).await;
+    assert!(failed, "nested symlink swap must abort transfer");
+
+    // 2. Replacing a regular file in-place with a different inode of the same size is also refused.
+    let direct_file = root.join("swap.txt");
+    let replacement = root.join("replacement.txt");
+    fs::write(&direct_file, b"PUBLIC!").unwrap();
+    fs::write(&replacement, b"CANARY!").unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let pin = "482919".to_string();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let (dec_tx, mut dec_rx) = mpsc::unbounded_channel();
+    let rx_events = ev_tx.clone();
+    let rpin = pin.clone();
+    let receiver = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        transfer::run_receiver(
+            1,
+            peer.ip(),
+            false,
+            stream,
+            rpin,
+            Arc::new(AtomicBool::new(false)),
+            || panic!("unexpected bad pin"),
+            || {},
+            move |_id, d| {
+                let _ = dec_tx.send(d);
+                true
+            },
+            rx_events,
+        )
+        .await;
+    });
+    let file_send = direct_file.clone();
+    let sender = tokio::spawn(async move {
+        transfer::run_sender(
+            2,
+            "c2r9p4".into(),
+            "c2r9p3".into(),
+            addr,
+            pin,
+            vec![file_send],
+            Arc::new(AtomicBool::new(false)),
+            ev_tx,
+        )
+        .await;
+    });
+
+    let decision = tokio::time::timeout(Duration::from_secs(10), dec_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    fs::rename(&replacement, &direct_file).unwrap();
+    let _ = decision.send(transfer::OfferDecision::Accept {
+        save_dir: dst.clone(),
+        require_gocryptfs: false,
+    });
+
+    let replaced_failed = loop {
+        let ev = tokio::time::timeout(Duration::from_secs(15), ev_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match ev {
+            ShareEvent::TransferDone {
+                id: 1,
+                saved_to: Some(p),
+                ..
+            } => panic!("replaced inode must not succeed, got {:?}", fs::read(p)),
+            ShareEvent::TransferFailed { .. } => break true,
+            _ => {}
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), sender).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), receiver).await;
+    let _ = fs::remove_dir_all(&root);
+    assert!(replaced_failed, "replaced inode must abort transfer");
+}

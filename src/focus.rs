@@ -538,11 +538,65 @@ pub fn folders(notes: &[Note]) -> Vec<String> {
 /// Whether `note` sits directly inside `folder` or inside one of its
 /// subfolders.
 pub fn note_in_folder(note: &Note, folder: &str) -> bool {
-    note.folder == folder
-        || note
-            .folder
-            .strip_prefix(folder)
-            .is_some_and(|rest| rest.starts_with('/'))
+    folder_in_folder(&note.folder, folder)
+}
+
+/// Whether `path` is `folder` itself or a subfolder inside it.
+pub fn folder_in_folder(path: &str, folder: &str) -> bool {
+    !folder.is_empty()
+        && (path == folder
+            || path
+                .strip_prefix(folder)
+                .is_some_and(|rest| rest.starts_with('/')))
+}
+
+/// Rewrites `path` when `old` is renamed or moved to `new` (`Some` only when
+/// `path` is `old` or sits inside `old`).
+pub fn rebase_folder_path(path: &str, old: &str, new: &str) -> Option<String> {
+    if path == old {
+        Some(new.to_string())
+    } else {
+        path.strip_prefix(old)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .map(|rest| format!("{new}/{rest}"))
+    }
+}
+
+/// Why moving or renaming folder `old` to `new` isn't allowed (`None`: it is).
+pub fn folder_move_problem(
+    old: &str,
+    new: &str,
+    existing_folders: &[String],
+    dir: &Path,
+) -> Option<&'static str> {
+    if old.is_empty() || new.is_empty() {
+        return Some("A folder needs a name.");
+    }
+    if let Some(why) = folder_problem(new) {
+        return Some(why);
+    }
+    if new != old && folder_in_folder(new, old) {
+        return Some("Can't move a folder into itself.");
+    }
+    for f in existing_folders {
+        if let Some(rebased) = rebase_folder_path(f, old, new) {
+            if let Some(why) = folder_problem(&rebased) {
+                return Some(why);
+            }
+        }
+    }
+    let taken = existing_folders
+        .iter()
+        .any(|f| f.eq_ignore_ascii_case(new) && !f.eq_ignore_ascii_case(old));
+    if taken {
+        return Some("Another folder has that name.");
+    }
+    let from = dir.join(old);
+    let to = dir.join(new);
+    if to.exists() && !same_inode(&from, &to) {
+        return Some("Another folder has that name.");
+    }
+    None
 }
 
 /// Every strict parent folder of `folder`, outermost first (`School/C/Labs`
@@ -773,6 +827,38 @@ pub fn remove_folder(dir: &Path, folder: &str) -> io::Result<()> {
     fs::remove_dir(dir.join(folder))
 }
 
+/// Renames or moves a folder under `dir` (`old` and `new` are relative paths
+/// such as `School/C` and `Archive/C`). Refuses collisions and moving a folder
+/// into itself.
+pub fn rename_folder(dir: &Path, old: &str, new: &str) -> io::Result<()> {
+    if old.is_empty()
+        || new.is_empty()
+        || folder_problem(old).is_some()
+        || folder_problem(new).is_some()
+        || (new != old && folder_in_folder(new, old))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid folder rename",
+        ));
+    }
+    let from = dir.join(old);
+    let to = dir.join(new);
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if to.exists() && !same_inode(&from, &to) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "another folder has that name",
+        ));
+    }
+    if from.exists() {
+        fs::rename(from, to)?;
+    }
+    Ok(())
+}
+
 /// Writes a file whole, through a temporary file, so a crash never leaves
 /// half a note. Returns the new modification time.
 pub fn write(dir: &Path, file: &str, text: &str) -> io::Result<Option<SystemTime>> {
@@ -924,6 +1010,11 @@ pub fn name_problem(name: &str, notes: &[Note], current: Option<&str>) -> Option
     path_problem("", name, notes, current)
 }
 
+fn same_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((fs::metadata(a), fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+}
+
 /// Renames a note's file, or moves it to another folder: `old` and `new`
 /// are paths from the Focus folder without `.md` (`School/Exam plan`). The
 /// new place must be free.
@@ -935,11 +1026,7 @@ pub fn rename(dir: &Path, old: &str, new: &str) -> io::Result<()> {
     }
     // Only a change of case on a case-insensitive disk may land on the same
     // file; anywhere else an existing file is another note.
-    let same_file = |a: &Path, b: &Path| {
-        use std::os::unix::fs::MetadataExt;
-        matches!((fs::metadata(a), fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
-    };
-    if to.exists() && !same_file(&from, &to) {
+    if to.exists() && !same_inode(&from, &to) {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "a note has that name",
@@ -973,6 +1060,53 @@ pub fn rename_links(text: &str, old: &str, new: &str) -> String {
         let anchor_at = target.find(['#', '^']).unwrap_or(target.len());
         if target[..anchor_at].trim().eq_ignore_ascii_case(old) {
             out.push_str(new);
+            out.push_str(&target[anchor_at..]);
+        } else {
+            out.push_str(target);
+        }
+        if let Some(al) = alias {
+            out.push('|');
+            out.push_str(al);
+        }
+        out.push_str("]]");
+        rest = &after[b + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` with every explicit path link under `old_folder` (`[[School/Pipes]]`,
+/// `[[School/C/Pipes#Heredoc|see]]`) rewritten to `new_folder`, keeping bare
+/// `[[Pipes]]` links and sibling prefixes like `[[School-2/Note]]` intact.
+pub fn rename_folder_links(text: &str, old_folder: &str, new_folder: &str) -> String {
+    if old_folder.is_empty() || new_folder.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let prefix_len = old_folder.len();
+    while let Some(a) = rest.find("[[") {
+        out.push_str(&rest[..a]);
+        let after = &rest[a + 2..];
+        let Some(b) = after.find("]]") else {
+            out.push_str(&rest[a..]);
+            return out;
+        };
+        let inner = &after[..b];
+        let (target, alias) = match inner.split_once('|') {
+            Some((t, al)) => (t, Some(al)),
+            None => (inner, None),
+        };
+        out.push_str("[[");
+        let anchor_at = target.find(['#', '^']).unwrap_or(target.len());
+        let base = target[..anchor_at].trim();
+        if base.len() > prefix_len
+            && base.is_char_boundary(prefix_len)
+            && base[..prefix_len].eq_ignore_ascii_case(old_folder)
+            && base[prefix_len..].starts_with('/')
+        {
+            out.push_str(new_folder);
+            out.push_str(&base[prefix_len..]);
             out.push_str(&target[anchor_at..]);
         } else {
             out.push_str(target);
@@ -1437,5 +1571,53 @@ mod tests {
         // Backlinks distinguish same-named notes in different folders.
         assert_eq!(backlinks(&notes, "School/Notes"), 2);
         assert_eq!(backlinks(&notes, "Work/Notes"), 1);
+    }
+
+    #[test]
+    fn folder_rename_helpers_and_link_rewriting() {
+        assert!(folder_in_folder("School", "School"));
+        assert!(folder_in_folder("School/C/Labs", "School"));
+        assert!(!folder_in_folder("School-2", "School"));
+        assert!(!folder_in_folder("School", ""));
+
+        assert_eq!(
+            rebase_folder_path("School", "School", "Uni").as_deref(),
+            Some("Uni")
+        );
+        assert_eq!(
+            rebase_folder_path("School/C/Labs", "School", "Archive/School").as_deref(),
+            Some("Archive/School/C/Labs")
+        );
+        assert_eq!(rebase_folder_path("School-2/A", "School", "Uni"), None);
+
+        let text =
+            "[[School/Pipes]] [[School/C/Lab#Part 1|lab]] [[School-2/Other]] [[School]] [[Pipes]]";
+        assert_eq!(
+            rename_folder_links(text, "School", "Archive/School"),
+            "[[Archive/School/Pipes]] [[Archive/School/C/Lab#Part 1|lab]] [[School-2/Other]] [[School]] [[Pipes]]"
+        );
+
+        let dir = std::env::temp_dir().join(format!("sg-focus-fmove-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("School/C")).unwrap();
+        fs::create_dir_all(dir.join("Archive")).unwrap();
+        fs::write(dir.join("School/C/Pipes.md"), "# Pipes").unwrap();
+        let existing = vec![
+            "Archive".to_string(),
+            "School".to_string(),
+            "School/C".to_string(),
+        ];
+        // Self-nesting, collisions, and overflowing depth (>8) are refused.
+        assert!(folder_move_problem("School", "School/Sub", &existing, &dir).is_some());
+        assert!(folder_move_problem("School", "Archive", &existing, &dir).is_some());
+        assert!(folder_move_problem("School", "a/b/c/d/e/f/g/h", &existing, &dir).is_some());
+        // Valid move and case-only rename pass.
+        assert!(folder_move_problem("School", "Archive/School", &existing, &dir).is_none());
+        assert!(folder_move_problem("School", "school", &existing, &dir).is_none());
+
+        rename_folder(&dir, "School", "Archive/School").unwrap();
+        assert!(dir.join("Archive/School/C/Pipes.md").is_file());
+        assert!(!dir.join("School").exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

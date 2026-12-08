@@ -99,7 +99,7 @@ impl App {
                 .align_y(alignment::Vertical::Center),
         );
 
-        let hits = self.palette_hits();
+        let hits = self.palette_hits_for(p);
         let mut list = Column::new().spacing(1);
         // The highlight fades from the row it left to the new one.
         let moved = ease_out(since(p.moved_at, MOVE_SECS));
