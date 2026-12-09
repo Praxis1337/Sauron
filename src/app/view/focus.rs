@@ -538,7 +538,7 @@ fn chip_style(k: Colors, on: bool) -> impl Fn(&Theme, button::Status) -> button:
 }
 
 /// Human-friendly remaining time for a `YYYY-MM-DD` task deadline.
-fn relative_due(date: &str) -> String {
+pub(super) fn relative_due(date: &str) -> String {
     let trimmed = date.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -1180,7 +1180,18 @@ impl App {
                 );
             }
         }
-        let mut c = column![top, meta_row].spacing(6);
+        let mut c = column![top].spacing(6);
+        if !done {
+            if let Some(first_line) = t.description.lines().map(str::trim).find(|l| !l.is_empty()) {
+                c = c.push(
+                    container(label(first_line, 11, k.secondary).wrapping(text::Wrapping::None))
+                        .padding(pad(0., 0., 0., 28.))
+                        .width(Length::Fill)
+                        .clip(true),
+                );
+            }
+        }
+        c = c.push(meta_row);
         // Any `[[Note]]` links inside the task title become clickable chips
         // that jump straight to that note.
         let note_links = files::links(&t.title);
@@ -3650,6 +3661,15 @@ impl App {
                 .padding([6, 9])
                 .font(crate::theme::serif_font())
                 .style(crate::theme::entry_paint(k)),
+            column![
+                field("Description"),
+                text_input("Add details or notes…", &draft.description)
+                    .on_input(|s| f(FocusMsg::TaskDescription(s)))
+                    .size(12)
+                    .padding([5, 8])
+                    .style(crate::theme::entry_paint(k)),
+            ]
+            .spacing(5),
             column![field("Section"), sections].spacing(5),
             list_col,
             calendar,
@@ -3696,7 +3716,9 @@ impl App {
 }
 
 /// A text editor that blends into its card.
-fn editor_style(k: Colors) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+pub(super) fn editor_style(
+    k: Colors,
+) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
     move |_, _| text_editor::Style {
         background: Color::TRANSPARENT.into(),
         border: iced::Border::default(),

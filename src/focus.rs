@@ -70,6 +70,8 @@ pub struct Task {
     /// Stable while Sauron runs (not saved).
     pub id: u64,
     pub title: String,
+    /// Optional multi-line description saved as indented `\t> ...` lines.
+    pub description: String,
     pub section: Section,
     /// The list it's in: its `#tag`, without the `#`.
     pub list: Option<String>,
@@ -247,6 +249,17 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
                 continue;
             }
         }
+        if indented {
+            if let Some(desc_line) = line.strip_prefix("> ").or_else(|| line.strip_prefix('>')) {
+                if let Some(t) = doc.tasks.last_mut() {
+                    if !t.description.is_empty() {
+                        t.description.push('\n');
+                    }
+                    t.description.push_str(desc_line);
+                }
+                continue;
+            }
+        }
         let (done, rest) = if let Some(r) = line.strip_prefix("- [ ] ") {
             (false, r)
         } else if let Some(r) = line
@@ -282,6 +295,7 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
         doc.tasks.push(Task {
             id: doc.tasks.len() as u64,
             title,
+            description: String::new(),
             // A ticked task belongs in Done wherever it was written.
             section: if done { Section::Done } else { section },
             list,
@@ -325,6 +339,11 @@ pub fn format_task_lines(t: &Task, done: bool) -> Vec<String> {
         line.push_str(&format!(" ⏱ {}", spent_text(t.spent)));
     }
     lines.push(line);
+    if !t.description.trim().is_empty() {
+        for dline in t.description.lines() {
+            lines.push(format!("\t> {}", dline.trim_end()));
+        }
+    }
     for (step, step_done) in &t.steps {
         let step = step.replace(['\r', '\n'], " ");
         let step = step.trim();
@@ -1640,6 +1659,7 @@ mod tests {
         let task = Task {
             id: 0,
             title: "Meet 📅 later ⏱ soon".into(),
+            description: "First line\nSecond line".into(),
             section: Section::Now,
             list: None,
             date: "Mon".into(),
@@ -1649,6 +1669,7 @@ mod tests {
         let back = &parse_tasks(&format_tasks(&[task]))[0];
         assert_eq!(back.date, "Mon");
         assert_eq!(back.spent, 95);
+        assert_eq!(back.description, "First line\nSecond line");
         assert!(!back.title.contains('📅') && !back.title.contains('⏱'));
         let short = Task {
             spent: 42,

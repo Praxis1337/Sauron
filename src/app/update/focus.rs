@@ -74,6 +74,9 @@ pub enum FocusMsg {
     EditTask(u64),
     CloseTaskEditor,
     TaskTitle(String),
+    TaskDescription(String),
+    TaskDescAction(text_editor::Action),
+    SaveTaskPopup,
     TaskList(Option<String>),
     TaskNewListToggle(bool),
     TaskNewList(String),
@@ -679,7 +682,12 @@ impl App {
                     return Cmd::none();
                 };
                 if !d.lifted {
-                    return self.handle_focus(FocusMsg::EditTask(d.id));
+                    let cmd = self.handle_focus(FocusMsg::EditTask(d.id));
+                    if let Some(draft) = self.focus.task_editor.as_mut() {
+                        draft.popup_dirty = false;
+                    }
+                    self.open(crate::app::Modal::FocusTask(d.id));
+                    return cmd;
                 }
                 if let Some(s) = d.section {
                     self.focus_drop(d.id, s, d.over);
@@ -1000,6 +1008,7 @@ impl App {
                 let task = Task {
                     id,
                     title: String::new(),
+                    description: String::new(),
                     section,
                     list: f.list.clone(),
                     date: String::new(),
@@ -1093,6 +1102,7 @@ impl App {
                 let f = &mut self.focus;
                 if let Some(draft) = f.task_editor.as_mut() {
                     draft.title = s;
+                    draft.popup_dirty = true;
                     draft.delete_armed = None;
                     let cleaned = draft.title.trim();
                     if cleaned.is_empty() {
@@ -1105,6 +1115,47 @@ impl App {
                         }
                     }
                 }
+            }
+            FocusMsg::TaskDescription(s) => {
+                let f = &mut self.focus;
+                if let Some(draft) = f.task_editor.as_mut() {
+                    draft.description = s;
+                    draft.popup_dirty = true;
+                    draft.desc_editor = text_editor::Content::with_text(&draft.description);
+                    draft.delete_armed = None;
+                    let cleaned = draft.description.trim().to_string();
+                    if let Some(t) = f.tasks.iter_mut().find(|t| t.id == draft.id) {
+                        t.description = cleaned;
+                        f.tasks_dirty = Some(Instant::now());
+                    }
+                }
+            }
+            FocusMsg::TaskDescAction(action) => {
+                let f = &mut self.focus;
+                if let Some(draft) = f.task_editor.as_mut() {
+                    let edited = action.is_edit();
+                    draft.desc_editor.perform(action);
+                    if edited {
+                        draft.description = draft.desc_editor.text();
+                        draft.popup_dirty = true;
+                        draft.delete_armed = None;
+                        let cleaned = draft.description.trim().to_string();
+                        if let Some(t) = f.tasks.iter_mut().find(|t| t.id == draft.id) {
+                            t.description = cleaned;
+                            f.tasks_dirty = Some(Instant::now());
+                        }
+                    }
+                }
+            }
+            FocusMsg::SaveTaskPopup => {
+                self.flush_pending_subtask();
+                if let Some(draft) = self.focus.task_editor.as_mut() {
+                    draft.popup_dirty = false;
+                }
+                if self.focus.tasks_dirty.is_some() {
+                    self.focus_save_tasks();
+                }
+                self.next();
             }
             FocusMsg::TaskList(list) => {
                 let f = &mut self.focus;
@@ -1196,6 +1247,7 @@ impl App {
                 if let Some(draft) = f.task_editor.as_mut() {
                     if let Some(step) = draft.steps.get_mut(idx) {
                         step.1 = !step.1;
+                        draft.popup_dirty = true;
                         let id = draft.id;
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
                             t.steps = synced_steps(draft, &t.steps);
@@ -1209,6 +1261,7 @@ impl App {
                 if let Some(draft) = f.task_editor.as_mut() {
                     if let Some(step) = draft.steps.get_mut(idx) {
                         step.0 = s;
+                        draft.popup_dirty = true;
                         let id = draft.id;
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
                             t.steps = synced_steps(draft, &t.steps);
@@ -1240,6 +1293,7 @@ impl App {
                 if let Some(draft) = f.task_editor.as_mut() {
                     if idx < draft.steps.len() {
                         draft.steps.remove(idx);
+                        draft.popup_dirty = true;
                         let id = draft.id;
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
                             t.steps = synced_steps(draft, &t.steps);
@@ -1252,6 +1306,7 @@ impl App {
                 let f = &mut self.focus;
                 if let Some(draft) = f.task_editor.as_mut() {
                     draft.new_step = s;
+                    draft.popup_dirty = true;
                     let id = draft.id;
                     let mut steps = draft.steps.clone();
                     let pending = draft.new_step.trim();
@@ -1271,6 +1326,7 @@ impl App {
                     if !text.is_empty() {
                         draft.steps.push((text, false));
                         draft.new_step.clear();
+                        draft.popup_dirty = true;
                         let id = draft.id;
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
                             t.steps = synced_steps(draft, &t.steps);
@@ -2534,6 +2590,7 @@ pub(in crate::app) fn welcome_task() -> Task {
     Task {
         id: 0,
         title: "Try Focus: attach the timer to a task".into(),
+        description: "Click any task card to view its full description and subtasks.".into(),
         section: Section::Now,
         list: None,
         date: String::new(),
