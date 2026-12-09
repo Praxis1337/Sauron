@@ -97,7 +97,9 @@ impl App {
         let task: Option<&Task> = fo.attached_task().or_else(|| fo.now().next());
         let title = task
             .map(|t| t.title.clone())
-            .unwrap_or_else(|| "Nothing in Now".into());
+            .unwrap_or_else(|| "Nothing in Progress".into());
+        let desc_preview: Option<&str> =
+            task.and_then(|t| t.description.lines().map(str::trim).find(|l| !l.is_empty()));
         let progress = t.progress();
 
         // NOW, lit while the timer runs.
@@ -263,9 +265,13 @@ impl App {
                                 )
                                 .width(Length::Fill)
                                 .clip(true),
-                                next_row,
+                                if let Some(d) = desc_preview {
+                                    single_line(d, 11, k.tertiary)
+                                } else {
+                                    next_row
+                                },
                             ]
-                            .spacing(7)
+                            .spacing(6)
                             .width(Length::Fill),
                             column![serif(&clock, 32., k.text), play(34.)]
                                 .spacing(8)
@@ -279,12 +285,8 @@ impl App {
                     .height(Length::Fill),
                 )
             }
-            Shape::Tall => card(
-                k,
-                false,
-                look,
-                [14, 16],
-                column![
+            Shape::Tall => {
+                let mut col = column![
                     head(String::new()),
                     container(
                         serif(&title, 22., k.text)
@@ -292,22 +294,31 @@ impl App {
                             .width(Length::Fill),
                     )
                     .width(Length::Fill)
-                    .max_height(76.)
+                    .max_height(72.)
                     .clip(true),
-                    Space::new().height(2),
-                    container(steps(((h - 210.) / 22.).max(1.) as usize))
-                        .width(Length::Fill)
-                        .clip(true),
-                    Space::new().height(Length::Fill),
-                    bar(k, progress, color, 3.),
-                    row![serif(&clock, 28., k.text), fill_w(), play(34.)]
-                        .width(Length::Fill)
-                        .align_y(Alignment::Center),
                 ]
-                .spacing(8)
+                .spacing(6)
                 .width(Length::Fill)
-                .height(Length::Fill),
-            ),
+                .height(Length::Fill);
+                if let Some(d) = desc_preview {
+                    col = col.push(single_line(d, 11, k.secondary));
+                }
+                col = col
+                    .push(Space::new().height(2))
+                    .push(
+                        container(steps(((h - 230.) / 22.).max(1.) as usize))
+                            .width(Length::Fill)
+                            .clip(true),
+                    )
+                    .push(Space::new().height(Length::Fill))
+                    .push(bar(k, progress, color, 3.))
+                    .push(
+                        row![serif(&clock, 28., k.text), fill_w(), play(34.)]
+                            .width(Length::Fill)
+                            .align_y(Alignment::Center),
+                    );
+                card(k, false, look, [14, 16], col)
+            }
             Shape::Large => {
                 let open = fo.now().count();
                 let mode = match t.mode {
@@ -344,11 +355,15 @@ impl App {
                     container(serif(&title, 22., k.text).wrapping(text::Wrapping::None))
                         .width(Length::Fill)
                         .clip(true),
-                    steps(((h - 210.) / 22.).clamp(1., 4.) as usize),
-                    Space::new().height(Length::Fill),
                 ]
-                .spacing(9)
+                .spacing(8)
                 .height(Length::Fill);
+                if let Some(d) = desc_preview {
+                    c = c.push(single_line(d, 12, k.secondary));
+                }
+                c = c
+                    .push(steps(((h - 230.) / 22.).clamp(1., 4.) as usize))
+                    .push(Space::new().height(Length::Fill));
                 if any {
                     c = c.push(
                         column![

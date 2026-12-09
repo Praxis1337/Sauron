@@ -602,6 +602,8 @@ pub(super) enum Modal {
     ClearFolder(PathBuf, usize),
     /// Warning before adding a risky folder (contains apps/launchers or is a hidden dotfile dir).
     WarnAddFolder(PathBuf, Vec<String>),
+    /// Full task detail popup (full description, interactive subtasks, quick actions).
+    FocusTask(u64),
     /// The detailed log: asks for the folder password, then shows it.
     DetailedLog,
     /// The state of one area of the session (remote access, suspicious

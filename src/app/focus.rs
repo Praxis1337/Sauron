@@ -320,11 +320,14 @@ pub enum NoteTarget {
     Folder(String),
 }
 
-/// The selected task, as the inspector's Task tab edits it.
-#[derive(Debug, Clone)]
+/// The selected task, as the inspector's Task tab and detail popup edit it.
+#[derive(Debug)]
 pub struct TaskDraft {
     pub id: u64,
     pub title: String,
+    pub description: String,
+    /// Multi-line editor buffer for the task description popup.
+    pub desc_editor: iced::widget::text_editor::Content,
     pub list: Option<String>,
     /// Whether the inline "+ New" list input is open.
     pub adding_list: bool,
@@ -339,6 +342,8 @@ pub struct TaskDraft {
     /// Delete was pressed once: press again within 4 s to delete.
     pub delete_armed: Option<Instant>,
     pub error: String,
+    /// Whether any edit was made since opening the task detail popup.
+    pub popup_dirty: bool,
 }
 
 impl TaskDraft {
@@ -349,6 +354,8 @@ impl TaskDraft {
         Self {
             id: t.id,
             title: t.title.clone(),
+            description: t.description.clone(),
+            desc_editor: iced::widget::text_editor::Content::with_text(&t.description),
             list: t.list.clone(),
             adding_list: false,
             new_list: String::new(),
@@ -359,6 +366,7 @@ impl TaskDraft {
             new_step: String::new(),
             delete_armed: None,
             error: String::new(),
+            popup_dirty: false,
         }
     }
 }
