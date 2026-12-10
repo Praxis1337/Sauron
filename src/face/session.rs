@@ -20,37 +20,71 @@ pub struct Models {
     pub recognizer: Vec<u8>,
 }
 
+/// A loaded face detector.
+pub enum Detector {
+    YuNet(yunet::Detector),
+    Scrfd(scrfd::Detector),
+}
+
+/// A loaded recogniser. It doesn't depend on the camera, so it loads (the
+/// slow part, for ArcFace) while the camera opens.
+pub enum Recognizer {
+    SFace(sface::Recognizer),
+    ArcFace(arcface::Recognizer),
+}
+
+impl Recognizer {
+    pub fn load(models: &Models) -> Result<Self, String> {
+        Ok(match models.engine {
+            Engine::SFace => Recognizer::SFace(sface::Recognizer::load(&models.recognizer)?),
+            Engine::ArcFace => Recognizer::ArcFace(arcface::Recognizer::load(&models.recognizer)?),
+        })
+    }
+}
+
 /// The loaded detector and recogniser of one engine.
-pub enum Pipeline {
-    SFace(yunet::Detector, sface::Recognizer),
-    ArcFace(scrfd::Detector, arcface::Recognizer),
+pub struct Pipeline {
+    detector: Detector,
+    recognizer: Recognizer,
 }
 
 impl Pipeline {
     pub fn load(models: &Models, width: usize, height: usize) -> Result<Self, String> {
-        Ok(match models.engine {
-            Engine::SFace => Pipeline::SFace(
-                yunet::Detector::load(&models.detector, width, height)?,
-                sface::Recognizer::load(&models.recognizer)?,
-            ),
-            Engine::ArcFace => Pipeline::ArcFace(
-                scrfd::Detector::load(&models.detector, width, height)?,
-                arcface::Recognizer::load(&models.recognizer)?,
-            ),
+        Self::with(models, Recognizer::load(models)?, width, height)
+    }
+
+    /// With a recogniser already loaded, for pictures of this size.
+    pub fn with(
+        models: &Models,
+        recognizer: Recognizer,
+        width: usize,
+        height: usize,
+    ) -> Result<Self, String> {
+        let detector = match models.engine {
+            Engine::SFace => {
+                Detector::YuNet(yunet::Detector::load(&models.detector, width, height)?)
+            }
+            Engine::ArcFace => {
+                Detector::Scrfd(scrfd::Detector::load(&models.detector, width, height)?)
+            }
+        };
+        Ok(Self {
+            detector,
+            recognizer,
         })
     }
 
     pub fn engine(&self) -> Engine {
-        match self {
-            Pipeline::SFace(..) => Engine::SFace,
-            Pipeline::ArcFace(..) => Engine::ArcFace,
+        match self.recognizer {
+            Recognizer::SFace(_) => Engine::SFace,
+            Recognizer::ArcFace(_) => Engine::ArcFace,
         }
     }
 
     fn detect(&self, frame: &Gray) -> Result<Vec<yunet::Face>, String> {
-        match self {
-            Pipeline::SFace(detector, _) => detector.detect(frame),
-            Pipeline::ArcFace(detector, _) => detector.detect(frame),
+        match &self.detector {
+            Detector::YuNet(detector) => detector.detect(frame),
+            Detector::Scrfd(detector) => detector.detect(frame),
         }
     }
 
@@ -58,9 +92,9 @@ impl Pipeline {
     /// lower than YuNet's for the same face, and lower still for a face
     /// tilted down, so for SCRFD anything it reports will do.
     pub fn confident(&self) -> f32 {
-        match self {
-            Pipeline::SFace(..) => 0.85,
-            Pipeline::ArcFace(..) => scrfd::SCORE_THRESHOLD,
+        match self.detector {
+            Detector::YuNet(_) => 0.85,
+            Detector::Scrfd(_) => scrfd::SCORE_THRESHOLD,
         }
     }
 
@@ -82,9 +116,9 @@ impl Pipeline {
     /// original image (saved profiles were made that way).
     pub fn embed(&self, frame: &Gray, face: &yunet::Face) -> Result<Option<Vec<f32>>, String> {
         let aligned = sface::align(frame, face);
-        let raw = match self {
-            Pipeline::SFace(_, recognizer) => recognizer.embed(&aligned)?,
-            Pipeline::ArcFace(_, recognizer) => recognizer.embed(&aligned)?,
+        let raw = match &self.recognizer {
+            Recognizer::SFace(recognizer) => recognizer.embed(&aligned)?,
+            Recognizer::ArcFace(recognizer) => recognizer.embed(&aligned)?,
         };
         Ok(normalize(&raw))
     }
@@ -372,11 +406,18 @@ fn hint(lit: &[bool]) -> &'static str {
 }
 
 /// Needs three matching exposures in a row; three misses in total fail.
+/// One picture at or above `strong` is enough on its own. Misses scoring at
+/// least `floor` are remembered (see [`Miss`]).
 pub struct Verification<'a> {
     reference: &'a [f32],
     threshold: f32,
+    strong: Option<f32>,
+    floor: Option<f32>,
     matches: u32,
     misses: u32,
+    /// Misses at or above `floor`, and the best of them.
+    near: u32,
+    best_near: Option<(f32, Vec<f32>)>,
 }
 
 impl<'a> Verification<'a> {
@@ -384,18 +425,51 @@ impl<'a> Verification<'a> {
         Self {
             reference,
             threshold,
+            strong: None,
+            floor: None,
             matches: 0,
             misses: 0,
+            near: 0,
+            best_near: None,
         }
     }
 
+    /// The rules of `engine`: its threshold, strong match and learn floor.
+    pub fn for_engine(reference: &'a [f32], engine: Engine) -> Self {
+        Self {
+            strong: engine.strong(),
+            floor: engine.learn_floor(),
+            ..Self::new(reference, engine.threshold())
+        }
+    }
+
+    /// The best near miss, if the owner probably just looks different: at
+    /// least two pictures scored between the learn floor and the threshold.
+    pub fn near_miss(&self) -> Option<&(f32, Vec<f32>)> {
+        self.best_near.as_ref().filter(|_| self.near >= 2)
+    }
+
     pub fn observe(&mut self, vector: &[f32]) -> Step {
-        if profile_similarity(self.reference, vector) >= self.threshold {
+        let score = profile_similarity(self.reference, vector);
+        if self.strong.is_some_and(|strong| score >= strong) {
+            return Step::Done;
+        }
+        if score >= self.threshold {
             self.matches += 1;
             if self.matches == 3 {
                 return Step::Done;
             }
         } else {
+            if self.floor.is_some_and(|floor| score >= floor) {
+                self.near += 1;
+                if self
+                    .best_near
+                    .as_ref()
+                    .is_none_or(|(best, _)| score > *best)
+                {
+                    self.best_near = Some((score, vector.to_vec()));
+                }
+            }
             self.matches = 0;
             self.misses += 1;
             if self.misses == 3 {
@@ -700,8 +774,18 @@ fn run(
     seconds: u64,
     mut observe: impl FnMut(Seen) -> Step,
 ) -> Result<Ended, String> {
-    let (mut cam, first) = open_when_shown()?;
-    let pipeline = Pipeline::load(models, cam.width, cam.height)?;
+    // The recogniser loads while the camera opens: for ArcFace that's most
+    // of the wait before the first look.
+    let (opened, recognizer) = std::thread::scope(|scope| {
+        let loading = scope.spawn(|| Recognizer::load(models));
+        let opened = open_when_shown();
+        let recognizer = loading
+            .join()
+            .unwrap_or_else(|_| Err("Cannot load the face recognition model.".into()));
+        (opened, recognizer)
+    });
+    let (mut cam, first) = opened?;
+    let pipeline = Pipeline::with(models, recognizer?, cam.width, cam.height)?;
     let _clear = HiddenWhile;
     let look = Duration::from_secs(seconds);
     // The time to look starts once the camera is showing.
@@ -912,16 +996,54 @@ pub fn verify(models: &Models, reference: &Profile) -> Result<(), String> {
     if models.engine != reference.engine {
         return Err("The face models don't match the saved face profile.".into());
     }
-    let mut verification = Verification::new(&reference.data, reference.engine.threshold());
+    *MISS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let mut verification = Verification::for_engine(&reference.data, reference.engine);
     let ended = run(models, 6, |seen| match seen.fingerprint() {
         Ok(Some(vector)) => verification.observe(&vector),
         Ok(None) => Step::Continue,
         Err(e) => Step::Fail(e),
-    })?;
-    match ended {
-        Ended::Done => Ok(()),
-        Ended::TimedOut { usable } => Err(timed_out(usable)),
+    });
+    let result = match ended {
+        Ok(Ended::Done) => Ok(()),
+        Ok(Ended::TimedOut { usable }) => Err(timed_out(usable)),
+        Err(e) => Err(e),
+    };
+    // A failed check that was probably the owner: kept briefly, in case
+    // the folder password comes next.
+    if let (Err(_), Some((score, fingerprint))) = (&result, verification.near_miss()) {
+        *MISS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Miss {
+            at: Instant::now(),
+            engine: reference.engine,
+            score: *score,
+            fingerprint: fingerprint.clone(),
+        });
     }
+    result
+}
+
+/// A failed face check that was probably the owner looking different.
+#[derive(Clone, Debug)]
+pub struct Miss {
+    pub at: Instant,
+    pub engine: Engine,
+    pub score: f32,
+    pub fingerprint: Vec<f32>,
+}
+
+/// The last failed check's near miss, kept in memory only.
+static MISS: Mutex<Option<Miss>> = Mutex::new(None);
+
+/// Take the last near miss if it happened within `within`.
+pub fn take_miss(within: Duration) -> Option<Miss> {
+    MISS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .filter(|m| m.at.elapsed() <= within)
+}
+
+/// Remember a near miss (for tests of what happens next).
+pub fn remember_miss(miss: Miss) {
+    *MISS.lock().unwrap_or_else(|e| e.into_inner()) = Some(miss);
 }
 
 #[cfg(test)]
@@ -1197,6 +1319,34 @@ mod tests {
             e.observe(sample(0., turned(step as f32 * 5., 0.8)), t);
         }
         assert_eq!(e.observe(None, at(60_000)), Step::Continue);
+    }
+
+    #[test]
+    fn one_strong_picture_is_enough_and_near_misses_are_kept() {
+        let reference = unit(0.);
+        // ArcFace rules: strong 0.60, threshold 0.40, learn floor 0.30.
+        let mut v = Verification::for_engine(&reference, Engine::ArcFace);
+        let at = |score: f32| unit(score.acos());
+        assert_eq!(v.observe(&at(0.65)), Step::Done);
+        // Between threshold and strong: still three in a row.
+        let mut v = Verification::for_engine(&reference, Engine::ArcFace);
+        assert_eq!(v.observe(&at(0.5)), Step::Continue);
+        assert_eq!(v.observe(&at(0.5)), Step::Continue);
+        assert_eq!(v.observe(&at(0.5)), Step::Done);
+        // Near misses: one is not enough to count, two are; the best is kept.
+        let mut v = Verification::for_engine(&reference, Engine::ArcFace);
+        v.observe(&at(0.35));
+        assert!(v.near_miss().is_none());
+        v.observe(&at(0.2));
+        v.observe(&at(0.32));
+        let (score, _) = v.near_miss().unwrap();
+        assert!((score - 0.35).abs() < 1e-4);
+        // SFace keeps its old rules: no single-picture unlock, no learning.
+        let mut v = Verification::for_engine(&reference, Engine::SFace);
+        assert_eq!(v.observe(&at(0.99)), Step::Continue);
+        v.observe(&at(0.45));
+        v.observe(&at(0.45));
+        assert!(v.near_miss().is_none());
     }
 
     #[test]
