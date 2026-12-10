@@ -4325,6 +4325,7 @@ dependencies = [
  "libc",
  "libwebauthn",
  "num-bigint",
+ "prost",
  "qrcode",
  "rand_core 0.6.4",
  "secret-service",

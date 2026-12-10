@@ -4,15 +4,15 @@
 // Everything runs in-process in Rust: IR camera capture, YuNet detection,
 // SFace fingerprints (crate::face) and the Secret Service keyring.
 use super::*;
-use crate::face::{keyring, models, npy, session, valid_profile};
+use crate::face::{keyring, models, npy, session, valid_profile, Engine, Profile};
 
 /// What the camera does during setup and unlock. The app always uses
 /// [`CAMERA`]; tests substitute their own to exercise the vault logic.
 pub struct Eyes {
-    /// Look at the person and return a new, normalised profile.
-    pub enroll: fn(&AppPaths) -> Result<Vec<f32>>,
+    /// Look at the person and return a new profile.
+    pub enroll: fn(&AppPaths) -> Result<Profile>,
     /// Look at the person and succeed only for the given profile.
-    pub verify: fn(&AppPaths, &[f32]) -> Result<()>,
+    pub verify: fn(&AppPaths, &Profile) -> Result<()>,
 }
 
 /// The infrared camera.
@@ -25,12 +25,14 @@ fn models_dir(p: &AppPaths) -> PathBuf {
     p.face_dir.join("models")
 }
 
-fn camera_enroll(p: &AppPaths) -> Result<Vec<f32>> {
-    session::enroll(&models::load(&models_dir(p))?)
+/// New profiles use the newest models.
+fn camera_enroll(p: &AppPaths) -> Result<Profile> {
+    session::enroll(&models::load(&models_dir(p), Engine::NEWEST)?)
 }
 
-fn camera_verify(p: &AppPaths, reference: &[f32]) -> Result<()> {
-    session::verify(&models::load(&models_dir(p))?, reference)
+/// A profile is checked with the models that made it.
+fn camera_verify(p: &AppPaths, reference: &Profile) -> Result<()> {
+    session::verify(&models::load(&models_dir(p), reference.engine)?, reference)
 }
 
 /// Whether the infrared camera is there and switched on.
@@ -49,19 +51,19 @@ pub fn camera_hidden() -> bool {
 /// What to tell someone whose camera is hidden.
 pub const CAMERA_HIDDEN: &str = session::CAMERA_HIDDEN;
 
-/// Bytes of the face models downloaded so far, and in all.
+/// Bytes of the face models for new profiles downloaded so far, and in all.
 pub fn download_progress(p: &AppPaths) -> (u64, u64) {
-    models::progress(&models_dir(p))
+    models::progress(&models_dir(p), Engine::NEWEST)
 }
 
 /// Download and check the face models now, so later steps start at once.
 pub fn prepare_models(p: &AppPaths) -> Result<()> {
-    models::load(&models_dir(p)).map(|_| ())
+    models::load(&models_dir(p), Engine::NEWEST).map(|_| ())
 }
 
 /// Megabytes of face models still to download (0 when ready).
 pub fn download_mb(p: &AppPaths) -> u64 {
-    models::missing_mb(&models_dir(p))
+    models::missing_mb(&models_dir(p), Engine::NEWEST)
 }
 
 /// Where face profiles used to be saved, unencrypted. Only read to move an
@@ -70,8 +72,9 @@ fn legacy_profile(p: &AppPaths) -> PathBuf {
     p.face_dir.join("face.npy")
 }
 
-/// An empty file saying a face is enrolled, so the interface can tell
-/// without opening the keyring. The profile itself is in the keyring.
+/// A file saying a face is enrolled, so the interface can tell without
+/// opening the keyring: empty for an SFace profile (and from earlier
+/// versions), else the engine's tag. The profile itself is in the keyring.
 fn marker(p: &AppPaths) -> PathBuf {
     p.face_dir.join("enrolled")
 }
@@ -130,6 +133,18 @@ pub fn enrolled(p: &AppPaths) -> bool {
     marker(p).is_file() || legacy_profile(p).is_file()
 }
 
+/// The enrolled profile was made with older models than new enrollments
+/// use: enrolling again recognises the person better.
+pub fn enrolled_with_old_models(p: &AppPaths) -> bool {
+    if legacy_profile(p).is_file() {
+        return true;
+    }
+    match fs::read_to_string(marker(p)) {
+        Ok(tag) => Engine::from_tag(&tag) != Some(Engine::NEWEST),
+        Err(_) => false,
+    }
+}
+
 fn invalid() -> String {
     "Invalid face profile. Run forget and enroll again.".into()
 }
@@ -179,15 +194,20 @@ fn wipe(path: &Path) -> Result<()> {
     fs::remove_file(path).map_err(err)
 }
 
-/// Write the enrolled marker, refusing if one is already there.
-fn mark_enrolled(p: &AppPaths) -> Result<()> {
+/// Write the enrolled marker for a profile made by `engine`, refusing if
+/// one is already there.
+fn mark_enrolled(p: &AppPaths, engine: Engine) -> Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&p.face_dir)
         .map_err(err)?;
     private_file(&marker(p))
-        .and_then(|f| f.sync_all().map_err(err))
+        .and_then(|mut f| {
+            f.write_all(engine.tag().as_bytes())
+                .and_then(|_| f.sync_all())
+                .map_err(err)
+        })
         .map_err(|e| {
             if marker(p).is_file() {
                 "A face is already enrolled. Choose Forget face before enrolling again.".into()
@@ -221,7 +241,7 @@ fn move_legacy_profile(p: &AppPaths) -> Result<bool> {
         return Err(invalid());
     }
     store_profile(p, &bytes)?;
-    if let Err(e) = mark_enrolled(p) {
+    if let Err(e) = mark_enrolled(p, Engine::SFace) {
         if !marker(p).is_file() {
             return Err(e);
         }
@@ -265,27 +285,40 @@ fn profile_bytes(p: &AppPaths) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 /// The saved profile, checked the way the Python version checked it.
-fn reference(p: &AppPaths) -> Result<Vec<f32>> {
-    let v = npy::read_vector(&profile_bytes(p)?).map_err(|_| invalid())?;
-    if !valid_profile(&v) {
-        return Err(invalid());
-    }
-    Ok(v)
+fn reference(p: &AppPaths) -> Result<Profile> {
+    Profile::decode(&profile_bytes(p)?).ok_or_else(invalid)
 }
 
 /// Save a new profile in the keyring, never replacing an enrolled one.
-fn save_profile(p: &AppPaths, vector: &[f32]) -> Result<()> {
+fn save_profile(p: &AppPaths, profile: &Profile) -> Result<()> {
     if enrolled(p) {
         return Err(
             "A face is already enrolled. Choose Forget face before enrolling again.".into(),
         );
     }
-    store_profile(p, &npy::encode_vector(vector))?;
-    if let Err(e) = mark_enrolled(p) {
+    if !profile.valid() {
+        return Err(invalid());
+    }
+    store_profile(p, &profile.encode())?;
+    if let Err(e) = mark_enrolled(p, profile.engine) {
         let _ = vault_key(p).map(keyring::forget_profile);
         return Err(e);
     }
+    drop_unused_models(p, profile.engine);
     Ok(())
+}
+
+/// Remove the other engine's models once the saved profile doesn't need
+/// them (the old ones take 39 MB); they download again if ever needed.
+fn drop_unused_models(p: &AppPaths, used: Engine) {
+    for engine in [Engine::SFace, Engine::ArcFace] {
+        if engine == used {
+            continue;
+        }
+        for file in models::files(engine) {
+            let _ = fs::remove_file(models_dir(p).join(file));
+        }
+    }
 }
 
 pub fn enroll(p: &AppPaths) -> Result<()> {
@@ -299,8 +332,8 @@ pub fn enroll_with(p: &AppPaths, eyes: &Eyes) -> Result<()> {
             "A face is already enrolled. Choose Forget face before enrolling again.".into(),
         );
     }
-    let template = (eyes.enroll)(p)?;
-    save_profile(p, &template)
+    let profile = (eyes.enroll)(p)?;
+    save_profile(p, &profile)
 }
 
 /// Check a folder password against every encrypted folder, without
@@ -671,21 +704,24 @@ mod tests {
         AppPaths::from_home(home)
     }
 
-    fn unit(i: usize) -> Vec<f32> {
-        let mut v = vec![0f32; 128];
-        v[i] = 1.;
-        v
+    fn unit(i: usize) -> Profile {
+        let mut data = vec![0f32; 128];
+        data[i] = 1.;
+        Profile {
+            engine: Engine::SFace,
+            data,
+        }
     }
 
     #[test]
     fn a_face_check_confirms_the_owner_and_shares_the_failure_limit() {
-        fn matches(_: &AppPaths, _: &[f32]) -> Result<()> {
+        fn matches(_: &AppPaths, _: &Profile) -> Result<()> {
             Ok(())
         }
-        fn refuses(_: &AppPaths, _: &[f32]) -> Result<()> {
+        fn refuses(_: &AppPaths, _: &Profile) -> Result<()> {
             Err("Face did not match across three usable exposures.".into())
         }
-        fn hidden(_: &AppPaths, _: &[f32]) -> Result<()> {
+        fn hidden(_: &AppPaths, _: &Profile) -> Result<()> {
             Err(session::CAMERA_HIDDEN.into())
         }
         let seen = Eyes {
@@ -733,6 +769,8 @@ mod tests {
     fn profiles_live_in_the_keyring_never_on_disk_and_are_never_replaced() {
         let p = paths("save");
         save_profile(&p, &unit(3)).unwrap();
+        // An SFace profile: older models than new enrollments use.
+        assert!(enrolled_with_old_models(&p));
         assert!(enrolled(&p));
         assert_eq!(reference(&p).unwrap(), unit(3));
         // Only the empty, private marker is on disk; no face data.
@@ -758,7 +796,7 @@ mod tests {
     fn an_old_unencrypted_profile_moves_into_the_keyring_and_is_wiped() {
         let p = paths("legacy");
         fs::create_dir_all(&p.face_dir).unwrap();
-        let old = npy::encode_vector(&unit(7));
+        let old = unit(7).encode();
         fs::write(legacy_profile(&p), &old).unwrap();
         assert!(enrolled(&p));
         assert!(secure_legacy_profile(&p).unwrap());
@@ -809,19 +847,23 @@ mod tests {
         save_profile(&p, &unit(1)).unwrap();
         let before = binding(&p, &[]).unwrap();
         // Someone with keyring access replaces the profile with another face.
-        keyring::store_profile(vault_key(&p).unwrap(), &npy::encode_vector(&unit(2))).unwrap();
+        keyring::store_profile(vault_key(&p).unwrap(), &unit(2).encode()).unwrap();
         assert_ne!(binding(&p, &[]).unwrap(), before);
         fs::remove_dir_all(&p.home_dir).unwrap();
     }
 
     #[test]
     fn enrolling_uses_the_eyes_and_refuses_a_second_face() {
-        fn fixed(_: &AppPaths) -> Result<Vec<f32>> {
-            let mut v = vec![0f32; 128];
-            v[0] = 1.;
-            Ok(v)
+        fn fixed(_: &AppPaths) -> Result<Profile> {
+            let mut data = vec![0f32; 512 * 2];
+            data[0] = 1.;
+            data[513] = 1.;
+            Ok(Profile {
+                engine: Engine::ArcFace,
+                data,
+            })
         }
-        fn never(_: &AppPaths, _: &[f32]) -> Result<()> {
+        fn never(_: &AppPaths, _: &Profile) -> Result<()> {
             Err("unused".into())
         }
         let eyes = Eyes {
@@ -829,8 +871,21 @@ mod tests {
             verify: never,
         };
         let p = paths("enroll");
+        assert!(!enrolled_with_old_models(&p));
+        // The old models, left from before.
+        fs::create_dir_all(models_dir(&p)).unwrap();
+        for file in models::files(Engine::SFace) {
+            fs::write(models_dir(&p).join(file), b"old").unwrap();
+        }
         enroll_with(&p, &eyes).unwrap();
-        assert_eq!(reference(&p).unwrap()[0], 1.);
+        for file in models::files(Engine::SFace) {
+            assert!(!models_dir(&p).join(file).exists(), "{file} kept");
+        }
+        let saved = reference(&p).unwrap();
+        assert_eq!((saved.engine, saved.data.len()), (Engine::ArcFace, 1024));
+        // The marker says which models made it; nothing else is on disk.
+        assert_eq!(fs::read_to_string(marker(&p)).unwrap(), "arcface-r50");
+        assert!(!enrolled_with_old_models(&p));
         assert!(enroll_with(&p, &eyes)
             .unwrap_err()
             .contains("already enrolled"));
@@ -841,7 +896,7 @@ mod tests {
     fn migrates_beaucold_keyring_profile_and_password_after_rename() {
         let p = paths("beaucold-rename");
         fs::create_dir_all(&p.face_dir).unwrap();
-        mark_enrolled(&p).unwrap();
+        mark_enrolled(&p, Engine::SFace).unwrap();
 
         let old_vault = p
             .home_dir
@@ -849,7 +904,7 @@ mod tests {
             .to_str()
             .unwrap()
             .to_owned();
-        let vec_bytes = npy::encode_vector(&unit(3));
+        let vec_bytes = unit(3).encode();
         keyring::store_profile(&old_vault, &vec_bytes).unwrap();
         keyring::store(&old_vault, b"bound\nsecret-pass").unwrap();
 
@@ -868,7 +923,7 @@ mod tests {
 
     #[test]
     fn rebind_if_saved_updates_binding_and_forget_after_password_change_clears_secret() {
-        fn matches(_: &AppPaths, _: &[f32]) -> Result<()> {
+        fn matches(_: &AppPaths, _: &Profile) -> Result<()> {
             Ok(())
         }
         let seen = Eyes {
@@ -992,7 +1047,7 @@ mod tests {
             }
         }
 
-        fn matches(_: &AppPaths, _: &[f32]) -> Result<()> {
+        fn matches(_: &AppPaths, _: &Profile) -> Result<()> {
             Ok(())
         }
         let seen = Eyes {

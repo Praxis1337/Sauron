@@ -19,6 +19,7 @@ pub const GREY: u32 = fourcc(b"GREY");
 pub const Y10: u32 = fourcc(b"Y10 ");
 pub const Y12: u32 = fourcc(b"Y12 ");
 pub const Y16: u32 = fourcc(b"Y16 ");
+pub const YUYV: u32 = fourcc(b"YUYV");
 
 const CAPTURE: u32 = 1; // V4L2_BUF_TYPE_VIDEO_CAPTURE
 const MMAP: u32 = 1; // V4L2_MEMORY_MMAP
@@ -241,6 +242,74 @@ pub fn to_gray(
     Some(Gray::new(width, height, data))
 }
 
+/// An 8-bit RGB picture, rows top to bottom, three bytes a pixel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rgb {
+    pub width: usize,
+    pub height: usize,
+    pub data: Vec<u8>,
+}
+
+/// YUYV (two pixels in four bytes: Y0 U Y1 V) to RGB, BT.601 limited range.
+pub fn yuyv_to_rgb(raw: &[u8], width: usize, height: usize, stride: usize) -> Option<Rgb> {
+    let row_bytes = width.checked_mul(2)?;
+    let needed = stride
+        .checked_mul(height.checked_sub(1)?)?
+        .checked_add(row_bytes)?;
+    if width == 0 || stride < row_bytes || raw.len() < needed {
+        return None;
+    }
+    let mut data = Vec::with_capacity(width * height * 3);
+    for y in 0..height {
+        let row = &raw[y * stride..y * stride + row_bytes];
+        for x in 0..width {
+            let pair = &row[(x / 2) * 4..(x / 2) * 4 + 4];
+            let luma = pair[if x % 2 == 0 { 0 } else { 2 }] as f32 - 16.;
+            let (u, v) = (pair[1] as f32 - 128., pair[3] as f32 - 128.);
+            let c = 1.164 * luma;
+            for channel in [c + 1.596 * v, c - 0.392 * u - 0.813 * v, c + 2.017 * u] {
+                data.push(channel.round().clamp(0., 255.) as u8);
+            }
+        }
+    }
+    Some(Rgb {
+        width,
+        height,
+        data,
+    })
+}
+
+/// A colour (YUYV) camera to show while enrolling: the one on the same USB
+/// device as `infrared` if there is one (the laptop's own webcam), else the
+/// first. By its stable /dev/v4l/by-path name when it has one.
+pub fn discover_color(infrared: Option<&Path>) -> Option<PathBuf> {
+    let port = |p: &Path| -> Option<String> {
+        let name = p.file_name()?.to_str()?;
+        let before = name.split("-video").next()?;
+        Some(before.rsplit_once(':')?.0.to_string())
+    };
+    let stable: Vec<PathBuf> = fs::read_dir("/dev/v4l/by-path")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    let mut found: Vec<PathBuf> = (0..64)
+        .map(|i| PathBuf::from(format!("/dev/video{i}")))
+        .filter(|d| formats(d).is_ok_and(|f| f.contains(&YUYV)))
+        .map(|d| {
+            stable
+                .iter()
+                .find(|link| link.canonicalize().ok().as_ref() == Some(&d))
+                .cloned()
+                .unwrap_or(d)
+        })
+        .collect();
+    let near = infrared.and_then(port);
+    found.sort_by_key(|d| near.is_none() || port(d) != near);
+    found.into_iter().next()
+}
+
 struct Mapped {
     ptr: *mut libc::c_void,
     len: usize,
@@ -256,28 +325,44 @@ pub struct Camera {
 }
 
 impl Camera {
+    /// The infrared camera, in its best grey format.
     pub fn open(device: &Path) -> io::Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(device)?;
         let offered = formats(device)?;
         let format = [GREY, Y16, Y12, Y10]
             .into_iter()
             .find(|f| offered.contains(f))
             .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "not a monochrome camera"))?;
+        Self::open_as(device, format, 640, 480)
+    }
+
+    /// A colour camera in YUYV, about 640x360: only shown, never recognised.
+    pub fn open_color(device: &Path) -> io::Result<Self> {
+        if !formats(device)?.contains(&YUYV) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "not a YUYV camera",
+            ));
+        }
+        Self::open_as(device, YUYV, 640, 360)
+    }
+
+    fn open_as(device: &Path, format: u32, width: u32, height: u32) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(device)?;
         // SAFETY: plain-old-data kernel struct.
         let mut fmt: Format = unsafe { std::mem::zeroed() };
         fmt.kind = CAPTURE;
-        fmt.pix.width = 640;
-        fmt.pix.height = 480;
+        fmt.pix.width = width;
+        fmt.pix.height = height;
         fmt.pix.pixelformat = format;
         ioctl(&file, S_FMT, &mut fmt)?;
         if fmt.pix.pixelformat != format {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "camera refused the grey format",
+                "camera refused the requested format",
             ));
         }
         let (width, height) = (fmt.pix.width as usize, fmt.pix.height as usize);
@@ -329,6 +414,23 @@ impl Camera {
 
     /// Wait up to `timeout_ms` for the next frame.
     pub fn frame(&mut self, timeout_ms: i32) -> io::Result<Gray> {
+        let (format, width, height, stride) = (self.format, self.width, self.height, self.stride);
+        self.next(timeout_ms, |raw| {
+            to_gray(format, raw, width, height, stride)
+        })
+    }
+
+    /// Wait up to `timeout_ms` for the next frame of a colour camera.
+    pub fn color_frame(&mut self, timeout_ms: i32) -> io::Result<Rgb> {
+        let (width, height, stride) = (self.width, self.height, self.stride);
+        self.next(timeout_ms, |raw| yuyv_to_rgb(raw, width, height, stride))
+    }
+
+    fn next<T>(
+        &mut self,
+        timeout_ms: i32,
+        convert: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> io::Result<T> {
         let mut pfd = libc::pollfd {
             fd: self.file.as_raw_fd(),
             events: libc::POLLIN,
@@ -357,7 +459,7 @@ impl Camera {
         // SAFETY: the driver filled `used` bytes of this mapping and hands it to
         // us until we queue it again below.
         let raw = unsafe { std::slice::from_raw_parts(mapped.ptr as *const u8, used) };
-        let image = to_gray(self.format, raw, self.width, self.height, self.stride);
+        let image = convert(raw);
         ioctl(&self.file, QBUF, &mut buf)?;
         image.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "short camera frame"))
     }
@@ -388,6 +490,23 @@ mod tests {
         assert_eq!(DQBUF, 0xC058_5611);
         assert_eq!(STREAMON, 0x4004_5612);
         assert_eq!(STREAMOFF, 0x4004_5613);
+    }
+
+    #[test]
+    fn converts_yuyv_to_rgb() {
+        // Two pixels: black and white luma, no colour; then a red pair.
+        let grey = yuyv_to_rgb(&[16, 128, 235, 128], 2, 1, 4).unwrap();
+        assert_eq!(grey.data, vec![0, 0, 0, 255, 255, 255]);
+        let red = yuyv_to_rgb(&[81, 90, 81, 240], 2, 1, 4).unwrap();
+        assert!(
+            red.data[0] > 230 && red.data[1] < 20 && red.data[2] < 20,
+            "{:?}",
+            red.data
+        );
+        // Row padding is skipped; short frames refused.
+        let padded = yuyv_to_rgb(&[16, 128, 16, 128, 9, 9, 235, 128, 235, 128], 2, 2, 6).unwrap();
+        assert_eq!(padded.data[6..9], [255, 255, 255]);
+        assert!(yuyv_to_rgb(&[0; 7], 2, 2, 4).is_none());
     }
 
     #[test]

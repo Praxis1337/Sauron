@@ -2,19 +2,27 @@
 //! the camera looks, a dashed amber ring while the camera is hidden, a green
 //! ring with a tick on success and a red ring that shakes on failure.
 //!
+//! While enrolling, [`ScanRing`] takes its place: a round mirror of the
+//! infrared camera inside a ring of ticks that turn green as the person
+//! rolls their head around.
+//!
 //! Like the rest of the interface it is a pure function of time: the app
 //! redraws it every frame while it moves.
 use super::Msg;
 use crate::{
     icons::{self, Icon},
-    theme::{alpha, Colors},
+    theme::{alpha, mix, Colors},
 };
 use iced::{
     alignment, mouse,
     widget::canvas::{self, path::Arc, stroke, Frame, Geometry, Path, Stroke, Text},
     Color, Pixels, Point, Radians, Rectangle, Renderer, Theme, Vector,
 };
-use std::f32::consts::{PI, TAU};
+use sauron::face::session;
+use std::{
+    f32::consts::{PI, TAU},
+    time::Instant,
+};
 
 /// Width and height of the ring, in pixels.
 pub const SIZE: f32 = 156.;
@@ -191,6 +199,122 @@ impl canvas::Program<Msg> for Halo {
                 );
             }
             Kind::Failed => glyph(&mut frame, Icon::X, c, 56., k.danger),
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Width and height of the enrollment ring, in pixels.
+pub const SCAN_SIZE: f32 = 236.;
+/// Diameter of the round camera mirror inside it.
+pub const MIRROR: f32 = 164.;
+/// How long a tick takes to grow once lit.
+const GROW: f32 = 0.3;
+
+/// The running enrollment as the app last saw it.
+#[derive(Default)]
+pub struct Scan {
+    pub seq: u64,
+    /// The round mirror's newest picture.
+    pub image: Option<iced::widget::image::Handle>,
+    pub progress: session::Progress,
+    /// When each tick lit, so it can grow.
+    pub lit_at: Vec<Option<Instant>>,
+}
+
+impl Scan {
+    pub fn update(&mut self, view: session::View, now: Instant) {
+        self.seq = view.seq;
+        if let Some(preview) = view.preview {
+            self.image = Some(iced::widget::image::Handle::from_rgba(
+                preview.size,
+                preview.size,
+                preview.rgba.clone(),
+            ));
+        }
+        self.lit_at.resize(view.progress.lit.len(), None);
+        for (at, &lit) in self.lit_at.iter_mut().zip(&view.progress.lit) {
+            if lit && at.is_none() {
+                *at = Some(now);
+            } else if !lit {
+                *at = None;
+            }
+        }
+        self.progress = view.progress;
+    }
+
+    /// The ring to draw now.
+    pub fn ring(&self, now: Instant, k: Colors) -> ScanRing {
+        ScanRing {
+            grow: self
+                .lit_at
+                .iter()
+                .map(|at| {
+                    at.map_or(0., |at| {
+                        (now.duration_since(at).as_secs_f32() / GROW).min(1.)
+                    })
+                })
+                .collect(),
+            straight: self.progress.straight,
+            k,
+        }
+    }
+}
+
+/// The tick ring around the camera mirror (drawn over it, its middle clear).
+pub struct ScanRing {
+    /// Each tick's growth, 0 (unlit) to 1 (fully grown).
+    grow: Vec<f32>,
+    /// How much of looking straight ahead is done, 0 to 1.
+    straight: f32,
+    k: Colors,
+}
+
+impl canvas::Program<Msg> for ScanRing {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let k = self.k;
+        let c = frame.center();
+        let mirror = MIRROR / 2.;
+        frame.stroke(
+            &Path::circle(c, mirror + 1.),
+            line(alpha(k.secondary, 0.35), 1.5, stroke::LineCap::Butt),
+        );
+        // Looking straight ahead: an arc fills round the mirror.
+        if self.straight < 1. && self.straight > 0. {
+            let from = -PI / 2.;
+            frame.stroke(
+                &arc(c, mirror + 5., from, from + TAU * self.straight),
+                line(k.success, 3., stroke::LineCap::Round),
+            );
+        }
+        // Then the ticks, clockwise from the right like the head's direction:
+        // grey and short until lit, then green and long.
+        let inner = mirror + 12.;
+        let resting = alpha(k.secondary, 0.45);
+        let count = self.grow.len().max(1);
+        for (i, &g) in self.grow.iter().enumerate() {
+            let a = i as f32 / count as f32 * TAU;
+            let g = 1. - (1. - g).powi(3);
+            let length = 8. + 10. * g;
+            let (cos, sin) = (a.cos(), a.sin());
+            let tick = Path::new(|b| {
+                b.move_to(c + Vector::new(inner * cos, inner * sin));
+                b.line_to(c + Vector::new((inner + length) * cos, (inner + length) * sin));
+            });
+            frame.stroke(
+                &tick,
+                line(mix(resting, k.success, g), 2.5, stroke::LineCap::Round),
+            );
         }
         vec![frame.into_geometry()]
     }

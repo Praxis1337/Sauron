@@ -24,7 +24,8 @@ pub const NO_LOG_KEY: &str = "The detailed log's key isn't in the keyring.";
 enum Kind {
     /// The folder password, bound to the face profile and folders.
     Password,
-    /// The enrolled face profile (a `.npy` vector of 128 numbers).
+    /// The enrolled face profile (a `.npy` vector of one or more 128-number
+    /// fingerprints).
     Profile,
     /// The key of the encrypted detailed log (index.dat).
     LogKey,

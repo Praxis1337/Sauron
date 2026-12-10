@@ -187,6 +187,8 @@ pub struct App {
     /// The Halo ring shown in a face sheet: what it shows, since when, and
     /// what the face check is for.
     halo: Option<(halo::Kind, Instant, FaceCheck)>,
+    /// The guided enrollment's live preview and ring, while it runs.
+    scan: Option<halo::Scan>,
     /// The folder chooser is open.
     choosing_folder: bool,
     current_password: Zeroizing<String>,
@@ -395,6 +397,7 @@ impl App {
             own_camera_use: false,
             recent_shots: HashMap::new(),
             halo: None,
+            scan: None,
             current_password: Zeroizing::default(),
             installing_helper: false,
             p,

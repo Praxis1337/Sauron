@@ -1,11 +1,12 @@
-//! The YuNet and SFace models, downloaded once and accepted only if they match
-//! the SHA-256 built into Sauron. The hashes are part of the signed release,
+//! The face models, downloaded once and accepted only if they match the
+//! SHA-256 built into Sauron: YuNet and SFace (OpenCV) for profiles made
+//! before ArcFace, SCRFD and ArcFace (InsightFace) for new ones. The hashes are part of the signed release,
 //! so a changed or tampered download is refused just like a tampered update.
 //!
-//! Sources, in order: Sauron's own mirror on R2, then OpenCV's model zoo at a
+//! Sources, in order: Sauron's own mirror on R2, then the model's origin at a
 //! pinned commit. Both are listed in `assets/face-models.tsv`, which the
 //! publish workflow also reads to keep the mirror filled.
-use super::session::Models;
+use super::{session::Models, Engine};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
@@ -16,6 +17,105 @@ use std::{
 const LIST: &str = include_str!("../../assets/face-models.tsv");
 pub const DETECTOR: &str = "face_detection_yunet_2023mar.onnx";
 pub const RECOGNIZER: &str = "face_recognition_sface_2021dec.onnx";
+pub const ARC_DETECTOR: &str = "det_500m.onnx";
+pub const ARC_RECOGNIZER: &str = "w600k_r50.onnx";
+
+/// A model kept on disk in a smaller form made from its pinned download:
+/// the same weights as 16-bit floats (see [`super::compact`]), turned back
+/// into 32-bit ones as it loads. Making it is deterministic, so the small
+/// file is pinned too. The download is checked first, then replaced by it.
+pub struct Compact {
+    pub file: &'static str,
+    /// The pinned download it is made from.
+    pub from: &'static str,
+    sha256: &'static str,
+    pub size: u64,
+}
+
+/// ArcFace r50: 87 MB on disk instead of 174 MB, same fingerprints (to five
+/// decimals, measured on real infrared faces).
+pub const COMPACT: [Compact; 1] = [Compact {
+    file: "w600k_r50.f16.onnx",
+    from: ARC_RECOGNIZER,
+    sha256: "b1a249bb446837d3ac22d1e8a1faed8144d43cb3e1f384f2346a3d210fa4f315",
+    size: 87_291_076,
+}];
+
+fn compact_of(file: &str) -> Option<&'static Compact> {
+    COMPACT.iter().find(|c| c.from == file)
+}
+
+/// Whether a model is in place, as downloaded or in its compact form.
+fn in_place(dir: &Path, spec: &Spec) -> bool {
+    let sized = |file: &str, size: u64| fs::metadata(dir.join(file)).is_ok_and(|m| m.len() == size);
+    sized(spec.file, spec.size) || compact_of(spec.file).is_some_and(|c| sized(c.file, c.size))
+}
+
+fn compact_verified(compact: &Compact, bytes: &[u8]) -> bool {
+    bytes.len() as u64 == compact.size && format!("{:x}", Sha256::digest(bytes)) == compact.sha256
+}
+
+/// A model's bytes: its compact form if it has one, made (and the
+/// download removed) the first time; else the download itself.
+fn obtain(
+    dir: &Path,
+    spec: &Spec,
+    compact: Option<&Compact>,
+    fetch: impl Fn(&str, &Path, u64) -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    let Some(compact) = compact else {
+        return obtain_with(dir, spec, fetch);
+    };
+    let path = dir.join(compact.file);
+    if let Ok(bytes) = fs::read(&path) {
+        if compact_verified(compact, &bytes) {
+            return Ok(bytes);
+        }
+    }
+    let original = obtain_with(dir, spec, fetch)?;
+    let small = super::compact::halve(&original)?;
+    if !compact_verified(compact, &small) {
+        // Can't happen with the pinned download; the original still works.
+        return Ok(original);
+    }
+    let temporary = dir.join(format!(".compact-{}-{}", compact.file, std::process::id()));
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .and_then(|mut f| {
+            std::io::Write::write_all(&mut f, &small)?;
+            f.sync_all()
+        })
+        .and_then(|_| fs::rename(&temporary, &path));
+    match written {
+        Ok(()) => {
+            let _ = fs::remove_file(dir.join(spec.file));
+        }
+        // No room for it: keep using the download as it is.
+        Err(_) => {
+            let _ = fs::remove_file(&temporary);
+        }
+    }
+    Ok(small)
+}
+
+/// The detector and recogniser an engine needs.
+pub fn files(engine: Engine) -> [&'static str; 2] {
+    match engine {
+        Engine::SFace => [DETECTOR, RECOGNIZER],
+        Engine::ArcFace => [ARC_DETECTOR, ARC_RECOGNIZER],
+    }
+}
+
+fn engine_specs(engine: Engine) -> Vec<Spec> {
+    let wanted = files(engine);
+    parse(LIST)
+        .into_iter()
+        .filter(|s| wanted.contains(&s.file))
+        .collect()
+}
 
 /// One pinned download: Sauron accepts only these exact bytes.
 #[derive(Debug, PartialEq, Eq)]
@@ -74,11 +174,11 @@ fn spec(file: &str) -> Result<Spec, String> {
         .ok_or_else(|| format!("No checksum is known for {file}."))
 }
 
-/// Megabytes still to download (0 when both models are in place).
-pub fn missing_mb(dir: &Path) -> u64 {
-    parse(LIST)
+/// Megabytes still to download for `engine` (0 when its models are in place).
+pub fn missing_mb(dir: &Path, engine: Engine) -> u64 {
+    engine_specs(engine)
         .iter()
-        .filter(|s| fs::metadata(dir.join(s.file)).map_or(true, |m| m.len() != s.size))
+        .filter(|s| !in_place(dir, s))
         .map(|s| s.size.div_ceil(1 << 20))
         .sum()
 }
@@ -86,14 +186,17 @@ pub fn missing_mb(dir: &Path) -> u64 {
 /// Bytes of the models in place so far, and in all. A model being
 /// downloaded counts with what has arrived, so this can drive a progress bar
 /// while another thread downloads.
-pub fn progress(dir: &Path) -> (u64, u64) {
-    let specs = parse(LIST);
+pub fn progress(dir: &Path, engine: Engine) -> (u64, u64) {
+    let specs = engine_specs(engine);
     let total = specs.iter().map(|s| s.size).sum();
     let done = specs
         .iter()
-        .map(|s| match fs::metadata(dir.join(s.file)) {
-            Ok(m) if m.len() == s.size => s.size,
-            _ => partial(dir, s.file).min(s.size),
+        .map(|s| {
+            if in_place(dir, s) {
+                s.size
+            } else {
+                partial(dir, s.file).min(s.size)
+            }
         })
         .sum::<u64>();
     (done.min(total), total)
@@ -200,11 +303,14 @@ pub(crate) fn obtain_with(
     Err(problem)
 }
 
-/// Both models, verified, from `dir` (usually `<face folder>/models`).
-pub fn load(dir: &Path) -> Result<Models, String> {
+/// An engine's two models, verified, from `dir` (usually
+/// `<face folder>/models`), downloading what is missing.
+pub fn load(dir: &Path, engine: Engine) -> Result<Models, String> {
+    let [detector, recognizer] = files(engine);
     Ok(Models {
-        detector: obtain_with(dir, &spec(DETECTOR)?, curl)?,
-        recognizer: obtain_with(dir, &spec(RECOGNIZER)?, curl)?,
+        engine,
+        detector: obtain(dir, &spec(detector)?, compact_of(detector), curl)?,
+        recognizer: obtain(dir, &spec(recognizer)?, compact_of(recognizer), curl)?,
     })
 }
 
@@ -232,9 +338,17 @@ mod tests {
     }
 
     #[test]
-    fn the_shared_list_names_both_models_with_mirror_first() {
+    fn the_shared_list_names_every_model_with_mirror_first() {
         let specs = parse(LIST);
-        assert_eq!(specs.len(), 2);
+        assert_eq!(specs.len(), 4);
+        for engine in [Engine::SFace, Engine::ArcFace] {
+            assert_eq!(engine_specs(engine).len(), 2, "{engine:?}");
+        }
+        let r50 = spec(ARC_RECOGNIZER).unwrap();
+        assert_eq!(r50.size, 174_383_860);
+        assert!(r50.origin.starts_with(
+            "https://huggingface.co/immich-app/buffalo_l/resolve/d09715916a0778919a770c343533641e250b8699/"
+        ));
         let d = spec(DETECTOR).unwrap();
         assert_eq!((d.size, d.sha256.len()), (232_589, 64));
         let r = spec(RECOGNIZER).unwrap();
@@ -256,7 +370,7 @@ mod tests {
     #[test]
     fn progress_counts_finished_models_and_downloads_in_progress() {
         let dir = temp("progress");
-        let (done, total) = progress(&dir);
+        let (done, total) = progress(&dir, Engine::SFace);
         assert_eq!(done, 0);
         assert_eq!(total, 232_589 + 38_696_353);
         fs::create_dir_all(&dir).unwrap();
@@ -269,13 +383,13 @@ mod tests {
             .unwrap()
             .set_len(12_000_000)
             .unwrap();
-        assert_eq!(progress(&dir), (232_589 + 12_000_000, total));
+        assert_eq!(progress(&dir, Engine::SFace), (232_589 + 12_000_000, total));
         // A model of the wrong size doesn't count as finished.
         fs::File::create(dir.join(RECOGNIZER))
             .unwrap()
             .set_len(5)
             .unwrap();
-        assert_eq!(progress(&dir).0, 232_589 + 12_000_000);
+        assert_eq!(progress(&dir, Engine::SFace).0, 232_589 + 12_000_000);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -352,10 +466,78 @@ mod tests {
     }
 
     #[test]
+    fn a_model_is_kept_compact_once_its_download_checks_out() {
+        use prost::Message;
+        use tract_onnx::pb::{tensor_proto::DataType, GraphProto, ModelProto, TensorProto};
+        let weights: Vec<f32> = (0..2048).map(|i| i as f32 / 300.).collect();
+        let model = ModelProto {
+            graph: Some(GraphProto {
+                initializer: vec![TensorProto {
+                    name: "w".into(),
+                    dims: vec![2048],
+                    data_type: DataType::Float as i32,
+                    float_data: weights,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let small = crate::face::compact::halve(&model).unwrap();
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        let spec = Spec {
+            file: "m.onnx",
+            sha256: leak(format!("{:x}", Sha256::digest(&model))),
+            size: model.len() as u64,
+            origin: "https://example.invalid/m.onnx",
+            folder: "models",
+        };
+        let compact = Compact {
+            file: "m.f16.onnx",
+            from: "m.onnx",
+            sha256: leak(format!("{:x}", Sha256::digest(&small))),
+            size: small.len() as u64,
+        };
+        let dir = temp("compact");
+        let serve = |_: &str, out: &Path, _: u64| fs::write(out, &model).map_err(|e| e.to_string());
+        assert_eq!(obtain(&dir, &spec, Some(&compact), serve).unwrap(), small);
+        // Only the compact file is kept, and it counts as the model.
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["m.f16.onnx".to_string()]);
+        let never = |_: &str, _: &Path, _: u64| -> Result<(), String> { panic!("downloaded") };
+        assert_eq!(obtain(&dir, &spec, Some(&compact), never).unwrap(), small);
+        // A damaged compact file is made again from a fresh download.
+        fs::write(dir.join("m.f16.onnx"), b"damaged").unwrap();
+        assert_eq!(obtain(&dir, &spec, Some(&compact), serve).unwrap(), small);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_arcface_recogniser_counts_as_in_place_when_compact() {
+        let dir = temp("compact-place");
+        fs::create_dir_all(&dir).unwrap();
+        let r50 = spec(ARC_RECOGNIZER).unwrap();
+        assert!(!in_place(&dir, &r50));
+        fs::File::create(dir.join(COMPACT[0].file))
+            .unwrap()
+            .set_len(COMPACT[0].size)
+            .unwrap();
+        assert!(in_place(&dir, &r50));
+        assert_eq!(missing_mb(&dir, Engine::ArcFace), 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn reports_what_is_left_to_download() {
         let dir = temp("mb");
         fs::create_dir_all(&dir).unwrap();
-        assert_eq!(missing_mb(&dir), 1 + 37);
+        assert_eq!(missing_mb(&dir, Engine::SFace), 1 + 37);
+        assert_eq!(missing_mb(&dir, Engine::ArcFace), 3 + 167);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

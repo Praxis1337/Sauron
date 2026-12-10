@@ -41,6 +41,7 @@ impl App {
                 }
                 self.home_frame();
                 self.focus_open_held_folder();
+                self.poll_scan();
             }
             Msg::WelcomeNext => {
                 if let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) {

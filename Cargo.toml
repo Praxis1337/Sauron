@@ -31,6 +31,9 @@ zeroize = ">=1.7, <1.9"
 ed25519-dalek = { version = "=2.1.1", default-features = false, features = ["std"] }
 # Runs the YuNet face detector and SFace recognizer (pure Rust, no native libraries).
 tract-onnx = { version = "=0.22.6", default-features = false }
+# Re-encodes the ArcFace model with 16-bit weights (half the disk space).
+# Already used by tract-onnx, so it adds no new crates.
+prost = "=0.11.9"
 # Stores the face-unlock password in the desktop keyring (Secret Service over D-Bus).
 secret-service = { version = "=4.0.0", default-features = false, features = ["rt-tokio-crypto-rust"] }
 # Watches the session bus for programs asking GNOME for a screenshot.
