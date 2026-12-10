@@ -126,7 +126,20 @@ impl App {
                     Err(error) => error,
                 };
             }
-            Msg::RulePort(v) => self.rule_port = v,
+            Msg::RulePort(v) => {
+                let digits: String = v.chars().filter(|c| c.is_ascii_digit()).collect();
+
+                if digits.is_empty() {
+                    self.rule_port.clear();
+                } else {
+                    let value = digits.chars().fold(0u32, |n, c| {
+                        n.saturating_mul(10)
+                            .saturating_add(c.to_digit(10).unwrap_or(0))
+                    });
+
+                    self.rule_port = value.min(u16::MAX as u32).to_string();
+                }
+            }
             Msg::RuleLabel(v) => self.rule_label = v,
             Msg::IgnoreHost(v) => self.ignore_host = v,
             Msg::IgnoreLabel(v) => self.ignore_label = v,
@@ -297,6 +310,10 @@ impl App {
                     .filter(|p| *p != 0)
                 {
                     if Config::valid_port_label(&self.rule_label) {
+                        if self.c.custom_ports.contains_key(&port) {
+                            self.notice = format!("Port {port} already exists.");
+                            return Task::none();
+                        }
                         self.c
                             .custom_ports
                             .insert(port, self.rule_label.trim().to_string());
