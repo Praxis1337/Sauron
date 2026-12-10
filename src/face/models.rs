@@ -220,37 +220,42 @@ fn verified(spec: &Spec, bytes: &[u8]) -> bool {
     bytes.len() as u64 == spec.size && format!("{:x}", Sha256::digest(bytes)) == spec.sha256
 }
 
-/// Download `url` into a new private file at `out` with curl (HTTPS only).
+/// Download `url` into the private file `out` with curl (HTTPS only). If
+/// `out` already holds the start of the file (an earlier download that was
+/// cut off), only the rest is fetched and added to it.
 pub(crate) fn curl(url: &str, out: &Path, limit: u64) -> Result<(), String> {
     let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
+        .append(true)
+        .create(true)
         .mode(0o600)
         .open(out)
         .map_err(|e| e.to_string())?;
-    crate::tools::download_capped(
-        crate::tools::command("curl")
-            .args([
-                "--disable",
-                "--fail",
-                "--silent",
-                "--show-error",
-                "--location",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--connect-timeout",
-                "15",
-                "--max-time",
-                "600",
-                "--max-filesize",
-            ])
-            .arg(limit.to_string())
-            .arg(url),
-        &mut file,
-        limit,
-    )
+    let have = file.metadata().map_err(|e| e.to_string())?.len();
+    if have >= limit {
+        return Ok(());
+    }
+    let mut command = crate::tools::command("curl");
+    command.args([
+        "--disable",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "600",
+        "--max-filesize",
+    ]);
+    command.arg(limit.to_string());
+    if have > 0 {
+        command.arg("--continue-at").arg(have.to_string());
+    }
+    crate::tools::download_capped(command.arg(url), &mut file, limit - have)
 }
 
 /// Read a pinned file from `dir`, or fetch it from the first source that
@@ -271,12 +276,25 @@ pub(crate) fn obtain_with(
         .mode(0o700)
         .create(dir)
         .map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
-    let temporary = dir.join(format!(".download-{}-{}", spec.file, std::process::id()));
+    // Kept when a download is cut off, so the next try carries on from it.
+    let temporary = dir.join(format!(".download-{}-partial", spec.file));
     let mut problem = String::new();
     for url in spec.sources() {
-        let _ = fs::remove_file(&temporary);
-        let fetched = fetch(&url, &temporary, spec.size)
+        let resuming = fs::metadata(&temporary).is_ok_and(|m| m.len() > 0);
+        let mut fetched = fetch(&url, &temporary, spec.size)
             .and_then(|_| fs::read(&temporary).map_err(|e| e.to_string()));
+        // What was there didn't fit, or this server can't carry on from it:
+        // start over. Any other failure (say the mirror lacks the file)
+        // keeps it for the next source.
+        let start_over = match &fetched {
+            Ok(bytes) => !verified(spec, bytes),
+            Err(e) => e.contains("resume") || e.contains("range"),
+        };
+        if resuming && start_over {
+            let _ = fs::remove_file(&temporary);
+            fetched = fetch(&url, &temporary, spec.size)
+                .and_then(|_| fs::read(&temporary).map_err(|e| e.to_string()));
+        }
         match fetched {
             Ok(bytes) if verified(spec, &bytes) => {
                 let synced = fs::File::open(&temporary).and_then(|f| f.sync_all());
@@ -288,6 +306,7 @@ pub(crate) fn obtain_with(
                 return Ok(bytes);
             }
             Ok(_) => {
+                let _ = fs::remove_file(&temporary);
                 problem = format!(
                     "The downloaded {} did not match its checksum and was discarded.",
                     spec.file
@@ -299,7 +318,10 @@ pub(crate) fn obtain_with(
             Err(_) => (),
         }
     }
-    let _ = fs::remove_file(&temporary);
+    // A download cut off part way stays for next time; nothing else does.
+    if fs::metadata(&temporary).is_ok_and(|m| m.len() == 0 || m.len() >= spec.size) {
+        let _ = fs::remove_file(&temporary);
+    }
     Err(problem)
 }
 
@@ -436,6 +458,73 @@ mod tests {
             );
             fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    #[test]
+    fn a_cut_off_download_carries_on_next_time() {
+        let dir = temp("resume");
+        // Every source gets cut off after the first three bytes ("hel").
+        let cut = |_: &str, out: &Path, _: u64| {
+            let mut f = OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(out)
+                .unwrap();
+            let have = f.metadata().unwrap().len() as usize;
+            std::io::Write::write_all(&mut f, &b"hello"[have.min(3)..3]).unwrap();
+            Err("connection reset".to_string())
+        };
+        assert!(obtain_with(&dir, &hello(), cut).is_err());
+        let cut_off = dir.join(".download-m.onnx-partial");
+        assert_eq!(fs::read(&cut_off).unwrap(), b"hel");
+        assert_eq!(partial(&dir, "m.onnx"), 3);
+        // Next time only the rest is fetched, onto what is there.
+        let rest = RefCell::new(Vec::new());
+        let resume = |_: &str, out: &Path, _: u64| {
+            rest.borrow_mut().push(fs::read(out).unwrap());
+            let mut f = OpenOptions::new().append(true).open(out).unwrap();
+            std::io::Write::write_all(&mut f, b"lo").map_err(|e| e.to_string())
+        };
+        assert_eq!(obtain_with(&dir, &hello(), resume).unwrap(), b"hello");
+        assert_eq!(rest.borrow()[0], b"hel");
+        assert!(!cut_off.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_mirror_keeps_the_cut_off_download_for_the_origin() {
+        let dir = temp("resume-origin");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".download-m.onnx-partial"), b"hel").unwrap();
+        let fetch = |url: &str, out: &Path, _: u64| {
+            if url.contains("/models/") {
+                return Err("The requested URL returned error: 404".to_string());
+            }
+            assert_eq!(fs::read(out).unwrap(), b"hel", "kept for the origin");
+            let mut f = OpenOptions::new().append(true).open(out).unwrap();
+            std::io::Write::write_all(&mut f, b"lo").map_err(|e| e.to_string())
+        };
+        assert_eq!(obtain_with(&dir, &hello(), fetch).unwrap(), b"hello");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_bad_partial_download_starts_over() {
+        let dir = temp("restart");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".download-m.onnx-partial"), b"xx").unwrap();
+        // Appending to "xx" gives the wrong bytes; from scratch they're right.
+        let fetch = |_: &str, out: &Path, _: u64| {
+            let mut f = OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(out)
+                .unwrap();
+            let have = f.metadata().unwrap().len() as usize;
+            std::io::Write::write_all(&mut f, &b"hello"[have.min(5)..]).map_err(|e| e.to_string())
+        };
+        assert_eq!(obtain_with(&dir, &hello(), fetch).unwrap(), b"hello");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

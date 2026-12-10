@@ -547,6 +547,62 @@ pub fn forget_after_password_change(p: &AppPaths) -> Result<()> {
 /// Update the saved face-unlock keyring binding after the encrypted folder set
 /// changes using a verified `pass`, so face unlock keeps working without
 /// re-enabling. Does nothing when no face is enrolled or no password is saved.
+/// How long after a failed face check typing the folder password still
+/// counts as "that was me".
+const LEARN_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The folder password just opened the folders. If a face check failed
+/// shortly before and was probably the owner looking different (see
+/// [`Engine::learn_floor`]), add that look to the profile, so face unlock
+/// keeps up with glasses, beards and lighting. The saved password is tied
+/// to the profile, so it is re-tied, which needs the saved password to be
+/// the one just typed; otherwise nothing changes. Returns whether a look
+/// was learned.
+pub(super) fn learn_after_password(p: &AppPaths, pass: &str) -> Result<bool> {
+    let Some(miss) = session::take_miss(LEARN_WITHIN) else {
+        return Ok(false);
+    };
+    if !enrolled(p) {
+        return Ok(false);
+    }
+    let _lock = operation_lock(p)?;
+    let mut profile = reference(p)?;
+    if profile.engine != miss.engine {
+        return Ok(false);
+    }
+    // Only when face unlock is on with this very password.
+    let value = match keyring_read(p) {
+        Ok(v) => v,
+        Err(e) if e == keyring::NOT_SET_UP => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let Some((bound, saved_pass)) = value.split_once('\n') else {
+        return Ok(false);
+    };
+    let dirs = directories(p)?;
+    if saved_pass != pass || binding(p, &dirs)? != bound {
+        return Ok(false);
+    }
+    let before = profile.encode();
+    profile.learn(&miss.fingerprint);
+    if !profile.valid() {
+        return Ok(false);
+    }
+    store_profile(p, &profile.encode())?;
+    let tied = binding(p, &dirs).and_then(|bound| {
+        let mut value = Zeroizing::new(bound);
+        value.push('\n');
+        value.push_str(pass);
+        keyring::store(vault_key(p)?, value.as_bytes())
+    });
+    if let Err(e) = tied {
+        // Put the old profile back, so the saved password still matches it.
+        let _ = store_profile(p, &before);
+        return Err(e);
+    }
+    Ok(true)
+}
+
 pub(super) fn rebind_if_saved(p: &AppPaths, pass: &str) -> Result<bool> {
     if !enrolled(p) {
         return Ok(false);
@@ -918,6 +974,72 @@ mod tests {
         assert!(keyring::read(vault_key(&p).unwrap()).is_ok());
         assert!(keyring::read(&old_vault).is_err());
 
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    /// The only test that touches the remembered near miss (it is global).
+    #[test]
+    fn a_near_miss_is_learned_after_the_folder_password() {
+        fn arc(at: usize) -> Profile {
+            let mut data = vec![0f32; 512];
+            data[at] = 1.;
+            Profile {
+                engine: Engine::ArcFace,
+                data,
+            }
+        }
+        fn matches(_: &AppPaths, _: &Profile) -> Result<()> {
+            Ok(())
+        }
+        let seen = Eyes {
+            enroll: |_| Ok(arc(0)),
+            verify: matches,
+        };
+        let miss = |at: std::time::Instant, engine: Engine| {
+            session::remember_miss(session::Miss {
+                at,
+                engine,
+                score: 0.35,
+                fingerprint: arc(1).data,
+            })
+        };
+        let now = std::time::Instant::now;
+        let p = paths("learn");
+        private_tree(&p).unwrap();
+        save_profile(&p, &arc(0)).unwrap();
+        let alpha = p.home_dir.join("Alpha");
+        fs::create_dir_all(&alpha).unwrap();
+        let store = overlay::store(&p, &alpha);
+        fs::create_dir_all(store.join("cipher")).unwrap();
+        fs::write(store.join("path"), alpha.as_os_str().as_bytes()).unwrap();
+        fs::write(store.join("mount-id"), b"1:1").unwrap();
+        fs::write(store.join("cipher/gocryptfs.conf"), b"conf").unwrap();
+        let count = |p: &AppPaths| reference(p).unwrap().data.len() / 512;
+
+        // Face unlock not turned on yet: nothing to learn for.
+        miss(now(), Engine::ArcFace);
+        assert!(!learn_after_password(&p, "secret").unwrap());
+        let mut value = binding(&p, &directories(&p).unwrap()).unwrap();
+        value.push_str("\nsecret");
+        keyring::store(vault_key(&p).unwrap(), value.as_bytes()).unwrap();
+        // No failed check just before: nothing learned.
+        assert!(!learn_after_password(&p, "secret").unwrap());
+        // Too long ago, another password, or the old models: nothing learned.
+        miss(now() - std::time::Duration::from_secs(300), Engine::ArcFace);
+        assert!(!learn_after_password(&p, "secret").unwrap());
+        miss(now(), Engine::ArcFace);
+        assert!(!learn_after_password(&p, "other").unwrap());
+        miss(now(), Engine::SFace);
+        assert!(!learn_after_password(&p, "secret").unwrap());
+        assert_eq!(count(&p), 1);
+        // Right after a near miss, with the saved password: learned, and the
+        // saved password is tied to the new profile, so face unlock works.
+        miss(now(), Engine::ArcFace);
+        assert!(learn_after_password(&p, "secret").unwrap());
+        assert_eq!(count(&p), 2);
+        confirm_owner_with(&p, None, &seen).unwrap();
+        // The near miss is used up.
+        assert!(!learn_after_password(&p, "secret").unwrap());
         fs::remove_dir_all(&p.home_dir).unwrap();
     }
 

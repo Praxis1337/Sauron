@@ -118,6 +118,28 @@ impl Engine {
         }
     }
 
+    /// A similarity so high that one picture is enough to unlock (else it
+    /// takes three matching pictures in a row). On the campus camera the
+    /// owner's typical picture scored 0.88 and a stranger's best 0.22.
+    /// `None`: always three in a row (SFace, as it always was).
+    pub fn strong(self) -> Option<f32> {
+        match self {
+            Engine::SFace => None,
+            Engine::ArcFace => Some(0.60),
+        }
+    }
+
+    /// Below the threshold but above this, a failed face check was probably
+    /// the owner looking different (new glasses, a beard, other light): if
+    /// the folder password is typed right after, that look is learned.
+    /// Strangers stayed under 0.22 on the campus camera. `None`: never learn.
+    pub fn learn_floor(self) -> Option<f32> {
+        match self {
+            Engine::SFace => None,
+            Engine::ArcFace => Some(0.30),
+        }
+    }
+
     /// Written in the enrolled marker, so the interface can tell which kind
     /// of profile is saved without opening the keyring.
     pub fn tag(self) -> &'static str {
@@ -182,6 +204,28 @@ impl Profile {
     /// How closely a fingerprint matches: its best match among the profile's.
     pub fn similarity(&self, v: &[f32]) -> f32 {
         profile_similarity(&self.data, v)
+    }
+
+    /// Add a fingerprint. When the profile is full, it replaces the most
+    /// similar one other than the first (looking straight ahead), so the
+    /// profile keeps covering different looks.
+    pub fn learn(&mut self, v: &[f32]) {
+        let width = self.engine.width();
+        if v.len() != width {
+            return;
+        }
+        let count = self.data.len() / width;
+        if count < MAX_FINGERPRINTS {
+            self.data.extend_from_slice(v);
+            return;
+        }
+        let closest = (1..count).max_by(|&a, &b| {
+            let at = |i: usize| similarity(&self.data[i * width..(i + 1) * width], v);
+            at(a).total_cmp(&at(b))
+        });
+        if let Some(i) = closest {
+            self.data[i * width..(i + 1) * width].copy_from_slice(v);
+        }
     }
 }
 
@@ -461,6 +505,36 @@ mod tests {
         assert_eq!(Engine::from_tag(""), Some(Engine::SFace));
         assert_eq!(Engine::from_tag("arcface-r50\n"), Some(Engine::ArcFace));
         assert_eq!(Engine::from_tag("other"), None);
+    }
+
+    #[test]
+    fn learning_adds_then_replaces_the_closest_look() {
+        let unit = |at: usize| {
+            let mut v = vec![0f32; 512];
+            v[at] = 1.;
+            v
+        };
+        let mut profile = Profile {
+            engine: Engine::ArcFace,
+            data: unit(0),
+        };
+        profile.learn(&unit(1));
+        assert_eq!(profile.data.len(), 1024);
+        profile.learn(&[1.; 128]);
+        assert_eq!(profile.data.len(), 1024, "wrong width ignored");
+        for i in 2..MAX_FINGERPRINTS {
+            profile.learn(&unit(i));
+        }
+        assert_eq!(profile.data.len(), 512 * MAX_FINGERPRINTS);
+        // Full: the new look replaces its closest, never the first.
+        let mut near5 = unit(5);
+        near5[300] = 0.1;
+        let near5 = normalize(&near5).unwrap();
+        profile.learn(&near5);
+        assert_eq!(profile.data.len(), 512 * MAX_FINGERPRINTS);
+        assert_eq!(&profile.data[5 * 512..6 * 512], near5.as_slice());
+        assert_eq!(profile.data[0], 1.);
+        assert!(profile.valid());
     }
 
     #[test]

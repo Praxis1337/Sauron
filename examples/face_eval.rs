@@ -9,6 +9,9 @@
 //!    `probe`: use the computer normally (look at the screen, the keyboard,
 //!    lean back), best on another day or under other light. People who only
 //!    have `probe` pictures are used only as strangers.
+//!    Any other folder is an attack on that person's enrollment, scored
+//!    with the real unlock rules: e.g. `<person>/photo` (a printed photo of
+//!    them held to the camera) or `<person>/screen` (their face on a phone).
 //! 2. Score:
 //!    cargo run --release --example face_eval -- score <sauron-models> <insightface-dir> <frames>
 //!    `<sauron-models>` holds YuNet and SFace (`~/.local/share/sauron-face/models`);
@@ -17,7 +20,9 @@
 //!
 //!   face_eval embed <insightface-dir> <image.pgm>   (prints SCRFD faces and
 //!   ArcFace-mbf fingerprints, to check against InsightFace's own Python)
-use sauron::face::{arcface, camera, normalize, scrfd, session, sface, similarity, yunet, Gray};
+use sauron::face::{
+    arcface, camera, normalize, scrfd, session, sface, similarity, yunet, Engine, Gray,
+};
 use std::{
     collections::BTreeMap,
     fs,
@@ -109,6 +114,31 @@ struct Person {
     enroll: [Vec<Vec<f32>>; 3],
     /// Probe fingerprints in capture order (`None`: no face found).
     probe: [Vec<Option<Vec<f32>>>; 3],
+    /// Attacks on this person's enrollment, by folder name (any folder
+    /// besides enroll/ and probe/, e.g. photo/ or screen/), in capture order.
+    attacks: BTreeMap<String, [Vec<Option<Vec<f32>>>; 3]>,
+}
+
+/// The unlock rules a model is used with: threshold, and the score at which
+/// one picture is enough (else three in a row). `None` for ArcFace mbf,
+/// which Sauron doesn't use.
+fn rules(model: usize) -> Option<(f32, Option<f32>)> {
+    match model {
+        0 => Some((Engine::SFace.threshold(), Engine::SFace.strong())),
+        2 => Some((Engine::ArcFace.threshold(), Engine::ArcFace.strong())),
+        _ => None,
+    }
+}
+
+/// Whether a run of pictures (in capture order) would unlock under `rules`.
+fn unlocks(scores: &[Option<f32>], (threshold, strong): (f32, Option<f32>)) -> bool {
+    scores
+        .iter()
+        .flatten()
+        .any(|&s| strong.is_some_and(|strong| s >= strong))
+        || scores
+            .windows(3)
+            .any(|w| w.iter().all(|s| s.is_some_and(|s| s >= threshold)))
 }
 
 fn score(sauron_models: &Path, insightface: &Path, root: &Path) -> Res<()> {
@@ -163,6 +193,30 @@ fn score(sauron_models: &Path, insightface: &Path, root: &Path) -> Res<()> {
                     } else {
                         person.probe[m].push(v);
                     }
+                }
+            }
+        }
+        let mut others: Vec<PathBuf> = fs::read_dir(dir)?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|d| d.is_dir() && !["enroll", "probe"].iter().any(|n| d.ends_with(n)))
+            .collect();
+        others.sort();
+        for sub in others {
+            let label = sub.file_name().unwrap().to_string_lossy().into_owned();
+            let files = pgms(&sub);
+            println!("  {name}/{label}: {} pictures (attack)", files.len());
+            let set = person.attacks.entry(label).or_default();
+            for file in files {
+                let frame = Gray::read_pgm(&file)?;
+                if (frame.width, frame.height) != (w, h) {
+                    return Err(format!("{} is not {w}x{h}", file.display()).into());
+                }
+                for (m, v) in fingerprints(&yunet, &sface, &scrfd, &mbf, &r50, &frame)?
+                    .into_iter()
+                    .enumerate()
+                {
+                    set[m].push(v);
                 }
             }
         }
@@ -269,7 +323,54 @@ fn score(sauron_models: &Path, insightface: &Path, root: &Path) -> Res<()> {
             percentile(&genuine_multi, 0.05) - highest
         );
     }
+    attack_report(&data);
     Ok(())
+}
+
+/// Each attack set against its person's enrollment, under the real rules.
+fn attack_report(data: &BTreeMap<String, Person>) {
+    for (name, person) in data {
+        for (label, sets) in &person.attacks {
+            println!("── Attack: {name}/{label} against {name}/enroll ──");
+            for (m, model) in MODELS.iter().enumerate() {
+                let templates = &person.enroll[m];
+                if templates.is_empty() {
+                    println!("  {model:12}: no enrollment");
+                    continue;
+                }
+                let scores: Vec<Option<f32>> = sets[m]
+                    .iter()
+                    .map(|v| v.as_ref().map(|v| best(templates, v)))
+                    .collect();
+                let mut found: Vec<f32> = scores.iter().flatten().copied().collect();
+                found.sort_by(f32::total_cmp);
+                let verdict = match rules(m) {
+                    _ if found.is_empty() => "no face seen: BLOCKED".to_string(),
+                    Some(r) => {
+                        let over = found.iter().filter(|&&s| s >= r.0).count();
+                        format!(
+                            "{over} over the {:.2} threshold: {}",
+                            r.0,
+                            if unlocks(&scores, r) {
+                                "GETS IN"
+                            } else {
+                                "BLOCKED"
+                            }
+                        )
+                    }
+                    None => "(not used by Sauron)".to_string(),
+                };
+                println!(
+                    "  {model:12}: face in {}/{}  best {:.3}  median {:.3}  {verdict}",
+                    found.len(),
+                    scores.len(),
+                    found.last().copied().unwrap_or(f32::NAN),
+                    percentile(&found, 0.5),
+                );
+            }
+            println!();
+        }
+    }
 }
 
 fn capture(out: &Path, count: usize) -> Res<()> {
