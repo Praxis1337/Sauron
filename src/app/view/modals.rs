@@ -387,6 +387,13 @@ impl App {
     /// face check runs or has just finished.
     pub(super) fn halo_block<'a>(&self, k: Colors) -> Option<El<'a>> {
         let (kind, since, purpose) = self.halo?;
+        if let (halo::Kind::Looking, FaceCheck::Enroll, Some(scan)) =
+            (kind, purpose, self.scan.as_ref())
+        {
+            if let Some(image) = scan.image.clone() {
+                return Some(self.scan_block(k, scan, image));
+            }
+        }
         let ring = crate::layers::clean_canvas(
             iced::widget::canvas(halo::Halo {
                 kind,
@@ -462,6 +469,64 @@ impl App {
             );
         }
         Some(container(block).padding(pad(4., 0., 8., 0.)).into())
+    }
+
+    /// The guided enrollment: the round camera mirror inside its tick ring,
+    /// with what to do next underneath.
+    fn scan_block<'a>(
+        &self,
+        k: Colors,
+        scan: &halo::Scan,
+        image: iced::widget::image::Handle,
+    ) -> El<'a> {
+        let ring = crate::layers::clean_canvas(
+            iced::widget::canvas(scan.ring(std::time::Instant::now(), k))
+                .width(halo::SCAN_SIZE)
+                .height(halo::SCAN_SIZE),
+        );
+        let mirror = container(
+            iced::widget::image(image)
+                .width(halo::MIRROR)
+                .height(halo::MIRROR),
+        )
+        .width(halo::SCAN_SIZE)
+        .height(halo::SCAN_SIZE)
+        .align_x(alignment::Horizontal::Center)
+        .align_y(alignment::Vertical::Center);
+        let progress = &scan.progress;
+        let (title, detail) = if progress.straight < 1. {
+            (
+                "Look straight at the camera",
+                "Keep your face inside the circle and hold still.",
+            )
+        } else {
+            (
+                "Move your head slowly to complete the circle",
+                progress
+                    .hint
+                    .unwrap_or("Roll your head around, as if drawing a circle with your nose."),
+            )
+        };
+        let mut block = Column::new()
+            .spacing(6)
+            .align_x(Alignment::Center)
+            .width(Length::Fill)
+            .push(iced::widget::stack![mirror, ring]);
+        for line in crate::popup::wrap(title, 40) {
+            block = block.push(
+                strong(line, 15, k.text)
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Center),
+            );
+        }
+        for line in crate::popup::wrap(detail, 58) {
+            block = block.push(
+                label(line, 12, k.secondary)
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Center),
+            );
+        }
+        container(block).padding(pad(4., 0., 8., 0.)).into()
     }
 
     /// Shown in face sheets while the infrared camera is switched off.
@@ -1430,6 +1495,19 @@ impl App {
                     } else {
                         "Enroll your face with the infrared camera first."
                     }));
+                if self.face_enrolled
+                    && self.halo.is_none()
+                    && vault::face::enrolled_with_old_models(&self.p)
+                {
+                    body = body.push(
+                        row![
+                            icon(Icon::InfoCircle, 16).color(k.accent),
+                            label("Your face was enrolled with Sauron's older face models. Forget face and enroll again to use the new ones, which recognise you better from more angles and tell people apart far more reliably. Then turn face unlock on again with your folder password.", 12, k.text)
+                                .width(Length::Fill),
+                        ]
+                        .spacing(8),
+                    );
+                }
                 if let Some(ring) = self.halo_block(k) {
                     body = body.push(ring);
                 } else if !self.camera_on {

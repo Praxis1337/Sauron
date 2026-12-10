@@ -1,13 +1,19 @@
 //! Native face unlock pipeline, used by `vault::face`. It replaced the earlier
 //! Python and OpenCV implementation and matches its results.
 //!
-//! Camera capture, CLAHE, YuNet detection, SFace fingerprints and matching.
+//! Camera capture, CLAHE, face detection (YuNet or SCRFD), fingerprints
+//! (SFace or ArcFace) and matching.
+pub mod arcface;
 pub mod camera;
 pub mod clahe;
+pub mod compact;
 pub mod gnome_keyring;
 pub mod keyring;
 pub mod models;
 pub mod npy;
+pub mod pose;
+pub mod preview;
+pub mod scrfd;
 pub mod session;
 pub mod sface;
 pub mod yunet;
@@ -22,6 +28,21 @@ pub(crate) fn load_model(
 ) -> tract_onnx::prelude::TractResult<
     tract_onnx::prelude::TypedRunnableModel<tract_onnx::prelude::TypedModel>,
 > {
+    load_model_with(bytes, shape, outputs, false)
+}
+
+/// [`load_model`], optionally making every `Resize` a fixed 2x upscale.
+/// SCRFD's two upsampling `Resize` nodes take a size worked out while the
+/// model runs, which tract ignores (it leaves the map unscaled, and the
+/// results are garbage); they always double, so they get a fixed scale.
+pub(crate) fn load_model_with(
+    bytes: &[u8],
+    shape: [usize; 4],
+    outputs: Option<&[&str]>,
+    double_resize: bool,
+) -> tract_onnx::prelude::TractResult<
+    tract_onnx::prelude::TypedRunnableModel<tract_onnx::prelude::TypedModel>,
+> {
     use tract_onnx::prelude::*;
     let onnx = tract_onnx::onnx();
     let mut proto = onnx.proto_model_for_read(&mut std::io::Cursor::new(bytes))?;
@@ -29,6 +50,27 @@ pub(crate) fn load_model(
         graph.value_info.clear();
         for output in graph.output.iter_mut() {
             output.r#type = None;
+        }
+        // Weights kept as 16-bit on disk run as 32-bit, as originally.
+        compact::expand(graph);
+        if double_resize {
+            let mut scales = Vec::new();
+            for node in graph.node.iter_mut().filter(|n| n.op_type == "Resize") {
+                let name = format!("{}_double", node.output[0]);
+                // Inputs: data, roi, then scales (sizes dropped).
+                node.input.truncate(2);
+                node.input.push(name.clone());
+                scales.push(name);
+            }
+            for name in scales {
+                graph.initializer.push(tract_onnx::pb::TensorProto {
+                    name,
+                    dims: vec![4],
+                    data_type: tract_onnx::pb::tensor_proto::DataType::Float as i32,
+                    float_data: vec![1., 1., 2., 2.],
+                    ..Default::default()
+                });
+            }
         }
     }
     let mut model = onnx
@@ -40,8 +82,108 @@ pub(crate) fn load_model(
     model.into_optimized()?.into_runnable()
 }
 
-/// Cosine similarity needed to count as the enrolled face.
+/// Cosine similarity SFace needs to count as the enrolled face.
 pub const MIN_SIMILARITY: f32 = 0.50;
+
+/// Which models made a profile; a profile only matches its own kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    /// YuNet and SFace from OpenCV: 128-number fingerprints. Every profile
+    /// made before ArcFace, and the earlier Python version's.
+    SFace,
+    /// SCRFD (`det_500m`) and ArcFace (`w600k_r50`) from InsightFace:
+    /// 512-number fingerprints. Tells people apart far better.
+    ArcFace,
+}
+
+impl Engine {
+    /// What new enrollments use.
+    pub const NEWEST: Engine = Engine::ArcFace;
+
+    /// Numbers in one fingerprint.
+    pub fn width(self) -> usize {
+        match self {
+            Engine::SFace => FINGERPRINT,
+            Engine::ArcFace => 512,
+        }
+    }
+
+    /// Cosine similarity needed to count as the enrolled face. ArcFace's
+    /// scores sit lower for everyone: measured on an infrared campus camera,
+    /// strangers reached 0.22 and the owner's worst picture 0.44.
+    pub fn threshold(self) -> f32 {
+        match self {
+            Engine::SFace => MIN_SIMILARITY,
+            Engine::ArcFace => 0.40,
+        }
+    }
+
+    /// Written in the enrolled marker, so the interface can tell which kind
+    /// of profile is saved without opening the keyring.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Engine::SFace => "",
+            Engine::ArcFace => "arcface-r50",
+        }
+    }
+
+    pub fn from_tag(tag: &str) -> Option<Engine> {
+        [Engine::SFace, Engine::ArcFace]
+            .into_iter()
+            .find(|e| e.tag() == tag.trim())
+    }
+}
+
+/// A saved face profile: one or more unit-length fingerprints, made by
+/// `engine`'s models.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Profile {
+    pub engine: Engine,
+    /// The fingerprints one after the other.
+    pub data: Vec<f32>,
+}
+
+impl Profile {
+    /// Bytes for the keyring. SFace profiles stay the 1-D `.npy` vector the
+    /// Python version saved; ArcFace profiles are a 2-D array, one row per
+    /// fingerprint, so the two can't be mistaken for each other.
+    pub fn encode(&self) -> Vec<u8> {
+        match self.engine {
+            Engine::SFace => npy::encode_vector(&self.data),
+            Engine::ArcFace => npy::encode_matrix(&self.data, self.engine.width()),
+        }
+    }
+
+    /// Read a saved profile; `None` unless it is valid.
+    pub fn decode(bytes: &[u8]) -> Option<Profile> {
+        let (dims, data) = npy::read_array(bytes).ok()?;
+        let engine = match dims[..] {
+            [_] => Engine::SFace,
+            [_, 512] => Engine::ArcFace,
+            _ => return None,
+        };
+        let profile = Profile { engine, data };
+        profile.valid().then_some(profile)
+    }
+
+    /// Each fingerprint finite and unit length (the check the Python version
+    /// applied), and between 1 and [`MAX_FINGERPRINTS`] of them.
+    pub fn valid(&self) -> bool {
+        let width = self.engine.width();
+        let count = self.data.len() / width;
+        self.data.len().is_multiple_of(width)
+            && (1..=MAX_FINGERPRINTS).contains(&count)
+            && self.data.chunks_exact(width).all(|f| {
+                let norm = f.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
+                f.iter().all(|x| x.is_finite()) && (norm - 1.).abs() <= 1e-8 + 1e-5
+            })
+    }
+
+    /// How closely a fingerprint matches: its best match among the profile's.
+    pub fn similarity(&self, v: &[f32]) -> f32 {
+        profile_similarity(&self.data, v)
+    }
+}
 
 /// Scale a fingerprint to unit length; `None` for an unusable one.
 pub fn normalize(v: &[f32]) -> Option<Vec<f32>> {
@@ -63,10 +205,32 @@ pub fn template(samples: &[Vec<f32>]) -> Option<Vec<f32>> {
     normalize(&mean)
 }
 
-/// The same check the Python version applies to a saved profile.
+/// Numbers in one fingerprint.
+pub const FINGERPRINT: usize = 128;
+/// Most fingerprints a profile may hold: one looking straight ahead and one
+/// for each angle the guided enrollment asks for.
+pub const MAX_FINGERPRINTS: usize = 16;
+
+/// An SFace profile (one or more 128-number fingerprints) that passes the
+/// checks; see [`Profile::valid`].
 pub fn valid_profile(v: &[f32]) -> bool {
-    let norm = v.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
-    v.len() == 128 && v.iter().all(|x| x.is_finite()) && (norm - 1.).abs() <= 1e-8 + 1e-5
+    Profile {
+        engine: Engine::SFace,
+        data: v.to_vec(),
+    }
+    .valid()
+}
+
+/// How closely a fingerprint matches a profile: its best match among the
+/// profile's fingerprints, so any learned angle can recognise the person.
+pub fn profile_similarity(profile: &[f32], v: &[f32]) -> f32 {
+    if v.is_empty() {
+        return f32::NEG_INFINITY;
+    }
+    profile
+        .chunks_exact(v.len())
+        .map(|f| similarity(f, v))
+        .fold(f32::NEG_INFINITY, f32::max)
 }
 
 use std::{fs, io, path::Path};
@@ -245,6 +409,58 @@ mod tests {
         profile[0] = 1.1;
         assert!(!valid_profile(&profile));
         assert!(!valid_profile(&[1.]));
+        // Several fingerprints, each checked; matching takes the best.
+        profile[0] = 1.;
+        let mut two = profile.clone();
+        two.extend((0..128).map(|i| if i == 1 { 1. } else { 0. }));
+        assert!(valid_profile(&two));
+        let mut probe = vec![0f32; 128];
+        probe[1] = 1.;
+        assert!((profile_similarity(&two, &probe) - 1.).abs() < 1e-6);
+        assert!(profile_similarity(&profile, &probe).abs() < 1e-6);
+        two[200] = 0.5;
+        assert!(!valid_profile(&two));
+        assert!(!valid_profile(&two[..200]));
+        assert!(!valid_profile(&vec![0.; 128 * 17]));
+    }
+
+    #[test]
+    fn profiles_know_their_models() {
+        let unit = |width: usize, at: usize| {
+            let mut v = vec![0f32; width];
+            v[at] = 1.;
+            v
+        };
+        // SFace: the Python version's 1-D vector, still readable.
+        let old = Profile {
+            engine: Engine::SFace,
+            data: unit(128, 0),
+        };
+        let bytes = old.encode();
+        assert_eq!(npy::read_vector(&bytes).unwrap(), old.data);
+        assert_eq!(Profile::decode(&bytes), Some(old));
+        // ArcFace: rows of 512, never mistaken for four SFace fingerprints.
+        let new = Profile {
+            engine: Engine::ArcFace,
+            data: [unit(512, 0), unit(512, 1)].concat(),
+        };
+        let back = Profile::decode(&new.encode()).unwrap();
+        assert_eq!(back, new);
+        assert!((back.similarity(&unit(512, 1)) - 1.).abs() < 1e-6);
+        let as_vector = npy::encode_vector(&new.data);
+        assert_ne!(
+            Profile::decode(&as_vector).map(|p| p.engine),
+            Some(Engine::ArcFace)
+        );
+        // Invalid rows are refused.
+        let mut bad = new.clone();
+        bad.data[3] = 0.5;
+        assert!(Profile::decode(&bad.encode()).is_none());
+        assert!(Profile::decode(&npy::encode_matrix(&unit(256, 0), 256)).is_none());
+        // Tags for the enrolled marker.
+        assert_eq!(Engine::from_tag(""), Some(Engine::SFace));
+        assert_eq!(Engine::from_tag("arcface-r50\n"), Some(Engine::ArcFace));
+        assert_eq!(Engine::from_tag("other"), None);
     }
 
     #[test]

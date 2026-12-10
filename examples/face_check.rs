@@ -1,11 +1,15 @@
 //! Developer tool for checking the native face pipeline on real hardware.
 //!
 //!   cargo run --example face_check -- discover
+//!   cargo run --example face_check -- formats   (every video device, colour ones too)
+//!   cargo run --example face_check -- color     (read the colour webcam; saves nothing)
+//!   cargo run --example face_check -- compact <in.onnx> <out.onnx>   (16-bit weights; prints SHA-256 and size)
 //!   cargo run --example face_check -- capture <device> <frames> <out-dir>
 //!   cargo run --example face_check -- clahe <in.pgm> <out.pgm>
 //!   cargo run --example face_check -- embed <yunet.onnx> <sface.onnx> <aligned-dir> <frame.pgm>...
 //!   cargo run --example face_check -- keyring store|read|forget <vault>   (secret on stdin/stdout)
-//!   cargo run --example face_check -- enroll|verify <face-dir>   (live camera, models in <face-dir>/models)
+//!   cargo run --example face_check -- enroll|verify <dir>   (live camera, models in <dir>/models,
+//!                                       profile saved as <dir>/test-profile.npy)
 //!   cargo run --example face_check -- models <dir>   (download and verify the models only)
 use sauron::face::{camera, clahe, keyring, normalize, sface, yunet, Gray};
 use std::io::{Read, Write};
@@ -19,6 +23,55 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        ["formats"] => {
+            // Every video device and its formats, colour cameras included.
+            for i in 0..16 {
+                let device = std::path::PathBuf::from(format!("/dev/video{i}"));
+                if let Ok(codes) = camera::formats(&device) {
+                    let names: Vec<String> = codes.into_iter().map(camera::fourcc_name).collect();
+                    println!("{} ({})", device.display(), names.join(", "));
+                }
+            }
+        }
+        ["compact", input, output] => {
+            // The 16-bit-weight form Sauron keeps on disk; prints what to pin.
+            let small = sauron::face::compact::halve(&std::fs::read(input)?)?;
+            std::fs::write(output, &small)?;
+            use sha2::Digest;
+            println!("{}\t{}", hex(&sha2::Sha256::digest(&small)), small.len());
+        }
+        ["color"] => {
+            // Open the colour webcam shown while enrolling; nothing is saved.
+            let infrared = camera::discover().into_iter().next();
+            let device = camera::discover_color(infrared.as_deref()).ok_or("no colour camera")?;
+            let mut cam = camera::Camera::open_color(&device)?;
+            let start = std::time::Instant::now();
+            for i in 0..30 {
+                let image = cam.color_frame(3000)?;
+                if i % 10 == 9 {
+                    let n = (image.width * image.height) as f64;
+                    let mean = [0, 1, 2].map(|c| {
+                        image
+                            .data
+                            .iter()
+                            .skip(c)
+                            .step_by(3)
+                            .map(|&v| v as f64)
+                            .sum::<f64>()
+                            / n
+                    });
+                    println!(
+                        "{} {}x{} frame {} at {:.1}s, mean RGB {:.0?}",
+                        device.display(),
+                        image.width,
+                        image.height,
+                        i + 1,
+                        start.elapsed().as_secs_f32(),
+                        mean
+                    );
+                }
+            }
+        }
         ["discover"] => {
             for device in camera::discover() {
                 let names: Vec<String> = camera::formats(&device)?
@@ -88,7 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         ["models", dir] => {
-            let models = sauron::face::models::load(Path::new(dir))?;
+            let models = sauron::face::models::load(Path::new(dir), sauron::face::Engine::NEWEST)?;
             println!(
                 "verified: detector {} bytes, recognizer {} bytes",
                 models.detector.len(),
@@ -101,6 +154,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::thread::spawn(|| {
                 let start = std::time::Instant::now();
                 let mut hidden = false;
+                let mut said = String::new();
                 loop {
                     let now = sauron::face::session::camera_hidden();
                     if now != hidden {
@@ -108,21 +162,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let state = if now { "camera hidden" } else { "camera shown" };
                         println!("{:5.1}s {state}", start.elapsed().as_secs_f32());
                     }
+                    // The guided enrollment's progress, to tune the pose scale.
+                    if let Some(view) = sauron::face::session::enroll_view() {
+                        let p = &view.progress;
+                        let pose = p
+                            .pose
+                            .map(|q| format!("x {:+.2} y {:+.2}", q.x, q.y))
+                            .unwrap_or_else(|| "no face".into());
+                        let lit = p.lit.iter().filter(|&&l| l).count();
+                        let line = format!(
+                            "straight {:.0}%  {pose}  {lit}/{} ticks  {}",
+                            p.straight * 100.,
+                            p.lit.len(),
+                            p.hint.unwrap_or("")
+                        );
+                        if line != said {
+                            println!("{:5.1}s {line}", start.elapsed().as_secs_f32());
+                            said = line;
+                        }
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
             });
-            let models = sauron::face::models::load(&dir.join("models"))?;
+            let models =
+                sauron::face::models::load(&dir.join("models"), sauron::face::Engine::NEWEST)?;
             let profile = sauron::face::session::enroll(&models)?;
-            std::fs::write(
-                dir.join("face.npy"),
-                sauron::face::npy::encode_vector(&profile),
-            )?;
-            println!("enrolled");
+            // Not face.npy: Sauron would take that for an old profile to import.
+            std::fs::write(dir.join("test-profile.npy"), profile.encode())?;
+            println!(
+                "enrolled: {} fingerprints ({:?})",
+                profile.data.len() / profile.engine.width(),
+                profile.engine
+            );
         }
         ["verify", dir] => {
             let dir = Path::new(dir);
-            let models = sauron::face::models::load(&dir.join("models"))?;
-            let profile = sauron::face::npy::read_profile(&dir.join("face.npy"))?;
+            let bytes = std::fs::read(dir.join("test-profile.npy"))
+                .map_err(|_| "Run enroll once before verifying.")?;
+            let profile =
+                sauron::face::Profile::decode(&bytes).ok_or("Invalid test-profile.npy")?;
+            let models = sauron::face::models::load(&dir.join("models"), profile.engine)?;
             sauron::face::session::verify(&models, &profile)?;
             println!("matched");
         }
@@ -136,4 +215,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("usage: discover | capture | clahe | embed (see source)".into()),
     }
     Ok(())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

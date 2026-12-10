@@ -647,18 +647,21 @@ fn face_unlock_keyring_roundtrip() {
     fs::create_dir_all(&p.local_disk).unwrap();
     let face = p.face_dir.clone();
     // Simulate only the camera. The keyring and gocryptfs are real.
-    fn profile() -> Vec<f32> {
-        let mut v = vec![0f32; 128];
-        v[0] = 1.;
-        v
+    fn profile() -> sauron::face::Profile {
+        let mut data = vec![0f32; 128];
+        data[0] = 1.;
+        sauron::face::Profile {
+            engine: sauron::face::Engine::SFace,
+            data,
+        }
     }
-    fn enroll(_: &AppPaths) -> Result<Vec<f32>, String> {
+    fn enroll(_: &AppPaths) -> Result<sauron::face::Profile, String> {
         Ok(profile())
     }
-    fn matches(_: &AppPaths, _: &[f32]) -> Result<(), String> {
+    fn matches(_: &AppPaths, _: &sauron::face::Profile) -> Result<(), String> {
         Ok(())
     }
-    fn refuses(_: &AppPaths, _: &[f32]) -> Result<(), String> {
+    fn refuses(_: &AppPaths, _: &sauron::face::Profile) -> Result<(), String> {
         Err("Face did not match across three usable exposures.".into())
     }
     let seen = vault::face::Eyes {
@@ -720,9 +723,8 @@ fn face_unlock_keyring_roundtrip() {
     assert_eq!(vault::count(&p), Ok(1));
     // A different (valid) profile no longer matches the saved binding.
     let mut other = profile();
-    other.swap(0, 1);
-    sauron::face::keyring::store_profile(vault_key, &sauron::face::npy::encode_vector(&other))
-        .unwrap();
+    other.data.swap(0, 1);
+    sauron::face::keyring::store_profile(vault_key, &other.encode()).unwrap();
     assert!(vault::face::unlock_with(&p, None, &seen, None).is_err());
     sauron::face::keyring::store_profile(vault_key, &enrolled).unwrap();
     assert!(

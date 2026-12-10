@@ -1,11 +1,18 @@
 //! Reading and writing the NumPy `.npy` face profiles that the Python version saved,
 //! so existing enrollments keep working.
-use std::{fs, path::Path};
-
 const MAGIC: &[u8] = b"\x93NUMPY";
 
 /// Read a 1-D float vector saved with `np.save` (`<f4` or `<f8`, C order).
 pub fn read_vector(bytes: &[u8]) -> Result<Vec<f32>, String> {
+    match read_array(bytes)? {
+        (dims, data) if dims.len() == 1 => Ok(data),
+        _ => Err("Invalid face profile. Run forget and enroll again.".into()),
+    }
+}
+
+/// Read a 1-D or 2-D float array saved with `np.save` (`<f4` or `<f8`, C
+/// order): its shape, and its values row by row.
+pub fn read_array(bytes: &[u8]) -> Result<(Vec<usize>, Vec<f32>), String> {
     let bad = || "Invalid face profile. Run forget and enroll again.".to_string();
     if bytes.len() < 10 || &bytes[..6] != MAGIC {
         return Err(bad());
@@ -46,12 +53,16 @@ pub fn read_vector(bytes: &[u8]) -> Result<Vec<f32>, String> {
         .filter(|s| !s.is_empty())
         .map(|s| s.parse().map_err(|_| bad()))
         .collect::<Result<_, _>>()?;
-    let [n] = dims[..] else { return Err(bad()) };
+    let n = match dims[..] {
+        [n] => n,
+        [rows, columns] => rows.checked_mul(columns).ok_or_else(bad)?,
+        _ => return Err(bad()),
+    };
     let data = &bytes[header_end..];
     if n.checked_mul(width) != Some(data.len()) {
         return Err(bad());
     }
-    Ok(data
+    let values = data
         .chunks_exact(width)
         .map(|c| {
             if width == 4 {
@@ -60,15 +71,26 @@ pub fn read_vector(bytes: &[u8]) -> Result<Vec<f32>, String> {
                 f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32
             }
         })
-        .collect())
+        .collect();
+    Ok((dims, values))
 }
 
 /// Write a float32 vector in the same layout `np.save` uses (format 1.0).
 pub fn encode_vector(values: &[f32]) -> Vec<u8> {
-    let mut header = format!(
-        "{{'descr': '<f4', 'fortran_order': False, 'shape': ({},), }}",
-        values.len()
+    encode(&format!("({},)", values.len()), values)
+}
+
+/// Write float32 rows of `columns` values each as a 2-D `np.save` array.
+pub fn encode_matrix(values: &[f32], columns: usize) -> Vec<u8> {
+    assert!(
+        columns > 0 && values.len().is_multiple_of(columns),
+        "ragged matrix"
     );
+    encode(&format!("({}, {columns})", values.len() / columns), values)
+}
+
+fn encode(shape: &str, values: &[f32]) -> Vec<u8> {
+    let mut header = format!("{{'descr': '<f4', 'fortran_order': False, 'shape': {shape}, }}");
     // Pad with spaces so the data starts on a 64-byte boundary, ending in '\n'.
     while (10 + header.len() + 1) % 64 != 0 {
         header.push(' ');
@@ -84,14 +106,10 @@ pub fn encode_vector(values: &[f32]) -> Vec<u8> {
     out
 }
 
-pub fn read_profile(path: &Path) -> Result<Vec<f32>, String> {
-    let bytes = fs::read(path).map_err(|_| "Run enroll once before verifying.".to_string())?;
-    read_vector(&bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, path::Path};
 
     fn fixture(name: &str) -> Vec<u8> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/face");
@@ -137,5 +155,11 @@ mod tests {
             "truncated data"
         );
         assert!(read_vector(b"not numpy").is_err());
+        // Rows of fingerprints round-trip as 2-D, and aren't a vector.
+        let rows: Vec<f32> = (0..12).map(|i| i as f32).collect();
+        let m = encode_matrix(&rows, 4);
+        assert_eq!(read_array(&m).unwrap(), (vec![3, 4], rows.clone()));
+        assert!(read_vector(&m).is_err());
+        assert_eq!(read_array(&encode_vector(&rows)).unwrap(), (vec![12], rows));
     }
 }

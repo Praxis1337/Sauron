@@ -120,6 +120,7 @@ impl App {
                 }
                 self.busy = true;
                 self.pass.zeroize();
+                self.scan = None;
                 self.error = self.camera_prompt("Look straight at your infrared camera.");
                 self.set_halo(halo::Kind::Looking, FaceCheck::Enroll);
                 let paths = self.p.clone();
@@ -140,6 +141,7 @@ impl App {
             }
             Msg::FaceProfileChanged(result) => {
                 self.busy = false;
+                self.scan = None;
                 let enrolling = matches!(self.halo, Some((_, _, FaceCheck::Enroll)));
                 if matches!(self.modal, Some(Modal::FaceSetup(_))) {
                     // Stay in the setup; the Halo ring shows how it went.
@@ -216,5 +218,21 @@ impl App {
             _ => unreachable!(),
         }
         Task::none()
+    }
+}
+
+impl App {
+    /// Pick up the running enrollment's newest picture and ring.
+    pub(in crate::app) fn poll_scan(&mut self) {
+        if !(self.busy && matches!(self.halo, Some((_, _, FaceCheck::Enroll)))) {
+            return;
+        }
+        let Some(view) = sauron::face::session::enroll_view() else {
+            return;
+        };
+        let scan = self.scan.get_or_insert_with(halo::Scan::default);
+        if scan.seq != view.seq {
+            scan.update(view, std::time::Instant::now());
+        }
     }
 }

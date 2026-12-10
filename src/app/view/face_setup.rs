@@ -102,16 +102,16 @@ impl App {
                         Icon::Download,
                         "Face recognition models",
                         if mb > 0 {
-                            format!("Two public models from OpenCV (about {mb} MB) are downloaded once. Each must match a checksum built into Sauron.")
+                            format!("Two public models from InsightFace (about {mb} MB) are downloaded once. Each must match a checksum built into Sauron. InsightFace shares them for non-commercial use.")
                         } else {
-                            "Two public models from OpenCV, already downloaded and checked.".into()
+                            "Two public models from InsightFace, already downloaded and checked. InsightFace shares them for non-commercial use.".into()
                         },
                         Some(format!("{face_dir}/models")),
                     ))
                     .push(fact(
                         Icon::FaceId,
                         "Your face profile",
-                        "128 numbers that describe your face, not a photo. Kept encrypted in Sauron's own keyring with the password. Camera pictures are never saved.".into(),
+                        "Sets of 128 numbers that describe your face from a few angles, not a photo. Kept encrypted in Sauron's own keyring with the password. While you enroll, your normal webcam shows you in a round mirror; camera pictures are never saved.".into(),
                         None,
                     ))
                     .push(fact(
@@ -144,7 +144,7 @@ impl App {
                 };
                 body = body
                     .push(title("Downloading the face models"))
-                    .push(para("From Sauron's mirror, or OpenCV's model zoo if the mirror is unavailable. This happens once."))
+                    .push(para("From Sauron's mirror, or a pinned copy on Hugging Face if the mirror is unavailable. This happens once."))
                     .push(
                         progress_bar(0.0..=1.0, share)
                             .girth(6)
@@ -173,7 +173,7 @@ impl App {
                 } else {
                     body = body
                         .push(title("Enroll your face"))
-                        .push(para("Sit in front of the screen, look straight at the infrared camera and hold still for a few seconds. Good light helps; glasses are fine."));
+                        .push(para("Sit in front of the screen and look straight at the infrared camera. Then slowly roll your head around, as if drawing a circle with your nose, until the ring is complete. Glasses are fine."));
                     if !self.camera_on {
                         body = body.push(self.camera_warning(k));
                     }
