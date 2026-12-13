@@ -1,3 +1,5 @@
+mod clock;
+pub use clock::ClockPrefs;
 mod paths;
 mod storage;
 #[cfg(test)]
@@ -98,6 +100,7 @@ pub struct Config {
     pub share_encrypt_vault: bool,
     /// First day of the student's logtime week (`0` = Mon .. `6` = Sun).
     pub week_start: u8,
+    pub desktop_clock: ClockPrefs,
     /// The Log time first-time setup & limitations popup was shown once.
     pub logtime_setup_seen: bool,
     /// Saved UX / window layout preferences (window size, etc.).
@@ -147,6 +150,7 @@ impl Default for Config {
             share_auto_accept: false,
             share_encrypt_vault: false,
             week_start: 0,
+            desktop_clock: ClockPrefs::default(),
             logtime_setup_seen: false,
             ui: UiPrefs::default(),
             eye_comfort: crate::eye_comfort::EyeComfortConfig::default(),
@@ -394,6 +398,7 @@ impl Config {
         let mut parsed_share_hide_user: Option<bool> = None;
         let mut parsed_share_auto_accept: Option<bool> = None;
         let mut parsed_share_encrypt_vault: Option<bool> = None;
+        let mut clock = ClockPrefs::default();
         let mut parsed_week_start: Option<u8> = None;
         let mut parsed_logtime_setup_seen: Option<bool> = None;
         let mut parsed_window_width: Option<u32> = None;
@@ -703,6 +708,14 @@ impl Config {
                     }
                     Err(err) => return Err(err),
                 },
+                k if k.starts_with("clock_") => {
+                    if let Err(err) = clock.read(k, val_bytes, line_num) {
+                        if !lenient {
+                            return Err(err);
+                        }
+                        warnings.push(format!("{err}; ignoring {k}"));
+                    }
+                }
                 "week_start" => {
                     if let Some(d) = std::str::from_utf8(trim_ascii_bytes(val_bytes))
                         .ok()
@@ -998,6 +1011,7 @@ impl Config {
         if let Some(v) = parsed_share_encrypt_vault {
             cfg.share_encrypt_vault = v;
         }
+        cfg.desktop_clock = clock;
         if let Some(v) = parsed_week_start {
             cfg.week_start = v;
         }
@@ -1326,6 +1340,7 @@ impl Config {
         out.extend_from_slice(
             format!("logtime_setup_seen={}\n", self.logtime_setup_seen).as_bytes(),
         );
+        self.desktop_clock.write(&mut out);
         let (win_w, win_h) = self.ui.clamped_window_size();
         out.extend_from_slice(format!("window_width={}\n", win_w as u32).as_bytes());
         out.extend_from_slice(format!("window_height={}\n", win_h as u32).as_bytes());

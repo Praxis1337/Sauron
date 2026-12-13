@@ -1,214 +1,688 @@
-//! The Log Time tab: Today / This week / month summary cards, the weekly bar
-//! chart, and the Today timeline (`In use` vs striped
-//! `Locked`), zoomed to the session or showing the whole day.
-
+//! Log time. The summary always reflects the current week. Older days,
+//! portal records and clock settings open in focused sheets.
 use super::{
-    widgets::{caption, dot, ease_in_out, fill_w, hline, label, since, strong},
+    widgets::{
+        btn, chart_segments, dot, ease_in_out, ease_out, fill_w, label, since, strong, switch,
+    },
     El,
 };
 use crate::{
-    app::{glass, App, Msg, TimelineView},
+    app::{
+        attendo::{Command, Status},
+        desktop_clock::Change,
+        glass,
+        types::LogRange,
+        App, Msg, TimelineView,
+    },
+    icons::{icon, Icon},
     layers::clean_canvas,
-    theme::{alpha, boxed, button_paint, fill, mix, pad, rgb, serif_font, ui_font, Btn, Colors},
+    theme::{alpha, button_paint, fill, mix, pad, rgb, serif_font, ui_font, Btn, Colors},
 };
-use chrono::{Duration, Local, NaiveDate, TimeZone, Timelike};
+use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike};
 use iced::{
     alignment, font, mouse,
     widget::{
         button,
         canvas::{self, Frame, Geometry, Path as CanvasPath, Stroke},
-        column, container, mouse_area,
-        overlay::menu,
-        pick_list, row, text, tooltip, Row, Space,
+        column, container, mouse_area, row, text, Column, Row, Space,
     },
-    Alignment, Background, Border, Color, Event, Length, Point, Rectangle, Renderer, Shadow, Size,
-    Theme,
+    Alignment, Border, Color, Event, Length, Point, Rectangle, Renderer, Size, Theme,
 };
-use sauron::logtime::{
-    format_hm, DayBreakdown, DayStatus, SegmentKind, TimelineSegment, WeekSlot, WeekView,
-    WEEKDAY_NAMES,
-};
+use sauron::logtime::{format_hm, SegmentKind, TimelineSegment, WEEKDAY_NAMES};
 
-/// How tightly the Log time page is laid out, so it always fits the window's
-/// height (the page doesn't scroll): roomy when there's space, then smaller
-/// type and spacing, then without secondary lines.
-#[derive(Clone, Copy)]
-struct Fit {
-    title: f32,
-    subtitle: bool,
-    top: f32,
-    gap: f32,
-    card_pad: [u16; 2],
-    big: f32,
-    card_sub: bool,
-    bar_max: f32,
-    day_dates: bool,
-    panel_pad: [u16; 2],
-    footer: bool,
+fn offset(today: NaiveDate, start: u8) -> u32 {
+    (today.weekday().num_days_from_monday() + 7 - u32::from(start % 7)) % 7
+}
+
+fn heading<'a>(k: Colors, name: impl ToString) -> El<'a> {
+    row![
+        text(name.to_string())
+            .font(serif_font())
+            .size(28)
+            .color(k.text),
+        fill_w(),
+        btn(k, Btn::Plain, Some(Icon::X), "", Some(Msg::Close)).padding(7)
+    ]
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn value<'a>(k: Colors, seconds: u64, size: u16) -> El<'a> {
+    text(format_hm(seconds, true))
+        .font(serif_font())
+        .size(f32::from(size))
+        .color(k.text)
+        .into()
+}
+
+struct GoalRing {
+    k: Colors,
+    fraction: f32,
+}
+impl canvas::Program<Msg> for GoalRing {
+    type State = ();
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &Renderer,
+        _: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        use canvas::{path::Arc, stroke::LineCap};
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let mut frame = Frame::new(renderer, bounds.size());
+        let size = bounds.width.min(bounds.height);
+        if size < 1. {
+            return vec![];
+        }
+        let center = frame.center();
+        let radius = size * 0.415;
+        let pen = Stroke::default()
+            .with_width(size * 0.077)
+            .with_line_cap(LineCap::Round);
+        frame.stroke(
+            &CanvasPath::circle(center, radius),
+            pen.with_color(self.k.control_edge),
+        );
+        if self.fraction > 0. {
+            let path = CanvasPath::new(|b| {
+                b.arc(Arc {
+                    center,
+                    radius,
+                    start_angle: iced::Radians(-FRAC_PI_2),
+                    end_angle: iced::Radians(TAU * self.fraction - FRAC_PI_2),
+                })
+            });
+            frame.stroke(&path, pen.with_color(self.k.accent));
+        }
+        vec![frame.into_geometry()]
+    }
 }
 
 impl App {
-    fn logtime_fit(&self) -> Fit {
-        let h = self.window_size.height;
-        if h >= FIT_FULL {
-            Fit {
-                title: 40.,
-                subtitle: true,
-                top: 28.,
-                gap: 14.,
-                card_pad: [16, 20],
-                big: 32.,
-                card_sub: true,
-                bar_max: 84.,
-                day_dates: true,
-                panel_pad: [16, 22],
-                footer: true,
-            }
-        } else if h >= FIT_COMPACT {
-            Fit {
-                title: 34.,
-                subtitle: true,
-                top: 14.,
-                gap: 10.,
-                card_pad: [12, 18],
-                big: 28.,
-                card_sub: true,
-                bar_max: 56.,
-                day_dates: true,
-                panel_pad: [12, 18],
-                footer: false,
-            }
-        } else {
-            Fit {
-                title: 30.,
-                subtitle: false,
-                top: 6.,
-                gap: 8.,
-                card_pad: [9, 16],
-                big: 24.,
-                card_sub: false,
-                bar_max: 38.,
-                day_dates: false,
-                panel_pad: [10, 16],
-                footer: false,
-            }
-        }
-    }
-
-    pub(in crate::app::view) fn log_time(&self, k: Colors) -> El<'_> {
-        let fit = self.logtime_fit();
+    pub(super) fn log_time(&self, k: Colors) -> El<'_> {
         let snap = &self.logtime.snap;
         let week = snap.week_for(self.c.week_start);
-        let now = Local::now();
-        let today = now.date_naive();
-
-        // Status pill beside the title: counting, or the screen is locked.
-        let status_pill: El<'_> = if snap.currently_locked {
-            status_pill(k, k.warning, "Screen locked".to_string())
-        } else if let Some(ts) = snap.today_first_start {
-            status_pill(k, k.accent, format!("Counting since {}", format_clock(ts)))
-        } else {
-            Space::new().into()
-        };
-
-        // 1. Top 3 stat cards: Today, This week, this month.
-        let today_sub = today_vs_average(snap.today_secs, week.avg_secs, snap.currently_locked);
-        let today_card = stat_card(
-            k,
-            "TODAY",
-            format_hm(snap.today_secs, true),
-            today_sub,
-            true,
-            (0, self.logtime.hover_card),
-            fit,
-        );
-        let week_card = stat_card(
-            k,
-            "THIS WEEK",
-            format_hm(week.total_secs, true),
-            week_range(&week, today),
-            false,
-            (1, self.logtime.hover_card),
-            fit,
-        );
-        let month_card = stat_card(
-            k,
-            &now.format("%B").to_string(),
-            format_hm(snap.month_secs, true),
-            format!("{} 1 – today", now.format("%b")),
-            false,
-            (2, self.logtime.hover_card),
-            fit,
-        );
-
-        let top_cards: El<'_> = if self.content_width() < 560. {
-            column![today_card, week_card, month_card]
-                .spacing(10)
-                .into()
-        } else {
-            row![today_card, week_card, month_card].spacing(12).into()
-        };
-
-        // 2. THIS WEEK bar chart card.
-        let week_chart_card = self.week_card(k, &week, today);
-
-        // 3. TODAY timeline card.
-        let today_timeline_card = self.today_card(k);
-
-        let how = || -> El<'_> {
-            button(label("How it works", 12, k.secondary))
-                .padding([2, 6])
-                .on_press(Msg::LogTimeShowSetup)
-                .style(button_paint(k, Btn::Plain))
-                .into()
-        };
-        let title = super::widgets::page_intro_sized(
-            k,
-            "Log time",
-            if fit.subtitle {
-                "Time your session was in use. Locked time doesn't count."
-            } else {
-                ""
-            },
-            fit.title,
-        );
-        // Without the footer, "How it works" sits beside the status pill.
-        let mut header = row![title, fill_w()].align_y(Alignment::End).spacing(12);
-        if !fit.footer {
-            header = header.push(how());
-        }
-        header = header.push(status_pill);
-
-        let mut content = column![
-            header,
-            container(top_cards).padding(pad(fit.gap + 4., 0., 0., 0.)),
-            container(week_chart_card).padding(pad(fit.gap, 0., 0., 0.)),
-            container(today_timeline_card).padding(pad(fit.gap, 0., 0., 0.)),
+        let goal = self.c.desktop_clock.weekly_goal_secs().max(1);
+        let fraction = (week.total_secs as f32 / goal as f32).min(1.);
+        let small = self.window_size.height < 665.;
+        let narrow = self.content_width() < 615.;
+        let size = if small || narrow { 32 } else { 46 };
+        let ring = if narrow || small { 64. } else { 88. };
+        let t = ease_out(since(self.tab_changed, 0.88));
+        let dial = iced::widget::stack![
+            clean_canvas(
+                canvas::Canvas::new(GoalRing {
+                    k,
+                    fraction: fraction * t
+                })
+                .width(ring)
+                .height(ring)
+            ),
+            container(strong(
+                format!("{}%", (week.total_secs.min(goal) * 100) / goal),
+                if narrow { 14 } else { 17 },
+                k.text
+            ))
+            .center(ring)
+        ];
+        let header = row![
+            text("Log time.")
+                .size(if small { 32 } else { 40 })
+                .font(serif_font())
+                .color(k.text),
+            fill_w(),
+            btn(
+                k,
+                Btn::Push,
+                Some(Icon::Desktop),
+                "Desktop clock",
+                Some(Msg::LogTimeClock)
+            )
         ]
-        .max_width(760)
-        .padding(pad(fit.top, 20., 8., 20.));
-        if fit.footer {
-            content = content.push(
-                container(
-                    row![
-                        label("Counted on this post while Sauron runs.", 12, k.tertiary),
-                        fill_w(),
-                        how(),
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .padding(pad(18., 0., 8., 2.)),
+        .align_y(Alignment::Center);
+        let status = if snap.currently_locked {
+            "Screen locked".into()
+        } else if let Some(at) = snap.today_first_start {
+            format!("Counting since {}", format_clock(at))
+        } else {
+            "Waiting for a session".into()
+        };
+        let today = button(
+            column![
+                strong("TODAY", 11, k.secondary),
+                value(k, snap.today_secs, size),
+                row![
+                    dot(
+                        if snap.currently_locked {
+                            k.warning
+                        } else {
+                            k.accent
+                        },
+                        7.
+                    ),
+                    label(status, 12, k.secondary)
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center)
+            ]
+            .spacing(5),
+        )
+        .padding([5, 6])
+        .width(Length::FillPortion(43))
+        .style(button_paint(k, Btn::Plain))
+        .on_press(Msg::LogTimeSelectDay(None));
+        let weekly = button(
+            row![
+                column![
+                    strong("THIS WEEK", 11, k.accent),
+                    value(k, week.total_secs, size),
+                    label(week.goal_detail(goal), 12, k.secondary)
+                ]
+                .spacing(5),
+                fill_w(),
+                dial
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding(pad(5., 6., 5., if narrow { 10. } else { 36. }))
+        .width(Length::FillPortion(57))
+        .style(button_paint(k, Btn::Plain))
+        .on_press(Msg::LogTimeClock);
+        let pair = row![
+            today,
+            container(Space::new().width(1).height(ring)).style(fill(k.card_edge, 0.)),
+            weekly
+        ]
+        .align_y(Alignment::Center);
+        let footer = row![
+            label("Select a day to see your session.", 12, k.tertiary),
+            fill_w(),
+            btn(
+                k,
+                Btn::Plain,
+                Some(Icon::InfoCircle),
+                "How it works",
+                Some(Msg::LogTimeShowSetup)
+            )
+            .padding(4)
+        ]
+        .align_y(Alignment::Center);
+        let gap = if small { 8. } else { 15. };
+        let body = column![
+            header,
+            pair,
+            self.activity(k, small),
+            self.attendo_row(k, small),
+            footer
+        ]
+        .spacing(gap)
+        .max_width(840);
+        container(body).center(Length::Fill).into()
+    }
+
+    fn activity(&self, k: Colors, small: bool) -> El<'_> {
+        let state = &self.logtime;
+        let today = state.calendar_date();
+        let month = state.range == LogRange::Month;
+        let previous = state.range == LogRange::Previous;
+        let back = offset(today, self.c.week_start) + if previous { 7 } else { 0 };
+        let first = today - Duration::days(back.into());
+        let last = first + Duration::days(6);
+        let title = if month {
+            today.format("%B").to_string()
+        } else {
+            format!(
+                "{} – {}",
+                first.format("%b %-d"),
+                last.format(if first.month() == last.month() {
+                    "%-d"
+                } else {
+                    "%b %-d"
+                })
+            )
+        };
+        let mut header = row![strong(title, 15, k.text)]
+            .spacing(6)
+            .align_y(Alignment::Center);
+        if !month {
+            for (glyph, range, enabled) in [
+                ("‹", LogRange::Previous, !previous),
+                ("›", LogRange::Week, previous),
+            ] {
+                header = header.push(
+                    button(label(
+                        glyph,
+                        19,
+                        if enabled { k.secondary } else { k.tertiary },
+                    ))
+                    .padding([0, 7])
+                    .style(button_paint(k, Btn::Plain))
+                    .on_press_maybe(enabled.then_some(Msg::LogTimeRange(range))),
+                );
+            }
+        }
+        let controls = chart_segments(
+            k,
+            vec![
+                ("Week", Msg::LogTimeRange(LogRange::Week), !month),
+                ("Month", Msg::LogTimeRange(LogRange::Month), month),
+            ],
+            self.slid("log-range"),
+            148.,
+        );
+        let height = (self.window_size.height - 440.).clamp(108., 196.);
+        let chart = if month {
+            self.month_calendar(k, today, height)
+        } else {
+            self.log_week_bars(k, back, height)
+        };
+        glass::panel(
+            k,
+            16.,
+            None,
+            container(
+                column![header.push(fill_w()).push(controls), chart].spacing(if small {
+                    7
+                } else {
+                    14
+                }),
+            )
+            .width(Length::Fill)
+            .padding(if small { [10, 16] } else { [18, 24] }),
+        )
+    }
+
+    fn log_week_bars(&self, k: Colors, back: u32, height: f32) -> El<'_> {
+        let state = &self.logtime;
+        let slots: [Option<usize>; 7] = std::array::from_fn(|i| (back as usize).checked_sub(i));
+        let days = &state.snap.timelines;
+        let max = slots
+            .iter()
+            .flatten()
+            .map(|&a| days[a].active_secs)
+            .max()
+            .unwrap_or(0)
+            .max(3600);
+        let t = since(state.week_changed_at, 0.63).min(since(self.tab_changed, 0.78));
+        let width = if self.content_width() < 620. {
+            31.
+        } else {
+            47.
+        };
+        let mut bars = Row::new().spacing(4);
+        for (i, ago) in slots.into_iter().enumerate() {
+            let active = ago == Some(0);
+            let hovered = state.hover_bar == Some(i);
+            let day = ago.map(|a| &days[a]);
+            let recorded = day.is_some_and(|d| d.gross_secs > 0);
+            let seconds = day.map_or(0, |d| d.active_secs);
+            let tone = if active {
+                k.accent
+            } else if hovered {
+                k.secondary
+            } else if recorded {
+                if k.dark {
+                    rgb(0x726e66)
+                } else {
+                    rgb(0xb1aa9f)
+                }
+            } else {
+                k.card_edge
+            };
+            let progress = ease_out((t - i as f32 * 0.047) / 0.71);
+            let bar_h = if ago.is_none() {
+                0.
+            } else {
+                (seconds as f32 / max as f32 * (height - 54.) * progress).max(3.)
+            };
+            let amount = if active || (hovered && recorded) {
+                format_day_bar_dur(seconds)
+            } else if hovered && ago.is_some() {
+                "—".into()
+            } else {
+                String::new()
+            };
+            let shape = container(Space::new().width(width).height(bar_h)).style(fill(tone, 6.));
+            let name = WEEKDAY_NAMES[(self.c.week_start as usize + i) % 7];
+            let label_color = if active {
+                k.accent
+            } else if ago.is_some() {
+                k.secondary
+            } else {
+                k.tertiary
+            };
+            let slot = column![
+                Space::new().height(Length::Fill),
+                strong(
+                    amount,
+                    if width < 35. { 10 } else { 12 },
+                    if active { k.accent } else { k.text }
+                ),
+                container(shape).padding([4, 0]),
+                label(name, 12, label_color)
+            ]
+            .align_x(Alignment::Center)
+            .width(Length::Fill)
+            .height(height);
+            let hit = button(slot)
+                .padding(0)
+                .width(Length::Fill)
+                .style(button_paint(k, Btn::Plain))
+                .on_press_maybe(ago.map(|a| Msg::LogTimeSelectDay(Some(a as u8))));
+            bars = bars.push(
+                mouse_area(hit)
+                    .on_enter(Msg::LogTimeHoverBar(Some(i)))
+                    .on_exit(Msg::LogTimeHoverBar(None)),
             );
         }
+        bars.width(Length::Fill).into()
+    }
 
-        container(content)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(alignment::Horizontal::Left)
+    fn month_calendar(&self, k: Colors, today: NaiveDate, height: f32) -> El<'_> {
+        let snap = &self.logtime.snap;
+        let first = today.with_day(1).unwrap();
+        let lead = offset(first, self.c.week_start);
+        let next = (first + Duration::days(32)).with_day(1).unwrap();
+        let count = (next - first).num_days() as u32;
+        let rows = (lead + count).div_ceil(7);
+        let h = ((height - 2. * rows as f32) / (rows + 1) as f32).floor();
+        let active = snap.timelines[..today.day() as usize]
+            .iter()
+            .filter(|d| d.active_secs > 0)
+            .count();
+        let summary = column![
+            value(
+                k,
+                snap.month_secs,
+                if self.content_width() < 620. { 24 } else { 34 }
+            ),
+            label(
+                format!("{active} active day{}", if active == 1 { "" } else { "s" }),
+                12,
+                k.secondary
+            )
+        ]
+        .spacing(6);
+        let mut grid = Column::new().spacing(2).width(Length::FillPortion(3));
+        let mut names = Row::new().spacing(3);
+        for i in 0..7 {
+            let name = WEEKDAY_NAMES[(i + self.c.week_start as usize) % 7];
+            names = names.push(
+                container(label(&name[..1], 11, k.secondary))
+                    .center_x(Length::Fill)
+                    .height(h),
+            );
+        }
+        grid = grid.push(names);
+        for week in 0..rows {
+            let mut line = Row::new().spacing(3);
+            for index in 0..7 {
+                let n = (week * 7 + index + 1).saturating_sub(lead);
+                if n == 0 || n > count {
+                    line = line.push(Space::new().width(Length::Fill));
+                    continue;
+                }
+                let ago = today.day().checked_sub(n);
+                let seconds = ago.map_or(0, |a| snap.timelines[a as usize].active_secs);
+                let intensity = (seconds as f32 / 36000.).min(0.68)
+                    * ease_out(since(self.logtime.week_changed_at, 0.4));
+                let bg = mix(k.chip, k.accent, intensity);
+                let color = if ago.is_none() { k.tertiary } else { k.text };
+                let cell = button(container(label(n, 11, color)).center(Length::Fill))
+                    .width(Length::Fill)
+                    .height(h)
+                    .padding(0)
+                    .on_press_maybe(ago.map(|a| Msg::LogTimeSelectDay(Some(a as u8))))
+                    .style(move |_, status| button::Style {
+                        background: Some(bg.into()),
+                        border: Border {
+                            radius: 5.into(),
+                            color: k.accent,
+                            width: if ago == Some(0) || status == button::Status::Hovered {
+                                1.
+                            } else {
+                                0.
+                            },
+                        },
+                        ..Default::default()
+                    });
+                line = line.push(cell);
+            }
+            grid = grid.push(line);
+        }
+        row![container(summary).center_x(Length::FillPortion(2)), grid]
+            .spacing(8)
+            .height(height)
+            .align_y(Alignment::Center)
+            .into()
+    }
+    fn attendo_row(&self, k: Colors, small: bool) -> El<'_> {
+        let view = &self.attendo.view;
+        let yesterday = Local::now().date_naive() - Duration::days(1);
+        let (tone, summary) = match (&view.report, view.status) {
+            (_, _) if view.busy() => (k.accent, view.button()),
+            (_, Status::Login) => (k.warning, "Sign in again"),
+            (Some(report), _)
+                if report
+                    .day(yesterday)
+                    .is_some_and(|d| d.counted == Some(false)) =>
+            {
+                (k.warning, "Yesterday wasn’t counted")
+            }
+            (Some(_), Status::Offline | Status::Saved) => (k.tertiary, "Showing saved hours"),
+            (Some(_), Status::Ready) => (k.success, "View history"),
+            (None, Status::Off) if !view.linked => (k.tertiary, "Connect Attendo"),
+            _ => (k.warning, "Check connection"),
+        };
+        button(
+            row![
+                icon(Icon::Verified, 19).color(k.accent),
+                strong("Attendo", 14, k.text),
+                fill_w(),
+                dot(tone, 6.),
+                label(summary, 12, k.secondary),
+                icon(Icon::ChevronRight, 16).color(k.secondary)
+            ]
+            .spacing(9)
+            .align_y(Alignment::Center),
+        )
+        .padding(if small { [10, 17] } else { [18, 22] })
+        .width(Length::Fill)
+        .style(button_paint(k, Btn::Card(false)))
+        .on_press(Msg::LogTimeHistory {
+            previous: false,
+            index: 0,
+        })
+        .into()
+    }
+
+    pub(super) fn log_clock_sheet(&self, k: Colors) -> El<'_> {
+        let p = self.c.desktop_clock;
+        let step = |name, delta| {
+            btn(
+                k,
+                Btn::Push,
+                None,
+                name,
+                Some(Msg::Clock(Change::Goal(delta))),
+            )
+            .padding([5, 11])
+        };
+        column![
+            heading(k, "Desktop clock"),
+            row![
+                label("Weekly goal", 13, k.text),
+                fill_w(),
+                step("−", -30),
+                strong(format_hm(p.weekly_goal_secs(), true), 13, k.text),
+                step("+", 30)
+            ]
+            .align_y(Alignment::Center)
+            .spacing(10),
+            row![
+                label("Show desktop clock", 13, k.text),
+                fill_w(),
+                switch(k, p.enabled, 18, 1., |on| Msg::Clock(Change::Enable(on)))
+            ]
+            .align_y(Alignment::Center),
+            row![
+                label("Keep in top bar", 13, k.text),
+                fill_w(),
+                switch(k, p.docked, 18, 1., |_| Msg::Clock(Change::Dock))
+            ]
+            .align_y(Alignment::Center),
+            label("Week starts on", 12, k.secondary),
+            week_start_pills(k, self.c.week_start),
+            row![
+                label(self.clock_status(), 12, k.secondary).width(Length::Fill),
+                btn(k, Btn::Primary, None, "Done", Some(Msg::Close))
+            ]
+            .align_y(Alignment::Center)
+        ]
+        .spacing(16)
+        .into()
+    }
+
+    pub(super) fn history_sheet(&self, k: Colors, previous: bool, index: u8) -> El<'_> {
+        let account = &self.attendo.view;
+        let action = btn(
+            k,
+            Btn::Push,
+            None,
+            account.button(),
+            (!account.busy()).then_some(Msg::Attendo(account.command())),
+        );
+        let mut content = column![heading(k, "Attendo history")].spacing(12);
+        let Some(report) = &account.report else {
+            return content
+                .push(label(account.message(), 13, k.secondary))
+                .push(action)
+                .into();
+        };
+        let summary = format!(
+            "This period · {} · {} of 7 days counted",
+            format_hm(report.total, true),
+            report.counted
+        );
+        content = content.push(
+            row![label(summary, 12, k.secondary), fill_w(), action].align_y(Alignment::Center),
+        );
+        if account.status != Status::Ready {
+            content = content.push(label(account.message(), 12, k.secondary));
+        }
+        let select = |previous, index| Msg::LogTimeHistory { previous, index };
+        content = content.push(chart_segments(
+            k,
+            vec![
+                ("Last 7 days", select(false, 0), !previous),
+                ("Last week", select(true, 0), previous),
+            ],
+            self.slid("log-history"),
+            404.,
+        ));
+        // Resolve cached history by the actual calendar date, never by row position.
+        let today = Local::now().date_naive();
+        let last = today
+            - Duration::days(
+                1 + if previous {
+                    i64::from(offset(today, self.c.week_start))
+                } else {
+                    0
+                },
+            );
+        let mut rows = Column::new().spacing(1);
+        for i in 0..7 {
+            let date = last - Duration::days(i64::from(i));
+            let day = report.day(date);
+            let time = day
+                .and_then(|d| d.seconds)
+                .map_or_else(|| "—".into(), |s| format_hm(s, true));
+            let tone = match day.and_then(|d| d.counted) {
+                Some(true) => k.success,
+                Some(false) => k.warning,
+                None => k.tertiary,
+            };
+            let line = row![
+                label(
+                    date.format("%a, %b %-d"),
+                    12,
+                    if i == index { k.accent } else { k.text }
+                )
+                .width(120),
+                label(time, 12, k.secondary),
+                fill_w(),
+                label(day.map_or("No report", |d| d.status()), 12, tone),
+                icon(Icon::ChevronRight, 13).color(k.tertiary)
+            ]
+            .align_y(Alignment::Center)
+            .spacing(8);
+            rows = rows.push(
+                button(line)
+                    .width(Length::Fill)
+                    .padding([7, 10])
+                    .style(button_paint(k, Btn::Nav(i == index)))
+                    .on_press(select(previous, i)),
+            );
+        }
+        let date = last - Duration::days(i64::from(index));
+        let day = report.day(date);
+        let info = day.map_or_else(
+            || "No report".to_owned(),
+            |d| format!("{} · {}", d.sponsorship(), d.status()),
+        );
+        let meals = day
+            .and_then(|d| d.meals.as_deref())
+            .unwrap_or("Not reported");
+        let mut detail = column![
+            row![
+                strong(date.format("%a, %b %-d"), 13, k.text),
+                fill_w(),
+                label(info, 12, k.secondary)
+            ]
+            .align_y(Alignment::Center),
+            label(format!("Meals · {meals}"), 12, k.secondary)
+        ]
+        .spacing(10);
+        if account.command() == Command::Refresh {
+            let eligible = day.is_some_and(|d| d.can_review());
+            detail = detail.push(btn(
+                k,
+                if eligible { Btn::Primary } else { Btn::Push },
+                Some(Icon::ExternalLink),
+                if eligible {
+                    "Count in Attendo"
+                } else {
+                    "View profile"
+                },
+                (!account.busy()).then_some(Msg::Attendo(Command::Profile)),
+            ));
+        }
+        content
+            .push(rows)
+            .push(
+                container(detail)
+                    .padding(14)
+                    .width(Length::Fill)
+                    .style(fill(k.card_inset, 12.)),
+            )
+            .push(row![
+                label("Today’s meals pending", 11, k.secondary),
+                fill_w(),
+                label(
+                    format!(
+                        "Updated {} · {}",
+                        report.as_of.format("%b %-d"),
+                        report.updated.format("%H:%M")
+                    ),
+                    11,
+                    k.tertiary
+                )
+            ])
             .into()
     }
 }
-
 /// Reusable 7-day pill selector (`Sun`..`Sat`) used by Step 3 of the
 /// first-time Log time setup popup.
 pub(in crate::app::view) fn week_start_pills<'a>(k: Colors, week_start: u8) -> El<'a> {
@@ -237,177 +711,6 @@ pub(in crate::app::view) fn week_start_pills<'a>(k: Colors, week_start: u8) -> E
 
 /// Weekdays in picker order, Sunday first (`0` = Mon .. `6` = Sun).
 const WEEK_ORDER: [u8; 7] = [6, 0, 1, 2, 3, 4, 5];
-
-/// A weekday for the compact "Week starts" drop-down.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct WeekDay(u8);
-
-impl std::fmt::Display for WeekDay {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(WEEKDAY_NAMES[(self.0 % 7) as usize])
-    }
-}
-
-const WEEK_DAYS: [WeekDay; 7] = [
-    WeekDay(6),
-    WeekDay(0),
-    WeekDay(1),
-    WeekDay(2),
-    WeekDay(3),
-    WeekDay(4),
-    WeekDay(5),
-];
-
-fn week_start_dropdown<'a>(k: Colors, week_start: u8) -> El<'a> {
-    let field_bg = k.chip;
-    let edge = k.nav_selected;
-    let menu_bg = k.card;
-    let hover_bg = k.nav_selected;
-    pick_list(
-        &WEEK_DAYS[..],
-        Some(WeekDay(week_start % 7)),
-        |d: WeekDay| Msg::LogTimeSetWeekStart(d.0),
-    )
-    .text_size(12)
-    .padding([4, 10])
-    .font(ui_font(font::Weight::Medium))
-    .style(move |_: &Theme, status| pick_list::Style {
-        text_color: k.text,
-        placeholder_color: k.tertiary,
-        handle_color: k.secondary,
-        background: Background::Color(match status {
-            pick_list::Status::Active => field_bg,
-            _ => hover_bg,
-        }),
-        border: Border {
-            color: edge,
-            width: 1.,
-            radius: 8.0.into(),
-        },
-    })
-    .menu_style(move |_: &Theme| menu::Style {
-        background: Background::Color(menu_bg),
-        border: Border {
-            color: edge,
-            width: 1.,
-            radius: 8.0.into(),
-        },
-        text_color: k.text,
-        selected_text_color: k.text,
-        selected_background: Background::Color(hover_bg),
-        shadow: Shadow::default(),
-    })
-    .into()
-}
-
-fn status_pill<'a>(k: Colors, tone: Color, text_str: String) -> El<'a> {
-    container(
-        row![dot(tone, 8.), label(text_str, 13, k.text)]
-            .spacing(8)
-            .align_y(Alignment::Center),
-    )
-    .padding([6, 12])
-    .style(boxed(
-        alpha(tone, if k.dark { 0.14 } else { 0.10 }),
-        alpha(tone, if k.dark { 0.36 } else { 0.30 }),
-        1.,
-        999.,
-    ))
-    .into()
-}
-
-/// "59m under your average", "Right on your average", or the live state
-/// while there is no average yet.
-fn today_vs_average(today_secs: u64, avg_secs: u64, locked: bool) -> String {
-    if avg_secs < 60 {
-        return if locked {
-            "Screen locked".to_string()
-        } else {
-            "Counting now".to_string()
-        };
-    }
-    let diff = today_secs as i64 - avg_secs as i64;
-    if diff.abs() < 60 {
-        "Right on your average".to_string()
-    } else if diff < 0 {
-        format!("{} under your average", format_day_bar_dur((-diff) as u64))
-    } else {
-        format!("{} over your average", format_day_bar_dur(diff as u64))
-    }
-}
-
-/// The dates the week view covers, e.g. `Nov 26 – Dec 2`.
-fn week_range(week: &WeekView, today: NaiveDate) -> String {
-    let today_idx = week
-        .slots
-        .iter()
-        .position(|s| s.status == DayStatus::Today)
-        .unwrap_or(0) as i64;
-    let first = today - Duration::days(today_idx);
-    let last = first + Duration::days(6);
-    format!("{} – {}", first.format("%b %-d"), last.format("%b %-d"))
-}
-
-fn stat_card<'a>(
-    k: Colors,
-    cap: &str,
-    big: String,
-    sub: String,
-    highlight: bool,
-    (idx, hovered): (u8, Option<u8>),
-    fit: Fit,
-) -> El<'a> {
-    let is_hovered = hovered == Some(idx);
-    let cap_color = if highlight {
-        mix(k.accent, k.text, 0.35)
-    } else {
-        k.secondary
-    };
-    let mut lines = column![
-        strong(cap.to_uppercase(), 11, cap_color),
-        text(big).size(fit.big).color(k.text).font(serif_font()),
-    ]
-    .spacing(if fit.card_sub { 4 } else { 2 });
-    if fit.card_sub {
-        lines = lines.push(label(sub, 12, k.secondary));
-    }
-    let body = container(lines).padding(fit.card_pad).width(Length::Fill);
-
-    let base = if k.dark {
-        Color::from_rgb8(48, 48, 46)
-    } else {
-        Color::WHITE
-    };
-    let card: El<'a> = if highlight {
-        container(body)
-            .style(boxed(
-                mix(base, k.accent, if k.dark { 0.06 } else { 0.04 }),
-                alpha(
-                    k.accent,
-                    match (is_hovered, k.dark) {
-                        (true, true) => 0.62,
-                        (true, false) => 0.55,
-                        (false, true) => 0.38,
-                        (false, false) => 0.32,
-                    },
-                ),
-                1.,
-                16.,
-            ))
-            .into()
-    } else if is_hovered {
-        // The same card, its edge a step lighter while the mouse is over it.
-        let edge = if k.dark { rgb(0x55544f) } else { rgb(0xd2ccbe) };
-        container(body).style(boxed(base, edge, 1., 16.)).into()
-    } else {
-        glass::panel(k, 16., None, body)
-    };
-    mouse_area(card)
-        .on_enter(Msg::LogTimeHoverCard(Some(idx)))
-        .on_exit(Msg::LogTimeHoverCard(None))
-        .into()
-}
-
 fn format_day_bar_dur(secs: u64) -> String {
     let total_mins = secs / 60;
     let h = total_mins / 60;
@@ -418,322 +721,6 @@ fn format_day_bar_dur(secs: u64) -> String {
         format!("{m}m")
     }
 }
-
-const BAR_VALUE_H: f32 = 22.;
-/// Window heights from which the page is laid out roomy, or compact; below
-/// the second it is tight (see [`Fit`]).
-const FIT_FULL: f32 = 760.;
-const FIT_COMPACT: f32 = 650.;
-
-/// The time the tallest bar stands for: the longest day or the average,
-/// and at least an hour.
-fn week_max_secs(week: &WeekView) -> f32 {
-    week.slots
-        .iter()
-        .map(|s| s.active_secs)
-        .max()
-        .unwrap_or(0)
-        .max(week.avg_secs)
-        .max(3600) as f32
-}
-
-/// A week bar's height: tracked days in proportion, an "off" box for days
-/// Sauron missed, a thin stub for empty and upcoming days.
-fn slot_bar_h(slot: &WeekSlot, max_secs: f32, bar_max: f32) -> f32 {
-    match slot.status {
-        DayStatus::Today | DayStatus::Counted if slot.active_secs > 0 => {
-            ((slot.active_secs as f32 / max_secs) * bar_max).clamp(6., bar_max)
-        }
-        DayStatus::Untracked => (bar_max / 3.).clamp(14., 28.),
-        _ => 4.,
-    }
-}
-
-impl App {
-    fn week_card<'a>(&'a self, k: Colors, week: &WeekView, today: NaiveDate) -> El<'a> {
-        let snap = &self.logtime.snap;
-        let week_start = self.c.week_start;
-        let hovered = self.logtime.hover_bar;
-        let recent_days = &snap.recent_days[..];
-        let today_locked_secs = snap.today_locked_secs;
-        let from = &snap.week_for(self.logtime.week_from);
-        let t = ease_in_out(since(self.logtime.week_changed_at, 0.3));
-        // Bars and the average line morph from the previous week start's chart
-        // (`from`) to this one as `t` runs 0 → 1; at rest `t` is 1.
-        let max_secs = week_max_secs(week);
-        let from_max = week_max_secs(from);
-        let lerp = |a: f32, b: f32| a + (b - a) * t;
-
-        let counted_bar_color = if k.dark { rgb(0x5a5751) } else { rgb(0xdcd6c8) };
-        let untracked_fill = alpha(k.warning, if k.dark { 0.10 } else { 0.08 });
-        let untracked_edge = alpha(k.warning, if k.dark { 0.58 } else { 0.48 });
-        let untracked_text = alpha(k.warning, if k.dark { 0.90 } else { 0.85 });
-
-        let today_slot_idx = week
-            .slots
-            .iter()
-            .position(|s| s.status == DayStatus::Today)
-            .unwrap_or(0);
-
-        let fit = self.logtime_fit();
-        let bar_max = fit.bar_max;
-        let bar_area = bar_max + BAR_VALUE_H;
-        let mut bars = Row::new().spacing(12).height(bar_area);
-        let mut days = Row::new().spacing(12);
-
-        let selected_ago = self.logtime.selected_days_ago;
-        for (i, slot) in week.slots.iter().enumerate() {
-            let name = WEEKDAY_NAMES[(slot.weekday % 7) as usize];
-            let date = today + Duration::days(i as i64 - today_slot_idx as i64);
-            let days_ago = today_slot_idx
-                .checked_sub(i)
-                .and_then(|d| u8::try_from(d).ok());
-            let is_selected = match (slot.status, days_ago, selected_ago) {
-                (DayStatus::Counted, Some(ago), Some(sel)) => ago == sel,
-                (DayStatus::Today, _, None) => true,
-                _ => false,
-            };
-            let is_hovered = hovered == Some(i);
-            let date_str = date.format("%b %-d").to_string();
-            let h = lerp(
-                slot_bar_h(&from.slots[i], from_max, bar_max),
-                slot_bar_h(slot, max_secs, bar_max),
-            );
-            let bar = |h: f32, c: Color, ring: bool| -> El<'a> {
-                let c = if is_hovered {
-                    mix(c, Color::WHITE, if k.dark { 0.16 } else { 0.12 })
-                } else {
-                    c
-                };
-                let radius = if h > 10. { 7. } else { 2. };
-                let inner = container(Space::new().width(Length::Fill).height(h)).max_width(44);
-                if ring {
-                    inner.style(boxed(c, k.accent, 2., radius)).into()
-                } else {
-                    inner.style(fill(c, radius)).into()
-                }
-            };
-
-            let (value, bar_box, day_label): (El<'a>, El<'a>, El<'a>) = match slot.status {
-                DayStatus::Today => (
-                    strong(format_day_bar_dur(slot.active_secs), 12, k.accent).into(),
-                    bar(
-                        h,
-                        if selected_ago.is_some() {
-                            alpha(k.accent, 0.55)
-                        } else {
-                            k.accent
-                        },
-                        false,
-                    ),
-                    strong(name, 13, k.accent).into(),
-                ),
-                DayStatus::Counted => (
-                    strong(
-                        format_day_bar_dur(slot.active_secs),
-                        12,
-                        if is_selected { k.accent } else { k.secondary },
-                    )
-                    .into(),
-                    bar(
-                        h,
-                        if is_selected {
-                            mix(counted_bar_color, k.accent, 0.55)
-                        } else if slot.active_secs == 0 {
-                            k.track
-                        } else {
-                            counted_bar_color
-                        },
-                        is_selected,
-                    ),
-                    strong(name, 13, if is_selected { k.accent } else { k.text }).into(),
-                ),
-                DayStatus::Untracked => (
-                    label("off", 12, untracked_text).into(),
-                    container(Space::new().width(Length::Fill).height(h))
-                        .max_width(44)
-                        .style(boxed(
-                            if is_hovered {
-                                alpha(k.warning, 0.22)
-                            } else {
-                                untracked_fill
-                            },
-                            untracked_edge,
-                            1.,
-                            7.,
-                        ))
-                        .into(),
-                    strong(name, 13, untracked_text).into(),
-                ),
-                DayStatus::Upcoming => (
-                    Space::new().into(),
-                    bar(h, k.track, false),
-                    label(name, 13, k.tertiary).into(),
-                ),
-            };
-
-            let (tip_title, tip_body) =
-                bar_tooltip_text(slot, date, week.avg_secs, recent_days, today_locked_secs);
-            let tip = container(
-                column![
-                    strong(tip_title, 11, k.tooltip_text),
-                    label(tip_body, 11, alpha(k.tooltip_text, 0.76)),
-                ]
-                .spacing(2),
-            )
-            .padding([6, 10])
-            .style(boxed(k.tooltip, k.tooltip_edge, 1., 8.));
-            let bar_with_tip = tooltip(
-                column![value, bar_box]
-                    .spacing(6)
-                    .align_x(Alignment::Center)
-                    .width(Length::Fill),
-                tip,
-                tooltip::Position::Top,
-            )
-            .gap(6)
-            .snap_within_viewport(true);
-
-            let click_msg = match (slot.status, days_ago) {
-                (DayStatus::Counted, Some(ago)) if (1..=6).contains(&ago) => {
-                    Some(Msg::LogTimeSelectDay(Some(ago)))
-                }
-                (DayStatus::Today, _) if selected_ago.is_some() => {
-                    Some(Msg::LogTimeSelectDay(None))
-                }
-                _ => None,
-            };
-            let mut area = mouse_area(
-                container(bar_with_tip)
-                    .height(Length::Fill)
-                    .width(Length::Fill)
-                    .align_y(alignment::Vertical::Bottom),
-            )
-            .on_enter(Msg::LogTimeHoverBar(Some(i)))
-            .on_exit(Msg::LogTimeHoverBar(None));
-            if let Some(msg) = click_msg {
-                area = area.on_press(msg).interaction(mouse::Interaction::Pointer);
-            }
-            bars = bars.push(area);
-            days = days.push(
-                column![day_label]
-                    .push(fit.day_dates.then(|| {
-                        label(
-                            date_str,
-                            11,
-                            if is_selected && selected_ago.is_some() {
-                                k.accent
-                            } else {
-                                k.tertiary
-                            },
-                        )
-                    }))
-                    .spacing(2)
-                    .align_x(Alignment::Center)
-                    .width(Length::Fill),
-            );
-        }
-
-        let chart: El<'a> = bars.into();
-
-        // The "not tracked" key sits in the header row so the card stays short.
-        let untracked_key: El<'a> = if week.has_untracked_past {
-            container(
-                row![
-                    container(Space::new().width(11).height(11)).style(boxed(
-                        untracked_fill,
-                        untracked_edge,
-                        1.,
-                        3.
-                    )),
-                    label("Not tracked", 12, k.secondary),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding(pad(0., 10., 0., 0.))
-            .into()
-        } else {
-            Space::new().into()
-        };
-
-        let top = row![
-            caption(k, "THIS WEEK"),
-            fill_w(),
-            untracked_key,
-            label("Week starts", 12, k.secondary),
-            week_start_dropdown(k, week_start),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        let body = column![
-            top,
-            container(chart).padding(pad(4., 0., 0., 0.)),
-            hline(k),
-            days,
-        ]
-        .spacing(8);
-
-        glass::panel(
-            k,
-            16.,
-            None,
-            container(body).padding(fit.panel_pad).width(Length::Fill),
-        )
-    }
-}
-
-/// Tooltip lines for a week bar: the day, then what it holds.
-fn bar_tooltip_text(
-    slot: &WeekSlot,
-    date: NaiveDate,
-    avg_secs: u64,
-    recent_days: &[DayBreakdown],
-    today_locked_secs: u64,
-) -> (String, String) {
-    let title = format!(
-        "{}, {}",
-        WEEKDAY_NAMES[(slot.weekday % 7) as usize],
-        date.format("%b %-d")
-    );
-    let used = format_day_bar_dur(slot.active_secs);
-    match slot.status {
-        DayStatus::Today => {
-            let mut body = format!("{used} in use so far");
-            if today_locked_secs >= 60 {
-                body.push_str(&format!(
-                    " · {} locked",
-                    format_hm(today_locked_secs, false)
-                ));
-            }
-            (format!("{title} · today"), body)
-        }
-        DayStatus::Counted => {
-            let mut body = format!("{used} in use");
-            let key = date.format("%Y-%m-%d").to_string();
-            if let Some(day) = recent_days.iter().find(|d| d.date == key) {
-                if day.locked_secs >= 60 {
-                    body.push_str(&format!(" · {} locked", format_hm(day.locked_secs, false)));
-                }
-            }
-            if avg_secs >= 60 {
-                let diff = slot.active_secs as i64 - avg_secs as i64;
-                if diff.abs() >= 60 {
-                    let sign = if diff > 0 { '+' } else { '−' };
-                    body.push_str(&format!(
-                        " · {sign}{} vs avg",
-                        format_day_bar_dur(diff.unsigned_abs())
-                    ));
-                }
-            }
-            (title, body)
-        }
-        DayStatus::Untracked => (title, "Not tracked: Sauron wasn't running".to_string()),
-        DayStatus::Upcoming => (title, "Still to come".to_string()),
-    }
-}
-
 fn local_hour_ts(date: NaiveDate, hour: u32) -> Option<i64> {
     date.and_hms_opt(hour, 0, 0)
         .and_then(|ndt| Local.from_local_datetime(&ndt).earliest())
@@ -766,58 +753,31 @@ fn session_window(
 }
 
 impl App {
-    fn today_card<'a>(&'a self, k: Colors) -> El<'a> {
-        let fit = self.logtime_fit();
+    pub(super) fn session_sheet(&self, k: Colors) -> El<'_> {
         let snap = &self.logtime.snap;
-        let selected_ago = self
-            .logtime
-            .selected_days_ago
-            .filter(|&a| (1..=6).contains(&a));
+        let ago = self.logtime.selected_days_ago.unwrap_or(0);
         let now_dt = Local::now();
         let now_ts = now_dt.timestamp();
-        let today = now_dt.date_naive();
-
-        let (
-            heading_text,
-            is_past_day,
-            target_date,
-            first_start,
-            in_use_secs,
-            locked_secs,
-            segments,
-            hosts,
-        ) = if let Some(ago) = selected_ago {
-            let date = today - Duration::days(i64::from(ago));
-            let day = &snap.trailing_7_timelines[ago as usize];
-            let heading = date.format("%a · %b %-d").to_string().to_uppercase();
-            (
-                heading,
-                true,
-                date,
-                day.first_start,
-                day.active_secs,
-                day.locked_secs,
-                &day.segments[..],
-                &day.hosts[..],
-            )
+        let target_date = self.logtime.calendar_date() - Duration::days(i64::from(ago));
+        let is_past_day = ago != 0;
+        let day = &snap.timelines[usize::from(ago)];
+        let heading_text = if is_past_day {
+            target_date.format("%a, %b %-d").to_string()
         } else {
-            let segs = if snap.timeline_segments.is_empty() {
-                &snap.today_segments[..]
-            } else {
-                &snap.timeline_segments[..]
-            };
-            (
-                "TODAY".to_string(),
-                false,
-                today,
-                snap.today_first_start,
-                snap.today_secs,
-                snap.today_locked_secs,
-                segs,
-                &snap.trailing_7_timelines[0].hosts[..],
-            )
+            "Today’s session".into()
         };
-
+        let first_start = day.first_start;
+        let (in_use_secs, locked_secs) = (day.active_secs, day.locked_secs);
+        let segments = day.segments.as_slice();
+        let hosts = &day.hosts;
+        if segments.is_empty() {
+            return column![
+                heading(k, heading_text),
+                label("No session recorded on this day.", 13, k.secondary)
+            ]
+            .spacing(15)
+            .into();
+        }
         let view = self.logtime.timeline_view.unwrap_or(TimelineView::Session);
         let view_from = self.logtime.view_from;
         let t = ease_in_out(since(self.logtime.view_changed_at, 0.34));
@@ -860,44 +820,30 @@ impl App {
             TimelineView::Session => [0, 1, 2, 3, 4].map(|i| format_clock(tick_at(i))),
         };
 
-        let picker_bg = k.chip;
-        let range_btn = |v: TimelineView, name: &'static str| -> El<'a> {
-            let selected = view == v;
-            let lbl: El<'a> = if selected {
-                strong(name, 12, k.text).into()
-            } else {
-                label(name, 12, k.secondary).into()
-            };
-            button(lbl)
-                .padding([4, 12])
-                .on_press(Msg::LogTimeTimelineView(v))
-                .style(button_paint(k, Btn::Nav(selected)))
-                .into()
-        };
-        let range_switch = container(
-            row![
-                range_btn(TimelineView::Session, "Session"),
-                range_btn(TimelineView::FullDay, "Full day"),
-            ]
-            .spacing(2)
-            .align_y(Alignment::Center),
-        )
-        .padding(3)
-        .style(fill(picker_bg, 999.));
-
-        let mut top = Row::new().spacing(8).align_y(Alignment::Center);
-        if is_past_day {
-            top = top.push(strong(heading_text, 11, k.accent)).push(
-                button(label("Back to Today", 11, k.secondary))
-                    .padding([3, 9])
-                    .on_press(Msg::LogTimeSelectDay(None))
-                    .style(button_paint(k, Btn::Push)),
-            );
-        } else {
-            top = top.push(caption(k, "TODAY"));
-        }
-        top = top.push(fill_w()).push(range_switch);
-
+        let range_switch = chart_segments(
+            k,
+            vec![
+                (
+                    "Session",
+                    Msg::LogTimeTimelineView(TimelineView::Session),
+                    view == TimelineView::Session,
+                ),
+                (
+                    "Full day",
+                    Msg::LogTimeTimelineView(TimelineView::FullDay),
+                    view == TimelineView::FullDay,
+                ),
+            ],
+            self.slid("log-session"),
+            161.,
+        );
+        let period = format!(
+            "{} – {}",
+            format_clock(first_start.unwrap_or(ref_end)),
+            format_clock(ref_end)
+        );
+        let top =
+            row![label(period, 12, k.secondary), fill_w(), range_switch].align_y(Alignment::Center);
         let bar_canvas = clean_canvas(
             canvas::Canvas::new(TimelineProgram {
                 k,
@@ -964,27 +910,19 @@ impl App {
                 .push(label(hosts.join(", "), 11, k.tertiary));
         }
 
-        glass::panel(
-            k,
-            16.,
-            None,
-            container(
-                column![
-                    top,
-                    bar_canvas,
-                    ticks_row,
-                    container(legend).padding(pad(6., 0., 0., 0.)),
-                ]
-                .spacing(6),
-            )
-            .padding(fit.panel_pad)
-            .width(Length::Fill),
-        )
+        column![
+            heading(k, heading_text),
+            top,
+            bar_canvas,
+            ticks_row,
+            container(legend).padding(pad(6., 0., 0., 0.))
+        ]
+        .spacing(8)
+        .into()
     }
 }
-
 // ---------------------------------------------------------------------------
-// Canvas renderers for Today's segmented timeline bar & striped legend swatch
+// Canvas renderers for Today's chart_segments timeline bar & striped legend swatch
 // ---------------------------------------------------------------------------
 
 const TIMELINE_BAR_Y: f32 = 28.;

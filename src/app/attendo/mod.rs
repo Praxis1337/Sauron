@@ -1,0 +1,646 @@
+//! Optional Attendo profile sync. Only the web view handles authentication.
+//! The display is distinct from local session accounting and never writes to it.
+use super::{off_runtime, App, Msg};
+use chrono::{Local, NaiveDate, NaiveTime};
+use iced::Task;
+use sauron::logtime::format_hm;
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::Path,
+    process::Stdio,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const CACHE_BUDGET: u64 = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Day {
+    pub date: NaiveDate,
+    pub seconds: Option<u64>,
+    pub counted: Option<bool>,
+    pub sponsored: Option<bool>,
+    pub can_count: Option<bool>,
+    pub meals: Option<String>,
+}
+
+impl Day {
+    pub fn can_review(&self) -> bool {
+        self.counted == Some(false) && self.can_count == Some(true)
+    }
+
+    pub fn status(&self) -> &'static str {
+        match self.counted {
+            Some(true) => "Counted",
+            Some(false) if self.can_review() => "Can count",
+            Some(false) => "Uncounted",
+            None => "Unknown",
+        }
+    }
+
+    pub fn sponsorship(&self) -> &'static str {
+        match self.sponsored {
+            Some(true) => "Sponsored",
+            Some(false) => "Not sponsored",
+            None => "Unreported",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub start: NaiveDate,
+    pub end: NaiveDate,
+    pub total: u64,
+    pub target: u64,
+    pub previous: Option<u64>,
+    pub today: Option<u64>,
+    pub estimate: bool,
+    pub counted: usize,
+    pub daily: [Option<u64>; 7],
+    pub as_of: NaiveDate,
+    pub history: Vec<Day>,
+    pub updated: NaiveTime,
+}
+
+impl Report {
+    fn parse(line: &str) -> Option<Self> {
+        if line.len() as u64 > SUMMARY_LIMIT {
+            return None;
+        }
+        let mut lines = line.lines();
+        let mut parts = lines.next()?.split_ascii_whitespace();
+        let start = parts.next()?.parse::<NaiveDate>().ok()?;
+        let end = parts.next()?.parse::<NaiveDate>().ok()?;
+        if end < start {
+            return None;
+        }
+        fn number(s: &str, max: u64) -> Option<u64> {
+            s.parse().ok().filter(|v| *v <= max)
+        }
+        fn optional(s: &str, max: u64) -> Option<Option<u64>> {
+            if s == "-1" {
+                Some(None)
+            } else {
+                Some(Some(number(s, max)?))
+            }
+        }
+        let total = number(parts.next()?, 604800)?;
+        let target = match number(parts.next()?, 604800)? {
+            // The profile helper sends zero when the portal omits its target.
+            0 => u64::from(sauron::config::ClockPrefs::DEFAULT_WEEKLY_GOAL_MINS) * 60,
+            reported => reported,
+        };
+        let previous = optional(parts.next()?, 604800)?;
+        let today = optional(parts.next()?, 86400)?;
+        let estimate = number(parts.next()?, 1)? == 1;
+        let counted = number(parts.next()?, 7)? as usize;
+        let mut daily = [None; 7];
+        for day in &mut daily {
+            *day = optional(parts.next()?, 86400)?;
+        }
+        if parts.next().is_some() {
+            return None;
+        }
+        fn flag(value: &str) -> Option<Option<bool>> {
+            match value {
+                "?" => Some(None),
+                "0" => Some(Some(false)),
+                "1" => Some(Some(true)),
+                _ => None,
+            }
+        }
+        let as_of: NaiveDate = lines.next()?.parse().ok()?;
+        let mut history = Vec::new();
+        for line in lines {
+            let mut row = line.splitn(6, ' ');
+            let date = row.next()?.parse::<NaiveDate>().ok()?;
+            if !(1..=14).contains(&(as_of - date).num_days())
+                || history.iter().any(|day: &Day| day.date == date)
+            {
+                return None;
+            }
+            let seconds = optional(row.next()?, 86400)?;
+            let counted = flag(row.next()?)?;
+            let sponsored = flag(row.next()?)?;
+            let can_count = flag(row.next()?)?;
+            let meals = row.next()?;
+            if meals.is_empty() || meals.len() > 100 || meals.chars().any(char::is_control) {
+                return None;
+            }
+            history.push(Day {
+                date,
+                seconds,
+                counted,
+                sponsored,
+                can_count,
+                meals: (meals != "—").then(|| meals.to_owned()),
+            });
+        }
+        Some(Self {
+            as_of,
+            history,
+            start,
+            end,
+            total,
+            target,
+            previous,
+            today,
+            estimate,
+            counted,
+            daily,
+            updated: Local::now().time(),
+        })
+    }
+    pub fn day(&self, date: NaiveDate) -> Option<&Day> {
+        self.history.iter().find(|day| day.date == date)
+    }
+
+    pub fn pace(&self) -> String {
+        let left = self.target.saturating_sub(self.total);
+        match (left, self.counted) {
+            (0, _) => "Period goal reached".into(),
+            (_, 7) => format!("{} below target", format_hm(left, true)),
+            _ => format!(
+                "{} per remaining day",
+                format_hm(left.div_ceil((7 - self.counted) as u64 * 60) * 60, true)
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    SignIn,
+    Profile,
+    Refresh,
+    Disconnect,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Status {
+    #[default]
+    Off,
+    SigningIn,
+    Saved,
+    Reviewing,
+    Refreshing,
+    Disconnecting,
+    Ready,
+    Login,
+    Format,
+    Offline,
+    Unavailable,
+    Storage,
+    Tls,
+    Renderer,
+    Timeout,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct View {
+    pub status: Status,
+    pub report: Option<Arc<Report>>,
+    pub linked: bool,
+}
+impl View {
+    pub fn busy(&self) -> bool {
+        matches!(
+            self.status,
+            Status::SigningIn | Status::Reviewing | Status::Refreshing | Status::Disconnecting
+        )
+    }
+    pub fn can_disconnect(&self) -> bool {
+        self.linked || (!self.busy() && self.status != Status::Off)
+    }
+    pub fn command(&self) -> Command {
+        if self.linked && self.status != Status::Login {
+            Command::Refresh
+        } else {
+            Command::SignIn
+        }
+    }
+    pub fn button(&self) -> &'static str {
+        match self.status {
+            Status::SigningIn => "Signing in…",
+            Status::Reviewing => "Reviewing…",
+            Status::Refreshing => "Syncing…",
+            Status::Disconnecting => "Removing…",
+            _ if self.command() == Command::Refresh => "Refresh",
+            _ if self.linked => "Sign in again",
+            _ => "Connect Attendo",
+        }
+    }
+    pub fn message(&self) -> &'static str {
+        match self.status {
+            Status::Off if self.linked => "Waiting for your first refresh.",
+            Status::Off => "Sign in with your 42 account in the Attendo window.",
+            Status::SigningIn => "Finish signing in through the Attendo window.",
+            Status::Saved => "Showing the last saved report.",
+            Status::Reviewing => "Finish your changes in Attendo.",
+            Status::Refreshing => "Checking your Attendo profile…",
+            Status::Disconnecting => "Removing the local Attendo session…",
+            Status::Ready => "Synced with 1337 Attendo",
+            Status::Login => "Session expired. Sign in again.",
+            Status::Format => "Attendance data unavailable on this profile.",
+            Status::Offline if self.report.is_some() => "Offline · Showing saved hours",
+            Status::Offline => "Could not reach Attendo. Try again later.",
+            Status::Unavailable => "Needs Python 3, GTK 3 and WebKit2GTK.",
+            Status::Storage => "Could not access the private sign-in folder.",
+            Status::Tls => "Attendo certificate check failed.",
+            Status::Renderer => "Attendo web process stopped. Try again.",
+            Status::Timeout => "Attendo timed out. Try again.",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct State {
+    pub view: View,
+    last_attempt: Option<Instant>,
+}
+
+pub type Reply = Result<Option<Arc<Report>>, Status>;
+
+const SUMMARY_LIMIT: u64 = 4096;
+const SUMMARY: &str = "summary-v1";
+
+impl State {
+    pub fn new(root: &Path, linked: bool) -> Self {
+        let report = if linked {
+            load_summary(&root.join("attendo-webkit")).map(Arc::new)
+        } else {
+            None
+        };
+        let status = if report.is_some() {
+            Status::Saved
+        } else {
+            Status::Off
+        };
+        Self {
+            view: View {
+                report,
+                linked,
+                status,
+            },
+            last_attempt: None,
+        }
+    }
+}
+
+// The WebKit helper returns normalized dates, totals and at most 14 days.
+// Replace a single private snapshot only after Report::parse has accepted it.
+fn save_summary(folder: &Path, text: &str) -> std::io::Result<()> {
+    let temp = folder.join("summary-v1.tmp");
+    let _ = fs::remove_file(&temp);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let result = file
+        .write_all(text.as_bytes())
+        .and_then(|_| fs::rename(&temp, folder.join(SUMMARY)));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
+fn load_summary(folder: &Path) -> Option<Report> {
+    let dir = folder.symlink_metadata().ok()?;
+    if !dir.is_dir()
+        || dir.mode() & 0o077 != 0
+        || dir.uid() != folder.parent()?.metadata().ok()?.uid()
+    {
+        return None;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(folder.join(SUMMARY))
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file()
+        || meta.uid() != dir.uid()
+        || meta.mode() & 0o077 != 0
+        || meta.len() > SUMMARY_LIMIT
+    {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(SUMMARY_LIMIT + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    let mut report = Report::parse(&text)?;
+    report.updated = chrono::DateTime::<Local>::from(meta.modified().ok()?).time();
+    Some(report)
+}
+
+fn fetch(root: &Path, command: Command) -> Reply {
+    let folder = root.join("attendo-webkit");
+    // Isolate the web view from every installed browser, including other WebKit apps.
+    if command != Command::Disconnect {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&folder)
+            .map_err(|_| Status::Storage)?;
+    }
+    match fs::symlink_metadata(&folder) {
+        Ok(meta)
+            if meta.is_dir()
+                && meta.uid() == fs::metadata(root).map_err(|_| Status::Storage)?.uid()
+                && meta.permissions().mode() & 0o077 == 0 => {}
+        Err(e) if command == Command::Disconnect && e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(None)
+        }
+        _ => return Err(Status::Storage),
+    }
+    if command == Command::Disconnect {
+        fs::remove_dir_all(folder).map_err(|_| Status::Storage)?;
+        return Ok(None);
+    }
+    let mode = match command {
+        Command::SignIn => "sign-in",
+        Command::Profile => "review",
+        _ => "refresh",
+    };
+    let result = run_helper(&folder, mode);
+    if matches!(result, Err(Status::Login)) {
+        let _ = fs::remove_file(folder.join(SUMMARY));
+    }
+    trim_cache(&folder);
+    result
+}
+
+// Only touch WebKit's disposable cache after the helper exits. The sign-in
+// database and other persistent site data live outside this subdirectory.
+fn trim_cache(folder: &Path) {
+    let cache = folder.join("cache");
+    if sauron::browsers::size(&cache) > CACHE_BUDGET {
+        // Cleanup is best effort. Retry on the next sync if files are busy.
+        let _ = fs::remove_dir_all(cache);
+    }
+}
+
+fn run_helper(folder: &Path, mode: &str) -> Reply {
+    let mut child = sauron::tools::command("python3")
+        .args(["-I", "-c", include_str!("profile.py")])
+        .arg(folder)
+        .arg(mode)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| Status::Unavailable)?;
+    // A broken web process must not permanently disable the account controls.
+    let timeout = Duration::from_secs(if matches!(mode, "sign-in" | "review") {
+        610
+    } else {
+        35
+    });
+    let start = Instant::now();
+    while child.try_wait().map_err(|_| Status::Unavailable)?.is_none() {
+        if start.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Status::Timeout);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let output = child.wait_with_output().map_err(|_| Status::Unavailable)?;
+    if !output.status.success() {
+        return Err(Status::Unavailable);
+    }
+    let text = std::str::from_utf8(&output.stdout)
+        .map_err(|_| Status::Format)?
+        .trim();
+    match text {
+        "offline" => Err(Status::Offline),
+        "cancel" => Err(Status::Off),
+        "login" => Err(Status::Login),
+        "tls" => Err(Status::Tls),
+        "renderer" => Err(Status::Renderer),
+        "timeout" => Err(Status::Timeout),
+        _ => {
+            let report = Report::parse(text).ok_or(Status::Format)?;
+            // A full home directory should not prevent viewing a live result.
+            if save_summary(folder, text).is_err() {
+                let _ = fs::remove_file(folder.join(SUMMARY));
+            }
+            Ok(Some(Arc::new(report)))
+        }
+    }
+}
+
+impl App {
+    pub(super) fn attendo_tick(&mut self) -> Task<Msg> {
+        if !cfg!(test)
+            && self.c.desktop_clock.attendo_linked
+            && !self.logtime.snap.currently_locked
+            && self.welcome.is_none()
+            && self.attendo.view.status != Status::Login
+            && self
+                .attendo
+                .last_attempt
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(600))
+        {
+            return self.attendo_command(Command::Refresh);
+        }
+        Task::none()
+    }
+    pub(super) fn attendo_command(&mut self, command: Command) -> Task<Msg> {
+        if self.attendo.view.busy()
+            || self.welcome.is_some()
+            || self.logtime.snap.currently_locked
+            || (matches!(command, Command::Refresh | Command::Profile)
+                && !self.c.desktop_clock.attendo_linked)
+        {
+            return Task::none();
+        }
+        self.attendo.last_attempt = Some(Instant::now());
+        self.attendo.view.status = match command {
+            Command::SignIn => Status::SigningIn,
+            Command::Profile => Status::Reviewing,
+            Command::Refresh => Status::Refreshing,
+            Command::Disconnect => Status::Disconnecting,
+        };
+        let root = self.p.data_dir.clone();
+        Task::perform(
+            async move {
+                off_runtime("Attendo", move || fetch(&root, command))
+                    .await
+                    .unwrap_or(Err(Status::Unavailable))
+            },
+            Msg::AttendoResult,
+        )
+    }
+    pub(super) fn attendo_result(&mut self, result: Reply) {
+        let v = &mut self.attendo.view;
+        match result {
+            Ok(Some(report)) => {
+                v.linked = true;
+                v.report = Some(report);
+                v.status = Status::Ready;
+            }
+            Ok(None) => *v = View::default(),
+            Err(Status::Off) if v.report.is_some() => {
+                v.status = Status::Saved;
+                self.attendo.last_attempt = None;
+            }
+            Err(Status::Off) if v.linked => v.status = Status::Login,
+            Err(error) => {
+                v.status = error;
+                if error == Status::Login {
+                    v.report = None;
+                }
+            }
+        }
+        if self.c.desktop_clock.attendo_linked != v.linked {
+            self.c.desktop_clock.attendo_linked = v.linked;
+            self.save();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_cleanup_preserves_session_and_never_follows_links() {
+        let folder = std::env::temp_dir().join(format!("sauron-attendo-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let session = folder.join("session.db");
+        fs::write(&session, b"session").unwrap();
+        let cache = folder.join("cache");
+        fs::create_dir_all(cache.join("nested")).unwrap();
+        let file = fs::File::create(cache.join("nested/asset")).unwrap();
+        file.set_len(CACHE_BUDGET).unwrap();
+        trim_cache(&folder);
+        assert!(cache.exists());
+        file.set_len(CACHE_BUDGET + 1).unwrap();
+        drop(file);
+        std::os::unix::fs::symlink(&session, cache.join("link")).unwrap();
+        trim_cache(&folder);
+        assert!(!cache.exists());
+        assert_eq!(fs::read(&session).unwrap(), b"session");
+        trim_cache(&folder);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    const SAMPLE: &str =
+        "2026-12-09 2026-12-15 71100 108000 115200 13320 1 4 19800 21600 13500 16200 0 0 0\n2026-12-13";
+    #[test]
+    fn private_summary_survives_restart_is_replaced_and_clears_on_disconnect() {
+        let root = std::env::temp_dir().join(format!("sauron-report-{}", std::process::id()));
+        let folder = root.join("attendo-webkit");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .unwrap();
+        assert!(State::new(&root, true).view.report.is_none());
+        save_summary(&folder, SAMPLE).unwrap();
+        let path = folder.join(SUMMARY);
+        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+        assert!(State::new(&root, false).view.report.is_none());
+        let view = State::new(&root, true).view;
+        assert_eq!(view.status, Status::Saved);
+        assert_eq!(view.command(), Command::Refresh);
+        assert_eq!(view.report.unwrap().total, 71100);
+        save_summary(&folder, &SAMPLE.replace("71100", "74000")).unwrap();
+        assert_eq!(load_summary(&folder).unwrap().total, 74000);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(load_summary(&folder).is_none());
+        save_summary(&folder, SAMPLE).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(SUMMARY_LIMIT + 1)
+            .unwrap();
+        assert!(load_summary(&folder).is_none());
+        fs::write(&path, "bad report").unwrap();
+        assert!(load_summary(&folder).is_none());
+        assert_eq!(fetch(&root, Command::Disconnect), Ok(None));
+        assert!(!folder.exists());
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn reported_hours_stay_separate_from_today_and_local_time() {
+        let r = Report::parse(SAMPLE).unwrap();
+        assert_eq!(r.total, 71100);
+        assert_eq!(r.today, Some(13320));
+        assert!(r.estimate);
+        assert_eq!(r.previous, Some(115200));
+        assert_eq!(r.pace(), "3h 25m per remaining day");
+        let missing = Report::parse(&SAMPLE.replace("108000", "0")).unwrap();
+        assert_eq!(missing.target, 108000);
+        assert_eq!(missing.pace(), r.pace());
+        let custom = Report::parse(&SAMPLE.replace("108000", "72000")).unwrap();
+        assert_eq!(custom.pace(), "0h 5m per remaining day");
+        assert_eq!(
+            Report {
+                total: 108000,
+                ..r.clone()
+            }
+            .pace(),
+            "Period goal reached"
+        );
+        assert_eq!(Report { counted: 7, ..r }.pace(), "10h 15m below target");
+    }
+    #[test]
+    fn rejects_inconsistent_or_malformed_responses() {
+        for bad in [
+            SAMPLE.replace("2026-12-15", "2026-12-01"),
+            SAMPLE.replace(" 4 ", " 8 "),
+            SAMPLE.replace("71100", "nan"),
+            SAMPLE.replace("19800", "86401"),
+            format!("{SAMPLE} extra"),
+            "login".into(),
+        ] {
+            assert!(Report::parse(&bad).is_none());
+        }
+    }
+    #[test]
+    fn day_status_requires_an_explicit_offer_and_a_completed_day() {
+        let line = "2026-12-12 0 0 1 1 Lunch · Dinner";
+        let data = format!("{SAMPLE}\n{line}");
+        let r = Report::parse(&data).unwrap();
+        let day = r.day(r.as_of.pred_opt().unwrap()).unwrap();
+        assert_eq!(day.sponsorship(), "Sponsored");
+        assert_eq!(day.meals.as_deref(), Some("Lunch · Dinner"));
+        assert!(day.can_review());
+        assert_eq!(day.seconds, Some(0));
+        assert_eq!(r.counted, 4);
+        for flags in ["1 1 1", "0 ? ?", "0 1 0"] {
+            let r = Report::parse(&data.replace("0 1 1 Lunch", &format!("{flags} Lunch"))).unwrap();
+            assert!(!r.history[0].can_review());
+        }
+        for bad in [
+            format!("{data}\n{line}"),
+            data.replace("12-12", "12-13"),
+            data.replace("12-12", "11-28"),
+            data.replace("1 Lunch", "3 Lunch"),
+        ] {
+            assert!(Report::parse(&bad).is_none());
+        }
+    }
+
+    #[test]
+    fn expired_session_requests_new_sign_in() {
+        let mut v = View::default();
+        assert_eq!(v.command(), Command::SignIn);
+        v.linked = true;
+        v.status = Status::Ready;
+        assert_eq!(v.command(), Command::Refresh);
+        v.status = Status::Login;
+        assert_eq!(v.command(), Command::SignIn);
+        v.status = Status::Refreshing;
+        assert!(v.busy());
+    }
+}

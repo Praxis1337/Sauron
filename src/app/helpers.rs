@@ -735,7 +735,8 @@ impl App {
             || (self.modal.is_some() && self.opened.elapsed() < Duration::from_millis(300))
             // Log time: the week chart morphing to a new week start, and the
             // timeline sliding between Session and Full day.
-            || self.logtime.week_changed_at.elapsed() < Duration::from_millis(320)
+            || (self.tab == Tab::LogTime && (self.tab_changed.elapsed() < Duration::from_millis(950)
+                || self.logtime.week_changed_at.elapsed() < Duration::from_millis(660)))
             || self.logtime.view_changed_at.elapsed() < Duration::from_millis(360)
             || self.side.busy()
             || self
@@ -938,6 +939,8 @@ impl App {
         Some(format!("{open} of {total} open"))
     }
     pub(super) fn next(&mut self) {
+        self.logtime.blur = None;
+        self.logtime.selected_days_ago = None;
         self.unlock_only = None;
         self.close_pids.clear();
         self.remove_damaged = None;
@@ -1043,7 +1046,12 @@ impl App {
         };
     }
     pub(super) fn active(&self) -> bool {
-        self.c.monitoring && (self.c.watch_sessions || self.c.watch_processes || self.tcp_enabled())
+        self.c.monitoring
+            && (self.c.watch_sessions
+                || self.c.watch_processes
+                || self.tcp_enabled()
+                || self.c.device_alerts
+                || self.c.screenshot_alerts)
     }
     /// Start the connection watcher afresh (every connection counts as new).
     /// Everything that waits to be written, written now: settings, Focus

@@ -16,6 +16,132 @@ use sauron::{
 };
 
 impl App {
+    fn clock_settings(&self, k: Colors) -> Vec<El<'_>> {
+        use crate::app::desktop_clock::Change;
+        let p = self.c.desktop_clock;
+        let mut rows = vec![setting(
+            k,
+            "Show desktop clock",
+            Some(self.clock_status()),
+            switch(k, p.enabled, 18, 1., |v| Msg::Clock(Change::Enable(v))),
+        )];
+        use crate::app::attendo::{Command, Status};
+        let account = &self.attendo.view;
+        let description = if let Some(report) = account
+            .report
+            .as_ref()
+            .filter(|_| account.status == Status::Ready)
+        {
+            format!(
+                "{} this period · {} · Updated {}",
+                sauron::logtime::format_hm(report.total, true),
+                report.pace(),
+                report.updated.format("%H:%M")
+            )
+        } else {
+            account.message().into()
+        };
+        let mut actions = Row::new().spacing(6).push(btn(
+            k,
+            Btn::Push,
+            None,
+            account.button(),
+            (!account.busy()).then_some(Msg::Attendo(account.command())),
+        ));
+        if account.can_disconnect() {
+            actions = actions.push(btn(
+                k,
+                Btn::Plain,
+                None,
+                "Disconnect",
+                (!account.busy()).then_some(Msg::Attendo(Command::Disconnect)),
+            ));
+        }
+        rows.push(setting_wide(
+            k,
+            "1337 Attendo",
+            Some(description),
+            actions.into(),
+            self.stack(210.),
+        ));
+        if !p.enabled {
+            return rows;
+        }
+        let button = |title: &str, msg: Msg| btn(k, Btn::Push, None, title, Some(msg));
+        let goal = row![
+            button("−", Msg::Clock(Change::Goal(-30))),
+            label(
+                sauron::logtime::format_hm(p.weekly_goal_secs(), true),
+                13,
+                k.text
+            ),
+            button("+", Msg::Clock(Change::Goal(30)))
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        rows.push(setting_wide(
+            k,
+            "Weekly goal",
+            Some("Counts active time using your Log time week start.".into()),
+            goal.into(),
+            self.stack(175.),
+        ));
+        rows.push(setting(
+            k,
+            "Top bar",
+            Some("Uses floating mode when the panel has no room.".into()),
+            switch(k, p.docked, 18, 1., |_| Msg::Clock(Change::Dock)),
+        ));
+        rows.push(setting(
+            k,
+            "Placement",
+            Some("Drag to move. Click the gear on the timer for settings.".into()),
+            button("Reset", Msg::Clock(Change::Reset)).into(),
+        ));
+        rows.push(setting(
+            k,
+            "Animations",
+            None,
+            switch(k, p.motion, 18, 1., |v| Msg::Clock(Change::Motion(v))),
+        ));
+        rows.push(setting(
+            k,
+            "Idle reminder",
+            Some("Draw a border for the last 15 seconds. This does not lock your screen.".into()),
+            switch(k, p.reminder, 18, 1., |v| Msg::Clock(Change::Reminder(v))),
+        ));
+        if p.reminder {
+            let delay = row![
+                button("−", Msg::Clock(Change::Idle(p.idle_mins.saturating_sub(1)))),
+                label(format!("{} min", p.idle_mins), 13, k.text),
+                button("+", Msg::Clock(Change::Idle(p.idle_mins + 1)))
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            rows.push(setting_wide(
+                k,
+                "Remind after",
+                None,
+                delay.into(),
+                self.stack(175.),
+            ));
+        }
+        rows.push(setting(
+            k,
+            "Preview idle reminder",
+            Some("Try the six-second animation.".into()),
+            btn(
+                k,
+                Btn::Push,
+                None,
+                "Test alert",
+                self.clock_ready().then_some(Msg::ClockTest),
+            )
+            .into(),
+        ));
+        rows
+    }
+
     // --------------------------------------------------------------- Settings
 
     pub(super) fn settings(&self, k: Colors) -> El<'_> {
@@ -854,8 +980,8 @@ impl App {
                     ),
                 )];
                 let mut sections = vec![("Transfers", transfers), ("Privacy", privacy)];
-                // Only shown when Vault (gocryptfs) is turned on.
-                if self.share_vault_enabled() {
+                // Keep an existing preference visible if the helper becomes unavailable.
+                if self.c.share_encrypt_vault || self.share_vault_enabled() {
                     sections.push(("Vault encryption", vec![self.share_vault_setting_row(k)]));
                 }
                 ("Share", sections)
@@ -970,6 +1096,7 @@ impl App {
                     "General",
                     vec![
                         ("Look", look),
+                        ("Desktop clock", self.clock_settings(k)),
                         ("Updates", updates),
                         ("Running", running),
                         ("Help", help),
@@ -1124,12 +1251,14 @@ impl App {
     }
 
     /// Settings row for encrypting received Cluster Share files using Vault
-    /// (`gocryptfs`). Only rendered when Vault is turned on.
+    /// (`gocryptfs`).
     fn share_vault_setting_row(&self, k: Colors) -> El<'_> {
         let dir = self.share_vault_dir();
         let on = self.c.share_encrypt_vault;
         let locked = on && self.share_vault_locked();
-        let sub = if !on {
+        let sub = if on && !self.share_vault_enabled() {
+            "Vault unavailable. Incoming files are blocked until Vault is available or you turn this off.".into()
+        } else if !on {
             format!(
                 "Save received Share files inside a gocryptfs Vault folder ({}) so they stay encrypted at rest when locked.",
                 dir.display()

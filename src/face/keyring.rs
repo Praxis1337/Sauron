@@ -179,7 +179,31 @@ async fn open_own<'a>(
         .await
         .map_err(unavailable)?;
     match gnome_keyring::create(&password).await {
-        Ok(_) => find_own(service).await,
+        Ok(path) => {
+            // Creation uses a separate D-Bus connection. The service's cached
+            // collection list may not have received the change yet. Only an
+            // unsupported service should fall back to the login keyring.
+            for delay in [0, 10, 25, 50, 100, 200] {
+                if delay > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                }
+                match service.get_all_collections().await {
+                    Ok(collections) => {
+                        if let Some(own) =
+                            collections.into_iter().find(|c| c.collection_path == path)
+                        {
+                            return Ok(Some(own));
+                        }
+                    }
+                    Err(e) => {
+                        relock().await;
+                        return Err(unavailable(e));
+                    }
+                }
+            }
+            relock().await;
+            Err("Sauron's new keyring isn't visible yet. Try again.".into())
+        }
         Err(e) => {
             for item in login
                 .search_items(password_attributes())

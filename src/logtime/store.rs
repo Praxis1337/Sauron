@@ -77,13 +77,32 @@ impl Store {
         now: i64,
         wtmp_path: &Path,
     ) -> Vec<SessionRecord> {
+        self.reconcile_for_login(
+            current_host,
+            current_session,
+            None,
+            own_user,
+            now,
+            wtmp_path,
+        )
+    }
+
+    pub(super) fn reconcile_for_login(
+        &self,
+        current_host: &str,
+        current_session: &str,
+        login_at: Option<i64>,
+        own_user: &str,
+        now: i64,
+        wtmp_path: &Path,
+    ) -> Vec<SessionRecord> {
         let Ok(entries) = fs::read_dir(&self.open_dir) else {
             return Vec::new();
         };
         let mut closed_now = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.extension().is_some_and(|e| e == "tsv") {
+            if path.extension().is_none_or(|e| e != "tsv") {
                 continue;
             }
             let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -99,16 +118,18 @@ impl Store {
                 let _ = fs::remove_file(&path);
                 continue;
             };
-            // If Sauron restarted inside the exact same ongoing desktop session,
-            // keep it open so `Watcher` resumes seamlessly without a fake logout!
-            if rec.host == current_host && rec.session == current_session && rec.logout_at.is_none()
-            {
-                continue;
-            }
-
             if rec.logout_at.is_none() {
                 let (end_at, kind) =
                     infer_stale_logout(&rec, current_host, own_user, now, wtmp_path);
+                // Session numbers can repeat after a reboot. A boot/logout
+                // record or a new login after our last heartbeat takes precedence.
+                if rec.host == current_host
+                    && rec.session == current_session
+                    && kind != LogoutKind::Wtmp
+                    && login_at.is_none_or(|login| login <= rec.last_seen_at.saturating_add(10))
+                {
+                    continue;
+                }
                 close_record(&mut rec, end_at, kind);
             }
             if self.archive_closed(&rec).is_ok() {
@@ -151,7 +172,9 @@ impl Store {
             let Some(parsed) = decode_session(line) else {
                 continue;
             };
-            if same_session_identity(&parsed, host, session, login_at) {
+            if parsed.logout_kind != Some(LogoutKind::Wtmp)
+                && same_session_identity(&parsed, host, session, login_at)
+            {
                 let replace = matched
                     .as_ref()
                     .is_none_or(|prev| parsed.last_seen_at >= prev.last_seen_at);

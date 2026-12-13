@@ -56,6 +56,10 @@ fn main() -> ExitCode {
         _ => (),
     }
     match parse_cli_args(args) {
+        Ok(CliAction::PrintHelp) => {
+            println!("{}", sauron::cli::usage_text());
+            ExitCode::SUCCESS
+        }
         Ok(CliAction::PrintVersion) => {
             println!("{}", version_text());
             ExitCode::SUCCESS
@@ -74,11 +78,15 @@ fn run_gui(initial_tab: Tab, foreground: bool) -> ExitCode {
     // (with --settings) while the old one is still closing: wait for
     // it. At login, leave a running copy alone; otherwise show it.
     let restarting = std::env::var_os("SAURON_RESTART").is_some()
-        || std::env::var_os("BEAUCOLD_RESTART").is_some()
-        || initial_tab == Tab::Settings;
+        || std::env::var_os("BEAUCOLD_RESTART").is_some();
     let login = sauron::cli::started_at_login();
     let wait = Duration::from_secs(if restarting { 15 } else { 0 });
-    match sauron::instance::claim(wait, !login) {
+    let claim = if !login && initial_tab == Tab::Settings {
+        sauron::instance::claim_settings(wait)
+    } else {
+        sauron::instance::claim(wait, !login)
+    };
+    match claim {
         Ok(sauron::instance::Start::First) => (),
         Ok(sauron::instance::Start::Running { asked_to_show }) => {
             if asked_to_show {

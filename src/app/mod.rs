@@ -1,5 +1,7 @@
 mod appicon;
+mod attendo;
 mod banner;
+mod desktop_clock;
 mod focus;
 mod focus_graph;
 mod glass;
@@ -313,6 +315,8 @@ pub struct App {
     share: update::share::ShareState,
     /// Session active-time ("Log time") state and calibration notes.
     logtime: update::logtime::LogTimeState,
+    desktop_clock: desktop_clock::State,
+    attendo: attendo::State,
     /// Eyes Comfort overlay handle and 20-20-20 break timer.
     eyes: update::eyes::EyesState,
     /// When the Discord invite link was last copied (for the brief "Copied" label).
@@ -359,7 +363,9 @@ impl App {
         let notice_only = c.beta_intro_revision >= sauron::config::BETA_INTRO_REVISION;
         let show_welcome = !cfg!(test) && (!notice_only || !c.notice_accepted);
         let (win_w, win_h) = c.ui.clamped_window_size();
+        let attendo = attendo::State::new(&p.data_dir, c.desktop_clock.attendo_linked);
         let mut app = Self {
+            attendo,
             update_status: String::new(),
             update_busy: false,
             update_checking: false,
@@ -509,6 +515,7 @@ impl App {
             remove_damaged: None,
             share,
             logtime,
+            desktop_clock: desktop_clock::State::default(),
             eyes,
             discord_copied_at: None,
         };

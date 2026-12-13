@@ -612,6 +612,15 @@ impl App {
                 None,
             ));
         }
+        if fo.tasks_revision == sauron::focus::Revision::Unreadable {
+            return main
+                .push(label(
+                    "Restore a readable UTF-8 Tasks.md to resume editing tasks.",
+                    14,
+                    k.text,
+                ))
+                .into();
+        }
         main = main.push(self.focus_tasks(k));
         // The page heading, as on every page; the one primary button beside it.
         let open = fo

@@ -77,7 +77,7 @@ pub(in crate::app) struct ShareState {
     pub pin_target: Option<PeerInfo>,
     pub pin_input: String,
     pub pin_error: Option<String>,
-    /// Payload tied to the currently open PIN prompt (single send, retry, or batch).
+    /// Fixed payload for retries and batches. Single sends use the live composer.
     pub(super) pending_payload: Option<SendPayload>,
     /// Remaining unpaired peers in a multi-post send.
     pub(super) batch_queue: VecDeque<(PeerInfo, SendPayload)>,

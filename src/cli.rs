@@ -21,6 +21,7 @@ pub enum Tab {
 pub enum CliAction {
     RunGui { initial_tab: Tab },
     PrintVersion,
+    PrintHelp,
 }
 
 /// The name this program answers `--version` with.
@@ -58,11 +59,11 @@ pub fn usage_text() -> &'static str {
     "Usage: sauron [OPTIONS]\n\
      \n\
      Options:\n\
-     \x20 --gui       Launch GUI on Live VNC Monitor tab (default)\n\
-     \x20 --settings  Launch GUI on Alert & Crypto Settings tab\n\
-     \x20 --foreground  Started from a terminal, stay attached to it\n\
-     \x20 --version, -V  Print version information and exit\n\
-     \x20 --help, -h     Print this help information"
+     \x20 --gui           Open Home (default)\n\
+     \x20 --settings      Open Settings\n\
+     \x20 --foreground    Stay attached to the terminal\n\
+     \x20 --version, -V   Print version information and exit\n\
+     \x20 --help, -h      Print this help information"
 }
 
 pub fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, String> {
@@ -79,7 +80,7 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliActi
                 has_version = true;
             }
             "--help" | "-h" => {
-                return Err(usage_text().to_string());
+                return Ok(CliAction::PrintHelp);
             }
             other => {
                 return Err(format!("Unknown argument: '{other}'\n\n{}", usage_text()));
@@ -130,12 +131,12 @@ mod tests {
     }
 
     #[test]
-    fn cli_no_args_defaults_to_monitor() {
+    fn cli_no_args_defaults_to_home() {
         assert_eq!(parse(&[]), gui(Tab::Home));
     }
 
     #[test]
-    fn cli_gui_flag_selects_monitor() {
+    fn cli_gui_flag_selects_home() {
         assert_eq!(parse(&["--gui"]), gui(Tab::Home));
     }
 
@@ -169,7 +170,11 @@ mod tests {
         assert!(parse(&[""]).is_err());
         assert!(parse(&["unexpected-positional"]).is_err());
         assert!(parse(&["--logout"]).is_err());
-        assert!(parse(&["--help"]).is_err());
-        assert!(parse(&["-h"]).is_err());
+    }
+
+    #[test]
+    fn help_is_a_successful_action() {
+        assert_eq!(parse(&["--help"]), Ok(CliAction::PrintHelp));
+        assert_eq!(parse(&["-h"]), Ok(CliAction::PrintHelp));
     }
 }

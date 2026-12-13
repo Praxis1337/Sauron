@@ -11,6 +11,8 @@ const SCAN_EVERY: Duration = Duration::from_millis(500);
 impl App {
     pub fn subscription(&self) -> Subscription<Msg> {
         Subscription::batch([
+            self.clock_subscription(),
+            iced::system::theme_changes().map(Msg::SystemThemeChanged),
             // The keyring was locked when the detailed log tried to open.
             if self.detailed_log.is_none()
                 && !self.log_opening
@@ -51,6 +53,7 @@ impl App {
                     use sauron::instance::Request;
                     match off_runtime("other copies", sauron::instance::wait_for_request).await {
                         Ok(Some(Request::Show)) => Some((Msg::ShowWindow, ())),
+                        Ok(Some(Request::Settings)) => Some((Msg::ShowSettings, ())),
                         Ok(Some(Request::Browser(id, args))) => {
                             Some((Msg::OpenBrowser(id, args), ()))
                         }

@@ -2,7 +2,7 @@
 name = "sauron"
 version = "0.7.0-beta"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.90"
 license = "MIT"
 
 [[bin]]
@@ -17,7 +17,7 @@ new-sidebar = []
 
 [dependencies]
 # GPU rendering (wgpu) on X11, with the tiny-skia software renderer as the fallback.
-iced = { version = "=0.14.0", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "x11", "tokio", "advanced", "canvas", "image-without-codecs"] }
+iced = { version = "=0.14.0", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "x11", "tokio", "advanced", "canvas", "image-without-codecs", "linux-theme-detection"] }
 # Decodes, center-crops, and rounds the top corners of verified release banners.
 # Already pulled in by iced's image feature, so it adds no new crates.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
@@ -53,10 +53,10 @@ serde = "1"
 # Reads the X screen and monitor sizes to recognise screen-capture buffers,
 # and watches for screenshots (RECORD, X-Resource, MIT-SHM).
 # Already used by the windowing library, so it adds no new crates.
-x11rb = { version = "=0.13.2", default-features = false, features = ["randr", "record", "res", "screensaver", "shape", "shm", "xfixes"] }
+x11rb = { version = "=0.13.2", default-features = false, features = ["composite", "randr", "record", "res", "screensaver", "shape", "shm", "xfixes"] }
 # Phone unlock: your phone as a security key (QR code + Bluetooth, the
 # "hybrid" passkey protocol), and its PRF secret to unlock the folder
-# password. Needs Rust 1.88.
+# password.
 libwebauthn = { version = "=0.11.0", default-features = false }
 serde_bytes = "0.11"
 # Encrypts the folder password with the key from the phone.
@@ -68,6 +68,10 @@ qrcode = { version = "0.14", default-features = false }
 spake2 = "=0.4.0"
 socket2 = "=0.6.5"
 rand_core = { version = "=0.6.4", default-features = false, features = ["getrandom"] }
+
+# Desktop Log time uses the same drawing stack as Iced.
+cosmic-text = "0.15"
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
 
 # Release builds drop debugging symbols: a smaller program and download
 # (about 59 MB to 43 MB; 17.6 MB to 15.7 MB compressed).

@@ -1,0 +1,118 @@
+"""Offline Attendo fixtures. Run with python3 -I tests/attendo_profile.py."""
+from datetime import date
+import json
+from pathlib import Path
+import runpy
+import unittest
+
+helper = runpy.run_path(str(Path(__file__).resolve().parents[1] / "src/app/attendo/profile.py"))
+summary, trusted = helper["summary"], helper["trusted"]
+TODAY = date(2026, 12, 13)
+
+
+def page(periods, **extra):
+    data = json.dumps({"todayHoursEstimation": "03:42", "todayHours": None, "periods": periods, **extra})
+    scripts = ("<script>self.__next_f.push(" + json.dumps([1, chunk]) + ");</script>"
+               for chunk in (data[:98], data[98:]))
+    return "".join(scripts) + "<p>Attendance target <b>30h</b> per counted-day period</p>"
+
+
+class ProfileTests(unittest.TestCase):
+    def test_chunked_data_freeze_and_previous(self):
+        current = {"weekStart": "2026-12-09T00:00:00Z", "weekEnd": "2026-12-15", "total": 5.5,
+                   "daily": [{"date": "2026-12-09", "hoursLogged": 5.5, "counted": True},
+                             {"date": "2026-12-10", "hours": 1, "counted": False}]}
+        old = {"weekStart": "2026-12-02", "weekEnd": "2026-12-08", "total": 32, "daily": []}
+        self.assertEqual(summary(page([current, old, dict(current, daily=[])]), TODAY).splitlines()[0],
+                         "2026-12-09 2026-12-15 19800 108000 115200 13320 1 1 19800 0 0 0 0 0 0")
+
+    def test_yesterday_and_previous_days_keep_independent_flags(self):
+        old = {"weekStart": "2026-12-01", "weekEnd": "2026-12-07", "total": 31,
+               "daily": [{"date": "2026-12-06", "hoursLogged": 0, "counted": True,
+                          "isSponsored": True, "meals": ["Breakfast", "Lunch"]}]}
+        current = {"weekStart": "2026-12-08", "weekEnd": "2026-12-16", "total": 4,
+                   "daily": [{"date": "2026-12-12", "hours": 1.5, "counted": False,
+                              "sponsored": False, "canCount": True, "hasEaten": False},
+                             {"date": "2026-12-11", "hours": 4, "counted": True},
+                             {"date": "2026-12-13", "hours": 2, "meals": ["Unpublished"]}]}
+        rows = summary(page([old, current]), TODAY).splitlines()
+        self.assertEqual(rows[0].split()[2:5], ["14400", "108000", "111600"])
+        self.assertEqual(rows[1:], ["2026-12-13", "2026-12-12 5400 0 0 1 No meal",
+                                    "2026-12-11 14400 1 ? ? —",
+                                    "2026-12-06 0 1 1 ? Breakfast · Lunch"])
+        current["daily"][0].update(counted=True, canCount=False)
+        refreshed = summary(page([old, current]), TODAY).splitlines()
+        self.assertEqual(refreshed[0].split()[7], "2")
+        self.assertEqual(refreshed[2], "2026-12-12 5400 1 0 0 No meal")
+
+    def test_meal_logs_without_attendance_do_not_imply_counted(self):
+        period = {"weekStart": "2026-12-08", "weekEnd": "2026-12-14", "total": 0, "daily": []}
+        records = [{"date": "2026-12-12", "mealType": "Lunch", "dish": "Couscous"},
+                   {"date": "2026-12-12", "mealType": "Dinner", "taken": False},
+                   {"date": "2026-12-12", "mealType": "Lunch", "dish": "Couscous"},
+                   {"date": "2026-12-13", "mealType": "Breakfast"},
+                   {"date": "2026-11-28", "mealType": "Lunch"}]
+        self.assertEqual(summary(page([period], mealHistory=records), TODAY).splitlines()[2:],
+                         ["2026-12-12 -1 ? ? ? Couscous"])
+
+    def test_empty_unknown_and_false_are_different(self):
+        period = {"weekStart": "2026-12-08", "weekEnd": "2026-12-14", "total": 0,
+                  "daily": [{"date": "2026-12-12", "hours": None, "counted": False, "meals": []},
+                            {"date": "2026-12-10", "hours": 0, "counted": "false",
+                             "sponsored": "false", "hadMeal": False}]}
+        self.assertEqual(summary(page([period]), TODAY).splitlines()[2:],
+                         ["2026-12-12 -1 0 ? ? —", "2026-12-10 0 ? ? ? No meal"])
+
+    def test_completed_period_rolls_over(self):
+        old = {"weekStart": "2026-12-02", "weekEnd": "2026-12-08", "total": 28,
+               "daily": [{"date": f"2026-12-{day:02}", "hours": 4, "counted": True} for day in range(2, 9)]}
+        self.assertTrue(summary(page([old]), TODAY).startswith("2026-12-09 2026-12-15 0 108000 100800 "))
+
+    def test_missing_data_not_zero(self):
+        for body in ("<title>Sign in</title>", page([]), page([{"weekStart": "bogus"}])):
+            with self.assertRaises(ValueError):
+                summary(body, TODAY)
+
+    def test_automatic_blank_document_only_during_42_login(self):
+        allowed = helper["navigation_allowed"]
+        auth = "https://auth.42.fr/login"
+        self.assertTrue(allowed("about:blank", auth, True, False))
+        self.assertFalse(trusted("about:blank", True))
+        self.assertFalse(allowed("about:blank", auth, False, False))
+        self.assertFalse(allowed("about:blank", auth, True, True))
+        for current in (None, helper["PROFILE"], "http://auth.42.fr", "https://auth.42.fr:444",
+                        "https://auth.42.fr.invalid", "https://user@auth.42.fr"):
+            self.assertFalse(allowed("about:blank", current, True, False), current)
+        for uri in ("about:blank#test", "about:config", "file:///tmp/", "https://unrelated.invalid"):
+            self.assertFalse(allowed(uri, auth, True, False), uri)
+
+    def test_redirect_cancellations_are_distinct_from_network_errors(self):
+        try:
+            import gi
+            try:
+                gi.require_version("WebKit2", "4.1")
+            except ValueError:
+                gi.require_version("WebKit2", "4.0")
+            from gi.repository import GLib, WebKit2
+        except (ImportError, ValueError):
+            self.skipTest("WebKit2GTK unavailable")
+        network, policy = WebKit2.NetworkError, WebKit2.PolicyError
+        for domain, code, expected in (
+            (network, network.CANCELLED, True),
+            (policy, policy.FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE, True),
+            (network, network.FAILED, False),
+            (policy, policy.CANNOT_SHOW_URI, False),
+        ):
+            error = GLib.Error.new_literal(domain.quark(), "test", int(code))
+            self.assertEqual(helper["interrupted"](error, WebKit2), expected)
+
+    def test_login_origins(self):
+        self.assertTrue(trusted(helper["PROFILE"], False))
+        self.assertTrue(trusted("https://auth.42.fr/login", True))
+        self.assertFalse(trusted("https://auth.42.fr/login", False))
+        for url in ("http://attendo.1337.ma", "https://attendo.1337.ma.invalid", "https://bad@attendo.1337.ma", "file:///tmp/", "https://attendo.1337.ma:8888/"):
+            self.assertFalse(trusted(url, True))
+
+
+if __name__ == "__main__":
+    unittest.main()

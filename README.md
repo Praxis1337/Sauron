@@ -7,7 +7,7 @@
     <a href="https://github.com/Praxis-13/Sauron/releases"><img src="https://img.shields.io/github/v/release/Praxis-13/Sauron?include_prereleases&style=flat-square&label=Release" alt="GitHub Release" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/Platform-Linux%20x86__64-informational?style=flat-square" alt="Linux x86_64" />
-    <img src="https://img.shields.io/badge/Rust-1.88%2B-orange.svg?style=flat-square" alt="Rust 1.88+" />
+    <img src="https://img.shields.io/badge/Rust-1.90%2B-orange.svg?style=flat-square" alt="Rust 1.90+" />
     <a href="https://discord.gg/jwWfYKFNkX"><img src="https://img.shields.io/badge/Discord-PRAXIS%20Club-5865F2?style=flat-square&logo=discord&logoColor=white" alt="PRAXIS Club Discord" /></a>
   </p>
 
@@ -113,7 +113,7 @@ When started from a terminal, Sauron automatically detaches into the background 
 Usage: sauron [OPTIONS]
 
 Options:
-  --gui           Launch GUI on the default tab
+  --gui           Launch GUI on Home
   --settings      Launch GUI directly on the Settings tab
   --foreground    Stay attached to the terminal (view stdout/stderr)
   --version, -V   Print version information and exit
@@ -126,7 +126,7 @@ Options:
 
 ### Prerequisites
 
-- **Rust toolchain:** Rust **1.88** or newer
+- **Rust toolchain:** Rust **1.90** or newer
 - **System build dependencies (Debian/Ubuntu):**
   ```bash
   sudo apt-get update

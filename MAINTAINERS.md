@@ -13,7 +13,7 @@ Before pushing a release to `main`:
 1. **Bump the version** in `Cargo.toml` (e.g. `0.6.2-alpha`) and refresh `Cargo.lock` if dependencies changed (`cargo check`).
 2. **Write the changelog** in `release/notes.txt` (see [Writing "What's new"](#2-writing-whats-new-releasenotestxt)).
 3. **Add, update, or remove the banner** at `release/banner.png` (see [Update Popup Banners](#3-update-popup-banners-releasebannerpng)).
-4. **Format & test locally** (Rust 1.88 or newer; CI uses the latest stable, and also needs `libdbus-1-dev` and `libudev-dev` for phone unlock):
+4. **Format and test locally** with Rust 1.90 or newer. CI tests with 1.90 and builds releases with the latest stable toolchain. Phone unlock requires `libdbus-1-dev` and `libudev-dev`.
    ```bash
    cargo fmt --check
    cargo test --locked
@@ -184,7 +184,7 @@ openssl pkey -in sauron-update.pem -pubout -outform DER | tail -c 32 | od -An -v
     cargo test --lib accepts_publish_workflow_output -- --ignored --nocapture
   ```
 - **Note on local builds:** Builds compiled without `SAURON_BUILD` (the build number) and `SAURON_UPDATE_KEY` (the public key) refuse to self-update on purpose, so a published release never overwrites your development build. `SAURON_CHANNEL=dev` marks a dev build and `SAURON_VERSION` overrides the version it reports.
-- **Live tests** (real gocryptfs mounts, a throwaway keyring): see the `#[ignore]` reasons in `tests/m1_vault.rs`. The keyring tests refuse to run in your normal desktop session; run them inside `dbus-run-session` with a fresh `gnome-keyring-daemon --unlock` and `SCREENGUARD_TEST_KEYRING_HOME` set to the same folder as `HOME`.
+- **Live tests** require a real gocryptfs mount or a disposable keyring. See the `#[ignore]` reasons in `tests/integration/m1_vault.rs`. Run the keyring tests inside `dbus-run-session` with a fresh `gnome-keyring-daemon --unlock` and set both `SCREENGUARD_TEST_KEYRING_HOME` and `HOME` to the same temporary folder. To check first-use locking, run `secrets_live_in_saurons_own_keyring_locked_between_uses` on its own before any other test creates the keyring.
 
 ---
 

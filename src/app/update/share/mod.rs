@@ -276,7 +276,8 @@ impl App {
                 self.share.pin_input.clear();
                 self.share.pin_error = None;
                 self.share.pin_target = Some(peer);
-                self.share.pending_payload = Some(payload);
+                // Single sends follow the editable composer until the code is submitted.
+                self.share.pending_payload = None;
                 self.share.banner = None;
             }
             Msg::ShareRetry(id) => {

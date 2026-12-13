@@ -1250,10 +1250,13 @@ fn logtime_view_renders_clean_cards_and_home_summary() {
     let _ = app.update(Msg::Tab(Tab::Home));
     let _ = app.view();
 
-    // Selecting a past day switches the timeline to that day and toggles back to Today.
+    // The first visit owns the modal until setup finishes.
     let _ = app.update(Msg::Tab(Tab::LogTime));
+    assert!(matches!(app.modal, Some(Modal::LogTimeSetup(_))));
+    let _ = app.update(Msg::LogTimeSetupDone);
+    assert!(app.modal.is_none());
     app.logtime.snap.trailing_7_days[1] = (3 * 3600, true);
-    app.logtime.snap.trailing_7_timelines[1] = sauron::logtime::DayTimeline {
+    app.logtime.snap.timelines[1] = sauron::logtime::DayTimeline {
         active_secs: 3 * 3600,
         locked_secs: 20 * 60,
         gross_secs: 3 * 3600 + 20 * 60,
@@ -1275,9 +1278,45 @@ fn logtime_view_renders_clean_cards_and_home_summary() {
     let _ = app.update(Msg::LogTimeSelectDay(Some(1)));
     assert_eq!(app.logtime.selected_days_ago, Some(1));
     let _ = app.view();
-    // Clicking the same day again returns to Today.
+    assert!(matches!(app.modal, Some(Modal::LogTimeDay)));
+    let _ = app.update(Msg::LogTimeTimelineView(TimelineView::FullDay));
+    assert_eq!(app.logtime.timeline_view, Some(TimelineView::FullDay));
+    // Clicking the same day again closes its sheet.
     let _ = app.update(Msg::LogTimeSelectDay(Some(1)));
     assert_eq!(app.logtime.selected_days_ago, None);
+    assert!(app.modal.is_none());
+    for range in [
+        types::LogRange::Previous,
+        types::LogRange::Month,
+        types::LogRange::Week,
+    ] {
+        let _ = app.update(Msg::LogTimeRange(range));
+        assert_eq!(app.logtime.range, range);
+        let _ = app.view();
+    }
+    let _ = app.update(Msg::LogTimeSelectDay(Some(13)));
+    assert_eq!(app.logtime.selected_days_ago, Some(13));
+    let _ = app.update(Msg::Close);
+    let _ = app.update(Msg::LogTimeClock);
+    assert!(matches!(app.modal, Some(Modal::LogTimeClock)));
+    let _ = app.update(Msg::Close);
+    let _ = app.update(Msg::LogTimeHistory {
+        previous: false,
+        index: 0,
+    });
+    let _ = app.update(Msg::LogTimeHistory {
+        previous: true,
+        index: 6,
+    });
+    assert!(matches!(
+        app.modal,
+        Some(Modal::LogTimeHistory {
+            previous: true,
+            index: 6
+        })
+    ));
+    let _ = app.update(Msg::Close);
+    assert!(app.logtime.blur.is_none());
 
     std::fs::remove_dir_all(home).unwrap();
 }
@@ -4612,3 +4651,5 @@ fn palette_rename_closes_trash_view() {
 
     std::fs::remove_dir_all(home).unwrap();
 }
+
+mod regressions;

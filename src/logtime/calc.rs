@@ -188,7 +188,7 @@ pub fn compute_snapshot(
     // 2. Trailing 7 days (0 = today .. 6 = 6 days ago), powering any week_start (Mon..Sun)!
     let today_weekday = today.weekday().num_days_from_monday() as u8;
     let mut trailing_7_days = [(0u64, false); 7];
-    let mut trailing_7_timelines: [DayTimeline; 7] = Default::default();
+    let mut timelines: [DayTimeline; 31] = Default::default();
     let hosts_in_window = |lo: i64, hi: i64| -> Vec<String> {
         let mut hosts = BTreeSet::new();
         for rec in &all {
@@ -200,7 +200,7 @@ pub fn compute_snapshot(
         hosts.into_iter().collect()
     };
     trailing_7_days[0] = (today_secs, today_gross_secs > 0 || current.is_some());
-    trailing_7_timelines[0] = DayTimeline {
+    timelines[0] = DayTimeline {
         active_secs: today_secs,
         locked_secs: today_locked_secs,
         gross_secs: today_gross_secs,
@@ -208,12 +208,16 @@ pub fn compute_snapshot(
         segments: today_segments.clone(),
         hosts: hosts_in_window(today_start, today_end),
     };
-    for ago in 1..7 {
+    // Cover the previous calendar week even on the first day of a month.
+    let span = (today.day() as usize).max(14);
+    for (ago, timeline) in timelines.iter_mut().enumerate().take(span).skip(1) {
         let day = today - Duration::days(ago as i64);
         if let Some((ds, de)) = local_day_bounds(day) {
             let (act, lck, grs, first, segs) = day_timeline_and_totals(&all, ds, de);
-            trailing_7_days[ago] = (act, grs > 0);
-            trailing_7_timelines[ago] = DayTimeline {
+            if let Some(slot) = trailing_7_days.get_mut(ago) {
+                *slot = (act, grs > 0);
+            }
+            *timeline = DayTimeline {
                 active_secs: act,
                 locked_secs: lck,
                 gross_secs: grs,
@@ -248,47 +252,33 @@ pub fn compute_snapshot(
         .unwrap_or(today_secs);
 
     // 4. Recent daily breakdowns (last 7 days with activity, newest first)
-    let mut recent_days = Vec::new();
-    for back in 0..14 {
-        let day = today - Duration::days(back);
-        let Some((ds, de)) = local_day_bounds(day) else {
-            continue;
-        };
-        let cap = if day == today { now_epoch.min(de) } else { de };
-        let (act, lck, grs, _, _) = day_timeline_and_totals(&all, ds, cap);
-        if grs == 0 && day != today {
-            continue;
-        }
-        let mut hosts = BTreeSet::new();
-        for rec in &all {
-            let re = rec.logout_at.unwrap_or(cap).max(rec.login_at);
-            if re > ds && rec.login_at < cap {
-                hosts.insert(rec.host.clone());
-            }
-        }
-        recent_days.push(DayBreakdown {
-            date: day.format("%Y-%m-%d").to_string(),
-            active_secs: act,
-            locked_secs: lck,
-            gross_secs: grs,
-            hosts: hosts.into_iter().collect(),
-        });
-        if recent_days.len() >= 7 {
-            break;
-        }
-    }
+    let recent_days = timelines
+        .iter()
+        .take(14)
+        .enumerate()
+        .filter(|(ago, day)| *ago == 0 || day.gross_secs > 0)
+        .take(7)
+        .map(|(ago, day)| DayBreakdown {
+            date: (today - Duration::days(ago as i64)).to_string(),
+            active_secs: day.active_secs,
+            locked_secs: day.locked_secs,
+            gross_secs: day.gross_secs,
+            hosts: day.hosts.clone(),
+        })
+        .collect();
 
     // 5. Recent chronological events (newest day's events + recent up to 40)
     let recent_events = collect_events(&all, now_epoch.saturating_sub(7 * 86_400), now_epoch);
 
     Snapshot {
+        as_of: now_epoch,
         currently_locked: current.is_some_and(SessionRecord::is_locked),
         current_host: current.map(|c| c.host.clone()).unwrap_or_default(),
         current_session: current.map(|c| c.session.clone()).unwrap_or_default(),
         current_source: current.map(|c| c.source).unwrap_or(Source::Heartbeat),
         today_weekday,
         trailing_7_days,
-        trailing_7_timelines,
+        timelines,
         today_secs,
         today_locked_secs,
         today_gross_secs,

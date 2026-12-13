@@ -20,6 +20,7 @@ use std::{
 
 /// What a second copy sends: show your window.
 const SHOW: &[u8] = b"show\n";
+const SETTINGS: &[u8] = b"settings\n";
 
 /// This copy's lock and socket, kept for the whole run.
 static HELD: OnceLock<(File, UnixListener)> = OnceLock::new();
@@ -65,11 +66,11 @@ fn try_lock(file: &File) -> bool {
 }
 
 /// Ask the running copy to show its window.
-fn ask_to_show(socket: &Path) -> bool {
+fn ask_to_show(socket: &Path, message: &[u8]) -> bool {
     UnixStream::connect(socket)
         .and_then(|mut s| {
             s.set_write_timeout(Some(Duration::from_secs(2)))?;
-            s.write_all(SHOW)
+            s.write_all(message)
         })
         .is_ok()
 }
@@ -83,10 +84,15 @@ fn ask_to_show(socket: &Path) -> bool {
 /// If the lock can't be set up at all, Sauron runs anyway: being able to
 /// run matters more than being the only copy.
 pub fn claim(wait: Duration, show: bool) -> Result<Start, String> {
-    claim_in(&folder()?, wait, show)
+    claim_in(&folder()?, wait, show.then_some(SHOW))
 }
 
-fn claim_in(dir: &Path, wait: Duration, show: bool) -> Result<Start, String> {
+/// Ask an existing instance to open Settings instead of just raising its window.
+pub fn claim_settings(wait: Duration) -> Result<Start, String> {
+    claim_in(&folder()?, wait, Some(SETTINGS))
+}
+
+fn claim_in(dir: &Path, wait: Duration, show: Option<&[u8]>) -> Result<Start, String> {
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -99,7 +105,7 @@ fn claim_in(dir: &Path, wait: Duration, show: bool) -> Result<Start, String> {
     let deadline = Instant::now() + wait;
     while !try_lock(&lock) {
         if Instant::now() >= deadline {
-            let asked_to_show = show && ask_to_show(&socket);
+            let asked_to_show = show.is_some_and(|msg| ask_to_show(&socket, msg));
             return Ok(Start::Running { asked_to_show });
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -119,6 +125,7 @@ fn claim_in(dir: &Path, wait: Duration, show: bool) -> Result<Start, String> {
 pub enum Request {
     /// Show the window.
     Show,
+    Settings,
     /// Open this browser (by id) with these arguments, unlocking its
     /// profile first if it's locked.
     Browser(String, Vec<String>),
@@ -146,6 +153,9 @@ pub fn wait_for_request() -> Option<Request> {
 fn parse_request(text: &str) -> Option<Request> {
     if text.as_bytes() == SHOW {
         return Some(Request::Show);
+    }
+    if text.as_bytes() == SETTINGS {
+        return Some(Request::Settings);
     }
     let line = text.strip_suffix('\n')?;
     let rest = line.strip_prefix("browser\t")?;
@@ -258,7 +268,7 @@ mod tests {
         // A second copy, giving up at once, asks it to show its window.
         let second = std::thread::spawn({
             let dir = dir.clone();
-            move || claim_in(&dir, Duration::ZERO, true)
+            move || claim_in(&dir, Duration::ZERO, Some(SHOW))
         });
         let (mut stream, _) = listener.accept().unwrap();
         let mut message = Vec::new();
@@ -270,9 +280,20 @@ mod tests {
                 asked_to_show: true
             })
         ));
+        let result = claim_in(&dir, Duration::ZERO, Some(SETTINGS));
+        assert!(matches!(
+            result,
+            Ok(Start::Running {
+                asked_to_show: true
+            })
+        ));
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut message = String::new();
+        stream.read_to_string(&mut message).unwrap();
+        assert_eq!(parse_request(&message), Some(Request::Settings));
         // At login it leaves the running copy alone.
         assert!(matches!(
-            claim_in(&dir, Duration::ZERO, false),
+            claim_in(&dir, Duration::ZERO, None),
             Ok(Start::Running {
                 asked_to_show: false
             })
@@ -280,7 +301,7 @@ mod tests {
         // A copy that is closing: the new one waits for it, then takes over.
         let waiting = std::thread::spawn({
             let dir = dir.clone();
-            move || claim_in(&dir, Duration::from_secs(5), true)
+            move || claim_in(&dir, Duration::from_secs(5), Some(SHOW))
         });
         std::thread::sleep(Duration::from_millis(300));
         drop(listener);

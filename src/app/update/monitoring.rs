@@ -322,7 +322,7 @@ impl App {
                     self.last_check = Some(Instant::now());
                 }
                 let focus_cmd = self.focus_tick();
-                return Task::batch([focus_cmd, self.tick_eye_break()]);
+                return Task::batch([focus_cmd, self.tick_eye_break(), self.attendo_tick()]);
             }
             Msg::Network {
                 previous,

@@ -21,6 +21,12 @@ use std::time::{Duration, Instant};
 
 impl App {
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let task = self.update_inner(msg);
+        self.sync_clock();
+        task
+    }
+
+    fn update_inner(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             // While the palette is open, Tab moves through its rows instead
             // of moving keyboard focus behind the panel.
@@ -130,6 +136,12 @@ impl App {
                     "Desktop notification delivery failed. Check the connection feed.".into()
             }
             Msg::NotificationFailed(false) => (),
+            Msg::ShowSettings => {
+                return Task::batch([
+                    self.update(Msg::Tab(Tab::Settings)),
+                    self.update(Msg::ShowWindow),
+                ]);
+            }
             Msg::ShowWindow => {
                 self.focused = true;
                 return super::show_window();
@@ -146,6 +158,7 @@ impl App {
             Msg::Quit => {
                 if !self.update_busy && !self.busy {
                     self.clear_pass_grace();
+                    self.shutdown_clock();
                     self.eyes.overlay.shutdown();
                     self.flush_before_exit();
                     // Plain-text copies of the detailed log don't outlive Sauron.
@@ -583,12 +596,31 @@ impl App {
             | Msg::ShareTogglePeerSelect(..)
             | Msg::ShareClearPeerSelection
             | Msg::ShareSendSelected => return self.handle_share(msg),
+            Msg::Attendo(command) => return self.attendo_command(command),
+            Msg::AttendoResult(result) => self.attendo_result(result),
+            Msg::SystemThemeChanged(mode) => {
+                self.system_theme = match mode {
+                    iced::theme::Mode::Light => ThemeMode::Light,
+                    iced::theme::Mode::Dark => ThemeMode::Dark,
+                    iced::theme::Mode::None => system_theme(),
+                };
+            }
+            Msg::Clock(change) => {
+                return self.clock_event(super::desktop_clock::Event::Change(change))
+            }
+            Msg::ClockTest => return self.clock_event(super::desktop_clock::Event::Test),
+            Msg::ClockEvent(generation, event) => {
+                return self.clock_worker_event(generation, event)
+            }
             Msg::LogTimeUpdated(..)
             | Msg::LogTimeSetWeekStart(..)
             | Msg::LogTimeTimelineView(..)
             | Msg::LogTimeSelectDay(..)
             | Msg::LogTimeHoverBar(..)
-            | Msg::LogTimeHoverCard(..)
+            | Msg::LogTimeRange(..)
+            | Msg::LogTimeClock
+            | Msg::LogTimeHistory { .. }
+            | Msg::LogTimeBlur(..)
             | Msg::LogTimeShowSetup
             | Msg::LogTimeStepNext
             | Msg::LogTimeStepBack

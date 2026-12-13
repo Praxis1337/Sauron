@@ -129,6 +129,7 @@ pub enum Msg {
     Background,
     /// Another launch of Sauron asked this copy to show its window.
     ShowWindow,
+    ShowSettings,
     WindowFocus(bool),
     NotificationFailed(bool),
     RulePort(String),
@@ -408,6 +409,12 @@ pub enum Msg {
     ShareTogglePeerSelect(std::net::IpAddr),
     ShareClearPeerSelection,
     ShareSendSelected,
+    Attendo(super::attendo::Command),
+    AttendoResult(super::attendo::Reply),
+    SystemThemeChanged(iced::theme::Mode),
+    Clock(super::desktop_clock::Change),
+    ClockTest,
+    ClockEvent(u64, super::desktop_clock::Event),
     /// Session active-time ("Log time") snapshot update.
     LogTimeUpdated(
         Box<sauron::logtime::Snapshot>,
@@ -417,12 +424,17 @@ pub enum Msg {
     LogTimeSetWeekStart(u8),
     /// Switch the Today timeline between the session view and the full day.
     LogTimeTimelineView(TimelineView),
-    /// Select a past day in `THIS WEEK` (`Some(1..=6)` = `days_ago`, `None` = Today).
+    /// Inspect a recorded day by its offset from today.
     LogTimeSelectDay(Option<u8>),
     /// The mouse entered (`Some`) or left (`None`) a bar of the week chart.
     LogTimeHoverBar(Option<usize>),
-    /// The mouse entered (`Some`) or left (`None`) one of the three stat cards.
-    LogTimeHoverCard(Option<u8>),
+    LogTimeRange(LogRange),
+    LogTimeClock,
+    LogTimeHistory {
+        previous: bool,
+        index: u8,
+    },
+    LogTimeBlur(Instant, Option<iced::widget::image::Handle>),
     /// Open the Log time how-it-works / setup popup.
     LogTimeShowSetup,
     /// Advance to the next step in the Log time setup popup.
@@ -582,6 +594,14 @@ pub(super) enum FaceCheck {
     Confirm,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LogRange {
+    #[default]
+    Week,
+    Previous,
+    Month,
+}
+
 pub(super) enum Modal {
     FaceSettings,
     ForgetFace,
@@ -636,6 +656,12 @@ pub(super) enum Modal {
     Discord,
     /// First-time Log time setup popup (how it works, limitations, week start).
     LogTimeSetup(LogTimeStep),
+    LogTimeDay,
+    LogTimeClock,
+    LogTimeHistory {
+        previous: bool,
+        index: u8,
+    },
     /// "How it works" explanation for the 20-20-20 rule and non-gamma dimming.
     EyeRuleInfo,
 }

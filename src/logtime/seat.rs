@@ -34,6 +34,8 @@ pub struct LocalSession {
     pub session: String,
     pub tty: String,
     pub login_at: i64,
+    /// False when only the app start time is available.
+    pub login_known: bool,
     pub source: Source,
     pub locked: bool,
     pub intervals: Vec<(i64, Option<i64>)>,
@@ -400,8 +402,9 @@ pub fn poll_local_session(own_uid: u32, own_user: &str, fallback_login: i64) -> 
     let login_at = logind
         .as_ref()
         .and_then(|l| l.login_at)
-        .or_else(|| wtmp_latest_login(Path::new(WTMP_PATH), own_user, now))
-        .unwrap_or(fallback_login);
+        .or_else(|| wtmp_latest_login(Path::new(WTMP_PATH), own_user, now));
+    let login_known = login_at.is_some();
+    let login_at = login_at.unwrap_or(fallback_login);
 
     if let Some(s42) = seat42 {
         let tty = logind
@@ -418,6 +421,7 @@ pub fn poll_local_session(own_uid: u32, own_user: &str, fallback_login: i64) -> 
             },
             tty,
             login_at,
+            login_known,
             source: Source::Campus42Lock,
             locked: s42.locked,
             intervals: s42.intervals,
@@ -431,6 +435,7 @@ pub fn poll_local_session(own_uid: u32, own_user: &str, fallback_login: i64) -> 
             session: li.id,
             tty: li.tty,
             login_at,
+            login_known,
             source: Source::LogindDbus,
             locked,
             intervals: Vec::new(),
@@ -443,6 +448,7 @@ pub fn poll_local_session(own_uid: u32, own_user: &str, fallback_login: i64) -> 
         session: format!("pid{}", std::process::id()),
         tty: ":0".into(),
         login_at,
+        login_known,
         source: Source::Heartbeat,
         locked,
         intervals: Vec::new(),
@@ -471,13 +477,21 @@ pub fn wtmp_latest_login(wtmp_path: &Path, own_user: &str, max_at: i64) -> Optio
     let mut latest = None;
     for rec in bytes.as_chunks::<UTMP_SIZE>().0 {
         let kind = i16::from_le_bytes(rec[0..2].try_into().ok()?);
+        let t = i64::from(i32::from_le_bytes(rec[340..344].try_into().ok()?));
+        if t <= 0 || t > max_at {
+            continue;
+        }
+        // If the current login hasn't been recorded yet, fall back to app
+        // start time rather than reusing a login from the previous boot.
+        if kind == BOOT_TIME {
+            latest = None;
+        }
         if kind != USER_PROCESS {
             continue;
         }
         let user = c_field(&rec[44..76]);
         let host = c_field(&rec[76..332]);
-        let t = i64::from(i32::from_le_bytes(rec[340..344].try_into().ok()?));
-        if user == own_user && (host.starts_with(':') || host.is_empty()) && t > 0 && t <= max_at {
+        if user == own_user && (host.starts_with(':') || host.is_empty()) {
             latest = Some(latest.map_or(t, |prev: i64| prev.max(t)));
         }
     }

@@ -139,9 +139,10 @@ pub fn watch(
             let probe = poll_local_session(own_uid, &own_user, start_epoch);
 
             // 1. Reconcile any unclosed sessions from previous runs or other posts.
-            store.reconcile_stale(
+            let closed = store.reconcile_for_login(
                 &probe.host,
                 &probe.session,
+                probe.login_known.then_some(probe.login_at),
                 &own_user,
                 start_epoch,
                 Path::new(WTMP_PATH),
@@ -151,6 +152,7 @@ pub fn watch(
             //    open or prematurely closed by a manual SIGTERM), otherwise create new.
             let mut current = if let Some(mut resumed) = store
                 .load_resumable(&probe.host, &probe.session)
+                .filter(|rec| !closed.iter().any(|old| old.id == rec.id))
                 .or_else(|| {
                     store.reopen_if_same_session(&probe.host, &probe.session, probe.login_at)
                 }) {

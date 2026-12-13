@@ -2,9 +2,43 @@
 
 > Back to [Documentation Index](README.md)
 
-Log Time tracks how long you are actively logged into campus workstations while cutting out intervals when your screen is locked, displaying **Today**, **This week** (with daily average and `Mon`–`Sun` bars), **This month**, and a segmented **Today** timeline (`In use` vs striped `Locked`), while keeping a clean on-disk `events.log` at `~/.local/share/sauron/logtime/events.log` for calibration with school Intra numbers.
+**Today** and **This week** show active time on your workstations, excluding locked periods. Select the progress ring or **Desktop clock** to change the weekly goal or first day of the week. The summary stays on the current week while you browse.
+
+Use the arrows in **Week** to see the previous week. **Month** shows the current month and its active days. Select **Today**, a bar or a calendar date to open its timeline. Switch between **Session** and **Full day** to see active time and striped lock intervals. Press Escape or the close button to return.
+
+The **Attendo** row flags yesterday if the portal explicitly marked it uncounted. Open the row to connect, refresh, or review sponsored days and meals. Local totals and Attendo totals remain separate.
+
+The session log is stored at `~/.local/share/sauron/logtime/events.log`.
 
 ---
+
+## Desktop clock
+
+On composited X11 desktops, the clock starts in the top bar by default. Existing visibility and placement settings are preserved. Use **Log time → Desktop clock → Show desktop clock** to bring it back. Closing Sauron's main window leaves the timer running. Turning off the widget leaves local tracking enabled.
+
+- The timer shows today’s active time and your weekly progress. Click it for the weekly total, time left, today’s locked minutes and daily chart. Hover over a day for details. Select a recorded day to open its timeline in Sauron. **Open** returns to today.
+- Drag the timer to move it and use the pin to keep it in place. The gear on the timer opens **Settings** directly. Right-click also works. Choose the weekly goal, seconds, idle reminders, animation and top-bar placement here. The top bar is an overlay on the primary display. If there is no suitable reserved panel area, the clock floats instead.
+- With the panel open, use Tab or Shift+Tab to move, Enter or Space to choose, and Escape to close.
+- Go to **Settings → General → Desktop clock** to reset placement or adjust the idle reminder. The timer, panel and reminder follow Sauron’s Light, Dark or Auto appearance. The opening transition blurs the widget’s own contents. Background blur depends on compositor support. The default goal is **30 active hours per week**. Adjust it in half-hour steps. Progress resets on the day you choose under **Log time → Desktop clock → Week starts on**. Earlier daily goal settings are ignored.
+- **Test alert** draws a six-second border. Automatic reminders use X11's time since the last input. The outline appears during the final 15 seconds of the interval you choose, then clears on input or expiry. It lets clicks through and never locks the computer or affects time accounting.
+
+The [clock worker](../src/app/desktop_clock/) uses live Log time snapshots. Between updates it projects the active seconds for display only. It hides during screen lock, a full-screen application, or an Eyes Comfort break, and waits for a fresh sample after midnight or a stale session. All history stays with the existing watcher. On unsupported desktops, Log time remains available in the main window.
+
+### Connect 1337 Attendo
+
+Click the timer, choose **Attendo → Connect Attendo** and sign in with your 42 account on the official portal. The sign-in window closes after Sauron receives a valid report. If you have finished signing in and the window stays open, click **Return to Attendo and check my session**. This button appears after 12 seconds or when the page fails to load. You can also connect from **Settings → General → Desktop clock → 1337 Attendo**. WebKit keeps a separate session for Sauron. The local clock works independently.
+
+**Offline access**. Sauron keeps the latest successful summary in a private file of up to 4 KiB. It includes the totals and up to 14 completed days of attendance and meal details. The clock shows when it was saved and refreshes it after startup. If the portal is unreachable, you can still open **History**. An expired sign-in clears the saved report and prompts you to reconnect.
+
+**Yesterday and meal history**. Select **History** to see the last seven completed days or **Last week** for the previous week using your Log time week start. Select a date to inspect its hours, counted status, sponsorship, and any reported meal names. Attendo’s seven counted days may span more than a calendar week. A missing meal record is unknown. Sauron shows “No meal” only for an explicit negative record. Today’s meals stay pending even if hours are available.
+
+**Counting a day**. When the profile explicitly marks an uncounted day as eligible, **Count in Attendo** opens the official profile. Otherwise **View profile** lets you check directly. Choose the date and confirm on Attendo. Choose **Refresh and close** to fetch the result. Sauron never marks a day counted on its own.
+
+- The Attendo tab shows the period dates, reported total, target, counted days, daily pace, today's hours or estimate, and yesterday’s status. History shows the previous period total. Attendo uses its own period and reported target, with 30 hours as the fallback if the target is missing. Sauron never adds the local timer to the reported total.
+- Use **Refresh** for an immediate update. While linked, Sauron checks again on startup and every ten minutes when unlocked. If the session expires, sign in again. Failed refreshes display a status alongside the last successful reading when available.
+- WebKit manages sign-in data under `~/.local/share/sauron/attendo-webkit/` in a dedicated private directory. Sauron does not import browser profiles or require a pasted token. **Disconnect** clears the local WebKit profile, stops refreshes and removes the saved summary. It does not sign out other browsers.
+- The sign-in window uses system Python 3, PyGObject, GTK 3 and WebKit2GTK 4.0 or 4.1. After sign-in, review or sync, Sauron checks the files in `attendo-webkit/cache/` and clears that cache if they exceed 2 MiB. The threshold excludes persistent sign-in data. The cache can temporarily exceed it during a visit or if cleanup fails.
+- The [profile reader](../src/app/attendo/profile.py) depends on the portal's page format. Run `python3 -I tests/attendo_profile.py` to check offline fixtures without a login.
 
 ## 1. Signal Sources (Campus `42-lock` + Linux Fallbacks)
 
@@ -59,5 +93,5 @@ All storage in `~/.local/share/sauron/logtime/` (`0700`, symlink-safe) preserves
 | [`src/logtime/tests.rs`](../src/logtime/tests.rs) | Unit tests for `seat0.json`, lock subtraction, midnight splits, overlap union, post switches, `wtmp` recovery, custom week starts, and symlink hardening |
 | [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) | `logtime_watch` Iced subscription |
 | [`src/app/update/logtime.rs`](../src/app/update/logtime.rs) | `LogTimeState` and `Msg::LogTime*` handlers (`LogTimeUpdated`, `LogTimeSetWeekStart`) |
-| [`src/app/view/logtime/mod.rs`](../src/app/view/logtime/mod.rs) | Log Time tab UI (3 summary cards, `THIS WEEK` chart with week-start selector & untracked-day indicator, `CleanCanvas` striped `TODAY` timeline) |
+| [`src/app/view/logtime/mod.rs`](../src/app/view/logtime/mod.rs) | Log time summary, week and month charts, session timeline, clock settings and Attendo history |
 | [`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs) | Live Today / This week quick card & mini weekly sparkline on the Home tab |

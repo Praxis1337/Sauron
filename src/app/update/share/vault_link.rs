@@ -40,7 +40,7 @@ impl App {
 
     /// Active destination directory for received Share files.
     pub(in crate::app) fn share_effective_save_dir(&self) -> PathBuf {
-        if self.c.share_encrypt_vault && self.share_vault_enabled() {
+        if self.c.share_encrypt_vault {
             self.share_vault_dir()
         } else {
             self.c
@@ -54,7 +54,11 @@ impl App {
     /// that is currently locked (or not yet mounted).
     pub(in crate::app) fn share_vault_locked(&self) -> bool {
         let dir = self.share_effective_save_dir();
-        if self.c.share_encrypt_vault && self.share_vault_enabled() {
+        if self.c.share_encrypt_vault {
+            // A missing helper must never redirect a protected receive to ordinary storage.
+            if !self.share_vault_enabled() {
+                return true;
+            }
             let Some(mount) = self.vault_mount_for(&dir) else {
                 return true;
             };
@@ -66,20 +70,31 @@ impl App {
         }
     }
 
-    /// True when received Share files are currently saving inside a Vault-managed
-    /// `gocryptfs` folder.
+    /// True when incoming files require a Vault-managed destination.
     pub(in crate::app) fn share_uses_vault(&self) -> bool {
         let dir = self.share_effective_save_dir();
-        (self.c.share_encrypt_vault && self.share_vault_enabled())
-            || self.vault_mount_for(&dir).is_some()
+        self.c.share_encrypt_vault || self.vault_mount_for(&dir).is_some()
     }
 
     pub(in crate::app) fn sync_share_save_dir(&mut self) {
         self.share.save_dir = self.share_effective_save_dir();
     }
 
+    pub(super) fn share_vault_blocked_message(&self) -> &'static str {
+        if self.c.share_encrypt_vault && !self.share_vault_enabled() {
+            "Vault unavailable. Restore Vault access or choose another save location before accepting files."
+        } else {
+            "Unlock your Vault to save incoming encrypted files."
+        }
+    }
+
     /// Unlock only the Vault mount backing the active Share save folder.
     pub(super) fn unlock_share_vault(&mut self) -> Task<Msg> {
+        if self.c.share_encrypt_vault && !self.share_vault_enabled() {
+            self.share.pending_vault_accept = None;
+            self.share.banner = Some((self.share_vault_blocked_message().into(), true));
+            return Task::none();
+        }
         let save_dir = self.share_effective_save_dir();
         if let Some(mount) = self.vault_mount_for(&save_dir) {
             let name = self.folder_display_name(&mount);
@@ -95,9 +110,8 @@ impl App {
                 let chosen = PathBuf::from(path);
                 let inside_vault = self.vault_mount_for(&chosen).is_some();
                 self.c.share_save_dir = Some(chosen);
-                if self.share_vault_enabled() {
-                    self.c.share_encrypt_vault = inside_vault;
-                }
+                self.share.pending_vault_accept = None;
+                self.c.share_encrypt_vault = inside_vault;
                 self.sync_share_save_dir();
                 self.save();
                 self.share.banner = None;
@@ -108,11 +122,12 @@ impl App {
     }
 
     pub(super) fn handle_share_toggle_vault_encrypt(&mut self, on: bool) -> Task<Msg> {
-        if !self.share_vault_enabled() {
+        if on && !self.share_vault_enabled() {
             return Task::none();
         }
         self.flipped = Some(("share_vault_encrypt".into(), Instant::now()));
         if !on {
+            self.share.pending_vault_accept = None;
             self.c.share_encrypt_vault = false;
             // A chosen folder inside the vault would keep files encrypted:
             // off means back to the normal save folder.

@@ -21,6 +21,10 @@ impl App {
         let update = matches!(m, Modal::Update);
         let status = matches!(m, Modal::Status(_) | Modal::Discord | Modal::EyeRuleInfo);
         let log = matches!(m, Modal::DetailedLog | Modal::BrowserSetup(_));
+        let detail = matches!(
+            m,
+            Modal::LogTimeDay | Modal::LogTimeClock | Modal::LogTimeHistory { .. }
+        );
         let task_sheet = matches!(m, Modal::FocusTask(_));
         let phone_sheet = matches!(
             m,
@@ -42,6 +46,11 @@ impl App {
                 Modal::Update => self.update_sheet(k),
                 Modal::Status(area) => self.status_sheet(k, *area),
                 Modal::Discord => self.discord_sheet(k),
+                Modal::LogTimeDay => self.session_sheet(k),
+                Modal::LogTimeClock => self.log_clock_sheet(k),
+                Modal::LogTimeHistory { previous, index } => {
+                    self.history_sheet(k, *previous, *index)
+                }
                 Modal::LogTimeSetup(step) => self.logtime_setup(k, *step),
                 Modal::EyeRuleInfo => self.eye_rule_info_sheet(k),
                 _ => self.form(k, m),
@@ -55,7 +64,7 @@ impl App {
             460
         } else if status {
             440
-        } else if log {
+        } else if log || matches!(m, Modal::LogTimeDay) {
             580
         } else if phone_sheet {
             500
@@ -78,6 +87,31 @@ impl App {
             container(scrollable(body).style(rail(k))).padding(pad),
         ))
         .max_width(width);
+        if detail {
+            // Leave the base visible for the first frame captured by Iced.
+            let t = ease_out((since(self.opened, 0.28) - 0.18) / 0.82);
+            let mut layers = iced::widget::Stack::new()
+                .width(Length::Fill)
+                .height(Length::Fill);
+            if let Some(soft) = &self.logtime.blur {
+                layers = layers.push(
+                    iced::widget::image(soft.clone())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .content_fit(iced::ContentFit::Fill)
+                        .opacity(t),
+                );
+            }
+            if t > 0. {
+                layers = layers.push(
+                    container(panel)
+                        .center(Length::Fill)
+                        .padding(crate::theme::pad(20. + (1. - t) * 32., 20., 20., 20.))
+                        .style(fill(alpha(Color::BLACK, 0.3 * t), 0.)),
+                );
+            }
+            return layers.into();
+        }
         let e = ease_out(since(self.opened, 0.22));
         container(panel)
             .width(Length::Fill)
@@ -1803,6 +1837,9 @@ impl App {
             | Modal::Status(_)
             | Modal::Discord
             | Modal::LogTimeSetup(_)
+            | Modal::LogTimeDay
+            | Modal::LogTimeClock
+            | Modal::LogTimeHistory { .. }
             | Modal::EyeRuleInfo
             | Modal::Threat(..)
             | Modal::Session(_)
