@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     app::{
-        attendo::{Command, Status},
+        attendo::{Command, Hours, Status},
         desktop_clock::Change,
         glass,
         types::LogRange,
@@ -103,7 +103,8 @@ impl canvas::Program<Msg> for GoalRing {
 impl App {
     pub(super) fn log_time(&self, k: Colors) -> El<'_> {
         let snap = &self.logtime.snap;
-        let week = snap.week_for(self.c.week_start);
+        let hours = self.log_hours();
+        let week = hours.week;
         let goal = self.c.desktop_clock.weekly_goal_secs().max(1);
         let fraction = (week.total_secs as f32 / goal as f32).min(1.);
         let small = self.window_size.height < 665.;
@@ -144,6 +145,8 @@ impl App {
         .align_y(Alignment::Center);
         let status = if snap.currently_locked {
             "Screen locked".into()
+        } else if hours.imported[0] {
+            "Synced with Attendo".into()
         } else if let Some(at) = snap.today_first_start {
             format!("Counting since {}", format_clock(at))
         } else {
@@ -152,7 +155,7 @@ impl App {
         let today = button(
             column![
                 strong("TODAY", 11, k.secondary),
-                value(k, snap.today_secs, size),
+                value(k, hours.days[0], size),
                 row![
                     dot(
                         if snap.currently_locked {
@@ -213,7 +216,7 @@ impl App {
         let body = column![
             header,
             pair,
-            self.activity(k, small),
+            self.activity(k, small, &hours),
             self.attendo_row(k, small),
             footer
         ]
@@ -222,7 +225,7 @@ impl App {
         container(body).center(Length::Fill).into()
     }
 
-    fn activity(&self, k: Colors, small: bool) -> El<'_> {
+    fn activity(&self, k: Colors, small: bool, hours: &Hours) -> El<'_> {
         let state = &self.logtime;
         let today = state.calendar_date();
         let month = state.range == LogRange::Month;
@@ -274,9 +277,9 @@ impl App {
         );
         let height = (self.window_size.height - 440.).clamp(108., 196.);
         let chart = if month {
-            self.month_calendar(k, today, height)
+            self.month_calendar(k, today, height, hours)
         } else {
-            self.log_week_bars(k, back, height)
+            self.log_week_bars(k, back, height, hours)
         };
         glass::panel(
             k,
@@ -294,14 +297,13 @@ impl App {
         )
     }
 
-    fn log_week_bars(&self, k: Colors, back: u32, height: f32) -> El<'_> {
+    fn log_week_bars(&self, k: Colors, back: u32, height: f32, hours: &Hours) -> El<'_> {
         let state = &self.logtime;
         let slots: [Option<usize>; 7] = std::array::from_fn(|i| (back as usize).checked_sub(i));
-        let days = &state.snap.timelines;
         let max = slots
             .iter()
             .flatten()
-            .map(|&a| days[a].active_secs)
+            .map(|&a| hours.days[a])
             .max()
             .unwrap_or(0)
             .max(3600);
@@ -315,9 +317,9 @@ impl App {
         for (i, ago) in slots.into_iter().enumerate() {
             let active = ago == Some(0);
             let hovered = state.hover_bar == Some(i);
-            let day = ago.map(|a| &days[a]);
-            let recorded = day.is_some_and(|d| d.gross_secs > 0);
-            let seconds = day.map_or(0, |d| d.active_secs);
+            let recorded =
+                ago.is_some_and(|a| hours.imported[a] || state.snap.timelines[a].gross_secs > 0);
+            let seconds = ago.map_or(0, |a| hours.days[a]);
             let tone = if active {
                 k.accent
             } else if hovered {
@@ -380,22 +382,21 @@ impl App {
         bars.width(Length::Fill).into()
     }
 
-    fn month_calendar(&self, k: Colors, today: NaiveDate, height: f32) -> El<'_> {
-        let snap = &self.logtime.snap;
+    fn month_calendar(&self, k: Colors, today: NaiveDate, height: f32, hours: &Hours) -> El<'_> {
         let first = today.with_day(1).unwrap();
         let lead = offset(first, self.c.week_start);
         let next = (first + Duration::days(32)).with_day(1).unwrap();
         let count = (next - first).num_days() as u32;
         let rows = (lead + count).div_ceil(7);
         let h = ((height - 2. * rows as f32) / (rows + 1) as f32).floor();
-        let active = snap.timelines[..today.day() as usize]
+        let active = hours.days[..today.day() as usize]
             .iter()
-            .filter(|d| d.active_secs > 0)
+            .filter(|&&secs| secs > 0)
             .count();
         let summary = column![
             value(
                 k,
-                snap.month_secs,
+                hours.month,
                 if self.content_width() < 620. { 24 } else { 34 }
             ),
             label(
@@ -425,7 +426,7 @@ impl App {
                     continue;
                 }
                 let ago = today.day().checked_sub(n);
-                let seconds = ago.map_or(0, |a| snap.timelines[a as usize].active_secs);
+                let seconds = ago.map_or(0, |a| hours.days[a as usize]);
                 let intensity = (seconds as f32 / 36000.).min(0.68)
                     * ease_out(since(self.logtime.week_changed_at, 0.4));
                 let bg = mix(k.chip, k.accent, intensity);
@@ -472,7 +473,7 @@ impl App {
                 (k.warning, "Yesterday wasn’t counted")
             }
             (Some(_), Status::Offline | Status::Saved) => (k.tertiary, "Showing saved hours"),
-            (Some(_), Status::Ready) => (k.success, "View history"),
+            (Some(_), Status::Ready) => (k.success, "Synced · View history"),
             (None, Status::Off) if !view.linked => (k.tertiary, "Connect Attendo"),
             _ => (k.warning, "Check connection"),
         };
@@ -770,13 +771,72 @@ impl App {
         let (in_use_secs, locked_secs) = (day.active_secs, day.locked_secs);
         let segments = day.segments.as_slice();
         let hosts = &day.hosts;
+        let hours = self.log_hours();
+        let mut content = column![heading(k, heading_text)].spacing(10);
+        if hours.imported[ago as usize] {
+            let report = self.attendo.view.report.as_deref();
+            let record = report.and_then(|r| r.day(target_date));
+            let note = if let Some(d) = record {
+                [Some(d.status()), d.sponsored.map(|_| d.sponsorship())]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            } else {
+                "Daily total with live tracking".to_string()
+            };
+            content = content.push(
+                row![
+                    icon(Icon::Verified, 17).color(k.accent),
+                    strong(
+                        format!("Attendo · {}", format_hm(hours.days[ago as usize], true)),
+                        14,
+                        k.text
+                    ),
+                    fill_w(),
+                    label(note, 12, k.secondary)
+                ]
+                .align_y(Alignment::Center)
+                .spacing(7),
+            );
+            if let Some(d) = record {
+                if d.counted == Some(false) {
+                    let raw = d
+                        .seconds
+                        .map(|s| format!("{} reported · ", format_hm(s, true)))
+                        .unwrap_or_default();
+                    content = content.push(label(
+                        format!("{raw}Excluded from Log time until counted in Attendo."),
+                        12,
+                        k.secondary,
+                    ));
+                }
+                if let Some(meals) = &d.meals {
+                    content = content.push(label(format!("Meals · {meals}"), 12, k.secondary));
+                }
+                if d.can_review() {
+                    content = content.push(btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::ExternalLink),
+                        "Count in Attendo",
+                        (!self.attendo.view.busy()
+                            && self.attendo.view.command() == Command::Refresh)
+                            .then_some(Msg::Attendo(Command::Profile)),
+                    ));
+                }
+            }
+            if !segments.is_empty() {
+                content = content.push(strong("Local session", 12, k.secondary));
+            }
+        }
         if segments.is_empty() {
-            return column![
-                heading(k, heading_text),
-                label("No session recorded on this day.", 13, k.secondary)
-            ]
-            .spacing(15)
-            .into();
+            let note = if hours.imported[ago as usize] {
+                "Attendo reports daily totals only. No local timeline is available."
+            } else {
+                "No session recorded on this day."
+            };
+            return content.push(label(note, 13, k.secondary)).into();
         }
         let view = self.logtime.timeline_view.unwrap_or(TimelineView::Session);
         let view_from = self.logtime.view_from;
@@ -910,15 +970,12 @@ impl App {
                 .push(label(hosts.join(", "), 11, k.tertiary));
         }
 
-        column![
-            heading(k, heading_text),
-            top,
-            bar_canvas,
-            ticks_row,
-            container(legend).padding(pad(6., 0., 0., 0.))
-        ]
-        .spacing(8)
-        .into()
+        content
+            .push(top)
+            .push(bar_canvas)
+            .push(ticks_row)
+            .push(container(legend).padding(pad(6., 0., 0., 0.)))
+            .into()
     }
 }
 // ---------------------------------------------------------------------------

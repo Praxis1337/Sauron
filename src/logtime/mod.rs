@@ -271,8 +271,17 @@ pub struct Snapshot {
 impl Snapshot {
     /// Compute the 7-day week view starting on `week_start` (`0` = Mon .. `6` = Sun) in O(1).
     pub fn week_for(&self, week_start: u8) -> WeekView {
+        let mut days = self.trailing_7_days;
+        days[0].0 = self.today_secs.max(days[0].0);
+        WeekView::from_days(self.today_weekday, week_start, days)
+    }
+}
+
+impl WeekView {
+    /// Build a calendar week from daily seconds and tracking flags, newest first.
+    pub fn from_days(today_weekday: u8, week_start: u8, days: [(u64, bool); 7]) -> Self {
         let ws = week_start % 7;
-        let today_w = self.today_weekday % 7;
+        let today_w = today_weekday % 7;
         let days_since_start = ((today_w + 7 - ws) % 7) as usize;
 
         let mut slots = [WeekSlot::default(); 7];
@@ -284,7 +293,7 @@ impl Snapshot {
             let weekday = (ws + i as u8) % 7;
             if i < days_since_start {
                 let ago = days_since_start - i;
-                let (secs, tracked) = self.trailing_7_days[ago];
+                let (secs, tracked) = days[ago];
                 let status = if tracked {
                     tracked_days += 1;
                     DayStatus::Counted
@@ -299,8 +308,7 @@ impl Snapshot {
                 };
                 total_secs += secs;
             } else if i == days_since_start {
-                let (tr_secs, tracked) = self.trailing_7_days[0];
-                let secs = self.today_secs.max(tr_secs);
+                let (secs, tracked) = days[0];
                 if tracked || secs > 0 {
                     tracked_days += 1;
                 }
@@ -327,9 +335,7 @@ impl Snapshot {
             has_untracked_past,
         }
     }
-}
 
-impl WeekView {
     /// The dates covered by the selected week, including upcoming days.
     pub fn date_range(&self, today: chrono::NaiveDate) -> String {
         let i = self

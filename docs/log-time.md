@@ -6,7 +6,9 @@
 
 Use the arrows in **Week** to see the previous week. **Month** shows the current month and its active days. Select **Today**, a bar or a calendar date to open its timeline. Switch between **Session** and **Full day** to see active time and striped lock intervals. Press Escape or the close button to return.
 
-The **Attendo** row flags yesterday if the portal explicitly marked it uncounted. Open the row to connect, refresh, or review sponsored days and meals. Local totals and Attendo totals remain separate.
+The **Attendo** row flags yesterday if the portal explicitly marked it uncounted. Open the row to connect, refresh, or review sponsored days and meals. Connecting automatically imports dated hours into Log time, Home and the desktop clock. Week and month charts use your calendar settings. The Attendo tab keeps the portal’s own reporting period.
+
+For completed days, published hours replace local totals for the same date. Explicitly uncounted days contribute zero until a refresh confirms they count. Missing readings fall back to local tracking. For today, Sauron uses the higher of the local total and confirmed Attendo hours plus local activity since that reading. Estimates stay in the Attendo tab. Local session and lock timelines are unchanged. Disconnecting restores local totals.
 
 The session log is stored at `~/.local/share/sauron/logtime/events.log`.
 
@@ -28,13 +30,13 @@ The [clock worker](../src/app/desktop_clock/) uses live Log time snapshots. Betw
 
 Click the timer, choose **Attendo → Connect Attendo** and sign in with your 42 account on the official portal. The sign-in window closes after Sauron receives a valid report. If you have finished signing in and the window stays open, click **Return to Attendo and check my session**. This button appears after 12 seconds or when the page fails to load. You can also connect from **Settings → General → Desktop clock → 1337 Attendo**. WebKit keeps a separate session for Sauron. The local clock works independently.
 
-**Offline access**. Sauron keeps the latest successful summary in a private file of up to 4 KiB. It includes the totals and up to 14 completed days of attendance and meal details. The clock shows when it was saved and refreshes it after startup. If the portal is unreachable, you can still open **History**. An expired sign-in clears the saved report and prompts you to reconnect.
+**Offline access**. Sauron keeps the latest successful summary in a private file of up to 4 KiB. It includes dated hours for the current month and the last 14 completed days, with meal details limited to those 14 days. The clock shows when it was saved and refreshes it after startup. If the portal is unreachable, you can still open **History**. An expired sign-in clears the saved report and prompts you to reconnect.
 
 **Yesterday and meal history**. Select **History** to see the last seven completed days or **Last week** for the previous week using your Log time week start. Select a date to inspect its hours, counted status, sponsorship, and any reported meal names. Attendo’s seven counted days may span more than a calendar week. A missing meal record is unknown. Sauron shows “No meal” only for an explicit negative record. Today’s meals stay pending even if hours are available.
 
 **Counting a day**. When the profile explicitly marks an uncounted day as eligible, **Count in Attendo** opens the official profile. Otherwise **View profile** lets you check directly. Choose the date and confirm on Attendo. Choose **Refresh and close** to fetch the result. Sauron never marks a day counted on its own.
 
-- The Attendo tab shows the period dates, reported total, target, counted days, daily pace, today's hours or estimate, and yesterday’s status. History shows the previous period total. Attendo uses its own period and reported target, with 30 hours as the fallback if the target is missing. Sauron never adds the local timer to the reported total.
+- The Attendo tab shows the period dates, reported total, target, counted days, daily pace, today's hours or estimate, and yesterday’s status. History shows the previous period total. Attendo uses its own period and reported target, with 30 hours as the fallback if the target is missing. This tab shows the portal figures without any local adjustments.
 - Use **Refresh** for an immediate update. While linked, Sauron checks again on startup and every ten minutes when unlocked. If the session expires, sign in again. Failed refreshes display a status alongside the last successful reading when available.
 - WebKit manages sign-in data under `~/.local/share/sauron/attendo-webkit/` in a dedicated private directory. Sauron does not import browser profiles or require a pasted token. **Disconnect** clears the local WebKit profile, stops refreshes and removes the saved summary. It does not sign out other browsers.
 - The sign-in window uses system Python 3, PyGObject, GTK 3 and WebKit2GTK 4.0 or 4.1. After sign-in, review or sync, Sauron checks the files in `attendo-webkit/cache/` and clears that cache if they exceed 2 MiB. The threshold excludes persistent sign-in data. The cache can temporarily exceed it during a visit or if cleanup fails.

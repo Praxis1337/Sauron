@@ -82,7 +82,7 @@ impl App {
     pub(super) fn clock_anchor(&mut self) {
         self.desktop_clock.sample = Sample::new(
             &self.logtime.snap,
-            self.c.week_start,
+            self.log_hours().week,
             Instant::now(),
             chrono::Local::now().timestamp(),
         );

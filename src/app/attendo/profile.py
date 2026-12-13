@@ -72,9 +72,14 @@ def history(stream, rows, today):
             labels = meal_labels(record) or meal_labels({"meals": [record]})
             row.setdefault("labels", []).extend(labels)
     output = [str(today)]
+    recent = today - dt.timedelta(days=14)
+    oldest = min(recent, today.replace(day=1))
     for day, row in sorted(rows.items(), reverse=True):
-        if not today - dt.timedelta(days=14) <= day < today:
+        if not oldest <= day < today:
             continue
+        # The month chart needs only dated hours and the counted flag.
+        if day < recent:
+            row = {key: row[key] for key in ("secs", "counted") if key in row}
         labels = list(dict.fromkeys(meal_labels(row) + row.get("labels", [])))
         ate = flag(row, "hasEaten", "ate", "hadMeal", "hasMeal")
         label = " · ".join(labels) or {True: "Meal recorded", False: "No meal", None: "—"}[ate]
@@ -152,7 +157,7 @@ def summary(page, today):
     estimated = False
     if recorded and recorded[-1] != "null":
         active = seconds(float(recorded[-1]), 24)
-    elif estimates and estimates[-1]:
+    elif active < 0 and estimates and estimates[-1]:
         h, m = map(int, estimates[-1].split(":"))
         active, estimated = seconds(h + m / 60, 24), True
     values = [start, end, total, goal, previous, active, int(estimated), len(counted)]
