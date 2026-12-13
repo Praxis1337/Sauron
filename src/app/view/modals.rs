@@ -1281,7 +1281,7 @@ impl App {
                 let header = row![
                     text_input("Task title", &draft.title)
                         .on_input(|s| Msg::Flow(FocusMsg::TaskTitle(s)))
-                        .size(24)
+                        .size(22)
                         .padding([6, 8])
                         .font(crate::theme::serif_font())
                         .style(inline_input_style),

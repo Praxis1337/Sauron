@@ -398,7 +398,7 @@ impl Surface {
         let c = &d.c;
         debug_assert_eq!((self.w, self.h), (img.width() as i32, img.height() as i32));
         // X11 little-endian ARGB expects BGRA bytes. Upload in strips, then present once.
-        for p in img.data_mut().chunks_exact_mut(4) {
+        for p in img.data_mut().as_chunks_mut::<4>().0 {
             p.swap(0, 2)
         }
         let stride = self.w as usize * 4;

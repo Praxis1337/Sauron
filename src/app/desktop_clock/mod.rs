@@ -45,17 +45,20 @@ fn spawn(generation: &u64) -> mpsc::Receiver<Msg> {
     let result = std::thread::Builder::new()
         .name("desktop-clock".into())
         .spawn(move || {
-            let mut send = |event| tx.try_send(Msg::ClockEvent(generation, event));
+            // Whether the app still takes events (a full or closed channel: no).
+            let mut send = |event| tx.try_send(Msg::ClockEvent(generation, event)).is_ok();
             let mut run = || -> Result<(), Box<dyn std::error::Error>> {
                 let (mut reader, writer) = UnixStream::pair()?;
                 reader.set_nonblocking(true)?;
                 writer.set_nonblocking(true)?;
                 let (frames, mut updates) = watch::channel(Frame::default());
-                send(Event::Ready(Link {
+                if !send(Event::Ready(Link {
                     frames,
                     wake: Arc::new(writer),
-                }))?;
-                x11::run(&mut reader, &mut updates, |event| send(event).is_ok())
+                })) {
+                    return Err("the app stopped listening to the clock".into());
+                }
+                x11::run(&mut reader, &mut updates, &mut send)
             };
             if let Err(err) = run() {
                 let _ = send(Event::Failed(err.to_string()));

@@ -18,6 +18,25 @@ const CONTENT_TYPE: &str = "text/plain";
 pub const NOT_SET_UP: &str = "Set up face unlock in Settings first.";
 pub const NO_PROFILE: &str = "No face is enrolled. Set up face unlock in Settings.";
 pub const NO_LOG_KEY: &str = "The detailed log's key isn't in the keyring.";
+/// More than one different copy of a secret: which one is right can't be
+/// told, so nothing is replaced or rotated because of it.
+pub const DUPLICATE: &str =
+    "The keyring holds two different copies of a Sauron secret. Nothing was changed.";
+
+/// The one secret among the copies found. Identical copies (left by a
+/// write that ran twice) are the same secret; different ones are an error,
+/// never "missing", so the detailed log is never set aside over them.
+fn one_of(copies: Vec<Zeroizing<Vec<u8>>>) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+    let mut copies = copies.into_iter();
+    let Some(first) = copies.next() else {
+        return Ok(None);
+    };
+    if copies.all(|c| *c == *first) {
+        Ok(Some(first))
+    } else {
+        Err(DUPLICATE.into())
+    }
+}
 
 /// What a keyring item holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,13 +302,16 @@ async fn act_in(
         }
         Action::Read => {
             let items = items_in(keyring, vault, kind).await?;
-            if let [item] = items.as_slice() {
-                return Ok(Some(Zeroizing::new(
-                    item.get_secret().await.map_err(unavailable)?,
-                )));
-            }
             if !items.is_empty() {
-                return Err(kind.missing().into());
+                let mut copies = Vec::with_capacity(items.len());
+                for item in &items {
+                    copies.push(Zeroizing::new(
+                        item.get_secret().await.map_err(unavailable)?,
+                    ));
+                }
+                if let Some(secret) = one_of(copies)? {
+                    return Ok(Some(secret));
+                }
             }
             // Saved by an earlier version in the login keyring: move it.
             let Some(old) = old else {
@@ -540,6 +562,8 @@ pub(crate) mod fake {
 
     thread_local! {
         pub static LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The unlock prompt is cancelled: an interactive request stays locked.
+        pub static CANCEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     pub(super) fn run(
@@ -549,7 +573,7 @@ pub(crate) mod fake {
         action: Action<'_>,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
         if LOCKED.get() {
-            if access == Access::Background {
+            if access == Access::Background || CANCEL.get() {
                 return Err(super::LOCKED.into());
             }
             LOCKED.set(false);
@@ -581,6 +605,18 @@ pub(crate) mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identical_copies_are_one_secret_and_different_ones_an_error() {
+        let z = |b: &[u8]| Zeroizing::new(b.to_vec());
+        assert_eq!(one_of(vec![]).unwrap(), None);
+        assert_eq!(*one_of(vec![z(b"k")]).unwrap().unwrap(), b"k".to_vec());
+        assert_eq!(
+            *one_of(vec![z(b"k"), z(b"k")]).unwrap().unwrap(),
+            b"k".to_vec()
+        );
+        assert_eq!(one_of(vec![z(b"k"), z(b"j")]).unwrap_err(), DUPLICATE);
+    }
 
     #[test]
     fn uses_the_same_lookup_attributes_as_the_python_helper() {
