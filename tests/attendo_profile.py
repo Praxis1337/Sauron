@@ -7,6 +7,7 @@ import unittest
 
 helper = runpy.run_path(str(Path(__file__).resolve().parents[1] / "src/app/attendo/profile.py"))
 summary, trusted = helper["summary"], helper["trusted"]
+landed = helper["landed_after_sign_in"]
 TODAY = date(2026, 12, 13)
 
 
@@ -18,6 +19,15 @@ def page(periods, **extra):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_after_sign_in_other_attendo_pages_lead_to_the_profile(self):
+        self.assertTrue(landed("https://attendo.1337.ma/"))
+        self.assertTrue(landed("https://attendo.1337.ma/students/dashboard"))
+        self.assertFalse(landed("https://attendo.1337.ma/students/profile"))
+        self.assertFalse(landed("https://attendo.1337.ma/login?next=/students/profile"))
+        self.assertFalse(landed("https://attendo.1337.ma/api/auth/callback/42"))
+        self.assertFalse(landed("https://auth.42.fr/"))
+        self.assertFalse(landed("http://attendo.1337.ma/"))
+
     def test_chunked_data_freeze_and_previous(self):
         current = {"weekStart": "2026-12-09T00:00:00Z", "weekEnd": "2026-12-15", "total": 5.5,
                    "daily": [{"date": "2026-12-09", "hoursLogged": 5.5, "counted": True},

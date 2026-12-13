@@ -246,6 +246,9 @@ impl View {
             Status::Refreshing => "Checking your Attendo profile…",
             Status::Disconnecting => "Removing the local Attendo session…",
             Status::Ready => "Synced with 1337 Attendo",
+            Status::Login if self.report.is_some() => {
+                "Session expired · Showing saved hours. Sign in again."
+            }
             Status::Login => "Session expired. Sign in again.",
             Status::Format => "Attendance data unavailable on this profile.",
             Status::Offline if self.report.is_some() => "Offline · Showing saved hours",
@@ -398,9 +401,8 @@ fn fetch(root: &Path, command: Command, previous: Option<&Report>) -> Reply {
         _ => "refresh",
     };
     let result = run_helper(&folder, mode, previous);
-    if matches!(result, Err(Status::Login)) {
-        let _ = fs::remove_file(folder.join(SUMMARY));
-    }
+    // An expired session keeps the saved report: the hours stay on screen
+    // until you sign in again. Only Disconnect removes them.
     trim_cache(&folder);
     result
 }
@@ -465,6 +467,10 @@ impl App {
             && !self.logtime.snap.currently_locked
             && self.welcome.is_none()
             && self.attendo.view.status != Status::Login
+            // Each sync starts Python and a hidden web view: only when the
+            // hours show somewhere (Log time, Home, or the desktop clock).
+            && (self.c.desktop_clock.enabled
+                || matches!(self.tab, sauron::cli::Tab::LogTime | sauron::cli::Tab::Home))
             && self
                 .attendo
                 .last_attempt
@@ -520,12 +526,7 @@ impl App {
                 self.attendo.last_attempt = None;
             }
             Err(Status::Off) if v.linked => v.status = Status::Login,
-            Err(error) => {
-                v.status = error;
-                if error == Status::Login {
-                    v.report = None;
-                }
-            }
+            Err(error) => v.status = error,
         }
         if self.c.desktop_clock.attendo_linked != v.linked {
             self.c.desktop_clock.attendo_linked = v.linked;
@@ -726,7 +727,43 @@ mod tests {
         assert_eq!(v.command(), Command::Refresh);
         v.status = Status::Login;
         assert_eq!(v.command(), Command::SignIn);
+        assert_eq!(v.message(), "Session expired. Sign in again.");
         v.status = Status::Refreshing;
         assert!(v.busy());
+    }
+
+    #[test]
+    fn an_expired_session_keeps_the_saved_hours() {
+        use sauron::{
+            cli::Tab,
+            config::{AppPaths, Config},
+        };
+        let home = std::env::temp_dir().join(format!("sauron-expired-{}", std::process::id()));
+        let paths = AppPaths::from_home(home.clone());
+        let folder = paths.data_dir.join("attendo-webkit");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .unwrap();
+        let (mut app, _) = App::new((
+            paths,
+            Config {
+                logtime_setup_seen: true,
+                ..Default::default()
+            },
+            Tab::LogTime,
+        ));
+        let signed_in = accept_summary(&folder, SAMPLE, None);
+        app.attendo_result(signed_in);
+        assert!(app.c.desktop_clock.attendo_linked);
+        // The session runs out: the report stays, on screen and on disk.
+        app.attendo_result(Err(Status::Login));
+        assert!(app.attendo.view.report.is_some());
+        assert!(app.attendo.view.message().contains("Showing saved hours"));
+        assert_eq!(app.attendo.view.command(), Command::SignIn);
+        assert!(State::new(&app.p.data_dir, true).view.report.is_some());
+        drop(app);
+        fs::remove_dir_all(home).unwrap();
     }
 }

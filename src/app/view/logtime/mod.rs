@@ -16,7 +16,7 @@ use crate::{
     },
     icons::{icon, Icon},
     layers::clean_canvas,
-    theme::{alpha, button_paint, fill, mix, pad, rgb, serif_font, ui_font, Btn, Colors},
+    theme::{alpha, button_paint, fill, mix, pad, serif_font, ui_font, Btn, Colors},
 };
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike};
 use iced::{
@@ -123,16 +123,19 @@ impl App {
             ),
             container(strong(
                 format!("{}%", (week.total_secs.min(goal) * 100) / goal),
-                if narrow { 14 } else { 17 },
+                if narrow { 14 } else { 15 },
                 k.text
             ))
             .center(ring)
         ];
+        // The shared page heading, as on every page.
         let header = row![
-            text("Log time.")
-                .size(if small { 32 } else { 40 })
-                .font(serif_font())
-                .color(k.text),
+            super::widgets::page_intro_sized(
+                k,
+                "Log time",
+                "Time your session was in use. Locked time doesn't count.",
+                if small { 32. } else { 40. },
+            ),
             fill_w(),
             btn(
                 k,
@@ -142,7 +145,7 @@ impl App {
                 Some(Msg::LogTimeClock)
             )
         ]
-        .align_y(Alignment::Center);
+        .align_y(Alignment::End);
         let status = if snap.currently_locked {
             "Screen locked".into()
         } else if hours.imported[0] {
@@ -325,11 +328,7 @@ impl App {
             } else if hovered {
                 k.secondary
             } else if recorded {
-                if k.dark {
-                    rgb(0x726e66)
-                } else {
-                    rgb(0xb1aa9f)
-                }
+                k.tertiary
             } else {
                 k.card_edge
             };
@@ -1123,7 +1122,7 @@ impl canvas::Program<Msg> for TimelineProgram {
         let stripe_col = if self.k.dark {
             alpha(Color::WHITE, 0.14)
         } else {
-            rgb(0xd5cfc2)
+            self.k.control_edge
         };
 
         let mut hovered_span: Option<(f32, f32, TimelineSegment)> = None;
@@ -1154,11 +1153,7 @@ impl canvas::Program<Msg> for TimelineProgram {
                 }
                 SegmentKind::Locked => {
                     let bg = if is_hov {
-                        if self.k.dark {
-                            rgb(0x4a4742)
-                        } else {
-                            rgb(0xded8ca)
-                        }
+                        self.k.control_edge
                     } else {
                         locked_bg
                     };
@@ -1166,7 +1161,7 @@ impl canvas::Program<Msg> for TimelineProgram {
                         if self.k.dark {
                             alpha(Color::WHITE, 0.28)
                         } else {
-                            rgb(0xbcb5a6)
+                            alpha(self.k.tertiary, 0.55)
                         }
                     } else {
                         stripe_col
@@ -1309,7 +1304,7 @@ impl canvas::Program<Msg> for StripedSwatch {
         let stripe = if self.k.dark {
             alpha(Color::WHITE, 0.18)
         } else {
-            rgb(0xcfc8b9)
+            self.k.control_edge
         };
         frame.fill(
             &CanvasPath::rounded_rectangle(Point::ORIGIN, Size::new(w, h), 6.0.into()),

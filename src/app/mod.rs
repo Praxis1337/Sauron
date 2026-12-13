@@ -94,6 +94,9 @@ pub struct App {
     log_opening: bool,
     /// Resume a legacy profile migration after the login keyring opens.
     profile_deferred: bool,
+    /// At start the detailed log waits for the face-profile check (one
+    /// keyring job at a time); this marks that wait, and only it.
+    log_waits_for_profile: bool,
     /// What Settings says about the detailed log.
     log_status: String,
     /// The detailed log, read back for the viewer.
@@ -426,6 +429,7 @@ impl App {
             // The first attempt follows the legacy profile check.
             log_opening: true,
             profile_deferred: false,
+            log_waits_for_profile: true,
             log_status: "Opening…".into(),
             log_report: None,
             log_unread: 0,

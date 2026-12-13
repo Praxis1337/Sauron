@@ -7,7 +7,6 @@ import os
 import re
 import sys
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
 
 PROFILE = "https://attendo.1337.ma/students/profile"
 
@@ -186,6 +185,18 @@ def navigation_allowed(uri, current, interactive, user_gesture):
     return trusted(uri, interactive)
 
 
+def landed_after_sign_in(uri):
+    """An Attendo page that isn't the profile or a sign-in step."""
+    try:
+        url = urlsplit(uri or "")
+    except ValueError:
+        return False
+    path = url.path.lower()
+    return (url.scheme == "https" and url.hostname == "attendo.1337.ma"
+            and not path.rstrip("/").endswith("/students/profile")
+            and not any(word in path for word in ("login", "signin", "sign-in", "auth", "callback", "oauth")))
+
+
 def interrupted(error, webkit):
     return (error.matches(webkit.NetworkError.quark(), webkit.NetworkError.CANCELLED)
             or error.matches(webkit.PolicyError.quark(),
@@ -280,12 +291,14 @@ def login(folder, mode):
             raw = resource.get_data_finish(task)
             if len(raw) > 4 * 1024 * 1024:
                 return done("format")
-            today = dt.datetime.now(ZoneInfo("Africa/Casablanca")).date()
+            # The computer's own date, as Sauron uses for Log time.
+            today = dt.date.today()
             return done(summary(bytes(raw).decode("utf-8"), today))
         except Exception:
             return done("format")
 
     load_failed = False
+    visits = [0]
 
     def loaded(_, event):
         nonlocal load_failed
@@ -301,10 +314,16 @@ def login(folder, mode):
         origin.set_text("https://" + urlsplit(uri).hostname)
         if event == WebKit2.LoadEvent.FINISHED and not reviewing:
             resource = view.get_main_resource()
-            if uri.split("?")[0].split("#")[0].rstrip("/") == PROFILE and resource and trusted(resource.get_uri(), False):
+            path = uri.split("?")[0].split("#")[0].rstrip("/")
+            if path == PROFILE and resource and trusted(resource.get_uri(), False):
                 resource.get_data(None, read)
             elif not interactive:
                 done("login")
+            elif landed_after_sign_in(uri) and visits[0] < 3:
+                # Signed in, but the portal opened another page (its home or
+                # dashboard): go to the profile, where the hours are.
+                visits[0] += 1
+                view.load_uri(PROFILE)
 
     def check_route(*_):
         # A client-side transition may change the URL without requesting a new

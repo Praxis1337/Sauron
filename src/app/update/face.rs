@@ -64,8 +64,12 @@ impl App {
                         self.log("face_profile_secured", &note);
                     }
                 }
-                // One keyring job at a time: the detailed log's key next.
-                self.log_opening = false;
+                // One keyring job at a time: the detailed log's key next. Only
+                // the start-up wait is lifted here; an open already running
+                // (an unlock you asked for) is left alone.
+                if std::mem::take(&mut self.log_waits_for_profile) {
+                    self.log_opening = false;
+                }
                 return self.open_log(keyring::Access::Background);
             }
             Msg::ModelsReady(result) => {
