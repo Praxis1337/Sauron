@@ -1,7 +1,7 @@
 use super::{
     calc::{active_secs_in_window, compute_snapshot, session_totals},
     format_hm,
-    seat::{parse_seat42_json, seat42_matches_session},
+    seat::{parse_seat42_json, seat42_matches_session, wtmp_latest_login},
     store::{decode_session, encode_session, Store},
     watcher::sync_locks,
     DayStatus, LogoutKind, SegmentKind, SessionRecord, Source,
@@ -277,6 +277,52 @@ fn same_host_crash_recovers_exact_logout_from_wtmp() {
     assert_eq!(closed[0].logout_at, Some(12_345));
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_reused_session_number_does_not_bridge_a_reboot() {
+    let tmp = temp_dir("recycled-id");
+    let store = Store::open(&tmp).unwrap();
+    let wtmp = tmp.join("wtmp");
+    let mut boot = [0u8; 384];
+    boot[..2].copy_from_slice(&2i16.to_le_bytes());
+    boot[340..344].copy_from_slice(&12_345i32.to_le_bytes());
+    let mut login = [0u8; 384];
+    login[..2].copy_from_slice(&7i16.to_le_bytes());
+    login[44..48].copy_from_slice(b"user");
+    login[340..344].copy_from_slice(&10_000i32.to_le_bytes());
+    fs::write(&wtmp, [login, boot].concat()).unwrap();
+    assert_eq!(wtmp_latest_login(&wtmp, "user", 12_000), Some(10_000));
+    assert_eq!(wtmp_latest_login(&wtmp, "user", 15_000), None);
+    let old = SessionRecord {
+        id: "host-c1-10000".into(),
+        host: "host".into(),
+        session: "c1".into(),
+        tty: "tty7".into(),
+        source: Source::LogindDbus,
+        login_at: 10_000,
+        last_seen_at: 12_320,
+        logout_at: None,
+        logout_kind: None,
+        locks: vec![],
+    };
+    store.save_open(&old).unwrap();
+    let closed = store.reconcile_stale("host", "c1", "user", 15_000, &wtmp);
+    assert_eq!(closed[0].logout_at, Some(12_345));
+    assert!(store.load_resumable("host", "c1").is_none());
+    assert!(store.reopen_if_same_session("host", "c1", 14_900).is_none());
+    assert!(store.reopen_if_same_session("host", "c1", 10_000).is_none());
+
+    // With no wtmp, an independently known new login is sufficient.
+    fs::remove_file(&wtmp).unwrap();
+    store.save_open(&old).unwrap();
+    assert!(store
+        .reconcile_for_login("host", "c1", Some(10_001), "user", 15_000, &wtmp)
+        .is_empty());
+    let closed = store.reconcile_for_login("host", "c1", Some(14_900), "user", 15_000, &wtmp);
+    assert_eq!(closed[0].logout_at, Some(old.last_seen_at));
+    assert!(store.load_resumable("host", "c1").is_none());
+    fs::remove_dir_all(tmp).unwrap();
 }
 
 #[test]
@@ -582,4 +628,37 @@ fn compute_snapshot_deduplicates_stale_row_so_locks_are_not_masked() {
     let snap = compute_snapshot(&[stale, latest], None, at(12, 5), PathBuf::new(), None);
     assert_eq!(snap.today_locked_secs, 30 * 60);
     assert_eq!(snap.today_secs, 90 * 60);
+}
+
+#[test]
+fn calendar_and_previous_week_keep_older_sessions_across_new_year() {
+    let at = |y, m, d| {
+        Local
+            .with_ymd_and_hms(y, m, d, 9, 0, 0)
+            .earliest()
+            .unwrap()
+            .timestamp()
+    };
+    let day = |start: i64| SessionRecord {
+        id: format!("post-{start}"),
+        host: "post".into(),
+        session: start.to_string(),
+        tty: "tty1".into(),
+        source: Source::Heartbeat,
+        login_at: start,
+        last_seen_at: start + 7200,
+        logout_at: Some(start + 7200),
+        logout_kind: Some(LogoutKind::Graceful),
+        locks: vec![(start + 900, Some(start + 1800))],
+    };
+    let records = [day(at(2026, 12, 1)), day(at(2026, 12, 19))];
+    let end = compute_snapshot(&records, None, at(2026, 12, 31), PathBuf::new(), None);
+    assert_eq!(end.timelines[30].active_secs, 6300);
+    assert_eq!(end.timelines[30].locked_secs, 900);
+    assert_eq!(end.month_secs, 12600);
+    assert_eq!(end.week_secs, 0);
+    let start = compute_snapshot(&records, None, at(2027, 1, 1), PathBuf::new(), None);
+    assert_eq!(start.timelines[13].segments.len(), 3);
+    assert_eq!(start.timelines[13].active_secs, 6300);
+    assert_eq!(start.month_secs, 0);
 }

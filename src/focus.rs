@@ -280,14 +280,20 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
         let (rest, date, time) = split_markers(rest);
         let spent = parse_time(time);
         let date = date.trim().to_string();
-        let mut list = None;
-        let mut words = Vec::new();
-        for w in rest.split_whitespace() {
-            match w.strip_prefix('#').and_then(normalize_tag) {
-                Some(tag) if list.is_none() => list = Some(tag),
-                _ => words.push(w),
-            }
-        }
+        // A lone hashtag is a valid title. When the title itself is a
+        // hashtag, the following hashtag is the list written by the editor.
+        let mut words: Vec<_> = rest.split_whitespace().collect();
+        let list = if words.len() > 1 {
+            let tag = |word: &str| word.strip_prefix('#').and_then(normalize_tag);
+            let idx = if words.len() == 2 && tag(words[1]).is_some() {
+                Some(1)
+            } else {
+                words.iter().position(|w| tag(w).is_some())
+            };
+            idx.and_then(|i| tag(words.remove(i)))
+        } else {
+            None
+        };
         let title = words.join(" ");
         if title.is_empty() {
             continue;
@@ -428,6 +434,46 @@ pub fn toggle_checkbox_line(text: &str, line_idx: usize) -> Option<String> {
     None
 }
 
+/// Contents seen at load or after our last successful write. An unreadable
+/// file must never be treated as a new one, even after a failed reload.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Revision {
+    #[default]
+    Missing,
+    Unreadable,
+    Saved([u8; 32]),
+}
+
+impl Revision {
+    pub fn of(text: &str) -> Self {
+        use sha2::{Digest, Sha256};
+        Self::Saved(Sha256::digest(text.as_bytes()).into())
+    }
+
+    /// Check the original contents before replacing a Markdown file. Comparing
+    /// bytes also catches two edits within one filesystem timestamp.
+    pub fn save(&mut self, dir: &Path, file: &str, text: &str) -> io::Result<Option<SystemTime>> {
+        let on_disk = match fs::read_to_string(dir.join(file)) {
+            Ok(s) => Self::of(&s),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::Missing,
+            Err(e) => return Err(e),
+        };
+        let next = Self::of(text);
+        if on_disk != *self && on_disk != next {
+            return Err(io::Error::other(
+                "file changed elsewhere. Keep a copy of your edits before reloading.",
+            ));
+        }
+        let stamp = if on_disk == next {
+            modified(dir, file)
+        } else {
+            write(dir, file, text)?
+        };
+        *self = next;
+        Ok(stamp)
+    }
+}
+
 /// One note: a `.md` file in the Focus folder, or in a folder inside it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Note {
@@ -438,6 +484,7 @@ pub struct Note {
     pub folder: String,
     pub text: String,
     pub modified: Option<SystemTime>,
+    pub revision: Revision,
     /// Set when the file couldn't be read as UTF-8; kept listed so links
     /// won't create a new note over it, and refused by the editor and saver.
     pub read_only: bool,
@@ -769,6 +816,11 @@ fn load_into(dir: &Path, folder: &str, depth: usize, notes: &mut Vec<Note>) -> i
             Err(_) => (String::new(), true),
         };
         notes.push(Note {
+            revision: if read_only {
+                Revision::Unreadable
+            } else {
+                Revision::of(&text)
+            },
             name: name.to_string(),
             folder: folder.to_string(),
             text,

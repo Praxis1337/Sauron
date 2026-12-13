@@ -226,11 +226,7 @@ impl App {
                     }
                     self.sync_share_save_dir();
                     if self.share_vault_locked() {
-                        self.share.banner = Some((
-                            "Vault is locked — unlock your Vault to save incoming encrypted files."
-                                .into(),
-                            true,
-                        ));
+                        self.share.banner = Some((self.share_vault_blocked_message().into(), true));
                     } else if total_bytes <= MAX_AUTO_ACCEPT_BYTES
                         && file_count <= MAX_AUTO_ACCEPT_FILES
                         && within_session
@@ -355,16 +351,22 @@ impl App {
                         let peer_ip = retry_spec.as_ref().map(|(p, _)| p.ip);
                         let was_verified = peer_ip
                             .is_some_and(|ip| self.share.verified_pins.remove(&ip).is_some());
-                        if let Some((_, payload)) = retry_spec.clone() {
+                        // Only offer an inline retry when its contents can be shown
+                        // in the composer. Leave any newer draft or active batch alone.
+                        if self.share.pin_target.is_some()
+                            || !self.share.staged.is_empty()
+                            || !self.share.text_input.is_empty()
+                        {
+                            self.share.banner = Some((error, true));
+                            return Task::none();
+                        }
+                        if let Some((_, payload)) = retry_spec {
                             match payload {
-                                SendPayload::Files(paths) if self.share.staged.is_empty() => {
-                                    self.share.add_paths(paths);
-                                }
-                                SendPayload::Text(text) if self.share.text_input.is_empty() => {
+                                SendPayload::Files(paths) => self.share.add_paths(paths),
+                                SendPayload::Text(text) => {
                                     self.share.text_mode = true;
                                     self.share.text_input = text;
                                 }
-                                _ => (),
                             }
                         }
                         if let Some(peer) = self
@@ -382,7 +384,7 @@ impl App {
                                 error.clone()
                             };
                             self.share.pin_target = Some(peer);
-                            self.share.pending_payload = retry_spec.map(|(_, p)| p);
+                            self.share.pending_payload = None;
                             self.share.pin_input.clear();
                             self.share.pin_error = Some(prompt_msg);
                         }

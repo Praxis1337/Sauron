@@ -264,7 +264,32 @@ impl App {
         if let Err(e) = files::ensure_vault(&dir) {
             f.error = format!("Couldn't set up {}: {e}", dir.display());
         }
-        let text = std::fs::read_to_string(dir.join(files::TASKS_FILE)).unwrap_or_default();
+        self.load_tasks();
+        self.load_notes();
+    }
+
+    fn load_tasks(&mut self) {
+        let f = &mut self.focus;
+        let dir = &f.dir;
+        f.tasks_seen = files::modified(dir, files::TASKS_FILE);
+        let text = match std::fs::read_to_string(dir.join(files::TASKS_FILE)) {
+            Ok(text) => {
+                f.tasks_revision = files::Revision::of(&text);
+                text
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                f.tasks_revision = files::Revision::Missing;
+                String::new()
+            }
+            Err(e) => {
+                f.tasks_revision = files::Revision::Unreadable;
+                f.error = format!("Couldn't read Tasks.md: {e}. Task editing is paused.");
+                return;
+            }
+        };
+        if f.error.starts_with("Couldn't read Tasks.md:") {
+            f.error.clear();
+        }
         let doc = files::parse_tasks_doc(&text);
         f.tasks = doc.tasks;
         f.custom_lists = doc.lists;
@@ -275,10 +300,17 @@ impl App {
             f.tasks.push(welcome_task());
         }
         f.next_id = f.tasks.len() as u64;
-        f.tasks_seen = files::modified(&dir, files::TASKS_FILE);
-        f.disk_folders = files::load_folders(&dir);
-        f.trash = files::list_trash(&dir);
-        match files::load_notes(&dir) {
+        if f.attached.is_some_and(|id| f.task(id).is_none()) {
+            f.attached = None;
+        }
+    }
+
+    fn load_notes(&mut self) {
+        let f = &mut self.focus;
+        let dir = &f.dir;
+        f.disk_folders = files::load_folders(dir);
+        f.trash = files::list_trash(dir);
+        match files::load_notes(dir) {
             Ok(notes) => f.notes = notes,
             Err(e) => {
                 f.error = format!("Couldn't read {}: {e}", dir.display());
@@ -289,21 +321,25 @@ impl App {
         f.graph_hover = None;
         f.graph_hover_prev = None;
         f.open_note(f.note);
-        if f.attached.is_some_and(|id| f.task(id).is_none()) {
-            f.attached = None;
-        }
     }
 
     fn focus_save_tasks(&mut self) {
         let f = &mut self.focus;
-        f.tasks_dirty = None;
+        if f.tasks_revision == files::Revision::Unreadable {
+            return;
+        }
         let doc = TasksDoc {
             tasks: f.tasks.clone(),
             lists: f.custom_lists.clone(),
             archive: f.archive.clone(),
         };
-        match files::write(&f.dir, files::TASKS_FILE, &files::format_tasks_doc(&doc)) {
+        match f
+            .tasks_revision
+            .save(&f.dir, files::TASKS_FILE, &files::format_tasks_doc(&doc))
+        {
             Ok(m) => {
+                f.tasks_dirty = None;
+                f.unsaved_time.clear();
                 f.tasks_seen = m;
                 f.saved_at = Some(Instant::now());
             }
@@ -311,9 +347,8 @@ impl App {
         }
     }
 
-    fn focus_save_notes(&mut self) {
+    fn focus_save_notes(&mut self) -> bool {
         let f = &mut self.focus;
-        f.notes_dirty = None;
         let mut err: Option<String> = None;
         for n in f.notes.iter_mut() {
             if n.read_only {
@@ -322,15 +357,13 @@ impl App {
                 }
                 continue;
             }
-            let on_disk = std::fs::read_to_string(f.dir.join(n.file())).ok();
-            if on_disk.as_deref() == Some(n.text.as_str()) {
+            // An untouched note may have been edited or deleted externally.
+            if n.revision == files::Revision::of(&n.text)
+                || (n.revision == files::Revision::Missing && n.text.is_empty())
+            {
                 continue;
             }
-            // A new note with nothing in it yet needn't be a file.
-            if on_disk.is_none() && n.text.is_empty() {
-                continue;
-            }
-            match files::write(&f.dir, &n.file(), &n.text) {
+            match n.revision.save(&f.dir, &n.file(), &n.text) {
                 Ok(m) => {
                     n.modified = m;
                     record_disk_folder(&mut f.disk_folders, &n.folder);
@@ -339,8 +372,16 @@ impl App {
             }
         }
         match err {
-            Some(msg) => f.error = msg,
-            None => f.saved_at = Some(Instant::now()),
+            Some(msg) => {
+                f.error = msg;
+                f.notes_dirty = Some(Instant::now());
+                false
+            }
+            None => {
+                f.notes_dirty = None;
+                f.saved_at = Some(Instant::now());
+                true
+            }
         }
     }
 
@@ -351,7 +392,7 @@ impl App {
             return;
         }
         self.flush_pending_subtask();
-        if self.focus.tasks_dirty.is_some() {
+        if self.focus.tasks_dirty.is_some() || !self.focus.unsaved_time.is_empty() {
             self.focus_save_tasks();
         }
         if self.focus.notes_dirty.is_some() {
@@ -419,9 +460,12 @@ impl App {
                 if let Some(id) = f.attached {
                     if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
                         let before = t.spent / 60;
-                        t.spent += worked.round() as u64;
+                        let seconds = worked.round() as u64;
+                        t.spent += seconds;
+                        *f.unsaved_time.entry(id).or_default() += seconds;
                         // Save the time spent once a minute, not every second.
-                        if t.spent / 60 != before {
+                        if t.spent / 60 != before && f.tasks_revision != files::Revision::Unreadable
+                        {
                             f.tasks_dirty.get_or_insert(now);
                         }
                     }
@@ -457,51 +501,22 @@ impl App {
             && f.renaming_folder.is_none()
             && f.note_drag.is_none()
         {
-            let tasks_changed = files::modified(&f.dir, files::TASKS_FILE) != f.tasks_seen;
+            // Fixing file permissions need not change the modification time.
+            let tasks_changed = f.tasks_revision == files::Revision::Unreadable
+                || files::modified(&f.dir, files::TASKS_FILE) != f.tasks_seen;
             let notes_changed =
                 f.notes.iter().any(|n| {
                     n.modified.is_some() && files::modified(&f.dir, &n.file()) != n.modified
                 }) || files::count_md(&f.dir)
                     != f.notes.iter().filter(|n| n.modified.is_some()).count()
                         + usize::from(f.tasks_seen.is_some());
-            if tasks_changed || notes_changed {
-                // Keep what's open, by where it is.
-                let open = f.notes.get(f.note).map(Note::path);
-                let mut ids: Vec<(String, u64)> =
-                    f.tasks.iter().map(|t| (t.title.clone(), t.id)).collect();
-                let attached = f.attached_task().map(|t| t.title.clone());
-                let editing = f
-                    .task_editor
-                    .as_ref()
-                    .and_then(|d| f.task(d.id))
-                    .map(|t| t.title.clone());
-                self.focus_load();
+            if tasks_changed {
+                self.reload_tasks_preserving_selection();
+            }
+            if notes_changed {
+                let open = self.focus.notes.get(self.focus.note).map(Note::path);
+                self.load_notes();
                 let f = &mut self.focus;
-                // Same titles keep their ids (and the timer stays attached).
-                let mut next = f
-                    .next_id
-                    .max(ids.iter().map(|(_, i)| i + 1).max().unwrap_or(0));
-                // Each old id goes to one task only: two tasks with the same
-                // title must not end up sharing one.
-                for t in f.tasks.iter_mut() {
-                    match ids.iter().position(|(title, _)| *title == t.title) {
-                        Some(i) => t.id = ids.remove(i).1,
-                        None => {
-                            t.id = next;
-                            next += 1;
-                        }
-                    }
-                }
-                f.next_id = next;
-                f.attached =
-                    attached.and_then(|a| f.tasks.iter().find(|t| t.title == a).map(|t| t.id));
-                if let Some(title) = editing {
-                    f.task_editor = f
-                        .tasks
-                        .iter()
-                        .find(|t| t.title == title)
-                        .map(TaskDraft::from_task);
-                }
                 if let Some(i) = open.and_then(|n| f.notes.iter().position(|x| x.path() == n)) {
                     f.note = i;
                     f.editor = text_editor::Content::with_text(&f.notes[i].text);
@@ -510,6 +525,7 @@ impl App {
             } else {
                 // Empty folders added or removed outside Sauron still refresh
                 // without disturbing open edits.
+                let f = &self.focus;
                 let mut disk_now = files::load_folders(&f.dir);
                 disk_now.sort();
                 let mut disk_prev = f.disk_folders.clone();
@@ -520,6 +536,40 @@ impl App {
             }
         }
         alert_cmd
+    }
+
+    /// Markdown rows have no permanent ids. Match each old row once, including
+    /// the list, and restore the timer and editor by id instead of by title.
+    fn reload_tasks_preserving_selection(&mut self) {
+        let f = &self.focus;
+        let mut old = f.tasks.clone();
+        let mut next = f.next_id;
+        let attached = f.attached;
+        let editing = f.task_editor.as_ref().map(|d| d.id);
+        self.load_tasks();
+        let f = &mut self.focus;
+        if f.tasks_revision == files::Revision::Unreadable {
+            return;
+        }
+        for t in &mut f.tasks {
+            let same = |prev: &Task| prev.title == t.title && prev.list == t.list;
+            let matched = old
+                .iter()
+                .position(|p| same(p) && p.section == t.section)
+                .or_else(|| old.iter().position(same));
+            if let Some(i) = matched {
+                t.id = old.remove(i).id;
+                t.spent += f.unsaved_time.get(&t.id).copied().unwrap_or(0);
+            } else {
+                t.id = next;
+                next += 1;
+            }
+        }
+        f.unsaved_time
+            .retain(|id, _| f.tasks.iter().any(|t| t.id == *id));
+        f.next_id = next;
+        f.attached = attached.filter(|&id| f.task(id).is_some_and(|t| t.section != Section::Done));
+        f.task_editor = editing.and_then(|id| f.task(id).map(TaskDraft::from_task));
     }
 
     /// Whether Focus moves on screen (a slide, or the timer running while
@@ -602,6 +652,17 @@ impl App {
             self.focus_load();
         }
         match msg {
+            // The palette and Home can send these even when the board is hidden.
+            FocusMsg::AddTask
+            | FocusMsg::CreateTask(_)
+            | FocusMsg::Tick(_)
+            | FocusMsg::StepToggle(..)
+            | FocusMsg::AddList
+            | FocusMsg::RemoveList(_)
+                if self.focus.tasks_revision == files::Revision::Unreadable =>
+            {
+                return Cmd::none();
+            }
             FocusMsg::Part(p) => {
                 let f = &mut self.focus;
                 if f.part != p {
@@ -1583,7 +1644,7 @@ impl App {
                         // A brand-new note that the user explicitly named
                         // stays on disk even before body text is typed.
                         if !n.read_only && !f.dir.join(n.file()).exists() {
-                            match files::write(&f.dir, &n.file(), &n.text) {
+                            match n.revision.save(&f.dir, &n.file(), &n.text) {
                                 Ok(m) => {
                                     n.modified = m;
                                     record_disk_folder(&mut f.disk_folders, &n.folder);
@@ -1700,10 +1761,9 @@ impl App {
                 f.renaming_folder = None;
                 f.folder_rename_draft.clear();
                 if let Some(i) = f.notes.iter().position(|n| n.path() == path) {
-                    f.note = i;
-                    // Its menu asked once already: no second press.
-                    f.delete_armed = Some((i, Instant::now()));
-                    self.focus_delete();
+                    // Its menu already confirmed. Keep the current editor
+                    // selected in case saving or moving the other note fails.
+                    self.focus_delete(i, true);
                 }
             }
             FocusMsg::Note(i) => {
@@ -1747,7 +1807,7 @@ impl App {
                 }
                 f.fold_at.insert(folder, Instant::now());
             }
-            FocusMsg::Delete => self.focus_delete(),
+            FocusMsg::Delete => self.focus_delete(self.focus.note, false),
             FocusMsg::Edit(a) => {
                 let f = &mut self.focus;
                 f.context = None;
@@ -1961,6 +2021,11 @@ impl App {
                             Note {
                                 name,
                                 folder: folder.clone(),
+                                revision: if read_only {
+                                    files::Revision::Unreadable
+                                } else {
+                                    files::Revision::of(&text)
+                                },
                                 text,
                                 modified,
                                 read_only,
@@ -2055,7 +2120,9 @@ impl App {
                 self.focus.renaming_folder = None;
                 self.focus.folder_rename_draft.clear();
                 // `[[Ideas#Step 1|see]]` opens Ideas.
-                let name = files::link_target(&name).to_string();
+                let name = files::link_target(&name)
+                    .trim_end_matches(".md")
+                    .to_string();
                 // `[[Tasks]]` means the task list, never a note over Tasks.md.
                 if name.eq_ignore_ascii_case(files::TASKS_FILE.trim_end_matches(".md")) {
                     let f = &mut self.focus;
@@ -2235,7 +2302,9 @@ impl App {
             return Cmd::none();
         }
         // Save everything first, so the file on disk is the latest.
-        self.focus_save_notes();
+        if !self.focus_save_notes() {
+            return Cmd::none();
+        }
         let f = &mut self.focus;
         if let Err(e) = files::rename(&f.dir, &old_path, &new_path) {
             f.error = format!("Couldn't rename the note: {e}");
@@ -2407,7 +2476,9 @@ impl App {
             }
             return Cmd::none();
         }
-        self.focus_save_notes();
+        if !self.focus_save_notes() {
+            return Cmd::none();
+        }
         let f = &mut self.focus;
         if let Err(e) = files::rename_folder(&f.dir, old, new) {
             f.error = format!("Couldn't rename the folder: {e}");
@@ -2547,22 +2618,24 @@ impl App {
         }
     }
 
-    /// Deletes the open note on the second press: the file goes to the
-    /// folder's `.trash`, where it can still be found.
-    fn focus_delete(&mut self) {
+    /// Move a confirmed note to the folder's `.trash` after saving pending edits.
+    fn focus_delete(&mut self, i: usize, confirmed: bool) {
         let f = &mut self.focus;
-        let i = f.note;
         if f.notes.get(i).is_none() {
             return;
         }
         let armed = f
             .delete_armed
             .is_some_and(|(j, at)| j == i && at.elapsed() < Duration::from_secs(4));
-        if !armed {
+        if !confirmed && !armed {
             f.delete_armed = Some((i, Instant::now()));
             return;
         }
         f.delete_armed = None;
+        if f.notes_dirty.is_some() && !self.focus_save_notes() {
+            return;
+        }
+        let f = &mut self.focus;
         f.naming = false;
         let path = f.notes[i].path();
         if let Err(e) = files::trash(&f.dir, &path) {

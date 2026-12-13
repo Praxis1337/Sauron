@@ -190,8 +190,7 @@ pub struct DayBreakdown {
     pub hosts: Vec<String>,
 }
 
-/// Full per-day timeline data (`days_ago` = `0..=6`) so clicking a past day's
-/// bar in `THIS WEEK` shows its logged-in / locked segments and posts.
+/// A single local calendar day, including its posts and locked intervals.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DayTimeline {
     pub active_secs: u64,
@@ -237,6 +236,8 @@ pub struct WeekView {
 /// Complete computed state delivered to the UI whenever session/lock state updates.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    /// Wall time at which these totals were computed, before delivery to the UI.
+    pub as_of: i64,
     pub currently_locked: bool,
     pub current_host: String,
     pub current_session: String,
@@ -246,8 +247,8 @@ pub struct Snapshot {
     /// Trailing 7 days indexed by `days_ago` (`0` = today .. `6` = 6 days ago):
     /// `(active_secs, tracked_any_session)`.
     pub trailing_7_days: [(u64, bool); 7],
-    /// Full timelines for the trailing 7 days indexed by `days_ago` (`0` = today .. `6`).
-    pub trailing_7_timelines: [DayTimeline; 7],
+    /// Current month and previous week, indexed by days ago (zero is today).
+    pub timelines: [DayTimeline; 31],
     pub today_secs: u64,
     pub today_locked_secs: u64,
     pub today_gross_secs: u64,
@@ -324,6 +325,31 @@ impl Snapshot {
             total_secs,
             avg_secs,
             has_untracked_past,
+        }
+    }
+}
+
+impl WeekView {
+    /// The dates covered by the selected week, including upcoming days.
+    pub fn date_range(&self, today: chrono::NaiveDate) -> String {
+        let i = self
+            .slots
+            .iter()
+            .position(|s| s.status == DayStatus::Today)
+            .unwrap_or(0);
+        let first = today - chrono::Duration::days(i as i64);
+        let last = first + chrono::Duration::days(6);
+        format!("{} – {}", first.format("%b %-d"), last.format("%b %-d"))
+    }
+
+    /// Round remaining time up so a partial minute never reads as complete.
+    pub fn goal_detail(&self, goal_secs: u64) -> String {
+        let goal = format_hm(goal_secs, false).replace("h 0m", "h");
+        let mins = goal_secs.saturating_sub(self.total_secs).div_ceil(60);
+        match mins {
+            0 => format!("{goal} goal reached"),
+            1..=59 => format!("{mins}m left of {goal}"),
+            _ => format!("{} left of {goal}", format_hm(mins * 60, true)),
         }
     }
 }

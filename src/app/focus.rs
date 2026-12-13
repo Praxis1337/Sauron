@@ -413,6 +413,9 @@ pub struct FocusUi {
     pub loaded: bool,
     pub tasks: Vec<Task>,
     pub tasks_seen: Option<SystemTime>,
+    pub tasks_revision: sauron::focus::Revision,
+    /// Seconds since the last task checkpoint, indexed by task id.
+    pub unsaved_time: HashMap<u64, u64>,
     pub tasks_dirty: Option<Instant>,
     pub next_id: u64,
     /// When each task last moved between sections, so it slides in.
@@ -540,6 +543,8 @@ impl Default for FocusUi {
             loaded: false,
             tasks: Vec::new(),
             tasks_seen: None,
+            tasks_revision: Default::default(),
+            unsaved_time: HashMap::new(),
             tasks_dirty: None,
             next_id: 0,
             moved: HashMap::new(),
