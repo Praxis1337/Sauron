@@ -548,6 +548,7 @@ impl App {
             | Msg::PhoneForgotten(..) => return self.handle_phone(msg),
             Msg::LogOpened(..)
             | Msg::LogRetry
+            | Msg::LogUnlock
             | Msg::ShowLog
             | Msg::OpenAuditLog
             | Msg::ClearLogAsk

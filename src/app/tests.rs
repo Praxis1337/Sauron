@@ -269,6 +269,16 @@ fn every_event_reaches_the_detailed_log_even_before_it_opens() {
     );
     app.alert("Someone is signed in remotely.".into(), Detector::Sessions);
     assert_eq!(app.log_queue.len(), 2);
+    // A locked startup, a quiet retry and a cancelled unlock all preserve the queue.
+    let _ = app.update(Msg::ProfileSecured(Ok(false)));
+    for request in [Msg::LogRetry, Msg::LogUnlock, Msg::LogUnlock] {
+        let _ = app.update(Msg::LogOpened(Err(sauron::face::keyring::LOCKED.into())));
+        assert!(!app.log_opening && app.detailed_log.is_none());
+        assert!(app.modal.is_none());
+        assert_eq!(app.log_queue.len(), 2);
+        let _ = app.update(request);
+        assert!(app.log_opening);
+    }
     let dir = home.join("log");
     std::fs::create_dir(&dir).unwrap();
     let key = [5u8; 32];

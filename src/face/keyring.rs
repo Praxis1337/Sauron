@@ -92,15 +92,26 @@ enum Action<'a> {
     Forget,
 }
 
-/// The login (default) keyring, unlocked; it may ask for the login password.
+/// Only a direct user action may ask the desktop to unlock or create a keyring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Background,
+    Interactive,
+}
+
+/// The login (default) keyring, unlocked.
 /// `None` when there is none and none is needed.
 #[cfg_attr(test, allow(dead_code))]
 async fn login_keyring<'a>(
     service: &'a SecretService<'a>,
     create: bool,
+    access: Access,
 ) -> Result<Option<Collection<'a>>, String> {
     let collection = match service.get_default_collection().await {
         Ok(c) => c,
+        // A missing default can require a setup prompt. Never treat that as
+        // a missing log key and rotate an existing log in the background.
+        Err(Error::NoResult) if access == Access::Background => return Err(LOCKED.into()),
         Err(Error::NoResult) if !create => return Ok(None),
         Err(Error::NoResult) => service
             .create_collection("Default", "default")
@@ -109,6 +120,9 @@ async fn login_keyring<'a>(
         Err(e) => return Err(unavailable(e)),
     };
     if collection.is_locked().await.map_err(unavailable)? {
+        if access == Access::Background {
+            return Err(LOCKED.into());
+        }
         collection.unlock().await.map_err(|e| match e {
             Error::Prompt | Error::Locked => LOCKED.to_string(),
             e => unavailable(e),
@@ -334,6 +348,7 @@ async fn act_in(
 
 #[cfg_attr(test, allow(dead_code))]
 async fn act(
+    access: Access,
     vault: &str,
     kind: Kind,
     action: Action<'_>,
@@ -341,8 +356,12 @@ async fn act(
     let service = SecretService::connect(EncryptionType::Dh)
         .await
         .map_err(unavailable)?;
-    let creating = matches!(action, Action::Store(_));
-    let Some(login) = login_keyring(&service, creating).await? else {
+    // Resolve first-use setup before a missing key can trigger log recovery.
+    let creating = matches!(action, Action::Store(_))
+        || (kind == Kind::LogKey
+            && matches!(action, Action::Read)
+            && access == Access::Interactive);
+    let Some(login) = login_keyring(&service, creating, access).await? else {
         return match action {
             Action::Read | Action::Exists => Err(kind.missing().into()),
             _ => Ok(None),
@@ -376,10 +395,15 @@ async fn relock() {
 
 /// Run on a private thread with its own small runtime, so callers can be
 /// plain threads or tasks inside Sauron's runtime alike.
-fn run(vault: &str, kind: Kind, action: Action<'_>) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+fn run(
+    access: Access,
+    vault: &str,
+    kind: Kind,
+    action: Action<'_>,
+) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
     // Unit tests never touch the real keyring.
     #[cfg(test)]
-    return fake::run(vault, kind, action);
+    return fake::run(access, vault, kind, action);
     // One at a time: each opens Sauron's keyring and locks it again, so
     // two at once could lock it under the other, or both create it.
     #[cfg(not(test))]
@@ -397,7 +421,8 @@ fn run(vault: &str, kind: Kind, action: Action<'_>) -> Result<Option<Zeroizing<V
                         format!("Desktop keyring unavailable ({e}). Use your directory password.")
                     })?
                     .block_on(async {
-                        match tokio::time::timeout(PATIENCE, act(vault, kind, action)).await {
+                        match tokio::time::timeout(PATIENCE, act(access, vault, kind, action)).await
+                        {
                             Ok(result) => result,
                             Err(_) => {
                                 // Cut short, maybe after opening Sauron's
@@ -421,58 +446,90 @@ fn run(vault: &str, kind: Kind, action: Action<'_>) -> Result<Option<Zeroizing<V
 
 /// Save (or replace) the folder password for this vault.
 pub fn store(vault: &str, secret: &[u8]) -> Result<(), String> {
-    run(vault, Kind::Password, Action::Store(secret)).map(|_| ())
+    run(
+        Access::Interactive,
+        vault,
+        Kind::Password,
+        Action::Store(secret),
+    )
+    .map(|_| ())
 }
 
 /// The saved folder password; exactly one matching item must exist.
 pub fn read(vault: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-    run(vault, Kind::Password, Action::Read)?.ok_or_else(|| NOT_SET_UP.into())
+    run(Access::Interactive, vault, Kind::Password, Action::Read)?.ok_or_else(|| NOT_SET_UP.into())
 }
 
 /// Whether a folder password is saved for this vault, without reading it.
 pub fn saved(vault: &str) -> Result<(), String> {
-    run(vault, Kind::Password, Action::Exists).map(|_| ())
+    run(Access::Interactive, vault, Kind::Password, Action::Exists).map(|_| ())
 }
 
 /// Delete the saved folder password for this vault. Nothing saved is not an error.
 pub fn forget(vault: &str) -> Result<(), String> {
-    run(vault, Kind::Password, Action::Forget).map(|_| ())
+    run(Access::Interactive, vault, Kind::Password, Action::Forget).map(|_| ())
 }
 
 /// Save (or replace) the face profile for this vault.
 pub fn store_profile(vault: &str, profile: &[u8]) -> Result<(), String> {
-    run(vault, Kind::Profile, Action::Store(profile)).map(|_| ())
+    run(
+        Access::Interactive,
+        vault,
+        Kind::Profile,
+        Action::Store(profile),
+    )
+    .map(|_| ())
 }
 
 /// The saved face profile; exactly one matching item must exist.
 pub fn read_profile(vault: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-    run(vault, Kind::Profile, Action::Read)?.ok_or_else(|| NO_PROFILE.into())
+    run(Access::Interactive, vault, Kind::Profile, Action::Read)?.ok_or_else(|| NO_PROFILE.into())
 }
 
 /// Delete the saved face profile. Nothing saved is not an error.
 pub fn forget_profile(vault: &str) -> Result<(), String> {
-    run(vault, Kind::Profile, Action::Forget).map(|_| ())
+    run(Access::Interactive, vault, Kind::Profile, Action::Forget).map(|_| ())
+}
+
+impl Access {
+    pub(crate) fn save_verified_profile(self, vault: &str, profile: &[u8]) -> Result<(), String> {
+        run(self, vault, Kind::Profile, Action::Store(profile))?;
+        let saved = run(self, vault, Kind::Profile, Action::Read)?.ok_or(NO_PROFILE)?;
+        if *saved != profile {
+            let _ = run(self, vault, Kind::Profile, Action::Forget);
+            return Err("The keyring did not keep the face profile. Try again.".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn store_log_key(self, vault: &str, key: &[u8]) -> Result<(), String> {
+        run(self, vault, Kind::LogKey, Action::Store(key)).map(|_| ())
+    }
+
+    pub(crate) fn read_log_key(self, vault: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+        run(self, vault, Kind::LogKey, Action::Read)?.ok_or_else(|| NO_LOG_KEY.into())
+    }
 }
 
 /// Save the detailed log's key.
 pub fn store_log_key(vault: &str, key: &[u8]) -> Result<(), String> {
-    run(vault, Kind::LogKey, Action::Store(key)).map(|_| ())
+    Access::Interactive.store_log_key(vault, key)
 }
 
 /// The detailed log's key; exactly one matching item must exist.
 pub fn read_log_key(vault: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-    run(vault, Kind::LogKey, Action::Read)?.ok_or_else(|| NO_LOG_KEY.into())
+    Access::Interactive.read_log_key(vault)
 }
 
 /// Delete the detailed log's key. Nothing saved is not an error.
 pub fn forget_log_key(vault: &str) -> Result<(), String> {
-    run(vault, Kind::LogKey, Action::Forget).map(|_| ())
+    run(Access::Interactive, vault, Kind::LogKey, Action::Forget).map(|_| ())
 }
 
 /// An in-memory keyring for unit tests, keyed like the real one.
 #[cfg(test)]
-mod fake {
-    use super::{Action, Kind};
+pub(crate) mod fake {
+    use super::{Access, Action, Kind};
     use std::{collections::HashMap, sync::Mutex};
     use zeroize::Zeroizing;
 
@@ -481,11 +538,22 @@ mod fake {
 
     static ITEMS: Mutex<Option<Items>> = Mutex::new(None);
 
-    pub fn run(
+    thread_local! {
+        pub static LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) fn run(
+        access: Access,
         vault: &str,
         kind: Kind,
         action: Action<'_>,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        if LOCKED.get() {
+            if access == Access::Background {
+                return Err(super::LOCKED.into());
+            }
+            LOCKED.set(false);
+        }
         let mut items = ITEMS.lock().unwrap();
         let items = items.get_or_insert_with(HashMap::new);
         let key = (vault.to_owned(), kind.purpose());

@@ -2,6 +2,7 @@ use super::super::{halo, off_runtime, off_runtime_result, App, FaceCheck, Modal,
 use iced::Task;
 use sauron::{
     cli::Tab,
+    face::keyring,
     vault::{self},
 };
 use std::time::Instant;
@@ -36,6 +37,12 @@ impl App {
                             self.entry(note.clone());
                             self.log("detailed_log", &note);
                         }
+                        if std::mem::take(&mut self.profile_deferred) {
+                            return self.secure_profile();
+                        }
+                    }
+                    Err(e) if e == keyring::LOCKED => {
+                        self.log_status = "Waiting for the login keyring. Up to 1,000 events stay in memory until it opens or Sauron quits.".into();
                     }
                     Err(e) => {
                         self.log_status = format!(
@@ -44,7 +51,9 @@ impl App {
                     }
                 }
             }
-            Msg::LogRetry => return self.open_log(),
+            Msg::LogRetry => return self.open_log(keyring::Access::Background),
+            Msg::LogUnlock if !self.busy => return self.open_log(keyring::Access::Interactive),
+            Msg::LogUnlock => (),
             Msg::ShowLog => {
                 // Opened from Settings → General → Help, at any time.
                 if self.busy {
