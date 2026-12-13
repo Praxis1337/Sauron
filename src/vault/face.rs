@@ -219,18 +219,12 @@ fn mark_enrolled(p: &AppPaths, engine: Engine) -> Result<()> {
 
 /// Save a profile in the keyring and check it reads back the same.
 fn store_profile(p: &AppPaths, bytes: &[u8]) -> Result<()> {
-    let vault = vault_key(p)?;
-    keyring::store_profile(vault, bytes)?;
-    if *keyring::read_profile(vault)? != bytes {
-        let _ = keyring::forget_profile(vault);
-        return Err("The keyring did not keep the face profile. Try again.".into());
-    }
-    Ok(())
+    keyring::Access::Interactive.save_verified_profile(vault_key(p)?, bytes)
 }
 
 /// Move a profile saved by an earlier version from its unencrypted file into
 /// the keyring, then wipe the file. Returns whether there was one to move.
-fn move_legacy_profile(p: &AppPaths) -> Result<bool> {
+fn move_legacy_profile(p: &AppPaths, access: keyring::Access) -> Result<bool> {
     let path = legacy_profile(p);
     let bytes = match fs::read(&path) {
         Ok(bytes) => Zeroizing::new(bytes),
@@ -240,7 +234,7 @@ fn move_legacy_profile(p: &AppPaths) -> Result<bool> {
     if !npy::read_vector(&bytes).is_ok_and(|v| valid_profile(&v)) {
         return Err(invalid());
     }
-    store_profile(p, &bytes)?;
+    access.save_verified_profile(vault_key(p)?, &bytes)?;
     if let Err(e) = mark_enrolled(p, Engine::SFace) {
         if !marker(p).is_file() {
             return Err(e);
@@ -257,14 +251,14 @@ pub fn secure_legacy_profile(p: &AppPaths) -> Result<bool> {
         return Ok(false);
     }
     let _lock = operation_lock(p)?;
-    move_legacy_profile(p)
+    move_legacy_profile(p, keyring::Access::Background)
 }
 
 /// The enrolled profile's bytes, from the keyring (migrating a profile saved
 /// under a pre-rename vault key like `~/.local/share/beaucold/vault` or
 /// `~/.local/share/screenguard/vault` to the current key).
 fn profile_bytes(p: &AppPaths) -> Result<Zeroizing<Vec<u8>>> {
-    move_legacy_profile(p)?;
+    move_legacy_profile(p, keyring::Access::Interactive)?;
     if !marker(p).is_file() {
         return Err(keyring::NO_PROFILE.into());
     }
@@ -855,6 +849,11 @@ mod tests {
         let old = unit(7).encode();
         fs::write(legacy_profile(&p), &old).unwrap();
         assert!(enrolled(&p));
+        keyring::fake::LOCKED.set(true);
+        assert_eq!(secure_legacy_profile(&p).unwrap_err(), keyring::LOCKED);
+        assert!(keyring::fake::LOCKED.get());
+        assert_eq!(fs::read(legacy_profile(&p)).unwrap(), old);
+        keyring::fake::LOCKED.set(false);
         assert!(secure_legacy_profile(&p).unwrap());
         assert!(!legacy_profile(&p).exists(), "the old file is gone");
         assert!(marker(&p).is_file() && enrolled(&p));

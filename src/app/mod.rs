@@ -92,6 +92,8 @@ pub struct App {
     )>,
     /// Opening the detailed log is under way.
     log_opening: bool,
+    /// Resume a legacy profile migration after the login keyring opens.
+    profile_deferred: bool,
     /// What Settings says about the detailed log.
     log_status: String,
     /// The detailed log, read back for the viewer.
@@ -421,7 +423,9 @@ impl App {
             detailed_log: None,
             log_queue: Vec::new(),
             log_dropped: None,
-            log_opening: false,
+            // The first attempt follows the legacy profile check.
+            log_opening: true,
+            profile_deferred: false,
             log_status: "Opening…".into(),
             log_report: None,
             log_unread: 0,
@@ -568,8 +572,7 @@ impl App {
         let gocryptfs = app.check_gocryptfs();
         // Earlier versions saved the face profile unencrypted; move it into
         // the keyring and wipe the file.
-        let paths = app.p.clone();
-        let secure_job = move || vault::face::secure_legacy_profile(&paths);
+        let secure = app.secure_profile();
         // Debug builds only: open the browser setup at a step, for recording
         // its animations (SAURON_PREVIEW=vault|browsers|choose|working|done).
         #[allow(unused_mut)]
@@ -589,10 +592,6 @@ impl App {
         }
         // Plain-text copies of the detailed log left by a crash.
         sauron::vault::log::remove_exports();
-        let secure = Task::perform(
-            off_runtime_result("face profile", secure_job),
-            Msg::ProfileSecured,
-        );
         let browsers = app.refresh_browsers();
         (
             app,

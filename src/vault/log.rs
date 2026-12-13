@@ -39,9 +39,17 @@ fn key_from(bytes: &[u8]) -> Result<manik::Key> {
 /// When the keyring can't be reached (locked, not running) this fails
 /// instead of making a new key, which would orphan the existing log.
 pub fn open(p: &AppPaths) -> Result<(manik::Writer, Option<String>)> {
+    open_with_access(p, keyring::Access::Background)
+}
+
+/// Interactive access is reserved for the explicit Settings action.
+pub fn open_with_access(
+    p: &AppPaths,
+    access: keyring::Access,
+) -> Result<(manik::Writer, Option<String>)> {
     let dir = folder(p)?;
     let vault = face::vault_key(p)?;
-    let (key, note) = match keyring::read_log_key(vault) {
+    let (key, note) = match access.read_log_key(vault) {
         // The key is there, so a log was started: with no files left, it
         // was deleted while Sauron wasn't running. Say so in the new one.
         Ok(bytes) if !manik::exists(dir) => (
@@ -59,8 +67,8 @@ pub fn open(p: &AppPaths) -> Result<(manik::Writer, Option<String>)> {
                 None
             };
             let key = manik::new_key().map_err(err)?;
-            keyring::store_log_key(vault, key.as_ref())?;
-            if *keyring::read_log_key(vault)? != key[..] {
+            access.store_log_key(vault, key.as_ref())?;
+            if *access.read_log_key(vault)? != key[..] {
                 return Err("The keyring didn't keep the detailed log's key.".into());
             }
             (key, note)
@@ -157,6 +165,37 @@ fn report(p: &AppPaths) -> Result<manik::Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locked_startup_and_retries_preserve_the_log_until_explicit_unlock() {
+        let home = std::env::temp_dir().join(format!("locked-log-{}", unique()));
+        let p = AppPaths::from_home(home.clone());
+        fs::create_dir_all(&home).unwrap();
+        keyring::fake::LOCKED.set(true);
+        assert_eq!(open(&p).err().as_deref(), Some(keyring::LOCKED));
+        assert!(!manik::exists(&p.data_dir));
+        let (mut writer, _) = open_with_access(&p, keyring::Access::Interactive).unwrap();
+        writer.write("test", "before lock").unwrap();
+        drop(writer);
+        let path = p.data_dir.join(manik::FILE);
+        let before = fs::read(&path).unwrap();
+        keyring::fake::LOCKED.set(true);
+        for _ in 0..2 {
+            assert_eq!(open(&p).err().as_deref(), Some(keyring::LOCKED));
+            assert!(keyring::fake::LOCKED.get());
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+        let (mut writer, note) = open_with_access(&p, keyring::Access::Interactive).unwrap();
+        assert!(note.is_none());
+        writer.write("test", "after unlock").unwrap();
+        drop(writer);
+        let entries = super::report(&p).unwrap();
+        assert!(entries.problems.is_empty());
+        assert_eq!(entries.entries.len(), 2);
+        assert_eq!(entries.entries[0].detail, "before lock");
+        assert_eq!(entries.entries[1].detail, "after unlock");
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn the_key_is_made_once_and_the_log_reads_back() {

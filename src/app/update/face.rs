@@ -1,6 +1,9 @@
 use super::super::{halo, App, FaceCheck, Modal, Msg, Setup, UnlockHow};
 use iced::Task;
-use sauron::vault::{self, Mode};
+use sauron::{
+    face::keyring,
+    vault::{self, Mode},
+};
 use zeroize::Zeroize;
 
 impl App {
@@ -51,6 +54,10 @@ impl App {
                         self.entry(note.into());
                         self.log("face_profile_secured", note);
                     }
+                    Err(e) if e == keyring::LOCKED && self.detailed_log.is_none() => {
+                        self.profile_deferred = true;
+                        self.entry("Your old face profile is still unencrypted. Sauron will move it when the keyring opens.".into());
+                    }
                     Err(e) => {
                         let note = format!("Your face profile is still in its old unencrypted file: {e} Sauron tries again next time it starts.");
                         self.entry(note.clone());
@@ -58,7 +65,8 @@ impl App {
                     }
                 }
                 // One keyring job at a time: the detailed log's key next.
-                return self.open_log();
+                self.log_opening = false;
+                return self.open_log(keyring::Access::Background);
             }
             Msg::ModelsReady(result) => {
                 self.busy = false;
