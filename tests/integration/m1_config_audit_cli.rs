@@ -678,6 +678,16 @@ fn cli_parser_and_binary_execution() {
         format!("sauron {}", env!("CARGO_PKG_VERSION"))
     );
 
+    let help = Command::new(bin)
+        .arg("--help")
+        .env("HOME", tmp.path())
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    assert!(help.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Home (default)"));
+
     // Unknown flag exits 2 with stderr message
     let out_bad = Command::new(bin)
         .arg("--bad-flag")

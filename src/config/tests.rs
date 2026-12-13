@@ -505,3 +505,53 @@ fn ipv4_mapped_rules_use_the_right_prefix() {
     assert!(Config::ip_matches_target(inside, "::ffff:0.0.0.0/0"));
     assert!(!Config::ip_matches_target(inside, "2001:db8::/32"));
 }
+
+#[test]
+fn daily_clock_goal_is_not_reused_as_a_weekly_goal() {
+    let cfg =
+        Config::parse_ini_bytes(b"[Settings]\nclock_goal_mins=300\nclock_seconds=false\n").unwrap();
+    assert_eq!(cfg.desktop_clock.weekly_goal_secs(), 108000);
+    assert!(!cfg.desktop_clock.seconds);
+}
+
+#[test]
+fn desktop_clock_round_trip_and_validation() {
+    let mut cfg = Config::parse_ini_bytes(b"[Settings]\nweek_start=mon\n").unwrap();
+    assert_eq!(cfg.desktop_clock, ClockPrefs::default());
+    assert!(cfg.desktop_clock.enabled && !cfg.desktop_clock.reminder);
+    assert!(cfg.desktop_clock.docked);
+    assert!(!cfg.desktop_clock.attendo_linked);
+    cfg.desktop_clock = ClockPrefs {
+        enabled: false,
+        pinned: true,
+        docked: false,
+        position: (980, 123),
+        seconds: false,
+        motion: false,
+        attendo_linked: true,
+        weekly_goal_mins: 1830,
+        reminder: true,
+        idle_mins: 7,
+    };
+    assert_eq!(
+        Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap())
+            .unwrap()
+            .desktop_clock,
+        cfg.desktop_clock
+    );
+    for invalid in [
+        "clock_enabled=maybe",
+        "clock_x=1001",
+        "clock_y=-1",
+        "clock_attendo_linked=unknown",
+        "clock_weekly_goal_mins=0",
+        "clock_weekly_goal_mins=10081",
+        "clock_idle_mins=61",
+    ] {
+        let ini = format!("[Settings]\n{invalid}\n");
+        assert!(Config::parse_ini_bytes(ini.as_bytes()).is_err());
+        let (partial, warnings, _) = Config::parse_ini_bytes_inner(ini.as_bytes(), true).unwrap();
+        assert!(!warnings.is_empty());
+        assert_eq!(partial.desktop_clock, ClockPrefs::default());
+    }
+}

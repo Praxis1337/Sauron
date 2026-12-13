@@ -156,10 +156,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libdbus-1-dev libudev-dev
-      - name: Select Rust
+      - name: Test with the minimum supported Rust version
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install 1.90.0 --profile minimal
+          rustup default 1.90.0
       # Keeps compiled dependencies between runs; only Sauron is rebuilt.
       # Saved even when tests fail, so the next run still starts warm.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

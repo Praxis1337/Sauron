@@ -444,6 +444,27 @@ pub(super) fn segmented<'a>(
     from: Option<(usize, f32)>,
     width: Option<f32>,
 ) -> El<'a> {
+    segment_control(k, options, from, width, true)
+}
+
+// On the software renderer the shadow can cover the label when a chart
+// animates beneath the control. Keep the sliding selection, without the shadow.
+pub(super) fn chart_segments<'a>(
+    k: Colors,
+    options: Vec<(&'static str, Msg, bool)>,
+    from: Option<(usize, f32)>,
+    width: f32,
+) -> El<'a> {
+    segment_control(k, options, from, Some(width), false)
+}
+
+fn segment_control<'a>(
+    k: Colors,
+    options: Vec<(&'static str, Msg, bool)>,
+    from: Option<(usize, f32)>,
+    width: Option<f32>,
+    shadow: bool,
+) -> El<'a> {
     // Equal widths, so the pill's place is just a multiple of one. Given a
     // width, the options share it.
     let names: Vec<&str> = options.iter().map(|o| o.0).collect();
@@ -492,10 +513,14 @@ pub(super) fn segmented<'a>(
                         radius: 8.into(),
                         ..Default::default()
                     },
-                    shadow: iced::Shadow {
-                        color: Color::from_rgba(0., 0., 0., if k.dark { 0.3 } else { 0.08 }),
-                        offset: iced::Vector::new(0., 1.),
-                        blur_radius: 3.,
+                    shadow: if shadow {
+                        iced::Shadow {
+                            color: Color::from_rgba(0., 0., 0., if k.dark { 0.3 } else { 0.08 }),
+                            offset: iced::Vector::new(0., 1.),
+                            blur_radius: 3.,
+                        }
+                    } else {
+                        iced::Shadow::default()
                     },
                     ..Default::default()
                 }

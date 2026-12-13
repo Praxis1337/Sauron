@@ -79,6 +79,23 @@ fn tick<'a>(k: Colors, done: bool, msg: Option<Msg>) -> El<'a> {
 impl App {
     pub(super) fn focus_card(&self, k: Colors, shape: Shape, h: f32, look: TileLook) -> El<'_> {
         let fo = &self.focus;
+        if fo.tasks_revision == sauron::focus::Revision::Unreadable {
+            return card(
+                k,
+                false,
+                look,
+                [16, 18],
+                column![
+                    label("Focus", 14, k.text),
+                    label(
+                        "Can't read Tasks.md. Open Focus for details.",
+                        13,
+                        k.secondary
+                    ),
+                ]
+                .spacing(8),
+            );
+        }
         let t = &fo.timer;
         let live = !look.editing;
         let color = match t.mode {
