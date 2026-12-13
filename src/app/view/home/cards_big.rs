@@ -100,7 +100,8 @@ impl App {
     /// Log time Tall: today's time, then each day of the week with a bar.
     pub(super) fn logtime_tall(&self, k: Colors, h: f32, look: TileLook) -> El<'_> {
         let snap = &self.logtime.snap;
-        let week = snap.week_for(self.c.week_start);
+        let hours = self.log_hours();
+        let week = hours.week;
         let locked = snap.currently_locked;
         let most = week
             .slots
@@ -159,11 +160,7 @@ impl App {
                 .spacing(8)
                 .align_y(Alignment::Center),
                 Space::new().height(6),
-                serif(
-                    sauron::logtime::format_hm(snap.today_secs, true),
-                    32.,
-                    k.text
-                ),
+                serif(sauron::logtime::format_hm(hours.days[0], true), 32., k.text),
                 row![
                     dot(if locked { k.warning } else { k.accent }, 6.),
                     label(
