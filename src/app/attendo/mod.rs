@@ -1,7 +1,9 @@
 //! Optional Attendo profile sync. Only the web view handles authentication.
-//! The display is distinct from local session accounting and never writes to it.
+//! Apply dated hours to Log time without rewriting local session records.
+mod hours;
 use super::{off_runtime, App, Msg};
-use chrono::{Local, NaiveDate, NaiveTime};
+use chrono::{Datelike, Local, NaiveDate, NaiveTime};
+pub(super) use hours::Hours;
 use iced::Task;
 use sauron::logtime::format_hm;
 use std::{
@@ -58,6 +60,8 @@ pub struct Report {
     pub previous: Option<u64>,
     pub today: Option<u64>,
     pub estimate: bool,
+    // When this same-day reading was first observed, for live local increments.
+    today_at: i64,
     pub counted: usize,
     pub daily: [Option<u64>; 7],
     pub as_of: NaiveDate,
@@ -117,7 +121,7 @@ impl Report {
         for line in lines {
             let mut row = line.splitn(6, ' ');
             let date = row.next()?.parse::<NaiveDate>().ok()?;
-            if !(1..=14).contains(&(as_of - date).num_days())
+            if !(1..=i64::from(as_of.day0().max(14))).contains(&(as_of - date).num_days())
                 || history.iter().any(|day: &Day| day.date == date)
             {
                 return None;
@@ -149,6 +153,7 @@ impl Report {
             previous,
             today,
             estimate,
+            today_at: Local::now().timestamp(),
             counted,
             daily,
             updated: Local::now().time(),
@@ -288,7 +293,7 @@ impl State {
     }
 }
 
-// The WebKit helper returns normalized dates, totals and at most 14 days.
+// Includes daily hours for the month and at most 14 days of meal details.
 // Replace a single private snapshot only after Report::parse has accepted it.
 fn save_summary(folder: &Path, text: &str) -> std::io::Result<()> {
     let temp = folder.join("summary-v1.tmp");
@@ -332,12 +337,38 @@ fn load_summary(folder: &Path) -> Option<Report> {
     file.take(SUMMARY_LIMIT + 1)
         .read_to_string(&mut text)
         .ok()?;
-    let mut report = Report::parse(&text)?;
-    report.updated = chrono::DateTime::<Local>::from(meta.modified().ok()?).time();
+    let updated = chrono::DateTime::<Local>::from(meta.modified().ok()?);
+    // Older summaries only recorded the time of the last write.
+    let (today_at, body) = if let Some(data) = text.strip_prefix("reading ") {
+        let (at, body) = data.split_once('\n')?;
+        (at.parse::<i64>().ok()?, body)
+    } else {
+        (updated.timestamp(), text.as_str())
+    };
+    let mut report = Report::parse(body)?;
+    report.updated = updated.time();
+    report.today_at = today_at;
     Some(report)
 }
 
-fn fetch(root: &Path, command: Command) -> Reply {
+fn accept_summary(folder: &Path, text: &str, previous: Option<&Report>) -> Reply {
+    let mut report = Report::parse(text).ok_or(Status::Format)?;
+    // Repeated readings must preserve the point where local tracking took
+    // over, even across restarts. A new sign-in starts a fresh baseline.
+    if let Some(old) = previous.filter(|r| {
+        r.as_of == report.as_of && r.today == report.today && r.estimate == report.estimate
+    }) {
+        report.today_at = old.today_at;
+    }
+    let saved = format!("reading {}\n{text}", report.today_at);
+    // A full home directory should not prevent viewing a live result.
+    if saved.len() as u64 > SUMMARY_LIMIT || save_summary(folder, &saved).is_err() {
+        let _ = fs::remove_file(folder.join(SUMMARY));
+    }
+    Ok(Some(Arc::new(report)))
+}
+
+fn fetch(root: &Path, command: Command, previous: Option<&Report>) -> Reply {
     let folder = root.join("attendo-webkit");
     // Isolate the web view from every installed browser, including other WebKit apps.
     if command != Command::Disconnect {
@@ -366,7 +397,7 @@ fn fetch(root: &Path, command: Command) -> Reply {
         Command::Profile => "review",
         _ => "refresh",
     };
-    let result = run_helper(&folder, mode);
+    let result = run_helper(&folder, mode, previous);
     if matches!(result, Err(Status::Login)) {
         let _ = fs::remove_file(folder.join(SUMMARY));
     }
@@ -384,7 +415,7 @@ fn trim_cache(folder: &Path) {
     }
 }
 
-fn run_helper(folder: &Path, mode: &str) -> Reply {
+fn run_helper(folder: &Path, mode: &str, previous: Option<&Report>) -> Reply {
     let mut child = sauron::tools::command("python3")
         .args(["-I", "-c", include_str!("profile.py")])
         .arg(folder)
@@ -423,14 +454,7 @@ fn run_helper(folder: &Path, mode: &str) -> Reply {
         "tls" => Err(Status::Tls),
         "renderer" => Err(Status::Renderer),
         "timeout" => Err(Status::Timeout),
-        _ => {
-            let report = Report::parse(text).ok_or(Status::Format)?;
-            // A full home directory should not prevent viewing a live result.
-            if save_summary(folder, text).is_err() {
-                let _ = fs::remove_file(folder.join(SUMMARY));
-            }
-            Ok(Some(Arc::new(report)))
-        }
+        _ => accept_summary(folder, text, previous),
     }
 }
 
@@ -467,11 +491,17 @@ impl App {
             Command::Disconnect => Status::Disconnecting,
         };
         let root = self.p.data_dir.clone();
+        let previous = match command {
+            Command::Refresh | Command::Profile => self.attendo.view.report.clone(),
+            _ => None,
+        };
         Task::perform(
             async move {
-                off_runtime("Attendo", move || fetch(&root, command))
-                    .await
-                    .unwrap_or(Err(Status::Unavailable))
+                off_runtime("Attendo", move || {
+                    fetch(&root, command, previous.as_deref())
+                })
+                .await
+                .unwrap_or(Err(Status::Unavailable))
             },
             Msg::AttendoResult,
         )
@@ -501,6 +531,7 @@ impl App {
             self.c.desktop_clock.attendo_linked = v.linked;
             self.save();
         }
+        self.clock_anchor();
     }
 }
 
@@ -565,7 +596,7 @@ mod tests {
         assert!(load_summary(&folder).is_none());
         fs::write(&path, "bad report").unwrap();
         assert!(load_summary(&folder).is_none());
-        assert_eq!(fetch(&root, Command::Disconnect), Ok(None));
+        assert_eq!(fetch(&root, Command::Disconnect, None), Ok(None));
         assert!(!folder.exists());
         fs::remove_dir(root).unwrap();
     }
@@ -625,10 +656,65 @@ mod tests {
             format!("{data}\n{line}"),
             data.replace("12-12", "12-13"),
             data.replace("12-12", "11-28"),
+            data.replace("12-12", "11-12"),
             data.replace("1 Lunch", "3 Lunch"),
         ] {
             assert!(Report::parse(&bad).is_none());
         }
+    }
+
+    #[test]
+    fn sign_in_refresh_restart_and_disconnect_update_log_time() {
+        use chrono::TimeZone;
+        use sauron::{
+            cli::Tab,
+            config::{AppPaths, Config},
+        };
+        let home = std::env::temp_dir().join(format!("sauron-import-{}", std::process::id()));
+        let paths = AppPaths::from_home(home.clone());
+        let folder = paths.data_dir.join("attendo-webkit");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .unwrap();
+        let (mut app, _) = App::new((
+            paths,
+            Config {
+                week_start: 0,
+                logtime_setup_seen: true,
+                ..Default::default()
+            },
+            Tab::LogTime,
+        ));
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 13, 12, 0, 0)
+            .unwrap()
+            .timestamp();
+        app.logtime.snap.as_of = now;
+        app.logtime.snap.today_weekday = 6;
+        let original = app.logtime.snap.clone();
+        let data = format!(
+            "{}\n2026-12-12 10800 1 0 0 Lunch",
+            SAMPLE.replace("13320 1", "7200 0")
+        );
+        let mut reading = Report::parse(&data).unwrap();
+        reading.today_at = now - 100;
+        app.attendo_result(Ok(Some(Arc::new(reading))));
+        assert!(app.c.desktop_clock.attendo_linked);
+        assert_eq!(app.log_hours().week.total_secs, 18000);
+        let refreshed = accept_summary(&folder, &data, app.attendo.view.report.as_deref());
+        app.attendo_result(refreshed);
+        app.attendo_result(Err(Status::Offline));
+        assert_eq!(app.log_hours().week.total_secs, 18000);
+        let saved = State::new(&app.p.data_dir, true);
+        assert_eq!(saved.view.report.unwrap().today_at, now - 100);
+        app.attendo_result(fetch(&app.p.data_dir, Command::Disconnect, None));
+        assert!(!app.c.desktop_clock.attendo_linked);
+        assert_eq!(app.log_hours().week.total_secs, 0);
+        assert_eq!(app.logtime.snap, original);
+        drop(app);
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

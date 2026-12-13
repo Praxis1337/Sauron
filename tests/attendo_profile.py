@@ -68,6 +68,19 @@ class ProfileTests(unittest.TestCase):
                "daily": [{"date": f"2026-12-{day:02}", "hours": 4, "counted": True} for day in range(2, 9)]}
         self.assertTrue(summary(page([old]), TODAY).startswith("2026-12-09 2026-12-15 0 108000 100800 "))
 
+    def test_month_totals_keep_recent_meals_and_prefer_recorded_today(self):
+        period = {"weekStart": "2026-12-01", "weekEnd": "2026-12-31", "total": 5,
+                  "daily": [{"date": f"2026-12-{day:02}", "hours": 5, "counted": day == 1,
+                             "sponsored": True, "meals": ["x" * 36, "y" * 36, "z" * 36]}
+                            for day in range(1, 32)]}
+        data = summary(page([period]), date(2026, 12, 31))
+        self.assertLess(len(data.encode()) + 32, 4096)
+        rows = data.splitlines()
+        self.assertEqual(rows[0].split()[5:7], ["18000", "0"])
+        self.assertEqual(len(rows), 32)
+        self.assertIn("xxxxx", rows[15])
+        self.assertEqual(rows[-1], "2026-12-01 18000 1 ? ? —")
+
     def test_missing_data_not_zero(self):
         for body in ("<title>Sign in</title>", page([]), page([{"weekStart": "bogus"}])):
             with self.assertRaises(ValueError):

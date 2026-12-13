@@ -91,11 +91,10 @@ pub struct Sample {
     pub today: usize,
 }
 impl Sample {
-    pub fn new(snap: &Snapshot, start: u8, received: Instant, wall: i64) -> Option<Self> {
+    pub fn new(snap: &Snapshot, week: WeekView, received: Instant, wall: i64) -> Option<Self> {
         if snap.currently_locked || snap.current_session.is_empty() || snap.as_of <= 0 {
             return None;
         }
-        let week = snap.week_for(start);
         Some(Self {
             as_of: snap.as_of,
             received,
@@ -423,6 +422,10 @@ mod tests {
     use super::*;
     use chrono::Datelike;
 
+    fn anchor_for(snap: &Snapshot, start: u8, received: Instant, wall: i64) -> Option<Sample> {
+        Sample::new(snap, snap.week_for(start), received, wall)
+    }
+
     fn sample(wall: DateTime<Local>) -> Snapshot {
         Snapshot {
             as_of: wall.timestamp(),
@@ -453,7 +456,7 @@ mod tests {
         clock.previous_week = true;
         assert_eq!(clock.history_date(today, 0).day(), 6);
         assert_eq!(clock.history_date(today, 6).day(), 30);
-        clock.frame.sample = Sample::new(&sample(wall), 6, start, wall.timestamp());
+        clock.frame.sample = anchor_for(&sample(wall), 6, start, wall.timestamp());
         assert_eq!(clock.history_date(today, 0).day(), 12);
         assert_eq!(clock.history_date(today, 6).day(), 6);
     }
@@ -463,7 +466,7 @@ mod tests {
         let start = Instant::now();
         let wall = Local.with_ymd_and_hms(2026, 12, 11, 17, 24, 18).unwrap();
         let mut snap = sample(wall);
-        let anchor = Sample::new(&snap, 0, start, wall.timestamp()).unwrap();
+        let anchor = anchor_for(&snap, 0, start, wall.timestamp()).unwrap();
         for seconds in [0, 11, 59] {
             let t = anchor
                 .project(
@@ -484,7 +487,7 @@ mod tests {
         let later = wall + chrono::Duration::seconds(60);
         snap.as_of = later.timestamp();
         snap.today_secs += 20;
-        let fresh = Sample::new(&snap, 6, start, later.timestamp()).unwrap();
+        let fresh = anchor_for(&snap, 6, start, later.timestamp()).unwrap();
         assert_eq!(fresh.today, 5);
         assert_eq!(fresh.days_ago(0), None);
         assert_eq!(fresh.days_ago(1), Some(4));
@@ -501,7 +504,7 @@ mod tests {
         let mut snap = sample(wall);
         snap.today_secs = 108000 - 78480 - 1;
         let goal = ClockPrefs::default().weekly_goal_secs();
-        let anchor = Sample::new(&snap, 0, now, wall.timestamp()).unwrap();
+        let anchor = anchor_for(&snap, 0, now, wall.timestamp()).unwrap();
         for (elapsed, left, percent) in [(0, 1, 99), (1, 0, 100), (2, 0, 100)] {
             let t = anchor
                 .project(
@@ -522,7 +525,7 @@ mod tests {
             );
         }
         // With Friday as the week start, only today's active seconds count.
-        let friday = Sample::new(&snap, 4, now, wall.timestamp()).unwrap();
+        let friday = anchor_for(&snap, 4, now, wall.timestamp()).unwrap();
         let t = friday.project(now, wall, goal).unwrap();
         assert_eq!(t.week.total_secs, snap.today_secs);
         assert_eq!(t.left, goal - snap.today_secs);
@@ -533,7 +536,7 @@ mod tests {
         let now = Instant::now();
         let wall = Local.with_ymd_and_hms(2026, 12, 11, 23, 59, 50).unwrap();
         let mut snap = sample(wall);
-        let anchor = Sample::new(&snap, 0, now, wall.timestamp()).unwrap();
+        let anchor = anchor_for(&snap, 0, now, wall.timestamp()).unwrap();
         assert_eq!(anchor.project(now, wall, 108000).unwrap().left, 16182);
         for (mono, real) in [(0, 6), (0, -1), (10, 10), (1, 3600)] {
             assert!(anchor
@@ -545,7 +548,7 @@ mod tests {
                 .is_none());
         }
         let earlier = wall - chrono::Duration::hours(5);
-        let stale = Sample::new(&sample(earlier), 0, now, earlier.timestamp()).unwrap();
+        let stale = anchor_for(&sample(earlier), 0, now, earlier.timestamp()).unwrap();
         assert!(stale
             .project(
                 now + Duration::from_secs(76),
@@ -554,8 +557,8 @@ mod tests {
             )
             .is_none());
         snap.currently_locked = true;
-        assert!(Sample::new(&snap, 0, now, wall.timestamp()).is_none());
-        assert!(Sample::new(&Snapshot::default(), 0, now, wall.timestamp()).is_none());
+        assert!(anchor_for(&snap, 0, now, wall.timestamp()).is_none());
+        assert!(anchor_for(&Snapshot::default(), 0, now, wall.timestamp()).is_none());
     }
 
     #[test]
@@ -586,7 +589,7 @@ mod tests {
         let now = Instant::now();
         let wall = Local.with_ymd_and_hms(2026, 12, 11, 17, 24, 18).unwrap();
         let mut clock = Clock::new(now);
-        clock.frame.sample = Sample::new(&sample(wall), 6, now, wall.timestamp());
+        clock.frame.sample = anchor_for(&sample(wall), 6, now, wall.timestamp());
         clock.switch(true, Page::Overview, now);
         clock.hover = Some(Action::Close);
         clock.cycle_focus(false);
