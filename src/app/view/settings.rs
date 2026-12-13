@@ -843,6 +843,19 @@ impl App {
                 ),
                 setting(
                     k,
+                    "Encrypted detailed log",
+                    Some(self.log_status.clone()),
+                    if self.detailed_log.is_some() {
+                        btn(k, Btn::Push, Some(Icon::List), "Open…", (!self.busy).then_some(Msg::ShowLog)).into()
+                    } else {
+                        btn(k, Btn::Push, Some(Icon::Lock),
+                            if self.log_opening { "Opening…" } else { "Unlock keyring" },
+                            (!self.log_opening && !self.busy).then_some(Msg::LogUnlock)
+                        ).into()
+                    },
+                ),
+                setting(
+                    k,
                     "Audit log",
                     Some("Full log of all monitored connections (including ignored ones), SSH commands, and alerts.".into()),
                     btn(

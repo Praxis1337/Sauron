@@ -14,10 +14,7 @@ impl App {
             self.clock_subscription(),
             iced::system::theme_changes().map(Msg::SystemThemeChanged),
             // The keyring was locked when the detailed log tried to open.
-            if self.detailed_log.is_none()
-                && !self.log_opening
-                && self.log_status.starts_with("Waiting")
-            {
+            if self.detailed_log.is_none() && !self.log_opening {
                 iced::time::every(Duration::from_secs(60)).map(|_| Msg::LogRetry)
             } else {
                 Subscription::none()

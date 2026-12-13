@@ -405,8 +405,17 @@ impl App {
             },
         )
     }
-    /// Open the detailed log in the background.
-    pub(super) fn open_log(&mut self) -> Task<Msg> {
+    pub(super) fn secure_profile(&self) -> Task<Msg> {
+        let paths = self.p.clone();
+        Task::perform(
+            off_runtime_result("face profile", move || {
+                vault::face::secure_legacy_profile(&paths)
+            }),
+            Msg::ProfileSecured,
+        )
+    }
+
+    pub(super) fn open_log(&mut self, access: sauron::face::keyring::Access) -> Task<Msg> {
         if self.detailed_log.is_some() || self.log_opening {
             return Task::none();
         }
@@ -414,7 +423,7 @@ impl App {
         let paths = self.p.clone();
         Task::perform(
             off_runtime_result("detailed log", move || {
-                sauron::vault::log::open(&paths).map(|(writer, note)| {
+                vault::log::open_with_access(&paths, access).map(|(writer, note)| {
                     (std::sync::Arc::new(std::sync::Mutex::new(writer)), note)
                 })
             }),

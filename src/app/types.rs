@@ -309,8 +309,9 @@ pub enum Msg {
     LogOpened(Result<(LogWriter, Option<String>), String>),
     /// Try opening the detailed log again (the keyring was locked).
     LogRetry,
+    /// Only this explicit Settings action may prompt to resume recording.
+    LogUnlock,
     /// Settings: show the detailed log.
-    #[allow(dead_code)]
     ShowLog,
     /// Open the plain audit log directly in the user's text editor.
     OpenAuditLog,
