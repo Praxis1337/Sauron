@@ -167,6 +167,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cancelled_unlock_prompt_keeps_the_log_and_makes_no_key() {
+        let home = std::env::temp_dir().join(format!("cancel-log-{}", unique()));
+        let p = AppPaths::from_home(home.clone());
+        fs::create_dir_all(&home).unwrap();
+        let (mut writer, _) = open_with_access(&p, keyring::Access::Interactive).unwrap();
+        writer.write("test", "kept").unwrap();
+        drop(writer);
+        let path = p.data_dir.join(manik::FILE);
+        let before = fs::read(&path).unwrap();
+        keyring::fake::LOCKED.set(true);
+        keyring::fake::CANCEL.set(true);
+        assert_eq!(
+            open_with_access(&p, keyring::Access::Interactive)
+                .err()
+                .as_deref(),
+            Some(keyring::LOCKED)
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "nothing set aside or rewritten"
+        );
+        keyring::fake::CANCEL.set(false);
+        let (_, note) = open_with_access(&p, keyring::Access::Interactive).unwrap();
+        assert!(note.is_none(), "the same key, the same log");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn locked_startup_and_retries_preserve_the_log_until_explicit_unlock() {
         let home = std::env::temp_dir().join(format!("locked-log-{}", unique()));
         let p = AppPaths::from_home(home.clone());
