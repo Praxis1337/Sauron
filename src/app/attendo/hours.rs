@@ -191,11 +191,7 @@ impl Hours {
                 (days[i], tracked[i] || days[i] > 0)
             }
         });
-        let mut week = WeekView::from_days(
-            today.weekday().num_days_from_monday() as u8,
-            start,
-            week_days,
-        );
+        let mut week = WeekView::from_days(snap.today_weekday, start, week_days);
         let (slot_dates, slot_ago) = calendar_slot_dates(today, &week);
         // A period longer than a week: the bars show its current 7 days and
         // the total also holds its earlier counted days.
@@ -456,7 +452,7 @@ impl App {
         )
     }
 
-    /// Hours for the Log time page only (Home and the desktop clock keep
+    /// Hours for the Log time page and the desktop clock (Home keeps
     /// `log_hours`).
     pub(in crate::app) fn log_time_hours(&self) -> Hours {
         let account = &self.attendo.view;
@@ -758,6 +754,12 @@ mod tests {
         );
         assert_eq!(hours.week.slots[3].status, DayStatus::Today);
         assert_eq!(hours.week.slots[1].active_secs, 0, "Tue adds nothing");
+        // The top bar hides Tue's bar but can still open it.
+        assert_eq!(
+            hours.week_uncounted(),
+            [false, true, false, false, false, false, false]
+        );
+        assert_eq!(hours.clock_slot_ago()[1], Some(2));
         assert_eq!(hours.week.total_secs, 18000 + 21600 + 600);
         assert_eq!(hours.month, 18000 + 21600 + 600);
         assert!(!hours.extended_period());

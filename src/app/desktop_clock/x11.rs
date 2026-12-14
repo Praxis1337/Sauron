@@ -1003,15 +1003,16 @@ fn serve(
                         g.update(e.root_x, e.root_y, &m, &mut pos);
                         if !g.moved {
                             // A click grows the island into its card (or the
-                            // bubble into what's playing), or folds it back;
-                            // with the panel open, it closes it.
+                            // bubble into what's playing). Clicking it again
+                            // keeps the card open: a click away folds it back.
+                            // With the panel open, it closes it.
                             if m.show {
                                 m.pill_click(now)
                             } else {
                                 let x = i32::from(e.event_x);
                                 let on_bubble = bubble_x.is_some_and(|(a, b)| (a..b).contains(&x));
                                 let want = if on_bubble { Mode::Media } else { Mode::Card };
-                                open = (open != Some(want)).then_some(want);
+                                open = Some(want);
                             }
                         } else if !m.frame.prefs.pinned {
                             let (x, y, height) = d.place(pos, m.frame.prefs.docked && m.can_dock);
