@@ -96,8 +96,9 @@ impl Desktop {
             .or_else(|| monitors.first())
             .ok_or("No monitor")?;
         let (x, y, w, h) = (m.x as i32, m.y as i32, m.width as i32, m.height as i32);
-        if w < 420 || h < 590 {
-            return Err("Desktop clock needs a display at least 420 × 590".into());
+        let (min_w, min_h) = min_display();
+        if w < min_w || h < min_h {
+            return Err(format!("Desktop clock needs a display at least {min_w} × {min_h}").into());
         }
         let area = c.intern_atom(false, b"_NET_WORKAREA")?.reply()?.atom;
         let reply = c
@@ -182,7 +183,11 @@ impl Desktop {
         Some((x, x))
     }
     fn travel(&self) -> (i32, i32) {
-        (self.w - PILL_W - 16, self.h - self.top - 56)
+        // Never zero: `relative` divides by it.
+        (
+            (self.w - PILL_W - 16).max(1),
+            (self.h - self.top - 56).max(1),
+        )
     }
     fn position(&self, p: (u16, u16)) -> (i32, i32) {
         let (w, h) = self.travel();
@@ -532,7 +537,7 @@ impl Drag {
         // Docked, the island has its place on the top bar: a click there is
         // just a click.
         let docked = m.frame.prefs.docked && m.can_dock;
-        if m.frame.prefs.pinned || docked {
+        if docked {
             return;
         }
         self.moved |= dx.abs().max(dy.abs()) >= 5;
@@ -696,6 +701,88 @@ fn bring_up(d: &Desktop, w: Window) -> Result<()> {
     Ok(())
 }
 
+/// GNOME's shortcut for its notification list (`toggle-message-tray`), as
+/// key symbols: its modifiers, then its key. Super+V unless changed.
+fn message_tray_shortcut() -> (Vec<u32>, u32) {
+    let set = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.shell.keybindings", "toggle-message-tray"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    set.as_deref()
+        .and_then(parse_shortcut)
+        .unwrap_or((vec![SUPER_L], u32::from(b'v')))
+}
+
+const SUPER_L: u32 = 0xffeb;
+
+/// The first accelerator in a GSettings list such as `['<Super>v']`.
+fn parse_shortcut(list: &str) -> Option<(Vec<u32>, u32)> {
+    let first = list.split('\'').nth(1)?;
+    let mut rest = first;
+    let mut mods = Vec::new();
+    while let Some(tail) = rest.strip_prefix('<') {
+        let (name, after) = tail.split_once('>')?;
+        mods.push(match name.to_ascii_lowercase().as_str() {
+            "super" => SUPER_L,
+            "control" | "ctrl" | "primary" => 0xffe3,
+            "alt" => 0xffe9,
+            "shift" => 0xffe1,
+            _ => return None,
+        });
+        rest = after;
+    }
+    let mut chars = rest.chars();
+    let key = match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_graphic() => u32::from(c.to_ascii_lowercase()),
+        _ => return None,
+    };
+    Some((mods, key))
+}
+
+/// GNOME's own notification list, opened with its shortcut. There a click
+/// on a notification does what GNOME does: the app opens what it's about
+/// (a chat's conversation). Sauron can't do that itself: apps take that
+/// click only from GNOME.
+fn open_gnome_list(d: &Desktop) -> Result<()> {
+    use x11rb::protocol::xtest::ConnectionExt as _;
+    const KEY_PRESS: u8 = 2;
+    const KEY_RELEASE: u8 = 3;
+    let (mods, key) = message_tray_shortcut();
+    let setup = d.c.setup();
+    let (first, last) = (setup.min_keycode, setup.max_keycode);
+    let map = d.c.get_keyboard_mapping(first, last - first + 1)?.reply()?;
+    let per = usize::from(map.keysyms_per_keycode.max(1));
+    let code = |sym: u32| {
+        map.keysyms
+            .chunks(per)
+            .position(|syms| syms.contains(&sym))
+            .map(|i| first + i as u8)
+    };
+    let codes = mods
+        .iter()
+        .chain([&key])
+        .map(|&sym| code(sym))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("GNOME's notification shortcut has no key")?;
+    for &c in &codes {
+        d.c.xtest_fake_input(KEY_PRESS, c, x11rb::CURRENT_TIME, d.root, 0, 0, 0)?;
+    }
+    for &c in codes.iter().rev() {
+        d.c.xtest_fake_input(KEY_RELEASE, c, x11rb::CURRENT_TIME, d.root, 0, 0, 0)?;
+    }
+    d.c.flush()?;
+    Ok(())
+}
+
+/// The smallest display the clock fits on: room for the pill to move
+/// (`place` clamps it between 8 px margins) and for the card it grows into.
+fn min_display() -> (i32, i32) {
+    let (card_w, card_h) = (super::island::GROWN_W, super::island::GROWN_H);
+    ((PILL_W + 17).max(card_w), (card_h + 120).max(590))
+}
+
 /// A rectangle on screen: x, y, width, height.
 type Rect = (i32, i32, i32, i32);
 
@@ -811,6 +898,8 @@ pub fn run(
     // them. Kept across rebuilds of the windows.
     let notices = super::notify::Notices::start();
     let mut tray = super::notify::Tray::default();
+    // Dropped when the clock stops: GNOME's banners come back with it.
+    let mut banners = super::notify::GnomeBanners::new(&mut tray, Instant::now());
     loop {
         let d = Desktop::open()?;
         if !serve(
@@ -819,7 +908,7 @@ pub fn run(
             updates,
             &mut fonts,
             &media,
-            (&notices, &mut tray),
+            (&notices, &mut tray, &mut banners),
             &mut send,
         )? {
             return Ok(());
@@ -835,7 +924,11 @@ fn serve(
     updates: &mut watch::Receiver<Frame>,
     fonts: &mut paint::Fonts,
     media: &super::media::Media,
-    (notices, tray): (&super::notify::Notices, &mut super::notify::Tray),
+    (notices, tray, banners): (
+        &super::notify::Notices,
+        &mut super::notify::Tray,
+        &mut super::notify::GnomeBanners,
+    ),
     send: &mut impl FnMut(Output) -> bool,
 ) -> Result<bool> {
     let mut pill = Surface::new(&d, "Sauron desktop clock", PILL_W, 38, true)?;
@@ -869,6 +962,9 @@ fn serve(
     let mut last_banner: Option<std::sync::Arc<super::notify::Notice>> = None;
     let mut expanded: Option<std::sync::Arc<super::notify::Notice>> = None;
     let mut over_banner = false;
+    // A notification was clicked: GNOME's own list opens once the button is
+    // up (a popup opened under a held button would close on its release).
+    let mut gnome_list = false;
     // The opened banner's app's window, looked up once per banner.
     let mut app_win: Option<(std::sync::Arc<super::notify::Notice>, Option<Window>)> = None;
     // Groups sliding off the list: which app, since when.
@@ -1052,14 +1148,12 @@ fn serve(
                             // The wheel scrolls the notifications.
                             tray.scroll_by(if e.detail == 4 { -1 } else { 1 });
                         } else if e.detail == 1 && island.mode == Mode::Notice {
+                            // As a click on GNOME's own banner: in its list,
+                            // the notification opens what it's about.
                             match last_banner.clone() {
                                 Some(n) => {
-                                    if let Some(w) = app_window(&d, &n) {
-                                        bring_up(&d, w)?;
-                                        tray.read(&n, now);
-                                    } else {
-                                        open = Some(Mode::Notices);
-                                    }
+                                    tray.read(&n, now);
+                                    gnome_list = true;
                                 }
                                 None => open = Some(Mode::Notices),
                             }
@@ -1081,13 +1175,17 @@ fn serve(
                                 ) {
                                     Some(BannerHit::Read) => tray.read(&n, now),
                                     Some(BannerHit::Next) => tray.skip(now),
-                                    Some(BannerHit::Open | BannerHit::Banner) => {
+                                    // Open: the app's window, as it says.
+                                    Some(BannerHit::Open) if window.is_some() => {
                                         if let Some(w) = window {
                                             bring_up(&d, w)?;
-                                            tray.read(&n, now);
-                                        } else {
-                                            open = Some(Mode::Notices);
                                         }
+                                        tray.read(&n, now);
+                                    }
+                                    // The banner itself: as GNOME's would.
+                                    Some(BannerHit::Open | BannerHit::Banner) => {
+                                        tray.read(&n, now);
+                                        gnome_list = true;
                                     }
                                     None => {}
                                 }
@@ -1135,20 +1233,13 @@ fn serve(
                                         .and_then(|g| g.items.get(j))
                                         .and_then(|&k| tray.list.get(k))
                                         .cloned();
-                                    match n.as_ref().and_then(|n| Some((n, app_window(&d, n)?))) {
-                                        // Off to the app: it's read, and the
-                                        // card folds.
-                                        Some((n, w)) => {
-                                            bring_up(&d, w)?;
-                                            tray.read(n, now);
-                                            open = None;
-                                        }
-                                        // No window: the group opens instead.
-                                        None => {
-                                            if let Some(g) = groups.get(i) {
-                                                tray.toggle_group(&g.app);
-                                            }
-                                        }
+                                    // As a click on it in GNOME's list: it's
+                                    // read, the card folds, and GNOME's list
+                                    // opens on it.
+                                    if let Some(n) = n {
+                                        tray.read(&n, now);
+                                        open = None;
+                                        gnome_list = true;
                                     }
                                 }
                                 None => {}
@@ -1244,7 +1335,7 @@ fn serve(
                                 }
                                 _ => Some(want),
                             };
-                        } else if !m.frame.prefs.pinned {
+                        } else {
                             let (x, y, height) = d.place(pos, m.frame.prefs.docked && m.can_dock);
                             let (rx, ry) = d.relative(x, y);
                             let ry = if height == 38 {
@@ -1301,6 +1392,18 @@ fn serve(
         m.testing = test.is_some();
         dirty |= m.set_warning(now, test.or(last_real));
         let motion = m.frame.prefs.motion;
+        if gnome_list {
+            let p = d.c.query_pointer(d.root)?.reply()?;
+            let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
+            if u16::from(p.mask) & u16::from(buttons) == 0 {
+                gnome_list = false;
+                // Without GNOME's shortcut, the island's own list.
+                if open_gnome_list(&d).is_err() {
+                    open = Some(Mode::Notices);
+                }
+                dirty = true;
+            }
+        }
         // While a card is open, follow the pointer.
         if open.is_some() && grown.visible {
             let p = d.c.query_pointer(d.root)?.reply()?;
@@ -1427,6 +1530,9 @@ fn serve(
         // New notifications: a banner when the island can show one, else
         // only the count. The pointer over a banner keeps it.
         let quiet = data.is_none() || open.is_some();
+        // GNOME's banners are hidden only while the island stands in for
+        // them.
+        banners.sync(notices.listening() && data.is_some(), tray, now);
         for n in notices.take() {
             tray.add(n, now, quiet);
         }
@@ -1832,7 +1938,7 @@ fn serve(
                 .as_millis() as i32
                 + 1;
             // Look at the pointer often enough to see a quick click.
-            if open.is_some() || island.mode.is_banner() {
+            if open.is_some() || island.mode.is_banner() || gnome_list {
                 wait.min(25)
             } else {
                 wait
@@ -1851,7 +1957,7 @@ fn serve(
 mod tests {
     use super::*;
     #[test]
-    fn quick_drag_respects_pin_and_dock() {
+    fn quick_drag_respects_the_dock() {
         let mut m = Clock::new();
         let mut pos = (889, 27);
         let mut g = Drag {
@@ -1859,12 +1965,7 @@ mod tests {
             from: pos,
             moved: false,
         };
-        // Pinned, or docked on the top bar: it stays, and it's a click.
-        m.frame.prefs.pinned = true;
-        g.update(840, 123, &m, &mut pos);
-        assert!(!g.moved);
-        assert_eq!(pos, (889, 27));
-        m.frame.prefs.pinned = false;
+        // Docked on the top bar: it stays, and it's a click.
         m.frame.prefs.docked = true;
         g.update(840, 123, &m, &mut pos);
         assert!(!g.moved);
@@ -1874,6 +1975,30 @@ mod tests {
         assert!(g.moved);
         assert_eq!(pos, (769, 106));
     }
+    #[test]
+    fn gnome_s_notification_shortcut_is_read_as_keys() {
+        assert_eq!(
+            parse_shortcut("['<Super>v', '<Super>m']\n"),
+            Some((vec![SUPER_L], u32::from(b'v')))
+        );
+        assert_eq!(
+            parse_shortcut("['<Primary><Alt>N']"),
+            Some((vec![0xffe3, 0xffe9], u32::from(b'n')))
+        );
+        // Nothing set, or a key that isn't one letter: Super+V is used.
+        assert_eq!(parse_shortcut("@as []"), None);
+        assert_eq!(parse_shortcut("['<Super>F10']"), None);
+        assert_eq!(parse_shortcut("['<Hyper>v']"), None);
+    }
+
+    #[test]
+    fn the_smallest_display_fits_the_pill_and_its_card() {
+        let (w, _) = min_display();
+        // `place` clamps the pill's x to 8..=w - PILL_W - 8: never empty.
+        assert!(8 <= w - PILL_W - 8);
+        assert!(w >= super::super::island::GROWN_W);
+    }
+
     #[test]
     fn where_the_island_is_going_holds_the_pointer() {
         // Mid-spring the card is drawn short, the pointer already where it

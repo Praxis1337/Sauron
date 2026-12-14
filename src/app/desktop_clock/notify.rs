@@ -221,11 +221,13 @@ fn tone(app: &str) -> [u8; 3] {
 }
 
 /// The link to the listening thread. Dropping it ends the thread. GNOME's
-/// banners come back when the app stops the clock (`restore_gnome_banners`),
-/// not here: a clock starting again could otherwise race this one.
+/// banners are the clock's to hide and bring back (`GnomeBanners`).
 pub struct Notices {
     incoming: Arc<Mutex<Vec<Notice>>>,
     stop: Arc<AtomicBool>,
+    /// The bus lets Sauron listen: only then can the island stand in for
+    /// GNOME's banners.
+    listening: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -233,7 +235,8 @@ impl Notices {
     pub fn start() -> Self {
         let incoming = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (mine, done) = (incoming.clone(), stop.clone());
+        let listening = Arc::new(AtomicBool::new(false));
+        let (mine, done, heard) = (incoming.clone(), stop.clone(), listening.clone());
         let thread = std::thread::Builder::new()
             .name("notifications".into())
             .spawn(move || {
@@ -241,15 +244,22 @@ impl Notices {
                     .enable_all()
                     .build()
                 {
-                    rt.block_on(listen(mine, done));
+                    rt.block_on(listen(mine, done, &heard));
+                    heard.store(false, Ordering::Relaxed);
                 }
             })
             .ok();
         Self {
             incoming,
             stop,
+            listening,
             thread,
         }
+    }
+
+    /// Whether notifications reach the island.
+    pub fn listening(&self) -> bool {
+        self.listening.load(Ordering::Relaxed)
     }
 
     /// The notifications that came since the last look.
@@ -267,7 +277,7 @@ impl Drop for Notices {
     }
 }
 
-async fn listen(incoming: Arc<Mutex<Vec<Notice>>>, stop: Arc<AtomicBool>) {
+async fn listen(incoming: Arc<Mutex<Vec<Notice>>>, stop: Arc<AtomicBool>, heard: &AtomicBool) {
     let Ok(bus) = zbus::Connection::session().await else {
         return;
     };
@@ -288,7 +298,7 @@ async fn listen(incoming: Arc<Mutex<Vec<Notice>>>, stop: Arc<AtomicBool>) {
         // The bus won't let us listen: GNOME keeps showing them.
         return;
     }
-    hide_gnome_banners();
+    heard.store(true, Ordering::Relaxed);
     // Some desktops pass each notification on from one service to another,
     // so the same call is seen twice: the second, moments later, is dropped.
     let mut last: Option<(Notice, Instant)> = None;
@@ -328,10 +338,8 @@ async fn listen(incoming: Arc<Mutex<Vec<Notice>>>, stop: Arc<AtomicBool>) {
     }
 }
 
-/// GNOME's banners, switched off while the island shows notifications. A
-/// file remembers it was Sauron that switched them off, so they come back
-/// even after a crash (at the next stop); banners the person turned off
-/// themselves (Do Not Disturb) stay off.
+/// A file that says it was Sauron, not Do Not Disturb, that switched
+/// GNOME's banners off, so they come back even after a crash or a logout.
 fn banners_marker() -> Option<std::path::PathBuf> {
     sauron::config::AppPaths::from_env()
         .ok()
@@ -363,20 +371,8 @@ fn set_banners(on: bool) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn hide_gnome_banners() {
-    // Never the real desktop's settings from a test.
-    if cfg!(test) {
-        return;
-    }
-    let Some(marker) = banners_marker() else {
-        return;
-    };
-    if banners() == Some(true) && std::fs::write(&marker, b"").is_ok() && !set_banners(false) {
-        let _ = std::fs::remove_file(&marker);
-    }
-}
-
-/// Put GNOME's banners back, if Sauron switched them off.
+/// Put GNOME's banners back, if Sauron switched them off: when the clock
+/// stops, and at start, for a session that ended without stopping it.
 pub fn restore_gnome_banners() {
     if cfg!(test) {
         return;
@@ -389,6 +385,85 @@ pub fn restore_gnome_banners() {
             set_banners(true);
         }
         let _ = std::fs::remove_file(&marker);
+    }
+}
+
+/// What GNOME's `show-banners` should be. It's off while the island shows
+/// the banners itself, and while Do Not Disturb is on: GNOME's Do Not
+/// Disturb is that same setting.
+pub fn gnome_banners_wanted(island_shows: bool, dnd: bool) -> bool {
+    !(island_shows || dnd)
+}
+
+/// How often to look whether someone else changed GNOME's setting (its Do
+/// Not Disturb switch).
+const LOOK_AGAIN: Duration = Duration::from_secs(3);
+
+/// GNOME's banners, kept in step with the island. They're hidden only while
+/// the island shows notifications in their place, and come back when it
+/// can't (no session, the screen locked, a window fullscreen) and when the
+/// clock stops. GNOME's Do Not Disturb and the island's are one switch:
+/// turning either on or off turns both.
+pub struct GnomeBanners {
+    /// What the setting was when last read or set.
+    seen: Option<bool>,
+    /// Whether the marker says Sauron switched them off.
+    marked: bool,
+    next_look: Instant,
+}
+
+impl GnomeBanners {
+    /// Starts from GNOME's setting: banners already off are Do Not Disturb.
+    pub fn new(tray: &mut Tray, now: Instant) -> Self {
+        let seen = if cfg!(test) { None } else { banners() };
+        if seen == Some(false) {
+            tray.set_dnd(true);
+        }
+        Self {
+            seen,
+            marked: false,
+            next_look: now + LOOK_AGAIN,
+        }
+    }
+
+    pub fn sync(&mut self, island_shows: bool, tray: &mut Tray, now: Instant) {
+        if cfg!(test) {
+            return;
+        }
+        if now >= self.next_look {
+            self.next_look = now + LOOK_AGAIN;
+            let actual = banners();
+            if actual.is_some() && actual != self.seen {
+                // The person flipped GNOME's Do Not Disturb.
+                tray.set_dnd(actual == Some(false));
+                self.seen = actual;
+            }
+        }
+        let want = gnome_banners_wanted(island_shows, tray.dnd);
+        // Off for the island alone: Sauron's to bring back. Off for Do Not
+        // Disturb: the person's, and it stays when Sauron stops.
+        let mark = !want && !tray.dnd;
+        if mark != self.marked {
+            if let Some(marker) = banners_marker() {
+                let _ = if mark {
+                    std::fs::write(&marker, b"")
+                } else {
+                    std::fs::remove_file(&marker)
+                };
+            }
+            self.marked = mark;
+        }
+        if self.seen != Some(want) && set_banners(want) {
+            self.seen = Some(want);
+        }
+    }
+}
+
+impl Drop for GnomeBanners {
+    fn drop(&mut self) {
+        if self.marked {
+            restore_gnome_banners();
+        }
     }
 }
 
@@ -585,7 +660,14 @@ impl Tray {
     }
 
     pub fn toggle_dnd(&mut self) {
-        self.dnd = !self.dnd;
+        self.set_dnd(!self.dnd);
+    }
+
+    pub fn set_dnd(&mut self, on: bool) {
+        if on == self.dnd {
+            return;
+        }
+        self.dnd = on;
         if self.dnd {
             self.queue.clear();
             self.banner = None;
@@ -607,6 +689,34 @@ impl Tray {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gnome_s_banners_are_hidden_only_while_the_island_shows_them() {
+        assert!(!gnome_banners_wanted(true, false), "the island stands in");
+        assert!(
+            gnome_banners_wanted(false, false),
+            "locked, fullscreen: GNOME's"
+        );
+        // Do Not Disturb is GNOME's same setting: off either way.
+        assert!(!gnome_banners_wanted(false, true));
+        assert!(!gnome_banners_wanted(true, true));
+    }
+
+    #[test]
+    fn do_not_disturb_drops_the_banners_waiting() {
+        let mut t = Tray::default();
+        let now = Instant::now();
+        t.add(Notice::example("Discord", "Ana", "hi"), now, false);
+        let v = t.version;
+        t.set_dnd(true);
+        assert!(t.dnd && t.banner(now, false).is_none());
+        assert!(t.version > v);
+        let v = t.version;
+        t.set_dnd(true);
+        assert_eq!(t.version, v, "no change, nothing to redraw");
+        t.toggle_dnd();
+        assert!(!t.dnd);
+    }
 
     fn args(app: &str, replaces: u32, summary: &str, body: &str) -> Args {
         (

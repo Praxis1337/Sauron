@@ -523,7 +523,6 @@ fn desktop_clock_round_trip_and_validation() {
     assert!(!cfg.desktop_clock.attendo_linked);
     cfg.desktop_clock = ClockPrefs {
         enabled: false,
-        pinned: true,
         docked: false,
         position: (980, 123),
         seconds: false,
@@ -545,6 +544,13 @@ fn desktop_clock_round_trip_and_validation() {
             .desktop_clock,
         cfg.desktop_clock
     );
+    // A clock pinned by an earlier version is free to move: nothing could
+    // unpin it any more.
+    let old = Config::parse_ini_bytes(b"[Settings]\nclock_pinned=true\nclock_x=10\n").unwrap();
+    assert_eq!(old.desktop_clock.position.0, 10);
+    assert!(!String::from_utf8(old.serialize_ini_bytes().unwrap())
+        .unwrap()
+        .contains("pinned"));
     for invalid in [
         "clock_enabled=maybe",
         "clock_x=1001",

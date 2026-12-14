@@ -22,6 +22,10 @@ pub(in crate::app) struct Hours {
     /// When following Attendo: the period's first counted day and the day
     /// its last bar falls on.
     pub period_range: Option<(NaiveDate, NaiveDate)>,
+    /// When following Attendo on Log time: the period before, as days ago
+    /// of its counted days, oldest first (`None` where it reaches past the
+    /// days kept here).
+    pub previous: Option<[Option<u8>; 7]>,
 }
 
 /// Attendo's counted total for days strictly before `today`.
@@ -375,6 +379,17 @@ impl Hours {
                 None => recorded(report, date),
             };
             let period = period_week(report, today, &days, tracked[0], attendo);
+            // The period before: the 7 counted days before this one began.
+            let mut previous = Vec::new();
+            let mut ago = (today - period.range.0).num_days() + 1;
+            while previous.len() < 7 && ago <= 30 {
+                if attendo(today - chrono::Duration::days(ago)) == Some(true) {
+                    previous.push(Some(ago as u8));
+                }
+                ago += 1;
+            }
+            previous.resize(7, None);
+            previous.reverse();
             return Self {
                 days,
                 imported,
@@ -385,6 +400,7 @@ impl Hours {
                 slot_ago: period.slot_ago,
                 week_start: period.week.slots[0].weekday,
                 period_range: Some(period.range),
+                previous: previous.try_into().ok(),
             };
         }
         let week = WeekView::from_days(snap.today_weekday, start, week_days);
@@ -399,6 +415,7 @@ impl Hours {
             slot_ago,
             week_start: start,
             period_range: None,
+            previous: None,
         }
     }
 
@@ -431,6 +448,7 @@ impl Hours {
                 slot_ago,
                 week_start: local_start,
                 period_range: None,
+                previous: None,
             };
         };
 
@@ -480,6 +498,7 @@ impl Hours {
                 slot_ago: period.slot_ago,
                 week_start: period.week.slots[0].weekday,
                 period_range: Some(period.range),
+                previous: None,
             };
         }
 
@@ -499,6 +518,7 @@ impl Hours {
             slot_ago,
             week_start: local_start,
             period_range: None,
+            previous: None,
         }
     }
 }
@@ -536,8 +556,7 @@ impl App {
             .report
             .as_deref()
             .filter(|_| self.attendo.view.linked)
-            .map(|r| r.target)
-            .filter(|&t| t > 0)
+            .and_then(|r| r.target)
     }
 
     pub(in crate::app) fn weekly_goal_secs(&self) -> u64 {

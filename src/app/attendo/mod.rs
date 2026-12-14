@@ -7,7 +7,6 @@ use chrono::{Datelike, Local, NaiveDate, NaiveTime};
 pub(super) use days::SavedDays;
 pub(super) use hours::Hours;
 use iced::Task;
-use sauron::logtime::format_hm;
 use std::{
     borrow::Cow,
     fs,
@@ -59,7 +58,8 @@ pub struct Report {
     pub start: NaiveDate,
     pub end: NaiveDate,
     pub total: u64,
-    pub target: u64,
+    /// The portal's goal for a period, when it shows one.
+    pub target: Option<u64>,
     pub previous: Option<u64>,
     pub today: Option<u64>,
     pub estimate: bool,
@@ -100,11 +100,9 @@ impl Report {
             }
         }
         let total = number(parts.next()?, 604800)?;
-        let target = match number(parts.next()?, 604800)? {
-            // The profile helper sends zero when the portal omits its target.
-            0 => u64::from(sauron::config::ClockPrefs::DEFAULT_WEEKLY_GOAL_MINS) * 60,
-            reported => reported,
-        };
+        // The profile helper sends zero when the portal omits its target:
+        // then the person's own goal applies, not one made up for Attendo.
+        let target = Some(number(parts.next()?, 604800)?).filter(|&t| t > 0);
         let previous = optional(parts.next()?, 604800)?;
         let today = optional(parts.next()?, 86400)?;
         let estimate = number(parts.next()?, 1)? == 1;
@@ -169,18 +167,6 @@ impl Report {
     }
     pub fn day(&self, date: NaiveDate) -> Option<&Day> {
         self.history.iter().find(|day| day.date == date)
-    }
-
-    pub fn pace(&self) -> String {
-        let left = self.target.saturating_sub(self.total);
-        match (left, self.counted) {
-            (0, _) => "Period goal reached".into(),
-            (_, 7) => format!("{} below target", format_hm(left, true)),
-            _ => format!(
-                "{} per remaining day",
-                format_hm(left.div_ceil((7 - self.counted) as u64 * 60) * 60, true)
-            ),
-        }
     }
 }
 
@@ -813,21 +799,11 @@ mod tests {
         assert_eq!(r.today, Some(13320));
         assert!(r.estimate);
         assert_eq!(r.previous, Some(115200));
-        assert_eq!(r.pace(), "3h 25m per remaining day");
+        assert_eq!(r.target, Some(108000));
+        // No target on the portal: none from Attendo, so the person's own
+        // goal applies.
         let missing = Report::parse(&SAMPLE.replace("108000", "0")).unwrap();
-        assert_eq!(missing.target, 108000);
-        assert_eq!(missing.pace(), r.pace());
-        let custom = Report::parse(&SAMPLE.replace("108000", "72000")).unwrap();
-        assert_eq!(custom.pace(), "0h 5m per remaining day");
-        assert_eq!(
-            Report {
-                total: 108000,
-                ..r.clone()
-            }
-            .pace(),
-            "Period goal reached"
-        );
-        assert_eq!(Report { counted: 7, ..r }.pace(), "10h 15m below target");
+        assert_eq!(missing.target, None);
     }
     #[test]
     fn rejects_inconsistent_or_malformed_responses() {
