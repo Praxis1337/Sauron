@@ -696,6 +696,67 @@ fn bring_up(d: &Desktop, w: Window) -> Result<()> {
     Ok(())
 }
 
+/// A rectangle on screen: x, y, width, height.
+type Rect = (i32, i32, i32, i32);
+
+/// Whether the point is on any of the rectangles, with `slack` pixels
+/// around each.
+fn over_any((px, py): (i32, i32), rects: &[Rect], slack: i32) -> bool {
+    rects.iter().any(|&(x, y, w, h)| {
+        (x - slack..x + w + slack).contains(&px) && (y - slack..y + h + slack).contains(&py)
+    })
+}
+
+/// How long the pointer stays off the island before it lets go.
+const LET_GO: Duration = Duration::from_millis(200);
+
+/// Whether the pointer still holds the island (an open card, a banner).
+/// Only the pointer moving off it lets go, and only once it has stayed off
+/// a moment, so brushing an edge doesn't count. The island moving away
+/// from a pointer that stays still, as a card reshapes or the list
+/// shrinks after a dismiss, isn't the pointer leaving.
+#[derive(Default)]
+struct Hold {
+    /// The pointer when last looked at.
+    last: Option<(i32, i32)>,
+    /// Whether the pointer has been on the island since it was let go.
+    on: bool,
+    /// Since when the pointer has moved off it.
+    off_since: Option<Instant>,
+}
+
+impl Hold {
+    fn holds(&mut self, pointer: (i32, i32), over: bool, now: Instant) -> bool {
+        let moved = self.last.is_some_and(|last| last != pointer);
+        self.last = Some(pointer);
+        if over {
+            self.on = true;
+            self.off_since = None;
+            return true;
+        }
+        if !self.on {
+            return false;
+        }
+        if moved {
+            self.off_since.get_or_insert(now);
+        }
+        let gone = self
+            .off_since
+            .is_some_and(|at| now.saturating_duration_since(at) >= LET_GO);
+        if gone {
+            *self = Self {
+                last: self.last,
+                ..Self::default()
+            };
+        }
+        !gone
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// How long a group takes to slide off the list, and the beat between
 /// groups when they all go.
 const LEAVE: Duration = Duration::from_millis(320);
@@ -824,7 +885,13 @@ fn serve(
         r: 0.,
     };
     let mut next_flow = Instant::now();
-    let mut grown_rect = (0, 0, 0, 0);
+    // Where the grown island is on screen now, and where it's going (the
+    // same once it settles); whether the pointer holds an open card or a
+    // banner.
+    let mut grown_rect: Rect = (0, 0, 0, 0);
+    let mut grown_goal: Rect = (0, 0, 0, 0);
+    let mut card_hold = Hold::default();
+    let mut banner_hold = Hold::default();
     let mut down_outside_card = false;
     let mut grown = Surface::new(&d, "Sauron Log time island", ew, eh, true)?;
     let mut island = super::island::Island::new(Instant::now());
@@ -836,7 +903,7 @@ fn serve(
     // regardless (a window may have moved over it).
     let mut glass_dirty = false;
     let mut next_glass = Instant::now();
-    let mut grown_input: Option<(i32, i32, i32, i32, i32)> = None;
+    let mut grown_input: Option<Vec<Rounded>> = None;
     // Where the capsule is on screen.
     let mut capsule_rect = (0, 0, 0, 0);
     // The desktop's clock, as GNOME shows it, looked up now and then.
@@ -1157,7 +1224,26 @@ fn serve(
                             } else {
                                 Mode::Card
                             };
-                            open = Some(want);
+                            open = match open {
+                                // A card is open over the capsule: the click
+                                // is the card's. A tab under it switches,
+                                // anywhere else the card stays as it is.
+                                Some(current) if grown.visible && !on_bubble => {
+                                    let (gx, gy) = grown.at;
+                                    let ex = (i32::from(e.root_x) - d.x - gx) as f32;
+                                    let ey = (i32::from(e.root_y) - d.y - gy) as f32;
+                                    let tab = paint::tab_hit(
+                                        capsule_shape,
+                                        island.mode,
+                                        tray.list.len(),
+                                        tabs_media,
+                                        ex,
+                                        ey,
+                                    );
+                                    Some(tab.unwrap_or(current))
+                                }
+                                _ => Some(want),
+                            };
                         } else if !m.frame.prefs.pinned {
                             let (x, y, height) = d.place(pos, m.frame.prefs.docked && m.can_dock);
                             let (rx, ry) = d.relative(x, y);
@@ -1220,11 +1306,10 @@ fn serve(
             let p = d.c.query_pointer(d.root)?.reply()?;
             let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
             let (px, py) = (i32::from(p.root_x) - d.x, i32::from(p.root_y) - d.y);
-            // A few pixels of slack, so brushing an edge doesn't close it.
-            let inside = |(x, y, w, h): (i32, i32, i32, i32)| {
-                (x - 6..x + w + 6).contains(&px) && (y - 6..y + h + 6).contains(&py)
-            };
-            let over = inside(grown_rect) || inside(capsule_rect);
+            // On the card as drawn, where it's springing to, or the
+            // capsule, with a few pixels of slack: mid-animation the drawn
+            // shape can pass under a pointer that hasn't moved.
+            let over = over_any((px, py), &[grown_rect, grown_goal, capsule_rect], 6);
             let (gx, gy) = grown.at;
             let (ex, ey) = ((px - gx) as f32, (py - gy) as f32);
             // The tab under the pointer lights up.
@@ -1284,13 +1369,15 @@ fn serve(
             }
             let down = u16::from(p.mask) & u16::from(buttons) != 0 && !over;
             // The pointer leaving it, or a click anywhere else, folds it back.
-            if !over || down && !down_outside_card {
+            let held = card_hold.holds((px, py), over, now);
+            if !held || down && !down_outside_card {
                 open = None;
                 dirty = true;
             }
             down_outside_card = down;
         } else {
             down_outside_card = false;
+            card_hold.reset();
         }
         // What's playing: the bubble comes out with it and tucks away after.
         let (version, playing) = media.latest();
@@ -1351,10 +1438,15 @@ fn serve(
         } else {
             None
         };
-        let held = pointer.is_some_and(|(px, py)| {
-            let (x, y, w, h) = grown_rect;
-            (x..x + w).contains(&px) && (y..y + h).contains(&py)
-        });
+        // As with a card: where the banner is going counts, and it springing
+        // away from a still pointer doesn't let go of it.
+        let held = match pointer {
+            Some(p) => banner_hold.holds(p, over_any(p, &[grown_rect, grown_goal], 0), now),
+            None => {
+                banner_hold.reset();
+                false
+            }
+        };
         if held && !over_banner && island.mode == Mode::Notice {
             expanded.clone_from(&last_banner);
             app_win = last_banner.clone().map(|n| (n.clone(), app_window(&d, &n)));
@@ -1594,7 +1686,7 @@ fn serve(
                             (Some((b, w)), Some(n)) => std::sync::Arc::ptr_eq(b, n) && w.is_some(),
                             _ => false,
                         };
-                        let (img, (rx, ry, rw, rh, rr)) = paint::grown(
+                        let (img, (rx, ry, rw, rh, rr), goal) = paint::grown(
                             &m,
                             fonts,
                             &look,
@@ -1646,11 +1738,24 @@ fn serve(
                             rh.round() as i32,
                             rr.round() as i32,
                         );
-                        if grown_input != Some(input) {
-                            grown.set_input(&d, &[input])?;
-                            grown_input = Some(input);
+                        let goal = (
+                            goal.0.round() as i32,
+                            goal.1.round() as i32,
+                            goal.2.round() as i32,
+                            goal.3.round() as i32,
+                        );
+                        // While it springs, it also takes clicks where it's
+                        // going, so none fall through to the window behind.
+                        let mut inputs = vec![input];
+                        if (input.0, input.1, input.2, input.3) != goal {
+                            inputs.push((goal.0, goal.1, goal.2, goal.3, input.4));
+                        }
+                        if grown_input.as_ref() != Some(&inputs) {
+                            grown.set_input(&d, &inputs)?;
+                            grown_input = Some(inputs);
                         }
                         grown_rect = (gx + input.0, gy + input.1, input.2, input.3);
+                        grown_goal = (gx + goal.0, gy + goal.1, goal.2, goal.3);
                     }
                 } else if grown.visible {
                     grown.hide(&d)?;
@@ -1769,6 +1874,46 @@ mod tests {
         assert!(g.moved);
         assert_eq!(pos, (769, 106));
     }
+    #[test]
+    fn where_the_island_is_going_holds_the_pointer() {
+        // Mid-spring the card is drawn short, the pointer already where it
+        // will be: it's on the island.
+        let drawn = (100, 0, 400, 120);
+        let goal = (100, 0, 400, 300);
+        assert!(!over_any((300, 200), &[drawn], 6));
+        assert!(over_any((300, 200), &[drawn, goal], 6));
+        // A few pixels of slack around the edge, and no more.
+        assert!(over_any((97, 50), &[drawn], 6));
+        assert!(!over_any((93, 50), &[drawn], 6));
+    }
+
+    #[test]
+    fn only_the_pointer_moving_off_lets_go() {
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        let mut h = Hold::default();
+        // Never on it: nothing to hold.
+        assert!(!h.holds((10, 10), false, t));
+        assert!(h.holds((10, 10), true, t));
+        // The list shrinks away from a still pointer: still held.
+        assert!(h.holds((10, 10), false, ms(16)));
+        assert!(h.holds((10, 10), false, ms(2000)));
+        // The pointer moves off: held a moment, then let go.
+        assert!(h.holds((10, 40), false, ms(2016)));
+        assert!(h.holds((10, 40), false, ms(2100)));
+        assert!(!h.holds((10, 40), false, ms(2216)));
+        assert!(!h.holds((10, 41), false, ms(2300)), "let go stays let go");
+        // Back on it before the moment is up: still held, and the next
+        // brush starts over.
+        assert!(h.holds((10, 10), true, ms(3000)));
+        assert!(h.holds((10, 50), false, ms(3016)));
+        assert!(h.holds((10, 10), true, ms(3100)));
+        assert!(h.holds((10, 50), false, ms(3116)));
+        assert!(h.holds((10, 50), false, ms(3300)));
+        h.reset();
+        assert!(!h.holds((10, 50), false, ms(3316)));
+    }
+
     #[test]
     fn the_clock_reads_like_gnome_s() {
         use chrono::TimeZone;
