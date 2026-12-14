@@ -580,7 +580,8 @@ fn remove_encryption_excludes_per_mount_trash_and_browser_caches() {
 
     let chrome_skip = sync::remove_excludes_for(&p, &chrome);
     assert!(chrome_skip.iter().any(|pat| pat == "/.Trash-*/"));
-    assert!(chrome_skip.iter().any(|pat| pat == "BrowserMetrics/"));
+    assert!(chrome_skip.iter().any(|pat| pat == "BrowserMetrics"));
+    assert!(chrome_skip.iter().any(|pat| pat == "/SingletonLock"));
     let regular_skip = sync::remove_excludes_for(&p, &regular);
     assert_eq!(regular_skip, vec!["/.Trash-*/".to_string()]);
 
@@ -599,6 +600,10 @@ fn remove_encryption_excludes_per_mount_trash_and_browser_caches() {
     fs::create_dir_all(src.join("sub/.Trash-101700")).unwrap();
     fs::write(src.join("sub/.Trash-101700/keep.txt"), b"nested").unwrap();
     fs::write(src.join("Local State"), b"ok").unwrap();
+    // A cache moved outside while open, and Chromium's lock: links that
+    // would point at nothing once restored.
+    std::os::unix::fs::symlink("/nonexistent/GPUCache", src.join("GPUCache")).unwrap();
+    std::os::unix::fs::symlink("c3r6p5.1337.ma-1356290", src.join("SingletonLock")).unwrap();
 
     sync_files(&src, &dst, &chrome_skip, SyncMode::CopyPlain).unwrap();
     sync_files(&src, &dst, &chrome_skip, SyncMode::Verify).unwrap();
@@ -606,6 +611,8 @@ fn remove_encryption_excludes_per_mount_trash_and_browser_caches() {
     assert_eq!(fs::read(dst.join("Local State")).unwrap(), b"ok");
     assert!(!dst.join(".Trash-101700").exists());
     assert!(!dst.join("BrowserMetrics").exists());
+    assert!(fs::symlink_metadata(dst.join("GPUCache")).is_err());
+    assert!(fs::symlink_metadata(dst.join("SingletonLock")).is_err());
     assert_eq!(
         fs::read(dst.join("sub/.Trash-101700/keep.txt")).unwrap(),
         b"nested"

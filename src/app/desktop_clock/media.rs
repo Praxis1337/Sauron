@@ -31,8 +31,24 @@ pub struct Playing {
     pub art: Option<Pixmap>,
     /// The cover's colour, for the bars; a warm default without one.
     pub tone: [u8; 3],
+    /// The player's volume, from 0 to 1, if it tells.
+    pub volume: Option<f64>,
+    /// Its name on the bus, to tell it among the players.
+    pub player: String,
     position: Duration,
     at: Instant,
+}
+
+/// A player on the bus, for its chip on the media card.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Player {
+    /// Its name on the bus.
+    pub name: String,
+    /// Its own name ("Spotify").
+    pub app: String,
+    pub playing: bool,
+    /// The colour of its chip.
+    pub tone: [u8; 3],
 }
 
 impl Playing {
@@ -62,6 +78,8 @@ impl Playing {
             can_seek: true,
             art: None,
             tone: DEFAULT_TONE,
+            volume: Some(0.7),
+            player: format!("{PREFIX}spotify"),
             position: Duration::from_secs(72),
             at,
         }
@@ -69,19 +87,24 @@ impl Playing {
 }
 
 /// The buttons.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Toggle,
     Previous,
     Next,
     /// Jump to this point of the track.
     Seek(Duration),
+    /// Show this player (by its name on the bus), playing or not.
+    Pick(String),
+    /// Set the player's volume, from 0 to 1.
+    Volume(f64),
 }
 
 #[derive(Default)]
 struct Shared {
     version: u64,
     now: Option<Arc<Playing>>,
+    players: Arc<Vec<Player>>,
 }
 
 /// The link to the media thread. Dropping it ends the thread.
@@ -115,6 +138,12 @@ impl Media {
         (s.version, s.now.clone())
     }
 
+    /// Every player that's playing or paused, by name.
+    pub fn players(&self) -> Arc<Vec<Player>> {
+        let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.players.clone()
+    }
+
     pub fn send(&self, command: Command) {
         let _ = self.commands.send(command);
     }
@@ -141,6 +170,7 @@ struct Read {
     can_seek: bool,
     id: Option<String>,
     art: Option<String>,
+    volume: Option<f64>,
 }
 
 impl Read {
@@ -174,6 +204,14 @@ fn number(v: &Value) -> Option<i64> {
     }
 }
 
+fn real(v: &Value) -> Option<f64> {
+    match v {
+        Value::F64(n) => Some(*n),
+        Value::Value(inner) => real(inner),
+        v => number(v).map(|n| n as f64),
+    }
+}
+
 fn flag(v: Option<&OwnedValue>) -> bool {
     match v.map(|v| &**v) {
         Some(Value::Bool(b)) => *b,
@@ -196,6 +234,10 @@ fn read(props: &HashMap<String, OwnedValue>) -> Read {
         can_prev: flag(props.get("CanGoPrevious")),
         can_next: flag(props.get("CanGoNext")),
         can_seek: flag(props.get("CanSeek")),
+        volume: props
+            .get("Volume")
+            .and_then(|v| real(v))
+            .map(|v| v.clamp(0., 1.)),
         ..Default::default()
     };
     let meta = props.get("Metadata").map(|v| &**v);
@@ -234,16 +276,36 @@ fn read(props: &HashMap<String, OwnedValue>) -> Read {
     r
 }
 
-/// Which player to show: the one already shown while it plays, else one
-/// that's playing, else the one shown if it's paused, else a paused one.
-/// Stopped players never show.
-fn choose(found: &[(String, Status)], last: Option<&str>) -> Option<usize> {
+/// Which player to show: the one picked on the card while it's there,
+/// else the one already shown while it plays, else one that's playing,
+/// else the one shown if it's paused, else a paused one. Stopped players
+/// never show.
+fn choose(found: &[(String, Status)], last: Option<&str>, picked: Option<&str>) -> Option<usize> {
     let is = |i: &usize, s: Status| found[*i].1 == s;
-    let last = last.and_then(|l| found.iter().position(|(n, _)| n == l));
-    last.filter(|i| is(i, Status::Playing))
+    let at = |l: Option<&str>| l.and_then(|l| found.iter().position(|(n, _)| n == l));
+    let last = at(last);
+    at(picked)
+        .filter(|i| !is(i, Status::Stopped))
+        .or_else(|| last.filter(|i| is(i, Status::Playing)))
         .or_else(|| (0..found.len()).find(|i| is(i, Status::Playing)))
         .or_else(|| last.filter(|i| is(i, Status::Paused)))
         .or_else(|| (0..found.len()).find(|i| is(i, Status::Paused)))
+}
+
+/// A player's chip colour, the same each time.
+fn chip_tone(name: &str) -> [u8; 3] {
+    use std::hash::{Hash, Hasher};
+    const TONES: [[u8; 3]; 6] = [
+        [232, 184, 74],
+        [79, 134, 232],
+        [67, 169, 127],
+        [214, 96, 140],
+        [72, 168, 200],
+        [168, 124, 220],
+    ];
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut h);
+    TONES[(h.finish() % TONES.len() as u64) as usize]
 }
 
 /// "1:05", or "1:02:05" past an hour.
@@ -493,6 +555,19 @@ async fn act(bus: &zbus::Connection, name: &str, r: &Read, command: Command) {
                 call(bus, name, PATH, PLAYER, "Seek", &(by,)).await;
             }
         }
+        Command::Volume(v) => {
+            call(
+                bus,
+                name,
+                PATH,
+                "org.freedesktop.DBus.Properties",
+                "Set",
+                &(PLAYER, "Volume", Value::F64(v.clamp(0., 1.))),
+            )
+            .await;
+        }
+        // Picking a player is the watcher's own business.
+        Command::Pick(_) => {}
     }
 }
 
@@ -503,6 +578,8 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
         return;
     };
     let mut shown: Option<String> = None;
+    // The player picked by its chip, kept while it's there.
+    let mut picked: Option<String> = None;
     let mut names: HashMap<String, String> = HashMap::new();
     // The cover's address, and the cover read from it (if it could be).
     let mut art: Option<(String, Option<Cover>)> = None;
@@ -515,9 +592,40 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             }
         }
         let statuses: Vec<_> = found.iter().map(|(n, r)| (n.clone(), r.status())).collect();
-        let pick = choose(&statuses, shown.as_deref());
+        if picked.as_ref().is_some_and(|p| {
+            !statuses
+                .iter()
+                .any(|(n, s)| n == p && *s != Status::Stopped)
+        }) {
+            picked = None;
+        }
+        let pick = choose(&statuses, shown.as_deref(), picked.as_deref());
         shown = pick.map(|i| found[i].0.clone());
         let now = Instant::now();
+        // Every player worth a chip, with its own name.
+        let mut list = Vec::new();
+        for (name, r) in &found {
+            if r.status() == Status::Stopped {
+                continue;
+            }
+            if !names.contains_key(name) {
+                let id = identity(&bus, name).await;
+                names.insert(name.clone(), id);
+            }
+            list.push(Player {
+                name: name.clone(),
+                app: names.get(name).cloned().unwrap_or_default(),
+                playing: r.playing,
+                tone: chip_tone(name),
+            });
+        }
+        {
+            let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+            if *s.players != list {
+                s.players = Arc::new(list);
+                s.version += 1;
+            }
+        }
         let next = match pick {
             Some(i) => {
                 let (name, r) = &found[i];
@@ -584,6 +692,8 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                     can_seek: r.can_seek && r.length.is_some(),
                     art: pix,
                     tone,
+                    volume: r.volume,
+                    player: name.clone(),
                     position: r.position,
                     at: now,
                 })
@@ -595,6 +705,10 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
         }
         match tokio::time::timeout(Duration::from_secs(1), commands.recv()).await {
             Ok(None) => return,
+            Ok(Some(Command::Pick(name))) => {
+                picked = Some(name.clone());
+                shown = Some(name);
+            }
             Ok(Some(command)) => {
                 if let (Some(name), Some((_, r, at))) = (&shown, &last) {
                     let mut r = r.clone();
@@ -675,6 +789,14 @@ mod tests {
         let r = read(&props("Paused", HashMap::new()));
         assert_eq!(r.status(), Status::Paused);
         assert_eq!(r.title, "");
+        assert_eq!(r.volume, None);
+        let mut p = props("Playing", HashMap::new());
+        p.insert(
+            "Volume".into(),
+            OwnedValue::try_from(Value::from(0.4f64)).unwrap(),
+        );
+        assert_eq!(read(&p).volume, Some(0.4));
+        assert_eq!(chip_tone("a"), chip_tone("a"));
     }
 
     #[test]
@@ -687,22 +809,36 @@ mod tests {
             ("b", Status::Playing),
             ("c", Status::Playing),
         ]);
-        assert_eq!(choose(&f, None), Some(1), "a playing one first");
+        assert_eq!(choose(&f, None, None), Some(1), "a playing one first");
         assert_eq!(
-            choose(&f, Some("c")),
+            choose(&f, Some("c"), None),
             Some(2),
             "the shown one keeps playing"
         );
         assert_eq!(
-            choose(&f, Some("a")),
+            choose(&f, Some("a"), None),
             Some(1),
             "playing beats the paused shown one"
         );
         let f = found(&[("a", Status::Paused), ("b", Status::Paused)]);
-        assert_eq!(choose(&f, Some("b")), Some(1), "the shown one stays paused");
-        assert_eq!(choose(&f, None), Some(0));
+        assert_eq!(
+            choose(&f, Some("b"), None),
+            Some(1),
+            "the shown one stays paused"
+        );
+        assert_eq!(choose(&f, None, None), Some(0));
+        let f = found(&[("a", Status::Paused), ("b", Status::Playing)]);
+        assert_eq!(
+            choose(&f, Some("b"), Some("a")),
+            Some(0),
+            "the one picked stays, even paused"
+        );
         let f = found(&[("a", Status::Stopped)]);
-        assert_eq!(choose(&f, Some("a")), None, "stopped never shows");
+        assert_eq!(
+            choose(&f, Some("a"), Some("a")),
+            None,
+            "stopped never shows"
+        );
     }
 
     #[test]

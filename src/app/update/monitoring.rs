@@ -152,7 +152,7 @@ impl App {
                     let mut windows = Vec::new();
                     for id in fresh {
                         if let Some(reason) = ignored_remote_label(&self.c, &id) {
-                            self.log_silent(
+                            self.log(
                                 "ignored_remote_session",
                                 &format!("[ignored: {reason}] {id}"),
                             );
@@ -176,18 +176,18 @@ impl App {
                 if !self.c.monitoring || !self.c.watch_sessions {
                     return Task::none();
                 }
-                // Keep the full command in audit.log (0600) and detailed log; alert gets the readable summary.
+                // Keep the full command in audit.log (0600); the alert gets the readable summary.
                 let record = activity.record();
                 if self.c.allow_bocal && is_routine_bocal_ssh(&activity) {
-                    self.log_silent(
+                    self.log(
                         "ignored_foreign_activity",
                         &format!("[ignored: Bocal (10.23.0.0/16)] {record}"),
                     );
                     return Task::none();
                 }
                 self.log("foreign_activity", &record);
-                // Console (tty) activity goes to the detailed log only: the
-                // status dot turns red, with no alert or activity line.
+                // Console (tty) activity goes to the audit log only, with no
+                // alert or activity line.
                 let console = activity.reason == sauron::foreign::Reason::Terminal
                     && activity.tty.starts_with("tty");
                 if console {
@@ -205,7 +205,7 @@ impl App {
                 }
                 let words = login.describe(&self.user_name);
                 if let Some(reason) = ignored_remote_label(&self.c, &words) {
-                    self.log_silent(
+                    self.log(
                         "ignored_remote_login",
                         &format!("[ignored: {reason}] {words}"),
                     );
@@ -299,8 +299,9 @@ impl App {
                         self.set_halo(kind, purpose);
                     }
                 }
+                let mut vault = Task::none();
                 if self.ticks.is_multiple_of(2) {
-                    self.refresh_vault();
+                    vault = self.refresh_vault_in_background();
                     // Notice the camera being switched on or off while a face
                     // sheet is open (never while the camera is in use).
                     if !self.busy && Self::uses_camera(self.modal.as_ref()) {
@@ -326,8 +327,9 @@ impl App {
                     self.last_check = Some(Instant::now());
                 }
                 let focus_cmd = self.focus_tick();
-                return Task::batch([focus_cmd, self.tick_eye_break(), self.attendo_tick()]);
+                return Task::batch([focus_cmd, self.tick_eye_break(), self.attendo_tick(), vault]);
             }
+            Msg::VaultRead(read, state) => self.vault_read(read, state),
             Msg::Network {
                 previous,
                 peers,
@@ -355,13 +357,13 @@ impl App {
                 }
                 let mut windows = Vec::new();
                 for (peer, reason) in ignored {
-                    self.log_silent(
+                    self.log(
                         "ignored_connection",
                         &format!("[ignored: {reason}] {}", peer.detail()),
                     );
                 }
                 for (peer, reason) in ignored_closed {
-                    self.log_silent(
+                    self.log(
                         "ignored_connection_closed",
                         &format!("[ignored: {reason}] {}", peer.closed_detail()),
                     );

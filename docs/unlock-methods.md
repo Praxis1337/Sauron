@@ -19,7 +19,7 @@ Every encrypted folder can always be unlocked with your vault password. Every me
   - Sauron derives an encryption key via `HKDF-SHA256(phone_secret, salt)` and encrypts the vault password with **AES-256-GCM**, saving the record to `phone-key` inside the private vault folder.
   - The record is bound to the enrolled folders' key files (`gocryptfs.conf`), so changing the vault password automatically invalidates older phone records.
   - Adding or removing an encrypted folder changes that set too. The phone's secret is needed to re-bind the record, so Sauron removes the pairing instead and says "Folder set changed: pair your phone again in Settings"; the phone button disappears until you pair again.
-- **Unlock & autofill** ([`src/app/update/phone.rs`](../src/app/update/phone.rs), [`src/app/view/phone_setup.rs`](../src/app/view/phone_setup.rs)): Works anywhere Sauron asks for the vault password (unlocking folders, opening browsers, viewing the detailed log, or filling the current password when changing it).
+- **Unlock & autofill** ([`src/app/update/phone.rs`](../src/app/update/phone.rs), [`src/app/view/phone_setup.rs`](../src/app/view/phone_setup.rs)): Works anywhere Sauron asks for the vault password (unlocking folders, opening browsers, or filling the current password when changing it).
 
 ---
 

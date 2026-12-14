@@ -183,14 +183,6 @@ impl App {
             ));
             clock.push(setting(
                 k,
-                "Close on click away",
-                Some("A click anywhere else closes the panel.".into()),
-                switch(k, p.click_away, 18, 1., |v| {
-                    Msg::Clock(Change::ClickAway(v))
-                }),
-            ));
-            clock.push(setting(
-                k,
                 "Show seconds",
                 None,
                 switch(k, p.seconds, 18, 1., |_| Msg::Clock(Change::Seconds)),
@@ -980,19 +972,6 @@ impl App {
                         (!self.busy).then_some(Msg::Quit),
                     )
                     .into(),
-                ),
-                setting(
-                    k,
-                    "Encrypted detailed log",
-                    Some(self.log_status.clone()),
-                    if self.detailed_log.is_some() {
-                        btn(k, Btn::Push, Some(Icon::List), "Open…", (!self.busy).then_some(Msg::ShowLog)).into()
-                    } else {
-                        btn(k, Btn::Push, Some(Icon::Lock),
-                            if self.log_opening { "Opening…" } else { "Unlock keyring" },
-                            (!self.log_opening && !self.busy).then_some(Msg::LogUnlock)
-                        ).into()
-                    },
                 ),
                 setting(
                     k,

@@ -10,15 +10,18 @@ pub const ALERT_FOR: Duration = Duration::from_millis(2600);
 /// the month's calendar beside the day's time. The window they grow in is
 /// a little bigger, so the spring can overshoot.
 pub const ALERT_H: f32 = 38.;
-pub const CAL: (f32, f32) = (560., 272.);
+pub const CAL: (f32, f32) = (560., 284.);
 /// The card for what's playing, grown out of the media bubble.
-pub const MEDIA: (f32, f32) = (380., 152.);
-/// A notification's banner, and the width of the card listing them.
-pub const NOTICE: (f32, f32) = (400., 58.);
+pub const MEDIA: (f32, f32) = (400., 254.);
+/// A notification's banner: one line to peek, and opened under the pointer.
+pub const PEEK_H: f32 = 34.;
+pub const PEEK_MOST: f32 = 440.;
+pub const NOTICE: (f32, f32) = (400., 104.);
+/// The width of the card listing them.
 pub const LIST_W: f32 = 380.;
-/// The room between the capsule and the bubbles beside it.
+/// The room between the capsule and the bubble beside it.
 pub const BUBBLE_GAP: f32 = 6.;
-pub const GROWN_H: i32 = 288;
+pub const GROWN_H: i32 = 300;
 pub const GROWN_W: i32 = 640;
 
 /// Something worth a moment of the island's attention.
@@ -41,18 +44,40 @@ pub enum Mode {
     Card,
     /// Grown out of the media bubble into what's playing, with its buttons.
     Media,
-    /// A notification's banner, for a few seconds.
+    /// A notification's banner, one line, for a few seconds.
     Notice,
-    /// The notifications, on a click of their bubble or a banner.
+    /// The banner opened under the pointer, with its buttons.
+    NoticeFull,
+    /// The notifications, on a click of the dot by the clock or a banner.
     Notices,
 }
 
 impl Mode {
-    /// One of the cards a click opens.
+    /// One of the cards a click opens: the pages behind the tabs.
     pub fn is_card(self) -> bool {
         matches!(self, Mode::Card | Mode::Media | Mode::Notices)
     }
+
+    /// A banner, peeking or opened.
+    pub fn is_banner(self) -> bool {
+        matches!(self, Mode::Notice | Mode::NoticeFull)
+    }
+
+    /// The card's place among the tabs, left to right.
+    fn page(self) -> Option<i8> {
+        match self {
+            Mode::Card => Some(0),
+            Mode::Notices => Some(1),
+            Mode::Media => Some(2),
+            _ => None,
+        }
+    }
 }
+
+/// How long the tabs' highlight takes to glide to the new one.
+const GLIDE: f32 = 0.42;
+/// How far a page slides as the tabs switch.
+pub const SLIDE: f32 = 40.;
 
 /// A rounded rectangle's size, from the island's top. `x`: how far its
 /// middle is from the window's middle (with the clock on it, the capsule
@@ -114,8 +139,8 @@ pub struct Island {
     pub since: Instant,
     /// The media bubble beside the capsule: whether it's out, since when.
     bubble: (bool, Instant),
-    /// The notifications' bubble, after it: the same.
-    badge: (bool, Instant),
+    /// The unread dot by the clock: whether it's on, since when.
+    dot: (bool, Instant),
 }
 
 impl Island {
@@ -138,7 +163,7 @@ impl Island {
                 false,
                 now.checked_sub(Duration::from_secs(5)).unwrap_or(now),
             ),
-            badge: (
+            dot: (
                 false,
                 now.checked_sub(Duration::from_secs(5)).unwrap_or(now),
             ),
@@ -203,22 +228,85 @@ impl Island {
         out_by(self.bubble, now, motion)
     }
 
-    /// Show or tuck away the notifications' bubble, like the media one.
-    pub fn set_badge(&mut self, out: bool, now: Instant) {
-        if out != self.badge.0 {
-            self.badge = (out, now);
+    /// Light or put out the unread dot. It pops in, with a ripple.
+    pub fn set_dot(&mut self, on: bool, now: Instant) {
+        if on != self.dot.0 {
+            self.dot = (on, now);
         }
     }
 
-    /// How far the notifications' bubble is out.
-    pub fn badge(&self, now: Instant, motion: bool) -> f32 {
-        out_by(self.badge, now, motion)
+    /// The dot's size (1 in place; it springs past on its way in), and how
+    /// far its ripple has spread (0 to 1), while one runs. Off, it's 0.
+    pub fn dot(&self, now: Instant, motion: bool) -> (f32, Option<f32>) {
+        let (on, at) = self.dot;
+        if !on {
+            return (0., None);
+        }
+        if !motion {
+            return (1., None);
+        }
+        let t = secs(now, at);
+        // A stronger spring than the shapes': it pops.
+        let pop = if t >= 0.5 {
+            1.
+        } else {
+            let u = t / 0.5;
+            1. + 2.8 * (u - 1.).powi(3) + 1.8 * (u - 1.).powi(2)
+        };
+        // Two rings spread out after a beat.
+        let r = (t - 0.2) / 0.9;
+        let ripple = (0. ..2.).contains(&r).then(|| r.fract());
+        (pop.max(0.), ripple)
+    }
+
+    /// Whether the tabs are switching from one card to another.
+    pub fn switching(&self) -> bool {
+        self.was != self.mode && self.was.is_card() && self.mode.is_card()
+    }
+
+    /// Which way the pages move: 1 to a tab on the right, -1 to the left.
+    fn direction(&self) -> f32 {
+        match (self.was.page(), self.mode.page()) {
+            (Some(a), Some(b)) if b < a => -1.,
+            _ => 1.,
+        }
+    }
+
+    /// How a card's page sits as the tabs switch: its opacity and how far
+    /// it's slid sideways. The new page comes in from the side it's on, the
+    /// old one leaves the other way. Otherwise it's simply in place.
+    pub fn slide(&self, card: Mode, now: Instant, motion: bool) -> (f32, f32) {
+        if !self.switching() || !motion {
+            return (1., 0.);
+        }
+        let t = secs(now, self.since);
+        let dir = self.direction();
+        if card == self.mode {
+            let p = ease((t - 0.05) / 0.38);
+            (ease((t - 0.05) / 0.3), dir * SLIDE * (1. - p))
+        } else if card == self.was {
+            let q = ease(t / 0.24);
+            (1. - q, -dir * SLIDE * q)
+        } else {
+            (0., 0.)
+        }
+    }
+
+    /// The tabs' highlight: the tab it glides from, and how far it is
+    /// (springing a little past).
+    pub fn glide(&self, now: Instant, motion: bool) -> (Mode, f32) {
+        if !self.switching() || !motion {
+            return (self.mode, 1.);
+        }
+        (self.was, spring(secs(now, self.since) / GLIDE))
     }
 
     /// Timings of a change, as (delay, length) for the width and the
-    /// height: a card opens wide first, then tall, and folds the other way.
+    /// height: a card opens wide first, then tall, and folds the other way;
+    /// between two cards it reshapes all at once.
     fn timing(&self) -> ((f32, f32), (f32, f32)) {
         match (self.was, self.mode) {
+            _ if self.switching() => ((0., 0.48), (0.02, 0.48)),
             (_, m) if m.is_card() => ((0., 0.5), (0.07, 0.56)),
             (m, _) if m.is_card() => ((0.05, 0.4), (0., 0.36)),
             _ => ((0., 0.5), (0.08, 0.55)),
@@ -302,16 +390,26 @@ impl Island {
         }
     }
 
-    /// How far row `i` of a card (`Card` or `Media`) has come in: one
-    /// after another, as the shape settles.
+    /// How far row `i` of a card has come in: one after another, as the
+    /// shape settles. Between tabs they follow quicker, and the page
+    /// leaving stays whole while it slides away (`slide` fades it).
     pub fn row(&self, card: Mode, i: usize, now: Instant, motion: bool) -> f32 {
+        let switching = self.switching();
+        if switching && card == self.was {
+            return 1.;
+        }
         if self.mode != card {
             return self.layer(card, now, motion);
         }
         if !motion {
             return 1.;
         }
-        ease((secs(now, self.since) - 0.18 - 0.055 * i as f32) / 0.36)
+        let t = secs(now, self.since);
+        if switching {
+            ease((t - 0.06 - 0.04 * i as f32) / 0.3)
+        } else {
+            ease((t - 0.18 - 0.055 * i as f32) / 0.36)
+        }
     }
 
     /// Whether anything is still moving: the width, the fade, the grown
@@ -320,7 +418,7 @@ impl Island {
         motion
             && (secs(now, self.width.2) < 0.55
                 || secs(now, self.bubble.1) < 0.65
-                || secs(now, self.badge.1) < 0.65
+                || self.dot.0 && secs(now, self.dot.1) < 2.1
                 || self.morphing(now, motion))
             || self
                 .alert
@@ -466,14 +564,22 @@ mod tests {
     }
 
     #[test]
-    fn the_notifications_bubble_springs_out_on_its_own() {
+    fn the_unread_dot_pops_in_with_a_ripple() {
         let now = Instant::now();
         let mut i = Island::new(now);
-        i.set_badge(true, now);
-        assert_eq!(i.bubble(now + Duration::from_secs(1), true), 0.);
-        assert_eq!(i.badge(now + Duration::from_secs(1), true), 1.);
-        assert!(i.moving(now + Duration::from_millis(200), true));
+        assert_eq!(i.dot(now, true), (0., None));
+        i.set_dot(true, now);
+        assert_eq!(i.dot(now, true).0, 0., "it starts small");
+        let peak = (0..60)
+            .map(|ms| i.dot(now + Duration::from_millis(ms * 10), true).0)
+            .fold(0., f32::max);
+        assert!(peak > 1.05, "it pops past its size ({peak})");
+        assert!(i.dot(now + Duration::from_millis(400), true).1.is_some());
+        assert_eq!(i.dot(now + Duration::from_secs(3), true), (1., None));
+        assert!(i.moving(now + Duration::from_millis(600), true));
+        assert_eq!(i.dot(now, false), (1., None), "without motion it's there");
         assert!(Mode::Notices.is_card() && !Mode::Notice.is_card());
+        assert!(Mode::NoticeFull.is_banner() && !Mode::Card.is_banner());
         // A new banner in the same mode: the content comes in again.
         i.set_mode(
             Mode::Notice,
@@ -490,14 +596,48 @@ mod tests {
         i.renew(
             Shape {
                 x: 0.,
-                w: NOTICE.0,
-                h: NOTICE.1,
-                r: 22.,
+                w: 320.,
+                h: PEEK_H,
+                r: PEEK_H / 2.,
             },
             later,
         );
         assert_eq!(i.layer(Mode::Notice, later, true), 0.);
         assert_eq!(i.mode, Mode::Notice);
+    }
+
+    #[test]
+    fn switching_tabs_slides_the_pages_and_glides_the_highlight() {
+        let now = Instant::now();
+        let mut i = Island::new(now);
+        let card = Shape {
+            x: 0.,
+            w: CAL.0,
+            h: CAL.1,
+            r: 24.,
+        };
+        i.set_mode(Mode::Card, card, now);
+        assert!(!i.switching(), "from the capsule it only opens");
+        assert_eq!(i.slide(Mode::Card, now, true), (1., 0.));
+        let at = now + Duration::from_secs(1);
+        // Calendar to Notifications: to the right.
+        i.set_mode(Mode::Notices, card, at);
+        assert!(i.switching());
+        let (a, dx) = i.slide(Mode::Notices, at, true);
+        assert_eq!((a, dx), (0., SLIDE), "the new page waits on the right");
+        let (a, dx) = i.slide(Mode::Card, at + Duration::from_millis(120), true);
+        assert!(a < 1. && dx < 0., "the old one leaves left ({a}, {dx})");
+        assert_eq!(i.row(Mode::Card, 3, at, true), 1., "it leaves whole");
+        let done = at + Duration::from_secs(1);
+        assert_eq!(i.slide(Mode::Notices, done, true), (1., 0.));
+        assert_eq!(i.slide(Mode::Card, done, true).0, 0.);
+        assert_eq!(i.glide(at, true), (Mode::Card, 0.));
+        assert_eq!(i.glide(done, true), (Mode::Card, 1.));
+        // And back: from the left.
+        i.set_mode(Mode::Card, card, done);
+        assert!(i.slide(Mode::Card, done, true).1 < 0.);
+        assert_eq!(i.slide(Mode::Card, done, false), (1., 0.), "or it jumps");
+        assert_eq!(i.glide(done, false), (Mode::Card, 1.));
     }
 
     #[test]

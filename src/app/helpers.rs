@@ -1,6 +1,6 @@
 use super::{
     halo, off_runtime, off_runtime_result, running_browsers, App, BrowserInfo, Detector, FaceCheck,
-    FeedItem, Guide, Modal, Msg, PhoneFill, PhoneRun, Setup, VaultPick,
+    FeedItem, Guide, Modal, Msg, PhoneFill, PhoneRun, Setup, VaultPick, VaultState,
 };
 use crate::theme::Colors;
 use iced::Task;
@@ -97,74 +97,10 @@ impl App {
             self.c.theme
         }
     }
+    /// Add an entry to `audit.log`.
     pub(super) fn log(&mut self, event: &str, detail: &str) {
-        self.log_split(event, detail, detail);
-    }
-    /// Log an ignored/routine event to both `audit.log` and the detailed log
-    /// without incrementing `log_unread` or surfacing any alert/indicator.
-    pub(super) fn log_silent(&mut self, event: &str, detail: &str) {
         if let Err(e) = self.audit.log_event(event, detail) {
             self.notice = format!("Audit log: {e}");
-        }
-        self.record_at_inner(event, detail, chrono::Local::now(), false);
-    }
-    /// Log with a shorter text for the plain audit log (`audit`) than for
-    /// the encrypted detailed log (`detail`), for details such as other
-    /// people's commands that must stay out of plain files.
-    pub(super) fn log_split(&mut self, event: &str, audit: &str, detail: &str) {
-        if let Err(e) = self.audit.log_event(event, audit) {
-            self.notice = format!("Audit log: {e}");
-        }
-        self.record(event, detail);
-    }
-    /// Add an entry to the detailed log, or keep it until the log opens.
-    pub(super) fn record(&mut self, kind: &str, detail: &str) {
-        self.record_at(kind, detail, chrono::Local::now());
-    }
-    pub(super) fn record_at(
-        &mut self,
-        kind: &str,
-        detail: &str,
-        when: chrono::DateTime<chrono::Local>,
-    ) {
-        self.record_at_inner(kind, detail, when, true);
-    }
-    /// Writes an entry kept while the log was closed, without counting it
-    /// as unread a second time.
-    pub(super) fn record_queued(
-        &mut self,
-        kind: &str,
-        detail: &str,
-        when: chrono::DateTime<chrono::Local>,
-    ) {
-        self.record_at_inner(kind, detail, when, false);
-    }
-    fn record_at_inner(
-        &mut self,
-        kind: &str,
-        detail: &str,
-        when: chrono::DateTime<chrono::Local>,
-        mark_unread: bool,
-    ) {
-        if mark_unread {
-            self.log_unread = self.log_unread.saturating_add(1);
-        }
-        let Some(writer) = &self.detailed_log else {
-            if self.log_queue.len() < 1000 {
-                self.log_queue
-                    .push((kind.to_owned(), detail.to_owned(), when));
-            } else {
-                let (count, first, _) = self.log_dropped.unwrap_or((0, when, when));
-                self.log_dropped = Some((count + 1, first, when));
-            }
-            return;
-        };
-        let written = writer
-            .lock()
-            .map_err(|_| "busy".to_string())
-            .and_then(|mut w| w.write_at(kind, detail, when).map_err(|e| e.to_string()));
-        if let Err(e) = written {
-            self.log_status = format!("Couldn't write the last entry: {e}");
         }
     }
     /// Protected browsers open through Sauron from the app menu (so a
@@ -385,6 +321,10 @@ impl App {
                         .iter()
                         .filter(|b| b.installed(home))
                         .map(|browser| {
+                            // A Chromium lock left on another computer
+                            // would stop it opening here, launched by
+                            // Sauron or not.
+                            browser.clear_stale_lock(home);
                             let profile = browser.profile_dir(home);
                             let folders = vault::browser_folders_in(&registered, home, browser);
                             BrowserInfo {
@@ -415,19 +355,12 @@ impl App {
         )
     }
 
-    pub(super) fn open_log(&mut self, access: sauron::face::keyring::Access) -> Task<Msg> {
-        if self.detailed_log.is_some() || self.log_opening {
-            return Task::none();
-        }
-        self.log_opening = true;
+    /// Delete what the encrypted detailed log of earlier versions left.
+    pub(super) fn remove_old_log(&self) -> Task<Msg> {
         let paths = self.p.clone();
         Task::perform(
-            off_runtime_result("detailed log", move || {
-                vault::log::open_with_access(&paths, access).map(|(writer, note)| {
-                    (std::sync::Arc::new(std::sync::Mutex::new(writer)), note)
-                })
-            }),
-            Msg::LogOpened,
+            off_runtime_result("old detailed log", move || vault::remove_old_log(&paths)),
+            Msg::OldLogRemoved,
         )
     }
     pub(super) fn entry(&mut self, msg: String) {
@@ -442,7 +375,6 @@ impl App {
     }
     /// Record a sign of being watched: feed, status orb and the detector tile.
     pub(super) fn alert(&mut self, detail: String, detector: Detector) {
-        self.record("alert", &detail);
         self.push_feed(detail.clone());
         self.unseen += 1;
         self.last_alert = Some(detail);
@@ -459,20 +391,49 @@ impl App {
             mb => format!("Downloading the face models ({mb} MB, once), then: {look}"),
         }
     }
+    /// Read the vault's state now, after something changed it.
     pub(super) fn refresh_vault(&mut self) {
-        if !self.busy {
-            self.heal();
+        // A reading still on its way is older than this one.
+        self.vault_reads = self.vault_reads.wrapping_add(1);
+        let state = read_vault(&self.p, &self.c.encrypt_dirs, !self.busy);
+        self.apply_vault(state);
+    }
+    /// The same, every two seconds, away from the window: a slow home
+    /// folder or a stuck mount never freezes Sauron.
+    pub(super) fn refresh_vault_in_background(&mut self) -> Task<Msg> {
+        if self.vault_reading {
+            return Task::none();
         }
-        self.count = vault::count(&self.p);
-        self.legacy_vault = vault::legacy_vault(&self.p);
-        self.phone_enrolled = vault::phone::enrolled(&self.p);
-        self.open_dirs = vault::unlocked_dirs(&self.p).unwrap_or_default();
-        self.backups = self
-            .c
-            .encrypt_dirs
-            .iter()
-            .filter_map(|dir| vault::retained_backup(&self.p, dir).map(|b| (dir.clone(), b)))
-            .collect();
+        self.vault_reading = true;
+        let (paths, dirs, heal) = (self.p.clone(), self.c.encrypt_dirs.clone(), !self.busy);
+        let read = self.vault_reads;
+        Task::perform(
+            off_runtime("vault state", move || read_vault(&paths, &dirs, heal)),
+            move |state| Msg::VaultRead(read, state.ok().map(Box::new)),
+        )
+    }
+    /// A background reading came back; kept unless a newer one was made.
+    pub(super) fn vault_read(&mut self, read: u64, state: Option<Box<VaultState>>) {
+        self.vault_reading = false;
+        if let Some(state) = state.filter(|_| read == self.vault_reads) {
+            self.apply_vault(*state);
+        }
+    }
+    fn apply_vault(&mut self, state: VaultState) {
+        for path in state.healed {
+            let detail = format!(
+                "{} was deleted while locked, so Sauron put it back. Your encrypted files are safe; unlock to open them.",
+                path.display()
+            );
+            self.entry(detail.clone());
+            self.log("folder_restored", &detail);
+            self.notice = detail;
+        }
+        self.count = state.count;
+        self.legacy_vault = state.legacy;
+        self.phone_enrolled = state.phone;
+        self.open_dirs = state.open_dirs;
+        self.backups = state.backups;
     }
     /// True when at least one encrypted folder exists (locked or unlocked),
     /// or when the vault state could not be read.
@@ -504,20 +465,6 @@ impl App {
                 .any(|d| vault::managed(&self.p, d))
     }
     /// Recreate protected folders that were deleted while locked, and say so.
-    pub(super) fn heal(&mut self) {
-        let Ok(healed) = vault::heal_missing(&self.p) else {
-            return;
-        };
-        for path in healed {
-            let detail = format!(
-                "{} was deleted while locked, so Sauron put it back. Your encrypted files are safe; unlock to open them.",
-                path.display()
-            );
-            self.entry(detail.clone());
-            self.log("folder_restored", &detail);
-            self.notice = detail;
-        }
-    }
     /// Show the Halo ring in a new state; the clock restarts only on a change.
     pub(super) fn set_halo(&mut self, kind: halo::Kind, purpose: FaceCheck) {
         if self.halo.map(|(k, _, p)| (k, p)) != Some((kind, purpose)) {
@@ -536,7 +483,6 @@ impl App {
             m,
             Some(Modal::FaceSettings | Modal::FaceSetup(Setup::Enroll | Setup::Password))
         ) || matches!(m, Some(Modal::Pass(mode)) if mode.decrypting())
-            || matches!(m, Some(Modal::DetailedLog))
     }
     /// The setup step after `step`, skipping what is already done.
     pub(super) fn setup_after(&self, step: Setup) -> Setup {
@@ -801,10 +747,7 @@ impl App {
             || !self.locking.is_empty()
     }
     pub(super) fn open(&mut self, m: Modal) {
-        if matches!(
-            m,
-            Modal::FaceSettings | Modal::FaceSetup(_) | Modal::DetailedLog
-        ) {
+        if matches!(m, Modal::FaceSettings | Modal::FaceSetup(_)) {
             self.face_enrolled = vault::face::enrolled(&self.p);
         }
         self.phone_enrolled = vault::phone::enrolled(&self.p);
@@ -820,7 +763,6 @@ impl App {
         self.palette_closing = None;
         self.phone = None;
         self.halo = None;
-        self.log_confirm_clear = false;
         self.no_backup_asked = false;
         self.erase_confirm.clear();
         self.close_pids.clear();
@@ -1170,4 +1112,24 @@ pub(super) fn show_window() -> Task<Msg> {
         on_window(|id| iced::window::minimize(id, false)),
         on_window(iced::window::gain_focus),
     ])
+}
+
+/// What the vault looks like on disk. `heal`: put back folders deleted
+/// while locked (never during another vault job).
+fn read_vault(p: &sauron::config::AppPaths, dirs: &[PathBuf], heal: bool) -> VaultState {
+    VaultState {
+        healed: if heal {
+            vault::heal_missing(p).unwrap_or_default()
+        } else {
+            Vec::new()
+        },
+        count: vault::count(p),
+        legacy: vault::legacy_vault(p),
+        phone: vault::phone::enrolled(p),
+        open_dirs: vault::unlocked_dirs(p).unwrap_or_default(),
+        backups: dirs
+            .iter()
+            .filter_map(|dir| vault::retained_backup(p, dir).map(|b| (dir.clone(), b)))
+            .collect(),
+    }
 }
