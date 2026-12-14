@@ -122,6 +122,19 @@ pub struct Sample {
     pub uncounted: [bool; 7],
     /// Active Attendo period bounds when following Attendo's period.
     pub period_range: Option<(NaiveDate, NaiveDate)>,
+    /// The last 31 days, by days ago (`0` is today), for the calendar.
+    pub days: [DayLog; 31],
+}
+
+/// One day of the calendar: time logged (Attendo's, when it has the day),
+/// time locked, when the first session began, and whether Attendo left the
+/// day uncounted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DayLog {
+    pub active: u64,
+    pub locked: u64,
+    pub first: Option<i64>,
+    pub uncounted: bool,
 }
 impl Sample {
     pub fn new(snap: &Snapshot, week: WeekView, received: Instant, wall: i64) -> Option<Self> {
@@ -152,7 +165,37 @@ impl Sample {
             slot_ago,
             uncounted: [false; 7],
             period_range: None,
+            days: std::array::from_fn(|ago| {
+                let day = &snap.timelines[ago];
+                DayLog {
+                    active: if ago == 0 {
+                        day.active_secs.max(snap.today_secs)
+                    } else {
+                        day.active_secs
+                    },
+                    locked: if ago == 0 {
+                        snap.today_locked_secs
+                    } else {
+                        day.locked_secs
+                    },
+                    first: if ago == 0 {
+                        snap.today_first_start.or(day.first_start)
+                    } else {
+                        day.first_start
+                    },
+                    uncounted: false,
+                }
+            }),
         })
+    }
+    /// Each day's time as the Log time page counts it (Attendo's, for the
+    /// days it has), and the days Attendo left uncounted.
+    pub fn with_days(mut self, active: [u64; 31], uncounted: [bool; 31]) -> Self {
+        for (ago, day) in self.days.iter_mut().enumerate().skip(1) {
+            day.active = active[ago];
+            day.uncounted = uncounted[ago];
+        }
+        self
     }
     pub fn with_attendo(
         mut self,

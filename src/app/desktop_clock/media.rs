@@ -1,0 +1,756 @@
+//! What's playing, from any player on the session bus (MPRIS: Spotify,
+//! Firefox, Chrome, VLC and the rest), and its buttons. A small thread asks
+//! the players once a second, and again right after a button is pressed.
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tiny_skia::Pixmap;
+use tokio::sync::mpsc;
+use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+
+const PREFIX: &str = "org.mpris.MediaPlayer2.";
+const PATH: &str = "/org/mpris/MediaPlayer2";
+const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+/// The cover is kept this many pixels square.
+const ART: u32 = 96;
+
+/// The track a player is on, as of `at`.
+pub struct Playing {
+    pub title: String,
+    pub artist: String,
+    /// The player's own name ("Spotify", "Mozilla Firefox").
+    pub app: String,
+    pub playing: bool,
+    pub length: Option<Duration>,
+    pub can_prev: bool,
+    pub can_next: bool,
+    pub can_seek: bool,
+    /// The cover, if the player gives one we can read.
+    pub art: Option<Pixmap>,
+    /// The cover's colour, for the bars; a warm default without one.
+    pub tone: [u8; 3],
+    position: Duration,
+    at: Instant,
+}
+
+impl Playing {
+    /// Where in the track it is now: it moves on while playing.
+    pub fn position(&self, now: Instant) -> Duration {
+        let p = if self.playing {
+            self.position + now.saturating_duration_since(self.at)
+        } else {
+            self.position
+        };
+        self.length.map_or(p, |l| p.min(l))
+    }
+}
+
+#[cfg(test)]
+impl Playing {
+    /// A track for tests: playing, 1:12 into 3:43, with every button.
+    pub fn example(at: Instant) -> Self {
+        Self {
+            title: "Night static".into(),
+            artist: "Lumen Drive".into(),
+            app: "Spotify".into(),
+            playing: true,
+            length: Some(Duration::from_secs(223)),
+            can_prev: true,
+            can_next: true,
+            can_seek: true,
+            art: None,
+            tone: DEFAULT_TONE,
+            position: Duration::from_secs(72),
+            at,
+        }
+    }
+}
+
+/// The buttons.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    Toggle,
+    Previous,
+    Next,
+    /// Jump to this point of the track.
+    Seek(Duration),
+}
+
+#[derive(Default)]
+struct Shared {
+    version: u64,
+    now: Option<Arc<Playing>>,
+}
+
+/// The link to the media thread. Dropping it ends the thread.
+pub struct Media {
+    shared: Arc<Mutex<Shared>>,
+    commands: mpsc::UnboundedSender<Command>,
+}
+
+impl Media {
+    pub fn start() -> Self {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (commands, rx) = mpsc::unbounded_channel();
+        let mine = shared.clone();
+        let _ = std::thread::Builder::new()
+            .name("media".into())
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                rt.block_on(watch(mine, rx));
+            });
+        Self { shared, commands }
+    }
+
+    /// What's playing now, and a number that changes whenever it does.
+    pub fn latest(&self) -> (u64, Option<Arc<Playing>>) {
+        let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        (s.version, s.now.clone())
+    }
+
+    pub fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Status {
+    Playing,
+    Paused,
+    Stopped,
+}
+
+/// One player's state, read from its properties.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Read {
+    title: String,
+    artist: String,
+    playing: bool,
+    paused: bool,
+    position: Duration,
+    length: Option<Duration>,
+    can_prev: bool,
+    can_next: bool,
+    can_seek: bool,
+    id: Option<String>,
+    art: Option<String>,
+}
+
+impl Read {
+    fn status(&self) -> Status {
+        match (self.playing, self.paused) {
+            (true, _) => Status::Playing,
+            (_, true) => Status::Paused,
+            _ => Status::Stopped,
+        }
+    }
+}
+
+fn text(v: &Value) -> Option<String> {
+    match v {
+        Value::Str(s) => Some(s.to_string()),
+        Value::ObjectPath(p) => Some(p.to_string()),
+        Value::Value(inner) => text(inner),
+        _ => None,
+    }
+}
+
+fn number(v: &Value) -> Option<i64> {
+    match v {
+        Value::I64(n) => Some(*n),
+        Value::U64(n) => i64::try_from(*n).ok(),
+        Value::I32(n) => Some(i64::from(*n)),
+        Value::U32(n) => Some(i64::from(*n)),
+        Value::F64(n) => Some(*n as i64),
+        Value::Value(inner) => number(inner),
+        _ => None,
+    }
+}
+
+fn flag(v: Option<&OwnedValue>) -> bool {
+    match v.map(|v| &**v) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Value(inner)) => matches!(&**inner, Value::Bool(true)),
+        _ => false,
+    }
+}
+
+fn micros(n: i64) -> Duration {
+    Duration::from_micros(n.max(0) as u64)
+}
+
+/// A player's state from its `Player` properties.
+fn read(props: &HashMap<String, OwnedValue>) -> Read {
+    let status = props.get("PlaybackStatus").and_then(|v| text(v));
+    let mut r = Read {
+        playing: status.as_deref() == Some("Playing"),
+        paused: status.as_deref() == Some("Paused"),
+        position: micros(props.get("Position").and_then(|v| number(v)).unwrap_or(0)),
+        can_prev: flag(props.get("CanGoPrevious")),
+        can_next: flag(props.get("CanGoNext")),
+        can_seek: flag(props.get("CanSeek")),
+        ..Default::default()
+    };
+    let meta = props.get("Metadata").map(|v| &**v);
+    let meta = match meta {
+        Some(Value::Value(inner)) => &**inner,
+        Some(v) => v,
+        None => return r,
+    };
+    if let Value::Dict(d) = meta {
+        for (k, v) in d.iter() {
+            let Some(key) = text(k) else { continue };
+            match key.as_str() {
+                "xesam:title" => r.title = text(v).unwrap_or_default(),
+                "xesam:artist" => {
+                    let v = match v {
+                        Value::Value(inner) => &**inner,
+                        v => v,
+                    };
+                    r.artist = match v {
+                        Value::Array(a) => a
+                            .inner()
+                            .iter()
+                            .filter_map(text)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        v => text(v).unwrap_or_default(),
+                    }
+                }
+                "mpris:length" => r.length = number(v).filter(|n| *n > 0).map(micros),
+                "mpris:trackid" => r.id = text(v),
+                "mpris:artUrl" => r.art = text(v).filter(|u| !u.is_empty()),
+                _ => {}
+            }
+        }
+    }
+    r
+}
+
+/// Which player to show: the one already shown while it plays, else one
+/// that's playing, else the one shown if it's paused, else a paused one.
+/// Stopped players never show.
+fn choose(found: &[(String, Status)], last: Option<&str>) -> Option<usize> {
+    let is = |i: &usize, s: Status| found[*i].1 == s;
+    let last = last.and_then(|l| found.iter().position(|(n, _)| n == l));
+    last.filter(|i| is(i, Status::Playing))
+        .or_else(|| (0..found.len()).find(|i| is(i, Status::Playing)))
+        .or_else(|| last.filter(|i| is(i, Status::Paused)))
+        .or_else(|| (0..found.len()).find(|i| is(i, Status::Paused)))
+}
+
+/// "1:05", or "1:02:05" past an hour.
+pub fn clock_time(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// `file:///a%20b.png` to `/a b.png`.
+fn file_path(url: &str) -> Option<std::path::PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    use std::os::unix::ffi::OsStringExt;
+    Some(std::ffi::OsString::from_vec(out).into())
+}
+
+/// The cover's bytes: a local file, or over https (a few MB at most).
+fn art_bytes(url: &str) -> Option<Vec<u8>> {
+    const MOST: u64 = 6 << 20;
+    if let Some(path) = file_path(url) {
+        let meta = std::fs::metadata(&path).ok()?;
+        if !meta.is_file() || meta.len() > MOST {
+            return None;
+        }
+        return std::fs::read(path).ok();
+    }
+    if !url.starts_with("https://") {
+        return None;
+    }
+    let out = sauron::tools::command("curl")
+        .args([
+            "--disable",
+            "--fail",
+            "--location",
+            "--max-redirs",
+            "3",
+            "--silent",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "4",
+            "--max-time",
+            "8",
+            "--max-filesize",
+        ])
+        .arg(MOST.to_string())
+        .arg("--")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    (out.status.success() && out.stdout.len() as u64 <= MOST).then_some(out.stdout)
+}
+
+/// A cover, small, and its colour.
+type Cover = (Pixmap, [u8; 3]);
+
+/// The cover cut square and made small, and its colour.
+fn cover(bytes: &[u8]) -> Option<Cover> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let side = img.width().min(img.height());
+    if side == 0 {
+        return None;
+    }
+    let square = image::imageops::crop_imm(
+        &img,
+        (img.width() - side) / 2,
+        (img.height() - side) / 2,
+        side,
+        side,
+    )
+    .to_image();
+    let small = image::imageops::resize(&square, ART, ART, image::imageops::FilterType::Triangle);
+    Some((pixmap(&small)?, tone(&small)))
+}
+
+fn pixmap(img: &image::RgbaImage) -> Option<Pixmap> {
+    let mut out = Pixmap::new(img.width(), img.height())?;
+    for (o, p) in out
+        .data_mut()
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(img.pixels())
+    {
+        let [r, g, b, a] = p.0;
+        let times = |c: u8| (u16::from(c) * u16::from(a) / 255) as u8;
+        *o = [times(r), times(g), times(b), a];
+    }
+    Some(out)
+}
+
+/// The cover's most telling colour: its average, made richer and light
+/// enough to read on the dark island.
+fn tone(img: &image::RgbaImage) -> [u8; 3] {
+    let mut sum = [0f32; 3];
+    let mut weight = 0f32;
+    for p in img.pixels() {
+        let [r, g, b, _] = p.0.map(f32::from);
+        // Colourful pixels count for more than greys.
+        let w = 0.15 + (r.max(g).max(b) - r.min(g).min(b)) / 255.;
+        for (s, v) in sum.iter_mut().zip([r, g, b]) {
+            *s += v * w;
+        }
+        weight += w;
+    }
+    if weight <= 0. {
+        return DEFAULT_TONE;
+    }
+    let avg = sum.map(|s| s / weight);
+    let grey = (avg[0] + avg[1] + avg[2]) / 3.;
+    let rich = avg.map(|v| grey + (v - grey) * 1.6);
+    let bright = rich.iter().cloned().fold(0., f32::max).max(1.);
+    let lift = (200. / bright).max(1.);
+    rich.map(|v| (v * lift).clamp(40., 250.) as u8)
+}
+
+pub const DEFAULT_TONE: [u8; 3] = [240, 153, 123];
+
+async fn call<B>(
+    bus: &zbus::Connection,
+    to: &str,
+    path: &str,
+    iface: &str,
+    method: &str,
+    body: &B,
+) -> Option<zbus::Message>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
+    tokio::time::timeout(
+        Duration::from_millis(800),
+        bus.call_method(Some(to), path, Some(iface), method, body),
+    )
+    .await
+    .ok()?
+    .ok()
+}
+
+async fn players(bus: &zbus::Connection) -> Vec<String> {
+    let Some(m) = call(
+        bus,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "ListNames",
+        &(),
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = m
+        .body()
+        .deserialize::<Vec<String>>()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| n.starts_with(PREFIX))
+        .collect();
+    names.sort();
+    names
+}
+
+async fn properties(bus: &zbus::Connection, name: &str) -> Option<HashMap<String, OwnedValue>> {
+    let m = call(
+        bus,
+        name,
+        PATH,
+        "org.freedesktop.DBus.Properties",
+        "GetAll",
+        &(PLAYER,),
+    )
+    .await?;
+    m.body().deserialize().ok()
+}
+
+async fn identity(bus: &zbus::Connection, name: &str) -> String {
+    let fallback = || {
+        let short = name.trim_start_matches(PREFIX);
+        let short = short.split('.').next().unwrap_or(short);
+        let mut c = short.chars();
+        c.next()
+            .map(|f| f.to_uppercase().chain(c).collect())
+            .unwrap_or_default()
+    };
+    let Some(m) = call(
+        bus,
+        name,
+        PATH,
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        &("org.mpris.MediaPlayer2", "Identity"),
+    )
+    .await
+    else {
+        return fallback();
+    };
+    m.body()
+        .deserialize::<OwnedValue>()
+        .ok()
+        .and_then(|v| text(&v))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(fallback)
+}
+
+async fn act(bus: &zbus::Connection, name: &str, r: &Read, command: Command) {
+    match command {
+        Command::Toggle => {
+            call(bus, name, PATH, PLAYER, "PlayPause", &()).await;
+        }
+        Command::Previous => {
+            call(bus, name, PATH, PLAYER, "Previous", &()).await;
+        }
+        Command::Next => {
+            call(bus, name, PATH, PLAYER, "Next", &()).await;
+        }
+        Command::Seek(to) => {
+            let us = to.as_micros().min(i64::MAX as u128) as i64;
+            let id = r.id.as_deref().and_then(|i| ObjectPath::try_from(i).ok());
+            let done = match id {
+                Some(id) => call(bus, name, PATH, PLAYER, "SetPosition", &(id, us))
+                    .await
+                    .is_some(),
+                None => false,
+            };
+            if !done {
+                let by = us - r.position.as_micros().min(i64::MAX as u128) as i64;
+                call(bus, name, PATH, PLAYER, "Seek", &(by,)).await;
+            }
+        }
+    }
+}
+
+async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver<Command>) {
+    let Ok(bus) = zbus::Connection::session().await else {
+        // No session bus: nothing will ever play. Wait for the end.
+        while commands.recv().await.is_some() {}
+        return;
+    };
+    let mut shown: Option<String> = None;
+    let mut names: HashMap<String, String> = HashMap::new();
+    // The cover's address, and the cover read from it (if it could be).
+    let mut art: Option<(String, Option<Cover>)> = None;
+    let mut last: Option<(String, Read, Instant)> = None;
+    loop {
+        let mut found = Vec::new();
+        for name in players(&bus).await {
+            if let Some(props) = properties(&bus, &name).await {
+                found.push((name, read(&props)));
+            }
+        }
+        let statuses: Vec<_> = found.iter().map(|(n, r)| (n.clone(), r.status())).collect();
+        let pick = choose(&statuses, shown.as_deref());
+        shown = pick.map(|i| found[i].0.clone());
+        let now = Instant::now();
+        let next = match pick {
+            Some(i) => {
+                let (name, r) = &found[i];
+                if !names.contains_key(name) {
+                    let id = identity(&bus, name).await;
+                    names.insert(name.clone(), id);
+                }
+                if art.as_ref().map(|(u, _)| u) != r.art.as_ref() {
+                    let loaded = match &r.art {
+                        Some(url) => {
+                            let url = url.clone();
+                            tokio::task::spawn_blocking(move || {
+                                art_bytes(&url).and_then(|b| cover(&b))
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        }
+                        None => None,
+                    };
+                    art = r.art.clone().map(|u| (u, loaded));
+                }
+                Some((name.clone(), r.clone()))
+            }
+            None => None,
+        };
+        // Tell the island only about real changes: not the position moving
+        // on as expected, but a jump (a seek, a new track) is one.
+        let same = match (&last, &next) {
+            (None, None) => true,
+            (Some((ln, lr, at)), Some((n, r))) => {
+                let expected = if lr.playing {
+                    lr.position + now.saturating_duration_since(*at)
+                } else {
+                    lr.position
+                };
+                let drift = expected.abs_diff(r.position);
+                ln == n
+                    && Read {
+                        position: Duration::ZERO,
+                        ..lr.clone()
+                    } == Read {
+                        position: Duration::ZERO,
+                        ..r.clone()
+                    }
+                    && drift < Duration::from_millis(1500)
+            }
+            _ => false,
+        };
+        if !same {
+            let playing = next.as_ref().map(|(name, r)| {
+                let (pix, tone) = match art.as_ref().and_then(|(_, a)| a.as_ref()) {
+                    Some((p, t)) => (Some(p.clone()), *t),
+                    None => (None, DEFAULT_TONE),
+                };
+                Arc::new(Playing {
+                    title: r.title.clone(),
+                    artist: r.artist.clone(),
+                    app: names.get(name).cloned().unwrap_or_default(),
+                    playing: r.playing,
+                    length: r.length,
+                    can_prev: r.can_prev,
+                    can_next: r.can_next,
+                    can_seek: r.can_seek && r.length.is_some(),
+                    art: pix,
+                    tone,
+                    position: r.position,
+                    at: now,
+                })
+            });
+            let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+            s.version += 1;
+            s.now = playing;
+            last = next.map(|(n, r)| (n, r, now));
+        }
+        match tokio::time::timeout(Duration::from_secs(1), commands.recv()).await {
+            Ok(None) => return,
+            Ok(Some(command)) => {
+                if let (Some(name), Some((_, r, at))) = (&shown, &last) {
+                    let mut r = r.clone();
+                    if r.playing {
+                        r.position += now.saturating_duration_since(*at);
+                    }
+                    act(&bus, name, &r, command).await;
+                    // Give the player a moment to take it in.
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                }
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn props(status: &str, meta: HashMap<&str, Value<'static>>) -> HashMap<String, OwnedValue> {
+        let mut p = HashMap::new();
+        p.insert(
+            "PlaybackStatus".into(),
+            OwnedValue::try_from(Value::from(status.to_owned())).unwrap(),
+        );
+        p.insert(
+            "Position".into(),
+            OwnedValue::try_from(Value::from(72_000_000i64)).unwrap(),
+        );
+        p.insert(
+            "CanGoNext".into(),
+            OwnedValue::try_from(Value::from(true)).unwrap(),
+        );
+        p.insert(
+            "CanSeek".into(),
+            OwnedValue::try_from(Value::from(true)).unwrap(),
+        );
+        let meta: HashMap<String, Value<'static>> =
+            meta.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        p.insert(
+            "Metadata".into(),
+            OwnedValue::try_from(Value::from(meta)).unwrap(),
+        );
+        p
+    }
+
+    #[test]
+    fn a_player_s_properties_read_as_a_track() {
+        let mut meta = HashMap::new();
+        meta.insert("xesam:title", Value::from("Night static".to_owned()));
+        meta.insert(
+            "xesam:artist",
+            Value::from(vec!["Lumen".to_owned(), "Drive".to_owned()]),
+        );
+        meta.insert("mpris:length", Value::from(223_000_000i64));
+        meta.insert(
+            "mpris:artUrl",
+            Value::from("file:///tmp/a%20b.png".to_owned()),
+        );
+        meta.insert(
+            "mpris:trackid",
+            Value::from(ObjectPath::try_from("/org/mpris/track/7").unwrap()),
+        );
+        let r = read(&props("Playing", meta));
+        assert_eq!(r.title, "Night static");
+        assert_eq!(r.artist, "Lumen, Drive");
+        assert!(r.playing && !r.paused);
+        assert_eq!(r.position, Duration::from_secs(72));
+        assert_eq!(r.length, Some(Duration::from_secs(223)));
+        assert_eq!(r.id.as_deref(), Some("/org/mpris/track/7"));
+        assert!(r.can_next && r.can_seek && !r.can_prev);
+        assert_eq!(
+            file_path(r.art.as_deref().unwrap()),
+            Some("/tmp/a b.png".into())
+        );
+        // Without metadata it's still read, just empty.
+        let r = read(&props("Paused", HashMap::new()));
+        assert_eq!(r.status(), Status::Paused);
+        assert_eq!(r.title, "");
+    }
+
+    #[test]
+    fn the_shown_player_stays_while_it_plays() {
+        let found = |s: &[(&str, Status)]| -> Vec<(String, Status)> {
+            s.iter().map(|(n, st)| (n.to_string(), *st)).collect()
+        };
+        let f = found(&[
+            ("a", Status::Paused),
+            ("b", Status::Playing),
+            ("c", Status::Playing),
+        ]);
+        assert_eq!(choose(&f, None), Some(1), "a playing one first");
+        assert_eq!(
+            choose(&f, Some("c")),
+            Some(2),
+            "the shown one keeps playing"
+        );
+        assert_eq!(
+            choose(&f, Some("a")),
+            Some(1),
+            "playing beats the paused shown one"
+        );
+        let f = found(&[("a", Status::Paused), ("b", Status::Paused)]);
+        assert_eq!(choose(&f, Some("b")), Some(1), "the shown one stays paused");
+        assert_eq!(choose(&f, None), Some(0));
+        let f = found(&[("a", Status::Stopped)]);
+        assert_eq!(choose(&f, Some("a")), None, "stopped never shows");
+    }
+
+    #[test]
+    fn the_position_moves_on_only_while_playing() {
+        let at = Instant::now();
+        let mut p = Playing {
+            position: Duration::from_secs(10),
+            length: Some(Duration::from_secs(100)),
+            ..Playing::example(at)
+        };
+        assert_eq!(
+            p.position(at + Duration::from_secs(5)),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            p.position(at + Duration::from_secs(500)),
+            Duration::from_secs(100),
+            "never past the end"
+        );
+        p.playing = false;
+        assert_eq!(
+            p.position(at + Duration::from_secs(5)),
+            Duration::from_secs(10)
+        );
+        assert_eq!(clock_time(Duration::from_secs(65)), "1:05");
+        assert_eq!(clock_time(Duration::from_secs(3725)), "1:02:05");
+    }
+
+    #[test]
+    fn a_cover_is_cut_square_with_its_colour() {
+        let img = image::RgbaImage::from_fn(40, 20, |x, _| {
+            if x < 20 {
+                image::Rgba([200, 60, 30, 255])
+            } else {
+                image::Rgba([210, 70, 40, 255])
+            }
+        });
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let (pix, tone) = cover(&png).unwrap();
+        assert_eq!((pix.width(), pix.height()), (ART, ART));
+        assert!(tone[0] > tone[1] && tone[1] >= tone[2], "{tone:?}");
+        assert_eq!(
+            art_bytes("http://example.invalid/a.png"),
+            None,
+            "https only"
+        );
+    }
+}

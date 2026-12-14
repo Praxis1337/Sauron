@@ -1,6 +1,7 @@
 //! Iced owns preferences and time. The X11 worker receives only the latest small
 //! display model. Dropping the link wakes poll and releases its entire connection.
 mod island;
+mod media;
 mod model;
 mod motion;
 mod paint;
@@ -102,6 +103,7 @@ impl App {
                 hours.week_uncounted(),
                 hours.period_range,
             )
+            .with_days(hours.days, hours.uncounted)
         });
     }
     pub(super) fn sync_clock(&self) {

@@ -1,11 +1,12 @@
 //! Software drawing shared by the clock's small ARGB windows.
-use super::island::{Alert, Island, Mode, Shape, GROWN_W};
+use super::island::{Alert, Island, Mode, Shape, BUBBLE_GAP, GROWN_W, MEDIA};
+use super::media::{clock_time, Playing};
 use super::model::*;
 use crate::{
     icons::{self, Icon},
     theme::{self, mix, Colors},
 };
-use chrono::Datelike;
+use chrono::{Datelike, NaiveDate};
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
 use iced::Color;
 use sauron::{
@@ -661,12 +662,15 @@ fn alert_content(g: &mut Canvas, k: &Colors, l: &Look, cx: f32, cy: f32) {
 
 /// The capsule at the width it has sprung to, in a `PILL_W` window. Returns
 /// its shape too.
+#[allow(clippy::too_many_arguments)]
 pub fn pill(
     m: &Clock,
     fonts: &mut Fonts,
     l: &Look,
     height: i32,
     island: &mut Island,
+    media: Option<&Playing>,
+    show_capsule: bool,
     now: Instant,
 ) -> (Pixmap, Shape) {
     let mut g = Canvas::new(fonts, PILL_W, height);
@@ -693,6 +697,32 @@ pub fn pill(
         a: if docked { 1. } else { 0.92 },
         ..base
     };
+    let shape = Shape {
+        x: x0 + iw / 2. - PILL_W as f32 / 2.,
+        w: iw,
+        h,
+        r,
+    };
+    if !show_capsule {
+        return (g.img, shape);
+    }
+    // The media bubble, drawn first: it springs out from under the capsule.
+    let out = island.bubble(now, p.motion);
+    if let Some(md) = media.filter(|_| out > 0.) {
+        let place = bubble_shape(shape);
+        let end = (PILL_W as f32 / 2. + place.x).min(PILL_W as f32 - h / 2. - 1.);
+        let start = x0 + iw - h / 2. - 2.;
+        let cx = start + (end - start) * out;
+        let d = h * (0.55 + 0.45 * out.min(1.));
+        g.rect(cx - d / 2., (h - d) / 2., d, d, d / 2., fill);
+        g.ring(cx - d / 2., (h - d) / 2., d, d, d / 2., 1., line);
+        let mut b = Canvas::new(&mut *g.fonts, PILL_W, height);
+        let t = now
+            .saturating_duration_since(island.content_at)
+            .as_secs_f32();
+        bars(&mut b, cx, h / 2., d, md, t, p.motion);
+        lay(&mut g.img, &b.img, out.clamp(0., 1.), None);
+    }
     g.rect(x0, 0., iw, h, r, fill);
     g.ring(x0, 0., iw, h, r, 1., line);
     let mut layer = Canvas::new(&mut *g.fonts, PILL_W, height);
@@ -701,13 +731,44 @@ pub fn pill(
     compact_content(&mut layer, &k, l, x0, iw, h / 2., phase);
     let mask = rounded_mask(PILL_W, height, x0, 0., iw, h, r);
     lay(&mut g.img, &layer.img, 1., mask.as_ref());
-    let shape = Shape {
-        x: x0 + iw / 2. - PILL_W as f32 / 2.,
-        w: iw,
-        h,
-        r,
-    };
     (g.img, shape)
+}
+
+/// Where the media bubble sits beside the capsule, in the same terms.
+pub fn bubble_shape(capsule: Shape) -> Shape {
+    let d = capsule.h;
+    Shape {
+        x: capsule.x + capsule.w / 2. + BUBBLE_GAP + d / 2.,
+        w: d,
+        h: d,
+        r: d / 2.,
+    }
+}
+
+/// Four little bars, centred on `(cx, cy)` in a circle `size` across, in
+/// the cover's colour: they dance while playing and rest when paused.
+fn bars(g: &mut Canvas, cx: f32, cy: f32, size: f32, md: &Playing, t: f32, motion: bool) {
+    let [r, gr, b] = md.tone;
+    let tone = Color {
+        a: if md.playing { 1. } else { 0.6 },
+        ..Color::from_rgb8(r, gr, b)
+    };
+    let (bw, gap) = (size * 0.1, size * 0.075);
+    let (low, high) = (size * 0.12, size * 0.46);
+    let left = cx - (4. * bw + 3. * gap) / 2.;
+    const RESTING: [f32; 4] = [0.35, 0.6, 0.45, 0.3];
+    const SPEED: [f32; 4] = [7.3, 9.1, 6.4, 8.2];
+    const START: [f32; 4] = [0., 1.7, 3.1, 4.6];
+    for i in 0..4 {
+        let k = if md.playing && motion {
+            0.5 + 0.5 * (t * SPEED[i] + START[i]).sin()
+        } else {
+            RESTING[i]
+        };
+        let bh = low + (high - low) * k;
+        let x = left + i as f32 * (bw + gap);
+        g.rect(x, cy - bh / 2., bw, bh, bw / 2., tone);
+    }
 }
 
 /// The island grown into an alert or, on a click, into the week's card:
@@ -722,17 +783,29 @@ pub fn grown(
     t: &Totals,
     sample: &Sample,
     island: &Island,
+    media: Option<&Playing>,
+    cal: Calendar,
+    wall: chrono::NaiveDateTime,
     backdrop: Option<&Pixmap>,
     capsule: Shape,
     now: Instant,
 ) -> (Pixmap, (f32, f32, f32, f32, f32)) {
-    use super::island::{ALERT_H, CARD, GROWN_H};
+    use super::island::{ALERT_H, CAL, GROWN_H};
     let (ew, eh) = (GROWN_W, GROWN_H);
     let docked = capsule.h < 38.;
     let k = island_palette(m, docked);
     let motion = m.frame.prefs.motion;
+    // Between the bubble and its card, the bubble stands in for the capsule.
+    let from_bubble = island.mode == Mode::Media || island.was == Mode::Media;
     let target = match island.mode {
+        Mode::Compact if from_bubble => bubble_shape(capsule),
         Mode::Compact => capsule,
+        Mode::Media => Shape {
+            x: capsule.x,
+            w: MEDIA.0,
+            h: MEDIA.1,
+            r: 28.,
+        },
         Mode::Alert(_) => Shape {
             x: 0.,
             w: l.alert_w,
@@ -742,8 +815,8 @@ pub fn grown(
         // Under the capsule's middle.
         Mode::Card => Shape {
             x: capsule.x,
-            w: CARD.0,
-            h: CARD.1,
+            w: CAL.0,
+            h: CAL.1,
             r: 24.,
         },
     };
@@ -790,7 +863,15 @@ pub fn grown(
     let centre = (x + sw / 2., y + sh / 2.);
     if compact > 0. {
         let mut c = Canvas::new(&mut *g.fonts, ew, eh);
-        compact_content(&mut c, &k, l, x, sw, centre.1, None);
+        match media.filter(|_| from_bubble) {
+            Some(md) => {
+                let t = now
+                    .saturating_duration_since(island.content_at)
+                    .as_secs_f32();
+                bars(&mut c, centre.0, centre.1, sw.min(sh), md, t, motion);
+            }
+            None => compact_content(&mut c, &k, l, x, sw, centre.1, None),
+        }
         lay_soft(&mut out, &c.img, compact, centre, 0., true, mask.as_ref());
     }
     if let Some((_, a)) = alert.filter(|(_, a)| *a > 0.) {
@@ -798,165 +879,629 @@ pub fn grown(
         alert_content(&mut c, &k, l, centre.0, centre.1);
         lay_soft(&mut out, &c.img, a, centre, 0., true, mask.as_ref());
     }
-    if island.row(0, now, motion) > 0. {
-        let ox = (ew as f32 / 2. + capsule.x - CARD.0 / 2.).clamp(0., ew as f32 - CARD.0);
-        card_rows(
+    if let Some(md) = media.filter(|_| island.row(Mode::Media, 0, now, motion) > 0.) {
+        let ox = media_left(capsule);
+        media_rows(
             &mut out,
             &mut g,
-            m,
             &k,
+            md,
+            island,
+            (ox, 0.),
+            now,
+            motion,
+            mask.as_ref(),
+        );
+    }
+    if island.row(Mode::Card, 0, now, motion) > 0. {
+        let here = Here {
+            m,
+            k: &k,
             l,
             t,
             sample,
             island,
-            (ox, 0.),
+            cal,
+            wall,
+            at: (cal_left(capsule), 0.),
             now,
-            mask.as_ref(),
-        );
+        };
+        cal_rows(&mut out, &mut g, &here, mask.as_ref());
     }
     (out, (x, y, sw, sh, r))
 }
 
-/// The card's four rows, each rising into place after the one before.
+/// Where the media card's left edge is in the grown window: under the
+/// capsule's middle, like the island growing in place.
+fn media_left(capsule: Shape) -> f32 {
+    (GROWN_W as f32 / 2. + capsule.x - MEDIA.0 / 2.).clamp(0., GROWN_W as f32 - MEDIA.0)
+}
+
+/// The media card's layout, from its top left: the cover, the seek bar's
+/// ends and line, and the buttons' line and spacing.
+const COVER: f32 = 52.;
+const SEEK: (f32, f32, f32) = (18. + 38., MEDIA.0 - 18. - 44., 92.);
+const BUTTONS: (f32, f32) = (126., 64.);
+
+/// What a click on the media card lands on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MediaHit {
+    Previous,
+    Toggle,
+    Next,
+    /// A point along the track, from 0 to 1.
+    Seek(f32),
+}
+
+/// What's under `(x, y)` in the grown window, on the open media card.
+pub fn media_hit(capsule: Shape, x: f32, y: f32) -> Option<MediaHit> {
+    let (lx, ly) = (x - media_left(capsule), y);
+    let mid = MEDIA.0 / 2.;
+    if (ly - BUTTONS.0).abs() < 20. {
+        if (lx - (mid - BUTTONS.1)).abs() < 20. {
+            return Some(MediaHit::Previous);
+        }
+        if (lx - mid).abs() < 22. {
+            return Some(MediaHit::Toggle);
+        }
+        if (lx - (mid + BUTTONS.1)).abs() < 20. {
+            return Some(MediaHit::Next);
+        }
+    }
+    let (a, b, line) = SEEK;
+    if (ly - line).abs() < 10. && (a - 4. ..=b + 4.).contains(&lx) {
+        return Some(MediaHit::Seek(((lx - a) / (b - a)).clamp(0., 1.)));
+    }
+    None
+}
+
+/// `s` cut to fit `most` pixels, with "…" when it was too long.
+fn fit(g: &mut Canvas, s: &str, px: u8, most: f32) -> String {
+    if g.width(s, px) <= most {
+        return s.to_owned();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let t: String = chars[..mid].iter().collect();
+        if g.width(&format!("{}…", t.trim_end()), px) <= most {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+    }
+    let t: String = chars[..lo].iter().collect();
+    format!("{}…", t.trim_end())
+}
+
+/// The media card's rows: the cover with the title and who's playing it,
+/// the seek bar, and the buttons; each rising in after the one before.
 #[allow(clippy::too_many_arguments)]
-fn card_rows(
+fn media_rows(
     out: &mut Pixmap,
     g: &mut Canvas,
-    m: &Clock,
     k: &Colors,
-    l: &Look,
-    t: &Totals,
-    sample: &Sample,
+    md: &Playing,
     island: &Island,
     (ox, oy): (f32, f32),
     now: Instant,
+    motion: bool,
     mask: Option<&tiny_skia::Mask>,
 ) {
-    use super::island::CARD;
-    let motion = m.frame.prefs.motion;
     let (w, h) = (out.width() as i32, out.height() as i32);
-    let (x, y) = (ox as i32, oy as i32);
-    let inner = CARD.0 - 36.;
-    let tone = if t.left == 0 { k.success } else { l.tone };
-    let tone = if l.alert.is_some() { k.accent } else { tone };
-    let centre = (ox + CARD.0 / 2., oy + CARD.1 / 2.);
+    let centre = (ox + MEDIA.0 / 2., oy + MEDIA.1 / 2.);
+    let [tr, tg, tb] = md.tone;
+    let tone = Color::from_rgb8(tr, tg, tb);
+    let t = now
+        .saturating_duration_since(island.content_at)
+        .as_secs_f32();
     let mut row = |i: usize, draw: &mut dyn FnMut(&mut Canvas)| {
-        let a = island.row(i, now, motion);
+        let a = island.row(Mode::Media, i, now, motion);
         if a > 0. {
             let mut c = Canvas::new(&mut *g.fonts, w, h);
             draw(&mut c);
             lay_soft(out, &c.img, a, centre, 6., false, mask);
         }
     };
-
-    let range = match sample.period_range {
-        Some((s, e)) => format!("{} – {}", s.format("%b %-d"), e.format("%b %-d")),
-        None => t.week.date_range(sample.date),
-    };
     row(0, &mut |c| {
+        let (cx, cy) = (ox + 18., oy + 16.);
+        match &md.art {
+            Some(art) => {
+                let clip = rounded_mask(w, h, cx, cy, COVER, COVER, 12.);
+                let s = COVER / art.width() as f32;
+                c.img.draw_pixmap(
+                    0,
+                    0,
+                    art.as_ref(),
+                    &tiny_skia::PixmapPaint {
+                        quality: tiny_skia::FilterQuality::Bilinear,
+                        ..Default::default()
+                    },
+                    Transform::from_translate(cx, cy).pre_scale(s, s),
+                    clip.as_ref(),
+                );
+            }
+            None => {
+                c.rect(cx, cy, COVER, COVER, 12., mix(k.chip, tone, 0.3));
+                bars(
+                    c,
+                    cx + COVER / 2.,
+                    cy + COVER / 2.,
+                    COVER * 0.8,
+                    md,
+                    t,
+                    motion,
+                );
+            }
+        }
+        let text_x = ox + 18. + COVER + 14.;
+        let room = MEDIA.0 - (text_x - ox) - 18. - 34.;
+        let title = if md.title.is_empty() {
+            md.app.as_str()
+        } else {
+            md.title.as_str()
+        };
+        let title = fit(c, title, 14, room);
+        c.text(&title, text_x as i32, (oy + 33.) as i32, 14, k.text);
+        let by: Vec<&str> = [md.artist.as_str(), md.app.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty() && *s != title)
+            .collect();
+        let by = fit(c, &by.join(" · "), 12, room);
+        c.text(&by, text_x as i32, (oy + 53.) as i32, 12, k.secondary);
+        bars(c, ox + MEDIA.0 - 32., oy + 42., 30., md, t, motion);
+    });
+    let at = md.position(now);
+    row(1, &mut |c| {
+        let (a, b, line) = SEEK;
+        let y = oy + line;
         c.text(
-            &format!("THIS WEEK  ·  {}", range.to_uppercase()),
-            x + 18,
-            y + 24,
+            &clock_time(at),
+            (ox + 18.) as i32,
+            y as i32,
             11,
             k.secondary,
-        )
-    });
-    let goal = m.frame.weekly_goal_secs();
-    row(1, &mut |c| {
-        let big = format_hm(t.week.total_secs, true);
-        let bw = c.width(&big, 34);
-        c.text(&big, x + 17, y + 57, 34, k.text);
+        );
+        let Some(length) = md.length else {
+            return;
+        };
+        let left = format!("-{}", clock_time(length.saturating_sub(at)));
+        let lw = c.width(&left, 11);
         c.text(
-            &format!("of {}", format_hm(goal, false).replace("h 0m", "h")),
-            x + 17 + bw as i32 + 10,
-            y + 62,
-            13,
+            &left,
+            (ox + MEDIA.0 - 18. - lw) as i32,
+            y as i32,
+            11,
             k.secondary,
         );
-    });
-    // The bar fills as it comes in, its stripes drifting while time counts.
-    let frac = (t.week.total_secs as f32 / goal.max(1) as f32).min(1.);
-    let grow = island.row(2, now, motion);
-    let drift = if motion {
-        island.since.elapsed().as_secs_f32() * 17.5 % 14.
-    } else {
-        0.
-    };
-    row(2, &mut |c| {
-        let (bx, by) = (ox + 18., oy + 84.);
-        let track = if k.dark {
-            Color {
-                a: 0.1,
-                ..Color::WHITE
-            }
-        } else {
-            Color {
-                a: 0.08,
-                ..Color::BLACK
-            }
+        let track = Color {
+            a: 0.14,
+            ..Color::WHITE
         };
-        c.rect(bx, by, inner, 10., 5., track);
-        let filled = (inner * frac * grow).max(if frac > 0. { 10. } else { 0. });
-        if filled > 0. {
-            c.rect(bx, by, filled, 10., 5., tone);
-            let stripes = rounded_mask(w, h, bx, by, filled, 10., 5.);
-            let light = Color {
-                a: 0.18,
-                ..Color::WHITE
+        let len = b - a;
+        c.rect(ox + a, y - 2., len, 4., 2., track);
+        let frac = (at.as_secs_f32() / length.as_secs_f32().max(0.001)).clamp(0., 1.);
+        if frac > 0. {
+            c.rect(ox + a, y - 2., (len * frac).max(4.), 4., 2., k.text);
+        }
+    });
+    row(2, &mut |c| {
+        let (line, step) = BUTTONS;
+        let (mid, y) = (ox + MEDIA.0 / 2., oy + line);
+        let dim = Color { a: 0.35, ..k.text };
+        let prev = if md.can_prev { k.text } else { dim };
+        let next = if md.can_next { k.text } else { dim };
+        // Previous: a bar and a triangle pointing left.
+        let x = mid - step;
+        c.rect(x - 7., y - 6., 2.6, 12., 1.2, prev);
+        c.poly_masked(
+            &[(x + 7., y - 6.5), (x + 7., y + 6.5), (x - 4., y)],
+            prev,
+            None,
+        );
+        // Next: the same, pointing right.
+        let x = mid + step;
+        c.rect(x + 4.4, y - 6., 2.6, 12., 1.2, next);
+        c.poly_masked(
+            &[(x - 7., y - 6.5), (x - 7., y + 6.5), (x + 4., y)],
+            next,
+            None,
+        );
+        // Play or pause, larger.
+        if md.playing {
+            c.rect(mid - 6.5, y - 8.5, 4.6, 17., 1.6, k.text);
+            c.rect(mid + 1.9, y - 8.5, 4.6, 17., 1.6, k.text);
+        } else {
+            c.poly_masked(
+                &[(mid - 5.5, y - 9.), (mid - 5.5, y + 9.), (mid + 9., y)],
+                k.text,
+                None,
+            );
+        }
+    });
+}
+
+/// What the calendar card shows: the month on screen and the day picked,
+/// and which month arrow the pointer is over (`-1`, `1`, or `0`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Calendar {
+    /// The first of the month shown.
+    pub month: NaiveDate,
+    pub pick: NaiveDate,
+    pub hover: i8,
+}
+
+impl Calendar {
+    /// This month, with today picked.
+    pub fn today(date: NaiveDate) -> Self {
+        Self {
+            month: date.with_day(1).unwrap_or(date),
+            pick: date,
+            hover: 0,
+        }
+    }
+    /// The month `by` months from the one shown, kept between a year back
+    /// and the month of `today`.
+    pub fn turn(self, by: i32, today: NaiveDate) -> Self {
+        let latest = Self::today(today).month;
+        let earliest = latest
+            .checked_sub_months(chrono::Months::new(12))
+            .unwrap_or(latest);
+        let month = if by < 0 {
+            self.month.checked_sub_months(chrono::Months::new(1))
+        } else {
+            self.month.checked_add_months(chrono::Months::new(1))
+        }
+        .unwrap_or(self.month)
+        .clamp(earliest, latest);
+        Self { month, ..self }
+    }
+    fn can_turn(self, by: i32, today: NaiveDate) -> bool {
+        self.turn(by, today).month != self.month
+    }
+}
+
+/// The calendar card's layout, from its top left: the month's title line,
+/// the arrows' centres, the weekday letters, the grid's top and one cell
+/// with the room after it, and where the day's column starts.
+const TITLE_Y: f32 = 26.;
+const ARROWS: (f32, f32) = (226., 254.);
+const LETTERS_Y: f32 = 50.;
+const GRID: (f32, f32, f32, f32, f32) = (18., 60., 32., 30., 4.);
+const GRID_ROW_GAP: f32 = 2.;
+const RIGHT: f32 = 292.;
+
+/// What a click on the calendar card lands on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalHit {
+    Previous,
+    Next,
+    Day(NaiveDate),
+}
+
+fn cal_left(capsule: Shape) -> f32 {
+    use super::island::CAL;
+    (GROWN_W as f32 / 2. + capsule.x - CAL.0 / 2.).clamp(0., GROWN_W as f32 - CAL.0)
+}
+
+/// Which column a weekday (`0` = Monday) takes, the week starting on `start`.
+fn column(weekday: u32, start: u8) -> u32 {
+    (weekday + 7 - u32::from(start)) % 7
+}
+
+/// Where day `date` of the month shown sits: its cell's top left.
+fn cell(cal: Calendar, start: u8, date: NaiveDate) -> (f32, f32) {
+    let (gx, gy, cw, ch, gap) = GRID;
+    let lead = column(cal.month.weekday().num_days_from_monday(), start);
+    let i = lead + date.day0();
+    (
+        gx + (i % 7) as f32 * (cw + gap),
+        gy + (i / 7) as f32 * (ch + GRID_ROW_GAP),
+    )
+}
+
+/// What's under `(x, y)` in the grown window, on the open calendar card.
+pub fn cal_hit(capsule: Shape, cal: Calendar, start: u8, x: f32, y: f32) -> Option<CalHit> {
+    let (lx, ly) = (x - cal_left(capsule), y);
+    if (ly - TITLE_Y).abs() < 13. {
+        if (lx - ARROWS.0).abs() < 13. {
+            return Some(CalHit::Previous);
+        }
+        if (lx - ARROWS.1).abs() < 13. {
+            return Some(CalHit::Next);
+        }
+    }
+    let (_, _, cw, ch, _) = GRID;
+    let mut date = cal.month;
+    while date.month() == cal.month.month() {
+        let (cx, cy) = cell(cal, start, date);
+        if (cx..cx + cw).contains(&lx) && (cy..cy + ch).contains(&ly) {
+            return Some(CalHit::Day(date));
+        }
+        date = date.succ_opt()?;
+    }
+    None
+}
+
+/// One day as the calendar shows it, if there's anything to show: today
+/// live, the last month from Log time (Attendo's hours where it has them),
+/// older days from Attendo's own history.
+fn day_log(m: &Clock, sample: &Sample, t: &Totals, date: NaiveDate) -> Option<DayLog> {
+    let ago = (sample.date - date).num_days();
+    match ago {
+        0 => Some(DayLog {
+            active: t.active,
+            ..sample.days[0]
+        }),
+        1..=30 => Some(sample.days[ago as usize]),
+        31.. => {
+            let report = m
+                .frame
+                .attendo
+                .report
+                .as_deref()
+                .filter(|_| m.frame.attendo.linked)?;
+            let day = report.history.iter().find(|d| d.date == date)?;
+            Some(DayLog {
+                active: day.seconds?,
+                uncounted: day.counted == Some(false),
+                ..Default::default()
+            })
+        }
+        _ => None,
+    }
+}
+
+/// A day's share of the weekly goal: spread over the weekdays, or the
+/// whole week, as today's need is.
+fn daily_goal(m: &Clock) -> u64 {
+    let days = if m.frame.prefs.need_weekdays { 5 } else { 7 };
+    (m.frame.weekly_goal_secs() / days).max(60)
+}
+
+/// "09:12", the local time of a timestamp.
+fn hh_mm(at: i64) -> Option<String> {
+    use chrono::TimeZone;
+    Some(
+        chrono::Local
+            .timestamp_opt(at, 0)
+            .single()?
+            .format("%H:%M")
+            .to_string(),
+    )
+}
+
+/// Everything the calendar card is drawn from.
+struct Here<'a> {
+    m: &'a Clock,
+    k: &'a Colors,
+    l: &'a Look,
+    t: &'a Totals,
+    sample: &'a Sample,
+    island: &'a Island,
+    cal: Calendar,
+    wall: chrono::NaiveDateTime,
+    at: (f32, f32),
+    now: Instant,
+}
+
+/// The calendar card's rows, each rising in after the one before: on the
+/// left the month, each day with a thin bar of the time logged; on the
+/// right the day picked (today, live) and this week.
+fn cal_rows(out: &mut Pixmap, g: &mut Canvas, h: &Here, mask: Option<&tiny_skia::Mask>) {
+    use super::island::CAL;
+    let (m, k, t, sample) = (h.m, h.k, h.t, h.sample);
+    let motion = m.frame.prefs.motion;
+    let (w, hh) = (out.width() as i32, out.height() as i32);
+    let (ox, oy) = h.at;
+    let centre = (ox + CAL.0 / 2., oy + CAL.1 / 2.);
+    let today = sample.date;
+    let start = t.week.slots[0].weekday;
+    let warm = h.l.tone;
+    let good = mix(k.success, Color::WHITE, 0.12);
+    let faint = |a: f32| Color { a, ..Color::WHITE };
+    let mut row = |i: usize, draw: &mut dyn FnMut(&mut Canvas)| {
+        let a = h.island.row(Mode::Card, i, h.now, motion);
+        if a > 0. {
+            let mut c = Canvas::new(&mut *g.fonts, w, hh);
+            draw(&mut c);
+            lay_soft(out, &c.img, a, centre, 6., false, mask);
+        }
+    };
+    let daily = daily_goal(m);
+    let pick = h.cal.pick;
+    let picked = day_log(m, sample, t, pick).filter(|_| pick <= today);
+    let target = if pick == today {
+        need(m, t).unwrap_or(daily)
+    } else {
+        daily
+    };
+    let rx = ox + RIGHT;
+    let rw = CAL.0 - RIGHT - 18.;
+
+    // The month's name and its arrow buttons; the day's big line.
+    row(0, &mut |c| {
+        c.text(
+            &h.cal.month.format("%B %Y").to_string(),
+            (ox + GRID.0) as i32,
+            (oy + TITLE_Y) as i32,
+            14,
+            k.text,
+        );
+        for (by, x) in [(-1, ARROWS.0), (1, ARROWS.1)] {
+            let on = h.cal.can_turn(by, today);
+            let hot = on && h.cal.hover == by as i8;
+            let (cx, cy, d) = (ox + x, oy + TITLE_Y, by as f32 * 2.6);
+            // A round button: lit under the pointer, empty when it can't go.
+            if on {
+                let fill = faint(if hot { 0.2 } else { 0.08 });
+                c.rect(cx - 12., cy - 12., 24., 24., 12., fill);
+            }
+            let col = match (on, hot) {
+                (true, true) => k.text,
+                (true, false) => k.secondary,
+                _ => faint(0.18),
             };
-            let mut sx = bx - 14. + drift;
-            while sx < bx + filled {
-                c.poly_masked(
-                    &[
-                        (sx + 10., by),
-                        (sx + 14., by),
-                        (sx + 10.4, by + 10.),
-                        (sx + 6.4, by + 10.),
-                    ],
-                    light,
-                    stripes.as_ref(),
-                );
-                sx += 14.;
+            c.outline(
+                &[(cx - d, cy - 5.), (cx + d, cy), (cx - d, cy + 5.)],
+                1.7,
+                col,
+            );
+        }
+        let big = match (pick == today, picked) {
+            (true, _) => h.wall.format("%H:%M").to_string(),
+            (false, Some(d)) if d.active > 0 => format_hm(d.active, true),
+            _ => "—".to_owned(),
+        };
+        c.text(&big, rx as i32, (oy + 40.) as i32, 34, k.text);
+        let mut line = pick.format("%A, %B %-d").to_string();
+        if picked.is_some_and(|d| d.uncounted) {
+            line.push_str("  ·  not counted");
+        }
+        c.text(&line, rx as i32, (oy + 72.) as i32, 13, k.secondary);
+    });
+
+    // The weekday letters; the day's time against its share of the goal.
+    row(1, &mut |c| {
+        let (gx, _, cw, _, gap) = GRID;
+        for col in 0..7u32 {
+            let weekday = (u32::from(start) + col) % 7;
+            let letter = &WEEKDAY_NAMES[weekday as usize][..1];
+            let x = ox + gx + col as f32 * (cw + gap) + cw / 2.;
+            c.center(letter, x as i32, (oy + LETTERS_Y) as i32, 11, k.secondary);
+        }
+        let label = match (pick == today, picked) {
+            (true, _) => "Today",
+            (false, Some(_)) => "Logged",
+            _ if pick > today => "Not yet",
+            _ => "No time logged",
+        };
+        let y = oy + 102.;
+        c.text(label, rx as i32, y as i32, 13, k.text);
+        if let Some(d) = picked {
+            let of = format!("of {}", format_hm(target, false).replace("h 0m", "h"));
+            let ow = c.width(&of, 12);
+            let value = format_hm(d.active, true);
+            let vw = c.width(&value, 13);
+            c.text(&of, (rx + rw - ow) as i32, y as i32, 12, k.secondary);
+            c.text(
+                &value,
+                (rx + rw - ow - 6. - vw) as i32,
+                y as i32,
+                13,
+                k.text,
+            );
+            let by = y + 12.;
+            c.rect(rx, by, rw, 7., 3.5, faint(0.12));
+            let frac = (d.active as f32 / target.max(1) as f32).min(1.);
+            if frac > 0. {
+                let tone = if d.active >= target { good } else { warm };
+                c.rect(rx, by, (rw * frac).max(7.), 7., 3.5, tone);
             }
         }
     });
-    let need = need(m, t);
-    // With a target for today, the middle tile is what today still needs;
-    // without one, what the week still needs.
-    let middle = match need {
-        Some(n) if t.active >= n => ("TARGET", "Done".to_owned()),
-        Some(n) => ("TO GO", short_hm(n - t.active)),
-        None if t.left == 0 => ("WEEK", "Goal met".to_owned()),
-        None => ("WEEK LEFT", short_hm(t.left)),
-    };
-    let tiles = [
-        ("TODAY", short_hm(t.active)),
-        middle,
-        ("LOCKED", short_hm(sample.locked)),
-    ];
+
+    // The days; three tiles about the day picked.
+    row(2, &mut |c| {
+        let (_, _, cw, ch, _) = GRID;
+        let mut date = h.cal.month;
+        while date.month() == h.cal.month.month() {
+            let (cx, cy) = cell(h.cal, start, date);
+            let (x, y) = (ox + cx, oy + cy);
+            if date == pick {
+                c.rect(x, y, cw, ch, 9., faint(0.12));
+            }
+            if date == today {
+                c.ring(x, y, cw, ch, 9., 1.2, warm);
+            }
+            let future = date > today;
+            let number = if future { k.secondary } else { k.text };
+            c.center(
+                &date.day().to_string(),
+                (x + cw / 2.) as i32,
+                (y + 12.) as i32,
+                12,
+                number,
+            );
+            if let Some(d) = day_log(m, sample, t, date).filter(|d| !future && d.active > 0) {
+                let (bx, by) = (x + cw / 2. - 8., y + 21.);
+                c.rect(bx, by, 16., 3., 1.5, faint(0.12));
+                let frac = (d.active as f32 / daily as f32).min(1.);
+                let tone = if d.uncounted {
+                    faint(0.4)
+                } else if d.active >= daily {
+                    good
+                } else {
+                    warm
+                };
+                c.rect(bx, by, (16. * frac).max(3.), 3., 1.5, tone);
+            }
+            let Some(next) = date.succ_opt() else { break };
+            date = next;
+        }
+        if let Some(d) = picked {
+            let short = |s: u64| if s == 0 { "0m".to_owned() } else { short_hm(s) };
+            let first = d.first.and_then(hh_mm).unwrap_or_else(|| "—".to_owned());
+            let locked = if pick + chrono::Days::new(30) >= today {
+                short(d.locked)
+            } else {
+                "—".to_owned()
+            };
+            let gap = match (pick == today, d.active >= target) {
+                (true, true) => ("Target", "Done".to_owned()),
+                (true, false) => ("To go", short(target - d.active)),
+                (false, true) => ("Over", short(d.active - target)),
+                (false, false) => ("Short", short(target - d.active)),
+            };
+            let tiles = [gap, ("Locked", locked), ("First in", first)];
+            let tw = (rw - 14.) / 3.;
+            let y = oy + 128.;
+            for (i, (label, value)) in tiles.iter().enumerate() {
+                let tx = rx + i as f32 * (tw + 7.);
+                c.rect(tx, y, tw, 50., 11., faint(0.07));
+                c.text(label, tx as i32 + 10, (y + 16.) as i32, 11, k.secondary);
+                c.text(value, tx as i32 + 10, (y + 35.) as i32, 13, k.text);
+            }
+        }
+    });
+
+    // This week: its total against the goal, and a bar for each day.
     row(3, &mut |c| {
-        let tw = (inner - 16.) / 3.;
-        let tile = if k.dark {
-            Color {
-                a: 0.07,
-                ..Color::WHITE
-            }
-        } else {
-            Color {
-                a: 0.05,
-                ..Color::BLACK
-            }
-        };
-        for (i, (label, value)) in tiles.iter().enumerate() {
-            let tx = ox + 18. + i as f32 * (tw + 8.);
-            c.rect(tx, oy + 108., tw, 56., 12., tile);
-            // Kept inside its tile, whatever the label or value.
-            let mut inside = Canvas::new(&mut *c.fonts, w, h);
-            inside.text(label, tx as i32 + 11, y + 125, 11, k.secondary);
-            inside.text(value, tx as i32 + 11, y + 146, 13, k.text);
-            let clip = rounded_mask(w, h, tx, oy + 108., tw - 6., 56., 12.);
-            lay(&mut c.img, &inside.img, 1., clip.as_ref());
+        let goal = m.frame.weekly_goal_secs();
+        let y = oy + 200.;
+        c.text("This week", rx as i32, y as i32, 12, k.secondary);
+        let of = format!(
+            "of {}  ·  {}%",
+            format_hm(goal, false).replace("h 0m", "h"),
+            t.percent
+        );
+        let ow = c.width(&of, 12);
+        let total = format_hm(t.week.total_secs, true);
+        let tw = c.width(&total, 13);
+        c.text(&of, (rx + rw - ow) as i32, y as i32, 12, k.secondary);
+        c.text(
+            &total,
+            (rx + rw - ow - 6. - tw) as i32,
+            y as i32,
+            13,
+            k.text,
+        );
+        let col = rw / 7.;
+        let base = oy + 244.;
+        for (i, slot) in t.week.slots.iter().enumerate() {
+            let cx = rx + col * (i as f32 + 0.5);
+            let frac = (slot.active_secs as f32 / daily as f32).min(1.);
+            let bh = (24. * frac).max(3.);
+            let tone = match slot.status {
+                DayStatus::Today => warm,
+                DayStatus::Upcoming => faint(0.08),
+                _ if slot.active_secs >= daily => good,
+                _ => faint(0.28),
+            };
+            c.rect(cx - 9., base - bh, 18., bh, 4., tone);
+            let letter = &WEEKDAY_NAMES[usize::from(slot.weekday) % 7][..1];
+            c.center(letter, cx as i32, (base + 13.) as i32, 11, k.secondary);
         }
     });
 }
@@ -1718,4 +2263,99 @@ fn history(
         11,
         k.secondary,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_media_card_s_buttons_and_seek_bar_take_clicks() {
+        let capsule = Shape {
+            x: 0.,
+            w: 300.,
+            h: 28.,
+            r: 14.,
+        };
+        let left = media_left(capsule);
+        let mid = left + MEDIA.0 / 2.;
+        let (line, step) = BUTTONS;
+        assert_eq!(media_hit(capsule, mid, line), Some(MediaHit::Toggle));
+        assert_eq!(
+            media_hit(capsule, mid - step, line + 5.),
+            Some(MediaHit::Previous)
+        );
+        assert_eq!(
+            media_hit(capsule, mid + step, line - 5.),
+            Some(MediaHit::Next)
+        );
+        let (a, b, y) = SEEK;
+        assert_eq!(
+            media_hit(capsule, left + (a + b) / 2., y),
+            Some(MediaHit::Seek(0.5))
+        );
+        assert_eq!(
+            media_hit(capsule, left + a - 30., y),
+            None,
+            "the time isn't the bar"
+        );
+        assert_eq!(
+            media_hit(capsule, mid, 30.),
+            None,
+            "the title takes no click"
+        );
+        // The bubble sits just right of the capsule, as tall as it.
+        let b = bubble_shape(capsule);
+        assert_eq!((b.w, b.h), (28., 28.));
+        assert_eq!(b.x - b.w / 2., capsule.w / 2. + BUBBLE_GAP);
+    }
+
+    #[test]
+    fn the_calendar_turns_months_and_picks_days() {
+        let d = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        let today = d(2026, 12, 14);
+        let cal = Calendar::today(today);
+        assert_eq!((cal.month, cal.pick), (d(2026, 12, 1), today));
+        assert_eq!(cal.turn(1, today), cal, "never past this month");
+        assert_eq!(cal.turn(-1, today).month, d(2026, 11, 1));
+        let mut far = cal;
+        for _ in 0..20 {
+            far = far.turn(-1, today);
+        }
+        assert_eq!(far.month, d(2025, 12, 1), "a year back at most");
+        assert!(!far.can_turn(-1, today) && far.can_turn(1, today));
+
+        // December 2026 starts on a Tuesday: with Monday first it's in the
+        // second column.
+        assert_eq!(
+            cell(cal, 0, d(2026, 12, 1)),
+            (GRID.0 + GRID.2 + GRID.4, GRID.1)
+        );
+        // With Sunday first, the third.
+        assert_eq!(
+            cell(cal, 6, d(2026, 12, 1)).0,
+            GRID.0 + 2. * (GRID.2 + GRID.4)
+        );
+        let capsule = Shape {
+            x: 0.,
+            w: 300.,
+            h: 28.,
+            r: 14.,
+        };
+        let left = cal_left(capsule);
+        let (x, y) = cell(cal, 0, d(2026, 12, 14));
+        assert_eq!(
+            cal_hit(capsule, cal, 0, left + x + 10., y + 10.),
+            Some(CalHit::Day(d(2026, 12, 14)))
+        );
+        assert_eq!(
+            cal_hit(capsule, cal, 0, left + ARROWS.0, TITLE_Y),
+            Some(CalHit::Previous)
+        );
+        assert_eq!(
+            cal_hit(capsule, cal, 0, left + ARROWS.1 + 2., TITLE_Y - 3.),
+            Some(CalHit::Next)
+        );
+        assert_eq!(cal_hit(capsule, cal, 0, left + RIGHT + 40., 100.), None);
+    }
 }

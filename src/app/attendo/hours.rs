@@ -1,6 +1,6 @@
 //! Calendar totals shared by Home, Log time and the desktop clock.
 //! The watcher and its lock intervals always remain local to Sauron.
-use super::{App, Report};
+use super::{App, Report, SavedDays};
 use chrono::{Datelike, NaiveDate};
 use sauron::logtime::{DayStatus, SegmentKind, Snapshot, WeekSlot, WeekView};
 
@@ -54,6 +54,21 @@ fn prior_period_total(report: &Report, today: NaiveDate) -> u64 {
     report.total
 }
 
+/// Today's confirmed Attendo reading plus local activity since it was taken.
+/// Attendo's estimate is never used: it isn't accurate.
+fn confirmed_today(snap: &Snapshot, report: &Report, today: NaiveDate) -> Option<u64> {
+    let recorded = report
+        .today
+        .filter(|_| report.as_of == today && !report.estimate)?;
+    let since: u64 = snap
+        .today_segments
+        .iter()
+        .filter(|s| s.kind == SegmentKind::InUse && s.end > report.today_at)
+        .map(|s| (s.end - s.start.max(report.today_at)) as u64)
+        .sum();
+    Some((recorded + since).min(86400))
+}
+
 fn calendar_slot_dates(today: NaiveDate, week: &WeekView) -> ([NaiveDate; 7], [Option<u8>; 7]) {
     let today_idx = week
         .slots
@@ -101,6 +116,91 @@ impl Hours {
                 || self.uncounted[usize::from(ago)])
             .then_some(ago)
         })
+    }
+
+    /// The Log time page: always the calendar week from `start`, so today
+    /// keeps its weekday. Past days use the saved Attendo readings: a counted
+    /// day shows Attendo's number, any other day the higher of Attendo and
+    /// local. Days Attendo marked uncounted stay visible (as `days[i]`) but
+    /// add nothing to the week or month totals.
+    pub(in crate::app) fn resolve_log(
+        snap: &Snapshot,
+        today: NaiveDate,
+        start: u8,
+        report: Option<&Report>,
+        saved: &SavedDays,
+    ) -> Self {
+        let start = start % 7;
+        let mut days: [u64; 31] = std::array::from_fn(|i| snap.timelines[i].active_secs);
+        days[0] = snap.today_secs.max(snap.trailing_7_days[0].0);
+        let local = days;
+        let mut imported = [false; 31];
+        let mut uncounted = [false; 31];
+        let mut tracked: [bool; 31] =
+            std::array::from_fn(|i| snap.trailing_7_days.get(i).is_some_and(|d| d.1));
+        for ago in 1..=30usize {
+            let date = today - chrono::Duration::days(ago as i64);
+            let Some(day) = saved.get(&date) else {
+                continue;
+            };
+            match (day.counted, day.seconds) {
+                (Some(true), Some(secs)) => {
+                    days[ago] = secs;
+                    imported[ago] = true;
+                    tracked[ago] = true;
+                }
+                (Some(false), secs) => {
+                    uncounted[ago] = true;
+                    if let Some(secs) = secs.filter(|&s| s > local[ago]) {
+                        days[ago] = secs;
+                        imported[ago] = true;
+                    }
+                }
+                (_, Some(secs)) if secs > local[ago] => {
+                    days[ago] = secs;
+                    imported[ago] = true;
+                    tracked[ago] = true;
+                }
+                _ => {}
+            }
+        }
+        if let Some(total) = report
+            .and_then(|r| confirmed_today(snap, r, today))
+            .filter(|&t| t > days[0])
+        {
+            days[0] = total;
+            imported[0] = true;
+        }
+        let mut month = snap.month_secs;
+        for i in 0..(today.day() as usize).min(31) {
+            let counted = if uncounted[i] { 0 } else { days[i] };
+            month = month.saturating_sub(local[i]) + counted;
+        }
+        let week_days = std::array::from_fn(|i| {
+            if uncounted[i] {
+                (0, false)
+            } else {
+                (days[i], tracked[i] || days[i] > 0)
+            }
+        });
+        let week = WeekView::from_days(
+            today.weekday().num_days_from_monday() as u8,
+            start,
+            week_days,
+        );
+        let (slot_dates, slot_ago) = calendar_slot_dates(today, &week);
+        Self {
+            days,
+            imported,
+            uncounted,
+            month,
+            week,
+            slot_dates,
+            slot_ago,
+            week_start: start,
+            period_range: None,
+            period_prior_secs: 0,
+        }
     }
 
     /// `follow`: use Attendo's period, total and counted days for the week
@@ -162,25 +262,10 @@ impl Hours {
             }
         }
 
-        // For today, follow local tracking and never apply Attendo's estimate.
-        // Only apply a confirmed (non-estimated) same-day reading when it
-        // exceeds local time, counting only local activity after the reading.
-        if let Some(recorded) = report
-            .today
-            .filter(|_| report.as_of == today && !report.estimate)
-        {
-            let since: u64 = snap
-                .today_segments
-                .iter()
-                .filter(|s| s.kind == SegmentKind::InUse && s.end > report.today_at)
-                .map(|s| (s.end - s.start.max(report.today_at)) as u64)
-                .sum();
-            let total = (recorded + since).min(86400);
-            if total > days[0] {
-                month += total - days[0];
-                days[0] = total;
-                imported[0] = true;
-            }
+        if let Some(total) = confirmed_today(snap, report, today).filter(|&t| t > days[0]) {
+            month += total - days[0];
+            days[0] = total;
+            imported[0] = true;
         }
         week_days[0].0 = days[0];
 
@@ -345,6 +430,19 @@ impl App {
             self.c.week_start,
             report,
             self.c.desktop_clock.follow_attendo,
+        )
+    }
+
+    /// Hours for the Log time page only (Home and the desktop clock keep
+    /// `log_hours`).
+    pub(in crate::app) fn log_time_hours(&self) -> Hours {
+        let account = &self.attendo.view;
+        Hours::resolve_log(
+            &self.logtime.snap,
+            self.logtime.calendar_date(),
+            self.c.week_start,
+            account.report.as_deref().filter(|_| account.linked),
+            &self.attendo.days,
         )
     }
 
@@ -590,6 +688,82 @@ mod tests {
         assert_eq!(total(&r, r.as_of.pred_opt().unwrap()).days[0], 150);
         r.today = Some(30);
         assert_eq!(total(&r, r.as_of).days[0], 150);
+    }
+
+    fn saved(rows: &[(&str, Option<u64>, Option<bool>)]) -> SavedDays {
+        rows.iter()
+            .map(|&(date, seconds, counted)| {
+                (
+                    date.parse().unwrap(),
+                    super::super::days::Saved { seconds, counted },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn log_time_week_keeps_weekdays_and_leaves_out_uncounted_days() {
+        // Thu Dec 10, week from Monday. Local: Mon 1h, Tue 3h20, Wed 7h.
+        let mut snap = Snapshot {
+            today_weekday: 3,
+            today_secs: 600,
+            month_secs: 600 + 3600 + 12000 + 25200,
+            ..Default::default()
+        };
+        for (i, secs) in [(1, 25200), (2, 12000), (3, 3600)] {
+            snap.timelines[i].active_secs = secs;
+            snap.trailing_7_days[i] = (secs, true);
+        }
+        let today: NaiveDate = "2026-12-10".parse().unwrap();
+        let days = saved(&[
+            // Counted: Attendo's number even though local is higher.
+            ("2026-12-09", Some(21600), Some(true)),
+            // Uncounted: shown at the higher reading, out of the totals.
+            ("2026-12-08", Some(7200), Some(false)),
+            // Unknown status: the higher reading wins.
+            ("2026-12-07", Some(18000), None),
+        ]);
+        let hours = Hours::resolve_log(&snap, today, 0, None, &days);
+        assert_eq!(&hours.days[..4], &[600, 21600, 12000, 18000]);
+        assert_eq!(&hours.imported[..4], &[false, true, false, true]);
+        assert_eq!(&hours.uncounted[..4], &[false, false, true, false]);
+        assert_eq!(hours.week_start, 0);
+        assert_eq!(
+            hours.slot_ago,
+            [Some(3), Some(2), Some(1), Some(0), None, None, None]
+        );
+        assert_eq!(hours.week.slots[3].status, DayStatus::Today);
+        assert_eq!(hours.week.slots[1].active_secs, 0, "Tue adds nothing");
+        assert_eq!(hours.week.total_secs, 18000 + 21600 + 600);
+        assert_eq!(hours.month, 18000 + 21600 + 600);
+        assert!(!hours.extended_period());
+        // A lower unknown reading never replaces local time.
+        let lower = saved(&[("2026-12-07", Some(60), None)]);
+        assert_eq!(
+            Hours::resolve_log(&snap, today, 0, None, &lower).days[3],
+            3600
+        );
+    }
+
+    #[test]
+    fn log_time_today_ignores_the_estimate() {
+        let snap = Snapshot {
+            today_secs: 150,
+            month_secs: 150,
+            ..Default::default()
+        };
+        let mut r = report_with("2026-12-09", "2026-12-15", 0, 0, [0; 7], "2026-12-13");
+        r.today_at = i64::MAX;
+        r.today = Some(9000);
+        let none = SavedDays::new();
+        let hours = Hours::resolve_log(&snap, r.as_of, 0, Some(&r), &none);
+        assert_eq!(hours.days[0], 150, "estimate ignored");
+        r.estimate = false;
+        let hours = Hours::resolve_log(&snap, r.as_of, 0, Some(&r), &none);
+        assert_eq!(hours.days[0], 9000);
+        assert!(hours.imported[0]);
+        assert_eq!(hours.week.total_secs, 9000);
+        assert_eq!(hours.month, 9000);
     }
 
     #[test]

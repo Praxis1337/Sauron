@@ -222,6 +222,9 @@ impl Desktop {
         }
     }
 }
+/// A rounded rectangle in a window: left, top, width, height, corner.
+type Rounded = (i32, i32, i32, i32, i32);
+
 struct Surface {
     id: Window,
     dock_input: Option<Window>,
@@ -384,24 +387,23 @@ impl Surface {
         Ok(())
     }
 
-    /// Take clicks only on a rounded rectangle, and on the top bar's hit
-    /// area too when docked.
-    fn set_input(
-        &self,
-        d: &Desktop,
-        (x0, y0, w, h, radius): (i32, i32, i32, i32, i32),
-    ) -> Result<()> {
-        let radius = radius.min(h / 2).min(w / 2).max(0);
-        let region: Vec<_> = (0..h.max(1))
-            .map(|i| {
-                let dy = (radius - 1 - i.min(h - i - 1)).max(0);
-                let inset = radius - ((radius * radius - dy * dy) as f32).sqrt() as i32;
-                Rectangle {
-                    x: (x0 + inset) as i16,
-                    y: (y0 + i) as i16,
-                    width: (w - 2 * inset).max(1) as u16,
-                    height: 1,
-                }
+    /// Take clicks only on these rounded rectangles, and on the top bar's
+    /// hit area too when docked.
+    fn set_input(&self, d: &Desktop, shapes: &[Rounded]) -> Result<()> {
+        let region: Vec<_> = shapes
+            .iter()
+            .flat_map(|&(x0, y0, w, h, radius)| {
+                let radius = radius.min(h / 2).min(w / 2).max(0);
+                (0..h.max(1)).map(move |i| {
+                    let dy = (radius - 1 - i.min(h - i - 1)).max(0);
+                    let inset = radius - ((radius * radius - dy * dy) as f32).sqrt() as i32;
+                    Rectangle {
+                        x: (x0 + inset) as i16,
+                        y: (y0 + i) as i16,
+                        width: (w - 2 * inset).max(1) as u16,
+                        height: 1,
+                    }
+                })
             })
             .collect();
         shape::rectangles(
@@ -424,12 +426,15 @@ impl Surface {
                 input,
                 0,
                 0,
-                &[Rectangle {
-                    x: x0 as i16,
-                    y: 0,
-                    width: w.max(1) as u16,
-                    height: self.dock_span.1 as u16,
-                }],
+                &shapes
+                    .iter()
+                    .map(|&(x0, _, w, _, _)| Rectangle {
+                        x: x0 as i16,
+                        y: 0,
+                        width: w.max(1) as u16,
+                        height: self.dock_span.1 as u16,
+                    })
+                    .collect::<Vec<_>>(),
             )?;
         }
         Ok(())
@@ -702,9 +707,11 @@ pub fn run(
     mut send: impl FnMut(Output) -> bool,
 ) -> Result<()> {
     let mut fonts = paint::Fonts::new();
+    // What's playing, for the bubble beside the island.
+    let media = super::media::Media::start();
     loop {
         let d = Desktop::open()?;
-        if !serve(d, wake, updates, &mut fonts, &mut send)? {
+        if !serve(d, wake, updates, &mut fonts, &media, &mut send)? {
             return Ok(());
         }
         // Rebuild against the new monitor layout, keeping relative preferences.
@@ -717,6 +724,7 @@ fn serve(
     wake: &mut UnixStream,
     updates: &mut watch::Receiver<Frame>,
     fonts: &mut paint::Fonts,
+    media: &super::media::Media,
     send: &mut impl FnMut(Output) -> bool,
 ) -> Result<bool> {
     let mut pill = Surface::new(&d, "Sauron desktop clock", PILL_W, 38, true)?;
@@ -724,9 +732,22 @@ fn serve(
     // The island grown into an alert: drawn over the capsule, as the same
     // shape.
     let (ew, eh) = (super::island::GROWN_W, super::island::GROWN_H);
-    // Grown into its card by a click; where it is on screen, to see a
-    // click away.
-    let mut card = false;
+    // Grown into a card by a click (the week's, or what's playing); where
+    // it is on screen, to see a click away.
+    let mut open: Option<Mode> = None;
+    // What's playing, the last thing that played (for the bubble tucking
+    // away), and where the bubble takes clicks in the pill window.
+    let mut media_version = 0;
+    let mut last_playing: Option<std::sync::Arc<super::media::Playing>> = None;
+    let mut bubble_x: Option<(i32, i32)> = None;
+    // The calendar card: the month shown and the day picked.
+    let mut cal = paint::Calendar::today(chrono::Local::now().date_naive());
+    let mut capsule_shape = Shape {
+        x: 0.,
+        w: 0.,
+        h: 0.,
+        r: 0.,
+    };
     let mut next_flow = Instant::now();
     let mut grown_rect = (0, 0, 0, 0);
     let mut down_outside_card = false;
@@ -747,7 +768,7 @@ fn serve(
         r: 0.,
     };
     let mut panel_frost: Option<tiny_skia::Pixmap> = None;
-    let mut input_at: Option<(i32, i32, i32, i32, i32)> = None;
+    let mut input_at: Option<Vec<Rounded>> = None;
     let mut next_wave = Instant::now();
     let mut notice = Surface::new(&d, "Sauron idle reminder", 328, 80, false)?;
     let mut edges = Vec::new();
@@ -894,7 +915,7 @@ fn serve(
                     if e.event == pill.id || Some(e.event) == pill.dock_input {
                         // Right-click: the full panel.
                         if e.detail == 3 {
-                            card = false;
+                            open = None;
                             m.switch(true, Page::Overview, now)
                         }
                         if e.detail == 1 {
@@ -905,13 +926,55 @@ fn serve(
                             })
                         }
                     } else if e.event == grown.id {
-                        // The grown island is the island. On the card a click
-                        // opens the full panel; on an alert it opens the card.
-                        if e.detail == 3 || e.detail == 1 && island.mode == Mode::Card {
-                            card = false;
+                        // The grown island is the island. On the media card a
+                        // click works its buttons; on the week's card it opens
+                        // the full panel; on an alert it opens the card.
+                        if e.detail == 1 && island.mode == Mode::Media {
+                            let hit = paint::media_hit(
+                                capsule_shape,
+                                f32::from(e.event_x),
+                                f32::from(e.event_y),
+                            );
+                            use super::media::Command;
+                            use paint::MediaHit;
+                            let command = match (hit, &last_playing) {
+                                (Some(MediaHit::Toggle), _) => Some(Command::Toggle),
+                                (Some(MediaHit::Previous), Some(p)) if p.can_prev => {
+                                    Some(Command::Previous)
+                                }
+                                (Some(MediaHit::Next), Some(p)) if p.can_next => {
+                                    Some(Command::Next)
+                                }
+                                (Some(MediaHit::Seek(f)), Some(p)) if p.can_seek => {
+                                    p.length.map(|l| Command::Seek(l.mul_f32(f)))
+                                }
+                                _ => None,
+                            };
+                            if let Some(c) = command {
+                                media.send(c)
+                            }
+                        } else if e.detail == 1 && island.mode == Mode::Card {
+                            // The calendar: its arrows turn the month, a day
+                            // up to today is picked.
+                            let today = chrono::Local::now().date_naive();
+                            let start = m.frame.sample.map_or(0, |s| s.week.slots[0].weekday);
+                            match paint::cal_hit(
+                                capsule_shape,
+                                cal,
+                                start,
+                                f32::from(e.event_x),
+                                f32::from(e.event_y),
+                            ) {
+                                Some(paint::CalHit::Previous) => cal = cal.turn(-1, today),
+                                Some(paint::CalHit::Next) => cal = cal.turn(1, today),
+                                Some(paint::CalHit::Day(day)) if day <= today => cal.pick = day,
+                                _ => {}
+                            }
+                        } else if e.detail == 3 {
+                            open = None;
                             m.switch(true, Page::Overview, now)
                         } else if e.detail == 1 && !m.show {
-                            card = true;
+                            open = Some(Mode::Card);
                         }
                     } else if is_panel(e.event) && e.detail == 1 {
                         pressed = m.hit(e.event_x as i32, e.event_y as i32)
@@ -939,12 +1002,16 @@ fn serve(
                         // A quick drag can finish before a separate motion event arrives.
                         g.update(e.root_x, e.root_y, &m, &mut pos);
                         if !g.moved {
-                            // A click grows the island into its card, or folds
-                            // it back; with the panel open, it closes it.
+                            // A click grows the island into its card (or the
+                            // bubble into what's playing), or folds it back;
+                            // with the panel open, it closes it.
                             if m.show {
                                 m.pill_click(now)
                             } else {
-                                card = !card
+                                let x = i32::from(e.event_x);
+                                let on_bubble = bubble_x.is_some_and(|(a, b)| (a..b).contains(&x));
+                                let want = if on_bubble { Mode::Media } else { Mode::Card };
+                                open = (open != Some(want)).then_some(want);
                             }
                         } else if !m.frame.prefs.pinned {
                             let (x, y, height) = d.place(pos, m.frame.prefs.docked && m.can_dock);
@@ -1048,8 +1115,8 @@ fn serve(
             down_outside = false;
         }
         let motion = m.frame.prefs.motion;
-        // While the card is open, follow the pointer.
-        if card && grown.visible {
+        // While a card is open, follow the pointer.
+        if open.is_some() && grown.visible {
             let p = d.c.query_pointer(d.root)?.reply()?;
             let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
             let (px, py) = (i32::from(p.root_x) - d.x, i32::from(p.root_y) - d.y);
@@ -1058,24 +1125,61 @@ fn serve(
                 (x - 6..x + w + 6).contains(&px) && (y - 6..y + h + 6).contains(&py)
             };
             let over = inside(grown_rect) || inside(capsule_rect);
+            // The calendar's month arrows light up under the pointer.
+            if island.mode == Mode::Card {
+                let start = m.frame.sample.map_or(0, |s| s.week.slots[0].weekday);
+                let (gx, gy) = grown.at;
+                let hover = match paint::cal_hit(
+                    capsule_shape,
+                    cal,
+                    start,
+                    (px - gx) as f32,
+                    (py - gy) as f32,
+                ) {
+                    Some(paint::CalHit::Previous) => -1,
+                    Some(paint::CalHit::Next) => 1,
+                    _ => 0,
+                };
+                if hover != cal.hover {
+                    cal.hover = hover;
+                    dirty = true;
+                }
+            }
             let down = u16::from(p.mask) & u16::from(buttons) != 0 && !over;
             // The pointer leaving it, or a click anywhere else, folds it back.
             if !over || down && !down_outside_card {
-                card = false;
+                open = None;
                 dirty = true;
             }
             down_outside_card = down;
         } else {
             down_outside_card = false;
         }
+        // What's playing: the bubble comes out with it and tucks away after.
+        let (version, playing) = media.latest();
+        if version != media_version {
+            media_version = version;
+            dirty = true;
+        }
+        island.set_bubble(playing.is_some(), now);
+        if playing.is_none() && open == Some(Mode::Media) {
+            open = None;
+        }
+        if let Some(p) = &playing {
+            last_playing = Some(p.clone());
+        } else if island.bubble(now, motion) <= 0. && !island.grown(now, motion) {
+            last_playing = None;
+        }
         let animate = m.animate(now) || island.moving(now, motion);
-        // The liquid's surface moves gently while time counts.
+        // The liquid's surface moves gently while time counts, and the
+        // bubble's bars dance while something plays.
         let wave = motion && data.is_some() && m.warning.is_none() && now >= next_wave;
         if wave {
-            next_wave = now + Duration::from_millis(125);
+            let dancing = playing.as_ref().is_some_and(|p| p.playing);
+            next_wave = now + Duration::from_millis(if dancing { 50 } else { 125 });
         }
-        // The card's bar drifts while it's open.
-        let flow = motion && island.mode == Mode::Card && now >= next_flow;
+        // An open card's bar drifts and its bars dance.
+        let flow = motion && island.mode.is_card() && now >= next_flow;
         if flow {
             next_flow = now + Duration::from_millis(50);
         }
@@ -1108,18 +1212,21 @@ fn serve(
                     pill = Surface::new(&d, "Sauron desktop clock", PILL_W, ph, true)?;
                 }
                 let look = paint::look(&m, fonts, &t, &mut island, ph != 38, clock, now);
-                let (img, capsule) = paint::pill(&m, fonts, &look, ph, &mut island, now);
+                // The capsule's shape first; it's drawn once the island knows
+                // what it's growing into.
+                let (_, capsule) = paint::pill(&m, fonts, &look, ph, &mut island, None, false, now);
+                capsule_shape = capsule;
                 // The island grows into an alert when one is due, and folds
                 // back after; the panel opening takes its place.
                 if m.show {
-                    card = false;
+                    open = None;
                 }
                 let target = if m.show || drag.is_some() {
                     Mode::Compact
                 } else if let Some(a) = look.alert {
                     Mode::Alert(a)
-                } else if card {
-                    Mode::Card
+                } else if let Some(o) = open {
+                    o
                 } else {
                     Mode::Compact
                 };
@@ -1133,7 +1240,17 @@ fn serve(
                     grown_frost = None;
                     hid_grown = true;
                 } else if target != island.mode {
-                    let from = if grown.visible { grown_shape } else { capsule };
+                    if target == Mode::Card {
+                        // The calendar opens on today.
+                        cal = paint::Calendar::today(wall.date_naive());
+                    }
+                    let from = if grown.visible {
+                        grown_shape
+                    } else if target == Mode::Media {
+                        paint::bubble_shape(capsule)
+                    } else {
+                        capsule
+                    };
                     if !grown.visible {
                         // The screen behind it, frosted, before it covers it.
                         grown_frost = capture(&d, gx, gy, ew, eh);
@@ -1142,12 +1259,20 @@ fn serve(
                 }
                 // While the island is grown, the grown window draws it: the
                 // capsule underneath stays empty, so it never shows through
-                // or peeks out at the edges as the shape springs.
-                let img = if island.grown(now, motion) && !m.show {
-                    tiny_skia::Pixmap::new(PILL_W as u32, ph as u32).unwrap_or(img)
-                } else {
-                    img
-                };
+                // or peeks out at the edges as the shape springs. Only the
+                // media card grows from the bubble beside it: the capsule
+                // stays, and the bubble is what's drawn in the grown window.
+                let grown_now = island.grown(now, motion) && !m.show;
+                let shown_media = playing
+                    .clone()
+                    .or_else(|| last_playing.clone())
+                    .filter(|_| playing.is_some() || island.bubble(now, motion) > 0. || grown_now);
+                let keep_capsule = !grown_now
+                    || island.mode == Mode::Media
+                    || island.mode == Mode::Compact && island.was == Mode::Media;
+                let bubble = shown_media.as_deref().filter(|_| !grown_now);
+                let (img, _) =
+                    paint::pill(&m, fonts, &look, ph, &mut island, bubble, keep_capsule, now);
                 pill.show(&d, x, y, img)?;
                 if resized && ph != 38 && pill.attach_dock_input(&d).is_err() {
                     // Preserve the preference, but never leave an unclickable timer.
@@ -1159,16 +1284,27 @@ fn serve(
                 // the desktop's clock too: the island is Sauron's.
                 let iw = capsule.w.round() as i32;
                 let left = (PILL_W as f32 / 2. + capsule.x - capsule.w / 2.).round() as i32;
-                let shape = (left, 0, iw, ph, ph / 2);
-                if resized || input_at != Some(shape) {
-                    pill.set_input(&d, shape)?;
-                    input_at = Some(shape);
+                let mut shapes = vec![(left, 0, iw, ph, ph / 2)];
+                // And on the bubble, once it's out.
+                bubble_x = None;
+                if bubble.is_some() && island.bubble(now, motion) > 0.5 {
+                    let b = paint::bubble_shape(capsule);
+                    let bw = b.w.round() as i32;
+                    let bl =
+                        ((PILL_W as f32 / 2. + b.x - b.w / 2.).round() as i32).min(PILL_W - bw - 1);
+                    shapes.push((bl, 0, bw, ph, ph / 2));
+                    bubble_x = Some((bl - 3, bl + bw + 3));
+                }
+                if resized || input_at.as_ref() != Some(&shapes) {
+                    pill.set_input(&d, &shapes)?;
+                    input_at = Some(shapes);
                 }
                 // Docked, the bar's whole height above and below it counts.
+                let right = bubble_x.map_or(left + iw, |(_, b)| b);
                 capsule_rect = if ph == 38 {
-                    (x + shape.0, y, iw, ph)
+                    (x + left, y, right - left, ph)
                 } else {
-                    (x + shape.0, 0, iw, d.top.max(y + ph))
+                    (x + left, 0, right - left, d.top.max(y + ph))
                 };
 
                 if island.grown(now, motion) && !m.show {
@@ -1180,6 +1316,9 @@ fn serve(
                             &t,
                             &sample,
                             &island,
+                            shown_media.as_deref(),
+                            cal,
+                            wall.naive_local(),
                             grown_frost.as_ref(),
                             capsule,
                             now,
@@ -1199,7 +1338,7 @@ fn serve(
                             rr.round() as i32,
                         );
                         if grown_input != Some(input) {
-                            grown.set_input(&d, input)?;
+                            grown.set_input(&d, &[input])?;
                             grown_input = Some(input);
                         }
                         grown_rect = (gx + input.0, gy + input.1, input.2, input.3);
@@ -1292,7 +1431,7 @@ fn serve(
             if motion && m.frame.sample.is_some() && m.warning.is_none() {
                 soonest = soonest.min(next_wave);
             }
-            if motion && island.mode == Mode::Card {
+            if motion && island.mode.is_card() {
                 soonest = soonest.min(next_flow);
             }
             let wait = soonest
@@ -1300,7 +1439,7 @@ fn serve(
                 .as_millis() as i32
                 + 1;
             // Look at the pointer often enough to see a quick click.
-            if m.show && panel.visible && m.frame.prefs.click_away || card {
+            if m.show && panel.visible && m.frame.prefs.click_away || open.is_some() {
                 wait.min(25)
             } else {
                 wait
