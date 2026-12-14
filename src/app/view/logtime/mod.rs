@@ -146,7 +146,7 @@ impl App {
             )
         ]
         .align_y(Alignment::End);
-        let status = if snap.currently_locked {
+        let status: String = if snap.currently_locked {
             "Screen locked".into()
         } else if hours.imported[0] {
             "Synced with Attendo".into()
@@ -154,6 +154,13 @@ impl App {
             format!("Counting since {}", format_clock(at))
         } else {
             "Waiting for a session".into()
+        };
+        // Today's share of what the week's goal still needs.
+        let status = match week.today_need(goal) {
+            Some(need) if hours.days[0] < need => {
+                format!("{status} · {} to go", format_hm(need - hours.days[0], true))
+            }
+            _ => status,
         };
         let today = button(
             column![

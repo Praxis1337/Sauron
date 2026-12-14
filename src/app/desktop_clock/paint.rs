@@ -457,30 +457,38 @@ pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &To
         g.center(&format!("{}%", t.percent), 310, 124, 17, k.text);
         g.rect(38., 185., 314., 1., 0., mix(hero, k.text, 0.13));
         g.icon(Icon::Clock, 46, 210, 16, tone);
-        g.text(
-            &format!("Today  ·  {}", format_hm(t.active, true)),
-            62,
-            210,
-            13,
-            k.text,
-        );
-        g.icon(Icon::Lock, 233, 210, 16, tone);
+        // Today against its share of what the week still needs.
+        let today = match t.week.today_need(m.frame.prefs.weekly_goal_secs()) {
+            Some(need) if t.active < need => format!(
+                "Today {} of {}",
+                format_hm(t.active, true),
+                format_hm(need, true)
+            ),
+            Some(_) => format!("Today {}  ·  done", format_hm(t.active, true)),
+            None => format!("Today  ·  {}", format_hm(t.active, true)),
+        };
+        g.text(&today, 62, 210, 13, k.text);
+        g.icon(Icon::Lock, 262, 210, 16, tone);
         let locked = if sample.locked < 3600 {
             format!("{}m", sample.locked / 60)
         } else {
             format_hm(sample.locked, false)
         };
-        g.text(&format!("{locked} locked"), 248, 210, 13, k.secondary);
+        g.text(&format!("{locked} locked"), 277, 210, 13, k.secondary);
         g.rect(18., 249., 354., 165., 16., k.card);
         let day = match m.hover {
             Some(Action::Day(i)) => Some(i),
             _ => None,
         };
+        // With Attendo, the bars are its counted days: one it didn't count
+        // has no bar at all.
+        let attendo = m.frame.attendo.report.is_some();
         let (title, amount) = if let Some(i) = day {
             let slot = t.week.slots[i];
             let date = sample.date + chrono::Duration::days(i as i64 - sample.today as i64);
             let title = date.format("%a  ·  %b %-d").to_string().to_uppercase();
             let amount = match slot.status {
+                DayStatus::Untracked if attendo => "Not counted".into(),
                 DayStatus::Untracked => "Untracked".into(),
                 DayStatus::Upcoming => "Upcoming".into(),
                 _ => format_hm(slot.active_secs, true),
@@ -514,6 +522,7 @@ pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &To
                 * m.progress(now, 0.07 + i as f32 * 0.032, 0.46))
             .max(3.);
             let accent = day.unwrap_or(sample.today) == i;
+            let hidden = attendo && slot.status == DayStatus::Untracked;
             let color = if accent {
                 tone
             } else if slot.status == DayStatus::Untracked {
@@ -523,7 +532,9 @@ pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &To
             } else {
                 mix(k.card, k.secondary, 0.57)
             };
-            g.rect((x - 14) as f32, 374. - h, 28., h, 5., color);
+            if !hidden {
+                g.rect((x - 14) as f32, 374. - h, 28., h, 5., color);
+            }
             g.center(
                 WEEKDAY_NAMES[slot.weekday as usize],
                 x,

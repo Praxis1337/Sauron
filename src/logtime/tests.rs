@@ -662,3 +662,23 @@ fn calendar_and_previous_week_keep_older_sessions_across_new_year() {
     assert_eq!(start.timelines[13].active_secs, 6300);
     assert_eq!(start.month_secs, 0);
 }
+
+#[test]
+fn today_needs_its_share_of_what_the_week_still_needs() {
+    // Monday start, today Monday after five days: 10h 07m so far, 10m today.
+    let mut days = [(0u64, false); 7];
+    days[0] = (600, true);
+    days[1] = (5 * 3600, true);
+    days[2] = (4 * 3600 + 57 * 60, true);
+    let week = super::WeekView::from_days(0, 2, days);
+    // 30h goal: 19h 53m + today's 10m left over today and tomorrow.
+    assert_eq!(
+        week.today_need(30 * 3600),
+        Some((20 * 3600 + 3 * 60) / 2 / 60 * 60 + 60)
+    );
+    // Goal already reached before today: nothing needed.
+    assert_eq!(week.today_need(5 * 3600), None);
+    // The last day of the week needs everything that's left.
+    let last = super::WeekView::from_days(1, 2, [(0, false); 7]);
+    assert_eq!(last.today_need(3600), Some(3600));
+}
