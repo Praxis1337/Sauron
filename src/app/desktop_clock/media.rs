@@ -257,7 +257,7 @@ pub fn clock_time(d: Duration) -> String {
 }
 
 /// `file:///a%20b.png` to `/a b.png`.
-fn file_path(url: &str) -> Option<std::path::PathBuf> {
+pub(super) fn file_path(url: &str) -> Option<std::path::PathBuf> {
     let rest = url.strip_prefix("file://")?;
     let bytes = rest.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

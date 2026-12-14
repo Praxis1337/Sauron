@@ -1,7 +1,8 @@
 //! Software drawing shared by the clock's small ARGB windows.
-use super::island::{Alert, Island, Mode, Shape, BUBBLE_GAP, GROWN_W, MEDIA};
+use super::island::{Alert, Island, Mode, Shape, BUBBLE_GAP, GROWN_W, LIST_W, MEDIA, NOTICE};
 use super::media::{clock_time, Playing};
 use super::model::*;
+use super::notify::{Notice, ROWS};
 use crate::{
     icons::{self, Icon},
     theme::{self, mix, Colors},
@@ -365,6 +366,55 @@ fn frost(
     out
 }
 
+/// Light on glass: a soft white fading down the top of the shape, and its
+/// top edge brighter than the rest, both at `amount` (0 to 1).
+#[allow(clippy::too_many_arguments)]
+fn sheen(img: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, amount: f32) {
+    use tiny_skia::{GradientStop, LinearGradient, Point, SpreadMode};
+    if amount <= 0. {
+        return;
+    }
+    let white =
+        |a: f32| tiny_skia::Color::from_rgba(1., 1., 1., (a * amount).clamp(0., 1.)).unwrap();
+    let fade = |a: f32, depth: f32| {
+        LinearGradient::new(
+            Point::from_xy(0., y),
+            Point::from_xy(0., y + depth),
+            vec![
+                GradientStop::new(0., white(a)),
+                GradientStop::new(1., white(0.)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        )
+    };
+    let paint = |shader| Paint {
+        shader,
+        anti_alias: true,
+        ..Default::default()
+    };
+    if let (Some(path), Some(shader)) = (round_path(x, y, w, h, r), fade(0.075, h * 0.45)) {
+        img.fill_path(
+            &path,
+            &paint(shader),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+    let i = 0.5;
+    if let (Some(path), Some(shader)) = (
+        round_path(x + i, y + i, w - 1., h - 1., r - i),
+        fade(0.2, r.max(12.) + 10.),
+    ) {
+        let stroke = Stroke {
+            width: 1.,
+            ..Default::default()
+        };
+        img.stroke_path(&path, &paint(shader), &stroke, Transform::identity(), None);
+    }
+}
+
 /// The panel over the frosted screen behind it.
 pub fn over_frost(backdrop: &Pixmap, panel: Pixmap, opacity: f32) -> Pixmap {
     let (w, h) = (panel.width() as i32, panel.height() as i32);
@@ -660,8 +710,15 @@ fn alert_content(g: &mut Canvas, k: &Colors, l: &Look, cx: f32, cy: f32) {
     );
 }
 
+/// What the notifications' bubble shows: how many, and whether any are new.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Badge {
+    pub count: usize,
+    pub unseen: bool,
+}
+
 /// The capsule at the width it has sprung to, in a `PILL_W` window. Returns
-/// its shape too.
+/// its shape too, and where the notifications' bubble settles, if it's out.
 #[allow(clippy::too_many_arguments)]
 pub fn pill(
     m: &Clock,
@@ -670,9 +727,10 @@ pub fn pill(
     height: i32,
     island: &mut Island,
     media: Option<&Playing>,
+    badge: Option<Badge>,
     show_capsule: bool,
     now: Instant,
-) -> (Pixmap, Shape) {
+) -> (Pixmap, Shape, Option<Shape>) {
     let mut g = Canvas::new(fonts, PILL_W, height);
     let docked = height != 38;
     let k = island_palette(m, docked);
@@ -704,10 +762,40 @@ pub fn pill(
         r,
     };
     if !show_capsule {
-        return (g.img, shape);
+        return (g.img, shape, None);
     }
-    // The media bubble, drawn first: it springs out from under the capsule.
+    // The bubbles, drawn first: they spring out from under the capsule.
+    // The notifications' one goes after the media one, and under it.
     let out = island.bubble(now, p.motion);
+    let media_out = if media.is_some() { out } else { 0. };
+    let badge_out = island.badge(now, p.motion);
+    let mut badge_place = None;
+    if let Some(b) = badge.filter(|_| badge_out > 0.) {
+        let count = b.count.to_string();
+        let tw = g.width(&count, 12);
+        let dot = if b.unseen { 11. } else { 0. };
+        let w = (tw + dot + 16.).max(h);
+        let place = badge_shape(shape, media_out, w);
+        let end = (PILL_W as f32 / 2. + place.x).min(PILL_W as f32 - w / 2. - 1.);
+        let start = x0 + iw - w / 2. - 2.;
+        let cx = start + (end - start) * badge_out;
+        let s = 0.55 + 0.45 * badge_out.min(1.);
+        let (bw, bh) = (w * s, h * s);
+        g.rect(cx - bw / 2., (h - bh) / 2., bw, bh, bh / 2., fill);
+        g.ring(cx - bw / 2., (h - bh) / 2., bw, bh, bh / 2., 1., line);
+        let mut c = Canvas::new(&mut *g.fonts, PILL_W, height);
+        let left = cx - (dot + tw) / 2.;
+        if b.unseen {
+            c.rect(left, h / 2. - 3., 6., 6., 3., k.accent);
+        }
+        let ink = if b.unseen { k.text } else { k.secondary };
+        c.text(&count, (left + dot) as i32, (h / 2.) as i32, 12, ink);
+        lay(&mut g.img, &c.img, badge_out.clamp(0., 1.), None);
+        badge_place = Some(Shape {
+            x: end - PILL_W as f32 / 2.,
+            ..place
+        });
+    }
     if let Some(md) = media.filter(|_| out > 0.) {
         let place = bubble_shape(shape);
         let end = (PILL_W as f32 / 2. + place.x).min(PILL_W as f32 - h / 2. - 1.);
@@ -731,7 +819,20 @@ pub fn pill(
     compact_content(&mut layer, &k, l, x0, iw, h / 2., phase);
     let mask = rounded_mask(PILL_W, height, x0, 0., iw, h, r);
     lay(&mut g.img, &layer.img, 1., mask.as_ref());
-    (g.img, shape)
+    (g.img, shape, badge_place)
+}
+
+/// Where the notifications' bubble sits, `w` wide: beside the capsule, or
+/// after the media bubble as far as that one is out.
+pub fn badge_shape(capsule: Shape, media_out: f32, w: f32) -> Shape {
+    let d = capsule.h;
+    let left = capsule.x + capsule.w / 2. + BUBBLE_GAP + media_out.clamp(0., 1.) * (d + BUBBLE_GAP);
+    Shape {
+        x: left + w / 2.,
+        w,
+        h: d,
+        r: d / 2.,
+    }
 }
 
 /// Where the media bubble sits beside the capsule, in the same terms.
@@ -784,6 +885,7 @@ pub fn grown(
     sample: &Sample,
     island: &Island,
     media: Option<&Playing>,
+    notes: &Notes,
     cal: Calendar,
     wall: chrono::NaiveDateTime,
     backdrop: Option<&Pixmap>,
@@ -812,6 +914,18 @@ pub fn grown(
             h: ALERT_H,
             r: ALERT_H / 2.,
         },
+        Mode::Notice => Shape {
+            x: capsule.x,
+            w: NOTICE.0,
+            h: NOTICE.1,
+            r: 22.,
+        },
+        Mode::Notices => Shape {
+            x: capsule.x,
+            w: LIST_W,
+            h: list_h(notes.list.len()),
+            r: 24.,
+        },
         // Under the capsule's middle.
         Mode::Card => Shape {
             x: capsule.x,
@@ -835,7 +949,7 @@ pub fn grown(
             Mode::Alert(a) => Some((a, island.layer(mode, now, motion))),
             _ => None,
         });
-    let open = if backdrop.is_some() { 0.62 } else { 0.95 };
+    let open = if backdrop.is_some() { 0.58 } else { 0.95 };
     let closed = if docked { 1. } else { 0.92 };
     let (base, line) = glass(&k);
     let tint = alert.map_or(0., |(_, a)| a * 0.16);
@@ -850,6 +964,25 @@ pub fn grown(
         _ => 0.,
     };
     let edge = mix(line, Color { a: 0.95, ..l.tone }, pulse);
+    // A banner takes on its app's colour a little, around the edge most.
+    let banner = if [island.mode, island.was].contains(&Mode::Notice) {
+        island.layer(Mode::Notice, now, motion)
+    } else {
+        0.
+    };
+    let note_tone = notes.banner.map_or(k.accent, |n| rgb(n.tone));
+    let glass_color = Color {
+        a: glass_color.a,
+        ..mix(glass_color, note_tone, banner * 0.12)
+    };
+    let edge = mix(
+        edge,
+        Color {
+            a: 0.8,
+            ..note_tone
+        },
+        banner * 0.6,
+    );
 
     let mut out = match backdrop {
         Some(b) => frost(b, ew, eh, mask.as_ref(), 1.),
@@ -858,6 +991,11 @@ pub fn grown(
     let mut g = Canvas::new(fonts, ew, eh);
     g.rect(x, y, sw, sh, r, glass_color);
     g.ring(x, y, sw, sh, r, 1., edge);
+    if backdrop.is_some() {
+        // Lit like glass as a card: a bright top edge and a soft sheen
+        // fading down it.
+        sheen(&mut g.img, x, y, sw, sh, r, 1. - compact);
+    }
     lay(&mut out, &g.img, 1., None);
 
     let centre = (x + sw / 2., y + sh / 2.);
@@ -878,6 +1016,28 @@ pub fn grown(
         let mut c = Canvas::new(&mut *g.fonts, ew, eh);
         alert_content(&mut c, &k, l, centre.0, centre.1);
         lay_soft(&mut out, &c.img, a, centre, 0., true, mask.as_ref());
+    }
+    if let Some(n) = notes.banner.filter(|_| banner > 0.) {
+        let mut c = Canvas::new(&mut *g.fonts, ew, eh);
+        let left = card_left(capsule, NOTICE.0);
+        banner_content(&mut c, &k, n, notes, left);
+        lay_soft(&mut out, &c.img, banner, centre, 0., true, mask.as_ref());
+    }
+    if island.row(Mode::Notices, 0, now, motion) > 0. {
+        let left = card_left(capsule, LIST_W);
+        let size = (LIST_W, list_h(notes.list.len()));
+        notice_rows(
+            &mut out,
+            &mut g,
+            &k,
+            notes,
+            island,
+            (left, 0.),
+            size,
+            now,
+            motion,
+            mask.as_ref(),
+        );
     }
     if let Some(md) = media.filter(|_| island.row(Mode::Media, 0, now, motion) > 0.) {
         let ox = media_left(capsule);
@@ -909,6 +1069,307 @@ pub fn grown(
         cal_rows(&mut out, &mut g, &here, mask.as_ref());
     }
     (out, (x, y, sw, sh, r))
+}
+
+/// What the notification banner and list show.
+pub struct Notes<'a> {
+    /// The banner on show (or folding away).
+    pub banner: Option<&'a Notice>,
+    /// How many wait behind it.
+    pub waiting: usize,
+    /// Newest first.
+    pub list: &'a [std::sync::Arc<Notice>],
+    /// The first row shown.
+    pub scroll: usize,
+    pub dnd: bool,
+    /// What the pointer is over on the list.
+    pub hover: Option<NoteHit>,
+    pub wall: std::time::SystemTime,
+}
+
+fn rgb([r, g, b]: [u8; 3]) -> Color {
+    Color::from_rgb8(r, g, b)
+}
+
+/// A card `w` wide in the grown window: under the capsule's middle, kept
+/// inside the window.
+fn card_left(capsule: Shape, w: f32) -> f32 {
+    (GROWN_W as f32 / 2. + capsule.x - w / 2.).clamp(0., GROWN_W as f32 - w)
+}
+
+/// How tall the list card is for `n` notifications: up to `ROWS` rows,
+/// and a line saying how many more there are.
+pub fn list_h(n: usize) -> f32 {
+    match n {
+        0 => LIST_TOP + 56.,
+        n if n > ROWS => LIST_TOP + ROWS as f32 * ROW_H + 26.,
+        n => LIST_TOP + n as f32 * ROW_H + 8.,
+    }
+}
+
+/// The list card's layout: where the rows start and how tall each is, and
+/// its two buttons (left edge from the card's right, width) on one line.
+const LIST_TOP: f32 = 50.;
+const ROW_H: f32 = 52.;
+const BUTTONS_Y: (f32, f32) = (17., 24.);
+const CLEAR: (f32, f32) = (14. + 74., 74.);
+const DND: (f32, f32) = (14. + 74. + 6. + 116., 116.);
+
+/// What a click on the list card lands on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NoteHit {
+    Dnd,
+    Clear,
+    /// A notification, by its place in the list.
+    Row(usize),
+    /// Its ×.
+    Dismiss(usize),
+}
+
+/// What's under `(x, y)` in the grown window, on the open list card.
+pub fn notes_hit(capsule: Shape, len: usize, scroll: usize, x: f32, y: f32) -> Option<NoteHit> {
+    let lx = x - card_left(capsule, LIST_W);
+    if !(0. ..LIST_W).contains(&lx) {
+        return None;
+    }
+    let (top, bh) = BUTTONS_Y;
+    if (top..top + bh).contains(&y) {
+        let on = |(from_right, w): (f32, f32)| {
+            let a = LIST_W - from_right;
+            (a..a + w).contains(&lx)
+        };
+        if on(CLEAR) {
+            return Some(NoteHit::Clear);
+        }
+        if on(DND) {
+            return Some(NoteHit::Dnd);
+        }
+        return None;
+    }
+    if y < LIST_TOP {
+        return None;
+    }
+    let row = ((y - LIST_TOP) / ROW_H) as usize;
+    let i = scroll + row;
+    if row >= ROWS || i >= len {
+        return None;
+    }
+    let cy = LIST_TOP + row as f32 * ROW_H + ROW_H / 2.;
+    if (lx - (LIST_W - 32.)).abs() < 13. && (y - cy).abs() < 13. {
+        return Some(NoteHit::Dismiss(i));
+    }
+    Some(NoteHit::Row(i))
+}
+
+/// How long ago, shortly: "now", "5m", "2h", "3d".
+fn ago(at: std::time::SystemTime, now: std::time::SystemTime) -> String {
+    let s = now.duration_since(at).unwrap_or_default().as_secs();
+    match s {
+        0..=59 => "now".into(),
+        60..=3599 => format!("{}m", s / 60),
+        3600..=86_399 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86_400),
+    }
+}
+
+/// An app's tile: a rounded square in its colour with its letter.
+fn tile(c: &mut Canvas, n: &Notice, x: f32, y: f32, size: f32) {
+    c.rect(x, y, size, size, size * 0.3, rgb(n.tone));
+    c.center(
+        &n.letter(),
+        (x + size / 2.) as i32,
+        (y + size / 2.) as i32,
+        15,
+        Color::WHITE,
+    );
+}
+
+/// A banner's content, its card's left edge at `ox`: the app's tile, the
+/// title with the app's name, the text, and how many more wait.
+fn banner_content(c: &mut Canvas, k: &Colors, n: &Notice, notes: &Notes, ox: f32) {
+    let (w, h) = NOTICE;
+    tile(c, n, ox + 12., (h - 34.) / 2., 34.);
+    let text_x = ox + 58.;
+    let meta = format!("{} · {}", n.app, ago(n.at, notes.wall));
+    let meta = fit(c, &meta, 12, 140.);
+    let mw = c.width(&meta, 12);
+    c.text(&meta, (ox + w - 16. - mw) as i32, 20, 12, k.secondary);
+    let title = if n.title.is_empty() { &n.app } else { &n.title };
+    let title = fit(c, title, 15, w - 58. - 16. - mw - 10.);
+    c.text(&title, text_x as i32, 20, 15, k.text);
+    let mut room = w - 58. - 16.;
+    if notes.waiting > 0 {
+        let more = format!("+{}", notes.waiting);
+        let cw = c.width(&more, 11) + 12.;
+        let cx = ox + w - 16. - cw;
+        c.rect(
+            cx,
+            39. - 8.,
+            cw,
+            16.,
+            8.,
+            Color {
+                a: 0.1,
+                ..Color::WHITE
+            },
+        );
+        c.center(&more, (cx + cw / 2.) as i32, 39, 11, k.text);
+        room -= cw + 8.;
+    }
+    if !n.body.is_empty() {
+        let body = fit(c, &n.body, 12, room);
+        c.text(&body, text_x as i32, 39, 12, k.secondary);
+    }
+}
+
+/// The list card's rows: its title with the buttons, the notifications
+/// (each with its × under the pointer), and how many more; each rising in
+/// after the one before.
+#[allow(clippy::too_many_arguments)]
+fn notice_rows(
+    out: &mut Pixmap,
+    g: &mut Canvas,
+    k: &Colors,
+    notes: &Notes,
+    island: &Island,
+    (ox, oy): (f32, f32),
+    (cw, ch): (f32, f32),
+    now: Instant,
+    motion: bool,
+    mask: Option<&tiny_skia::Mask>,
+) {
+    let (w, h) = (out.width() as i32, out.height() as i32);
+    let centre = (ox + cw / 2., oy + ch / 2.);
+    let faint = |a: f32| Color { a, ..Color::WHITE };
+    let mut row = |i: usize, draw: &mut dyn FnMut(&mut Canvas)| {
+        let a = island.row(Mode::Notices, i, now, motion);
+        if a > 0. {
+            let mut c = Canvas::new(&mut *g.fonts, w, h);
+            draw(&mut c);
+            lay_soft(out, &c.img, a, centre, 6., false, mask);
+        }
+    };
+    row(0, &mut |c| {
+        let y = oy + BUTTONS_Y.0 + BUTTONS_Y.1 / 2.;
+        c.text("Notifications", (ox + 18.) as i32, y as i32, 15, k.text);
+        if !notes.list.is_empty() {
+            let tw = c.width("Notifications", 15);
+            c.text(
+                &notes.list.len().to_string(),
+                (ox + 18. + tw + 7.) as i32,
+                y as i32,
+                12,
+                k.secondary,
+            );
+        }
+        let button = |c: &mut Canvas, (from_right, bw): (f32, f32), lit: bool, hover: bool| {
+            let bx = ox + cw - from_right;
+            let fill = match (lit, hover) {
+                (true, _) => mix(k.accent, Color::BLACK, 0.55),
+                (false, true) => faint(0.16),
+                (false, false) => faint(0.08),
+            };
+            c.rect(
+                bx,
+                oy + BUTTONS_Y.0,
+                bw,
+                BUTTONS_Y.1,
+                BUTTONS_Y.1 / 2.,
+                fill,
+            );
+            bx
+        };
+        let bx = button(c, CLEAR, false, notes.hover == Some(NoteHit::Clear));
+        c.center(
+            "Clear all",
+            (bx + CLEAR.1 / 2.) as i32,
+            y as i32,
+            12,
+            k.text,
+        );
+        let bx = button(c, DND, notes.dnd, notes.hover == Some(NoteHit::Dnd));
+        // A dot that lights up while it's on.
+        let dot = if notes.dnd { k.accent } else { faint(0.3) };
+        c.rect(bx + 12., y - 3., 6., 6., 3., dot);
+        let ink = if notes.dnd { k.text } else { k.secondary };
+        c.text("Do not disturb", (bx + 24.) as i32, y as i32, 12, ink);
+    });
+    if notes.list.is_empty() {
+        row(1, &mut |c| {
+            c.center(
+                "No notifications",
+                (ox + cw / 2.) as i32,
+                (oy + LIST_TOP + 22.) as i32,
+                13,
+                k.secondary,
+            );
+        });
+        return;
+    }
+    let shown = notes.list.iter().enumerate().skip(notes.scroll).take(ROWS);
+    for (r, (i, n)) in shown.enumerate() {
+        row(1 + r, &mut |c| {
+            let top = oy + LIST_TOP + r as f32 * ROW_H;
+            let hover =
+                matches!(notes.hover, Some(NoteHit::Row(j) | NoteHit::Dismiss(j)) if j == i);
+            if hover {
+                c.rect(ox + 8., top + 1., cw - 16., ROW_H - 2., 12., faint(0.06));
+            }
+            tile(c, n, ox + 20., top + (ROW_H - 30.) / 2., 30.);
+            let text_x = ox + 62.;
+            let right = if hover {
+                // Its × instead of the time.
+                let (x, y) = (ox + cw - 32., top + ROW_H / 2.);
+                let lit = notes.hover == Some(NoteHit::Dismiss(i));
+                c.rect(
+                    x - 11.,
+                    y - 11.,
+                    22.,
+                    22.,
+                    11.,
+                    faint(if lit { 0.22 } else { 0.12 }),
+                );
+                c.outline(&[(x - 3.5, y - 3.5), (x + 3.5, y + 3.5)], 1.5, k.text);
+                c.outline(&[(x + 3.5, y - 3.5), (x - 3.5, y + 3.5)], 1.5, k.text);
+                cw - 48.
+            } else {
+                let when = ago(n.at, notes.wall);
+                let ww = c.width(&when, 11);
+                c.text(
+                    &when,
+                    (ox + cw - 22. - ww) as i32,
+                    (top + 18.) as i32,
+                    11,
+                    k.secondary,
+                );
+                cw - 22. - ww - 8.
+            };
+            let title = if n.title.is_empty() { &n.app } else { &n.title };
+            let title = fit(c, title, 14, ox + right - text_x);
+            c.text(&title, text_x as i32, (top + 18.) as i32, 14, k.text);
+            let body = if n.body.is_empty() { &n.app } else { &n.body };
+            let body_end = if hover { cw - 48. } else { cw - 22. };
+            let body = fit(c, body, 12, ox + body_end - text_x);
+            c.text(&body, text_x as i32, (top + 36.) as i32, 12, k.secondary);
+        });
+    }
+    let more = notes.list.len().saturating_sub(notes.scroll + ROWS);
+    if notes.list.len() > ROWS {
+        row(1 + ROWS, &mut |c| {
+            let line = if more > 0 {
+                format!("{more} more · scroll for them")
+            } else {
+                "Scroll up for newer ones".into()
+            };
+            c.center(
+                &line,
+                (ox + cw / 2.) as i32,
+                (oy + LIST_TOP + ROWS as f32 * ROW_H + 11.) as i32,
+                11,
+                k.secondary,
+            );
+        });
+    }
 }
 
 /// Where the media card's left edge is in the grown window: under the
@@ -2267,6 +2728,41 @@ fn history(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_notification_list_s_rows_and_buttons_take_clicks() {
+        let capsule = Shape {
+            x: 0.,
+            w: 300.,
+            h: 26.,
+            r: 13.,
+        };
+        let left = card_left(capsule, LIST_W);
+        let row = |i: usize| LIST_TOP + i as f32 * ROW_H + ROW_H / 2.;
+        let hit = |len, scroll, x: f32, y| notes_hit(capsule, len, scroll, left + x, y);
+        assert_eq!(hit(6, 0, 100., row(0)), Some(NoteHit::Row(0)));
+        assert_eq!(hit(6, 2, 100., row(1)), Some(NoteHit::Row(3)), "scrolled");
+        assert_eq!(hit(6, 0, LIST_W - 32., row(2)), Some(NoteHit::Dismiss(2)));
+        assert_eq!(hit(2, 0, 100., row(3)), None, "no fourth one");
+        let y = BUTTONS_Y.0 + 5.;
+        assert_eq!(hit(1, 0, LIST_W - CLEAR.0 + 5., y), Some(NoteHit::Clear));
+        assert_eq!(hit(1, 0, LIST_W - DND.0 + 5., y), Some(NoteHit::Dnd));
+        assert_eq!(hit(1, 0, 20., y), None, "the title isn't a button");
+        assert!(list_h(40) <= super::super::island::GROWN_H as f32 - 4.);
+        // The notifications' bubble sits after the media one, as far as
+        // that one is out.
+        let near = badge_shape(capsule, 0., 30.);
+        let far = badge_shape(capsule, 1., 30.);
+        assert_eq!(far.x - near.x, capsule.h + BUBBLE_GAP);
+        assert_eq!(near.x - near.w / 2., capsule.w / 2. + BUBBLE_GAP);
+        assert_eq!(
+            ago(
+                std::time::SystemTime::UNIX_EPOCH,
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(7300)
+            ),
+            "2h"
+        );
+    }
 
     #[test]
     fn the_media_card_s_buttons_and_seek_bar_take_clicks() {

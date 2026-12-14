@@ -1,0 +1,569 @@
+//! Desktop notifications from every app, for the island. Sauron listens on
+//! the session bus as a monitor: it only reads, it never answers, so GNOME
+//! still receives every notification and keeps it in its own list. Only
+//! GNOME's banners are switched off while the island shows them instead,
+//! and back on when it stops.
+use futures_util::StreamExt;
+use std::{
+    collections::{HashMap, VecDeque},
+    hash::{Hash, Hasher},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant, SystemTime},
+};
+use zbus::zvariant::{OwnedValue, Value};
+
+/// How many are kept.
+pub const KEEP: usize = 50;
+/// How long a banner stays; the next one waiting, after it; and how long
+/// one stays once the pointer leaves it.
+const HOLD: Duration = Duration::from_millis(4200);
+const NEXT: Duration = Duration::from_millis(2600);
+const AFTER_HOVER: Duration = Duration::from_millis(1500);
+
+/// A notification seen again within this long is the same one, passed on.
+const REPEAT: Duration = Duration::from_millis(1000);
+
+/// Every app's call that shows a notification.
+const RULE: &str = "type='method_call',interface='org.freedesktop.Notifications',member='Notify'";
+
+/// One notification.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub app: String,
+    pub title: String,
+    pub body: String,
+    /// The app's colour, for its tile.
+    pub tone: [u8; 3],
+    pub at: SystemTime,
+    /// It updates one the app sent before (a download's progress, a
+    /// chat's newest message) instead of adding one.
+    replaces: bool,
+}
+
+impl Notice {
+    /// The letter on the app's tile.
+    pub fn letter(&self) -> String {
+        self.app
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .map_or_else(|| "•".into(), |c| c.to_uppercase().collect())
+    }
+}
+
+#[cfg(test)]
+impl Notice {
+    pub fn example(app: &str, title: &str, body: &str) -> Self {
+        Self {
+            app: app.into(),
+            title: title.into(),
+            body: body.into(),
+            tone: tone(app),
+            at: SystemTime::now(),
+            replaces: false,
+        }
+    }
+}
+
+/// A Notify call's arguments: app, replaces id, icon, summary, body,
+/// actions, hints, timeout.
+type Args = (
+    String,
+    u32,
+    String,
+    String,
+    String,
+    Vec<String>,
+    HashMap<String, OwnedValue>,
+    i32,
+);
+
+fn text(v: &Value) -> Option<String> {
+    match v {
+        Value::Str(s) => Some(s.to_string()),
+        Value::Value(v) => text(v),
+        _ => None,
+    }
+}
+
+fn notice(args: Args, at: SystemTime) -> Option<Notice> {
+    let (app, replaces, _icon, summary, body, _actions, hints, _timeout) = args;
+    // Without a name, the app's desktop entry: "org.gnome.Nautilus" reads
+    // "Nautilus".
+    let app = Some(app.trim().to_owned())
+        .filter(|a| !a.is_empty())
+        .or_else(|| {
+            let entry = text(hints.get("desktop-entry")?)?;
+            let last = entry.rsplit('.').next()?.to_owned();
+            Some(last).filter(|l| !l.is_empty())
+        })
+        .unwrap_or_else(|| "Notification".into());
+    let (title, body) = (plain(&summary), plain(&body));
+    if title.is_empty() && body.is_empty() {
+        return None;
+    }
+    Some(Notice {
+        tone: tone(&app),
+        app,
+        title,
+        body,
+        at,
+        replaces: replaces != 0,
+    })
+}
+
+/// The same notification: one service passing it on to another.
+fn same(a: &Notice, b: &Notice) -> bool {
+    (&a.app, &a.title, &a.body) == (&b.app, &b.title, &b.body)
+}
+
+/// Notification text is light markup: keep the words, drop the tags,
+/// decode the entities, and put it on one line.
+fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut tag: Option<String> = None;
+    for ch in s.chars() {
+        match (&mut tag, ch) {
+            (None, '<') => tag = Some(String::new()),
+            (Some(t), '>') => {
+                let name = t.trim_start_matches('/').trim().to_ascii_lowercase();
+                if name.starts_with("br") || name == "p" {
+                    out.push(' ');
+                }
+                tag = None;
+            }
+            (Some(t), c) => t.push(c),
+            (None, c) => out.push(c),
+        }
+    }
+    let out = out
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Each app keeps one colour of these.
+fn tone(app: &str) -> [u8; 3] {
+    const TONES: [[u8; 3]; 8] = [
+        [124, 108, 240],
+        [79, 134, 232],
+        [224, 128, 79],
+        [67, 169, 127],
+        [196, 154, 60],
+        [214, 96, 140],
+        [72, 168, 200],
+        [168, 124, 220],
+    ];
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    app.to_lowercase().hash(&mut h);
+    TONES[(h.finish() % TONES.len() as u64) as usize]
+}
+
+/// The link to the listening thread. Dropping it ends the thread. GNOME's
+/// banners come back when the app stops the clock (`restore_gnome_banners`),
+/// not here: a clock starting again could otherwise race this one.
+pub struct Notices {
+    incoming: Arc<Mutex<Vec<Notice>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Notices {
+    pub fn start() -> Self {
+        let incoming = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mine, done) = (incoming.clone(), stop.clone());
+        let thread = std::thread::Builder::new()
+            .name("notifications".into())
+            .spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(listen(mine, done));
+                }
+            })
+            .ok();
+        Self {
+            incoming,
+            stop,
+            thread,
+        }
+    }
+
+    /// The notifications that came since the last look.
+    pub fn take(&self) -> Vec<Notice> {
+        std::mem::take(&mut *self.incoming.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+impl Drop for Notices {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+async fn listen(incoming: Arc<Mutex<Vec<Notice>>>, stop: Arc<AtomicBool>) {
+    let Ok(bus) = zbus::Connection::session().await else {
+        return;
+    };
+    let mut stream = zbus::MessageStream::from(&bus);
+    let became = bus
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus.Monitoring"),
+            "BecomeMonitor",
+            &(&[RULE] as &[&str], 0u32),
+        )
+        .await;
+    if became.is_err() {
+        // The bus won't let us listen: GNOME keeps showing them.
+        return;
+    }
+    hide_gnome_banners();
+    // Some desktops pass each notification on from one service to another,
+    // so the same call is seen twice: the second, moments later, is dropped.
+    let mut last: Option<(Notice, Instant)> = None;
+    while !stop.load(Ordering::Relaxed) {
+        let msg = match tokio::time::timeout(Duration::from_millis(400), stream.next()).await {
+            Err(_) => continue,
+            Ok(None) => break,
+            Ok(Some(Err(_))) => continue,
+            Ok(Some(Ok(msg))) => msg,
+        };
+        if msg.header().member().map(|m| m.as_str()) != Some("Notify") {
+            continue;
+        }
+        let Ok(args) = msg.body().deserialize::<Args>() else {
+            continue;
+        };
+        if let Some(n) = notice(args, SystemTime::now()) {
+            let now = Instant::now();
+            if last
+                .as_ref()
+                .is_some_and(|(l, at)| same(l, &n) && now - *at < REPEAT)
+            {
+                continue;
+            }
+            last = Some((n.clone(), now));
+            let mut q = incoming.lock().unwrap_or_else(|e| e.into_inner());
+            if q.len() < KEEP {
+                q.push(n);
+            }
+        }
+    }
+}
+
+/// GNOME's banners, switched off while the island shows notifications. A
+/// file remembers it was Sauron that switched them off, so they come back
+/// even after a crash (at the next stop); banners the person turned off
+/// themselves (Do Not Disturb) stay off.
+fn banners_marker() -> Option<std::path::PathBuf> {
+    sauron::config::AppPaths::from_env()
+        .ok()
+        .map(|p| p.data_dir.join("gnome-banners-off"))
+}
+
+fn banners() -> Option<bool> {
+    let o = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.notifications", "show-banners"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    match String::from_utf8_lossy(&o.stdout).trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn set_banners(on: bool) -> bool {
+    std::process::Command::new("gsettings")
+        .args([
+            "set",
+            "org.gnome.desktop.notifications",
+            "show-banners",
+            if on { "true" } else { "false" },
+        ])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn hide_gnome_banners() {
+    // Never the real desktop's settings from a test.
+    if cfg!(test) {
+        return;
+    }
+    let Some(marker) = banners_marker() else {
+        return;
+    };
+    if banners() == Some(true) && std::fs::write(&marker, b"").is_ok() && !set_banners(false) {
+        let _ = std::fs::remove_file(&marker);
+    }
+}
+
+/// Put GNOME's banners back, if Sauron switched them off.
+pub fn restore_gnome_banners() {
+    if cfg!(test) {
+        return;
+    }
+    let Some(marker) = banners_marker() else {
+        return;
+    };
+    if marker.exists() {
+        if banners() == Some(false) {
+            set_banners(true);
+        }
+        let _ = std::fs::remove_file(&marker);
+    }
+}
+
+/// What the island keeps: the notifications (newest first), how many
+/// haven't been seen, the banner on show and those waiting their turn.
+#[derive(Default)]
+pub struct Tray {
+    pub list: Vec<Arc<Notice>>,
+    pub unseen: usize,
+    /// Do not disturb: no banners, only the count.
+    pub dnd: bool,
+    /// The first row the list card shows.
+    pub scroll: usize,
+    queue: VecDeque<Arc<Notice>>,
+    banner: Option<(Arc<Notice>, Instant)>,
+    /// Changes whenever any of it does.
+    pub version: u64,
+}
+
+/// Rows the list card shows at once.
+pub const ROWS: usize = 4;
+
+impl Tray {
+    /// A new notification. `quiet`: the island can't show a banner now
+    /// (a card or the panel is open), so it only counts.
+    pub fn add(&mut self, n: Notice, now: Instant, quiet: bool) {
+        self.version += 1;
+        let n = Arc::new(n);
+        if n.replaces {
+            if let Some(i) = self.list.iter().position(|o| o.app == n.app) {
+                if let Some((b, _)) = &mut self.banner {
+                    if b.app == n.app {
+                        *b = n.clone();
+                    }
+                }
+                for q in self.queue.iter_mut().filter(|q| q.app == n.app) {
+                    *q = n.clone();
+                }
+                self.list[i] = n;
+                return;
+            }
+        }
+        self.list.insert(0, n.clone());
+        self.list.truncate(KEEP);
+        self.unseen = (self.unseen + 1).min(self.list.len());
+        if self.dnd || quiet {
+            return;
+        }
+        if self.banner.is_some() {
+            self.queue.push_back(n)
+        } else {
+            self.banner = Some((n, now + HOLD))
+        }
+    }
+
+    /// The banner to show now; the next one waiting takes its place when it
+    /// runs out. Under the pointer (`held`) it stays.
+    pub fn banner(&mut self, now: Instant, held: bool) -> Option<Arc<Notice>> {
+        if let Some((_, until)) = &mut self.banner {
+            if held {
+                *until = (*until).max(now + AFTER_HOVER);
+            }
+            if now >= *until {
+                self.banner = self.queue.pop_front().map(|n| (n, now + NEXT));
+                self.version += 1;
+            }
+        }
+        self.banner.as_ref().map(|(n, _)| n.clone())
+    }
+
+    /// How many banners wait behind the one on show.
+    pub fn waiting(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// When the banner on show runs out.
+    pub fn until(&self) -> Option<Instant> {
+        self.banner.as_ref().map(|(_, u)| *u)
+    }
+
+    /// The list was opened: everything is seen, and no banner is due.
+    pub fn seen(&mut self) {
+        self.unseen = 0;
+        self.queue.clear();
+        self.banner = None;
+        self.scroll = 0;
+        self.version += 1;
+    }
+
+    pub fn dismiss(&mut self, i: usize) {
+        if i < self.list.len() {
+            self.list.remove(i);
+            self.unseen = self.unseen.min(self.list.len());
+            self.scroll = self.scroll.min(self.list.len().saturating_sub(ROWS));
+            self.version += 1;
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.list.clear();
+        self.seen();
+    }
+
+    pub fn toggle_dnd(&mut self) {
+        self.dnd = !self.dnd;
+        if self.dnd {
+            self.queue.clear();
+            self.banner = None;
+        }
+        self.version += 1;
+    }
+
+    /// Scroll the list card by `by` rows.
+    pub fn scroll_by(&mut self, by: i32) {
+        let most = self.list.len().saturating_sub(ROWS);
+        let to = (self.scroll as i64 + i64::from(by)).clamp(0, most as i64) as usize;
+        if to != self.scroll {
+            self.scroll = to;
+            self.version += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(app: &str, replaces: u32, summary: &str, body: &str) -> Args {
+        (
+            app.into(),
+            replaces,
+            String::new(),
+            summary.into(),
+            body.into(),
+            Vec::new(),
+            HashMap::new(),
+            -1,
+        )
+    }
+
+    #[test]
+    fn a_notify_call_reads_as_plain_text() {
+        let n = notice(
+            args(
+                "Chat",
+                0,
+                "Yassine &amp; Mouad",
+                "<b>pushed</b> the fix<br/>check &lt;it&gt;",
+            ),
+            SystemTime::now(),
+        )
+        .unwrap();
+        assert_eq!(n.app, "Chat");
+        assert_eq!(n.title, "Yassine & Mouad");
+        assert_eq!(n.body, "pushed the fix check <it>");
+        assert_eq!(n.letter(), "C");
+        assert!(notice(args("Chat", 0, " ", ""), SystemTime::now()).is_none());
+        // No app name: its desktop entry's last part.
+        let mut a = args("", 0, "Done", "");
+        a.6.insert(
+            "desktop-entry".into(),
+            OwnedValue::try_from(Value::from("org.gnome.Nautilus")).unwrap(),
+        );
+        assert_eq!(notice(a, SystemTime::now()).unwrap().app, "Nautilus");
+        assert_eq!(tone("Chat"), tone("chat"), "an app keeps its colour");
+        let a = Notice::example("Mail", "Hi", "there");
+        assert!(same(&a, &Notice::example("Mail", "Hi", "there")));
+        assert!(!same(&a, &Notice::example("Mail", "Hi", "again")));
+    }
+
+    #[test]
+    fn banners_queue_up_and_fold_back() {
+        let now = Instant::now();
+        let mut t = Tray::default();
+        t.add(Notice::example("Mail", "One", ""), now, false);
+        t.add(Notice::example("Chat", "Two", ""), now, false);
+        assert_eq!(t.banner(now, false).unwrap().title, "One");
+        assert_eq!(t.waiting(), 1);
+        assert_eq!(t.unseen, 2);
+        // The pointer over it keeps it.
+        let late = now + HOLD + Duration::from_millis(10);
+        assert_eq!(
+            t.banner(now + HOLD - Duration::from_millis(10), true)
+                .unwrap()
+                .title,
+            "One"
+        );
+        assert_eq!(t.banner(late, false).unwrap().title, "One");
+        let later = late + AFTER_HOVER;
+        assert_eq!(t.banner(later, false).unwrap().title, "Two");
+        assert_eq!(t.banner(later + NEXT, false), None);
+        assert_eq!(t.list.len(), 2, "they stay in the list");
+    }
+
+    #[test]
+    fn opening_the_list_sees_them_and_quiet_ones_only_count() {
+        let now = Instant::now();
+        let mut t = Tray::default();
+        t.add(Notice::example("Mail", "One", ""), now, true);
+        assert_eq!(t.banner(now, false), None, "a card was open");
+        assert_eq!(t.unseen, 1);
+        t.toggle_dnd();
+        t.add(Notice::example("Mail", "Two", ""), now, false);
+        assert_eq!(t.banner(now, false), None, "do not disturb");
+        assert_eq!(t.unseen, 2);
+        t.seen();
+        assert_eq!(t.unseen, 0);
+        t.dismiss(0);
+        assert_eq!(t.list[0].title, "One");
+        t.clear();
+        assert!(t.list.is_empty());
+    }
+
+    #[test]
+    fn an_update_replaces_the_app_s_last_one() {
+        let now = Instant::now();
+        let mut t = Tray::default();
+        t.add(Notice::example("Zen", "10%", ""), now, false);
+        let mut n = Notice::example("Zen", "60%", "");
+        n.replaces = true;
+        t.add(n, now, false);
+        assert_eq!(t.list.len(), 1);
+        assert_eq!(t.unseen, 1);
+        assert_eq!(t.banner(now, false).unwrap().title, "60%");
+    }
+
+    #[test]
+    fn the_list_scrolls_within_its_rows() {
+        let now = Instant::now();
+        let mut t = Tray::default();
+        for i in 0..6 {
+            t.add(Notice::example("Mail", &i.to_string(), ""), now, true);
+        }
+        t.scroll_by(5);
+        assert_eq!(t.scroll, 2);
+        t.scroll_by(-9);
+        assert_eq!(t.scroll, 0);
+        assert_eq!(t.list.len().min(KEEP), 6);
+    }
+}
