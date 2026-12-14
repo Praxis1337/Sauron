@@ -41,18 +41,133 @@ fn autosave_leaves_other_notes_and_external_deletions_alone() {
 }
 
 #[test]
-fn editing_the_same_note_elsewhere_prevents_overwrite_and_trash() {
+fn editing_the_same_note_elsewhere_keeps_both_versions_and_unsticks_saving() {
     let (mut app, home) = home_app("note-conflict");
-    let path = app.focus.dir.join("Plans.md");
+    let dir = app.focus.dir.clone();
+    let path = dir.join("Plans.md");
     fs::write(&path, "original").unwrap();
     app.focus_load();
     paste(&mut app, "new text");
     fs::write(&path, "external").unwrap();
+    // The delete stops once, to show where the edits went.
     flow(&mut app, F::TrashNote("Plans".into()));
-    assert_eq!(fs::read_to_string(path).unwrap(), "external");
-    assert!(app.focus.notes[0].text.contains("new text"));
-    assert!(app.focus.error.contains("changed elsewhere"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "external");
+    let copy = dir.join("Plans (Sauron conflict).md");
+    assert!(fs::read_to_string(&copy).unwrap().contains("new text"));
+    let note = |app: &App, path: &str| app.focus.notes.iter().find(|n| n.path() == path).cloned();
+    assert_eq!(note(&app, "Plans").unwrap().text, "external");
+    assert!(note(&app, "Plans (Sauron conflict)")
+        .unwrap()
+        .text
+        .contains("new text"));
+    assert_eq!(app.focus.editor.text().trim(), "external");
+    assert!(app.focus.error.contains("Plans (Sauron conflict).md"));
+    assert!(app.focus.notes_dirty.is_none());
+    // Nothing is stuck: edits save, and delete works.
+    paste(&mut app, "more ");
+    app.focus_flush_now();
+    assert!(fs::read_to_string(&path).unwrap().contains("more"));
+    flow(&mut app, F::TrashNote("Plans".into()));
+    assert!(!path.exists());
+    assert!(copy.exists());
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn tasks_changed_elsewhere_go_to_a_copy_and_keep_timer_seconds() {
+    let (mut app, home) = home_app("tasks-conflict");
+    let dir = app.focus.dir.clone();
+    let path = dir.join("Tasks.md");
+    fs::write(&path, "- [ ] Study #math\n").unwrap();
+    app.focus_load();
+    let id = app.focus.tasks[0].id;
+    flow(&mut app, F::Attach(id));
+    flow(&mut app, F::Toggle);
+    for _ in 0..10 {
+        app.focus.last_tick = Some(Instant::now() - Duration::from_secs(1));
+        let _ = app.focus_tick();
+    }
+    flow(&mut app, F::Toggle);
+    flow(&mut app, F::NewTask("Write essay".into()));
+    flow(&mut app, F::AddTask);
+    fs::write(&path, "- [ ] Study #math\n- [ ] Read #physics\n").unwrap();
+    app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    let copy = fs::read_to_string(dir.join("Tasks (Sauron conflict).md")).unwrap();
+    assert!(copy.contains("Write essay") && copy.contains("10s"));
+    assert!(app.focus.error.contains("Tasks (Sauron conflict).md"));
+    assert!(app.focus.tasks_dirty.is_none());
+    assert!(app.focus.tasks.iter().any(|t| t.title == "Read"));
+    assert!(!app.focus.tasks.iter().any(|t| t.title == "Write essay"));
+    assert_eq!(app.focus.attached, Some(id));
+    // Quitting keeps the timer's seconds in the other version.
+    let _ = app.update(Msg::Quit);
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("Read #physics") && saved.contains("Study #math ⏱ 10s"));
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn clean_files_refresh_while_another_note_has_edits() {
+    let (mut app, home) = home_app("refresh-dirty");
+    let dir = app.focus.dir.clone();
+    for name in ["One.md", "Two.md"] {
+        fs::write(dir.join(name), "original").unwrap();
+    }
+    app.focus_load();
+    flow(&mut app, F::OpenLink("One".into()));
+    flow(&mut app, F::Read(false));
+    paste(&mut app, "local ");
+    fs::write(dir.join("Two.md"), "external").unwrap();
+    // A new file too, as one write can land within the same file time.
+    fs::write(dir.join("Three.md"), "new").unwrap();
+    fs::write(dir.join("Tasks.md"), "- [ ] From Obsidian\n").unwrap();
+    app.focus.tasks_seen = None;
+    app.focus.notes_dirty = Some(Instant::now());
+    app.ticks = 3;
+    let _ = app.focus_tick();
+    let text = |app: &App, path: &str| {
+        app.focus
+            .notes
+            .iter()
+            .find(|n| n.path() == path)
+            .unwrap()
+            .text
+            .clone()
+    };
+    assert_eq!(text(&app, "Two"), "external");
+    assert_eq!(text(&app, "Three"), "new");
+    assert!(text(&app, "One").contains("local"));
+    assert!(app.focus.editor.text().contains("local"));
     assert!(app.focus.notes_dirty.is_some());
+    assert_eq!(app.focus.tasks[0].title, "From Obsidian");
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_task_that_cant_be_saved_keeps_its_editor_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut app, home) = home_app("task-save-fails");
+    let dir = app.focus.dir.clone();
+    fs::write(dir.join("Tasks.md"), "- [ ] Study\n").unwrap();
+    app.focus_load();
+    let id = app.focus.tasks[0].id;
+    flow(&mut app, F::EditTask(id));
+    app.modal = Some(Modal::FocusTask(id));
+    flow(&mut app, F::TaskTitle("Study hard".into()));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    flow(&mut app, F::SaveTaskPopup);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(app.modal, Some(Modal::FocusTask(_))));
+    let draft = app.focus.task_editor.as_ref().unwrap();
+    assert!(draft.error.contains("Couldn't save"));
+    assert!(draft.popup_dirty);
+    // Once it can be written, Save works and closes it.
+    flow(&mut app, F::SaveTaskPopup);
+    assert!(app.modal.is_none());
+    assert!(fs::read_to_string(dir.join("Tasks.md"))
+        .unwrap()
+        .contains("Study hard"));
     fs::remove_dir_all(home).unwrap();
 }
 

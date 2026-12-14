@@ -45,11 +45,11 @@ pub fn path(p: &AppPaths) -> PathBuf {
 }
 
 /// Monitoring audit event prefixes that belong in `audit.log`, not bug reports.
+/// Every event starting `ignored_` (activity of an ignored host or other
+/// account, with its commands) is left out as well, see [`IGNORED_EVENTS`].
 const MONITORING_AUDIT_EVENTS: &[&str] = &[
     "remote_connection:",
     "connection_closed:",
-    "ignored_connection:",
-    "ignored_connection_closed:",
     "foreign_activity:",
     "remote_login:",
     "remote_session:",
@@ -61,6 +61,10 @@ const MONITORING_AUDIT_EVENTS: &[&str] = &[
     "sharing_program_stopped:",
     "x11vnc:",
 ];
+
+/// What was seen but ignored (`ignored_connection`, `ignored_foreign_activity`,
+/// `ignored_remote_login`, …): never in a bug report, whatever its name.
+const IGNORED_EVENTS: &str = "ignored_";
 
 /// Returns `true` for app-level diagnostics (errors, vault/face issues,
 /// migrations, warnings) and `false` for monitoring audit events already in `audit.log`.
@@ -74,9 +78,10 @@ fn is_diagnostic_line(line: &str) -> bool {
         .strip_prefix('[')
         .and_then(|rest| rest.split_once("] "))
         .map_or(trimmed, |(_, after)| after);
-    !MONITORING_AUDIT_EVENTS
-        .iter()
-        .any(|prefix| body.starts_with(prefix))
+    !body.starts_with(IGNORED_EVENTS)
+        && !MONITORING_AUDIT_EVENTS
+            .iter()
+            .any(|prefix| body.starts_with(prefix))
 }
 
 /// The last `lines` lines of a file, reading at most its last `bytes`.
@@ -628,6 +633,23 @@ mod tests {
         let second = save(&p, &["Screenshots: watching".into()]).unwrap();
         assert_eq!(second, report_path);
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn ignored_events_of_any_name_stay_out_of_reports() {
+        for line in [
+            "[2026-12-01T11:40:02Z] ignored_connection: [ignored: x] SSH INBOUND (TCP)",
+            "[2026-12-01T11:40:03Z] ignored_connection_closed: [ignored: x] CLOSED SSH",
+            "[2026-12-01T11:40:04Z] ignored_foreign_activity: [ignored: Bocal] user=bob cmd=cat ~/secret",
+            "[2026-12-01T11:40:05Z] ignored_remote_login: [ignored: Bocal] bob pts/1 10.23.0.4",
+            "[2026-12-01T11:40:06Z] ignored_remote_session: [ignored: Bocal] bob ssh",
+            "ignored_something_new: user=bob cmd=vim notes",
+        ] {
+            assert!(!is_diagnostic_line(line), "{line}");
+        }
+        assert!(is_diagnostic_line(
+            "[2026-12-01T11:39:19Z] vault_error: Set up your face profile in Settings first."
+        ));
     }
 
     #[test]

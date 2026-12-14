@@ -282,8 +282,25 @@ impl App {
             Msg::Tick => {
                 self.ticks = self.ticks.wrapping_add(1);
                 // A locked screen: a near miss from before can't be learned.
+                // Otherwise one goes once stale, or after a suspend.
                 if self.logtime.snap.currently_locked {
-                    sauron::face::session::forget_miss();
+                    vault::face::forget_look();
+                } else {
+                    vault::face::expire_looks();
+                }
+                // Ask "Was this you?" once nothing else is open; close it
+                // once it can no longer be answered.
+                if matches!(self.modal, Some(Modal::LearnLook)) {
+                    if !self.busy && !vault::face::look_to_confirm() {
+                        self.next();
+                    }
+                } else if self.modal.is_none()
+                    && !self.busy
+                    && self.welcome.is_none()
+                    && self.palette.is_none()
+                    && vault::face::look_to_confirm()
+                {
+                    self.open(Modal::LearnLook);
                 }
                 // A face check in progress may be waiting for a hidden camera.
                 self.camera_hidden = self.busy

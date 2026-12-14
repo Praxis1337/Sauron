@@ -19,7 +19,7 @@ impl App {
     /// Settings › Log time: Attendo, the week and today's target, the
     /// desktop clock and its idle reminder.
     fn log_time_settings(&self, k: Colors) -> Vec<(&'static str, Vec<El<'_>>)> {
-        use crate::app::attendo::{Command, Status};
+        use crate::app::attendo::Status;
         use crate::app::desktop_clock::Change;
         use sauron::config::{ClockPrefs, TimerShows};
         let p = self.c.desktop_clock;
@@ -74,7 +74,7 @@ impl App {
                 Btn::Plain,
                 None,
                 "Disconnect",
-                (!account.busy()).then_some(Msg::Attendo(Command::Disconnect)),
+                (!account.busy()).then_some(Msg::AttendoAskDisconnect),
             ));
         }
         let attendo = vec![setting_wide(
@@ -118,7 +118,7 @@ impl App {
                 k,
                 "Follow Attendo's week",
                 Some(
-                    "Use Attendo's period, total and counted days. Uncounted days stay in History."
+                    "Use Attendo's period: 7 counted days. Days not counted still add their hours."
                         .into(),
                 ),
                 switch(k, p.follow_attendo, 18, 1., |v| {
@@ -173,6 +173,15 @@ impl App {
                 "Top bar",
                 Some("Uses floating mode when the panel has no room.".into()),
                 switch(k, p.docked, 18, 1., |_| Msg::Clock(Change::Dock)),
+            ));
+            clock.push(setting(
+                k,
+                "Notifications",
+                Some(
+                    "The island reads every app's notifications, except apps muted in GNOME, and shows them in place of GNOME's banners. While it does, its moon is the Do Not Disturb switch."
+                        .into(),
+                ),
+                Space::new().width(0).into(),
             ));
             let shows = TimerShows::ALL
                 .into_iter()

@@ -15,6 +15,18 @@ const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 /// The cover is kept this many pixels square.
 const ART: u32 = 96;
+/// A cover wider or taller than this isn't read: decoding it would take
+/// long and much memory.
+const ART_MOST: u32 = 2048;
+/// How long a title, an artist and a player's name may be: longer text is
+/// cut before anything reads it.
+const TEXT_MOST: usize = 200;
+const NAME_MOST: usize = 100;
+
+/// `s` cut to `most` characters.
+fn short(s: &str, most: usize) -> String {
+    super::notify::cut(s, most).to_owned()
+}
 
 /// The track a player is on, as of `at`.
 pub struct Playing {
@@ -250,21 +262,23 @@ fn read(props: &HashMap<String, OwnedValue>) -> Read {
         for (k, v) in d.iter() {
             let Some(key) = text(k) else { continue };
             match key.as_str() {
-                "xesam:title" => r.title = text(v).unwrap_or_default(),
+                "xesam:title" => r.title = short(&text(v).unwrap_or_default(), TEXT_MOST),
                 "xesam:artist" => {
                     let v = match v {
                         Value::Value(inner) => &**inner,
                         v => v,
                     };
-                    r.artist = match v {
+                    let artist = match v {
                         Value::Array(a) => a
                             .inner()
                             .iter()
-                            .filter_map(text)
+                            .take(8)
+                            .filter_map(|v| text(v).map(|t| short(&t, TEXT_MOST)))
                             .collect::<Vec<_>>()
                             .join(", "),
                         v => text(v).unwrap_or_default(),
-                    }
+                    };
+                    r.artist = short(&artist, TEXT_MOST);
                 }
                 "mpris:length" => r.length = number(v).filter(|n| *n > 0).map(micros),
                 "mpris:trackid" => r.id = text(v),
@@ -382,9 +396,25 @@ fn art_bytes(url: &str) -> Option<Vec<u8>> {
 /// A cover, small, and its colour.
 type Cover = (Pixmap, [u8; 3]);
 
-/// The cover cut square and made small, and its colour.
+/// The cover cut square and made small, and its colour. Its size is read
+/// first: one too big isn't decoded.
 fn cover(bytes: &[u8]) -> Option<Cover> {
-    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let reader = || {
+        image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()
+    };
+    let (w, h) = reader()?.into_dimensions().ok()?;
+    if w > ART_MOST || h > ART_MOST {
+        return None;
+    }
+    let mut decoder = reader()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(ART_MOST);
+    limits.max_image_height = Some(ART_MOST);
+    limits.max_alloc = Some(64 << 20);
+    decoder.limits(limits);
+    let img = decoder.decode().ok()?.to_rgba8();
     let side = img.width().min(img.height());
     if side == 0 {
         return None;
@@ -443,6 +473,26 @@ fn tone(img: &image::RgbaImage) -> [u8; 3] {
 }
 
 pub const DEFAULT_TONE: [u8; 3] = [240, 153, 123];
+
+/// A cover read on its own thread, with its job's number.
+type ArtDone = (u64, Option<Cover>);
+
+/// Read a cover on its own thread: a slow server or a big picture never
+/// holds up the buttons.
+fn load_art(url: String, job: u64, done: mpsc::UnboundedSender<ArtDone>) {
+    let _ = std::thread::Builder::new()
+        .name("media-art".into())
+        .spawn(move || {
+            let _ = done.send((job, art_bytes(&url).and_then(|b| cover(&b))));
+        });
+}
+
+/// What woke the media thread.
+enum Woke {
+    Command(Option<Command>),
+    Art(Option<ArtDone>),
+    Time,
+}
 
 async fn call<B>(
     bus: &zbus::Connection,
@@ -526,6 +576,7 @@ async fn identity(bus: &zbus::Connection, name: &str) -> String {
         .deserialize::<OwnedValue>()
         .ok()
         .and_then(|v| text(&v))
+        .map(|s| short(&s, NAME_MOST))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(fallback)
 }
@@ -581,10 +632,22 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
     // The player picked by its chip, kept while it's there.
     let mut picked: Option<String> = None;
     let mut names: HashMap<String, String> = HashMap::new();
-    // The cover's address, and the cover read from it (if it could be).
+    // The cover's address, and the cover read from it (once it is, if it
+    // can be). Each cover asked for is a new job: a result from an older
+    // one (the track changed meanwhile) is dropped.
     let mut art: Option<(String, Option<Cover>)> = None;
+    let (art_tx, mut art_rx) = mpsc::unbounded_channel::<ArtDone>();
+    let mut art_job = 0u64;
+    let mut arrived: Option<ArtDone> = None;
     let mut last: Option<(String, Read, Instant)> = None;
     loop {
+        let mut new_art = false;
+        while let Some((job, cover)) = arrived.take().or_else(|| art_rx.try_recv().ok()) {
+            if let Some((_, slot)) = art.as_mut().filter(|_| job == art_job) {
+                *slot = cover;
+                new_art = true;
+            }
+        }
         let mut found = Vec::new();
         for name in players(&bus).await {
             if let Some(props) = properties(&bus, &name).await {
@@ -634,19 +697,11 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                     names.insert(name.clone(), id);
                 }
                 if art.as_ref().map(|(u, _)| u) != r.art.as_ref() {
-                    let loaded = match &r.art {
-                        Some(url) => {
-                            let url = url.clone();
-                            tokio::task::spawn_blocking(move || {
-                                art_bytes(&url).and_then(|b| cover(&b))
-                            })
-                            .await
-                            .ok()
-                            .flatten()
-                        }
-                        None => None,
-                    };
-                    art = r.art.clone().map(|u| (u, loaded));
+                    art_job += 1;
+                    if let Some(url) = r.art.clone() {
+                        load_art(url, art_job, art_tx.clone());
+                    }
+                    art = r.art.clone().map(|u| (u, None));
                 }
                 Some((name.clone(), r.clone()))
             }
@@ -675,7 +730,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             }
             _ => false,
         };
-        if !same {
+        if !same || new_art {
             let playing = next.as_ref().map(|(name, r)| {
                 let (pix, tone) = match art.as_ref().and_then(|(_, a)| a.as_ref()) {
                     Some((p, t)) => (Some(p.clone()), *t),
@@ -703,13 +758,24 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             s.now = playing;
             last = next.map(|(n, r)| (n, r, now));
         }
-        match tokio::time::timeout(Duration::from_secs(1), commands.recv()).await {
-            Ok(None) => return,
-            Ok(Some(Command::Pick(name))) => {
+        // A button, a cover read, or a second gone.
+        let woke = {
+            use futures_util::future::{select, Either};
+            let command = std::pin::pin!(commands.recv());
+            let cover = std::pin::pin!(art_rx.recv());
+            match tokio::time::timeout(Duration::from_secs(1), select(command, cover)).await {
+                Err(_) => Woke::Time,
+                Ok(Either::Left((c, _))) => Woke::Command(c),
+                Ok(Either::Right((a, _))) => Woke::Art(a),
+            }
+        };
+        match woke {
+            Woke::Command(None) => return,
+            Woke::Command(Some(Command::Pick(name))) => {
                 picked = Some(name.clone());
                 shown = Some(name);
             }
-            Ok(Some(command)) => {
+            Woke::Command(Some(command)) => {
                 if let (Some(name), Some((_, r, at))) = (&shown, &last) {
                     let mut r = r.clone();
                     if r.playing {
@@ -720,7 +786,8 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                     tokio::time::sleep(Duration::from_millis(120)).await;
                 }
             }
-            Err(_) => {}
+            Woke::Art(done) => arrived = done,
+            Woke::Time => {}
         }
     }
 }
@@ -888,5 +955,26 @@ mod tests {
             None,
             "https only"
         );
+        // Too big to decode: never read.
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(ART_MOST + 1, 2))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert!(cover(&png).is_none());
+        assert!(cover(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn long_track_text_is_cut() {
+        let mut meta = HashMap::new();
+        meta.insert("xesam:title", Value::from("t".repeat(10_000)));
+        meta.insert(
+            "xesam:artist",
+            Value::from(vec!["é".repeat(5000), "b".repeat(5000)]),
+        );
+        let r = read(&props("Playing", meta));
+        assert_eq!(r.title.chars().count(), TEXT_MOST);
+        assert_eq!(r.artist.chars().count(), TEXT_MOST);
+        assert!(r.artist.starts_with('é'));
     }
 }

@@ -50,6 +50,10 @@ def meal_labels(row):
     return result
 
 
+def mark(value):
+    return "?" if value is None else str(int(value))
+
+
 def history(stream, rows, today):
     # Daily attendance, sponsorship and food are independent. Never infer any
     # one from another, especially when the portal has not published a day yet.
@@ -82,8 +86,6 @@ def history(stream, rows, today):
         labels = list(dict.fromkeys(meal_labels(row) + row.get("labels", [])))
         ate = flag(row, "hasEaten", "ate", "hadMeal", "hasMeal")
         label = " · ".join(labels) or {True: "Meal recorded", False: "No meal", None: "—"}[ate]
-        def mark(v):
-            return "?" if v is None else str(int(v))
         fields = [str(day), str(row.get("secs", -1)), mark(flag(row, "counted")),
                   mark(flag(row, "sponsored", "isSponsored")),
                   mark(flag(row, "canCount", "canCountDay", "canMakeCount"))]
@@ -92,10 +94,27 @@ def history(stream, rows, today):
     return output
 
 
+def scripts(page, limit=4000):
+    """The text of the page's script elements, found by plain search: a
+    regular expression backtracks for seconds on a page with unclosed tags."""
+    lower = page.lower()
+    at = 0
+    for _ in range(limit):
+        open_at = lower.find("<script", at)
+        if open_at < 0:
+            return
+        body = lower.find(">", open_at)
+        close = lower.find("</script>", body + 1) if body >= 0 else -1
+        if close < 0:
+            return
+        yield page[body + 1:close]
+        at = close + 9
+
+
 def summary(page, today):
     # Next.js may split the flight stream in the middle of a period.
     chunks = []
-    for script in re.findall(r"<script\b[^>]*>(.*?)</script>", page, re.S | re.I):
+    for script in scripts(page):
         match = re.fullmatch(r"\s*self\.__next_f\.push\((.*)\)\s*;?\s*", script, re.S)
         if match:
             try:
@@ -143,10 +162,11 @@ def summary(page, today):
     if len(counted) > 7:
         raise ValueError("counted")
     if len(counted) >= 7 and today > end and today not in days:
-        previous, total, counted = total, 0, []
+        # Its seven days are counted: the next period starts the day after
+        # it ended (absent days have no row, so nothing else is known yet).
+        previous, total, counted, days = total, 0, [], {}
         start = end + dt.timedelta(days=1)
-        start += dt.timedelta(weeks=(today - start).days // 7)
-        end = start + dt.timedelta(days=6)
+        end = max(start, today - dt.timedelta(days=1))
     visible = html.unescape(re.sub(r"<[^>]*>", " ", page))
     target = re.search(r"Attendance\s+target\s+(\d+(?:\.\d+)?)\s*h\s+per\s+counted-day\s+period", visible, re.I)
     # The goal and today's reading are optional: an odd value falls back to
@@ -168,7 +188,9 @@ def summary(page, today):
     except ValueError:
         active, estimated = days.get(today, {}).get("secs", -1), False
     values = [start, end, total, goal, previous, active, int(estimated), len(counted)]
-    header = " ".join(map(str, values + (counted + [0] * 7)[:7]))
+    row = days.get(today)
+    today_row = ["-", "?"] if row is None else [str(row["secs"]), mark(flag(row, "counted"))]
+    header = " ".join(map(str, values + (counted + [0] * 7)[:7] + today_row))
     return "\n".join([header, *history(stream, rows, today)])
 
 
@@ -182,7 +204,8 @@ def trusted(uri, interactive):
         return False
     if host == "attendo.1337.ma":
         return True
-    return interactive and (host.endswith(".42.fr") or host.endswith(".1337.ma") or host in ("42.fr", "1337.ma"))
+    # 42's sign-in: auth.42.fr, then the intranet (api., profile., signin.).
+    return interactive and (host == "auth.42.fr" or host == "intra.42.fr" or host.endswith(".intra.42.fr"))
 
 
 def navigation_allowed(uri, current, interactive, user_gesture):
@@ -318,6 +341,11 @@ def login(folder, mode):
         if kind == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
             decision.ignore()
             return True
+        if kind == WebKit2.PolicyDecisionType.RESPONSE and decision.is_main_frame_main_resource():
+            if decision.get_response().get_content_length() > 4 * 1024 * 1024:
+                decision.ignore()
+                done("format:size")
+                return True
         if kind == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
             action = decision.get_navigation_action()
             target = action.get_request().get_uri()
@@ -436,4 +464,11 @@ def login(folder, mode):
 
 
 if __name__ == "__main__":
-    print(login(sys.argv[1], sys.argv[2]))
+    # The result goes to a private copy of stdout; stdout itself, which
+    # GLib's debug messages and WebKit's helper processes inherit, becomes
+    # stderr (discarded by Sauron).
+    out = os.fdopen(os.dup(1), "w")
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    out.write(login(sys.argv[1], sys.argv[2]) + "\n")
+    out.flush()

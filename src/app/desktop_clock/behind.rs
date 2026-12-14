@@ -404,21 +404,14 @@ fn watch_wallpaper(shared: Weak<Mutex<Wallpaper>>) {
     loop {
         let Some(wall) = shared.upgrade() else { return };
         let get = |key: &str| {
-            std::process::Command::new("gsettings")
-                .args(["get", "org.gnome.desktop.background", key])
-                .output()
+            super::gsettings(&["get", "org.gnome.desktop.background", key])
                 .ok()
-                .filter(|o| o.status.success())
-                .map(|o| {
-                    let s = String::from_utf8_lossy(&o.stdout);
-                    s.trim().trim_matches('\'').to_owned()
-                })
+                .map(|o| o.trim().trim_matches('\'').to_owned())
                 .unwrap_or_default()
         };
-        let dark = std::process::Command::new("gsettings")
-            .args(["get", "org.gnome.desktop.interface", "color-scheme"])
-            .output()
-            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("dark"));
+        let dark = super::gsettings(&["get", "org.gnome.desktop.interface", "color-scheme"])
+            .ok()
+            .is_some_and(|o| o.contains("dark"));
         let mut uri = get(if dark {
             "picture-uri-dark"
         } else {

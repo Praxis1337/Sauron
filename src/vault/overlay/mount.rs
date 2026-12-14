@@ -446,6 +446,10 @@ pub(in crate::vault) fn unlock(p: &AppPaths, pass: &str, only: Option<&[PathBuf]
             });
         if let Err(mut reason) = result {
             for mounted_path in opened.iter().rev() {
+                // Caches moved outside go as at every lock.
+                if let Some(browser) = crate::browsers::for_profile(&p.home_dir, mounted_path) {
+                    browser.clear_caches(&p.home_dir);
+                }
                 if let Err(e) = unmount(mounted_path, &id(mounted_path)) {
                     reason.push_str(&format!("; {} remains open: {e}", mounted_path.display()));
                 }

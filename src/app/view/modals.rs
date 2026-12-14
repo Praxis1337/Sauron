@@ -245,7 +245,7 @@ impl App {
                     Icon::AlertCircle,
                     k.warning,
                     "Import from Attendo",
-                    "Connect Attendo to import daily hours. Uncounted days stay out of your totals until confirmed.",
+                    "Connect Attendo to import daily hours. Every day's hours count toward your goal; a period ends after 7 counted days.",
                 ),
                 self.phone_fact(
                     k,
@@ -1291,6 +1291,26 @@ impl App {
                     ),
                 ));
             }
+            Modal::BrowserLockedElsewhere(id, args, host) => {
+                let name = sauron::browsers::BROWSERS
+                    .iter()
+                    .find(|b| b.id == *id)
+                    .map_or("The browser", |b| b.name);
+                body = body
+                    .push(title(&format!("{name} may still be open on {host}")))
+                    .push(para(
+                        "If it is, opening it here can damage the profile. Open anyway?",
+                    ))
+                    .push(self.buttons(
+                        k,
+                        ("Cancel", Msg::Close),
+                        (
+                            "Open anyway",
+                            Btn::Primary,
+                            Msg::OpenBrowserAnyway(id.clone(), args.clone()),
+                        ),
+                    ));
+            }
             Modal::ClearFolder(path, count) => {
                 let items = if *count > 0 {
                     format!("{count} item{}", if *count == 1 { "" } else { "s" })
@@ -1324,6 +1344,33 @@ impl App {
                         Msg::Confirm,
                     ),
                 ));
+            }
+            Modal::AttendoDisconnect => {
+                body = body
+                    .push(title("Disconnect Attendo?"))
+                    .push(para("Sauron signs out of 42 on this computer. The hours it imported from Attendo can stay, so Log time keeps your past days when you connect again."))
+                    .push(para("Erase them if another 42 account will use Attendo on this computer."))
+                    .push(
+                        row![
+                            fill_w(),
+                            btn(k, Btn::Plain, None, "Cancel", Some(Msg::Close)),
+                            btn(
+                                k,
+                                Btn::Destructive,
+                                None,
+                                "Erase hours",
+                                Some(Msg::AttendoDisconnect(true))
+                            ),
+                            btn(
+                                k,
+                                Btn::Push,
+                                None,
+                                "Keep hours",
+                                Some(Msg::AttendoDisconnect(false))
+                            ),
+                        ]
+                        .spacing(8),
+                    );
             }
             Modal::DeleteBackup(path) => {
                 body = body
@@ -1373,6 +1420,30 @@ impl App {
                         k,
                         ("Cancel", Msg::FaceSettings),
                         (confirm, Btn::Destructive, Msg::Confirm),
+                    ))
+                    .into();
+            }
+            Modal::LearnLook => {
+                return body
+                    .push(
+                        row![icon(Icon::FaceId, 22).color(k.accent), title("Was this you?")]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                    )
+                    .push(para("Face unlock almost recognised someone just now. Was it you? Learning this look helps face unlock recognise you."))
+                    .push(para("If it wasn't you, or you aren't sure, choose No: nothing is learned and what the camera saw is forgotten."))
+                    .push(self.buttons(
+                        k,
+                        ("No", Msg::LearnLook(false)),
+                        (
+                            if self.busy {
+                                "Learning…"
+                            } else {
+                                "Yes, it was me"
+                            },
+                            Btn::Primary,
+                            Msg::LearnLook(true),
+                        ),
                     ))
                     .into();
             }

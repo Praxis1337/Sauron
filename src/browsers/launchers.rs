@@ -321,7 +321,9 @@ impl Browser {
                 args,
             ),
         };
-        // A lock left on another computer would stop it opening here.
+        // A lock left here by a browser that's gone would stop it opening.
+        // One naming another computer stays: the app asks about it first
+        // (see `Browser::locked_elsewhere`).
         self.clear_stale_lock(home);
         let mut cmd = std::process::Command::new(program);
         cmd.args(args)

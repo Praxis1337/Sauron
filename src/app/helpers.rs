@@ -321,9 +321,10 @@ impl App {
                         .iter()
                         .filter(|b| b.installed(home))
                         .map(|browser| {
-                            // A Chromium lock left on another computer
-                            // would stop it opening here, launched by
-                            // Sauron or not.
+                            // A Chromium lock left here by a browser
+                            // that's gone would stop it opening, launched
+                            // by Sauron or not. One naming another
+                            // computer stays: Sauron asks at launch.
                             browser.clear_stale_lock(home);
                             let profile = browser.profile_dir(home);
                             let folders = vault::browser_folders_in(&registered, home, browser);
@@ -359,7 +360,10 @@ impl App {
     pub(super) fn remove_old_log(&self) -> Task<Msg> {
         let paths = self.p.clone();
         Task::perform(
-            off_runtime_result("old detailed log", move || vault::remove_old_log(&paths)),
+            off_runtime_result("old detailed log", move || {
+                let runtime = sauron::instance::folder().ok();
+                vault::remove_old_log(&paths, runtime.as_deref())
+            }),
             Msg::OldLogRemoved,
         )
     }

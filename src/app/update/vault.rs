@@ -960,6 +960,7 @@ impl App {
                     Ok(outcome) => {
                         self.commit_pending_grace();
                         let mut launch_error = None;
+                        let mut lock_prompt = None;
                         let mut share_accept = Task::none();
                         if outcome.decrypted {
                             self.last_opened_how = attempted_how.or(Some(UnlockHow::Password));
@@ -978,7 +979,10 @@ impl App {
                                     if let Some(b) =
                                         sauron::browsers::BROWSERS.iter().find(|b| b.id == id)
                                     {
-                                        launch_error = b.launch(&self.p.home_dir, &args).err();
+                                        lock_prompt = self.lock_prompt(b, &args);
+                                        if lock_prompt.is_none() {
+                                            launch_error = b.launch(&self.p.home_dir, &args).err();
+                                        }
                                     }
                                 }
                             }
@@ -1006,6 +1010,10 @@ impl App {
                             self.notice = e;
                         }
                         self.next();
+                        // Its lock names another computer: ask first.
+                        if let Some(ask) = lock_prompt {
+                            self.open(ask);
+                        }
                         // A browser asked for while something else was
                         // running, and still locked: ask for it now, scoped to
                         // that browser's folders alone.

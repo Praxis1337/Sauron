@@ -272,7 +272,7 @@ impl App {
         let f = &mut self.focus;
         let dir = &f.dir;
         f.tasks_seen = files::modified(dir, files::TASKS_FILE);
-        let text = match std::fs::read_to_string(dir.join(files::TASKS_FILE)) {
+        let text = match files::read_text(&dir.join(files::TASKS_FILE)) {
             Ok(text) => {
                 f.tasks_revision = files::Revision::of(&text);
                 text
@@ -323,10 +323,13 @@ impl App {
         f.open_note(f.note);
     }
 
-    fn focus_save_tasks(&mut self) {
+    /// Writes `Tasks.md`. Changed elsewhere meanwhile: these tasks go to a
+    /// conflict copy and the other version is loaded. `Err` (also shown in
+    /// Focus) only when nothing could be saved.
+    fn focus_save_tasks(&mut self) -> Result<(), String> {
         let f = &mut self.focus;
         if f.tasks_revision == files::Revision::Unreadable {
-            return;
+            return Ok(());
         }
         let doc = TasksDoc {
             tasks: f.tasks.clone(),
@@ -337,19 +340,35 @@ impl App {
             .tasks_revision
             .save(&f.dir, files::TASKS_FILE, &files::format_tasks_doc(&doc))
         {
-            Ok(m) => {
+            Ok(files::Saved::Written(m)) => {
                 f.tasks_dirty = None;
                 f.unsaved_time.clear();
                 f.tasks_seen = m;
                 f.saved_at = Some(Instant::now());
+                Ok(())
             }
-            Err(e) => f.error = format!("Couldn't save your tasks: {e}"),
+            Ok(files::Saved::Conflict { copy }) => {
+                f.tasks_dirty = None;
+                // Timer seconds not yet saved are added to the other version.
+                self.reload_tasks_preserving_selection();
+                self.focus.error = conflict_notice(files::TASKS_FILE, &copy);
+                Ok(())
+            }
+            Err(e) => {
+                f.error = format!("Couldn't save your tasks: {e}");
+                Err(f.error.clone())
+            }
         }
     }
 
+    /// Writes every note with edits. One changed elsewhere meanwhile keeps
+    /// the other version, and the edits go to a conflict copy beside it.
+    /// `false` when anything didn't save as it was, so a rename, move or
+    /// delete waiting on this stops (the user sees why).
     fn focus_save_notes(&mut self) -> bool {
         let f = &mut self.focus;
         let mut err: Option<String> = None;
+        let mut copies: Vec<(String, String)> = Vec::new();
         for n in f.notes.iter_mut() {
             if n.read_only {
                 if !n.text.is_empty() {
@@ -358,29 +377,83 @@ impl App {
                 continue;
             }
             // An untouched note may have been edited or deleted externally.
-            if n.revision == files::Revision::of(&n.text)
-                || (n.revision == files::Revision::Missing && n.text.is_empty())
-            {
+            if !note_unsaved(n) {
                 continue;
             }
             match n.revision.save(&f.dir, &n.file(), &n.text) {
-                Ok(m) => {
+                Ok(files::Saved::Written(m)) => {
                     n.modified = m;
                     record_disk_folder(&mut f.disk_folders, &n.folder);
+                }
+                Ok(files::Saved::Conflict { copy }) => {
+                    // Its edits are in the copy: let the reload replace it.
+                    n.revision = files::Revision::of(&n.text);
+                    copies.push((n.file(), copy));
                 }
                 Err(e) => err = Some(format!("Couldn't save {}: {e}", n.file())),
             }
         }
+        if !copies.is_empty() {
+            self.refresh_notes();
+        }
+        let f = &mut self.focus;
+        let mut notice: Vec<String> = copies
+            .iter()
+            .map(|(file, copy)| conflict_notice(file, copy))
+            .collect();
         match err {
             Some(msg) => {
-                f.error = msg;
+                notice.push(msg);
+                f.error = notice.join(" ");
                 f.notes_dirty = Some(Instant::now());
                 false
             }
             None => {
                 f.notes_dirty = None;
                 f.saved_at = Some(Instant::now());
-                true
+                if notice.is_empty() {
+                    return true;
+                }
+                f.error = notice.join(" ");
+                false
+            }
+        }
+    }
+
+    /// Reads the notes again, keeping edits not saved yet (and notes not on
+    /// disk yet) as they are, and the open note open. The editor is only
+    /// reset when the open note's text changed.
+    fn refresh_notes(&mut self) {
+        let f = &mut self.focus;
+        let open = f.notes.get(f.note).map(|n| (n.path(), n.text.clone()));
+        let local: Vec<Note> = f
+            .notes
+            .iter()
+            .filter(|n| note_unsaved(n) || (!n.read_only && n.revision == files::Revision::Missing))
+            .cloned()
+            .collect();
+        let editor = std::mem::replace(&mut f.editor, text_editor::Content::new());
+        let name_draft = f.name_draft.clone();
+        self.load_notes();
+        let f = &mut self.focus;
+        for n in local {
+            match f.notes.iter().position(|x| x.path() == n.path()) {
+                Some(i) if note_unsaved(&n) => f.notes[i] = n,
+                // An empty new note gives way to a file made there meanwhile.
+                Some(_) => {}
+                None => f.notes.push(n),
+            }
+        }
+        let Some((path, text)) = open else {
+            return;
+        };
+        if let Some(i) = f.notes.iter().position(|n| n.path() == path) {
+            f.note = i;
+            if f.notes[i].text == text {
+                f.editor = editor;
+                f.name_draft = name_draft;
+            } else {
+                f.open_note(i);
             }
         }
     }
@@ -393,7 +466,7 @@ impl App {
         }
         self.flush_pending_subtask();
         if self.focus.tasks_dirty.is_some() || !self.focus.unsaved_time.is_empty() {
-            self.focus_save_tasks();
+            let _ = self.focus_save_tasks();
         }
         if self.focus.notes_dirty.is_some() {
             self.focus_save_notes();
@@ -461,8 +534,9 @@ impl App {
                     if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
                         let before = t.spent / 60;
                         let seconds = worked.round() as u64;
-                        t.spent += seconds;
-                        *f.unsaved_time.entry(id).or_default() += seconds;
+                        t.spent = t.spent.saturating_add(seconds);
+                        let unsaved = f.unsaved_time.entry(id).or_default();
+                        *unsaved = unsaved.saturating_add(seconds);
                         // Save the time spent once a minute, not every second.
                         if t.spent / 60 != before && f.tasks_revision != files::Revision::Unreadable
                         {
@@ -486,42 +560,38 @@ impl App {
         let settled =
             |at: Option<Instant>| at.is_some_and(|t| t.elapsed() >= Duration::from_millis(700));
         if settled(f.tasks_dirty) {
-            self.focus_save_tasks();
+            let _ = self.focus_save_tasks();
         }
         if settled(self.focus.notes_dirty) {
             self.focus_save_notes();
         }
-        // Changed in Obsidian (or elsewhere)? Read again, unless something
-        // here waits to be saved or the user is actively naming/dragging.
+        // Changed in Obsidian (or elsewhere)? Read again, unless the user is
+        // actively naming/dragging. Tasks waiting to be saved aren't read
+        // over; notes with edits are kept while the others refresh.
         let f = &self.focus;
         if self.ticks.is_multiple_of(3)
-            && f.tasks_dirty.is_none()
-            && f.notes_dirty.is_none()
             && !f.naming
             && f.renaming_folder.is_none()
             && f.note_drag.is_none()
         {
             // Fixing file permissions need not change the modification time.
-            let tasks_changed = f.tasks_revision == files::Revision::Unreadable
-                || files::modified(&f.dir, files::TASKS_FILE) != f.tasks_seen;
+            let tasks_changed = f.tasks_dirty.is_none()
+                && (f.tasks_revision == files::Revision::Unreadable
+                    || files::modified(&f.dir, files::TASKS_FILE) != f.tasks_seen);
+            // `count_md` counts `Tasks.md` only when it's a plain file.
+            let tasks_file =
+                std::fs::symlink_metadata(f.dir.join(files::TASKS_FILE)).is_ok_and(|m| m.is_file());
             let notes_changed =
                 f.notes.iter().any(|n| {
                     n.modified.is_some() && files::modified(&f.dir, &n.file()) != n.modified
                 }) || files::count_md(&f.dir)
                     != f.notes.iter().filter(|n| n.modified.is_some()).count()
-                        + usize::from(f.tasks_seen.is_some());
+                        + usize::from(tasks_file);
             if tasks_changed {
                 self.reload_tasks_preserving_selection();
             }
             if notes_changed {
-                let open = self.focus.notes.get(self.focus.note).map(Note::path);
-                self.load_notes();
-                let f = &mut self.focus;
-                if let Some(i) = open.and_then(|n| f.notes.iter().position(|x| x.path() == n)) {
-                    f.note = i;
-                    f.editor = text_editor::Content::with_text(&f.notes[i].text);
-                    f.name_draft = f.notes[i].path();
-                }
+                self.refresh_notes();
             } else {
                 // Empty folders added or removed outside Sauron still refresh
                 // without disturbing open edits.
@@ -559,7 +629,8 @@ impl App {
                 .or_else(|| old.iter().position(same));
             if let Some(i) = matched {
                 t.id = old.remove(i).id;
-                t.spent += f.unsaved_time.get(&t.id).copied().unwrap_or(0);
+                let unsaved = f.unsaved_time.get(&t.id).copied().unwrap_or(0);
+                t.spent = t.spent.saturating_add(unsaved);
             } else {
                 t.id = next;
                 next += 1;
@@ -1028,7 +1099,7 @@ impl App {
             FocusMsg::NewTask(s) => self.focus.new_task = s,
             FocusMsg::AddTask => {
                 let f = &mut self.focus;
-                // "#tag" words put it in a list, as in Tasks.md.
+                // A trailing "#tag" puts it in a list, as in Tasks.md.
                 let parsed = files::parse_tasks(&format!("- [ ] {}", f.new_task.trim()));
                 if let Some(mut t) = parsed.into_iter().next() {
                     t.id = f.next_id;
@@ -1210,13 +1281,25 @@ impl App {
             }
             FocusMsg::SaveTaskPopup => {
                 self.flush_pending_subtask();
-                if let Some(draft) = self.focus.task_editor.as_mut() {
-                    draft.popup_dirty = false;
+                let saved = if self.focus.tasks_dirty.is_some() {
+                    self.focus_save_tasks()
+                } else {
+                    Ok(())
+                };
+                match saved {
+                    Ok(()) => {
+                        if let Some(draft) = self.focus.task_editor.as_mut() {
+                            draft.popup_dirty = false;
+                        }
+                        self.next();
+                    }
+                    // Stay open with the edits, and say why.
+                    Err(e) => {
+                        if let Some(draft) = self.focus.task_editor.as_mut() {
+                            draft.error = e;
+                        }
+                    }
                 }
-                if self.focus.tasks_dirty.is_some() {
-                    self.focus_save_tasks();
-                }
-                self.next();
             }
             FocusMsg::TaskList(list) => {
                 let f = &mut self.focus;
@@ -1637,6 +1720,7 @@ impl App {
                     format!("{folder}/{name}")
                 };
                 let cmd = self.focus_rename();
+                let mut conflict = None;
                 if self.focus.error.is_empty() {
                     self.focus.naming = false;
                     let f = &mut self.focus;
@@ -1645,15 +1729,23 @@ impl App {
                         // stays on disk even before body text is typed.
                         if !n.read_only && !f.dir.join(n.file()).exists() {
                             match n.revision.save(&f.dir, &n.file(), &n.text) {
-                                Ok(m) => {
+                                Ok(files::Saved::Written(m)) => {
                                     n.modified = m;
                                     record_disk_folder(&mut f.disk_folders, &n.folder);
                                     f.saved_at = Some(Instant::now());
+                                }
+                                Ok(files::Saved::Conflict { copy }) => {
+                                    n.revision = files::Revision::of(&n.text);
+                                    conflict = Some(conflict_notice(&n.file(), &copy));
                                 }
                                 Err(e) => f.error = format!("Couldn't save {}: {e}", n.file()),
                             }
                         }
                     }
+                }
+                if let Some(notice) = conflict {
+                    self.refresh_notes();
+                    self.focus.error = notice;
                 }
                 return cmd;
             }
@@ -2211,9 +2303,21 @@ fn synced_steps(draft: &TaskDraft, current: &[(String, bool)]) -> Vec<(String, b
 
 fn read_only_note_error(n: &Note) -> String {
     format!(
-        "{} is read-only because it could not be read as UTF-8 text.",
+        "{} is read-only because it could not be read as UTF-8 text (or is over 4 MiB).",
         n.file()
     )
+}
+
+/// Edits in a note that aren't on disk yet.
+fn note_unsaved(n: &Note) -> bool {
+    !n.read_only
+        && n.revision != files::Revision::of(&n.text)
+        && !(n.revision == files::Revision::Missing && n.text.is_empty())
+}
+
+/// Where edits went when `file` changed in another app meanwhile.
+fn conflict_notice(file: &str, copy: &str) -> String {
+    format!("{file} was changed in another app, so Sauron loaded that version. Your edits are saved in {copy}.")
 }
 
 /// Unfolds `folder` and every parent folder above it so a note inside it is

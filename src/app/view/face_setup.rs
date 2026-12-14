@@ -111,7 +111,10 @@ impl App {
                     .push(fact(
                         Icon::FaceId,
                         "Your face profile",
-                        "Sets of 128 numbers that describe your face from a few angles, not a photo. Kept encrypted in Sauron's own keyring with the password. While you enroll, your normal webcam shows you in a round mirror; camera pictures are never saved.".into(),
+                        format!(
+                            "Sets of {} numbers that describe your face from a few angles, not a photo. Kept encrypted in Sauron's own keyring with the password. While you enroll, your normal webcam shows you in a round mirror; camera pictures are never saved.",
+                            sauron::face::Engine::NEWEST.width()
+                        ),
                         None,
                     ))
                     .push(fact(

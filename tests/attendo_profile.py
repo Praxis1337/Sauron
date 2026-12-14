@@ -44,7 +44,7 @@ class ProfileTests(unittest.TestCase):
                              {"date": "2026-12-10", "hours": 1, "counted": False}]}
         old = {"weekStart": "2026-12-02", "weekEnd": "2026-12-08", "total": 32, "daily": []}
         self.assertEqual(summary(page([current, old, dict(current, daily=[])]), TODAY).splitlines()[0],
-                         "2026-12-09 2026-12-15 19800 108000 115200 13320 1 1 19800 0 0 0 0 0 0")
+                         "2026-12-09 2026-12-15 19800 108000 115200 13320 1 1 19800 0 0 0 0 0 0 - ?")
 
     def test_yesterday_and_previous_days_keep_independent_flags(self):
         old = {"weekStart": "2026-12-01", "weekEnd": "2026-12-07", "total": 31,
@@ -86,7 +86,11 @@ class ProfileTests(unittest.TestCase):
     def test_completed_period_rolls_over(self):
         old = {"weekStart": "2026-12-02", "weekEnd": "2026-12-08", "total": 28,
                "daily": [{"date": f"2026-12-{day:02}", "hours": 4, "counted": True} for day in range(2, 9)]}
-        self.assertTrue(summary(page([old]), TODAY).startswith("2026-12-09 2026-12-15 0 108000 100800 "))
+        # The next period starts the day after the last one ended: no
+        # week is made up for it.
+        self.assertTrue(summary(page([old]), TODAY).startswith("2026-12-09 2026-12-12 0 108000 100800 "))
+        later = date(2026, 12, 30)
+        self.assertTrue(summary(page([old]), later).startswith("2026-12-09 2026-12-29 0 "))
 
     def test_month_totals_keep_recent_meals_and_prefer_recorded_today(self):
         period = {"weekStart": "2026-12-01", "weekEnd": "2026-12-31", "total": 5,
@@ -100,6 +104,27 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(len(rows), 32)
         self.assertIn("xxxxx", rows[15])
         self.assertEqual(rows[-1], "2026-12-01 18000 1 ? ? —")
+
+    def test_today_s_own_row_is_sent_with_its_flag(self):
+        period = {"weekStart": "2026-12-09", "weekEnd": "2026-12-13", "total": 9,
+                  "daily": [{"date": "2026-12-12", "hours": 6, "counted": True},
+                            {"date": "2026-12-13", "hours": 3, "counted": True}]}
+        head = summary(page([period]), TODAY).splitlines()[0].split()
+        self.assertEqual(head[-2:], ["10800", "1"])
+        period["daily"][1].update(counted=False)
+        self.assertEqual(summary(page([period]), TODAY).splitlines()[0].split()[-2:], ["10800", "0"])
+        period["daily"].pop()
+        self.assertEqual(summary(page([period]), TODAY).splitlines()[0].split()[-2:], ["-", "?"])
+
+    def test_unclosed_scripts_are_read_quickly(self):
+        import time
+        start = time.monotonic()
+        with self.assertRaises(ValueError):
+            summary("<script>" * 200_000, TODAY)
+        self.assertLess(time.monotonic() - start, 2)
+        doc = "<SCRIPT type=x>self.__next_f.push(" + json.dumps([1, "a"]) + ")</SCRIPT><script>b</script>"
+        self.assertEqual(list(helper["scripts"](doc)),
+                         ["self.__next_f.push(" + json.dumps([1, "a"]) + ")", "b"])
 
     def test_missing_data_not_zero(self):
         for body in ("<title>Sign in</title>", page([]), page([{"weekStart": "bogus"}])):
@@ -143,6 +168,11 @@ class ProfileTests(unittest.TestCase):
         self.assertTrue(trusted(helper["PROFILE"], False))
         self.assertTrue(trusted("https://auth.42.fr/login", True))
         self.assertFalse(trusted("https://auth.42.fr/login", False))
+        # The sites 42's sign-in goes through, and nothing else of theirs.
+        for url in ("https://api.intra.42.fr/oauth", "https://profile.intra.42.fr/", "https://intra.42.fr/"):
+            self.assertTrue(trusted(url, True), url)
+        for url in ("https://projects.42.fr/", "https://42.fr/", "https://shop.1337.ma/", "https://1337.ma/"):
+            self.assertFalse(trusted(url, True), url)
         for url in ("http://attendo.1337.ma", "https://attendo.1337.ma.invalid", "https://bad@attendo.1337.ma", "file:///tmp/", "https://attendo.1337.ma:8888/"):
             self.assertFalse(trusted(url, True))
 

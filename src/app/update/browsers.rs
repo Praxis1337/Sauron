@@ -50,6 +50,22 @@ impl App {
         }));
     }
 
+    /// The question to ask before opening `browser` when its Chromium lock
+    /// names another computer, where it may still be open: removing that
+    /// lock is the person's choice, never automatic.
+    pub(in crate::app) fn lock_prompt(
+        &self,
+        browser: &sauron::browsers::Browser,
+        args: &[String],
+    ) -> Option<Modal> {
+        let host = browser.locked_elsewhere(&self.p.home_dir)?;
+        Some(Modal::BrowserLockedElsewhere(
+            browser.id.to_owned(),
+            args.to_vec(),
+            host,
+        ))
+    }
+
     /// Nothing is encrypted yet, or folders on the list still wait to be:
     /// protecting them goes through the guided setup.
     pub(in crate::app) fn vault_setup_needed(&self) -> bool {
@@ -104,6 +120,11 @@ impl App {
                     }
                 };
                 if folders.iter().all(|f| self.open_dirs.contains(f)) {
+                    if let Some(ask) = self.lock_prompt(browser, &args) {
+                        self.open(ask);
+                        self.focused = true;
+                        return crate::app::show_window();
+                    }
                     if let Err(e) = browser.launch(&self.p.home_dir, &args) {
                         self.notice = e;
                     }
@@ -126,6 +147,20 @@ impl App {
                     return Task::batch([crate::app::show_window(), task]);
                 }
                 return crate::app::show_window();
+            }
+            Msg::OpenBrowserAnyway(id, args) => {
+                let Some(browser) = sauron::browsers::BROWSERS.iter().find(|b| b.id == id) else {
+                    return Task::none();
+                };
+                self.refresh_vault();
+                // Only with its profile open: the lock is inside it.
+                let open = vault::browser_folders(&self.p, browser)
+                    .is_ok_and(|folders| folders.iter().all(|f| self.open_dirs.contains(f)));
+                if open {
+                    browser.remove_lock_elsewhere(&self.p.home_dir);
+                }
+                self.next();
+                return self.update(Msg::OpenBrowser(id, args));
             }
             Msg::CloseUsers => {
                 sauron::browsers::close(&std::mem::take(&mut self.close_pids));

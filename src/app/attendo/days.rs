@@ -24,31 +24,35 @@ pub struct Saved {
 
 pub type SavedDays = BTreeMap<NaiveDate, Saved>;
 
-/// Fold a report's completed days into `days`. The newest reading for a date
-/// wins. Rows with neither hours nor a counted flag carry nothing to keep.
+/// Fold a report's completed days into `days`, field by field: the newest
+/// reading of a field wins, and a field a reading doesn't have (hours not
+/// shown, say) keeps what was saved. Rows with neither carry nothing.
 pub fn merge(days: &mut SavedDays, report: &Report) -> bool {
     let mut changed = false;
     for day in &report.history {
         if day.date >= report.as_of || (day.seconds.is_none() && day.counted.is_none()) {
             continue;
         }
+        let old = days.get(&day.date).copied().unwrap_or_default();
         let saved = Saved {
-            seconds: day.seconds,
-            counted: day.counted,
+            seconds: day.seconds.or(old.seconds),
+            counted: day.counted.or(old.counted),
         };
         if days.insert(day.date, saved) != Some(saved) {
             changed = true;
         }
     }
-    if let Some(cutoff) = report
-        .as_of
-        .checked_sub_signed(chrono::Duration::days(KEEP_DAYS))
-    {
-        let before = days.len();
-        days.retain(|date, _| *date >= cutoff);
-        changed |= days.len() != before;
-    }
-    changed
+    changed | prune(days, report.as_of)
+}
+
+/// Drop days older than `KEEP_DAYS` before `today`.
+fn prune(days: &mut SavedDays, today: NaiveDate) -> bool {
+    let Some(cutoff) = today.checked_sub_signed(chrono::Duration::days(KEEP_DAYS)) else {
+        return false;
+    };
+    let before = days.len();
+    days.retain(|date, _| *date >= cutoff);
+    days.len() != before
 }
 
 fn parse(text: &str) -> SavedDays {
@@ -95,31 +99,38 @@ fn render(days: &SavedDays) -> String {
     out
 }
 
-/// A missing, foreign or oversized file reads as no saved days.
-pub fn load(root: &Path) -> SavedDays {
-    let Ok(file) = fs::OpenOptions::new()
+/// The saved days. A missing file is none yet; a file that can't be read
+/// (foreign, too open, oversized, an I/O error) is an error, so it is never
+/// replaced by a file holding only what the portal still shows.
+pub fn load(root: &Path) -> std::io::Result<SavedDays> {
+    use std::io::{Error, ErrorKind};
+    let file = match fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(root.join(FILE))
-    else {
-        return SavedDays::new();
-    };
-    let Ok(meta) = file.metadata() else {
-        return SavedDays::new();
-    };
-    let owner = root.metadata().map(|m| m.uid()).ok();
-    if !meta.is_file()
-        || Some(meta.uid()) != owner
-        || meta.mode() & 0o077 != 0
-        || meta.len() > LIMIT
     {
-        return SavedDays::new();
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(SavedDays::new()),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    let owner = root.metadata()?.uid();
+    if !meta.is_file() || meta.uid() != owner || meta.mode() & 0o077 != 0 || meta.len() > LIMIT {
+        return Err(Error::new(ErrorKind::InvalidData, "not a private day file"));
     }
     let mut text = String::new();
-    if file.take(LIMIT).read_to_string(&mut text).is_err() {
-        return SavedDays::new();
+    file.take(LIMIT).read_to_string(&mut text)?;
+    let mut days = parse(&text);
+    prune(&mut days, chrono::Local::now().date_naive());
+    Ok(days)
+}
+
+/// Remove every saved day (Disconnect, when asked to erase them).
+pub fn erase(root: &Path) -> std::io::Result<()> {
+    match fs::remove_file(root.join(FILE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
-    parse(&text)
 }
 
 pub fn save(root: &Path, days: &SavedDays) -> std::io::Result<()> {
@@ -141,11 +152,12 @@ pub fn save(root: &Path, days: &SavedDays) -> std::io::Result<()> {
 }
 
 /// Merge a fresh report into the file. Called off the UI thread.
-pub fn store(root: &Path, report: &Report) {
-    let mut days = load(root);
+pub fn store(root: &Path, report: &Report) -> std::io::Result<()> {
+    let mut days = load(root)?;
     if merge(&mut days, report) {
-        let _ = save(root, &days);
+        save(root, &days)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -187,7 +199,54 @@ mod tests {
         save(&dir, &days).unwrap();
         let meta = fs::metadata(dir.join(FILE)).unwrap();
         assert_eq!(meta.mode() & 0o777, 0o600);
-        assert_eq!(load(&dir), days);
+        assert_eq!(load(&dir).unwrap(), days);
+        erase(&dir).unwrap();
+        assert!(load(&dir).unwrap().is_empty());
+        erase(&dir).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_partial_reading_keeps_what_was_saved() {
+        let mut days = SavedDays::new();
+        let full = Report::parse_for_test(
+            "2026-12-09 2026-12-15 0 0 -1 -1 1 0 -1 -1 -1 -1 -1 -1 -1\n2026-12-13\n2026-12-12 10800 1 ? ? —",
+        )
+        .unwrap();
+        merge(&mut days, &full);
+        // The same day, read again with only its counted flag.
+        let partial = Report::parse_for_test(
+            "2026-12-09 2026-12-15 0 0 -1 -1 1 0 -1 -1 -1 -1 -1 -1 -1\n2026-12-13\n2026-12-12 -1 1 ? ? —",
+        )
+        .unwrap();
+        assert!(!merge(&mut days, &partial), "nothing new");
+        let day = days[&NaiveDate::from_ymd_opt(2026, 12, 12).unwrap()];
+        assert_eq!(day.seconds, Some(10800));
+        assert_eq!(day.counted, Some(true));
+    }
+
+    #[test]
+    fn an_unreadable_file_is_never_replaced() {
+        let dir = std::env::temp_dir().join(format!("sauron-days-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // Restored from a backup with the wrong mode: readable by others.
+        fs::write(dir.join(FILE), "2026-12-01 3600 1\n").unwrap();
+        fs::set_permissions(
+            dir.join(FILE),
+            std::os::unix::fs::PermissionsExt::from_mode(0o644),
+        )
+        .unwrap();
+        assert!(load(&dir).is_err());
+        let r = Report::parse_for_test(
+            "2026-12-09 2026-12-15 0 0 -1 -1 1 0 -1 -1 -1 -1 -1 -1 -1\n2026-12-13\n2026-12-12 10800 1 ? ? —",
+        )
+        .unwrap();
+        assert!(store(&dir, &r).is_err());
+        assert_eq!(
+            fs::read_to_string(dir.join(FILE)).unwrap(),
+            "2026-12-01 3600 1\n"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -205,6 +205,7 @@ impl App {
             }
             Msg::Quit => {
                 if !self.update_busy && !self.busy {
+                    sauron::vault::face::forget_look();
                     self.clear_pass_grace();
                     self.shutdown_clock();
                     self.eyes.overlay.shutdown();
@@ -274,7 +275,7 @@ impl App {
                     }
                     self.focus.part = super::focus::Part::Notes;
                 }
-                if t == Tab::Settings && self.settings_section == 4 && self.focus.loaded {
+                if t == Tab::Settings && self.settings_section == 5 && self.focus.loaded {
                     self.focus.trash = sauron::focus::list_trash(&self.focus.dir);
                 }
                 if t == Tab::Vault {
@@ -376,6 +377,13 @@ impl App {
                         self.save();
                     }
                     self.pending_browser = None;
+                    // Closing "Was this you?" is a no; cancelling a face
+                    // unlock drops what its check nearly matched.
+                    if matches!(self.modal, Some(Modal::LearnLook))
+                        || matches!(self.modal, Some(Modal::Pass(mode)) if mode.decrypting())
+                    {
+                        sauron::vault::face::forget_look();
+                    }
                     let was_alert = Self::is_alert(self.modal.as_ref());
                     self.next();
                     if was_alert && !Self::is_alert(self.modal.as_ref()) {
@@ -551,6 +559,7 @@ impl App {
             | Msg::ConfirmAddFolder(..)
             | Msg::SkipAddFolder
             | Msg::OpenBrowser(..)
+            | Msg::OpenBrowserAnyway(..)
             | Msg::CloseUsers
             | Msg::BrowserClosed(..)
             | Msg::BrowserLocked(..)
@@ -582,6 +591,8 @@ impl App {
             | Msg::ForgetFacePrompt
             | Msg::FaceProfileChanged(..)
             | Msg::FaceForget
+            | Msg::LearnLook(..)
+            | Msg::LookLearned(..)
             | Msg::FaceConfigured(..) => return self.handle_face(msg),
             Msg::QuickPhone
             | Msg::PhoneSetup
@@ -638,6 +649,17 @@ impl App {
                 }
             }
             Msg::Attendo(command) => return self.attendo_command(command),
+            Msg::AttendoAskDisconnect => {
+                if self.attendo.days.is_empty() {
+                    return self.attendo_command(super::attendo::Command::Disconnect);
+                }
+                self.open(Modal::AttendoDisconnect);
+            }
+            Msg::AttendoDisconnect(erase) => {
+                self.modal = None;
+                self.attendo.erase_days = erase;
+                return self.attendo_command(super::attendo::Command::Disconnect);
+            }
             Msg::AttendoResult(result) => self.attendo_result(result),
             Msg::SystemThemeChanged(mode) => {
                 self.system_theme = match mode {
