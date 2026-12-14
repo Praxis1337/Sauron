@@ -189,10 +189,17 @@ async fn open_own<'a>(
                 .search_items(password_attributes())
                 .await
                 .map_err(unavailable)?;
-            let [item] = items.as_slice() else {
+            let mut copies = Vec::with_capacity(items.len());
+            for item in &items {
+                copies.push(Zeroizing::new(
+                    item.get_secret().await.map_err(unavailable)?,
+                ));
+            }
+            // Identical copies are the one password; different ones can't
+            // be told apart.
+            let Some(password) = one_of(copies)? else {
                 return Err("Sauron's keyring can't be opened: its password is missing from your login keyring. Choose Forget face, then set up face unlock again.".into());
             };
-            let password = Zeroizing::new(item.get_secret().await.map_err(unavailable)?);
             let password = std::str::from_utf8(&password)
                 .map_err(|_| "Sauron's keyring password is damaged.".to_string())?;
             gnome_keyring::unlock(&own.collection_path, password).await?;
@@ -238,6 +245,13 @@ async fn open_own<'a>(
             Err("Sauron's new keyring isn't visible yet. Try again.".into())
         }
         Err(e) => {
+            // The keyring may have been made before the reply failed: then
+            // its password must stay, or it could never be opened again.
+            if e != gnome_keyring::UNSUPPORTED && own_exists_fresh().await {
+                return Err(format!(
+                    "Sauron's keyring was made but didn't answer ({e}). Try again."
+                ));
+            }
             for item in login
                 .search_items(password_attributes())
                 .await
@@ -252,6 +266,16 @@ async fn open_own<'a>(
             }
         }
     }
+}
+
+/// Whether Sauron's keyring exists, asked on a fresh connection (the old
+/// one may still have the collection list from before it was made).
+#[cfg_attr(test, allow(dead_code))]
+async fn own_exists_fresh() -> bool {
+    let Ok(service) = SecretService::connect(EncryptionType::Dh).await else {
+        return false;
+    };
+    matches!(find_own(&service).await, Ok(Some(_)))
 }
 
 /// Every item for this vault and kind in a keyring.
@@ -318,10 +342,16 @@ async fn act_in(
                 return Err(kind.missing().into());
             };
             let found = items_in(old, vault, kind).await?;
-            let [item] = found.as_slice() else {
+            let mut copies = Vec::with_capacity(found.len());
+            for item in &found {
+                copies.push(Zeroizing::new(
+                    item.get_secret().await.map_err(unavailable)?,
+                ));
+            }
+            // Two identical copies are one secret; never "missing" for them.
+            let Some(secret) = one_of(copies)? else {
                 return Err(kind.missing().into());
             };
-            let secret = Zeroizing::new(item.get_secret().await.map_err(unavailable)?);
             keyring
                 .create_item(
                     kind.label(),
@@ -347,15 +377,27 @@ async fn act_in(
             Ok(Some(secret))
         }
         Action::Exists => {
-            let here = items_in(keyring, vault, kind).await?.len();
-            let before = match old {
-                Some(old) if here == 0 => items_in(old, vault, kind).await?.len(),
-                _ => 0,
-            };
-            if here == 1 || before == 1 {
-                Ok(Some(Zeroizing::new(Vec::new())))
-            } else {
+            // Present once, or as identical copies; different copies are
+            // reported as such, not as "not saved".
+            let mut items = items_in(keyring, vault, kind).await?;
+            if items.is_empty() {
+                if let Some(old) = old {
+                    items = items_in(old, vault, kind).await?;
+                }
+            }
+            if items.len() > 1 {
+                let mut copies = Vec::with_capacity(items.len());
+                for item in &items {
+                    copies.push(Zeroizing::new(
+                        item.get_secret().await.map_err(unavailable)?,
+                    ));
+                }
+                one_of(copies)?;
+            }
+            if items.is_empty() {
                 Err(kind.missing().into())
+            } else {
+                Ok(Some(Zeroizing::new(Vec::new())))
             }
         }
         Action::Forget => {

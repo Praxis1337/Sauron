@@ -17,7 +17,14 @@ impl App {
                     Ok((writer, note)) => {
                         self.detailed_log = Some(writer);
                         self.log_status = "Recording.".into();
-                        self.record("detailed_log", "Sauron started; this run's entries follow.");
+                        // Dated when Sauron started, before what was queued
+                        // since, and not counted as something to read.
+                        let started = self.started;
+                        self.record_queued(
+                            "detailed_log",
+                            "Sauron started; this run's entries follow.",
+                            started,
+                        );
                         // Already counted as unread (or not, if silent) when queued.
                         for (kind, detail, when) in std::mem::take(&mut self.log_queue) {
                             self.record_queued(&kind, &detail, when);

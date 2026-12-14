@@ -10,7 +10,7 @@ use super::{session::Models, Engine};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::Path,
 };
 
@@ -224,13 +224,20 @@ fn verified(spec: &Spec, bytes: &[u8]) -> bool {
 /// `out` already holds the start of the file (an earlier download that was
 /// cut off), only the rest is fetched and added to it.
 pub(crate) fn curl(url: &str, out: &Path, limit: u64) -> Result<(), String> {
+    // Never through a link, and only a file of ours: the partial file's
+    // name is fixed, so it mustn't be something placed there instead.
     let mut file = OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(out)
         .map_err(|e| e.to_string())?;
-    let have = file.metadata().map_err(|e| e.to_string())?.len();
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err("The partial download isn't a private file of yours.".into());
+    }
+    let have = meta.len();
     if have >= limit {
         return Ok(());
     }
@@ -288,7 +295,14 @@ pub(crate) fn obtain_with(
         // keeps it for the next source.
         let start_over = match &fetched {
             Ok(bytes) => !verified(spec, bytes),
-            Err(e) => e.contains("resume") || e.contains("range"),
+            // The server can't carry on from what's there (it refused the
+            // range, or sent the whole file again, which overflowed it).
+            Err(e) => {
+                let e = e.to_lowercase();
+                ["resume", "range", "416", "offset", "larger than"]
+                    .iter()
+                    .any(|w| e.contains(w))
+            }
         };
         if resuming && start_over {
             let _ = fs::remove_file(&temporary);

@@ -149,16 +149,24 @@ def summary(page, today):
         end = start + dt.timedelta(days=6)
     visible = html.unescape(re.sub(r"<[^>]*>", " ", page))
     target = re.search(r"Attendance\s+target\s+(\d+(?:\.\d+)?)\s*h\s+per\s+counted-day\s+period", visible, re.I)
-    goal = seconds(float(target[1])) if target else 0
+    # The goal and today's reading are optional: an odd value falls back to
+    # "unknown" instead of throwing the whole profile away.
+    try:
+        goal = seconds(float(target[1])) if target else 0
+    except ValueError:
+        goal = 0
     recorded = re.findall(r'"todayHours"\s*:\s*(\d+(?:\.\d+)?|null)', stream)
     estimates = re.findall(r'"todayHoursEstimation"\s*:\s*(?:"(\d{1,2}:[0-5]\d)"|null)', stream)
     active = days.get(today, {}).get("secs", -1)
     estimated = False
-    if recorded and recorded[-1] != "null":
-        active = seconds(float(recorded[-1]), 24)
-    elif active < 0 and estimates and estimates[-1]:
-        h, m = map(int, estimates[-1].split(":"))
-        active, estimated = seconds(h + m / 60, 24), True
+    try:
+        if recorded and recorded[-1] != "null":
+            active = seconds(float(recorded[-1]), 24)
+        elif active < 0 and estimates and estimates[-1]:
+            h, m = map(int, estimates[-1].split(":"))
+            active, estimated = seconds(h + m / 60, 24), True
+    except ValueError:
+        active, estimated = days.get(today, {}).get("secs", -1), False
     values = [start, end, total, goal, previous, active, int(estimated), len(counted)]
     header = " ".join(map(str, values + (counted + [0] * 7)[:7]))
     return "\n".join([header, *history(stream, rows, today)])
@@ -315,7 +323,10 @@ def login(folder, mode):
         if event == WebKit2.LoadEvent.FINISHED and not reviewing:
             resource = view.get_main_resource()
             path = uri.split("?")[0].split("#")[0].rstrip("/")
-            if path == PROFILE and resource and trusted(resource.get_uri(), False):
+            # The document itself must be the profile, not another page whose
+            # address was changed to it by script.
+            source = ((resource.get_uri() if resource else None) or "").split("?")[0].split("#")[0].rstrip("/")
+            if path == PROFILE and source == PROFILE and trusted(resource.get_uri(), False):
                 resource.get_data(None, read)
             elif not interactive:
                 done("login")
@@ -331,20 +342,22 @@ def login(folder, mode):
         uri = (view.get_uri() or "").split("?")[0].split("#")[0].rstrip("/")
         resource = view.get_main_resource()
         if not load_failed and not reviewing and uri == PROFILE and not view.is_loading() and resource:
-            source = resource.get_uri().split("?")[0].split("#")[0].rstrip("/")
+            source = (resource.get_uri() or "").split("?")[0].split("#")[0].rstrip("/")
             if source != PROFILE:
                 view.load_uri(PROFILE)
         return False
 
     def failed(_, event, uri, error):
         nonlocal load_failed
+        # WebKit can cancel an earlier load when following a redirect: that
+        # isn't a failure, and mustn't stop the next page from being read.
+        if interrupted(error, WebKit2):
+            return True
         load_failed = True
-        # WebKit can cancel an earlier load when following a redirect.
-        if not interrupted(error, WebKit2):
-            if interactive:
-                offer_retry("Page could not load. Return to Attendo to try again.")
-            else:
-                done("offline")
+        if interactive:
+            offer_retry("Page could not load. Return to Attendo to try again.")
+        else:
+            done("offline")
         return True
 
     view.connect("notify::uri", lambda *_: GLib.timeout_add(500, check_route))
