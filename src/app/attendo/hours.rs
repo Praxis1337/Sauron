@@ -129,8 +129,16 @@ impl Hours {
         start: u8,
         report: Option<&Report>,
         saved: &SavedDays,
+        follow: bool,
     ) -> Self {
-        let start = start % 7;
+        // Following Attendo, the week starts on the weekday its period
+        // starts, so a Tuesday period ends on Monday, not begins there.
+        let period = report
+            .filter(|r| follow && r.start <= today)
+            .map(|r| (r.start, r.end));
+        let start = period.map_or(start % 7, |(first, _)| {
+            first.weekday().num_days_from_monday() as u8
+        });
         let mut days: [u64; 31] = std::array::from_fn(|i| snap.timelines[i].active_secs);
         days[0] = snap.today_secs.max(snap.trailing_7_days[0].0);
         let local = days;
@@ -183,12 +191,27 @@ impl Hours {
                 (days[i], tracked[i] || days[i] > 0)
             }
         });
-        let week = WeekView::from_days(
+        let mut week = WeekView::from_days(
             today.weekday().num_days_from_monday() as u8,
             start,
             week_days,
         );
         let (slot_dates, slot_ago) = calendar_slot_dates(today, &week);
+        // A period longer than a week: the bars show its current 7 days and
+        // the total also holds its earlier counted days.
+        let period = period.filter(|&(_, last)| today <= last);
+        let mut period_prior_secs = 0;
+        if let Some((first, _)) = period {
+            let mut date = first;
+            while date < slot_dates[0] {
+                let ago = (today - date).num_days();
+                if (1..=30).contains(&ago) && !uncounted[ago as usize] {
+                    period_prior_secs += days[ago as usize];
+                }
+                date += chrono::Duration::days(1);
+            }
+            week.total_secs += period_prior_secs;
+        }
         Self {
             days,
             imported,
@@ -198,8 +221,8 @@ impl Hours {
             slot_dates,
             slot_ago,
             week_start: start,
-            period_range: None,
-            period_prior_secs: 0,
+            period_range: period,
+            period_prior_secs,
         }
     }
 
@@ -443,6 +466,7 @@ impl App {
             self.c.week_start,
             account.report.as_deref().filter(|_| account.linked),
             &self.attendo.days,
+            self.c.desktop_clock.follow_attendo,
         )
     }
 
@@ -723,7 +747,7 @@ mod tests {
             // Unknown status: the higher reading wins.
             ("2026-12-07", Some(18000), None),
         ]);
-        let hours = Hours::resolve_log(&snap, today, 0, None, &days);
+        let hours = Hours::resolve_log(&snap, today, 0, None, &days, true);
         assert_eq!(&hours.days[..4], &[600, 21600, 12000, 18000]);
         assert_eq!(&hours.imported[..4], &[false, true, false, true]);
         assert_eq!(&hours.uncounted[..4], &[false, false, true, false]);
@@ -740,9 +764,45 @@ mod tests {
         // A lower unknown reading never replaces local time.
         let lower = saved(&[("2026-12-07", Some(60), None)]);
         assert_eq!(
-            Hours::resolve_log(&snap, today, 0, None, &lower).days[3],
+            Hours::resolve_log(&snap, today, 0, None, &lower, true).days[3],
             3600
         );
+    }
+
+    #[test]
+    fn log_time_week_starts_on_the_attendo_period_day() {
+        // Mon Dec 14 is the last day of a Tuesday-to-Monday period.
+        let mut snap = Snapshot {
+            today_weekday: 0,
+            today_secs: 3600,
+            month_secs: 3600 + 7200,
+            ..Default::default()
+        };
+        snap.timelines[6].active_secs = 7200;
+        snap.trailing_7_days[6] = (7200, true);
+        let r = report_with("2026-12-08", "2026-12-14", 0, 0, [0; 7], "2026-12-14");
+        let none = SavedDays::new();
+        let today = r.as_of;
+        let hours = Hours::resolve_log(&snap, today, 0, Some(&r), &none, true);
+        assert_eq!(hours.week_start, 1, "Tuesday");
+        assert_eq!(hours.week.slots[6].status, DayStatus::Today);
+        assert_eq!(hours.slot_dates[0], "2026-12-08".parse().unwrap());
+        assert_eq!(hours.week.total_secs, 7200 + 3600);
+        assert!(!hours.extended_period());
+        // Not following Attendo: the user's own week start.
+        let own = Hours::resolve_log(&snap, today, 0, Some(&r), &none, false);
+        assert_eq!(own.week_start, 0);
+        assert_eq!(own.week.slots[0].status, DayStatus::Today);
+        // A ten-day period keeps its earlier days in the total.
+        let long = report_with("2026-12-03", "2026-12-14", 0, 0, [0; 7], "2026-12-14");
+        snap.timelines[10].active_secs = 1800;
+        let hours = Hours::resolve_log(&snap, today, 0, Some(&long), &none, true);
+        assert_eq!(hours.week_start, 3, "Thursday");
+        assert!(hours.extended_period());
+        assert_eq!(hours.slot_dates[0], "2026-12-10".parse().unwrap());
+        // Dec 4 and Dec 8 fall before the bars but inside the period.
+        assert_eq!(hours.period_prior_secs, 1800 + 7200);
+        assert_eq!(hours.week.total_secs, 1800 + 7200 + 3600);
     }
 
     #[test]
@@ -756,10 +816,10 @@ mod tests {
         r.today_at = i64::MAX;
         r.today = Some(9000);
         let none = SavedDays::new();
-        let hours = Hours::resolve_log(&snap, r.as_of, 0, Some(&r), &none);
+        let hours = Hours::resolve_log(&snap, r.as_of, 0, Some(&r), &none, false);
         assert_eq!(hours.days[0], 150, "estimate ignored");
         r.estimate = false;
-        let hours = Hours::resolve_log(&snap, r.as_of, 0, Some(&r), &none);
+        let hours = Hours::resolve_log(&snap, r.as_of, 0, Some(&r), &none, false);
         assert_eq!(hours.days[0], 9000);
         assert!(hours.imported[0]);
         assert_eq!(hours.week.total_secs, 9000);
