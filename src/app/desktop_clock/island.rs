@@ -6,12 +6,17 @@ use std::time::{Duration, Instant};
 
 /// How long a short alert stays before the island folds back.
 pub const ALERT_FOR: Duration = Duration::from_millis(2600);
-/// How tall an alert grows, and the card the island grows into on a click.
-/// The window they grow in is a little bigger, so the spring can overshoot.
+/// How tall an alert grows, and the card the island grows into on a click:
+/// the month's calendar beside the day's time. The window they grow in is
+/// a little bigger, so the spring can overshoot.
 pub const ALERT_H: f32 = 38.;
-pub const CARD: (f32, f32) = (336., 184.);
-pub const GROWN_H: i32 = 196;
-pub const GROWN_W: i32 = 960;
+pub const CAL: (f32, f32) = (560., 272.);
+/// The card for what's playing, grown out of the media bubble.
+pub const MEDIA: (f32, f32) = (380., 152.);
+/// The room between the capsule and the media bubble beside it.
+pub const BUBBLE_GAP: f32 = 6.;
+pub const GROWN_H: i32 = 288;
+pub const GROWN_W: i32 = 640;
 
 /// Something worth a moment of the island's attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,8 +34,17 @@ pub enum Alert {
 pub enum Mode {
     Compact,
     Alert(Alert),
-    /// Grown into the week's card on a click.
+    /// Grown into the calendar card on a click.
     Card,
+    /// Grown out of the media bubble into what's playing, with its buttons.
+    Media,
+}
+
+impl Mode {
+    /// One of the cards a click opens.
+    pub fn is_card(self) -> bool {
+        matches!(self, Mode::Card | Mode::Media)
+    }
 }
 
 /// A rounded rectangle's size, from the island's top. `x`: how far its
@@ -44,11 +58,16 @@ pub struct Shape {
     pub r: f32,
 }
 
-/// Springs past the end a little and settles: CSS's
-/// `cubic-bezier(.3, 1.5, .55, 1)`, close enough.
+/// Springs past the end a little (about 4%) and settles: CSS's
+/// `cubic-bezier(.3, 1.32, .45, 1)`, close enough.
 pub fn spring(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    let (c1, c3) = (1.3_f32, 2.3_f32);
+    if t <= 0. {
+        return 0.;
+    }
+    if t >= 1. {
+        return 1.;
+    }
+    let (c1, c3) = (1.1_f32, 2.1_f32);
     1. + c3 * (t - 1.).powi(3) + c1 * (t - 1.).powi(2)
 }
 
@@ -75,6 +94,8 @@ pub struct Island {
     pub was: Mode,
     from: Shape,
     pub since: Instant,
+    /// The media bubble beside the capsule: whether it's out, since when.
+    bubble: (bool, Instant),
 }
 
 impl Island {
@@ -93,6 +114,10 @@ impl Island {
                 r: 0.,
             },
             since: now.checked_sub(Duration::from_secs(5)).unwrap_or(now),
+            bubble: (
+                false,
+                now.checked_sub(Duration::from_secs(5)).unwrap_or(now),
+            ),
         }
     }
 
@@ -141,12 +166,31 @@ impl Island {
             .map(|(a, _)| a)
     }
 
+    /// Show or tuck away the media bubble; it springs out from under the
+    /// capsule and slides back under it.
+    pub fn set_bubble(&mut self, out: bool, now: Instant) {
+        if out != self.bubble.0 {
+            self.bubble = (out, now);
+        }
+    }
+
+    /// How far the bubble is out: 0 under the capsule, 1 in its place.
+    pub fn bubble(&self, now: Instant, motion: bool) -> f32 {
+        let (out, at) = self.bubble;
+        let t = secs(now, at);
+        match (out, motion) {
+            (_, false) => f32::from(u8::from(out)),
+            (true, _) => spring((t - 0.05) / 0.55),
+            (false, _) => 1. - ease(t / 0.3),
+        }
+    }
+
     /// Timings of a change, as (delay, length) for the width and the
-    /// height: the card opens wide first, then tall.
+    /// height: a card opens wide first, then tall, and folds the other way.
     fn timing(&self) -> ((f32, f32), (f32, f32)) {
         match (self.was, self.mode) {
-            (_, Mode::Card) => ((0., 0.42), (0.14, 0.6)),
-            (Mode::Card, _) => ((0.06, 0.42), (0., 0.4)),
+            (_, m) if m.is_card() => ((0., 0.5), (0.07, 0.56)),
+            (m, _) if m.is_card() => ((0.05, 0.4), (0., 0.36)),
             _ => ((0., 0.5), (0.08, 0.55)),
         }
     }
@@ -158,8 +202,15 @@ impl Island {
         }
         let ((wd, wl), (hd, hl)) = self.timing();
         let t = secs(now, self.since);
-        let sw = spring((t - wd) / wl);
-        let sh = spring((t - hd) / hl);
+        // Growing springs past and settles; folding back eases straight in,
+        // so it never pinches smaller than what it folds into.
+        let curve = if self.mode == Mode::Compact {
+            ease
+        } else {
+            spring
+        };
+        let sw = curve((t - wd) / wl);
+        let sh = curve((t - hd) / hl);
         let f = self.from;
         Shape {
             x: f.x + (to.x - f.x) * sw,
@@ -213,21 +264,25 @@ impl Island {
         }
     }
 
-    /// How far row `i` of the card has come in: one after another.
-    pub fn row(&self, i: usize, now: Instant, motion: bool) -> f32 {
-        if self.mode != Mode::Card {
-            return self.layer(Mode::Card, now, motion);
+    /// How far row `i` of a card (`Card` or `Media`) has come in: one
+    /// after another, as the shape settles.
+    pub fn row(&self, card: Mode, i: usize, now: Instant, motion: bool) -> f32 {
+        if self.mode != card {
+            return self.layer(card, now, motion);
         }
         if !motion {
             return 1.;
         }
-        ease((secs(now, self.since) - 0.16 - 0.06 * i as f32) / 0.4)
+        ease((secs(now, self.since) - 0.18 - 0.055 * i as f32) / 0.36)
     }
 
     /// Whether anything is still moving: the width, the fade, the grown
     /// shape, or an alert running out.
     pub fn moving(&self, now: Instant, motion: bool) -> bool {
-        motion && (secs(now, self.width.2) < 0.55 || self.morphing(now, motion))
+        motion
+            && (secs(now, self.width.2) < 0.55
+                || secs(now, self.bubble.1) < 0.65
+                || self.morphing(now, motion))
             || self
                 .alert
                 .is_some_and(|(_, at)| secs(now, at) < ALERT_FOR.as_secs_f32() + 0.1)
@@ -322,8 +377,8 @@ mod tests {
         };
         let card = Shape {
             x: 60.,
-            w: CARD.0,
-            h: CARD.1,
+            w: CAL.0,
+            h: CAL.1,
             r: 24.,
         };
         i.set_mode(Mode::Card, capsule, now);
@@ -336,11 +391,64 @@ mod tests {
         let wide = (early.w - capsule.w) / (card.w - capsule.w);
         let tall = (early.h - capsule.h) / (card.h - capsule.h);
         assert!(wide > tall, "width leads ({wide} vs {tall})");
-        assert_eq!(i.row(0, now + Duration::from_millis(100), true), 0.);
+        assert_eq!(
+            i.row(Mode::Card, 0, now + Duration::from_millis(100), true),
+            0.
+        );
         let later = now + Duration::from_secs(1);
         assert_eq!(i.shape(card, later, true), card);
-        assert_eq!(i.row(3, later, true), 1.);
+        assert_eq!(i.row(Mode::Card, 3, later, true), 1.);
+        assert_eq!(
+            i.row(Mode::Media, 3, later, true),
+            0.,
+            "the other card stays out"
+        );
         i.set_mode(Mode::Compact, card, later);
         assert!(!i.grown(later + Duration::from_secs(1), true));
+    }
+
+    #[test]
+    fn the_bubble_springs_out_and_tucks_back() {
+        let now = Instant::now();
+        let mut i = Island::new(now);
+        assert_eq!(i.bubble(now, true), 0.);
+        i.set_bubble(true, now);
+        assert_eq!(i.bubble(now, true), 0., "it starts under the capsule");
+        assert!(i.moving(now + Duration::from_millis(200), true));
+        let peak = (0..60)
+            .map(|ms| i.bubble(now + Duration::from_millis(ms * 10), true))
+            .fold(0., f32::max);
+        assert!(peak > 1., "it springs past its place ({peak})");
+        let later = now + Duration::from_secs(1);
+        assert_eq!(i.bubble(later, true), 1.);
+        i.set_bubble(false, later);
+        assert_eq!(i.bubble(later + Duration::from_secs(1), true), 0.);
+        assert_eq!(i.bubble(later, false), 0., "without motion it jumps");
+    }
+
+    #[test]
+    fn a_card_folds_back_without_pinching() {
+        let now = Instant::now();
+        let mut i = Island::new(now);
+        let bubble = Shape {
+            x: 180.,
+            w: 28.,
+            h: 28.,
+            r: 14.,
+        };
+        let card = Shape {
+            x: 0.,
+            w: MEDIA.0,
+            h: MEDIA.1,
+            r: 28.,
+        };
+        i.set_mode(Mode::Media, bubble, now);
+        let later = now + Duration::from_secs(1);
+        assert_eq!(i.shape(card, later, true), card);
+        i.set_mode(Mode::Compact, card, later);
+        for ms in 0..80 {
+            let s = i.shape(bubble, later + Duration::from_millis(ms * 10), true);
+            assert!(s.w >= bubble.w - 0.01 && s.h >= bubble.h - 0.01, "{s:?}");
+        }
     }
 }
