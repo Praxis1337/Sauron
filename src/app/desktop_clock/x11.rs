@@ -681,10 +681,12 @@ fn app_window(d: &Desktop, n: &super::notify::Notice) -> Option<Window> {
         })
 }
 
-/// Ask the window manager to bring `w` up, as a pager would, at `time`
-/// (the click's: GNOME refuses a raise it takes for focus stealing).
-fn bring_up(d: &Desktop, w: Window, time: u32) -> Result<()> {
-    let ask = ClientMessageEvent::new(32, w, d.active, [2u32, time, 0, 0, 0]);
+/// Ask the window manager to bring `w` up, as a pager would. No timestamp:
+/// GNOME then takes its own "now". With the click's, GNOME ignores the
+/// raise whenever it has seen any later input (the button coming up), and
+/// only marks the window as wanting attention.
+fn bring_up(d: &Desktop, w: Window) -> Result<()> {
+    let ask = ClientMessageEvent::new(32, w, d.active, [2u32, 0, 0, 0, 0]);
     d.c.send_event(
         false,
         d.root,
@@ -986,7 +988,7 @@ fn serve(
                             match last_banner.clone() {
                                 Some(n) => {
                                     if let Some(w) = app_window(&d, &n) {
-                                        bring_up(&d, w, e.time)?;
+                                        bring_up(&d, w)?;
                                         tray.read(&n, now);
                                     } else {
                                         open = Some(Mode::Notices);
@@ -1014,7 +1016,7 @@ fn serve(
                                     Some(BannerHit::Next) => tray.skip(now),
                                     Some(BannerHit::Open | BannerHit::Banner) => {
                                         if let Some(w) = window {
-                                            bring_up(&d, w, e.time)?;
+                                            bring_up(&d, w)?;
                                             tray.read(&n, now);
                                         } else {
                                             open = Some(Mode::Notices);
@@ -1070,7 +1072,7 @@ fn serve(
                                         // Off to the app: it's read, and the
                                         // card folds.
                                         Some((n, w)) => {
-                                            bring_up(&d, w, e.time)?;
+                                            bring_up(&d, w)?;
                                             tray.read(n, now);
                                             open = None;
                                         }

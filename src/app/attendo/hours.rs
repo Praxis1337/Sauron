@@ -131,13 +131,15 @@ impl Hours {
         saved: &SavedDays,
         follow: bool,
     ) -> Self {
-        // Following Attendo, the week starts on the weekday its period
-        // starts, so a Tuesday period ends on Monday, not begins there.
+        // Following Attendo, the week ends on the weekday its period ends,
+        // so a Tuesday period ends on Monday, not begins there. A period
+        // stretched past 7 days by uncounted days still ends on the last
+        // bar: anchoring on its first day would put its last day mid-week.
         let period = report
             .filter(|r| follow && r.start <= today)
             .map(|r| (r.start, r.end));
-        let start = period.map_or(start % 7, |(first, _)| {
-            first.weekday().num_days_from_monday() as u8
+        let start = period.map_or(start % 7, |(_, last)| {
+            (last.weekday().num_days_from_monday() as u8 + 1) % 7
         });
         let mut days: [u64; 31] = std::array::from_fn(|i| snap.timelines[i].active_secs);
         days[0] = snap.today_secs.max(snap.trailing_7_days[0].0);
@@ -799,12 +801,20 @@ mod tests {
         let long = report_with("2026-12-03", "2026-12-14", 0, 0, [0; 7], "2026-12-14");
         snap.timelines[10].active_secs = 1800;
         let hours = Hours::resolve_log(&snap, today, 0, Some(&long), &none, true);
-        assert_eq!(hours.week_start, 3, "Thursday");
+        // Its last day is still the last bar, not the middle of the week.
+        assert_eq!(hours.week_start, 1, "Tuesday");
         assert!(hours.extended_period());
-        assert_eq!(hours.slot_dates[0], "2026-12-10".parse().unwrap());
-        // Dec 4 and Dec 8 fall before the bars but inside the period.
-        assert_eq!(hours.period_prior_secs, 1800 + 7200);
+        assert_eq!(hours.week.slots[6].status, DayStatus::Today);
+        assert_eq!(hours.slot_dates[0], "2026-12-08".parse().unwrap());
+        // Dec 4 falls before the bars but inside the period.
+        assert_eq!(hours.period_prior_secs, 1800);
         assert_eq!(hours.week.total_secs, 1800 + 7200 + 3600);
+        // A nine-day period (Sunday to Monday): its last day is not shown
+        // as the second day of the week.
+        let nine = report_with("2026-12-06", "2026-12-14", 0, 0, [0; 7], "2026-12-14");
+        let hours = Hours::resolve_log(&snap, today, 0, Some(&nine), &none, true);
+        assert_eq!(hours.week.slots[6].status, DayStatus::Today);
+        assert_eq!(hours.slot_dates[6], today);
     }
 
     #[test]
