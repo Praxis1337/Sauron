@@ -313,6 +313,10 @@ pub struct App {
 impl App {
     pub fn new((p, mut c, tab): (AppPaths, Config, Tab)) -> (Self, Task<Msg>) {
         crate::theme::set_accent(c.accent);
+        // GNOME's banners, if a session ended (a logout, a crash) while the
+        // island stood in for them: back before anything else, the clock on
+        // or not.
+        desktop_clock::restore_gnome_banners();
         // Every encrypted folder is listed, even one a crash or a reset
         // settings file left out, so it can be seen, opened and locked.
         let registered = vault::registered_folders(&p).unwrap_or_default();

@@ -38,11 +38,9 @@ impl Change {
             Self::Enable(v) => p.enabled = v,
             Self::Reset => {
                 p.position = ClockPrefs::default().position;
-                p.pinned = false;
                 p.docked = ClockPrefs::default().docked;
             }
-            Self::Position(x, y) if !p.pinned => p.position = (x.min(1000), y.min(1000)),
-            Self::Position(..) => {}
+            Self::Position(x, y) => p.position = (x.min(1000), y.min(1000)),
             Self::Reminder(v) => p.reminder = v,
             Self::Idle(v) => p.idle_mins = v.clamp(1, 60),
             Self::Motion(v) => p.motion = v,
@@ -221,8 +219,7 @@ impl Frame {
             .report
             .as_deref()
             .filter(|_| self.attendo.linked)
-            .map(|r| r.target)
-            .filter(|&t| t > 0)
+            .and_then(|r| r.target)
     }
 
     pub fn weekly_goal_secs(&self) -> u64 {
