@@ -10,7 +10,7 @@ pub const PANEL: (i32, i32) = (390, 476);
 /// The timer's window: wide enough for the island's alerts. The island
 /// itself is narrower and sits in its middle; the rest is see-through and
 /// takes no clicks.
-pub const PILL_W: i32 = 300;
+pub const PILL_W: i32 = 460;
 /// The island's least width when docked: enough to cover the desktop's own
 /// date and time under it.
 pub const ISLAND_ROOM: i32 = 184;
