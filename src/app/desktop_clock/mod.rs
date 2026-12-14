@@ -1,5 +1,6 @@
 //! Iced owns preferences and time. The X11 worker receives only the latest small
 //! display model. Dropping the link wakes poll and releases its entire connection.
+mod island;
 mod model;
 mod motion;
 mod paint;
@@ -87,12 +88,21 @@ impl App {
         }
     }
     pub(super) fn clock_anchor(&mut self) {
+        let hours = self.log_hours();
         self.desktop_clock.sample = Sample::new(
             &self.logtime.snap,
-            self.log_hours().week,
+            hours.week,
             Instant::now(),
             chrono::Local::now().timestamp(),
-        );
+        )
+        .map(|s| {
+            s.with_attendo(
+                hours.slot_dates,
+                hours.clock_slot_ago(),
+                hours.week_uncounted(),
+                hours.period_range,
+            )
+        });
     }
     pub(super) fn sync_clock(&self) {
         let Some(link) = &self.desktop_clock.link else {
@@ -168,7 +178,7 @@ impl App {
                     return show;
                 }
                 let tab = self.update(Msg::Tab(Tab::LogTime));
-                let selected = (1..=6).contains(&days).then_some(days);
+                let selected = (1..=30).contains(&days).then_some(days);
                 if self.logtime.selected_days_ago != selected {
                     return Task::batch([show, tab, self.update(Msg::LogTimeSelectDay(selected))]);
                 }
@@ -190,7 +200,7 @@ impl App {
                 s.project(
                     Instant::now(),
                     chrono::Local::now(),
-                    self.c.desktop_clock.weekly_goal_secs(),
+                    self.weekly_goal_secs(),
                 )
                 .is_some()
             })

@@ -2,14 +2,68 @@
 //! The watcher and its lock intervals always remain local to Sauron.
 use super::{App, Report};
 use chrono::{Datelike, NaiveDate};
-use sauron::logtime::{SegmentKind, Snapshot, WeekView};
+use sauron::logtime::{DayStatus, SegmentKind, Snapshot, WeekSlot, WeekView};
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::app) struct Hours {
     pub days: [u64; 31],
     pub imported: [bool; 31],
+    /// Past days Attendo explicitly marked `counted == Some(false)`.
+    pub uncounted: [bool; 31],
     pub month: u64,
     pub week: WeekView,
+    /// Calendar date represented by each slot in `week.slots`.
+    pub slot_dates: [NaiveDate; 7],
+    /// Days-ago (`0..=30`) for each past/today slot in `week.slots`, or `None`
+    /// for upcoming days (or dates older than 30 days).
+    pub slot_ago: [Option<u8>; 7],
+    /// Effective first weekday (`0` = Mon .. `6` = Sun) shown by `week`.
+    pub week_start: u8,
+    /// Active Attendo period range when following Attendo's period.
+    pub period_range: Option<(NaiveDate, NaiveDate)>,
+    /// Counted Attendo period seconds from earlier in the period before the
+    /// 7-day `week` window.
+    pub period_prior_secs: u64,
+}
+
+/// Attendo's counted total for days strictly before `today`.
+///
+/// Normally Attendo does not count `today` until the day closes, so
+/// `report.total` only covers past days. If Attendo already finalized `today`
+/// into `report.total`, subtract `today`'s reported seconds once so adding
+/// local `days[0]` does not double-count it.
+fn prior_period_total(report: &Report, today: NaiveDate) -> u64 {
+    if report.as_of == today && report.counted > 0 {
+        let history_span = i64::from(report.as_of.day0().max(14));
+        if (today - report.start).num_days() <= history_span {
+            let past_counted = report
+                .history
+                .iter()
+                .filter(|d| report.start <= d.date && d.date < today && d.counted == Some(true))
+                .count();
+            if past_counted + 1 == report.counted {
+                if let Some(today_secs) = report
+                    .today
+                    .filter(|&t| !report.estimate && report.daily[report.counted - 1] == Some(t))
+                {
+                    return report.total.saturating_sub(today_secs);
+                }
+            }
+        }
+    }
+    report.total
+}
+
+fn calendar_slot_dates(today: NaiveDate, week: &WeekView) -> ([NaiveDate; 7], [Option<u8>; 7]) {
+    let today_idx = week
+        .slots
+        .iter()
+        .position(|s| s.status == DayStatus::Today)
+        .unwrap_or(0);
+    let slot_dates =
+        std::array::from_fn(|i| today + chrono::Duration::days(i as i64 - today_idx as i64));
+    let slot_ago = std::array::from_fn(|i| (i <= today_idx).then(|| (today_idx - i) as u8));
+    (slot_dates, slot_ago)
 }
 
 impl Hours {
@@ -18,8 +72,39 @@ impl Hours {
         Self::resolve_as(snap, today, start, report, true)
     }
 
-    /// `follow`: use Attendo's period and counted days for the week, not
-    /// the local week start and Sauron's own days.
+    /// Whether `week` represents an Attendo period spanning more than 7
+    /// calendar days.
+    pub fn extended_period(&self) -> bool {
+        self.period_range
+            .is_some_and(|(s, e)| (e - s).num_days() >= 7)
+    }
+
+    /// Whether uncounted/empty days were skipped between slots in `week`.
+    pub fn has_skipped_days(&self) -> bool {
+        (self.slot_dates[6] - self.slot_dates[0]).num_days() != 6
+    }
+
+    /// Map `self.uncounted` onto the 7 slots of `self.week`.
+    pub fn week_uncounted(&self) -> [bool; 7] {
+        std::array::from_fn(|i| {
+            self.slot_ago[i].is_some_and(|ago| self.uncounted[usize::from(ago)])
+        })
+    }
+
+    /// Clickable days-ago for desktop clock overview slots (matching
+    /// `Sample::days_ago` semantics).
+    pub fn clock_slot_ago(&self) -> [Option<u8>; 7] {
+        std::array::from_fn(|i| {
+            let slot = self.week.slots[i];
+            let ago = self.slot_ago[i]?;
+            (matches!(slot.status, DayStatus::Today | DayStatus::Counted)
+                || self.uncounted[usize::from(ago)])
+            .then_some(ago)
+        })
+    }
+
+    /// `follow`: use Attendo's period, total and counted days for the week
+    /// overview, omitting uncounted days from the 7 bars.
     fn resolve_as(
         snap: &Snapshot,
         today: NaiveDate,
@@ -27,22 +112,34 @@ impl Hours {
         report: Option<&Report>,
         follow: bool,
     ) -> Self {
+        let local_start = start % 7;
         let mut days = std::array::from_fn(|i| snap.timelines[i].active_secs);
         let mut week_days = snap.trailing_7_days;
         days[0] = snap.today_secs.max(week_days[0].0);
         let mut month = snap.month_secs;
         let mut imported = [false; 31];
+        let mut uncounted = [false; 31];
         let Some(report) = report.filter(|r| r.as_of <= today) else {
+            let week = snap.week_for(local_start);
+            let (slot_dates, slot_ago) = calendar_slot_dates(today, &week);
             return Self {
                 days,
                 imported,
+                uncounted,
                 month,
-                week: snap.week_for(start),
+                week,
+                slot_dates,
+                slot_ago,
+                week_start: local_start,
+                period_range: None,
+                period_prior_secs: 0,
             };
         };
 
         // A portal period may span more than one calendar week. Only dated
         // readings can be placed on the chart. Never distribute a period total.
+        // Only days Attendo explicitly marked `counted == Some(false)` are
+        // zeroed; unreported or unknown days keep local Log time.
         for day in &report.history {
             let ago = (today - day.date).num_days();
             if !(1..=30).contains(&ago) {
@@ -59,13 +156,15 @@ impl Hours {
             }
             days[i] = secs;
             imported[i] = true;
+            uncounted[i] = day.counted == Some(false);
             if let Some(slot) = week_days.get_mut(i) {
                 *slot = (secs, day.counted != Some(false));
             }
         }
 
-        // Only count local activity after the reading. Earlier local time may
-        // already be included in it. Keep the local total if the portal lags.
+        // For today, follow local tracking and never apply Attendo's estimate.
+        // Only apply a confirmed (non-estimated) same-day reading when it
+        // exceeds local time, counting only local activity after the reading.
         if let Some(recorded) = report
             .today
             .filter(|_| report.as_of == today && !report.estimate)
@@ -84,39 +183,154 @@ impl Hours {
             }
         }
         week_days[0].0 = days[0];
-        // Linked to Attendo, the week is Attendo's: its period's start day,
-        // and only the days it counted. A day it didn't count (or hasn't
-        // reported) shows nothing, whatever Sauron saw locally.
-        let current = report.start <= today && today <= report.end
-            || report.as_of >= today.pred_opt().unwrap_or(today);
-        let local_start = start;
-        let start = if report.start <= today && today <= report.end {
-            report.start.weekday().num_days_from_monday() as u8
-        } else {
-            start
-        };
-        let start = if follow { start } else { local_start };
-        if current && follow {
-            for (i, slot) in week_days.iter_mut().enumerate().skip(1) {
-                let Some(date) = today.checked_sub_days(chrono::Days::new(i as u64)) else {
-                    continue;
-                };
-                *slot = match report.day(date) {
-                    Some(day) if day.counted == Some(true) => (day.seconds.unwrap_or(0), true),
-                    _ => (0, false),
-                };
+
+        let in_period = report.start <= today && today <= report.end;
+        if follow && in_period {
+            // Build the 7-slot overview from counted/active days of the current
+            // Attendo period plus today and remaining slots, omitting uncounted
+            // days so every counted day fits even when the period spans >7 days.
+            struct PastEntry {
+                date: NaiveDate,
+                ago: Option<u8>,
+                secs: u64,
+                counted_by_attendo: bool,
             }
+            let span = (today - report.start).num_days().clamp(0, 62);
+            let mut cursor = today - chrono::Duration::days(span);
+            let mut past = Vec::new();
+            while cursor < today {
+                let ago_i64 = (today - cursor).num_days();
+                let ago = u8::try_from(ago_i64).ok().filter(|&a| a <= 30);
+                let local_secs = ago.map_or(0, |a| days[usize::from(a)]);
+                match report.day(cursor) {
+                    Some(day) if day.counted == Some(false) => {}
+                    Some(day) if day.counted == Some(true) => {
+                        let secs = day.seconds.unwrap_or(local_secs);
+                        past.push(PastEntry {
+                            date: cursor,
+                            ago,
+                            secs,
+                            counted_by_attendo: day.seconds.is_some(),
+                        });
+                    }
+                    Some(day) => {
+                        // `counted == None`: keep if Attendo or local has hours.
+                        let secs = day.seconds.unwrap_or(local_secs);
+                        if secs > 0 {
+                            past.push(PastEntry {
+                                date: cursor,
+                                ago,
+                                secs,
+                                counted_by_attendo: false,
+                            });
+                        }
+                    }
+                    None => {
+                        // Unreported by Attendo: keep local Log time if logged.
+                        if local_secs > 0 {
+                            past.push(PastEntry {
+                                date: cursor,
+                                ago,
+                                secs: local_secs,
+                                counted_by_attendo: false,
+                            });
+                        }
+                    }
+                }
+                cursor += chrono::Duration::days(1);
+            }
+
+            let skip = past.len().saturating_sub(6);
+            let visible = &past[skip..];
+            let today_idx = visible.len();
+            let mut slots = [WeekSlot::default(); 7];
+            let mut slot_dates = [today; 7];
+            let mut slot_ago = [None; 7];
+            let mut visible_total = 0u64;
+            let mut visible_counted_secs = 0u64;
+            let mut visible_counted_days = 0usize;
+            let mut tracked_days = 0u64;
+
+            for (i, entry) in visible.iter().enumerate() {
+                slots[i] = WeekSlot {
+                    weekday: entry.date.weekday().num_days_from_monday() as u8,
+                    active_secs: entry.secs,
+                    status: DayStatus::Counted,
+                };
+                slot_dates[i] = entry.date;
+                slot_ago[i] = entry.ago;
+                visible_total += entry.secs;
+                tracked_days += 1;
+                if entry.counted_by_attendo {
+                    visible_counted_secs += entry.secs;
+                    visible_counted_days += 1;
+                }
+            }
+            slots[today_idx] = WeekSlot {
+                weekday: today.weekday().num_days_from_monday() as u8,
+                active_secs: days[0],
+                status: DayStatus::Today,
+            };
+            slot_dates[today_idx] = today;
+            slot_ago[today_idx] = Some(0);
+            visible_total += days[0];
+            if week_days[0].1 || days[0] > 0 {
+                tracked_days += 1;
+            }
+            for i in (today_idx + 1)..7 {
+                let date = today + chrono::Duration::days((i - today_idx) as i64);
+                slots[i] = WeekSlot {
+                    weekday: date.weekday().num_days_from_monday() as u8,
+                    active_secs: 0,
+                    status: DayStatus::Upcoming,
+                };
+                slot_dates[i] = date;
+                slot_ago[i] = None;
+            }
+
+            let prior_total = prior_period_total(report, today);
+            let period_prior_secs = prior_total.saturating_sub(visible_counted_secs);
+            let total_secs = visible_total.saturating_add(period_prior_secs);
+            let extra_days = report.counted.saturating_sub(visible_counted_days) as u64;
+            let week = WeekView {
+                slots,
+                total_secs,
+                avg_secs: total_secs / (tracked_days + extra_days).max(1),
+                has_untracked_past: false,
+            };
+            let week_start = slots[0].weekday;
+
+            return Self {
+                days,
+                imported,
+                uncounted,
+                month,
+                week,
+                slot_dates,
+                slot_ago,
+                week_start,
+                period_range: Some((report.start, report.end)),
+                period_prior_secs,
+            };
         }
+
         let week = WeekView::from_days(
             today.weekday().num_days_from_monday() as u8,
-            start,
+            local_start,
             week_days,
         );
+        let (slot_dates, slot_ago) = calendar_slot_dates(today, &week);
         Self {
             days,
             imported,
+            uncounted,
             month,
             week,
+            slot_dates,
+            slot_ago,
+            week_start: local_start,
+            period_range: None,
+            period_prior_secs: 0,
         }
     }
 }
@@ -133,6 +347,21 @@ impl App {
             self.c.desktop_clock.follow_attendo,
         )
     }
+
+    pub(in crate::app) fn attendo_goal_secs(&self) -> Option<u64> {
+        self.attendo
+            .view
+            .report
+            .as_deref()
+            .filter(|_| self.attendo.view.linked)
+            .map(|r| r.target)
+            .filter(|&t| t > 0)
+    }
+
+    pub(in crate::app) fn weekly_goal_secs(&self) -> u64 {
+        self.attendo_goal_secs()
+            .unwrap_or_else(|| self.c.desktop_clock.weekly_goal_secs())
+    }
 }
 
 #[cfg(test)]
@@ -140,14 +369,34 @@ mod tests {
     use super::*;
     use sauron::logtime::TimelineSegment;
 
-    fn report(rows: &str) -> Report {
+    fn report_with(
+        start: &str,
+        end: &str,
+        total: u64,
+        counted: usize,
+        daily: [u64; 7],
+        rows: &str,
+    ) -> Report {
         Report::parse(&format!(
-            "2026-12-09 2026-12-15 71100 108000 115200 13320 1 4 19800 21600 13500 16200 0 0 0\n{rows}"
-        )).unwrap()
+            "{start} {end} {total} 108000 115200 13320 1 {counted} {} {} {} {} {} {} {}\n{rows}",
+            daily[0], daily[1], daily[2], daily[3], daily[4], daily[5], daily[6]
+        ))
+        .unwrap()
+    }
+
+    fn report(rows: &str) -> Report {
+        report_with(
+            "2026-12-09",
+            "2026-12-15",
+            18000,
+            1,
+            [18000, 0, 0, 0, 0, 0, 0],
+            rows,
+        )
     }
 
     #[test]
-    fn dated_hours_replace_overlaps_and_skip_uncounted_days() {
+    fn dated_hours_omit_uncounted_days_from_overview_and_keep_local_unreported() {
         let mut snap = Snapshot {
             today_weekday: 6,
             month_secs: 3600,
@@ -158,39 +407,149 @@ mod tests {
             snap.trailing_7_days[i] = (1200, true);
         }
         let local = snap.clone();
-        let mut r = report("2026-12-13\n2026-12-12 18000 1 0 0 Lunch\n2026-12-11 7200 0 1 1 Dinner\n2026-12-10 -1 ? ? ? Lunch\n2026-12-09 3000 ? ? ? —");
+        let mut r = report(
+            "2026-12-13\n2026-12-12 18000 1 0 0 Lunch\n2026-12-11 7200 0 1 1 Dinner\n2026-12-10 -1 ? ? ? Lunch\n2026-12-09 3000 ? ? ? —",
+        );
         let hours = Hours::resolve(&snap, r.as_of, 0, Some(&r));
         assert_eq!(&hours.days[..5], &[0, 18000, 0, 1200, 3000]);
         assert_eq!(&hours.imported[..5], &[false, true, true, false, true]);
+        assert_eq!(&hours.uncounted[..5], &[false, false, true, false, false]);
         assert_eq!(hours.month, 22200);
-        // The week is Attendo's: its period starts Wednesday (whatever start
-        // was asked for), and only the days it counted show. Unknown days
-        // and local-only time don't.
-        assert_eq!(hours.week.total_secs, 18000);
-        assert_eq!(hours.week.slots[0].weekday, 2, "starts on Wednesday");
+        // The overview omits uncounted Dec 11 completely:
+        // slots are Dec 9 (Wed), Dec 10 (Thu), Dec 12 (Sat), Dec 13 (Today), Dec 14..16 (Upcoming).
+        assert_eq!(hours.week_start, 2, "starts on Wednesday Dec 9");
+        assert_eq!(hours.week.slots[0].weekday, 2);
+        assert_eq!(hours.week.slots[1].weekday, 3);
+        assert_eq!(hours.week.slots[2].weekday, 5, "skips uncounted Fri Dec 11");
+        assert_eq!(hours.week.slots[3].status, DayStatus::Today);
+        assert_eq!(
+            hours.slot_ago,
+            [Some(4), Some(3), Some(1), Some(0), None, None, None]
+        );
+        assert!(hours.has_skipped_days());
+        assert_eq!(hours.week_uncounted(), [false; 7]);
+        assert_eq!(hours.week.total_secs, 18000 + 1200 + 3000);
         assert_eq!(
             Hours::resolve(&snap, r.as_of, 5, Some(&r)).week.total_secs,
-            18000
+            18000 + 1200 + 3000
         );
+        // Marking Dec 11 as counted restores it into slot 2 with no gaps.
         r.history[1].counted = Some(true);
-        assert_eq!(
-            Hours::resolve(&snap, r.as_of, 0, Some(&r)).week.total_secs,
-            25200
-        );
+        r.total = 18000 + 7200;
+        r.counted = 2;
+        let updated = Hours::resolve(&snap, r.as_of, 0, Some(&r));
+        assert!(!updated.has_skipped_days());
+        assert_eq!(updated.week.slots[2].weekday, 4, "Fri Dec 11 is back");
+        assert_eq!(updated.week.total_secs, 18000 + 7200 + 1200 + 3000);
         assert_eq!(
             Hours::resolve(&snap, r.as_of, 0, None).week.total_secs,
             3600
         );
-        // Not following Attendo's week: the local week start, and dated
-        // Attendo hours with Sauron's own days in between.
-        let own = Hours::resolve_as(&snap, r.as_of, 0, Some(&r), false).week;
-        assert_eq!(own.slots[0].weekday, 0, "starts on Monday");
-        assert_eq!(own.total_secs, 18000 + 7200 + 1200 + 3000);
+        // Not following Attendo's week: local Monday-start calendar week.
+        let own = Hours::resolve_as(&snap, r.as_of, 0, Some(&r), false);
+        assert_eq!(own.week_start, 0, "starts on Monday");
+        assert_eq!(own.week.slots[0].weekday, 0, "starts on Monday");
+        assert_eq!(own.week.total_secs, 18000 + 7200 + 1200 + 3000);
         assert_eq!(snap, local);
     }
 
     #[test]
-    fn today_only_adds_active_time_after_confirmed_reading() {
+    fn extended_attendo_period_shows_all_counted_days_without_uncounted_clutter() {
+        let mut snap = Snapshot {
+            today_weekday: 1, // Tue Dec 8 (day 8 of a 10-day period Dec 1..Dec 10)
+            today_secs: 3600,
+            month_secs: 7200,
+            ..Default::default()
+        };
+        // Unreported yesterday (Dec 7) has 1h of local time.
+        snap.timelines[1].active_secs = 3600;
+        snap.trailing_7_days[1] = (3600, true);
+        // Period Dec 1..Dec 10:
+        // - Dec 1 (5h), Dec 2 (6h), Dec 4 (5h), Dec 5 (4h) counted = 20h
+        // - Dec 3 empty/unreported (0h) -> omitted
+        // - Dec 6 (2h) explicitly uncounted -> omitted
+        // - Dec 7 unreported -> keeps 1h local
+        // - Dec 8 (today) -> 1h local
+        let r = report_with(
+            "2026-12-01",
+            "2026-12-10",
+            20 * 3600,
+            4,
+            [5 * 3600, 6 * 3600, 5 * 3600, 4 * 3600, 0, 0, 0],
+            "2026-12-08\n2026-12-06 7200 0 0 1 —\n2026-12-05 14400 1 0 0 —\n2026-12-04 18000 1 0 0 —\n2026-12-02 21600 1 0 0 —\n2026-12-01 18000 1 0 0 —",
+        );
+        let hours = Hours::resolve(&snap, r.as_of, 0, Some(&r));
+        assert!(hours.extended_period());
+        assert!(hours.has_skipped_days());
+        // All 4 counted days + yesterday (local 1h) + today + 1 upcoming fit in the 7 slots!
+        assert_eq!(
+            hours.slot_ago,
+            [Some(7), Some(6), Some(4), Some(3), Some(1), Some(0), None]
+        );
+        assert_eq!(hours.week.slots[0].active_secs, 5 * 3600);
+        assert_eq!(hours.week.slots[1].active_secs, 6 * 3600);
+        assert_eq!(hours.week.slots[2].active_secs, 5 * 3600);
+        assert_eq!(hours.week.slots[3].active_secs, 4 * 3600);
+        assert_eq!(hours.week.slots[4].active_secs, 3600);
+        assert_eq!(hours.week.slots[5].status, DayStatus::Today);
+        assert_eq!(hours.week.slots[6].status, DayStatus::Upcoming);
+        // Every counted day is visible in the 7 slots, so period_prior_secs == 0.
+        assert_eq!(hours.period_prior_secs, 0);
+        assert_eq!(hours.week.total_secs, 22 * 3600);
+        // Uncounted Dec 6 is still preserved in month/day arrays for Month & History views.
+        assert!(hours.uncounted[2]);
+        assert_eq!(hours.days[2], 0);
+        // `today_need` spreads the remaining 9h (30h - 21h before today) over 2 remaining slots = 4h 30m.
+        assert_eq!(hours.week.today_need(30 * 3600, false), Some(270 * 60));
+    }
+
+    #[test]
+    fn seven_prior_counted_days_keep_earliest_hours_in_period_total() {
+        let snap = Snapshot {
+            today_weekday: 1,
+            today_secs: 1800,
+            month_secs: 1800,
+            ..Default::default()
+        };
+        let r = report_with(
+            "2026-12-01",
+            "2026-12-08",
+            7 * 3600,
+            7,
+            [3600; 7],
+            "2026-12-08\n2026-12-07 3600 1 0 0 —\n2026-12-06 3600 1 0 0 —\n2026-12-05 3600 1 0 0 —\n2026-12-04 3600 1 0 0 —\n2026-12-03 3600 1 0 0 —\n2026-12-02 3600 1 0 0 —\n2026-12-01 3600 1 0 0 —",
+        );
+        let hours = Hours::resolve(&snap, r.as_of, 0, Some(&r));
+        assert_eq!(hours.week.slots[6].status, DayStatus::Today);
+        assert_eq!(hours.period_prior_secs, 3600);
+        assert_eq!(hours.week.total_secs, 7 * 3600 + 1800);
+    }
+
+    #[test]
+    fn already_counted_today_is_not_double_counted_in_period_total() {
+        let snap = Snapshot {
+            today_weekday: 6,
+            today_secs: 3600,
+            month_secs: 3600,
+            ..Default::default()
+        };
+        let mut r = report_with(
+            "2026-12-09",
+            "2026-12-15",
+            21600, // 5h Dec 12 + 1h today already counted
+            2,
+            [18000, 3600, 0, 0, 0, 0, 0],
+            "2026-12-13\n2026-12-12 18000 1 0 0 —",
+        );
+        r.today = Some(3600);
+        r.estimate = false;
+        let hours = Hours::resolve(&snap, r.as_of, 0, Some(&r));
+        assert_eq!(hours.period_prior_secs, 0);
+        assert_eq!(hours.week.total_secs, 21600);
+    }
+
+    #[test]
+    fn today_follows_local_ignores_estimate_and_adds_active_time_after_confirmed_reading() {
         let snap = Snapshot {
             today_secs: 150,
             month_secs: 150,
@@ -213,14 +572,18 @@ mod tests {
             ],
             ..Default::default()
         };
-        let mut r = report("2026-12-13");
+        let mut r = report_with("2026-12-09", "2026-12-15", 0, 0, [0; 7], "2026-12-13");
         r.today_at = 100;
         r.today = Some(200);
         let total = |r: &Report, date| Hours::resolve(&snap, date, 0, Some(r));
+        // Estimated today reading is never applied; local time is kept.
         assert_eq!(total(&r, r.as_of).days[0], 150);
+        assert!(!total(&r, r.as_of).imported[0]);
+        // Confirmed (non-estimated) reading uses max(local, confirmed + local since).
         r.estimate = false;
         let hours = total(&r, r.as_of);
         assert_eq!(hours.days[0], 250);
+        assert!(hours.imported[0]);
         assert_eq!(hours.month, 250);
         assert_eq!(hours.week.total_secs, 250);
         assert_eq!(total(&r, r.as_of.succ_opt().unwrap()).days[0], 150);

@@ -105,7 +105,7 @@ impl App {
         let snap = &self.logtime.snap;
         let hours = self.log_hours();
         let week = hours.week;
-        let goal = self.c.desktop_clock.weekly_goal_secs().max(1);
+        let goal = self.weekly_goal_secs().max(1);
         let fraction = (week.total_secs as f32 / goal as f32).min(1.);
         let small = self.window_size.height < 665.;
         let narrow = self.content_width() < 615.;
@@ -194,7 +194,15 @@ impl App {
         let weekly = button(
             row![
                 column![
-                    strong("THIS WEEK", 11, k.accent),
+                    strong(
+                        if hours.extended_period() {
+                            "THIS PERIOD"
+                        } else {
+                            "THIS WEEK"
+                        },
+                        11,
+                        k.accent,
+                    ),
                     value(k, week.total_secs, size),
                     label(week.goal_detail(goal), 12, k.secondary)
                 ]
@@ -245,9 +253,15 @@ impl App {
         let today = state.calendar_date();
         let month = state.range == LogRange::Month;
         let previous = state.range == LogRange::Previous;
-        let back = offset(today, self.c.week_start) + if previous { 7 } else { 0 };
-        let first = today - Duration::days(back.into());
-        let last = first + Duration::days(6);
+        let week_start = hours.week_start;
+        let back = offset(today, week_start) + if previous { 7 } else { 0 };
+        let (first, last) = match hours.period_range.filter(|_| !month && !previous) {
+            Some(range) => range,
+            None => {
+                let first = today - Duration::days(back.into());
+                (first, first + Duration::days(6))
+            }
+        };
         let title = if month {
             today.format("%B").to_string()
         } else {
@@ -281,6 +295,13 @@ impl App {
                 );
             }
         }
+        if !month && !previous && hours.period_prior_secs > 0 {
+            header = header.push(label(
+                format!("+{} earlier", format_hm(hours.period_prior_secs, true)),
+                11,
+                k.tertiary,
+            ));
+        }
         let controls = chart_segments(
             k,
             vec![
@@ -293,8 +314,10 @@ impl App {
         let height = (self.window_size.height - 440.).clamp(108., 196.);
         let chart = if month {
             self.month_calendar(k, today, height, hours)
+        } else if previous {
+            self.log_previous_week_bars(k, week_start, back, height, hours)
         } else {
-            self.log_week_bars(k, back, height, hours)
+            self.log_week_bars(k, height, hours)
         };
         glass::panel(
             k,
@@ -312,7 +335,118 @@ impl App {
         )
     }
 
-    fn log_week_bars(&self, k: Colors, back: u32, height: f32, hours: &Hours) -> El<'_> {
+    fn log_week_bars(&self, k: Colors, height: f32, hours: &Hours) -> El<'_> {
+        let state = &self.logtime;
+        let show_dates = hours.has_skipped_days();
+        let max = hours
+            .week
+            .slots
+            .iter()
+            .map(|s| s.active_secs)
+            .max()
+            .unwrap_or(0)
+            .max(3600);
+        let t = since(state.week_changed_at, 0.63).min(since(self.tab_changed, 0.78));
+        let width = if self.content_width() < 620. {
+            31.
+        } else {
+            47.
+        };
+        let mut bars = Row::new().spacing(4);
+        for (i, slot) in hours.week.slots.into_iter().enumerate() {
+            let ago = hours.slot_ago[i].map(usize::from);
+            let active = slot.status == sauron::logtime::DayStatus::Today;
+            let upcoming = slot.status == sauron::logtime::DayStatus::Upcoming;
+            let hovered = state.hover_bar == Some(i);
+            let uncounted = ago.is_some_and(|a| hours.uncounted[a]);
+            let recorded = !upcoming
+                && !uncounted
+                && (slot.active_secs > 0
+                    || ago.is_some_and(|a| {
+                        hours.imported[a] || state.snap.timelines[a].gross_secs > 0
+                    }));
+            let seconds = slot.active_secs;
+            let tone = if active {
+                k.accent
+            } else if hovered {
+                k.secondary
+            } else if recorded {
+                k.tertiary
+            } else {
+                k.card_edge
+            };
+            let progress = ease_out((t - i as f32 * 0.047) / 0.71);
+            let bar_h = if upcoming || uncounted {
+                0.
+            } else {
+                (seconds as f32 / max as f32 * (height - 54.) * progress).max(3.)
+            };
+            let amount = if active || (hovered && recorded) {
+                format_day_bar_dur(seconds)
+            } else if hovered && uncounted {
+                if width < 35. {
+                    "Uncounted".into()
+                } else {
+                    "Not counted".into()
+                }
+            } else if hovered && !upcoming {
+                "—".into()
+            } else {
+                String::new()
+            };
+            let shape = container(Space::new().width(width).height(bar_h)).style(fill(tone, 6.));
+            let day_name = WEEKDAY_NAMES[(slot.weekday % 7) as usize];
+            let name = if show_dates {
+                format!("{day_name} {}", hours.slot_dates[i].day())
+            } else {
+                day_name.to_owned()
+            };
+            let label_color = if active {
+                k.accent
+            } else if !upcoming {
+                k.secondary
+            } else {
+                k.tertiary
+            };
+            let slot_col = column![
+                Space::new().height(Length::Fill),
+                strong(
+                    amount,
+                    if width < 35. { 10 } else { 12 },
+                    if active { k.accent } else { k.text }
+                ),
+                container(shape).padding([4, 0]),
+                label(
+                    name,
+                    if show_dates && width < 35. { 10 } else { 12 },
+                    label_color
+                )
+            ]
+            .align_x(Alignment::Center)
+            .width(Length::Fill)
+            .height(height);
+            let hit = button(slot_col)
+                .padding(0)
+                .width(Length::Fill)
+                .style(button_paint(k, Btn::Plain))
+                .on_press_maybe(ago.map(|a| Msg::LogTimeSelectDay(Some(a as u8))));
+            bars = bars.push(
+                mouse_area(hit)
+                    .on_enter(Msg::LogTimeHoverBar(Some(i)))
+                    .on_exit(Msg::LogTimeHoverBar(None)),
+            );
+        }
+        bars.width(Length::Fill).into()
+    }
+
+    fn log_previous_week_bars(
+        &self,
+        k: Colors,
+        week_start: u8,
+        back: u32,
+        height: f32,
+        hours: &Hours,
+    ) -> El<'_> {
         let state = &self.logtime;
         let slots: [Option<usize>; 7] = std::array::from_fn(|i| (back as usize).checked_sub(i));
         let max = slots
@@ -332,8 +466,10 @@ impl App {
         for (i, ago) in slots.into_iter().enumerate() {
             let active = ago == Some(0);
             let hovered = state.hover_bar == Some(i);
-            let recorded =
-                ago.is_some_and(|a| hours.imported[a] || state.snap.timelines[a].gross_secs > 0);
+            let uncounted = ago.is_some_and(|a| hours.uncounted[a]);
+            let recorded = ago.is_some_and(|a| {
+                !uncounted && (hours.imported[a] || state.snap.timelines[a].gross_secs > 0)
+            });
             let seconds = ago.map_or(0, |a| hours.days[a]);
             let tone = if active {
                 k.accent
@@ -345,20 +481,26 @@ impl App {
                 k.card_edge
             };
             let progress = ease_out((t - i as f32 * 0.047) / 0.71);
-            let bar_h = if ago.is_none() {
+            let bar_h = if ago.is_none() || uncounted {
                 0.
             } else {
                 (seconds as f32 / max as f32 * (height - 54.) * progress).max(3.)
             };
             let amount = if active || (hovered && recorded) {
                 format_day_bar_dur(seconds)
+            } else if hovered && uncounted {
+                if width < 35. {
+                    "Uncounted".into()
+                } else {
+                    "Not counted".into()
+                }
             } else if hovered && ago.is_some() {
                 "—".into()
             } else {
                 String::new()
             };
             let shape = container(Space::new().width(width).height(bar_h)).style(fill(tone, 6.));
-            let name = WEEKDAY_NAMES[(self.c.week_start as usize + i) % 7];
+            let name = WEEKDAY_NAMES[(week_start as usize + i) % 7];
             let label_color = if active {
                 k.accent
             } else if ago.is_some() {
@@ -486,6 +628,12 @@ impl App {
             (Some(_), Status::Offline | Status::Saved) => (k.tertiary, "Showing saved hours"),
             (Some(_), Status::Ready) => (k.success, "Synced · View history"),
             (None, Status::Off) if !view.linked => (k.tertiary, "Connect Attendo"),
+            (_, Status::Blocked) => (k.warning, "Redirect blocked"),
+            (_, Status::Unavailable) => (k.warning, "Helper unavailable"),
+            (_, Status::Format) => (k.warning, "Profile format error"),
+            (_, Status::Renderer) => (k.warning, "Web process stopped"),
+            (_, Status::Tls) => (k.warning, "Certificate error"),
+            (_, Status::Timeout) => (k.warning, "Timed out"),
             _ => (k.warning, "Check connection"),
         };
         button(
@@ -522,8 +670,17 @@ impl App {
             )
             .padding([5, 11])
         };
-        column![
-            heading(k, "Desktop clock"),
+        let goal_row: El<'_> = if let Some(target) = self.attendo_goal_secs() {
+            row![
+                label("Weekly goal", 13, k.text),
+                fill_w(),
+                strong(format_hm(target, true), 13, k.text),
+                label("· Attendo", 12, k.secondary),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(6)
+            .into()
+        } else {
             row![
                 label("Weekly goal", 13, k.text),
                 fill_w(),
@@ -532,7 +689,12 @@ impl App {
                 step("+", 30)
             ]
             .align_y(Alignment::Center)
-            .spacing(10),
+            .spacing(10)
+            .into()
+        };
+        column![
+            heading(k, "Desktop clock"),
+            goal_row,
             row![
                 label("Show desktop clock", 13, k.text),
                 fill_w(),
@@ -599,7 +761,7 @@ impl App {
         let last = today
             - Duration::days(
                 1 + if previous {
-                    i64::from(offset(today, self.c.week_start))
+                    i64::from(offset(today, self.log_hours().week_start))
                 } else {
                     0
                 },
