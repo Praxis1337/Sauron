@@ -609,59 +609,17 @@ fn panel_at(w: i32, h: i32, x: i32, y: i32, ph: i32) -> (i32, i32) {
     };
     (left, top)
 }
-/// A small, softly blurred picture of the screen at this spot, taken just
-/// before a card or the panel opens over it: the frosted glass behind them.
-/// None when the screen can't be read (it comes back blank).
-fn capture(d: &Desktop, x: i32, y: i32, w: i32, h: i32) -> Option<tiny_skia::Pixmap> {
-    let (x, y) = (x.max(0), y.max(0));
-    let (w, h) = (w.min(d.w - x), h.min(d.h - y));
-    if w < 12 || h < 12 {
-        return None;
-    }
-    let shot =
-        d.c.get_image(
-            ImageFormat::Z_PIXMAP,
-            d.root,
-            (x + d.x) as i16,
-            (y + d.y) as i16,
-            w as u16,
-            h as u16,
-            !0,
-        )
-        .ok()?
-        .reply()
-        .ok()?;
-    let pixels = (w * h) as usize;
-    if !matches!(shot.depth, 24 | 32) || shot.data.len() < pixels * 4 {
-        return None;
-    }
-    let mut rgba = Vec::with_capacity(pixels * 4);
-    for px in shot.data.as_chunks::<4>().0.iter().take(pixels) {
-        rgba.extend([px[2], px[1], px[0], 255]);
-    }
-    let full = image::RgbaImage::from_raw(w as u32, h as u32, rgba)?;
-    let small = image::imageops::resize(
-        &full,
-        (w / 6).max(2) as u32,
-        (h / 6).max(2) as u32,
-        image::imageops::FilterType::Triangle,
-    );
-    let mut soft = image::imageops::blur(&small, 3.);
-    // Like frosted glass, colours behind it come through a little richer.
-    for p in soft.pixels_mut() {
-        let [r, g, b, _] = p.0.map(f32::from);
-        let grey = 0.299 * r + 0.587 * g + 0.114 * b;
-        for (c, v) in p.0.iter_mut().zip([r, g, b]) {
-            *c = (grey + (v - grey) * 1.5).clamp(0., 255.) as u8;
-        }
-    }
-    let first = *soft.get_pixel(0, 0);
-    if soft.pixels().all(|p| *p == first) {
-        return None;
-    }
-    let mut out = tiny_skia::Pixmap::new(soft.width(), soft.height())?;
-    out.data_mut().copy_from_slice(soft.as_raw());
-    Some(out)
+/// The screen at `(x, y)`, `w × h` without the windows in `skip`, frosted.
+fn glass(
+    behind: &mut Option<super::behind::Behind>,
+    d: &Desktop,
+    skip: &[Window],
+    (x, y, w, h): (i32, i32, i32, i32),
+) -> Option<tiny_skia::Pixmap> {
+    let area = (x + d.x, y + d.y, w, h);
+    behind
+        .as_mut()?
+        .frost(&d.c, d.root, skip, area, d.y + d.top, (d.x, d.y))
 }
 
 fn edge(d: &Desktop, s: &mut Surface, index: usize, time: f32, motion: bool) -> Result<()> {
@@ -709,9 +667,21 @@ pub fn run(
     let mut fonts = paint::Fonts::new();
     // What's playing, for the bubble beside the island.
     let media = super::media::Media::start();
+    // Every app's notifications: their banner, and the bubble that keeps
+    // them. Kept across rebuilds of the windows.
+    let notices = super::notify::Notices::start();
+    let mut tray = super::notify::Tray::default();
     loop {
         let d = Desktop::open()?;
-        if !serve(d, wake, updates, &mut fonts, &media, &mut send)? {
+        if !serve(
+            d,
+            wake,
+            updates,
+            &mut fonts,
+            &media,
+            (&notices, &mut tray),
+            &mut send,
+        )? {
             return Ok(());
         }
         // Rebuild against the new monitor layout, keeping relative preferences.
@@ -725,6 +695,7 @@ fn serve(
     updates: &mut watch::Receiver<Frame>,
     fonts: &mut paint::Fonts,
     media: &super::media::Media,
+    (notices, tray): (&super::notify::Notices, &mut super::notify::Tray),
     send: &mut impl FnMut(Output) -> bool,
 ) -> Result<bool> {
     let mut pill = Surface::new(&d, "Sauron desktop clock", PILL_W, 38, true)?;
@@ -740,6 +711,17 @@ fn serve(
     let mut media_version = 0;
     let mut last_playing: Option<std::sync::Arc<super::media::Playing>> = None;
     let mut bubble_x: Option<(i32, i32)> = None;
+    // The notifications' bubble, where it takes clicks; what the pointer is
+    // over on their list; the banner last shown (it fades out after it's
+    // gone), and the bubble's last count (it tucks away showing it).
+    let mut badge_x: Option<(i32, i32)> = None;
+    let mut note_hover: Option<paint::NoteHit> = None;
+    let mut last_banner: Option<std::sync::Arc<super::notify::Notice>> = None;
+    let mut last_badge = paint::Badge {
+        count: 0,
+        unseen: false,
+    };
+    let mut tray_version = tray.version;
     // The calendar card: the month shown and the day picked.
     let mut cal = paint::Calendar::today(chrono::Local::now().date_naive());
     let mut capsule_shape = Shape {
@@ -754,6 +736,13 @@ fn serve(
     let mut grown = Surface::new(&d, "Sauron Log time island", ew, eh, true)?;
     let mut island = super::island::Island::new(Instant::now());
     let mut grown_frost: Option<tiny_skia::Pixmap> = None;
+    // What's behind the cards, rebuilt from the windows so their glass
+    // follows it while they're open.
+    let mut behind = super::behind::Behind::new(&d.c, (d.x, d.y, d.w, d.h));
+    // Something behind an open card changed; when its glass was last read
+    // regardless (a window may have moved over it).
+    let mut glass_dirty = false;
+    let mut next_glass = Instant::now();
     let mut grown_input: Option<(i32, i32, i32, i32, i32)> = None;
     // Where the capsule is on screen: the panel grows out of it.
     let mut capsule_rect = (0, 0, 0, 0);
@@ -881,6 +870,7 @@ fn serve(
                     return Ok(true)
                 }
                 Event::RandrNotify(_) => return Ok(true),
+                Event::DamageNotify(_) => glass_dirty = true,
                 Event::PropertyNotify(e) if e.atom == d.area => return Ok(true),
                 Event::PropertyNotify(e) if e.atom == d.active => next_tick = now,
                 Event::FocusOut(e) if e.event == panel.id && e.mode == NotifyMode::NORMAL => {
@@ -929,7 +919,26 @@ fn serve(
                         // The grown island is the island. On the media card a
                         // click works its buttons; on the week's card it opens
                         // the full panel; on an alert it opens the card.
-                        if e.detail == 1 && island.mode == Mode::Media {
+                        if island.mode == Mode::Notices && matches!(e.detail, 4 | 5) {
+                            // The wheel scrolls the notifications.
+                            tray.scroll_by(if e.detail == 4 { -1 } else { 1 });
+                        } else if e.detail == 1 && island.mode == Mode::Notice {
+                            // A banner opens the list.
+                            open = Some(Mode::Notices);
+                        } else if e.detail == 1 && island.mode == Mode::Notices {
+                            match paint::notes_hit(
+                                capsule_shape,
+                                tray.list.len(),
+                                tray.scroll,
+                                f32::from(e.event_x),
+                                f32::from(e.event_y),
+                            ) {
+                                Some(paint::NoteHit::Clear) => tray.clear(),
+                                Some(paint::NoteHit::Dnd) => tray.toggle_dnd(),
+                                Some(paint::NoteHit::Dismiss(i)) => tray.dismiss(i),
+                                _ => {}
+                            }
+                        } else if e.detail == 1 && island.mode == Mode::Media {
                             let hit = paint::media_hit(
                                 capsule_shape,
                                 f32::from(e.event_x),
@@ -1011,7 +1020,14 @@ fn serve(
                             } else {
                                 let x = i32::from(e.event_x);
                                 let on_bubble = bubble_x.is_some_and(|(a, b)| (a..b).contains(&x));
-                                let want = if on_bubble { Mode::Media } else { Mode::Card };
+                                let on_badge = badge_x.is_some_and(|(a, b)| (a..b).contains(&x));
+                                let want = if on_badge {
+                                    Mode::Notices
+                                } else if on_bubble {
+                                    Mode::Media
+                                } else {
+                                    Mode::Card
+                                };
                                 open = Some(want);
                             }
                         } else if !m.frame.prefs.pinned {
@@ -1146,6 +1162,21 @@ fn serve(
                     dirty = true;
                 }
             }
+            // The row (and its ×) or button under the pointer on the list.
+            if island.mode == Mode::Notices {
+                let (gx, gy) = grown.at;
+                let hover = paint::notes_hit(
+                    capsule_shape,
+                    tray.list.len(),
+                    tray.scroll,
+                    (px - gx) as f32,
+                    (py - gy) as f32,
+                );
+                if hover != note_hover {
+                    note_hover = hover;
+                    dirty = true;
+                }
+            }
             let down = u16::from(p.mask) & u16::from(buttons) != 0 && !over;
             // The pointer leaving it, or a click anywhere else, folds it back.
             if !over || down && !down_outside_card {
@@ -1171,6 +1202,31 @@ fn serve(
         } else if island.bubble(now, motion) <= 0. && !island.grown(now, motion) {
             last_playing = None;
         }
+        // New notifications: a banner when the island can show one, else
+        // only the count. The pointer over a banner keeps it.
+        let quiet = data.is_none() || m.show || open.is_some();
+        for n in notices.take() {
+            tray.add(n, now, quiet);
+        }
+        let held = island.mode == Mode::Notice && grown.visible && {
+            let p = d.c.query_pointer(d.root)?.reply()?;
+            let (px, py) = (i32::from(p.root_x) - d.x, i32::from(p.root_y) - d.y);
+            let (x, y, w, h) = grown_rect;
+            (x..x + w).contains(&px) && (y..y + h).contains(&py)
+        };
+        let banner = if quiet { None } else { tray.banner(now, held) };
+        let new_banner = match (&banner, &last_banner) {
+            (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b),
+            (a, _) => a.is_some(),
+        };
+        if banner.is_some() {
+            last_banner.clone_from(&banner);
+        }
+        island.set_badge(!tray.list.is_empty(), now);
+        if tray.version != tray_version {
+            tray_version = tray.version;
+            dirty = true;
+        }
         let animate = m.animate(now) || island.moving(now, motion);
         // The liquid's surface moves gently while time counts, and the
         // bubble's bars dance while something plays.
@@ -1179,10 +1235,19 @@ fn serve(
             let dancing = playing.as_ref().is_some_and(|p| p.playing);
             next_wave = now + Duration::from_millis(if dancing { 50 } else { 125 });
         }
-        // An open card's bar drifts and its bars dance.
-        let flow = motion && island.mode.is_card() && now >= next_flow;
+        // An open card's glass follows what changes behind it, at most 20
+        // times a second and not while it springs (reading it takes a few
+        // milliseconds); the media card's bars dance.
+        let card_open = grown.visible && island.mode.is_card() && now >= next_flow;
+        let refresh_glass =
+            card_open && !island.moving(now, motion) && (glass_dirty || now >= next_glass);
+        let flow = refresh_glass || card_open && motion && island.mode == Mode::Media;
         if flow {
             next_flow = now + Duration::from_millis(50);
+        }
+        if refresh_glass {
+            glass_dirty = false;
+            next_glass = now + Duration::from_secs(1);
         }
         if now >= next_clock_look {
             gnome_clock = GnomeClock::read();
@@ -1215,7 +1280,8 @@ fn serve(
                 let look = paint::look(&m, fonts, &t, &mut island, ph != 38, clock, now);
                 // The capsule's shape first; it's drawn once the island knows
                 // what it's growing into.
-                let (_, capsule) = paint::pill(&m, fonts, &look, ph, &mut island, None, false, now);
+                let (_, capsule, _) =
+                    paint::pill(&m, fonts, &look, ph, &mut island, None, None, false, now);
                 capsule_shape = capsule;
                 // The island grows into an alert when one is due, and folds
                 // back after; the panel opening takes its place.
@@ -1228,22 +1294,29 @@ fn serve(
                     Mode::Alert(a)
                 } else if let Some(o) = open {
                     o
+                } else if banner.is_some() {
+                    Mode::Notice
                 } else {
                     Mode::Compact
                 };
                 let (gx, gy) = (x + PILL_W / 2 - ew / 2, y.min(d.h - eh));
-                let mut hid_grown = false;
                 if m.show && grown.visible {
                     // The panel takes over at once.
                     island.set_mode(Mode::Compact, capsule, now);
                     island.settle();
                     grown.hide(&d)?;
                     grown_frost = None;
-                    hid_grown = true;
+                    if let Some(b) = behind.as_mut() {
+                        b.stop(&d.c);
+                    }
                 } else if target != island.mode {
                     if target == Mode::Card {
                         // The calendar opens on today.
                         cal = paint::Calendar::today(wall.date_naive());
+                    }
+                    if target == Mode::Notices {
+                        // Opening the list sees them all.
+                        tray.seen();
                     }
                     let from = if grown.visible {
                         grown_shape
@@ -1253,10 +1326,15 @@ fn serve(
                         capsule
                     };
                     if !grown.visible {
-                        // The screen behind it, frosted, before it covers it.
-                        grown_frost = capture(&d, gx, gy, ew, eh);
+                        // The screen behind it, frosted.
+                        let skip = [pill.id, grown.id, panel.id];
+                        grown_frost = glass(&mut behind, &d, &skip, (gx, gy, ew, eh));
+                        next_glass = now + Duration::from_secs(1);
                     }
                     island.set_mode(target, from, now);
+                } else if target == Mode::Notice && new_banner && grown.visible {
+                    // The next banner takes this one's place.
+                    island.renew(grown_shape, now);
                 }
                 // While the island is grown, the grown window draws it: the
                 // capsule underneath stays empty, so it never shows through
@@ -1272,8 +1350,28 @@ fn serve(
                     || island.mode == Mode::Media
                     || island.mode == Mode::Compact && island.was == Mode::Media;
                 let bubble = shown_media.as_deref().filter(|_| !grown_now);
-                let (img, _) =
-                    paint::pill(&m, fonts, &look, ph, &mut island, bubble, keep_capsule, now);
+                if !tray.list.is_empty() {
+                    last_badge = paint::Badge {
+                        count: if tray.unseen > 0 {
+                            tray.unseen
+                        } else {
+                            tray.list.len()
+                        },
+                        unseen: tray.unseen > 0,
+                    };
+                }
+                let badge = (!grown_now).then_some(last_badge);
+                let (img, _, badge_place) = paint::pill(
+                    &m,
+                    fonts,
+                    &look,
+                    ph,
+                    &mut island,
+                    bubble,
+                    badge,
+                    keep_capsule,
+                    now,
+                );
                 pill.show(&d, x, y, img)?;
                 if resized && ph != 38 && pill.attach_dock_input(&d).is_err() {
                     // Preserve the preference, but never leave an unclickable timer.
@@ -1296,12 +1394,26 @@ fn serve(
                     shapes.push((bl, 0, bw, ph, ph / 2));
                     bubble_x = Some((bl - 3, bl + bw + 3));
                 }
+                // And on the notifications' bubble.
+                badge_x = None;
+                if let Some(b) = badge_place.filter(|_| island.badge(now, motion) > 0.5) {
+                    let bw = b.w.round() as i32;
+                    let bl =
+                        ((PILL_W as f32 / 2. + b.x - b.w / 2.).round() as i32).min(PILL_W - bw - 1);
+                    shapes.push((bl, 0, bw, ph, ph / 2));
+                    badge_x = Some((bl - 3, bl + bw + 3));
+                }
                 if resized || input_at.as_ref() != Some(&shapes) {
                     pill.set_input(&d, &shapes)?;
                     input_at = Some(shapes);
                 }
                 // Docked, the bar's whole height above and below it counts.
-                let right = bubble_x.map_or(left + iw, |(_, b)| b);
+                let right = [bubble_x, badge_x]
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, b)| b)
+                    .max()
+                    .unwrap_or(left + iw);
                 capsule_rect = if ph == 38 {
                     (x + left, y, right - left, ph)
                 } else {
@@ -1310,6 +1422,12 @@ fn serve(
 
                 if island.grown(now, motion) && !m.show {
                     if grown_due || !grown.visible {
+                        if refresh_glass {
+                            let skip = [pill.id, grown.id, panel.id];
+                            if let Some(f) = glass(&mut behind, &d, &skip, (gx, gy, ew, eh)) {
+                                grown_frost = Some(f);
+                            }
+                        }
                         let (img, (rx, ry, rw, rh, rr)) = paint::grown(
                             &m,
                             fonts,
@@ -1318,6 +1436,15 @@ fn serve(
                             &sample,
                             &island,
                             shown_media.as_deref(),
+                            &paint::Notes {
+                                banner: banner.as_deref().or(last_banner.as_deref()),
+                                waiting: tray.waiting(),
+                                list: &tray.list,
+                                scroll: tray.scroll,
+                                dnd: tray.dnd,
+                                hover: note_hover,
+                                wall: std::time::SystemTime::now(),
+                            },
                             cal,
                             wall.naive_local(),
                             grown_frost.as_ref(),
@@ -1347,6 +1474,9 @@ fn serve(
                 } else if grown.visible {
                     grown.hide(&d)?;
                     grown_frost = None;
+                    if let Some(b) = behind.as_mut() {
+                        b.stop(&d.c);
+                    }
                 }
                 if m.show && panel_due {
                     // Under the capsule, centred on it.
@@ -1359,14 +1489,13 @@ fn serve(
                     };
                     let opening = !panel.visible;
                     if opening {
-                        // The screen behind it, frosted, before it covers it.
-                        // If the island was grown over it, let the desktop
-                        // redraw without it first.
-                        if hid_grown {
-                            d.c.sync()?;
-                            std::thread::sleep(Duration::from_millis(40));
+                        // The screen behind it, frosted.
+                        // Only once: the panel's glass doesn't follow.
+                        let skip = [pill.id, grown.id, panel.id];
+                        panel_frost = glass(&mut behind, &d, &skip, (px, py, PANEL.0, PANEL.1));
+                        if let Some(b) = behind.as_mut() {
+                            b.stop(&d.c);
                         }
-                        panel_frost = capture(&d, px, py, PANEL.0, PANEL.1);
                     }
                     let sharp = paint::panel(&m, fonts, now, &sample, &t, panel_frost.is_some());
                     let shown = reveal.render(&m, now, sharp, py < y);
@@ -1393,6 +1522,9 @@ fn serve(
             pill.hide(&d)?;
             grown.hide(&d)?;
             grown_frost = None;
+            if let Some(b) = behind.as_mut() {
+                b.stop(&d.c);
+            }
             island.set_mode(Mode::Compact, grown_shape, now);
             island.settle();
         }
@@ -1429,18 +1561,30 @@ fn serve(
                 .max(1)
         } else {
             let mut soonest = next_tick.min(next_idle);
+            // A banner runs out.
+            if let Some(until) = tray.until() {
+                soonest = soonest.min(until);
+            }
             if motion && m.frame.sample.is_some() && m.warning.is_none() {
                 soonest = soonest.min(next_wave);
             }
-            if motion && island.mode.is_card() {
-                soonest = soonest.min(next_flow);
+            if grown.visible && island.mode.is_card() {
+                // Changed glass comes at most every 50 ms; otherwise it's
+                // read once a second. The media card's bars dance.
+                soonest = soonest.min(if glass_dirty { next_flow } else { next_glass });
+                if motion && island.mode == Mode::Media {
+                    soonest = soonest.min(next_flow);
+                }
             }
             let wait = soonest
                 .saturating_duration_since(Instant::now())
                 .as_millis() as i32
                 + 1;
             // Look at the pointer often enough to see a quick click.
-            if m.show && panel.visible && m.frame.prefs.click_away || open.is_some() {
+            if m.show && panel.visible && m.frame.prefs.click_away
+                || open.is_some()
+                || island.mode == Mode::Notice
+            {
                 wait.min(25)
             } else {
                 wait

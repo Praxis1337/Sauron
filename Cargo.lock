@@ -4458,6 +4458,7 @@ dependencies = [
  "chrono",
  "cosmic-text",
  "ed25519-dalek",
+ "futures-util",
  "hkdf",
  "hmac",
  "iced",

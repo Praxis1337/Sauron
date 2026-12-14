@@ -13,7 +13,10 @@ pub const ALERT_H: f32 = 38.;
 pub const CAL: (f32, f32) = (560., 272.);
 /// The card for what's playing, grown out of the media bubble.
 pub const MEDIA: (f32, f32) = (380., 152.);
-/// The room between the capsule and the media bubble beside it.
+/// A notification's banner, and the width of the card listing them.
+pub const NOTICE: (f32, f32) = (400., 58.);
+pub const LIST_W: f32 = 380.;
+/// The room between the capsule and the bubbles beside it.
 pub const BUBBLE_GAP: f32 = 6.;
 pub const GROWN_H: i32 = 288;
 pub const GROWN_W: i32 = 640;
@@ -38,12 +41,16 @@ pub enum Mode {
     Card,
     /// Grown out of the media bubble into what's playing, with its buttons.
     Media,
+    /// A notification's banner, for a few seconds.
+    Notice,
+    /// The notifications, on a click of their bubble or a banner.
+    Notices,
 }
 
 impl Mode {
     /// One of the cards a click opens.
     pub fn is_card(self) -> bool {
-        matches!(self, Mode::Card | Mode::Media)
+        matches!(self, Mode::Card | Mode::Media | Mode::Notices)
     }
 }
 
@@ -80,6 +87,17 @@ fn secs(now: Instant, at: Instant) -> f32 {
     now.saturating_duration_since(at).as_secs_f32()
 }
 
+/// How far a bubble is out: it springs out from under the capsule and
+/// slides back under it.
+fn out_by((out, at): (bool, Instant), now: Instant, motion: bool) -> f32 {
+    let t = secs(now, at);
+    match (out, motion) {
+        (_, false) => f32::from(u8::from(out)),
+        (true, _) => spring((t - 0.05) / 0.55),
+        (false, _) => 1. - ease(t / 0.3),
+    }
+}
+
 pub struct Island {
     /// The capsule's width: moving from, to, and since when.
     width: (f32, f32, Instant),
@@ -96,6 +114,8 @@ pub struct Island {
     pub since: Instant,
     /// The media bubble beside the capsule: whether it's out, since when.
     bubble: (bool, Instant),
+    /// The notifications' bubble, after it: the same.
+    badge: (bool, Instant),
 }
 
 impl Island {
@@ -115,6 +135,10 @@ impl Island {
             },
             since: now.checked_sub(Duration::from_secs(5)).unwrap_or(now),
             bubble: (
+                false,
+                now.checked_sub(Duration::from_secs(5)).unwrap_or(now),
+            ),
+            badge: (
                 false,
                 now.checked_sub(Duration::from_secs(5)).unwrap_or(now),
             ),
@@ -176,13 +200,19 @@ impl Island {
 
     /// How far the bubble is out: 0 under the capsule, 1 in its place.
     pub fn bubble(&self, now: Instant, motion: bool) -> f32 {
-        let (out, at) = self.bubble;
-        let t = secs(now, at);
-        match (out, motion) {
-            (_, false) => f32::from(u8::from(out)),
-            (true, _) => spring((t - 0.05) / 0.55),
-            (false, _) => 1. - ease(t / 0.3),
+        out_by(self.bubble, now, motion)
+    }
+
+    /// Show or tuck away the notifications' bubble, like the media one.
+    pub fn set_badge(&mut self, out: bool, now: Instant) {
+        if out != self.badge.0 {
+            self.badge = (out, now);
         }
+    }
+
+    /// How far the notifications' bubble is out.
+    pub fn badge(&self, now: Instant, motion: bool) -> f32 {
+        out_by(self.badge, now, motion)
     }
 
     /// Timings of a change, as (delay, length) for the width and the
@@ -228,6 +258,14 @@ impl Island {
             self.mode = mode;
             self.since = now;
         }
+    }
+
+    /// The same mode with new content (the next banner): the shape stays,
+    /// the new content comes in again.
+    pub fn renew(&mut self, current: Shape, now: Instant) {
+        self.from = current;
+        self.was = self.mode;
+        self.since = now;
     }
 
     /// Finish the change now: no folding back on screen.
@@ -282,6 +320,7 @@ impl Island {
         motion
             && (secs(now, self.width.2) < 0.55
                 || secs(now, self.bubble.1) < 0.65
+                || secs(now, self.badge.1) < 0.65
                 || self.morphing(now, motion))
             || self
                 .alert
@@ -424,6 +463,41 @@ mod tests {
         i.set_bubble(false, later);
         assert_eq!(i.bubble(later + Duration::from_secs(1), true), 0.);
         assert_eq!(i.bubble(later, false), 0., "without motion it jumps");
+    }
+
+    #[test]
+    fn the_notifications_bubble_springs_out_on_its_own() {
+        let now = Instant::now();
+        let mut i = Island::new(now);
+        i.set_badge(true, now);
+        assert_eq!(i.bubble(now + Duration::from_secs(1), true), 0.);
+        assert_eq!(i.badge(now + Duration::from_secs(1), true), 1.);
+        assert!(i.moving(now + Duration::from_millis(200), true));
+        assert!(Mode::Notices.is_card() && !Mode::Notice.is_card());
+        // A new banner in the same mode: the content comes in again.
+        i.set_mode(
+            Mode::Notice,
+            Shape {
+                x: 0.,
+                w: 300.,
+                h: 26.,
+                r: 13.,
+            },
+            now,
+        );
+        let later = now + Duration::from_secs(1);
+        assert_eq!(i.layer(Mode::Notice, later, true), 1.);
+        i.renew(
+            Shape {
+                x: 0.,
+                w: NOTICE.0,
+                h: NOTICE.1,
+                r: 22.,
+            },
+            later,
+        );
+        assert_eq!(i.layer(Mode::Notice, later, true), 0.);
+        assert_eq!(i.mode, Mode::Notice);
     }
 
     #[test]
