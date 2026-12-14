@@ -1,18 +1,17 @@
 //! The timer on the top bar as an island: a capsule that springs to fit what
-//! it shows and, like one shape, grows into a short alert or into a card
-//! when hovered, then folds back. Pure state and timing, so it can be
-//! tested; the drawing is in `paint` and the windows in `x11`.
+//! it shows and, like one shape, grows into a short alert, then folds back.
+//! Pure state and timing, so it can be tested; the drawing is in `paint` and
+//! the windows in `x11`.
 use std::time::{Duration, Instant};
 
 /// How long a short alert stays before the island folds back.
 pub const ALERT_FOR: Duration = Duration::from_millis(2600);
-/// How long the pointer rests on the island before it opens.
-pub const PEEK_AFTER: Duration = Duration::from_millis(220);
-/// The window the island grows in. The card is a little smaller, so its
-/// spring can overshoot inside it.
-pub const EXPANDED: (i32, i32) = (348, 196);
-pub const CARD: (f32, f32) = (336., 184.);
+/// How tall an alert grows, and the card the island grows into on a click.
+/// The window they grow in is a little bigger, so the spring can overshoot.
 pub const ALERT_H: f32 = 38.;
+pub const CARD: (f32, f32) = (336., 184.);
+pub const GROWN_H: i32 = 196;
+pub const GROWN_W: i32 = 960;
 
 /// Something worth a moment of the island's attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,12 +29,16 @@ pub enum Alert {
 pub enum Mode {
     Compact,
     Alert(Alert),
+    /// Grown into the week's card on a click.
     Card,
 }
 
-/// A rounded rectangle's size, centred on the island, from its top.
+/// A rounded rectangle's size, from the island's top. `x`: how far its
+/// middle is from the window's middle (with the clock on it, the capsule
+/// leans right of the screen's centre).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
+    pub x: f32,
     pub w: f32,
     pub h: f32,
     pub r: f32,
@@ -67,8 +70,6 @@ pub struct Island {
     alert: Option<(Alert, Instant)>,
     /// The last week left and whether today's target was met, to see a change.
     last: Option<(u64, bool)>,
-    /// When the pointer came to rest on the island (or its card).
-    pub hovered: Option<Instant>,
     /// The grown shape: what it is now, what it was, from which shape, since when.
     pub mode: Mode,
     pub was: Mode,
@@ -83,10 +84,10 @@ impl Island {
             content_at: now,
             alert: None,
             last: None,
-            hovered: None,
             mode: Mode::Compact,
             was: Mode::Compact,
             from: Shape {
+                x: 0.,
                 w: 0.,
                 h: 0.,
                 r: 0.,
@@ -140,12 +141,6 @@ impl Island {
             .map(|(a, _)| a)
     }
 
-    /// Whether the pointer has rested long enough for the card.
-    pub fn wants_card(&self, now: Instant) -> bool {
-        self.hovered
-            .is_some_and(|at| now.saturating_duration_since(at) >= PEEK_AFTER)
-    }
-
     /// Timings of a change, as (delay, length) for the width and the
     /// height: the card opens wide first, then tall.
     fn timing(&self) -> ((f32, f32), (f32, f32)) {
@@ -167,6 +162,7 @@ impl Island {
         let sh = spring((t - hd) / hl);
         let f = self.from;
         Shape {
+            x: f.x + (to.x - f.x) * sw,
             w: f.w + (to.w - f.w) * sw,
             h: (f.h + (to.h - f.h) * sh).max(8.),
             r: f.r + (to.r - f.r) * ease((t - hd) / hl),
@@ -277,26 +273,60 @@ mod tests {
     }
 
     #[test]
+    fn an_alert_grows_from_the_capsule_and_folds_back() {
+        let now = Instant::now();
+        let mut i = Island::new(now);
+        let capsule = Shape {
+            x: 40.,
+            w: 300.,
+            h: 26.,
+            r: 13.,
+        };
+        let banner = Shape {
+            x: 0.,
+            w: 260.,
+            h: ALERT_H,
+            r: ALERT_H / 2.,
+        };
+        assert!(!i.grown(now, true));
+        i.set_mode(Mode::Alert(Alert::Goal), capsule, now);
+        assert!(i.grown(now, true));
+        assert_eq!(
+            i.shape(banner, now, true),
+            capsule,
+            "it starts as the capsule"
+        );
+        let early = i.shape(banner, now + Duration::from_millis(60), true);
+        assert!(early.h < capsule.h + 1., "the height follows a beat later");
+        let later = now + Duration::from_secs(1);
+        assert_eq!(i.shape(banner, later, true), banner);
+        assert_eq!(i.layer(Mode::Alert(Alert::Goal), later, true), 1.);
+        // Folding back, then gone.
+        i.set_mode(Mode::Compact, banner, later);
+        assert!(i.grown(later + Duration::from_millis(300), true));
+        assert!(!i.grown(later + Duration::from_secs(1), true));
+        // Without motion every change is instant.
+        i.set_mode(Mode::Alert(Alert::Idle), capsule, later);
+        assert_eq!(i.shape(banner, later, false), banner);
+    }
+
+    #[test]
     fn the_card_grows_from_the_capsule_wide_first_then_tall() {
         let now = Instant::now();
         let mut i = Island::new(now);
-        assert!(!i.wants_card(now));
-        i.hovered = Some(now);
-        assert!(!i.wants_card(now));
-        assert!(i.wants_card(now + PEEK_AFTER));
         let capsule = Shape {
-            w: 176.,
+            x: 60.,
+            w: 300.,
             h: 26.,
             r: 13.,
         };
         let card = Shape {
+            x: 60.,
             w: CARD.0,
             h: CARD.1,
             r: 24.,
         };
-        assert!(!i.grown(now, true));
         i.set_mode(Mode::Card, capsule, now);
-        assert!(i.grown(now, true));
         assert_eq!(
             i.shape(card, now, true),
             capsule,
@@ -310,13 +340,7 @@ mod tests {
         let later = now + Duration::from_secs(1);
         assert_eq!(i.shape(card, later, true), card);
         assert_eq!(i.row(3, later, true), 1.);
-        // Folding back, then gone.
         i.set_mode(Mode::Compact, card, later);
-        assert!(i.grown(later + Duration::from_millis(300), true));
         assert!(!i.grown(later + Duration::from_secs(1), true));
-        // Without motion every change is instant.
-        i.set_mode(Mode::Card, capsule, later);
-        assert_eq!(i.shape(card, later, false), card);
-        assert_eq!(i.row(0, later, false), 1.);
     }
 }
