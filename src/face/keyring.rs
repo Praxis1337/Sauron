@@ -17,7 +17,6 @@ use zeroize::Zeroizing;
 const CONTENT_TYPE: &str = "text/plain";
 pub const NOT_SET_UP: &str = "Set up face unlock in Settings first.";
 pub const NO_PROFILE: &str = "No face is enrolled. Set up face unlock in Settings.";
-pub const NO_LOG_KEY: &str = "The detailed log's key isn't in the keyring.";
 /// More than one different copy of a secret: which one is right can't be
 /// told, so nothing is replaced or rotated because of it.
 pub const DUPLICATE: &str =
@@ -25,7 +24,7 @@ pub const DUPLICATE: &str =
 
 /// The one secret among the copies found. Identical copies (left by a
 /// write that ran twice) are the same secret; different ones are an error,
-/// never "missing", so the detailed log is never set aside over them.
+/// never "missing", so nothing is replaced over them.
 fn one_of(copies: Vec<Zeroizing<Vec<u8>>>) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
     let mut copies = copies.into_iter();
     let Some(first) = copies.next() else {
@@ -46,7 +45,8 @@ enum Kind {
     /// The enrolled face profile (a `.npy` vector of one or more 128-number
     /// fingerprints).
     Profile,
-    /// The key of the encrypted detailed log (index.dat).
+    /// The key of the encrypted detailed log of earlier versions, kept
+    /// only so it can be deleted.
     LogKey,
 }
 
@@ -69,7 +69,7 @@ impl Kind {
         match self {
             Kind::Password => NOT_SET_UP,
             Kind::Profile => NO_PROFILE,
-            Kind::LogKey => NO_LOG_KEY,
+            Kind::LogKey => "The old detailed log's key isn't in the keyring.",
         }
     }
 }
@@ -128,8 +128,8 @@ async fn login_keyring<'a>(
 ) -> Result<Option<Collection<'a>>, String> {
     let collection = match service.get_default_collection().await {
         Ok(c) => c,
-        // A missing default can require a setup prompt. Never treat that as
-        // a missing log key and rotate an existing log in the background.
+        // A missing default can require a setup prompt, never shown from
+        // the background.
         Err(Error::NoResult) if access == Access::Background => return Err(LOCKED.into()),
         Err(Error::NoResult) if !create => return Ok(None),
         Err(Error::NoResult) => service
@@ -420,11 +420,7 @@ async fn act(
     let service = SecretService::connect(EncryptionType::Dh)
         .await
         .map_err(unavailable)?;
-    // Resolve first-use setup before a missing key can trigger log recovery.
-    let creating = matches!(action, Action::Store(_))
-        || (kind == Kind::LogKey
-            && matches!(action, Action::Read)
-            && access == Access::Interactive);
+    let creating = matches!(action, Action::Store(_));
     let Some(login) = login_keyring(&service, creating, access).await? else {
         return match action {
             Action::Read | Action::Exists => Err(kind.missing().into()),
@@ -565,29 +561,25 @@ impl Access {
         }
         Ok(())
     }
-
-    pub(crate) fn store_log_key(self, vault: &str, key: &[u8]) -> Result<(), String> {
-        run(self, vault, Kind::LogKey, Action::Store(key)).map(|_| ())
-    }
-
-    pub(crate) fn read_log_key(self, vault: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-        run(self, vault, Kind::LogKey, Action::Read)?.ok_or_else(|| NO_LOG_KEY.into())
-    }
 }
 
-/// Save the detailed log's key.
-pub fn store_log_key(vault: &str, key: &[u8]) -> Result<(), String> {
-    Access::Interactive.store_log_key(vault, key)
-}
-
-/// The detailed log's key; exactly one matching item must exist.
-pub fn read_log_key(vault: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-    Access::Interactive.read_log_key(vault)
-}
-
-/// Delete the detailed log's key. Nothing saved is not an error.
+/// Delete the key of the encrypted detailed log earlier versions kept.
+/// Never asks: a locked keyring is an error, to try again later. Nothing
+/// saved is not an error.
 pub fn forget_log_key(vault: &str) -> Result<(), String> {
-    run(Access::Interactive, vault, Kind::LogKey, Action::Forget).map(|_| ())
+    run(Access::Background, vault, Kind::LogKey, Action::Forget).map(|_| ())
+}
+
+/// Save a key as earlier versions did, for tests of its removal.
+#[cfg(test)]
+pub(crate) fn store_log_key(vault: &str, key: &[u8]) -> Result<(), String> {
+    run(Access::Interactive, vault, Kind::LogKey, Action::Store(key)).map(|_| ())
+}
+
+/// Whether a key saved as earlier versions did is still there.
+#[cfg(test)]
+pub(crate) fn has_log_key(vault: &str) -> bool {
+    run(Access::Interactive, vault, Kind::LogKey, Action::Exists).is_ok()
 }
 
 /// An in-memory keyring for unit tests, keyed like the real one.

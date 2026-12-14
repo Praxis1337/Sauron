@@ -173,7 +173,7 @@ Full technical guides, security models, and codebase maps live in [`docs/`](docs
 - [Unlock Methods](docs/unlock-methods.md) — Phone passkey (FIDO2/BLE) and local ONNX face unlock
 - [Cluster Share](docs/share.md) — LAN peer discovery and encrypted transfers
 - [Eyes Comfort](docs/eyes-comfort.md) — Screen dimming overlay and 20-20-20 break timer
-- [Logging & Auditing](docs/logging-and-auditing.md) — Audit log, encrypted detailed log, and bug reports
+- [Logging & Auditing](docs/logging-and-auditing.md) — Audit log and bug reports
 - [Maintainer Guide](MAINTAINERS.md) — Release checklist, changelogs, and CI publishing
 
 ---

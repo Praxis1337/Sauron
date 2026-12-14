@@ -750,28 +750,6 @@ impl App {
                         Msg::FaceConfigured,
                     );
                 }
-                if matches!(self.modal, Some(Modal::DetailedLog)) {
-                    if self.busy || self.log_report.is_some() {
-                        return Task::none();
-                    }
-                    if !self.has_encrypted_folders() {
-                        return self.update(Msg::LogSetUpVault);
-                    }
-                    if self.pass.is_empty() {
-                        self.error = "Enter your folder password.".into();
-                        return Task::none();
-                    }
-                    let paths = self.p.clone();
-                    let pass = std::mem::take(&mut self.pass);
-                    self.busy = true;
-                    self.error.clear();
-                    return Task::perform(
-                        off_runtime_result("detailed log", move || {
-                            sauron::vault::log::show(&paths, &pass)
-                        }),
-                        Msg::LogShown,
-                    );
-                }
                 if let Some(Modal::ClearFolder(path, _)) = &self.modal {
                     if self.busy {
                         return Task::none();

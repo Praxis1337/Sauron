@@ -30,9 +30,6 @@ pub enum Switch {
     /// Update to dev builds (from the `dev` branch) instead of stable ones.
     DevBuilds,
 }
-/// The detailed log's writer, shared so messages can carry it.
-pub type LogWriter = std::sync::Arc<std::sync::Mutex<sauron::manik::Writer>>;
-
 #[derive(Clone)]
 pub enum Msg {
     Tab(Tab),
@@ -305,20 +302,16 @@ pub enum Msg {
     /// An unencrypted face profile from an earlier version was moved into
     /// the keyring (true), there was none (false), or moving it failed.
     ProfileSecured(Result<bool, String>),
-    /// The detailed log (index.dat) is ready to write, with a note to record.
-    LogOpened(Result<(LogWriter, Option<String>), String>),
-    /// Try opening the detailed log again (the keyring was locked).
-    LogRetry,
-    /// Only this explicit Settings action may prompt to resume recording.
-    LogUnlock,
-    /// Settings: show the detailed log.
-    ShowLog,
+    /// Try moving the old face profile again (the keyring was locked).
+    ProfileRetry,
+    /// The vault's state, read in the background (which reading it was;
+    /// `None` if reading it failed).
+    VaultRead(u64, Option<Box<VaultState>>),
+    /// The old encrypted detailed log was deleted (true), there was none
+    /// (false), or deleting it failed.
+    OldLogRemoved(Result<bool, String>),
     /// Open the plain audit log directly in the user's text editor.
     OpenAuditLog,
-    /// Open the detailed log with face unlock instead of the password.
-    LogFace,
-    /// The detailed log needs encrypted folders: go and set them up.
-    LogSetUpVault,
     /// Remind about unencrypted backups still around (at most once a day).
     BackupReminder,
     /// Installed browsers, sized in the background.
@@ -353,21 +346,12 @@ pub enum Msg {
     /// A protected browser closed: lock its folder.
     BrowserClosed(PathBuf),
     BrowserLocked(PathBuf, Result<(), String>),
-    /// Viewer: ask before clearing the log; changed your mind; clear it.
-    ClearLogAsk,
-    ClearLogCancel,
-    ClearLog,
-    LogCleared(Result<(), String>),
     /// Settings: save the app's logs for a bug report.
     BugReport,
     BugReportSaved(Result<PathBuf, String>),
     /// Re-pin Sauron to GNOME favourites and enable Start at login.
     PinFavoriteAndStartup,
     FavoriteAndStartupDone(Result<String, String>),
-    /// Open the detailed log, in full, in the text editor.
-    LogInEditor,
-    LogOpenedInEditor(Result<(), String>),
-    LogShown(Result<sauron::manik::Report, String>),
     /// Ask to restore every folder and reset the vault.
     RemoveAllPrompt,
     /// Ask to erase all encrypted storage (forgotten password).
@@ -592,8 +576,6 @@ pub(super) enum FaceCheck {
     Unlock,
     Enroll,
     Enable,
-    /// Confirming it's you, to open the detailed log.
-    Confirm,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -638,8 +620,6 @@ pub(super) enum Modal {
     WarnAddFolder(PathBuf, Vec<String>),
     /// Full task detail popup (full description, interactive subtasks, quick actions).
     FocusTask(u64),
-    /// The detailed log: asks for the folder password, then shows it.
-    DetailedLog,
     /// The state of one area of the session (remote access, suspicious
     /// actions, camera and screen), or of all three (`None`).
     Status(Option<usize>),
@@ -733,11 +713,23 @@ impl AreaStats {
 }
 
 /// One line of the activity feed, kept in memory for this session. The
-/// page no longer lists it (the details belong in the detailed log); the
+/// page no longer lists it (the details belong in the audit log); the
 /// app only uses when the newest one arrived, to animate.
 pub(crate) struct FeedItem {
     /// What happened. Only the tests read it, to check what was recorded.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) text: String,
     pub(super) born: Instant,
+}
+
+/// The vault as found on disk: folders put back, locked and open folders,
+/// phone unlock, backups kept.
+#[derive(Clone, Debug)]
+pub struct VaultState {
+    pub healed: Vec<PathBuf>,
+    pub count: Result<usize, String>,
+    pub legacy: bool,
+    pub phone: bool,
+    pub open_dirs: BTreeSet<PathBuf>,
+    pub backups: Vec<(PathBuf, PathBuf)>,
 }

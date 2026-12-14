@@ -321,6 +321,8 @@ impl Browser {
                 args,
             ),
         };
+        // A lock left on another computer would stop it opening here.
+        self.clear_stale_lock(home);
         let mut cmd = std::process::Command::new(program);
         cmd.args(args)
             .stdin(std::process::Stdio::null())

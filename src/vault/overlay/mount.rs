@@ -52,6 +52,12 @@ pub(in crate::vault) fn crypt(
         if fs::read_dir(view).map_err(err)?.next().is_some() {
             return Err(occupied_error(view));
         }
+        // The folder you use keeps what it read in memory (twice as fast
+        // to open and read again); Sauron's own views for copying don't, as
+        // one may sit beside the folder on the same files.
+        if !view.starts_with(&p.vault_dir) {
+            cmd.arg("-kernel_cache");
+        }
         cmd.args(["-fsname", tag]).arg(cipher).arg(view);
     } else {
         cmd.arg("-init").arg(cipher);
@@ -433,6 +439,7 @@ pub(in crate::vault) fn unlock(p: &AppPaths, pass: &str, only: Option<&[PathBuf]
                         let _ = guard(&path, true);
                         return Err(e);
                     }
+                    caches_outside(p, &path);
                     opened.push(path.clone());
                 }
                 Ok(())
@@ -571,6 +578,7 @@ pub(in crate::vault) fn enroll_and_unlock(
                 let _ = guard(&path, true);
                 return Err(e);
             }
+            caches_outside(p, &path);
         }
         return Ok(warnings);
     }
@@ -614,7 +622,19 @@ pub(in crate::vault) fn enroll_and_unlock(
     if let Some(browser) = crate::browsers::for_profile(&p.home_dir, &path) {
         browser.clear_caches(&p.home_dir);
     }
+    caches_outside(p, &path);
     Ok(warnings)
+}
+
+/// A whole Chromium profile just unlocked: its busiest caches go outside
+/// the encrypted folder while it's open, where they're fast.
+fn caches_outside(p: &AppPaths, path: &Path) {
+    let home = &p.home_dir;
+    if let Some(browser) =
+        crate::browsers::for_profile(home, path).filter(|b| b.profile_dir(home) == path)
+    {
+        browser.link_caches(home);
+    }
 }
 
 /// Lock one open folder (a browser's, when the browser closes), leaving
