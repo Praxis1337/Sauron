@@ -1819,9 +1819,8 @@ pub fn panel(
             Some(Action::Day(i)) => Some(i),
             _ => None,
         };
-        // Only days Attendo explicitly didn't count omit a bar when following
-        // Attendo's period; unreported days still display local activity.
-        let follow = m.frame.prefs.follow_attendo;
+        // Days Attendo explicitly didn't count have no bar and add nothing;
+        // unreported days still display local activity.
         let show_dates = sample.has_skipped_days();
         let (title, amount) = if let Some(i) = day {
             let slot = t.week.slots[i];
@@ -1865,7 +1864,7 @@ pub fn panel(
                 * m.progress(now, 0.07 + i as f32 * 0.032, 0.46))
             .max(3.);
             let accent = day.unwrap_or(sample.today) == i;
-            let hidden = follow && sample.uncounted[i];
+            let hidden = sample.uncounted[i];
             let color = if accent {
                 tone
             } else if slot.status == DayStatus::Untracked {

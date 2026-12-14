@@ -89,7 +89,8 @@ impl App {
         }
     }
     pub(super) fn clock_anchor(&mut self) {
-        let hours = self.log_hours();
+        // The same week as Log time: it starts on Attendo's period day.
+        let hours = self.log_time_hours();
         self.desktop_clock.sample = Sample::new(
             &self.logtime.snap,
             hours.week,
