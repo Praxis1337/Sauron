@@ -6,9 +6,11 @@
 
 Use the arrows in **Week** to see the previous week. **Month** shows the current month and its active days. Select **Today**, a bar or a calendar date to open its timeline. Switch between **Session** and **Full day** to see active time and striped lock intervals. Press Escape or the close button to return.
 
-The **Attendo** row flags yesterday if the portal explicitly marked it uncounted. Open the row to connect, refresh, or review sponsored days and meals. Connecting automatically imports dated hours into Log time, Home and the desktop clock. Week and month charts use your calendar settings. The Attendo tab keeps the portal’s own reporting period.
+The **Attendo** row flags yesterday if the portal explicitly marked it uncounted. Open the row to connect, refresh, or review sponsored days and meals. Connecting automatically imports dated hours into Log time. The Attendo tab keeps the portal’s own reporting period.
 
-For completed days, published hours replace local totals for the same date. Explicitly uncounted days contribute zero until a refresh confirms they count. Missing readings fall back to local tracking. For today, Sauron uses the higher of the local total and confirmed Attendo hours plus local activity since that reading. Estimates stay in the Attendo tab. Local session and lock timelines are unchanged. Disconnecting restores local totals.
+In Log time, **This week** is always your calendar week from **Week starts on**, so today stays on its weekday. For completed days, a day Attendo counted shows Attendo’s hours. Any other day shows the higher of Attendo’s hours and local tracking, so Attendo never lowers your own time. Days Attendo marked uncounted appear as a dashed outline at their hours, with the weekday struck through. They add nothing to the week or month total, and the Month calendar shows them as an outlined date. For today, Sauron uses Attendo only when its confirmed reading plus local activity since that reading is higher than local time. Attendo’s estimate is never used. Local session and lock timelines are unchanged. Home and the desktop clock keep their own view of the week.
+
+Each completed day Attendo reports is saved in `~/.local/share/sauron/attendo-days.tsv` (private, up to 400 days). These days stay after **Disconnect** and after they leave the portal’s 14-day history.
 
 The session log is stored at `~/.local/share/sauron/logtime/events.log`.
 

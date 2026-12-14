@@ -1,8 +1,10 @@
 //! Optional Attendo profile sync. Only the web view handles authentication.
 //! Apply dated hours to Log time without rewriting local session records.
+mod days;
 mod hours;
 use super::{off_runtime, App, Msg};
 use chrono::{Datelike, Local, NaiveDate, NaiveTime};
+pub(super) use days::SavedDays;
 pub(super) use hours::Hours;
 use iced::Task;
 use sauron::logtime::format_hm;
@@ -341,6 +343,8 @@ pub struct State {
     /// What the running (or last) request was, so its result is read in
     /// context: a cancelled sign-in isn't a cancelled review.
     pending: Option<Command>,
+    /// Completed days Attendo reported, kept locally across disconnects.
+    pub days: SavedDays,
 }
 
 pub type Reply = Result<Option<Arc<Report>>, Failure>;
@@ -360,6 +364,14 @@ impl State {
         } else {
             Status::Off
         };
+        let mut saved = days::load(root);
+        // Summaries saved before the day file existed still hold dated hours.
+        if report
+            .as_deref()
+            .is_some_and(|r| days::merge(&mut saved, r))
+        {
+            let _ = days::save(root, &saved);
+        }
         Self {
             view: View {
                 report,
@@ -369,6 +381,7 @@ impl State {
             },
             last_attempt: None,
             pending: None,
+            days: saved,
         }
     }
 }
@@ -482,6 +495,9 @@ fn fetch(root: &Path, command: Command, previous: Option<&Report>) -> Reply {
         _ => "refresh",
     };
     let result = run_helper(&folder, mode, previous);
+    if let Ok(Some(report)) = &result {
+        days::store(root, report);
+    }
     // An expired session keeps the saved report: the hours stay on screen
     // until you sign in again. Only Disconnect removes them.
     trim_cache(&folder);
@@ -671,6 +687,9 @@ impl App {
     }
     pub(super) fn attendo_result(&mut self, result: Reply) {
         let pending = self.attendo.pending.take();
+        if let Ok(Some(report)) = &result {
+            days::merge(&mut self.attendo.days, report);
+        }
         let v = &mut self.attendo.view;
         match result {
             Ok(Some(report)) => {
