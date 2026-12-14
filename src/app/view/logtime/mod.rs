@@ -352,13 +352,6 @@ impl App {
                 );
             }
         }
-        if !month && !previous && hours.period_prior_secs > 0 {
-            header = header.push(label(
-                format!("+{} earlier", format_hm(hours.period_prior_secs, true)),
-                11,
-                k.tertiary,
-            ));
-        }
         let controls = chart_segments(
             k,
             vec![
