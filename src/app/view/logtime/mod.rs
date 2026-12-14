@@ -312,15 +312,26 @@ impl App {
         let previous = state.range == LogRange::Previous;
         let week_start = hours.week_start;
         let back = offset(today, week_start) + if previous { 7 } else { 0 };
-        let (first, last) = match hours.period_range.filter(|_| !month && !previous) {
-            Some(range) => range,
-            None => {
+        // Following Attendo, ‹ is the period before this one: its counted
+        // days, wherever they fell.
+        let earlier = hours.previous.filter(|_| previous).map(|p| {
+            p.iter()
+                .flatten()
+                .map(|&a| today - Duration::days(a.into()))
+                .collect::<Vec<_>>()
+        });
+        let (first, last) = match (hours.period_range.filter(|_| !month && !previous), &earlier) {
+            (Some(range), _) => range,
+            (None, Some(dates)) if !dates.is_empty() => (dates[0], dates[dates.len() - 1]),
+            _ => {
                 let first = today - Duration::days(back.into());
                 (first, first + Duration::days(6))
             }
         };
         let title = if month {
             today.format("%B").to_string()
+        } else if earlier.as_ref().is_some_and(|d| d.is_empty()) {
+            "No earlier period".to_owned()
         } else {
             format!(
                 "{} – {}",
@@ -514,7 +525,21 @@ impl App {
         hours: &Hours,
     ) -> El<'_> {
         let state = &self.logtime;
-        let slots: [Option<usize>; 7] = std::array::from_fn(|i| (back as usize).checked_sub(i));
+        let today = state.calendar_date();
+        // Following Attendo: the period before's counted days. Otherwise the
+        // calendar week before.
+        let slots: [Option<usize>; 7] = match hours.previous {
+            Some(days) => days.map(|a| a.map(usize::from)),
+            None => std::array::from_fn(|i| (back as usize).checked_sub(i)),
+        };
+        let dated = hours.previous.is_some();
+        let show_dates = dated && {
+            let mut dates = slots.iter().flatten();
+            match (dates.next(), dates.next_back()) {
+                (Some(&a), Some(&b)) => a - b != 6,
+                _ => false,
+            }
+        };
         let max = slots
             .iter()
             .flatten()
@@ -572,7 +597,19 @@ impl App {
                     .style(fill(tone, 6.))
                     .into()
             };
-            let name = WEEKDAY_NAMES[(week_start as usize + i) % 7];
+            let name = match ago.filter(|_| dated) {
+                Some(a) => {
+                    let date = today - Duration::days(a as i64);
+                    let day = WEEKDAY_NAMES[date.weekday().num_days_from_monday() as usize];
+                    if show_dates {
+                        format!("{day} {}", date.day())
+                    } else {
+                        day.to_owned()
+                    }
+                }
+                None if dated => String::new(),
+                None => WEEKDAY_NAMES[(week_start as usize + i) % 7].to_owned(),
+            };
             let label_color = if active {
                 k.accent
             } else if ago.is_some() && !uncounted {
@@ -720,7 +757,7 @@ impl App {
     }
     fn attendo_row(&self, k: Colors, small: bool) -> El<'_> {
         let view = &self.attendo.view;
-        let yesterday = Local::now().date_naive() - Duration::days(1);
+        let yesterday = self.logtime.calendar_date() - Duration::days(1);
         let (tone, summary) = match (&view.report, view.status) {
             (_, _) if view.busy() => (k.accent, view.button()),
             (_, Status::Login) => (k.warning, "Sign in again"),
@@ -841,11 +878,27 @@ impl App {
                 .push(action)
                 .into();
         };
-        let summary = format!(
-            "This period · {} · {} of 7 days counted",
-            format_hm(report.total, true),
-            report.counted
-        );
+        // The same numbers as the bars: what Attendo counted, plus the days
+        // it hasn't read yet.
+        let hours = self.log_time_hours();
+        let summary = if hours.period_range.is_some() {
+            let counted = hours
+                .week
+                .slots
+                .iter()
+                .filter(|s| s.status == sauron::logtime::DayStatus::Counted)
+                .count();
+            format!(
+                "This period · {} · {counted} of 7 days counted",
+                format_hm(hours.week.total_secs, true)
+            )
+        } else {
+            format!(
+                "This period · {} · {} of 7 days counted",
+                format_hm(report.total, true),
+                report.counted
+            )
+        };
         content = content.push(
             row![label(summary, 12, k.secondary), fill_w(), action].align_y(Alignment::Center),
         );
@@ -857,21 +910,16 @@ impl App {
             k,
             vec![
                 ("Last 7 days", select(false, 0), !previous),
-                ("Last week", select(true, 0), previous),
+                ("7 days before", select(true, 0), previous),
             ],
             self.slid("log-history"),
             404.,
         ));
-        // Resolve cached history by the actual calendar date, never by row position.
-        let today = Local::now().date_naive();
-        let last = today
-            - Duration::days(
-                1 + if previous {
-                    i64::from(offset(today, self.log_time_hours().week_start))
-                } else {
-                    0
-                },
-            );
+        // Resolve cached history by the actual calendar date, never by row
+        // position. The 7 days before never overlap the last 7: the portal
+        // keeps two weeks of days.
+        let today = self.logtime.calendar_date();
+        let last = today - Duration::days(if previous { 8 } else { 1 });
         let mut rows = Column::new().spacing(1);
         for i in 0..7 {
             let date = last - Duration::days(i64::from(i));

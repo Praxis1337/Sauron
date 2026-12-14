@@ -11,6 +11,7 @@ use super::{App, Msg};
 use iced::{futures::channel::mpsc, Subscription, Task};
 pub use model::Change;
 use model::{Frame, Sample};
+pub(super) use notify::restore_gnome_banners;
 use sauron::config::ThemeMode;
 use std::{io::Write, os::unix::net::UnixStream, sync::Arc, time::Instant};
 use tokio::sync::watch;

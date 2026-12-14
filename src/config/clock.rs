@@ -31,7 +31,6 @@ impl TimerShows {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockPrefs {
     pub enabled: bool,
-    pub pinned: bool,
     pub docked: bool,
     pub seconds: bool,
     pub motion: bool,
@@ -59,7 +58,6 @@ impl Default for ClockPrefs {
     fn default() -> Self {
         Self {
             enabled: true,
-            pinned: false,
             docked: true,
             seconds: true,
             motion: true,
@@ -100,7 +98,9 @@ impl ClockPrefs {
         };
         match key {
             "clock_enabled" => self.enabled = parse_bool(value, line)?,
-            "clock_pinned" => self.pinned = parse_bool(value, line)?,
+            // The pin went with the clock's former panel: nothing could
+            // undo it, so a clock pinned then is left free to move.
+            "clock_pinned" => {}
             "clock_docked" => self.docked = parse_bool(value, line)?,
             "clock_seconds" => self.seconds = parse_bool(value, line)?,
             "clock_motion" => self.motion = parse_bool(value, line)?,
@@ -137,7 +137,6 @@ impl ClockPrefs {
     pub(super) fn write(&self, out: &mut Vec<u8>) {
         for (key, value) in [
             ("enabled", self.enabled),
-            ("pinned", self.pinned),
             ("docked", self.docked),
             ("seconds", self.seconds),
             ("motion", self.motion),

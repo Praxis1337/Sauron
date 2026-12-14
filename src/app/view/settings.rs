@@ -41,12 +41,23 @@ impl App {
             .as_ref()
             .filter(|_| account.status == Status::Ready)
         {
-            format!(
-                "{} this period · {} · Updated {}",
-                sauron::logtime::format_hm(report.total, true),
-                report.pace(),
-                report.updated.format("%H:%M")
-            )
+            // The same numbers as Log time's: Attendo's counted days, the
+            // days it hasn't read yet and today.
+            let hours = self.log_time_hours();
+            let updated = report.updated.format("%H:%M");
+            if hours.period_range.is_some() {
+                format!(
+                    "{} this period · {} · Updated {updated}",
+                    sauron::logtime::format_hm(hours.week.total_secs, true),
+                    hours.week.goal_detail(self.weekly_goal_secs()),
+                )
+            } else {
+                // Not following its period: only what Attendo counted.
+                format!(
+                    "{} counted this period · Updated {updated}",
+                    sauron::logtime::format_hm(report.total, true),
+                )
+            }
         } else {
             account.message().into_owned()
         };
