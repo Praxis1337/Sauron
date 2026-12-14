@@ -948,7 +948,6 @@ impl App {
         Some(format!("{open} of {total} open"))
     }
     pub(super) fn next(&mut self) {
-        self.logtime.blur = None;
         self.logtime.selected_days_ago = None;
         self.unlock_only = None;
         self.close_pids.clear();

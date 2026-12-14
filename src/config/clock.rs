@@ -2,6 +2,32 @@
 use super::{parse_bool, trim_ascii_bytes, ConfigError};
 use std::io::Write;
 
+/// What the timer on the top bar shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TimerShows {
+    /// Today's time so far.
+    #[default]
+    Today,
+    /// What's left of today's share of the weekly goal.
+    ToGo,
+    /// The week's total so far.
+    Week,
+}
+
+impl TimerShows {
+    pub const ALL: [Self; 3] = [Self::Today, Self::ToGo, Self::Week];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Today => "Today",
+            Self::ToGo => "To go",
+            Self::Week => "Week",
+        }
+    }
+    fn number(self) -> u16 {
+        self as u16
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockPrefs {
     pub enabled: bool,
@@ -15,6 +41,17 @@ pub struct ClockPrefs {
     pub position: (u16, u16),
     pub reminder: bool,
     pub idle_mins: u16,
+    /// Seconds of warning before the idle mark (one of `WARN_CHOICES`).
+    pub warn_secs: u16,
+    /// Linked to Attendo, use its period and counted days for the week.
+    pub follow_attendo: bool,
+    /// Show today's share of what the weekly goal still needs.
+    pub show_need: bool,
+    /// Spread that share over weekdays only.
+    pub need_weekdays: bool,
+    pub shows: TimerShows,
+    /// A click anywhere else closes the timer's panel.
+    pub click_away: bool,
 }
 
 impl Default for ClockPrefs {
@@ -30,6 +67,12 @@ impl Default for ClockPrefs {
             position: (800, 20),
             reminder: false,
             idle_mins: 5,
+            warn_secs: 15,
+            follow_attendo: true,
+            show_need: true,
+            need_weekdays: false,
+            shows: TimerShows::Today,
+            click_away: true,
         }
     }
 }
@@ -37,6 +80,7 @@ impl Default for ClockPrefs {
 impl ClockPrefs {
     pub const DEFAULT_WEEKLY_GOAL_MINS: u16 = 30 * 60;
     pub const MAX_WEEKLY_GOAL_MINS: u16 = 7 * 24 * 60;
+    pub const WARN_CHOICES: [u16; 4] = [10, 15, 30, 60];
 
     pub fn weekly_goal_secs(&self) -> u64 {
         u64::from(self.weekly_goal_mins) * 60
@@ -68,6 +112,23 @@ impl ClockPrefs {
             "clock_y" => self.position.1 = number(0, 1000)?,
             "clock_reminder" => self.reminder = parse_bool(value, line)?,
             "clock_idle_mins" => self.idle_mins = number(1, 60)?,
+            "clock_warn_secs" => {
+                let v = number(10, 60)?;
+                if !Self::WARN_CHOICES.contains(&v) {
+                    return Err(ConfigError::Parse {
+                        line,
+                        message: format!("invalid {key}"),
+                    });
+                }
+                self.warn_secs = v
+            }
+            "clock_follow_attendo" => self.follow_attendo = parse_bool(value, line)?,
+            "clock_show_need" => self.show_need = parse_bool(value, line)?,
+            "clock_need_weekdays" => self.need_weekdays = parse_bool(value, line)?,
+            "clock_click_away" => self.click_away = parse_bool(value, line)?,
+            "clock_shows" => {
+                self.shows = TimerShows::ALL[usize::from(number(0, 2)?)];
+            }
             _ => {}
         }
         Ok(())
@@ -81,6 +142,10 @@ impl ClockPrefs {
             ("motion", self.motion),
             ("reminder", self.reminder),
             ("attendo_linked", self.attendo_linked),
+            ("follow_attendo", self.follow_attendo),
+            ("show_need", self.show_need),
+            ("need_weekdays", self.need_weekdays),
+            ("click_away", self.click_away),
         ] {
             let _ = writeln!(out, "clock_{key}={value}");
         }
@@ -89,6 +154,8 @@ impl ClockPrefs {
             ("x", self.position.0),
             ("y", self.position.1),
             ("idle_mins", self.idle_mins),
+            ("warn_secs", self.warn_secs),
+            ("shows", self.shows.number()),
         ] {
             let _ = writeln!(out, "clock_{key}={value}");
         }

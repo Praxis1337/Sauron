@@ -69,11 +69,9 @@ impl App {
     /// which takes no clicks or keys; `left` is how much of it is left.
     fn palette_panel(&self, k: Colors, p: &Palette, live: bool, left: f32) -> El<'_> {
         // Drops in on open; rises a little as it fades out.
-        let e = if live {
-            ease_out(since(p.at, 0.16))
-        } else {
-            1.
-        };
+        // Over the blurred page: it shows once the page's picture is taken.
+        let behind = self.backdrop_fade(p.at);
+        let e = if live { behind } else { 1. };
         let lift = if live {
             8. * (1. - e)
         } else {
@@ -156,8 +154,18 @@ impl App {
         )
         .padding(8)
         .style(boxed(surface, edge, 1., 12.));
-        let scrim = container(Space::new().width(Length::Fill).height(Length::Fill))
-            .style(crate::theme::fill(alpha(Color::BLACK, 0.12 * e * left), 0.));
+        let tint = if self.backdrop.image.is_some() {
+            0.3
+        } else {
+            0.12
+        };
+        let scrim = container(Space::new().width(Length::Fill).height(Length::Fill)).style(
+            crate::theme::fill(alpha(Color::BLACK, tint * behind * left), 0.),
+        );
+        let scrim: El = match self.backdrop_image(behind * left) {
+            Some(image) => Stack::new().push(image).push(scrim).into(),
+            None => scrim.into(),
+        };
         let top = pad(56. - lift, 0., 0., 0.);
         if !live {
             // Fading out: clicks go through to the page under it.
@@ -172,6 +180,10 @@ impl App {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into();
+        }
+        if e <= 0. {
+            // Waiting on the page's picture: nothing over it yet.
+            return mouse_area(scrim).on_press(Msg::PaletteClose).into();
         }
         Stack::new()
             // A click anywhere else closes it.

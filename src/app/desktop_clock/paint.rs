@@ -7,7 +7,7 @@ use crate::{
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
 use iced::Color;
 use sauron::{
-    config::ThemeMode,
+    config::{ThemeMode, TimerShows},
     logtime::{format_hm, DayStatus, WEEKDAY_NAMES},
 };
 use std::{f32::consts::TAU, time::Instant};
@@ -173,15 +173,29 @@ fn palette(m: &Clock) -> Colors {
         ThemeMode::Dark
     })
 }
+/// Today's share of what the weekly goal still needs, when it's shown.
+fn need(m: &Clock, t: &Totals) -> Option<u64> {
+    let p = m.frame.prefs;
+    p.show_need
+        .then(|| t.week.today_need(p.weekly_goal_secs(), p.need_weekdays))
+        .flatten()
+}
 pub fn pill(m: &Clock, fonts: &mut Fonts, t: &Totals, height: i32) -> Pixmap {
     let mut g = Canvas::new(fonts, PILL_W, height);
 
     let y = height / 2;
     let k = palette(m);
+    // What the timer counts: today so far, what today still needs, or the
+    // week. "To go" without a target for today shows today instead.
+    let to_go = need(m, t)
+        .filter(|_| m.frame.prefs.shows == TimerShows::ToGo)
+        .map(|n| n.saturating_sub(t.active));
     let (color, ic) = if m.warning.is_some() {
         (k.danger, Icon::AlertCircle)
-    } else if t.left == 0 {
+    } else if t.left == 0 || to_go == Some(0) {
         (k.success, Icon::Check)
+    } else if to_go.is_some() {
+        (k.accent, Icon::Target)
     } else {
         (k.accent, Icon::Activity)
     };
@@ -209,7 +223,11 @@ pub fn pill(m: &Clock, fonts: &mut Fonts, t: &Totals, height: i32) -> Pixmap {
         mix(base, tone, 0.115),
     );
     g.icon(ic, 19, y, 17, tone);
-    let a = t.active;
+    let a = match (to_go, m.frame.prefs.shows) {
+        (Some(left), _) => left,
+        (None, TimerShows::Week) => t.week.total_secs,
+        _ => t.active,
+    };
     let mut timer = format!("{:02}:{:02}", a / 3600, a / 60 % 60);
     if m.frame.prefs.seconds {
         timer.push_str(&format!(":{:02}", a % 60))
@@ -224,18 +242,6 @@ pub fn pill(m: &Clock, fonts: &mut Fonts, t: &Totals, height: i32) -> Pixmap {
     g.center(&timer, 73, y, 14, k.text);
     g.icon(Icon::ChevronRight, 120, y, 14, tone);
     g.center(&end, 154, y, 14, tone);
-    g.rect(183., (y - 6) as f32, 1., 12., 0., mix(base, tone, 0.5));
-    g.icon(
-        Icon::Settings,
-        199,
-        y,
-        16,
-        if m.show && m.page == Page::Settings {
-            tone
-        } else {
-            k.text
-        },
-    );
     g.img
 }
 pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &Totals) -> Pixmap {
@@ -349,6 +355,7 @@ pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &To
         );
         g.center("Turn off", 324, 83, 13, k.danger);
         g.rect(18., 110., 354., 290., 15., k.card);
+        let prefs = m.frame.prefs;
         let items = [
             (
                 if m.can_dock {
@@ -356,21 +363,32 @@ pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &To
                 } else {
                     "Top bar unavailable · floating"
                 },
-                m.frame.prefs.docked && m.can_dock,
+                prefs.docked && m.can_dock,
             ),
             ("Weekly goal", false),
-            ("Show seconds", m.frame.prefs.seconds),
-            ("Idle reminder", m.frame.prefs.reminder),
-            ("Animations", m.frame.prefs.motion),
+            ("Timer shows", false),
+            ("Close on click away", prefs.click_away),
+            ("Show seconds", prefs.seconds),
+            ("Idle reminder", prefs.reminder),
+            ("Animations", prefs.motion),
         ];
         for (i, (label, on)) in items.into_iter().enumerate() {
-            let y = 139 + i as i32 * 58;
+            let y = SETTINGS_TOP + 20 + i as i32 * SETTINGS_ROW;
             if i > 0 {
-                g.rect(33., (y - 29) as f32, 324., 1., 0., k.control_edge)
+                g.rect(
+                    33.,
+                    (y - SETTINGS_ROW / 2) as f32,
+                    324.,
+                    1.,
+                    0.,
+                    k.control_edge,
+                )
             }
             let toggle = [
                 Action::Dock,
                 Action::Less,
+                Action::Shows(prefs.shows),
+                Action::ClickAway,
                 Action::Seconds,
                 Action::Reminder,
                 Action::Motion,
@@ -383,60 +401,79 @@ pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &To
                 k.text
             };
             g.text(label, 36, y, 14, fg);
-            if i == 3 {
-                g.rect(
-                    201.,
-                    (y - 14) as f32,
-                    90.,
-                    28.,
-                    8.,
-                    if m.hover == Some(Action::Alert) {
-                        k.tint(k.accent)
-                    } else {
-                        k.chip
-                    },
-                );
-                g.center("Test alert", 246, y, 12, k.accent);
-            }
-            if i == 1 {
-                for (x, ic, act) in [
-                    (228, Icon::Minus, Action::Less),
-                    (332, Icon::Plus, Action::More),
-                ] {
-                    g.rect(
-                        (x - 15) as f32,
-                        (y - 15) as f32,
-                        30.,
-                        30.,
-                        8.,
-                        k.control_edge,
+            match i {
+                1 => {
+                    for (x, ic, act) in [
+                        (228, Icon::Minus, Action::Less),
+                        (332, Icon::Plus, Action::More),
+                    ] {
+                        g.rect(
+                            (x - 14) as f32,
+                            (y - 14) as f32,
+                            28.,
+                            28.,
+                            8.,
+                            k.control_edge,
+                        );
+                        g.icon(ic, x, y, 16, hot(act));
+                    }
+                    g.center(
+                        &format_hm(prefs.weekly_goal_secs(), true),
+                        280,
+                        y,
+                        13,
+                        k.text,
                     );
-                    g.icon(ic, x, y, 16, hot(act));
                 }
-                g.center(
-                    &format_hm(m.frame.prefs.weekly_goal_secs(), true),
-                    280,
-                    y,
-                    13,
-                    k.text,
-                );
-            } else {
-                g.rect(
-                    310.,
-                    (y - 11) as f32,
-                    39.,
-                    22.,
-                    11.,
-                    if on { k.accent } else { k.control_edge },
-                );
-                g.rect(
-                    if on { 330. } else { 313. },
-                    (y - 8) as f32,
-                    16.,
-                    16.,
-                    8.,
-                    Color::WHITE,
-                );
+                2 => {
+                    g.rect(196., (y - 13) as f32, 156., 26., 8., k.chip);
+                    for (j, v) in TimerShows::ALL.into_iter().enumerate() {
+                        let x = 198 + j as i32 * 51;
+                        let selected = prefs.shows == v;
+                        if selected {
+                            g.rect(x as f32, (y - 11) as f32, 50., 22., 6., k.tint(k.accent));
+                        }
+                        let fg = if selected || m.hover == Some(Action::Shows(v)) {
+                            k.accent
+                        } else {
+                            k.secondary
+                        };
+                        g.center(v.label(), x + 25, y, 12, fg);
+                    }
+                }
+                _ => {
+                    if i == 5 {
+                        g.rect(
+                            201.,
+                            (y - 13) as f32,
+                            90.,
+                            26.,
+                            8.,
+                            if m.hover == Some(Action::Alert) {
+                                k.tint(k.accent)
+                            } else {
+                                k.chip
+                            },
+                        );
+                        g.center("Test alert", 246, y, 12, k.accent);
+                    }
+                    g.rect(
+                        310.,
+                        (y - 11) as f32,
+                        39.,
+                        22.,
+                        11.,
+                        if on { k.accent } else { k.control_edge },
+                    );
+                    g.rect(
+                        if on { 330. } else { 313. },
+                        (y - 8) as f32,
+                        16.,
+                        16.,
+                        8.,
+                        Color::WHITE,
+                    );
+                }
             }
         }
         g.center("Follows Sauron’s appearance", 195, 412, 11, k.secondary);
@@ -458,7 +495,7 @@ pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &To
         g.rect(38., 185., 314., 1., 0., mix(hero, k.text, 0.13));
         g.icon(Icon::Clock, 46, 210, 16, tone);
         // Today against its share of what the week still needs.
-        let today = match t.week.today_need(m.frame.prefs.weekly_goal_secs()) {
+        let today = match need(m, t) {
             Some(need) if t.active < need => format!(
                 "Today {} of {}",
                 format_hm(t.active, true),

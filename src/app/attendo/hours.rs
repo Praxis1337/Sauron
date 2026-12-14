@@ -13,7 +13,20 @@ pub(in crate::app) struct Hours {
 }
 
 impl Hours {
+    #[cfg(test)]
     fn resolve(snap: &Snapshot, today: NaiveDate, start: u8, report: Option<&Report>) -> Self {
+        Self::resolve_as(snap, today, start, report, true)
+    }
+
+    /// `follow`: use Attendo's period and counted days for the week, not
+    /// the local week start and Sauron's own days.
+    fn resolve_as(
+        snap: &Snapshot,
+        today: NaiveDate,
+        start: u8,
+        report: Option<&Report>,
+        follow: bool,
+    ) -> Self {
         let mut days = std::array::from_fn(|i| snap.timelines[i].active_secs);
         let mut week_days = snap.trailing_7_days;
         days[0] = snap.today_secs.max(week_days[0].0);
@@ -76,12 +89,14 @@ impl Hours {
         // reported) shows nothing, whatever Sauron saw locally.
         let current = report.start <= today && today <= report.end
             || report.as_of >= today.pred_opt().unwrap_or(today);
+        let local_start = start;
         let start = if report.start <= today && today <= report.end {
             report.start.weekday().num_days_from_monday() as u8
         } else {
             start
         };
-        if current {
+        let start = if follow { start } else { local_start };
+        if current && follow {
             for (i, slot) in week_days.iter_mut().enumerate().skip(1) {
                 let Some(date) = today.checked_sub_days(chrono::Days::new(i as u64)) else {
                     continue;
@@ -110,11 +125,12 @@ impl App {
     pub(in crate::app) fn log_hours(&self) -> Hours {
         let account = &self.attendo.view;
         let report = account.report.as_deref().filter(|_| account.linked);
-        Hours::resolve(
+        Hours::resolve_as(
             &self.logtime.snap,
             self.logtime.calendar_date(),
             self.c.week_start,
             report,
+            self.c.desktop_clock.follow_attendo,
         )
     }
 }
@@ -165,6 +181,11 @@ mod tests {
             Hours::resolve(&snap, r.as_of, 0, None).week.total_secs,
             3600
         );
+        // Not following Attendo's week: the local week start, and dated
+        // Attendo hours with Sauron's own days in between.
+        let own = Hours::resolve_as(&snap, r.as_of, 0, Some(&r), false).week;
+        assert_eq!(own.slots[0].weekday, 0, "starts on Monday");
+        assert_eq!(own.total_secs, 18000 + 7200 + 1200 + 3000);
         assert_eq!(snap, local);
     }
 

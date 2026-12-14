@@ -16,16 +16,25 @@ use sauron::{
 };
 
 impl App {
-    fn clock_settings(&self, k: Colors) -> Vec<El<'_>> {
-        use crate::app::desktop_clock::Change;
-        let p = self.c.desktop_clock;
-        let mut rows = vec![setting(
-            k,
-            "Show desktop clock",
-            Some(self.clock_status()),
-            switch(k, p.enabled, 18, 1., |v| Msg::Clock(Change::Enable(v))),
-        )];
+    /// Settings › Log time: Attendo, the week and today's target, the
+    /// desktop clock and its idle reminder.
+    fn log_time_settings(&self, k: Colors) -> Vec<(&'static str, Vec<El<'_>>)> {
         use crate::app::attendo::{Command, Status};
+        use crate::app::desktop_clock::Change;
+        use sauron::config::{ClockPrefs, TimerShows};
+        let p = self.c.desktop_clock;
+        let button = |title: &str, msg: Msg| btn(k, Btn::Push, None, title, Some(msg));
+        let stepper = |less: Msg, value: String, more: Msg| -> El<'_> {
+            row![
+                button("−", less),
+                label(value, 13, k.text),
+                button("+", more)
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into()
+        };
+
         let account = &self.attendo.view;
         let description = if let Some(report) = account
             .report
@@ -57,89 +66,199 @@ impl App {
                 (!account.busy()).then_some(Msg::Attendo(Command::Disconnect)),
             ));
         }
-        rows.push(setting_wide(
+        let attendo = vec![setting_wide(
             k,
             "1337 Attendo",
             Some(description),
             actions.into(),
             self.stack(210.),
-        ));
-        if !p.enabled {
-            return rows;
-        }
-        let button = |title: &str, msg: Msg| btn(k, Btn::Push, None, title, Some(msg));
-        let goal = row![
-            button("−", Msg::Clock(Change::Goal(-30))),
-            label(
-                sauron::logtime::format_hm(p.weekly_goal_secs(), true),
-                13,
-                k.text
-            ),
-            button("+", Msg::Clock(Change::Goal(30)))
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-        rows.push(setting_wide(
-            k,
-            "Weekly goal",
-            Some("Counts active time using your Log time week start.".into()),
-            goal.into(),
-            self.stack(175.),
-        ));
-        rows.push(setting(
-            k,
-            "Top bar",
-            Some("Uses floating mode when the panel has no room.".into()),
-            switch(k, p.docked, 18, 1., |_| Msg::Clock(Change::Dock)),
-        ));
-        rows.push(setting(
-            k,
-            "Placement",
-            Some("Drag to move. Click the gear on the timer for settings.".into()),
-            button("Reset", Msg::Clock(Change::Reset)).into(),
-        ));
-        rows.push(setting(
-            k,
-            "Animations",
-            None,
-            switch(k, p.motion, 18, 1., |v| Msg::Clock(Change::Motion(v))),
-        ));
-        rows.push(setting(
-            k,
-            "Idle reminder",
-            Some("Draw a border for the last 15 seconds. This does not lock your screen.".into()),
-            switch(k, p.reminder, 18, 1., |v| Msg::Clock(Change::Reminder(v))),
-        ));
-        if p.reminder {
-            let delay = row![
-                button("−", Msg::Clock(Change::Idle(p.idle_mins.saturating_sub(1)))),
-                label(format!("{} min", p.idle_mins), 13, k.text),
-                button("+", Msg::Clock(Change::Idle(p.idle_mins + 1)))
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center);
-            rows.push(setting_wide(
+        )];
+
+        let week = vec![
+            setting(
                 k,
-                "Remind after",
-                None,
-                delay.into(),
+                "Follow Attendo's week",
+                Some("Start on its period's first day. Only days it counted get a bar.".into()),
+                switch(k, p.follow_attendo, 18, 1., |v| {
+                    Msg::Clock(Change::FollowAttendo(v))
+                }),
+            ),
+            setting_wide(
+                k,
+                "Weekly goal",
+                Some("Attendo's target when linked.".into()),
+                stepper(
+                    Msg::Clock(Change::Goal(-30)),
+                    sauron::logtime::format_hm(p.weekly_goal_secs(), true),
+                    Msg::Clock(Change::Goal(30)),
+                ),
                 self.stack(175.),
+            ),
+        ];
+
+        let mut target = vec![setting(
+            k,
+            "Show what's left today",
+            Some("The rest of the goal, spread over the days left.".into()),
+            switch(k, p.show_need, 18, 1., |v| Msg::Clock(Change::ShowNeed(v))),
+        )];
+        if p.show_need {
+            target.push(setting_wide(
+                k,
+                "Spread over",
+                Some("Days you plan to log.".into()),
+                segmented(
+                    k,
+                    vec![
+                        (
+                            "Every day",
+                            Msg::Clock(Change::NeedWeekdays(false)),
+                            !p.need_weekdays,
+                        ),
+                        (
+                            "Weekdays",
+                            Msg::Clock(Change::NeedWeekdays(true)),
+                            p.need_weekdays,
+                        ),
+                    ],
+                    None,
+                    None,
+                ),
+                self.stack(segmented_width(&["Every day", "Weekdays"])),
             ));
         }
-        rows.push(setting(
+
+        let mut clock = vec![setting(
             k,
-            "Preview idle reminder",
-            Some("Try the six-second animation.".into()),
-            btn(
+            "Show desktop clock",
+            Some(self.clock_status()),
+            switch(k, p.enabled, 18, 1., |v| Msg::Clock(Change::Enable(v))),
+        )];
+        let mut reminder = Vec::new();
+        if p.enabled {
+            clock.push(setting(
                 k,
-                Btn::Push,
+                "Top bar",
+                Some("Uses floating mode when the panel has no room.".into()),
+                switch(k, p.docked, 18, 1., |_| Msg::Clock(Change::Dock)),
+            ));
+            let shows = TimerShows::ALL
+                .into_iter()
+                .map(|v| (v.label(), Msg::Clock(Change::Shows(v)), p.shows == v))
+                .collect();
+            clock.push(setting_wide(
+                k,
+                "Timer shows",
+                Some(
+                    match p.shows {
+                        TimerShows::Today => "Today's time so far.",
+                        TimerShows::ToGo => "What's left of today's target.",
+                        TimerShows::Week => "The week's total so far.",
+                    }
+                    .into(),
+                ),
+                segmented(k, shows, None, None),
+                self.stack(segmented_width(&["Today", "To go", "Week"])),
+            ));
+            clock.push(setting(
+                k,
+                "Close on click away",
+                Some("A click anywhere else closes the panel.".into()),
+                switch(k, p.click_away, 18, 1., |v| {
+                    Msg::Clock(Change::ClickAway(v))
+                }),
+            ));
+            clock.push(setting(
+                k,
+                "Show seconds",
                 None,
-                "Test alert",
-                self.clock_ready().then_some(Msg::ClockTest),
-            )
-            .into(),
-        ));
-        rows
+                switch(k, p.seconds, 18, 1., |_| Msg::Clock(Change::Seconds)),
+            ));
+            clock.push(setting(
+                k,
+                "Animations",
+                None,
+                switch(k, p.motion, 18, 1., |v| Msg::Clock(Change::Motion(v))),
+            ));
+            clock.push(setting(
+                k,
+                "Placement",
+                Some("Drag the timer to move it.".into()),
+                button("Reset", Msg::Clock(Change::Reset)).into(),
+            ));
+
+            reminder.push(setting(
+                k,
+                "Idle reminder",
+                Some(
+                    "Draws a border before your screen would count as idle. It doesn't lock your screen."
+                        .into(),
+                ),
+                switch(k, p.reminder, 18, 1., |v| Msg::Clock(Change::Reminder(v))),
+            ));
+            if p.reminder {
+                reminder.push(setting_wide(
+                    k,
+                    "Idle after",
+                    Some("No keyboard or mouse for this long.".into()),
+                    stepper(
+                        Msg::Clock(Change::Idle(p.idle_mins.saturating_sub(1))),
+                        format!("{} min", p.idle_mins),
+                        Msg::Clock(Change::Idle(p.idle_mins + 1)),
+                    ),
+                    self.stack(175.),
+                ));
+                let starts = u32::from(p.idle_mins) * 60 - u32::from(p.warn_secs);
+                let warn = ClockPrefs::WARN_CHOICES
+                    .into_iter()
+                    .map(|v| {
+                        (
+                            ["10 s", "15 s", "30 s", "60 s"][ClockPrefs::WARN_CHOICES
+                                .iter()
+                                .position(|c| *c == v)
+                                .unwrap_or(0)],
+                            Msg::Clock(Change::Warn(v)),
+                            p.warn_secs == v,
+                        )
+                    })
+                    .collect();
+                reminder.push(setting_wide(
+                    k,
+                    "Warn for",
+                    Some(format!(
+                        "The border starts at {}:{:02} idle.",
+                        starts / 60,
+                        starts % 60
+                    )),
+                    segmented(k, warn, None, None),
+                    self.stack(segmented_width(&["10 s", "15 s", "30 s", "60 s"])),
+                ));
+            }
+            reminder.push(setting(
+                k,
+                "Preview idle reminder",
+                Some("Try the animation.".into()),
+                btn(
+                    k,
+                    Btn::Push,
+                    None,
+                    "Test alert",
+                    self.clock_ready().then_some(Msg::ClockTest),
+                )
+                .into(),
+            ));
+        }
+
+        let mut groups = vec![
+            ("Attendo", attendo),
+            ("Week", week),
+            ("Today's target", target),
+            ("Desktop clock", clock),
+        ];
+        if !reminder.is_empty() {
+            groups.push(("Idle reminder", reminder));
+        }
+        groups
     }
 
     // --------------------------------------------------------------- Settings
@@ -919,8 +1038,9 @@ impl App {
         // Sections: 0 General, 1 Protection, 2 Encryption, 3 Share,
         // 4 Focus and Notes, 5 Keyboard.
         let (name, groups): (&str, Vec<(&str, Vec<El>)>) = match self.settings_section {
-            4 => ("Focus and Notes", self.focus_settings(k)),
-            5 => ("Keyboard", self.keyboard_settings(k)),
+            4 => ("Log time", self.log_time_settings(k)),
+            5 => ("Focus and Notes", self.focus_settings(k)),
+            6 => ("Keyboard", self.keyboard_settings(k)),
             2 => {
                 let mut rows = encryption.into_iter();
                 let mut take = |n: usize| (&mut rows).take(n).collect::<Vec<El>>();
@@ -1109,7 +1229,6 @@ impl App {
                     "General",
                     vec![
                         ("Look", look),
-                        ("Desktop clock", self.clock_settings(k)),
                         ("Updates", updates),
                         ("Running", running),
                         ("Help", help),
@@ -1322,6 +1441,7 @@ impl App {
             (Icon::Shield, "Protection"),
             (Icon::Lock, "Encryption"),
             (Icon::Download, "Share"),
+            (Icon::Clock, "Log time"),
             (Icon::Target, "Focus and Notes"),
             (Icon::Keyboard, "Keyboard"),
         ]
@@ -1364,6 +1484,7 @@ impl App {
                 "Protection",
                 "Encryption",
                 "Share",
+                "Log time",
                 "Focus",
                 "Keys",
             ]

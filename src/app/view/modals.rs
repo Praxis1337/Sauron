@@ -16,6 +16,26 @@ use sauron::vault::{self, Mode};
 impl App {
     // ----------------------------------------------------------------- Sheets
 
+    /// How far the blurred page behind popups and the palette has faded in.
+    /// It waits a moment first, so the window's picture is taken without
+    /// what floats over it.
+    pub(super) fn backdrop_fade(&self, from: std::time::Instant) -> f32 {
+        let first = self.backdrop.since.unwrap_or(from);
+        ease_out((since(first, 0.28) - 0.18) / 0.82)
+    }
+
+    /// The blurred page, when there is one, at this opacity.
+    pub(super) fn backdrop_image(&self, opacity: f32) -> Option<El<'_>> {
+        self.backdrop.image.as_ref().map(|soft| {
+            iced::widget::image(soft.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(iced::ContentFit::Fill)
+                .opacity(opacity)
+                .into()
+        })
+    }
+
     pub(super) fn sheet(&self, k: Colors, m: &Modal) -> El<'_> {
         let alert = Self::is_alert(Some(m));
         let update = matches!(m, Modal::Update);
@@ -87,39 +107,51 @@ impl App {
             container(scrollable(body).style(rail(k))).padding(pad),
         ))
         .max_width(width);
-        if detail {
-            // Leave the base visible for the first frame captured by Iced.
-            let t = ease_out((since(self.opened, 0.28) - 0.18) / 0.82);
-            let mut layers = iced::widget::Stack::new()
-                .width(Length::Fill)
-                .height(Length::Fill);
-            if let Some(soft) = &self.logtime.blur {
-                layers = layers.push(
-                    iced::widget::image(soft.clone())
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .content_fit(iced::ContentFit::Fill)
-                        .opacity(t),
-                );
-            }
-            if t > 0. {
-                layers = layers.push(
-                    container(panel)
-                        .center(Length::Fill)
-                        .padding(crate::theme::pad(20. + (1. - t) * 32., 20., 20., 20.))
-                        .style(fill(alpha(Color::BLACK, 0.3 * t), 0.)),
-                );
-            }
-            return layers.into();
-        }
-        let e = ease_out(since(self.opened, 0.22));
-        container(panel)
+        // Every popup sits over the page, blurred. The first one waits a
+        // moment so the window's picture is taken without it; one leading to
+        // another just slides in over the same blur.
+        let first = self.backdrop.since.unwrap_or(self.opened);
+        let behind = self.backdrop_fade(self.opened);
+        let t = if self.opened > first {
+            ease_out(since(self.opened, 0.22))
+        } else {
+            behind
+        };
+        let mut layers = iced::widget::Stack::new()
             .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(iced::alignment::Horizontal::Center)
-            .padding(crate::theme::pad(BAR + 24. + (1. - e) * 24., 20., 20., 20.))
-            .style(fill(alpha(Color::BLACK, 0.35 * e), 0.))
-            .into()
+            .height(Length::Fill);
+        if let Some(image) = self.backdrop_image(behind) {
+            layers = layers.push(image);
+        }
+        // Without a picture (hidden window, software renderer) the tint
+        // alone stands in, as dark as popups always were.
+        let tint = if self.backdrop.image.is_some() {
+            0.3
+        } else {
+            0.35
+        };
+        let place = container(panel).width(Length::Fill).height(Length::Fill);
+        let place = if detail {
+            place.center(Length::Fill).padding(crate::theme::pad(
+                20. + (1. - t) * 32.,
+                20.,
+                20.,
+                20.,
+            ))
+        } else {
+            place
+                .align_x(iced::alignment::Horizontal::Center)
+                .padding(crate::theme::pad(BAR + 24. + (1. - t) * 24., 20., 20., 20.))
+        };
+        layers = layers.push(if t > 0. {
+            place.style(fill(alpha(Color::BLACK, tint * behind), 0.))
+        } else {
+            // Not drawn yet, but still in front: the page can't be clicked.
+            container(Space::new())
+                .width(Length::Fill)
+                .height(Length::Fill)
+        });
+        layers.into()
     }
 
     /// Guided 3-step first-time Log time setup popup: animated story stage,
