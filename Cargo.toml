@@ -39,6 +39,9 @@ secret-service = { version = "=4.0.0", default-features = false, features = ["rt
 # Watches the session bus for programs asking GNOME for a screenshot.
 # Already used by secret-service, so it adds no new crates.
 zbus = { version = "=4.4.0", default-features = false, features = ["tokio"] }
+# Reads the session bus as a stream, for the notifications on the island.
+# Already used by zbus, so it adds no new crates.
+futures-util = { version = "=0.3.34", default-features = false }
 # Sauron's own locked GNOME keyring: the Secret Service key exchange
 # (1024-bit DH, HKDF-SHA256, AES-128-CBC) for sending its password over
 # D-Bus encrypted. All already used by secret-service; no new crates.
@@ -53,7 +56,7 @@ serde = "1"
 # Reads the X screen and monitor sizes to recognise screen-capture buffers,
 # and watches for screenshots (RECORD, X-Resource, MIT-SHM).
 # Already used by the windowing library, so it adds no new crates.
-x11rb = { version = "=0.13.2", default-features = false, features = ["composite", "randr", "record", "res", "screensaver", "shape", "shm", "xfixes"] }
+x11rb = { version = "=0.13.2", default-features = false, features = ["composite", "damage", "randr", "record", "res", "screensaver", "shape", "shm", "xfixes"] }
 # Phone unlock: your phone as a security key (QR code + Bluetooth, the
 # "hybrid" passkey protocol), and its PRF secret to unlock the folder
 # password.

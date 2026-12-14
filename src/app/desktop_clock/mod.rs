@@ -1,9 +1,11 @@
 //! Iced owns preferences and time. The X11 worker receives only the latest small
 //! display model. Dropping the link wakes poll and releases its entire connection.
+mod behind;
 mod island;
 mod media;
 mod model;
 mod motion;
+mod notify;
 mod paint;
 mod x11;
 use super::{App, Msg};
@@ -146,6 +148,9 @@ impl App {
         self.stop_clock();
     }
     fn stop_clock(&mut self) {
+        // GNOME's own banners come back at once: the clock's thread may not
+        // get the chance before Sauron quits.
+        notify::restore_gnome_banners();
         self.desktop_clock.link = None;
         self.desktop_clock.generation = self.desktop_clock.generation.wrapping_add(1);
         self.desktop_clock.test = None;
