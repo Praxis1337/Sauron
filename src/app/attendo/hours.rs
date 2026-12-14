@@ -71,6 +71,27 @@ impl Hours {
             }
         }
         week_days[0].0 = days[0];
+        // Linked to Attendo, the week is Attendo's: its period's start day,
+        // and only the days it counted. A day it didn't count (or hasn't
+        // reported) shows nothing, whatever Sauron saw locally.
+        let current = report.start <= today && today <= report.end
+            || report.as_of >= today.pred_opt().unwrap_or(today);
+        let start = if report.start <= today && today <= report.end {
+            report.start.weekday().num_days_from_monday() as u8
+        } else {
+            start
+        };
+        if current {
+            for (i, slot) in week_days.iter_mut().enumerate().skip(1) {
+                let Some(date) = today.checked_sub_days(chrono::Days::new(i as u64)) else {
+                    continue;
+                };
+                *slot = match report.day(date) {
+                    Some(day) if day.counted == Some(true) => (day.seconds.unwrap_or(0), true),
+                    _ => (0, false),
+                };
+            }
+        }
         let week = WeekView::from_days(
             today.weekday().num_days_from_monday() as u8,
             start,
@@ -126,7 +147,11 @@ mod tests {
         assert_eq!(&hours.days[..5], &[0, 18000, 0, 1200, 3000]);
         assert_eq!(&hours.imported[..5], &[false, true, true, false, true]);
         assert_eq!(hours.month, 22200);
-        assert_eq!(hours.week.total_secs, 22200);
+        // The week is Attendo's: its period starts Wednesday (whatever start
+        // was asked for), and only the days it counted show. Unknown days
+        // and local-only time don't.
+        assert_eq!(hours.week.total_secs, 18000);
+        assert_eq!(hours.week.slots[0].weekday, 2, "starts on Wednesday");
         assert_eq!(
             Hours::resolve(&snap, r.as_of, 5, Some(&r)).week.total_secs,
             18000
@@ -134,7 +159,7 @@ mod tests {
         r.history[1].counted = Some(true);
         assert_eq!(
             Hours::resolve(&snap, r.as_of, 0, Some(&r)).week.total_secs,
-            29400
+            25200
         );
         assert_eq!(
             Hours::resolve(&snap, r.as_of, 0, None).week.total_secs,

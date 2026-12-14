@@ -580,6 +580,9 @@ fn serve(
     let mut dirty = true;
     let mut was_animating = false;
     let mut next_tick = Instant::now();
+    // Whether a button was already down outside the clock at the last look,
+    // so one held click closes the panel once.
+    let mut down_outside = false;
     let mut last_focus = None;
     let mut fullscreen = false;
     let mut last_value = None;
@@ -806,6 +809,25 @@ fn serve(
             reveal = super::motion::Reveal::default();
             panel.hide(&d)?;
         }
+        // A click anywhere else closes the panel. The desktop and some
+        // windows take no focus when clicked, so losing focus isn't enough:
+        // look at the pointer while the panel is open.
+        if m.show && panel.visible {
+            let p = d.c.query_pointer(d.root)?.reply()?;
+            let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
+            let (x, y) = (i32::from(p.root_x) - d.x, i32::from(p.root_y) - d.y);
+            let over = |s: &Surface| {
+                (s.at.0..s.at.0 + s.w).contains(&x) && (s.at.1..s.at.1 + s.h).contains(&y)
+            };
+            let down = u16::from(p.mask) & u16::from(buttons) != 0 && !over(&panel) && !over(&pill);
+            if down && !down_outside {
+                m.switch(false, m.page, now);
+                dirty = true;
+            }
+            down_outside = down;
+        } else {
+            down_outside = false;
+        }
         let animate = m.animate(now);
         if let Some((sample, t)) = data {
             let value = if prefs.seconds {
@@ -895,11 +917,17 @@ fn serve(
                 .saturating_sub(now.elapsed().as_millis() as i32)
                 .max(1)
         } else {
-            next_tick
+            let wait = next_tick
                 .min(next_idle)
                 .saturating_duration_since(Instant::now())
                 .as_millis() as i32
-                + 1
+                + 1;
+            // Look at the pointer often enough to see a quick click.
+            if m.show && panel.visible {
+                wait.min(25)
+            } else {
+                wait
+            }
         };
         // Uploading a frame can move input from the socket into x11rb's queue.
         // Check the queue first so a click never has to wait for the next tick.
