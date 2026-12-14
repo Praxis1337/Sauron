@@ -7,7 +7,13 @@ use sauron::{
 use std::time::{Duration, Instant};
 
 pub const PANEL: (i32, i32) = (390, 476);
-pub const PILL_W: i32 = 184;
+/// The timer's window: wide enough for the island's alerts. The island
+/// itself is narrower and sits in its middle; the rest is see-through and
+/// takes no clicks.
+pub const PILL_W: i32 = 300;
+/// The island's least width when docked: enough to cover the desktop's own
+/// date and time under it.
+pub const ISLAND_ROOM: i32 = 184;
 pub const TEST_ALERT: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,24 +114,61 @@ pub struct Sample {
     pub locked: u64,
     pub week: WeekView,
     pub today: usize,
+    /// Calendar date represented by each slot in `week.slots`.
+    pub slot_dates: [NaiveDate; 7],
+    /// Days-ago (`0..=30`) for each clickable slot in `week.slots`.
+    pub slot_ago: [Option<u8>; 7],
+    /// Slots Attendo explicitly marked `counted == Some(false)`.
+    pub uncounted: [bool; 7],
+    /// Active Attendo period bounds when following Attendo's period.
+    pub period_range: Option<(NaiveDate, NaiveDate)>,
 }
 impl Sample {
     pub fn new(snap: &Snapshot, week: WeekView, received: Instant, wall: i64) -> Option<Self> {
         if snap.currently_locked || snap.current_session.is_empty() || snap.as_of <= 0 {
             return None;
         }
+        let date = Local.timestamp_opt(snap.as_of, 0).single()?.date_naive();
+        let today = week
+            .slots
+            .iter()
+            .position(|s| s.status == DayStatus::Today)?;
+        let slot_dates =
+            std::array::from_fn(|i| date + chrono::Duration::days(i as i64 - today as i64));
+        let slot_ago = std::array::from_fn(|i| {
+            let slot = week.slots[i];
+            (i <= today && matches!(slot.status, DayStatus::Today | DayStatus::Counted))
+                .then(|| (today - i) as u8)
+        });
         Some(Self {
             as_of: snap.as_of,
             received,
             received_wall: wall,
-            date: Local.timestamp_opt(snap.as_of, 0).single()?.date_naive(),
+            date,
             locked: snap.today_locked_secs,
-            today: week
-                .slots
-                .iter()
-                .position(|s| s.status == DayStatus::Today)?,
+            today,
             week,
+            slot_dates,
+            slot_ago,
+            uncounted: [false; 7],
+            period_range: None,
         })
+    }
+    pub fn with_attendo(
+        mut self,
+        slot_dates: [NaiveDate; 7],
+        slot_ago: [Option<u8>; 7],
+        uncounted: [bool; 7],
+        period_range: Option<(NaiveDate, NaiveDate)>,
+    ) -> Self {
+        self.slot_dates = slot_dates;
+        self.slot_ago = slot_ago;
+        self.uncounted = uncounted;
+        self.period_range = period_range;
+        self
+    }
+    pub fn has_skipped_days(&self) -> bool {
+        (self.slot_dates[6] - self.slot_dates[0]).num_days() != 6
     }
     pub fn project(
         &self,
@@ -159,9 +202,7 @@ impl Sample {
         })
     }
     pub fn days_ago(&self, index: usize) -> Option<u8> {
-        let slot = self.week.slots.get(index)?;
-        matches!(slot.status, DayStatus::Today | DayStatus::Counted)
-            .then(|| (self.today - index) as u8)
+        *self.slot_ago.get(index)?
     }
 }
 
@@ -173,6 +214,21 @@ pub struct Frame {
     pub light: bool,
     pub accent: Accent,
     pub test: Option<Instant>,
+}
+impl Frame {
+    pub fn attendo_goal_secs(&self) -> Option<u64> {
+        self.attendo
+            .report
+            .as_deref()
+            .filter(|_| self.attendo.linked)
+            .map(|r| r.target)
+            .filter(|&t| t > 0)
+    }
+
+    pub fn weekly_goal_secs(&self) -> u64 {
+        self.attendo_goal_secs()
+            .unwrap_or_else(|| self.prefs.weekly_goal_secs())
+    }
 }
 pub struct Totals {
     pub active: u64,
@@ -301,8 +357,12 @@ impl Clock {
             (18..=372, SETTINGS_TOP..=399) if self.page == Page::Settings => {
                 match (y - SETTINGS_TOP) / SETTINGS_ROW {
                     0 => Some(Dock),
-                    1 if (205..=250).contains(&x) => Some(Less),
-                    1 if (310..=358).contains(&x) => Some(More),
+                    1 if self.frame.attendo_goal_secs().is_none() && (205..=250).contains(&x) => {
+                        Some(Less)
+                    }
+                    1 if self.frame.attendo_goal_secs().is_none() && (310..=358).contains(&x) => {
+                        Some(More)
+                    }
                     2 if (198..=350).contains(&x) => {
                         Some(Shows(TimerShows::ALL[((x - 198) / 51).min(2) as usize]))
                     }
@@ -333,7 +393,10 @@ impl Clock {
         let mut actions = vec![Open, Pin, Close];
         match self.page {
             Page::Settings => {
-                actions.extend([Disable, Dock, Less, More]);
+                actions.extend([Disable, Dock]);
+                if self.frame.attendo_goal_secs().is_none() {
+                    actions.extend([Less, More]);
+                }
                 actions.extend(TimerShows::ALL.map(Shows));
                 actions.extend([ClickAway, Seconds, Reminder, Alert, Motion])
             }
@@ -663,5 +726,61 @@ mod tests {
         assert!(!m.show);
         m.pill_click(now);
         assert!(m.show && m.page == Page::Overview);
+    }
+
+    #[test]
+    fn skipped_attendo_days_keep_exact_click_offsets_and_attendo_goal_locks_stepper() {
+        use std::sync::Arc;
+        let now = Instant::now();
+        let wall = Local.with_ymd_and_hms(2026, 12, 11, 17, 24, 18).unwrap();
+        let today = wall.date_naive();
+        let mut m = Clock::new(now);
+        let base = anchor_for(&sample(wall), 0, now, wall.timestamp()).unwrap();
+        let dates = [
+            today - chrono::Duration::days(8),
+            today - chrono::Duration::days(6),
+            today - chrono::Duration::days(3),
+            today - chrono::Duration::days(1),
+            today,
+            today + chrono::Duration::days(1),
+            today + chrono::Duration::days(2),
+        ];
+        let agos = [Some(8), Some(6), Some(3), Some(1), Some(0), None, None];
+        let s = base.with_attendo(
+            dates,
+            agos,
+            [false; 7],
+            Some((
+                today - chrono::Duration::days(8),
+                today + chrono::Duration::days(2),
+            )),
+        );
+        assert!(s.has_skipped_days());
+        assert_eq!(s.days_ago(0), Some(8));
+        assert_eq!(s.days_ago(2), Some(3));
+        assert_eq!(s.days_ago(5), None);
+        m.frame.sample = Some(s);
+        m.switch(true, Page::Settings, now);
+        // Unlinked: manual goal stepper works.
+        assert_eq!(m.frame.weekly_goal_secs(), m.frame.prefs.weekly_goal_secs());
+        assert_eq!(
+            m.hit(228, SETTINGS_TOP + SETTINGS_ROW + 20),
+            Some(Action::Less)
+        );
+        assert_eq!(
+            m.hit(332, SETTINGS_TOP + SETTINGS_ROW + 20),
+            Some(Action::More)
+        );
+        // Linked with Attendo report: report.target overrides manual goal and locks stepper.
+        m.frame.attendo.linked = true;
+        m.frame.attendo.report = Some(Arc::new(
+            crate::app::attendo::Report::parse_for_test(
+                "2026-12-03 2026-12-13 36000 72000 -1 -1 0 4 9000 9000 9000 9000 0 0 0\n2026-12-11",
+            )
+            .unwrap(),
+        ));
+        assert_eq!(m.frame.weekly_goal_secs(), 72000);
+        assert_eq!(m.hit(228, SETTINGS_TOP + SETTINGS_ROW + 20), None);
+        assert_eq!(m.hit(332, SETTINGS_TOP + SETTINGS_ROW + 20), None);
     }
 }

@@ -116,6 +116,16 @@ impl App {
         .spacing(6)
         .align_y(Alignment::Center);
 
+        let span_lower = if hours.extended_period() {
+            "this period"
+        } else {
+            "this week"
+        };
+        let span_title = if hours.extended_period() {
+            "This period"
+        } else {
+            "This week"
+        };
         match shape {
             Shape::Wide => {
                 let bars = self.week_bars(k, &week, (h - 70.).clamp(24., 48.), 12., 6.);
@@ -129,7 +139,7 @@ impl App {
                             serif(today, 32., k.text),
                             today_sub,
                             Space::new().height(4),
-                            label(format!("{week_total} this week"), 12, k.tertiary),
+                            label(format!("{week_total} {span_lower}"), 12, k.tertiary),
                         ]
                         .spacing(4),
                         fill_w(),
@@ -165,7 +175,7 @@ impl App {
                             badge(k, Icon::Clock, false, 30.),
                             strong("Log time", 14, k.text),
                             fill_w(),
-                            label("This week", 11, k.tertiary),
+                            label(span_title, 11, k.tertiary),
                         ]
                         .spacing(10)
                         .align_y(Alignment::Center),
@@ -174,7 +184,7 @@ impl App {
                             fill_w(),
                             column![
                                 serif(week_total, 22., k.text),
-                                label("This week", 12, k.secondary)
+                                label(span_title, 12, k.secondary)
                             ]
                             .spacing(4)
                             .align_x(Alignment::End),

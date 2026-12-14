@@ -1,6 +1,10 @@
 //! Composited X11 only. All windows and resources belong to this single connection.
 //! No grabs or global input monitoring. The alert surfaces have empty input shapes.
-use super::{model::*, paint, Event as Output};
+use super::{
+    island::{Mode, Shape},
+    model::*,
+    paint, Event as Output,
+};
 use std::{
     error::Error,
     os::fd::AsRawFd,
@@ -168,20 +172,14 @@ impl Desktop {
                 .ms_since_user_input,
         )
     }
-    // Keep away from the centered date and the right-hand status area. Use
-    // floating placement when the desktop doesn't reserve a wide enough bar.
+    // Docked, the island sits in the middle of the top bar, over the
+    // desktop's own date and time. None when there's no top bar to sit on.
     fn gap(&self) -> Option<(i32, i32)> {
-        let left = self.w / 2 + 130;
-        let right = self.w - 240 - PILL_W;
-        if self.top == 0 {
+        if self.top == 0 || self.w < PILL_W + 16 {
             return None;
         }
-        if right >= left {
-            return Some((left, right));
-        }
-        // On a narrow panel try the space between Activities and the date.
-        let right = self.w / 2 - 130 - PILL_W;
-        (right >= 220).then_some((220, right))
+        let x = (self.w - PILL_W) / 2;
+        Some((x, x))
     }
     fn travel(&self) -> (i32, i32) {
         (self.w - PILL_W - 16, self.h - self.top - 56)
@@ -203,7 +201,7 @@ impl Desktop {
     fn place(&self, pos: (i32, i32), docked: bool) -> (i32, i32, i32) {
         if let Some((left, right)) = self.gap().filter(|_| docked) {
             let h = (self.top - 4).min(30);
-            (pos.0.clamp(left, right), (self.top - h) / 2, h)
+            ((left + right) / 2, (self.top - h) / 2, h)
         } else {
             (
                 pos.0.clamp(8, self.w - PILL_W - 8),
@@ -356,7 +354,10 @@ impl Surface {
             WindowClass::INPUT_ONLY,
             x11rb::COPY_FROM_PARENT,
             &CreateWindowAux::new().override_redirect(1).event_mask(
-                EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
+                EventMask::BUTTON_PRESS
+                    | EventMask::BUTTON_RELEASE
+                    | EventMask::POINTER_MOTION
+                    | EventMask::LEAVE_WINDOW,
             ),
         )?
         .check()?;
@@ -373,6 +374,51 @@ impl Surface {
         )?
         .check()?;
         c.map_window(id)?.check()?;
+        Ok(())
+    }
+
+    /// Take clicks only on a rounded rectangle, and on the top bar's hit
+    /// area too when docked.
+    fn set_input(
+        &self,
+        d: &Desktop,
+        (x0, y0, w, h, radius): (i32, i32, i32, i32, i32),
+    ) -> Result<()> {
+        let radius = radius.min(h / 2).min(w / 2).max(0);
+        let region: Vec<_> = (0..h.max(1))
+            .map(|i| {
+                let dy = (radius - 1 - i.min(h - i - 1)).max(0);
+                let inset = radius - ((radius * radius - dy * dy) as f32).sqrt() as i32;
+                Rectangle {
+                    x: (x0 + inset) as i16,
+                    y: (y0 + i) as i16,
+                    width: (w - 2 * inset).max(1) as u16,
+                    height: 1,
+                }
+            })
+            .collect();
+        shape::rectangles(
+            &d.c,
+            shape::SO::SET,
+            shape::SK::INPUT,
+            ClipOrdering::UNSORTED,
+            self.id,
+            0,
+            0,
+            &region,
+        )?;
+        if let Some(input) = self.dock_input {
+            shape::combine(
+                &d.c,
+                shape::SO::SET,
+                shape::SK::INPUT,
+                shape::SK::INPUT,
+                input,
+                0,
+                0,
+                self.id,
+            )?;
+        }
         Ok(())
     }
 
@@ -462,8 +508,14 @@ impl Drag {
     fn update(&mut self, x: i16, y: i16, m: &Clock, pos: &mut (i32, i32)) {
         let dx = i32::from(x) - self.start.0;
         let dy = i32::from(y) - self.start.1;
+        // Docked, the island has its place on the top bar: a click there is
+        // just a click.
+        let docked = m.frame.prefs.docked && m.can_dock;
+        if m.frame.prefs.pinned || docked {
+            return;
+        }
         self.moved |= dx.abs().max(dy.abs()) >= 5;
-        if self.moved && !m.frame.prefs.pinned {
+        if self.moved {
             pos.0 = self.from.0 + dx;
             if !m.frame.prefs.docked || !m.can_dock {
                 pos.1 = self.from.1 + dy;
@@ -490,6 +542,61 @@ fn panel_at(w: i32, h: i32, x: i32, y: i32, ph: i32) -> (i32, i32) {
     };
     (left, top)
 }
+/// A small, softly blurred picture of the screen at this spot, taken just
+/// before a card or the panel opens over it: the frosted glass behind them.
+/// None when the screen can't be read (it comes back blank).
+fn capture(d: &Desktop, x: i32, y: i32, w: i32, h: i32) -> Option<tiny_skia::Pixmap> {
+    let (x, y) = (x.max(0), y.max(0));
+    let (w, h) = (w.min(d.w - x), h.min(d.h - y));
+    if w < 12 || h < 12 {
+        return None;
+    }
+    let shot =
+        d.c.get_image(
+            ImageFormat::Z_PIXMAP,
+            d.root,
+            (x + d.x) as i16,
+            (y + d.y) as i16,
+            w as u16,
+            h as u16,
+            !0,
+        )
+        .ok()?
+        .reply()
+        .ok()?;
+    let pixels = (w * h) as usize;
+    if !matches!(shot.depth, 24 | 32) || shot.data.len() < pixels * 4 {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(pixels * 4);
+    for px in shot.data.as_chunks::<4>().0.iter().take(pixels) {
+        rgba.extend([px[2], px[1], px[0], 255]);
+    }
+    let full = image::RgbaImage::from_raw(w as u32, h as u32, rgba)?;
+    let small = image::imageops::resize(
+        &full,
+        (w / 6).max(2) as u32,
+        (h / 6).max(2) as u32,
+        image::imageops::FilterType::Triangle,
+    );
+    let mut soft = image::imageops::blur(&small, 3.);
+    // Like frosted glass, colours behind it come through a little richer.
+    for p in soft.pixels_mut() {
+        let [r, g, b, _] = p.0.map(f32::from);
+        let grey = 0.299 * r + 0.587 * g + 0.114 * b;
+        for (c, v) in p.0.iter_mut().zip([r, g, b]) {
+            *c = (grey + (v - grey) * 1.5).clamp(0., 255.) as u8;
+        }
+    }
+    let first = *soft.get_pixel(0, 0);
+    if soft.pixels().all(|p| *p == first) {
+        return None;
+    }
+    let mut out = tiny_skia::Pixmap::new(soft.width(), soft.height())?;
+    out.data_mut().copy_from_slice(soft.as_raw());
+    Some(out)
+}
+
 fn edge(d: &Desktop, s: &mut Surface, index: usize, time: f32, motion: bool) -> Result<()> {
     let mut pix = tiny_skia::Pixmap::new(s.w as u32, s.h as u32).unwrap();
     let alpha = if motion {
@@ -552,6 +659,25 @@ fn serve(
 ) -> Result<bool> {
     let mut pill = Surface::new(&d, "Sauron desktop clock", PILL_W, 38, true)?;
     let mut panel = Surface::new(&d, "Sauron Log time", PANEL.0, PANEL.1, true)?;
+    // The island grown into an alert or its card: drawn over the capsule,
+    // as the same shape.
+    let (ew, eh) = super::island::EXPANDED;
+    let mut grown = Surface::new(&d, "Sauron Log time island", ew, eh, true)?;
+    let mut island = super::island::Island::new(Instant::now());
+    let mut grown_frost: Option<tiny_skia::Pixmap> = None;
+    let mut grown_input: Option<(i32, i32, i32, i32, i32)> = None;
+    // Where the capsule and the grown shape are on screen, to follow the pointer.
+    let mut capsule_rect = (0, 0, 0, 0);
+    let mut grown_rect = (0, 0, 0, 0);
+    let mut next_flow = Instant::now();
+    let mut grown_shape = Shape {
+        w: 0.,
+        h: 0.,
+        r: 0.,
+    };
+    let mut panel_frost: Option<tiny_skia::Pixmap> = None;
+    let mut input_at: Option<(i32, i32, i32, i32, i32)> = None;
+    let mut next_wave = Instant::now();
     let mut notice = Surface::new(&d, "Sauron idle reminder", 328, 80, false)?;
     let mut edges = Vec::new();
     for i in 0..4 {
@@ -684,7 +810,7 @@ fn serve(
                     dirty = true
                 }
                 Event::Expose(e) => {
-                    for s in [&pill, &panel, &notice].into_iter().chain(&edges) {
+                    for s in [&pill, &panel, &grown, &notice].into_iter().chain(&edges) {
                         if e.window == s.id && s.visible && e.count == 0 {
                             s.present(&d)?
                         }
@@ -693,6 +819,8 @@ fn serve(
                 Event::ButtonPress(e) => {
                     alert_end = None;
                     if e.event == pill.id || Some(e.event) == pill.dock_input {
+                        // A click opens the panel: the card gives way.
+                        island.hovered = None;
                         if e.detail == 3 {
                             m.switch(true, Page::Settings, now)
                         }
@@ -703,10 +831,31 @@ fn serve(
                                 moved: false,
                             })
                         }
+                    } else if e.event == grown.id {
+                        // The grown island is the island: a click opens the panel.
+                        island.hovered = None;
+                        if e.detail == 3 {
+                            m.switch(true, Page::Settings, now)
+                        } else if e.detail == 1 && !m.show {
+                            m.pill_click(now)
+                        }
                     } else if e.event == panel.id && e.detail == 1 {
                         pressed = m.hit(e.event_x as i32, e.event_y as i32)
                     }
                     dirty = true;
+                }
+                // The pointer came onto the island. Where it goes from there
+                // is followed by looking at it (it crosses several windows).
+                Event::MotionNotify(e)
+                    if (e.event == pill.id
+                        || e.event == grown.id
+                        || Some(e.event) == pill.dock_input)
+                        && drag.is_none() =>
+                {
+                    if island.hovered.is_none() && !m.show {
+                        island.hovered = Some(now);
+                        dirty = true;
+                    }
                 }
                 Event::MotionNotify(e) => {
                     if let Some(g) = &mut drag {
@@ -773,7 +922,7 @@ fn serve(
         }
         let data = m.frame.sample.filter(|_| !fullscreen).and_then(|sample| {
             sample
-                .project(now, wall, prefs.weekly_goal_secs())
+                .project(now, wall, m.frame.weekly_goal_secs())
                 .map(|totals| (sample, totals))
         });
         if data.is_none() {
@@ -807,6 +956,7 @@ fn serve(
                 }
             }
             reveal = super::motion::Reveal::default();
+            panel_frost = None;
             panel.hide(&d)?;
         }
         // A click anywhere else closes the panel. The desktop and some
@@ -828,18 +978,49 @@ fn serve(
         } else {
             down_outside = false;
         }
-        let animate = m.animate(now);
+        let motion = m.frame.prefs.motion;
+        // Follow the pointer while it's on the island or its card: it
+        // crosses the capsule, the top bar's input window and the card.
+        if island.hovered.is_some() || island.mode == Mode::Card {
+            let p = d.c.query_pointer(d.root)?.reply()?;
+            let (px, py) = (i32::from(p.root_x) - d.x, i32::from(p.root_y) - d.y);
+            let inside = |(x, y, w, h): (i32, i32, i32, i32)| {
+                (x - 2..x + w + 2).contains(&px) && (y - 2..y + h + 2).contains(&py)
+            };
+            let on = inside(capsule_rect) || grown.visible && inside(grown_rect);
+            if !on {
+                if island.hovered.take().is_some() {
+                    dirty = true
+                }
+            } else if island.hovered.is_none() && island.mode == Mode::Card && !m.show {
+                island.hovered = Some(now);
+            }
+        }
+        // Resting on the island: keep looking until its card is due.
+        let resting = island.hovered.is_some() && island.mode != Mode::Card;
+        let animate = m.animate(now) || island.moving(now, motion) || resting;
+        // The liquid's surface moves gently while time counts, and the
+        // card's bar drifts while it's open.
+        let wave = motion && data.is_some() && m.warning.is_none() && now >= next_wave;
+        if wave {
+            next_wave = now + Duration::from_millis(125);
+        }
+        let flow = motion && island.mode == Mode::Card && now >= next_flow;
+        if flow {
+            next_flow = now + Duration::from_millis(50);
+        }
         if let Some((sample, t)) = data {
             let value = if prefs.seconds {
                 t.active
             } else {
                 t.active / 60
             };
-            if dirty
-                || animate
-                || was_animating
-                || last_value != Some((value, t.week.total_secs / 60, t.percent))
-            {
+            let changed = last_value != Some((value, t.week.total_secs / 60, t.percent));
+            // The panel and grown island are bigger: draw them only when
+            // they change, not for every ripple of the liquid.
+            let panel_due = dirty || m.animate(now) || was_animating || changed;
+            let grown_due = panel_due || island.moving(now, motion) || flow;
+            if dirty || animate || was_animating || wave || flow || changed {
                 last_value = Some((value, t.week.total_secs / 60, t.percent));
                 let (x, y, ph) = d.place(pos, prefs.docked && m.can_dock);
                 let resized = ph != pill.h;
@@ -847,14 +1028,93 @@ fn serve(
                     pill.free(&d)?;
                     pill = Surface::new(&d, "Sauron desktop clock", PILL_W, ph, true)?;
                 }
-                pill.show(&d, x, y, paint::pill(&m, fonts, &t, ph))?;
+                let look = paint::look(&m, fonts, &t, &mut island, ph != 38, now);
+                let (img, capsule) = paint::pill(&m, fonts, &look, ph, &mut island, now);
+                pill.show(&d, x, y, img)?;
                 if resized && ph != 38 && pill.attach_dock_input(&d).is_err() {
                     // Preserve the preference, but never leave an unclickable timer.
                     m.can_dock = false;
                     dirty = true;
                     continue;
                 }
-                if m.show {
+                // Clicks land only on the capsule, as wide as it is now.
+                let iw = capsule.w.round() as i32;
+                let shape = ((PILL_W - iw) / 2, 0, iw, ph, ph / 2);
+                if resized || input_at != Some(shape) {
+                    pill.set_input(&d, shape)?;
+                    input_at = Some(shape);
+                }
+                capsule_rect = (x + shape.0, y, iw, ph);
+
+                // The island grows into the card after a rest on it, into an
+                // alert when one is due, and folds back when the pointer
+                // leaves or the panel opens.
+                let target = if m.show || drag.is_some() {
+                    Mode::Compact
+                } else if island.wants_card(now) {
+                    Mode::Card
+                } else if let Some(a) = look.alert {
+                    Mode::Alert(a)
+                } else {
+                    Mode::Compact
+                };
+                let downward = y + eh <= d.h - 4;
+                let gx = x + PILL_W / 2 - ew / 2;
+                let gy = if downward { y } else { y + ph - eh };
+                let mut hid_grown = false;
+                if m.show && grown.visible {
+                    // The panel takes over at once.
+                    island.set_mode(Mode::Compact, capsule, now);
+                    island.settle();
+                    grown.hide(&d)?;
+                    grown_frost = None;
+                    hid_grown = true;
+                } else if target != island.mode {
+                    let from = if grown.visible { grown_shape } else { capsule };
+                    if !grown.visible {
+                        // The screen behind it, frosted, before it covers it.
+                        grown_frost = capture(&d, gx, gy, ew, eh);
+                    }
+                    island.set_mode(target, from, now);
+                }
+                if island.grown(now, motion) && !m.show {
+                    if grown_due || !grown.visible {
+                        let (img, (rx, ry, rw, rh, rr)) = paint::grown(
+                            &m,
+                            fonts,
+                            &look,
+                            &t,
+                            &sample,
+                            &island,
+                            grown_frost.as_ref(),
+                            capsule,
+                            downward,
+                            now,
+                        );
+                        grown.show(&d, gx, gy, img)?;
+                        grown_shape = Shape {
+                            w: rw,
+                            h: rh,
+                            r: rr,
+                        };
+                        let input = (
+                            rx.round() as i32,
+                            ry.round() as i32,
+                            rw.round() as i32,
+                            rh.round() as i32,
+                            rr.round() as i32,
+                        );
+                        if grown_input != Some(input) {
+                            grown.set_input(&d, input)?;
+                            grown_input = Some(input);
+                        }
+                        grown_rect = (gx + input.0, gy + input.1, input.2, input.3);
+                    }
+                } else if grown.visible {
+                    grown.hide(&d)?;
+                    grown_frost = None;
+                }
+                if m.show && panel_due {
                     let (px, py) = panel_at(d.w, d.h, x, y, ph);
                     let offset = if m.page == m.from {
                         ((1. - m.progress(now, 0., 0.22)) * 8.) as i32
@@ -862,12 +1122,23 @@ fn serve(
                         0
                     };
                     let opening = !panel.visible;
-                    panel.show(
-                        &d,
-                        px,
-                        py + if py < y { offset } else { -offset },
-                        reveal.render(&m, now, paint::panel(&m, fonts, now, &sample, &t), py < y),
-                    )?;
+                    if opening {
+                        // The screen behind it, frosted, before it covers it.
+                        // If the island was grown over it, let the desktop
+                        // redraw without it first.
+                        if hid_grown {
+                            d.c.sync()?;
+                            std::thread::sleep(Duration::from_millis(40));
+                        }
+                        panel_frost = capture(&d, px, py, PANEL.0, PANEL.1);
+                    }
+                    let sharp = paint::panel(&m, fonts, now, &sample, &t, panel_frost.is_some());
+                    let shown = reveal.render(&m, now, sharp, py < y);
+                    let shown = match &panel_frost {
+                        Some(frost) => paint::over_frost(frost, shown, m.progress(now, 0., 0.26)),
+                        None => shown,
+                    };
+                    panel.show(&d, px, py + if py < y { offset } else { -offset }, shown)?;
                     if opening {
                         last_focus = Some(d.c.get_input_focus()?.reply()?.focus);
                         // The panel may stop being viewable mid-way (a monitor
@@ -884,6 +1155,11 @@ fn serve(
             }
         } else {
             pill.hide(&d)?;
+            grown.hide(&d)?;
+            grown_frost = None;
+            island.set_mode(Mode::Compact, grown_shape, now);
+            island.settle();
+            island.hovered = None;
         }
         if dirty || animate || was_animating {
             if let Some(start) = m.warning {
@@ -917,13 +1193,21 @@ fn serve(
                 .saturating_sub(now.elapsed().as_millis() as i32)
                 .max(1)
         } else {
-            let wait = next_tick
-                .min(next_idle)
+            let mut soonest = next_tick.min(next_idle);
+            if motion && m.frame.sample.is_some() && m.warning.is_none() {
+                soonest = soonest.min(next_wave);
+            }
+            if motion && island.mode == Mode::Card {
+                soonest = soonest.min(next_flow);
+            }
+            let wait = soonest
                 .saturating_duration_since(Instant::now())
                 .as_millis() as i32
                 + 1;
             // Look at the pointer often enough to see a quick click.
-            if m.show && panel.visible && m.frame.prefs.click_away {
+            // Follow the pointer on the island and its card just as closely.
+            let following = island.hovered.is_some() || island.mode == Mode::Card;
+            if m.show && panel.visible && m.frame.prefs.click_away || following {
                 wait.min(25)
             } else {
                 wait
@@ -950,16 +1234,19 @@ mod tests {
             from: pos,
             moved: false,
         };
+        // Pinned, or docked on the top bar: it stays, and it's a click.
         m.frame.prefs.pinned = true;
         g.update(840, 123, &m, &mut pos);
-        assert!(g.moved);
+        assert!(!g.moved);
         assert_eq!(pos, (889, 27));
         m.frame.prefs.pinned = false;
         m.frame.prefs.docked = true;
         g.update(840, 123, &m, &mut pos);
-        assert_eq!(pos, (769, 27));
+        assert!(!g.moved);
+        assert_eq!(pos, (889, 27));
         m.frame.prefs.docked = false;
         g.update(840, 123, &m, &mut pos);
+        assert!(g.moved);
         assert_eq!(pos, (769, 106));
     }
     #[test]

@@ -131,7 +131,7 @@ def summary(page, today):
         except (KeyError, TypeError, ValueError):
             continue
     if not periods:
-        raise ValueError("missing attendance")
+        raise ValueError("empty")
     keys = sorted(periods)
     start, end = keys[-1]
     total, days = periods[keys[-1]]
@@ -141,7 +141,7 @@ def summary(page, today):
         rows.update(periods[key][1])
     counted = [row["secs"] for _, row in sorted(days.items()) if flag(row, "counted") is True]
     if len(counted) > 7:
-        raise ValueError("invalid counted period")
+        raise ValueError("counted")
     if len(counted) >= 7 and today > end and today not in days:
         previous, total, counted = total, 0, []
         start = end + dt.timedelta(days=1)
@@ -156,7 +156,7 @@ def summary(page, today):
     except ValueError:
         goal = 0
     recorded = re.findall(r'"todayHours"\s*:\s*(\d+(?:\.\d+)?|null)', stream)
-    estimates = re.findall(r'"todayHoursEstimation"\s*:\s*(?:"(\d{1,2}:[0-5]\d)"|null)', stream)
+    estimates = re.findall(r'"todayHoursEstimation"\s*:\s*(?:"(\d{1,2}:[0-5]\d)(?::[0-5]\d)?"|null)', stream)
     active = days.get(today, {}).get("secs", -1)
     estimated = False
     try:
@@ -211,16 +211,52 @@ def interrupted(error, webkit):
                              webkit.PolicyError.FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE))
 
 
+def blocked_origin(uri):
+    """Privacy-safe host or scheme token for diagnostics. Never emits path, query or credentials."""
+    if not isinstance(uri, str) or any(ord(c) < 32 or ord(c) == 127 for c in uri):
+        return "invalid"
+    try:
+        url = urlsplit(uri)
+    except ValueError:
+        return "invalid"
+    scheme = re.sub(r"[^a-z0-9+.-]", "", (url.scheme or "").lower())[:16]
+    host = (url.hostname or "").lower()
+    if host and re.fullmatch(r"[a-z0-9.-]{1,64}", host):
+        if scheme and scheme != "https":
+            return f"{scheme}:{host}"[:64]
+        try:
+            port = url.port
+        except ValueError:
+            return f"{host}:port"[:64]
+        if port not in (None, 443):
+            return f"{host}:{port}"[:64]
+        return host
+    return scheme or "unknown"
+
+
 def login(folder, mode):
     interactive = mode in ("sign-in", "review")
     reviewing = mode == "review"
-    import gi
-    gi.require_version("Gtk", "3.0")
     try:
-        gi.require_version("WebKit2", "4.1")
-    except ValueError:
-        gi.require_version("WebKit2", "4.0")
-    from gi.repository import Gtk, WebKit2, GLib
+        import gi
+    except ImportError:
+        return "missing:gi"
+    try:
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk, GLib
+    except (ImportError, ValueError):
+        return "missing:gtk"
+    try:
+        try:
+            gi.require_version("WebKit2", "4.1")
+        except ValueError:
+            gi.require_version("WebKit2", "4.0")
+        from gi.repository import WebKit2
+    except (ImportError, ValueError):
+        return "missing:webkit"
+    ok, _ = Gtk.init_check([])
+    if not ok:
+        return "display"
 
     os.umask(0o077)
     data = WebKit2.WebsiteDataManager(base_data_directory=folder, base_cache_directory=os.path.join(folder, "cache"))
@@ -284,13 +320,17 @@ def login(folder, mode):
             return True
         if kind == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
             action = decision.get_navigation_action()
-            if not navigation_allowed(action.get_request().get_uri(), view.get_uri(),
+            target = action.get_request().get_uri()
+            if not navigation_allowed(target, view.get_uri(),
                                       interactive, action.is_user_gesture()):
                 decision.ignore()
                 if interactive:
-                    offer_retry("Unexpected navigation blocked. You can return to Attendo below.")
-                else:
+                    where = blocked_origin(target)
+                    offer_retry(f"Blocked navigation to {where}. You can return to Attendo below.")
+                elif trusted(target, True):
                     done("login")
+                else:
+                    done("blocked:" + blocked_origin(target))
                 return True
         return False
 
@@ -298,12 +338,19 @@ def login(folder, mode):
         try:
             raw = resource.get_data_finish(task)
             if len(raw) > 4 * 1024 * 1024:
-                return done("format")
+                return done("format:size")
+            try:
+                html_text = bytes(raw).decode("utf-8")
+            except UnicodeDecodeError:
+                return done("format:decode")
             # The computer's own date, as Sauron uses for Log time.
             today = dt.date.today()
-            return done(summary(bytes(raw).decode("utf-8"), today))
+            return done(summary(html_text, today))
+        except ValueError as err:
+            code = err.args[0] if err.args and err.args[0] in ("empty", "counted") else "parse"
+            return done(f"format:{code}")
         except Exception:
-            return done("format")
+            return done("format:parse")
 
     load_failed = False
     visits = [0]
@@ -328,13 +375,14 @@ def login(folder, mode):
             source = ((resource.get_uri() if resource else None) or "").split("?")[0].split("#")[0].rstrip("/")
             if path == PROFILE and source == PROFILE and trusted(resource.get_uri(), False):
                 resource.get_data(None, read)
-            elif not interactive:
-                done("login")
-            elif landed_after_sign_in(uri) and visits[0] < 3:
+            elif (path == PROFILE or landed_after_sign_in(uri)) and visits[0] < 3:
                 # Signed in, but the portal opened another page (its home or
-                # dashboard): go to the profile, where the hours are.
+                # dashboard) or changed the route client-side: go to the profile,
+                # where the hours are.
                 visits[0] += 1
                 view.load_uri(PROFILE)
+            elif not interactive:
+                done("login")
 
     def check_route(*_):
         # A client-side transition may change the URL without requesting a new
@@ -360,12 +408,19 @@ def login(folder, mode):
             done("offline")
         return True
 
+    def terminated(_, reason=None):
+        if reason == getattr(WebKit2.WebProcessTerminationReason, "CRASHED", None):
+            return done("renderer:crashed")
+        if reason == getattr(WebKit2.WebProcessTerminationReason, "EXCEEDED_MEMORY_LIMIT", None):
+            return done("renderer:memory")
+        return done("renderer")
+
     view.connect("notify::uri", lambda *_: GLib.timeout_add(500, check_route))
     view.connect("decide-policy", policy)
     view.connect("load-changed", loaded)
     view.connect("load-failed", failed)
     view.connect("load-failed-with-tls-errors", lambda *_: done("tls"))
-    view.connect("web-process-terminated", lambda *_: done("renderer"))
+    view.connect("web-process-terminated", terminated)
     if mode == "sign-in":
         GLib.timeout_add_seconds(12, offer_retry)
     window.connect("delete-event", lambda *_: done("cancel"))
@@ -375,8 +430,9 @@ def login(folder, mode):
     GLib.timeout_add_seconds(1, lambda: os.getppid() == parent or done("cancel"))
     GLib.timeout_add_seconds(600 if interactive else 30, lambda: done("timeout"))
     view.load_uri(PROFILE)
-    Gtk.main()
-    return result[0]
+    if not result:
+        Gtk.main()
+    return result[0] if result else "cancel"
 
 
 if __name__ == "__main__":

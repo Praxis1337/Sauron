@@ -7,6 +7,7 @@ pub(super) use hours::Hours;
 use iced::Task;
 use sauron::logtime::format_hm;
 use std::{
+    borrow::Cow,
     fs,
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -70,6 +71,11 @@ pub struct Report {
 }
 
 impl Report {
+    #[cfg(test)]
+    pub(crate) fn parse_for_test(line: &str) -> Option<Self> {
+        Self::parse(line)
+    }
+
     fn parse(line: &str) -> Option<Self> {
         if line.len() as u64 > SUMMARY_LIMIT {
             return None;
@@ -194,6 +200,7 @@ pub enum Status {
     Disconnecting,
     Ready,
     Login,
+    Blocked,
     Format,
     Offline,
     Unavailable,
@@ -202,11 +209,49 @@ pub enum Status {
     Renderer,
     Timeout,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub status: Status,
+    pub detail: Option<String>,
+}
+impl Failure {
+    fn new(status: Status) -> Self {
+        Self {
+            status,
+            detail: None,
+        }
+    }
+    fn with_detail(status: Status, detail: &str) -> Self {
+        Self {
+            status,
+            detail: sanitize_detail(detail),
+        }
+    }
+}
+impl From<Status> for Failure {
+    fn from(status: Status) -> Self {
+        Self::new(status)
+    }
+}
+fn sanitize_detail(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct View {
     pub status: Status,
     pub report: Option<Arc<Report>>,
     pub linked: bool,
+    /// Transient, sanitized diagnostic code (never saved to disk).
+    pub detail: Option<String>,
 }
 impl View {
     pub fn busy(&self) -> bool {
@@ -236,28 +281,55 @@ impl View {
             _ => "Connect Attendo",
         }
     }
-    pub fn message(&self) -> &'static str {
+    pub fn message(&self) -> Cow<'static, str> {
+        let detail = self.detail.as_deref();
         match self.status {
-            Status::Off if self.linked => "Waiting for your first refresh.",
-            Status::Off => "Sign in with your 42 account in the Attendo window.",
-            Status::SigningIn => "Finish signing in through the Attendo window.",
-            Status::Saved => "Showing the last saved report.",
-            Status::Reviewing => "Finish your changes in Attendo.",
-            Status::Refreshing => "Checking your Attendo profile…",
-            Status::Disconnecting => "Removing the local Attendo session…",
-            Status::Ready => "Synced with 1337 Attendo",
+            Status::Off if self.linked => Cow::Borrowed("Waiting for your first refresh."),
+            Status::Off => Cow::Borrowed("Sign in with your 42 account in the Attendo window."),
+            Status::SigningIn => Cow::Borrowed("Finish signing in through the Attendo window."),
+            Status::Saved => Cow::Borrowed("Showing the last saved report."),
+            Status::Reviewing => Cow::Borrowed("Finish your changes in Attendo."),
+            Status::Refreshing => Cow::Borrowed("Checking your Attendo profile…"),
+            Status::Disconnecting => Cow::Borrowed("Removing the local Attendo session…"),
+            Status::Ready => Cow::Borrowed("Synced with 1337 Attendo"),
             Status::Login if self.report.is_some() => {
-                "Session expired · Showing saved hours. Sign in again."
+                Cow::Borrowed("Session expired · Showing saved hours. Sign in again.")
             }
-            Status::Login => "Session expired. Sign in again.",
-            Status::Format => "Attendance data unavailable on this profile.",
-            Status::Offline if self.report.is_some() => "Offline · Showing saved hours",
-            Status::Offline => "Could not reach Attendo. Try again later.",
-            Status::Unavailable => "Needs Python 3, GTK 3 and WebKit2GTK.",
-            Status::Storage => "Could not access the private sign-in folder.",
-            Status::Tls => "Attendo certificate check failed.",
-            Status::Renderer => "Attendo web process stopped. Try again.",
-            Status::Timeout => "Attendo timed out. Try again.",
+            Status::Login => Cow::Borrowed("Session expired. Sign in again."),
+            Status::Blocked => match detail {
+                Some(host) => Cow::Owned(format!("Blocked unexpected redirect ({host}).")),
+                None => Cow::Borrowed("Blocked unexpected redirect. Try again."),
+            },
+            Status::Format => Cow::Borrowed(match detail {
+                Some("empty") => "No attendance periods found on profile.",
+                Some("counted") => "Profile reported over 7 counted days.",
+                Some("size") => "Profile response exceeded size limit.",
+                Some("decode") => "Profile response was not valid UTF-8.",
+                Some("parse") => "Could not read attendance data on profile.",
+                _ => "Attendance data unavailable on this profile.",
+            }),
+            Status::Offline if self.report.is_some() => {
+                Cow::Borrowed("Offline · Showing saved hours")
+            }
+            Status::Offline => Cow::Borrowed("Could not reach Attendo. Try again later."),
+            Status::Unavailable => match detail {
+                Some("python3") => Cow::Borrowed("Python 3 not found in PATH."),
+                Some("spawn") => Cow::Borrowed("Could not start Python 3 helper."),
+                Some("gi") => Cow::Borrowed("Missing Python GI bindings (python3-gi)."),
+                Some("gtk") => Cow::Borrowed("Missing GTK 3 typelib for Python."),
+                Some("webkit") => Cow::Borrowed("Missing WebKit2GTK (4.1 or 4.0) for Python."),
+                Some("display") => Cow::Borrowed("No graphical display available for Attendo."),
+                Some(code) => Cow::Owned(format!("Attendo helper failed ({code}).")),
+                None => Cow::Borrowed("Needs Python 3, GTK 3 and WebKit2GTK."),
+            },
+            Status::Storage => Cow::Borrowed("Could not access the private sign-in folder."),
+            Status::Tls => Cow::Borrowed("Attendo certificate check failed."),
+            Status::Renderer => Cow::Borrowed(match detail {
+                Some("crashed") => "WebKit crashed (check GPU or sandbox). Try again.",
+                Some("memory") => "WebKit ran out of memory. Try again.",
+                _ => "Attendo web process stopped. Try again.",
+            }),
+            Status::Timeout => Cow::Borrowed("Attendo timed out. Try again."),
         }
     }
 }
@@ -271,7 +343,7 @@ pub struct State {
     pending: Option<Command>,
 }
 
-pub type Reply = Result<Option<Arc<Report>>, Status>;
+pub type Reply = Result<Option<Arc<Report>>, Failure>;
 
 const SUMMARY_LIMIT: u64 = 4096;
 const SUMMARY: &str = "summary-v1";
@@ -293,6 +365,7 @@ impl State {
                 report,
                 linked,
                 status,
+                detail: None,
             },
             last_attempt: None,
             pending: None,
@@ -359,7 +432,8 @@ fn load_summary(folder: &Path) -> Option<Report> {
 }
 
 fn accept_summary(folder: &Path, text: &str, previous: Option<&Report>) -> Reply {
-    let mut report = Report::parse(text).ok_or(Status::Format)?;
+    let mut report =
+        Report::parse(text).ok_or_else(|| Failure::with_detail(Status::Format, "parse"))?;
     // Repeated readings must preserve the point where local tracking took
     // over, even across restarts. A new sign-in starts a fresh baseline.
     if let Some(old) = previous.filter(|r| {
@@ -383,20 +457,23 @@ fn fetch(root: &Path, command: Command, previous: Option<&Report>) -> Reply {
             .mode(0o700)
             .recursive(true)
             .create(&folder)
-            .map_err(|_| Status::Storage)?;
+            .map_err(|_| Failure::new(Status::Storage))?;
     }
     match fs::symlink_metadata(&folder) {
         Ok(meta)
             if meta.is_dir()
-                && meta.uid() == fs::metadata(root).map_err(|_| Status::Storage)?.uid()
+                && meta.uid()
+                    == fs::metadata(root)
+                        .map_err(|_| Failure::new(Status::Storage))?
+                        .uid()
                 && meta.permissions().mode() & 0o077 == 0 => {}
         Err(e) if command == Command::Disconnect && e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(None)
         }
-        _ => return Err(Status::Storage),
+        _ => return Err(Failure::new(Status::Storage)),
     }
     if command == Command::Disconnect {
-        fs::remove_dir_all(folder).map_err(|_| Status::Storage)?;
+        fs::remove_dir_all(folder).map_err(|_| Failure::new(Status::Storage))?;
         return Ok(None);
     }
     let mode = match command {
@@ -421,6 +498,32 @@ fn trim_cache(folder: &Path) {
     }
 }
 
+fn parse_helper_output(folder: &Path, text: &str, previous: Option<&Report>) -> Reply {
+    if let Some(missing) = text.strip_prefix("missing:") {
+        return Err(Failure::with_detail(Status::Unavailable, missing));
+    }
+    if let Some(host) = text.strip_prefix("blocked:") {
+        return Err(Failure::with_detail(Status::Blocked, host));
+    }
+    if let Some(reason) = text.strip_prefix("renderer:") {
+        return Err(Failure::with_detail(Status::Renderer, reason));
+    }
+    if let Some(reason) = text.strip_prefix("format:") {
+        return Err(Failure::with_detail(Status::Format, reason));
+    }
+    match text {
+        "offline" => Err(Failure::new(Status::Offline)),
+        "cancel" => Err(Failure::new(Status::Off)),
+        "login" => Err(Failure::new(Status::Login)),
+        "tls" => Err(Failure::new(Status::Tls)),
+        "renderer" => Err(Failure::new(Status::Renderer)),
+        "timeout" => Err(Failure::new(Status::Timeout)),
+        "display" => Err(Failure::with_detail(Status::Unavailable, "display")),
+        "format" => Err(Failure::new(Status::Format)),
+        _ => accept_summary(folder, text, previous),
+    }
+}
+
 fn run_helper(folder: &Path, mode: &str, previous: Option<&Report>) -> Reply {
     use std::os::unix::process::CommandExt;
     let mut child = sauron::tools::command("python3")
@@ -434,7 +537,14 @@ fn run_helper(folder: &Path, mode: &str, previous: Option<&Report>) -> Reply {
         // with it, not just Python.
         .process_group(0)
         .spawn()
-        .map_err(|_| Status::Unavailable)?;
+        .map_err(|err| {
+            let detail = if err.kind() == std::io::ErrorKind::NotFound {
+                "python3"
+            } else {
+                "spawn"
+            };
+            Failure::with_detail(Status::Unavailable, detail)
+        })?;
     let group = child.id() as libc::pid_t;
     let stop = |child: &mut std::process::Child| {
         // SAFETY: a negative pid signals the helper's own process group.
@@ -446,7 +556,10 @@ fn run_helper(folder: &Path, mode: &str, previous: Option<&Report>) -> Reply {
     };
     // Read its output as it comes, up to the summary's size: a full pipe
     // would otherwise stall it until the timeout.
-    let mut stdout = child.stdout.take().ok_or(Status::Unavailable)?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| Failure::new(Status::Unavailable))?;
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
         let _ = (&mut stdout).take(SUMMARY_LIMIT + 1).read_to_end(&mut out);
@@ -467,13 +580,13 @@ fn run_helper(folder: &Path, mode: &str, previous: Option<&Report>) -> Reply {
             Ok(None) if start.elapsed() >= timeout => {
                 stop(&mut child);
                 let _ = reader.join();
-                return Err(Status::Timeout);
+                return Err(Failure::new(Status::Timeout));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(150)),
             Err(_) => {
                 stop(&mut child);
                 let _ = reader.join();
-                return Err(Status::Unavailable);
+                return Err(Failure::new(Status::Unavailable));
             }
         }
     };
@@ -481,25 +594,23 @@ fn run_helper(folder: &Path, mode: &str, previous: Option<&Report>) -> Reply {
     unsafe {
         libc::kill(-group, libc::SIGKILL);
     }
-    let stdout = reader.join().map_err(|_| Status::Unavailable)?;
+    let stdout = reader
+        .join()
+        .map_err(|_| Failure::new(Status::Unavailable))?;
     if !status.success() {
-        return Err(Status::Unavailable);
+        let detail = status
+            .code()
+            .map(|c| format!("exit-{c}"))
+            .unwrap_or_else(|| "signal".to_owned());
+        return Err(Failure::with_detail(Status::Unavailable, &detail));
     }
     if stdout.len() as u64 > SUMMARY_LIMIT {
-        return Err(Status::Format);
+        return Err(Failure::with_detail(Status::Format, "size"));
     }
     let text = std::str::from_utf8(&stdout)
-        .map_err(|_| Status::Format)?
+        .map_err(|_| Failure::with_detail(Status::Format, "decode"))?
         .trim();
-    match text {
-        "offline" => Err(Status::Offline),
-        "cancel" => Err(Status::Off),
-        "login" => Err(Status::Login),
-        "tls" => Err(Status::Tls),
-        "renderer" => Err(Status::Renderer),
-        "timeout" => Err(Status::Timeout),
-        _ => accept_summary(folder, text, previous),
-    }
+    parse_helper_output(folder, text, previous)
 }
 
 impl App {
@@ -532,6 +643,7 @@ impl App {
             return Task::none();
         }
         self.attendo.last_attempt = Some(Instant::now());
+        self.attendo.view.detail = None;
         self.attendo.view.status = match command {
             Command::SignIn => Status::SigningIn,
             Command::Profile => Status::Reviewing,
@@ -552,7 +664,7 @@ impl App {
                     fetch(&root, command, previous.as_deref())
                 })
                 .await
-                .unwrap_or(Err(Status::Unavailable))
+                .unwrap_or_else(|_| Err(Failure::new(Status::Unavailable)))
             },
             Msg::AttendoResult,
         )
@@ -565,16 +677,36 @@ impl App {
                 v.linked = true;
                 v.report = Some(report);
                 v.status = Status::Ready;
+                v.detail = None;
             }
             Ok(None) => *v = View::default(),
             // Closing "Sign in again" leaves the session expired: no refresh
             // is started for it, and the saved hours stay.
-            Err(Status::Off) if pending == Some(Command::SignIn) && v.linked => {
+            Err(Failure {
+                status: Status::Off,
+                ..
+            }) if pending == Some(Command::SignIn) && v.linked => {
                 v.status = Status::Login;
+                v.detail = None;
             }
-            Err(Status::Off) if v.report.is_some() => v.status = Status::Saved,
-            Err(Status::Off) if v.linked => v.status = Status::Login,
-            Err(error) => v.status = error,
+            Err(Failure {
+                status: Status::Off,
+                ..
+            }) if v.report.is_some() => {
+                v.status = Status::Saved;
+                v.detail = None;
+            }
+            Err(Failure {
+                status: Status::Off,
+                ..
+            }) if v.linked => {
+                v.status = Status::Login;
+                v.detail = None;
+            }
+            Err(error) => {
+                v.status = error.status;
+                v.detail = error.detail;
+            }
         }
         // A first sign-in that didn't finish leaves no 42 cookies behind:
         // there's no Disconnect button to remove them yet.
@@ -750,25 +882,122 @@ mod tests {
         let original = app.logtime.snap.clone();
         let data = format!(
             "{}\n2026-12-12 10800 1 0 0 Lunch",
-            SAMPLE.replace("13320 1", "7200 0")
+            SAMPLE
+                .replace("108000", "72000")
+                .replace("13320 1", "7200 0")
         );
         let mut reading = Report::parse(&data).unwrap();
         reading.today_at = now - 100;
         app.attendo_result(Ok(Some(Arc::new(reading))));
         assert!(app.c.desktop_clock.attendo_linked);
-        assert_eq!(app.log_hours().week.total_secs, 18000);
+        // Active period total (71100) + confirmed today (7200), and Attendo's
+        // target (72000) automatically overrides the manual 108000 weekly goal.
+        assert_eq!(app.log_hours().week.total_secs, 78300);
+        assert_eq!(app.weekly_goal_secs(), 72000);
         let refreshed = accept_summary(&folder, &data, app.attendo.view.report.as_deref());
         app.attendo_result(refreshed);
-        app.attendo_result(Err(Status::Offline));
-        assert_eq!(app.log_hours().week.total_secs, 18000);
+        app.attendo_result(Err(Failure::new(Status::Offline)));
+        assert_eq!(app.log_hours().week.total_secs, 78300);
         let saved = State::new(&app.p.data_dir, true);
         assert_eq!(saved.view.report.unwrap().today_at, now - 100);
         app.attendo_result(fetch(&app.p.data_dir, Command::Disconnect, None));
         assert!(!app.c.desktop_clock.attendo_linked);
         assert_eq!(app.log_hours().week.total_secs, 0);
+        assert_eq!(
+            app.weekly_goal_secs(),
+            app.c.desktop_clock.weekly_goal_secs()
+        );
         assert_eq!(app.logtime.snap, original);
         drop(app);
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn diagnostic_tokens_map_safely_and_reject_untrusted_text() {
+        let dir = std::env::temp_dir().join(format!("sauron-diag-{}", std::process::id()));
+        for (token, expected_status, expected_msg) in [
+            (
+                "missing:gi",
+                Status::Unavailable,
+                "Missing Python GI bindings (python3-gi).",
+            ),
+            (
+                "missing:gtk",
+                Status::Unavailable,
+                "Missing GTK 3 typelib for Python.",
+            ),
+            (
+                "missing:webkit",
+                Status::Unavailable,
+                "Missing WebKit2GTK (4.1 or 4.0) for Python.",
+            ),
+            (
+                "display",
+                Status::Unavailable,
+                "No graphical display available for Attendo.",
+            ),
+            (
+                "renderer:crashed",
+                Status::Renderer,
+                "WebKit crashed (check GPU or sandbox). Try again.",
+            ),
+            (
+                "renderer:memory",
+                Status::Renderer,
+                "WebKit ran out of memory. Try again.",
+            ),
+            (
+                "blocked:captive.portal",
+                Status::Blocked,
+                "Blocked unexpected redirect (captive.portal).",
+            ),
+            (
+                "format:empty",
+                Status::Format,
+                "No attendance periods found on profile.",
+            ),
+            (
+                "format:counted",
+                Status::Format,
+                "Profile reported over 7 counted days.",
+            ),
+            (
+                "format:size",
+                Status::Format,
+                "Profile response exceeded size limit.",
+            ),
+            (
+                "format:decode",
+                Status::Format,
+                "Profile response was not valid UTF-8.",
+            ),
+        ] {
+            let err = parse_helper_output(&dir, token, None).unwrap_err();
+            assert_eq!(err.status, expected_status);
+            let v = View {
+                status: err.status,
+                detail: err.detail,
+                ..Default::default()
+            };
+            assert_eq!(v.message(), expected_msg);
+        }
+        // Hostile or overly long detail tokens are dropped instead of echoed.
+        for bad in [
+            "blocked:https://evil.example/path?cookie=secret",
+            "blocked:host with spaces",
+            "blocked:evil\nline",
+            &format!("blocked:{}", "a".repeat(65)),
+        ] {
+            let err = parse_helper_output(&dir, bad, None).unwrap_err();
+            assert_eq!(err.status, Status::Blocked);
+            assert!(err.detail.is_none());
+            let v = View {
+                status: err.status,
+                detail: err.detail,
+                ..Default::default()
+            };
+            assert_eq!(v.message(), "Blocked unexpected redirect. Try again.");
+        }
     }
 
     #[test]
@@ -811,7 +1040,7 @@ mod tests {
         app.attendo_result(signed_in);
         assert!(app.c.desktop_clock.attendo_linked);
         // The session runs out: the report stays, on screen and on disk.
-        app.attendo_result(Err(Status::Login));
+        app.attendo_result(Err(Failure::new(Status::Login)));
         assert!(app.attendo.view.report.is_some());
         assert!(app.attendo.view.message().contains("Showing saved hours"));
         assert_eq!(app.attendo.view.command(), Command::SignIn);
@@ -845,16 +1074,16 @@ mod tests {
         // A first sign-in closed early: the sign-in folder (cookies) goes.
         fs::write(folder.join("session.db"), b"cookies").unwrap();
         app.attendo.pending = Some(Command::SignIn);
-        app.attendo_result(Err(Status::Off));
+        app.attendo_result(Err(Failure::new(Status::Off)));
         assert!(!folder.exists());
         // Linked, session expired, "Sign in again" closed: still expired,
         // hours kept, and no refresh is due at once.
         fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
         app.attendo_result(accept_summary(&folder, SAMPLE, None));
-        app.attendo_result(Err(Status::Login));
+        app.attendo_result(Err(Failure::new(Status::Login)));
         app.attendo.last_attempt = Some(Instant::now());
         app.attendo.pending = Some(Command::SignIn);
-        app.attendo_result(Err(Status::Off));
+        app.attendo_result(Err(Failure::new(Status::Off)));
         assert_eq!(app.attendo.view.status, Status::Login);
         assert!(app.attendo.view.report.is_some());
         assert!(app.attendo.last_attempt.is_some());

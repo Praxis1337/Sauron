@@ -1,9 +1,11 @@
 //! Software drawing shared by the clock's small ARGB windows.
+use super::island::{Alert, Island, Mode, Shape};
 use super::model::*;
 use crate::{
     icons::{self, Icon},
     theme::{self, mix, Colors},
 };
+use chrono::Datelike;
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
 use iced::Color;
 use sauron::{
@@ -52,25 +54,28 @@ impl<'a> Canvas<'a> {
         }
     }
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
-        let r = r.min(w / 2.).min(h / 2.);
-        let mut path = PathBuilder::new();
-        path.move_to(x + r, y);
-        path.line_to(x + w - r, y);
-        path.quad_to(x + w, y, x + w, y + r);
-        path.line_to(x + w, y + h - r);
-        path.quad_to(x + w, y + h, x + w - r, y + h);
-        path.line_to(x + r, y + h);
-        path.quad_to(x, y + h, x, y + h - r);
-        path.line_to(x, y + r);
-        path.quad_to(x, y, x + r, y);
-        path.close();
-        self.img.fill_path(
-            &path.finish().unwrap(),
-            &paint(color),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        )
+        if let Some(path) = round_path(x, y, w, h, r) {
+            self.img.fill_path(
+                &path,
+                &paint(color),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            )
+        }
+    }
+    /// A rounded rectangle's edge, drawn just inside it.
+    #[allow(clippy::too_many_arguments)]
+    fn ring(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, color: Color) {
+        let i = width / 2.;
+        if let Some(path) = round_path(x + i, y + i, w - width, h - width, r - i) {
+            let stroke = Stroke {
+                width,
+                ..Default::default()
+            };
+            self.img
+                .stroke_path(&path, &paint(color), &stroke, Transform::identity(), None)
+        }
     }
     fn outline(&mut self, pts: &[(f32, f32)], size: f32, color: Color) {
         let mut path = PathBuilder::new();
@@ -86,6 +91,23 @@ impl<'a> Canvas<'a> {
         if let Some(line) = path.finish() {
             self.img
                 .stroke_path(&line, &paint(color), &stroke, Transform::identity(), None)
+        }
+    }
+    fn poly_masked(&mut self, pts: &[(f32, f32)], color: Color, mask: Option<&tiny_skia::Mask>) {
+        let mut path = PathBuilder::new();
+        path.move_to(pts[0].0, pts[0].1);
+        for &(x, y) in &pts[1..] {
+            path.line_to(x, y)
+        }
+        path.close();
+        if let Some(shape) = path.finish() {
+            self.img.fill_path(
+                &shape,
+                &paint(color),
+                FillRule::Winding,
+                Transform::identity(),
+                mask,
+            )
         }
     }
     fn arc(&mut self, fraction: f32, color: Color) {
@@ -109,8 +131,13 @@ impl<'a> Canvas<'a> {
     fn icon(&mut self, i: Icon, x: i32, y: i32, px: u8, color: Color) {
         self.center(&i.glyph().to_string(), x, y, px, color);
     }
-    // All text is vertically centered. The two display sizes use Sauron's serif face.
-    fn label(&mut self, s: &str, x: i32, y: i32, px: u8, c: Color, center: bool) {
+    /// How wide a label is, in pixels.
+    fn width(&mut self, s: &str, px: u8) -> f32 {
+        let (mut buf, _) = self.shape(s, px);
+        let b = buf.borrow_with(&mut self.fonts.system);
+        b.layout_runs().next().map_or(0., |run| run.line_w)
+    }
+    fn shape(&mut self, s: &str, px: u8) -> (Buffer, f32) {
         let size = px as f32;
         let family = if s.starts_with(|ch: char| ('\u{e000}'..='\u{f8ff}').contains(&ch)) {
             "tabler-icons"
@@ -134,6 +161,12 @@ impl<'a> Canvas<'a> {
             None,
         );
         b.shape_until_scroll(true);
+        (buf, height)
+    }
+    // All text is vertically centered. The two display sizes use Sauron's serif face.
+    fn label(&mut self, s: &str, x: i32, y: i32, px: u8, c: Color, center: bool) {
+        let (mut buf, height) = self.shape(s, px);
+        let mut b = buf.borrow_with(&mut self.fonts.system);
         let width = b.layout_runs().next().map_or(0., |run| run.line_w);
         let left = if center {
             x - (width / 2.).round() as i32
@@ -177,74 +210,712 @@ fn palette(m: &Clock) -> Colors {
 fn need(m: &Clock, t: &Totals) -> Option<u64> {
     let p = m.frame.prefs;
     p.show_need
-        .then(|| t.week.today_need(p.weekly_goal_secs(), p.need_weekdays))
+        .then(|| {
+            t.week
+                .today_need(m.frame.weekly_goal_secs(), p.need_weekdays)
+        })
         .flatten()
 }
-pub fn pill(m: &Clock, fonts: &mut Fonts, t: &Totals, height: i32) -> Pixmap {
-    let mut g = Canvas::new(fonts, PILL_W, height);
+/// A rounded rectangle with circular corners.
+fn round_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    let r = r.min(w / 2.).min(h / 2.).max(0.);
+    let k = r * 0.4477;
+    let mut p = PathBuilder::new();
+    p.move_to(x + r, y);
+    p.line_to(x + w - r, y);
+    p.cubic_to(x + w - k, y, x + w, y + k, x + w, y + r);
+    p.line_to(x + w, y + h - r);
+    p.cubic_to(x + w, y + h - k, x + w - k, y + h, x + w - r, y + h);
+    p.line_to(x + r, y + h);
+    p.cubic_to(x + k, y + h, x, y + h - k, x, y + h - r);
+    p.line_to(x, y + r);
+    p.cubic_to(x, y + k, x + k, y, x + r, y);
+    p.close();
+    p.finish()
+}
 
-    let y = height / 2;
-    let k = palette(m);
-    // What the timer counts: today so far, what today still needs, or the
-    // week. "To go" without a target for today shows today instead.
-    let to_go = need(m, t)
-        .filter(|_| m.frame.prefs.shows == TimerShows::ToGo)
-        .map(|n| n.saturating_sub(t.active));
-    let (color, ic) = if m.warning.is_some() {
-        (k.danger, Icon::AlertCircle)
-    } else if t.left == 0 || to_go == Some(0) {
-        (k.success, Icon::Check)
-    } else if to_go.is_some() {
-        (k.accent, Icon::Target)
+/// A rounded-rectangle mask, to keep drawing inside a shape.
+fn rounded_mask(
+    w: i32,
+    h: i32,
+    x: f32,
+    y: f32,
+    rw: f32,
+    rh: f32,
+    r: f32,
+) -> Option<tiny_skia::Mask> {
+    let mut mask = tiny_skia::Mask::new(w as u32, h as u32)?;
+    mask.fill_path(
+        &round_path(x, y, rw, rh, r)?,
+        FillRule::Winding,
+        true,
+        Transform::identity(),
+    );
+    Some(mask)
+}
+
+/// Lay `layer` over `img` at this opacity, kept inside `mask`.
+fn lay(img: &mut Pixmap, layer: &Pixmap, opacity: f32, mask: Option<&tiny_skia::Mask>) {
+    if opacity <= 0. {
+        return;
+    }
+    let paint = tiny_skia::PixmapPaint {
+        opacity: opacity.min(1.),
+        quality: tiny_skia::FilterQuality::Bilinear,
+        ..Default::default()
+    };
+    img.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), mask);
+}
+
+/// Lay `layer` in as it arrives (`t` from 0 to 1): it fades in out of a
+/// blur, grows from 94% around `(cx, cy)` and rises by `rise` pixels.
+#[allow(clippy::too_many_arguments)]
+fn lay_soft(
+    img: &mut Pixmap,
+    layer: &Pixmap,
+    t: f32,
+    (cx, cy): (f32, f32),
+    rise: f32,
+    grow: bool,
+    mask: Option<&tiny_skia::Mask>,
+) {
+    if t <= 0. {
+        return;
+    }
+    if t >= 1. {
+        return lay(img, layer, 1., mask);
+    }
+    let s = super::island::spring(t);
+    let scale = if grow { 0.94 + 0.06 * s } else { 1. };
+    let place = Transform::from_translate(cx, cy + rise * (1. - s))
+        .pre_scale(scale, scale)
+        .pre_translate(-cx, -cy);
+    let quality = tiny_skia::FilterQuality::Bilinear;
+    // The blurred copy: a quarter-size picture drawn back at full size.
+    let (w, h) = ((layer.width() / 4).max(1), (layer.height() / 4).max(1));
+    if let Some(mut small) = Pixmap::new(w, h) {
+        small.draw_pixmap(
+            0,
+            0,
+            layer.as_ref(),
+            &tiny_skia::PixmapPaint {
+                quality,
+                ..Default::default()
+            },
+            Transform::from_scale(0.25, 0.25),
+            None,
+        );
+        img.draw_pixmap(
+            0,
+            0,
+            small.as_ref(),
+            &tiny_skia::PixmapPaint {
+                opacity: (t * (1. - t) * 1.8).min(1.),
+                quality,
+                ..Default::default()
+            },
+            place.pre_scale(
+                layer.width() as f32 / w as f32,
+                layer.height() as f32 / h as f32,
+            ),
+            mask,
+        );
+    }
+    img.draw_pixmap(
+        0,
+        0,
+        layer.as_ref(),
+        &tiny_skia::PixmapPaint {
+            opacity: t * t,
+            quality,
+            ..Default::default()
+        },
+        place,
+        mask,
+    );
+}
+
+/// A small blurred picture of the screen, stretched over `w × h` and kept
+/// inside a shape: the frosted glass behind the island and the panel.
+fn frost(
+    backdrop: &Pixmap,
+    w: i32,
+    h: i32,
+    mask: Option<&tiny_skia::Mask>,
+    opacity: f32,
+) -> Pixmap {
+    let mut out = Pixmap::new(w as u32, h as u32).unwrap();
+    let paint = tiny_skia::PixmapPaint {
+        opacity,
+        quality: tiny_skia::FilterQuality::Bilinear,
+        ..Default::default()
+    };
+    out.draw_pixmap(
+        0,
+        0,
+        backdrop.as_ref(),
+        &paint,
+        Transform::from_scale(
+            w as f32 / backdrop.width() as f32,
+            h as f32 / backdrop.height() as f32,
+        ),
+        mask,
+    );
+    out
+}
+
+/// The panel over the frosted screen behind it.
+pub fn over_frost(backdrop: &Pixmap, panel: Pixmap, opacity: f32) -> Pixmap {
+    let (w, h) = (panel.width() as i32, panel.height() as i32);
+    let mask = rounded_mask(w, h, 1., 1., w as f32 - 2., h as f32 - 2., 21.);
+    let mut out = frost(backdrop, w, h, mask.as_ref(), opacity);
+    lay(&mut out, &panel, 1., None);
+    out
+}
+
+/// The island's colours. On the top bar, which is dark whatever the theme,
+/// it's always dark, like the bar.
+fn island_palette(m: &Clock, docked: bool) -> Colors {
+    if docked {
+        Colors::new(ThemeMode::Dark)
     } else {
-        (k.accent, Icon::Activity)
+        palette(m)
+    }
+}
+
+/// The island's glass and its hairline edge.
+fn glass(k: &Colors) -> (Color, Color) {
+    if k.dark {
+        (
+            Color::from_rgb8(31, 27, 25),
+            Color {
+                a: 0.13,
+                ..Color::WHITE
+            },
+        )
+    } else {
+        (
+            Color::from_rgb8(249, 246, 242),
+            Color {
+                a: 0.1,
+                ..Color::BLACK
+            },
+        )
+    }
+}
+
+/// The little liquid gauge: a rounded vial filling from the bottom, its
+/// surface rocking gently while time is counting.
+fn liquid(
+    g: &mut Canvas,
+    x: f32,
+    cy: f32,
+    fill: f32,
+    tone: Color,
+    edge: Color,
+    phase: Option<f32>,
+) {
+    let (w, h) = (9.5, 15.);
+    let top = cy - h / 2.;
+    let fill = fill.clamp(0.06, 1.);
+    let level = top + h * (1. - fill);
+    let mut pts = vec![(x, top + h), (x + w, top + h)];
+    // A tilted surface that rocks from side to side.
+    let tilt = phase.map_or(0., |p| p.sin() * 1.3);
+    for i in (0..=4).rev() {
+        let dx = w * i as f32 / 4.;
+        let swell = phase.map_or(0., |p| (p * 1.7 + dx * 0.9).sin() * 0.45);
+        pts.push((x + dx, level + tilt * (dx / w - 0.5) + swell));
+    }
+    let mask = rounded_mask(
+        g.img.width() as i32,
+        g.img.height() as i32,
+        x,
+        top,
+        w,
+        h,
+        3.8,
+    );
+    let mut path = PathBuilder::new();
+    path.move_to(pts[0].0, pts[0].1);
+    for &(px, py) in &pts[1..] {
+        path.line_to(px, py)
+    }
+    path.close();
+    if let Some(shape) = path.finish() {
+        g.img.fill_path(
+            &shape,
+            &paint(tone),
+            FillRule::Winding,
+            Transform::identity(),
+            mask.as_ref(),
+        )
+    }
+    g.ring(x, top, w, h, 3.8, 1.4, edge);
+}
+
+/// Everything the island says, worked out once a frame.
+pub struct Look {
+    pub tone: Color,
+    pub alert: Option<Alert>,
+    timer: String,
+    note: &'static str,
+    fill: f32,
+    alert_text: (Icon, String, String),
+    /// How wide the capsule and the alert want to be.
+    pub compact_w: f32,
+    pub alert_w: f32,
+}
+
+pub fn look(
+    m: &Clock,
+    fonts: &mut Fonts,
+    t: &Totals,
+    island: &mut Island,
+    docked: bool,
+    now: Instant,
+) -> Look {
+    let mut g = Canvas::new(fonts, 1, 1);
+    let k = island_palette(m, docked);
+    let p = m.frame.prefs;
+    let need = need(m, t);
+    let to_go = need
+        .filter(|_| p.shows == TimerShows::ToGo)
+        .map(|n| n.saturating_sub(t.active));
+    let today_done = need.is_some_and(|n| t.active >= n);
+    island.notice(t.left, today_done, now);
+    let alert = island.alert(m.warning.is_some(), now);
+    let tone = match alert {
+        Some(Alert::Idle) => k.danger,
+        Some(_) => k.success,
+        None if t.left == 0 || to_go == Some(0) => k.success,
+        None => k.accent,
     };
     let tone = if k.dark {
-        mix(color, Color::WHITE, 0.24)
+        mix(tone, Color::WHITE, 0.12)
     } else {
-        mix(color, k.text, 0.15)
+        tone
     };
-    let base = k.window;
-    let r = y as f32;
-    g.rect(
-        0.,
-        0.,
-        PILL_W as f32,
-        height as f32,
-        r,
-        mix(base, tone, 0.56),
-    );
-    g.rect(
-        1.,
-        1.,
-        (PILL_W - 2) as f32,
-        (height - 2) as f32,
-        r - 1.,
-        mix(base, tone, 0.115),
-    );
-    g.icon(ic, 19, y, 17, tone);
-    let a = match (to_go, m.frame.prefs.shows) {
+    let shown = match (to_go, p.shows) {
         (Some(left), _) => left,
         (None, TimerShows::Week) => t.week.total_secs,
         _ => t.active,
     };
-    let mut timer = format!("{:02}:{:02}", a / 3600, a / 60 % 60);
-    if m.frame.prefs.seconds {
-        timer.push_str(&format!(":{:02}", a % 60))
+    let mut timer = format!("{:02}:{:02}", shown / 3600, shown / 60 % 60);
+    if p.seconds {
+        timer.push_str(&format!(":{:02}", shown % 60))
     }
-    let end = if m.warning.is_some() {
-        "Idle".into()
-    } else if t.left == 0 {
-        "Done".into()
-    } else {
-        format!("{}%", t.percent)
+    let note = match (to_go, p.shows) {
+        (Some(0), _) => "done",
+        (Some(_), _) => "to go",
+        (None, TimerShows::Week) => "week",
+        _ => "",
     };
-    g.center(&timer, 73, y, 14, k.text);
-    g.icon(Icon::ChevronRight, 120, y, 14, tone);
-    g.center(&end, 154, y, 14, tone);
-    g.img
+    let warn = u64::from(p.warn_secs.max(1));
+    let fill = match (m.warning.is_some(), to_go, need) {
+        (true, ..) => m.remaining as f32 / warn as f32,
+        (false, Some(_), Some(n)) if n > 0 => t.active as f32 / n as f32,
+        _ => t.percent as f32 / 100.,
+    };
+    let alert_text = match alert.unwrap_or(Alert::Goal) {
+        Alert::Idle => (
+            Icon::AlertCircle,
+            "Still there?".to_owned(),
+            format!("Idle in 0:{:02}", m.remaining),
+        ),
+        Alert::Goal => (
+            Icon::Check,
+            "Weekly goal reached".to_owned(),
+            format_hm(t.week.total_secs, true),
+        ),
+        Alert::Today => (
+            Icon::Check,
+            "Today's target done".to_owned(),
+            format_hm(t.active, true),
+        ),
+    };
+    let mut compact_w = 9.5 + 8. + g.width(&timer, 14) + 30.;
+    if !note.is_empty() {
+        compact_w += 6. + g.width(note, 12);
+    }
+    let alert_w = 16. + 8. + g.width(&alert_text.1, 13) + 9. + g.width(&alert_text.2, 12) + 36.;
+    Look {
+        tone,
+        alert,
+        timer,
+        note,
+        fill,
+        alert_text,
+        compact_w,
+        alert_w: alert_w.clamp(220., super::island::EXPANDED.0 as f32 - 8.),
+    }
 }
-pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &Totals) -> Pixmap {
+
+/// The capsule's own content: the gauge and the timer, centred on `cx`.
+fn compact_content(g: &mut Canvas, k: &Colors, l: &Look, cx: f32, cy: f32, phase: Option<f32>) {
+    let tw = g.width(&l.timer, 14);
+    let nw = if l.note.is_empty() {
+        0.
+    } else {
+        6. + g.width(l.note, 12)
+    };
+    let left = cx - (9.5 + 8. + tw + nw) / 2.;
+    let edge = if k.dark {
+        Color {
+            a: 0.5,
+            ..Color::WHITE
+        }
+    } else {
+        Color {
+            a: 0.4,
+            ..Color::BLACK
+        }
+    };
+    liquid(g, left, cy, l.fill, l.tone, edge, phase);
+    g.text(&l.timer, (left + 17.5) as i32, cy as i32, 14, k.text);
+    if !l.note.is_empty() {
+        g.text(
+            l.note,
+            (left + 17.5 + tw + 6.) as i32,
+            cy as i32,
+            12,
+            k.secondary,
+        );
+    }
+}
+
+/// An alert's content: icon, what happened and a detail, centred on `cx`.
+fn alert_content(g: &mut Canvas, k: &Colors, l: &Look, cx: f32, cy: f32) {
+    let (icon, title, sub) = &l.alert_text;
+    let tw = g.width(title, 13);
+    let sw = g.width(sub, 12);
+    let left = cx - (16. + 8. + tw + 9. + sw) / 2.;
+    g.icon(*icon, (left + 8.) as i32, cy as i32, 16, l.tone);
+    g.text(title, (left + 24.) as i32, cy as i32, 13, k.text);
+    g.text(
+        sub,
+        (left + 24. + tw + 9.) as i32,
+        cy as i32,
+        12,
+        k.secondary,
+    );
+}
+
+/// The least width of the capsule: docked, it covers the desktop's own
+/// date and time, so it never gets narrower than they are.
+pub fn least_width(docked: bool) -> f32 {
+    if docked {
+        ISLAND_ROOM as f32 - 8.
+    } else {
+        84.
+    }
+}
+
+/// The capsule at the width it has sprung to. The window is `PILL_W` wide;
+/// the capsule sits in its middle. Returns its shape too.
+pub fn pill(
+    m: &Clock,
+    fonts: &mut Fonts,
+    l: &Look,
+    height: i32,
+    island: &mut Island,
+    now: Instant,
+) -> (Pixmap, Shape) {
+    let mut g = Canvas::new(fonts, PILL_W, height);
+    let docked = height != 38;
+    let k = island_palette(m, docked);
+    let p = m.frame.prefs;
+    let least = least_width(docked);
+    island.aim(l.compact_w.clamp(least, PILL_W as f32 - 4.), now, p.motion);
+    let iw = island
+        .width(now, p.motion)
+        .clamp(if docked { least } else { 40. }, PILL_W as f32 - 2.);
+    let x0 = (PILL_W as f32 - iw) / 2.;
+    let h = height as f32;
+    let r = h / 2.;
+    let (base, line) = glass(&k);
+    // Docked it hides the date under it, so no see-through.
+    let fill = Color {
+        a: if docked { 1. } else { 0.92 },
+        ..base
+    };
+    g.rect(x0, 0., iw, h, r, fill);
+    g.ring(x0, 0., iw, h, r, 1., line);
+    let mut layer = Canvas::new(&mut *g.fonts, PILL_W, height);
+    let phase = (p.motion && m.warning.is_none())
+        .then(|| now.duration_since(island.content_at).as_secs_f32() * 2.4);
+    compact_content(&mut layer, &k, l, PILL_W as f32 / 2., h / 2., phase);
+    let mask = rounded_mask(PILL_W, height, x0, 0., iw, h, r);
+    lay(&mut g.img, &layer.img, 1., mask.as_ref());
+    (g.img, Shape { w: iw, h, r })
+}
+
+/// The island grown: one shape that springs from the capsule into an alert
+/// or the card and back, over frosted glass, its content fading in out of
+/// a blur. `top`: it grows down from its top edge (else up from its
+/// bottom). Returns the picture and the shape's rectangle in the window.
+#[allow(clippy::too_many_arguments)]
+pub fn grown(
+    m: &Clock,
+    fonts: &mut Fonts,
+    l: &Look,
+    t: &Totals,
+    sample: &Sample,
+    island: &Island,
+    backdrop: Option<&Pixmap>,
+    capsule: Shape,
+    top: bool,
+    now: Instant,
+) -> (Pixmap, (f32, f32, f32, f32, f32)) {
+    use super::island::{ALERT_H, CARD, EXPANDED};
+    let (ew, eh) = EXPANDED;
+    let docked = capsule.h < 38.;
+    let k = island_palette(m, docked);
+    let motion = m.frame.prefs.motion;
+    let target = |mode: Mode| match mode {
+        Mode::Compact => capsule,
+        Mode::Alert(_) => Shape {
+            w: l.alert_w,
+            h: ALERT_H,
+            r: ALERT_H / 2.,
+        },
+        Mode::Card => Shape {
+            w: CARD.0,
+            h: CARD.1,
+            r: 24.,
+        },
+    };
+    let s = island.shape(target(island.mode), now, motion);
+    let (sw, sh) = (s.w.clamp(8., ew as f32), s.h.clamp(8., eh as f32));
+    let x = (ew as f32 - sw) / 2.;
+    let y = if top { 0. } else { eh as f32 - sh };
+    let r = s.r.min(sh / 2.);
+    let mask = rounded_mask(ew, eh, x, y, sw, sh, r);
+
+    // How much of each look is showing: the capsule's, an alert's, the card's.
+    let compact = island.layer(Mode::Compact, now, motion);
+    let alert = [island.mode, island.was]
+        .into_iter()
+        .find_map(|mode| match mode {
+            Mode::Alert(a) => Some((a, island.layer(mode, now, motion))),
+            _ => None,
+        });
+    let frosted = backdrop.is_some();
+    let open = if frosted { 0.62 } else { 0.95 };
+    let closed = if docked { 1. } else { 0.92 };
+    let (base, line) = glass(&k);
+    let tint = alert.map_or(0., |(_, a)| a * 0.16);
+    let glass_color = Color {
+        a: open + (closed - open) * compact,
+        ..mix(base, l.tone, tint)
+    };
+    let pulse = match alert {
+        Some((Alert::Idle, a)) if motion => {
+            a * (0.5 + 0.5 * (island.since.elapsed().as_secs_f32() * TAU).cos())
+        }
+        _ => 0.,
+    };
+    let edge = mix(line, Color { a: 0.95, ..l.tone }, pulse);
+
+    let mut out = match backdrop {
+        Some(b) => frost(b, ew, eh, mask.as_ref(), 1.),
+        None => Pixmap::new(ew as u32, eh as u32).unwrap(),
+    };
+    let mut g = Canvas::new(fonts, ew, eh);
+    g.rect(x, y, sw, sh, r, glass_color);
+    g.ring(x, y, sw, sh, r, 1., edge);
+    lay(&mut out, &g.img, 1., None);
+
+    let centre = (ew as f32 / 2., y + sh / 2.);
+    if compact > 0. {
+        let mut c = Canvas::new(&mut *g.fonts, ew, eh);
+        compact_content(&mut c, &k, l, centre.0, centre.1, None);
+        lay_soft(&mut out, &c.img, compact, centre, 0., true, mask.as_ref());
+    }
+    if let Some((_, a)) = alert.filter(|(_, a)| *a > 0.) {
+        let mut c = Canvas::new(&mut *g.fonts, ew, eh);
+        alert_content(&mut c, &k, l, centre.0, centre.1);
+        lay_soft(&mut out, &c.img, a, centre, 0., true, mask.as_ref());
+    }
+    if island.row(0, now, motion) > 0. {
+        let ox = (ew as f32 - CARD.0) / 2.;
+        let oy = if top { 0. } else { eh as f32 - CARD.1 };
+        card_rows(
+            &mut out,
+            &mut g,
+            m,
+            &k,
+            l,
+            t,
+            sample,
+            island,
+            (ox, oy),
+            now,
+            mask.as_ref(),
+        );
+    }
+    (out, (x, y, sw, sh, r))
+}
+
+/// The card's four rows, each rising into place after the one before.
+#[allow(clippy::too_many_arguments)]
+fn card_rows(
+    out: &mut Pixmap,
+    g: &mut Canvas,
+    m: &Clock,
+    k: &Colors,
+    l: &Look,
+    t: &Totals,
+    sample: &Sample,
+    island: &Island,
+    (ox, oy): (f32, f32),
+    now: Instant,
+    mask: Option<&tiny_skia::Mask>,
+) {
+    use super::island::CARD;
+    let motion = m.frame.prefs.motion;
+    let (w, h) = (out.width() as i32, out.height() as i32);
+    let (x, y) = (ox as i32, oy as i32);
+    let inner = CARD.0 - 36.;
+    let tone = if t.left == 0 { k.success } else { l.tone };
+    let tone = if l.alert.is_some() { k.accent } else { tone };
+    let centre = (ox + CARD.0 / 2., oy + CARD.1 / 2.);
+    let mut row = |i: usize, draw: &mut dyn FnMut(&mut Canvas)| {
+        let a = island.row(i, now, motion);
+        if a > 0. {
+            let mut c = Canvas::new(&mut *g.fonts, w, h);
+            draw(&mut c);
+            lay_soft(out, &c.img, a, centre, 6., false, mask);
+        }
+    };
+
+    let range = match sample.period_range {
+        Some((s, e)) => format!("{} – {}", s.format("%b %-d"), e.format("%b %-d")),
+        None => t.week.date_range(sample.date),
+    };
+    row(0, &mut |c| {
+        c.text(
+            &format!("THIS WEEK  ·  {}", range.to_uppercase()),
+            x + 18,
+            y + 24,
+            11,
+            k.secondary,
+        )
+    });
+    let goal = m.frame.weekly_goal_secs();
+    row(1, &mut |c| {
+        let big = format_hm(t.week.total_secs, true);
+        let bw = c.width(&big, 34);
+        c.text(&big, x + 17, y + 57, 34, k.text);
+        c.text(
+            &format!("of {}", format_hm(goal, false).replace("h 0m", "h")),
+            x + 17 + bw as i32 + 10,
+            y + 62,
+            13,
+            k.secondary,
+        );
+    });
+    // The bar fills as it comes in, its stripes drifting while time counts.
+    let frac = (t.week.total_secs as f32 / goal.max(1) as f32).min(1.);
+    let grow = island.row(2, now, motion);
+    let drift = if motion {
+        island.since.elapsed().as_secs_f32() * 17.5 % 14.
+    } else {
+        0.
+    };
+    row(2, &mut |c| {
+        let (bx, by) = (ox + 18., oy + 84.);
+        let track = if k.dark {
+            Color {
+                a: 0.1,
+                ..Color::WHITE
+            }
+        } else {
+            Color {
+                a: 0.08,
+                ..Color::BLACK
+            }
+        };
+        c.rect(bx, by, inner, 10., 5., track);
+        let filled = (inner * frac * grow).max(if frac > 0. { 10. } else { 0. });
+        if filled > 0. {
+            c.rect(bx, by, filled, 10., 5., tone);
+            let stripes = rounded_mask(w, h, bx, by, filled, 10., 5.);
+            let light = Color {
+                a: 0.18,
+                ..Color::WHITE
+            };
+            let mut sx = bx - 14. + drift;
+            while sx < bx + filled {
+                c.poly_masked(
+                    &[
+                        (sx + 10., by),
+                        (sx + 14., by),
+                        (sx + 10.4, by + 10.),
+                        (sx + 6.4, by + 10.),
+                    ],
+                    light,
+                    stripes.as_ref(),
+                );
+                sx += 14.;
+            }
+        }
+    });
+    let need = need(m, t);
+    // With a target for today, the middle tile is what today still needs;
+    // without one, what the week still needs.
+    let middle = match need {
+        Some(n) if t.active >= n => ("TODAY'S GOAL", "Done".to_owned()),
+        Some(n) => ("TO GO TODAY", short_hm(n - t.active)),
+        None if t.left == 0 => ("WEEK", "Goal met".to_owned()),
+        None => ("WEEK LEFT", short_hm(t.left)),
+    };
+    let tiles = [
+        ("TODAY", short_hm(t.active)),
+        middle,
+        ("LOCKED", short_hm(sample.locked)),
+    ];
+    row(3, &mut |c| {
+        let tw = (inner - 16.) / 3.;
+        let tile = if k.dark {
+            Color {
+                a: 0.07,
+                ..Color::WHITE
+            }
+        } else {
+            Color {
+                a: 0.05,
+                ..Color::BLACK
+            }
+        };
+        for (i, (label, value)) in tiles.iter().enumerate() {
+            let tx = ox + 18. + i as f32 * (tw + 8.);
+            c.rect(tx, oy + 108., tw, 56., 12., tile);
+            c.text(label, tx as i32 + 11, y + 125, 11, k.secondary);
+            c.text(value, tx as i32 + 11, y + 146, 13, k.text);
+        }
+    });
+}
+
+/// "35m" under an hour, "3h 05m" from there.
+fn short_hm(secs: u64) -> String {
+    if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else {
+        format_hm(secs, true)
+    }
+}
+
+/// The full panel. `glass`: it sits over a frosted picture of the screen,
+/// so its background lets some of that through.
+pub fn panel(
+    m: &Clock,
+    fonts: &mut Fonts,
+    now: Instant,
+    sample: &Sample,
+    t: &Totals,
+    glass: bool,
+) -> Pixmap {
     let mut g = Canvas::new(fonts, PANEL.0, PANEL.1);
     let k = palette(m);
     g.rect(
@@ -265,7 +936,7 @@ pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &To
         474.,
         21.,
         Color {
-            a: 0.975,
+            a: if glass { 0.8 } else { 0.975 },
             ..k.window
         },
     );
@@ -403,27 +1074,37 @@ pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &To
             g.text(label, 36, y, 14, fg);
             match i {
                 1 => {
-                    for (x, ic, act) in [
-                        (228, Icon::Minus, Action::Less),
-                        (332, Icon::Plus, Action::More),
-                    ] {
-                        g.rect(
-                            (x - 14) as f32,
-                            (y - 14) as f32,
-                            28.,
-                            28.,
-                            8.,
-                            k.control_edge,
+                    if let Some(target) = m.frame.attendo_goal_secs() {
+                        g.center(
+                            &format!("{} · Attendo", format_hm(target, true)),
+                            280,
+                            y,
+                            12,
+                            k.secondary,
                         );
-                        g.icon(ic, x, y, 16, hot(act));
+                    } else {
+                        for (x, ic, act) in [
+                            (228, Icon::Minus, Action::Less),
+                            (332, Icon::Plus, Action::More),
+                        ] {
+                            g.rect(
+                                (x - 14) as f32,
+                                (y - 14) as f32,
+                                28.,
+                                28.,
+                                8.,
+                                k.control_edge,
+                            );
+                            g.icon(ic, x, y, 16, hot(act));
+                        }
+                        g.center(
+                            &format_hm(prefs.weekly_goal_secs(), true),
+                            280,
+                            y,
+                            13,
+                            k.text,
+                        );
                     }
-                    g.center(
-                        &format_hm(prefs.weekly_goal_secs(), true),
-                        280,
-                        y,
-                        13,
-                        k.text,
-                    );
                 }
                 2 => {
                     g.rect(196., (y - 13) as f32, 156., 26., 8., k.chip);
@@ -484,10 +1165,22 @@ pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &To
         let hero = mix(k.card, tone, 0.08);
         g.rect(18., 63., 354., 174., 16., mix(k.card, tone, 0.38));
         g.rect(19., 64., 352., 172., 15., hero);
-        let range = format!("This week  ·  {}", t.week.date_range(sample.date));
+        let range = match sample.period_range {
+            Some((s, e)) => format!(
+                "{}  ·  {} – {}",
+                if (e - s).num_days() >= 7 {
+                    "This period"
+                } else {
+                    "This week"
+                },
+                s.format("%b %-d"),
+                e.format("%b %-d")
+            ),
+            None => format!("This week  ·  {}", t.week.date_range(sample.date)),
+        };
         g.text(&range.to_uppercase(), 38, 89, 11, mix(tone, k.text, 0.3));
         g.text(&format_hm(t.week.total_secs, true), 37, 127, 41, k.text);
-        let detail = t.week.goal_detail(m.frame.prefs.weekly_goal_secs());
+        let detail = t.week.goal_detail(m.frame.weekly_goal_secs());
         g.text(&detail, 38, 164, 13, k.secondary);
         g.arc(1., mix(hero, k.text, 0.11));
         g.arc(t.percent as f32 / 100. * m.progress(now, 0., 0.78), tone);
@@ -517,18 +1210,22 @@ pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &To
             Some(Action::Day(i)) => Some(i),
             _ => None,
         };
-        // With Attendo, the bars are its counted days: one it didn't count
-        // has no bar at all.
-        let attendo = m.frame.attendo.report.is_some();
+        // Only days Attendo explicitly didn't count omit a bar when following
+        // Attendo's period; unreported days still display local activity.
+        let follow = m.frame.prefs.follow_attendo;
+        let show_dates = sample.has_skipped_days();
         let (title, amount) = if let Some(i) = day {
             let slot = t.week.slots[i];
-            let date = sample.date + chrono::Duration::days(i as i64 - sample.today as i64);
+            let date = sample.slot_dates[i];
             let title = date.format("%a  ·  %b %-d").to_string().to_uppercase();
-            let amount = match slot.status {
-                DayStatus::Untracked if attendo => "Not counted".into(),
-                DayStatus::Untracked => "Untracked".into(),
-                DayStatus::Upcoming => "Upcoming".into(),
-                _ => format_hm(slot.active_secs, true),
+            let amount = if sample.uncounted[i] {
+                "Not counted".into()
+            } else {
+                match slot.status {
+                    DayStatus::Untracked => "Untracked".into(),
+                    DayStatus::Upcoming => "Upcoming".into(),
+                    _ => format_hm(slot.active_secs, true),
+                }
             };
             (title, amount)
         } else {
@@ -559,7 +1256,7 @@ pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &To
                 * m.progress(now, 0.07 + i as f32 * 0.032, 0.46))
             .max(3.);
             let accent = day.unwrap_or(sample.today) == i;
-            let hidden = attendo && slot.status == DayStatus::Untracked;
+            let hidden = follow && sample.uncounted[i];
             let color = if accent {
                 tone
             } else if slot.status == DayStatus::Untracked {
@@ -572,11 +1269,17 @@ pub fn panel(m: &Clock, fonts: &mut Fonts, now: Instant, sample: &Sample, t: &To
             if !hidden {
                 g.rect((x - 14) as f32, 374. - h, 28., h, 5., color);
             }
+            let day_name = WEEKDAY_NAMES[slot.weekday as usize];
+            let label = if show_dates {
+                format!("{day_name} {}", sample.slot_dates[i].day())
+            } else {
+                day_name.to_owned()
+            };
             g.center(
-                WEEKDAY_NAMES[slot.weekday as usize],
+                &label,
                 x,
                 392,
-                12,
+                if show_dates { 10 } else { 12 },
                 if accent { tone } else { k.secondary },
             );
         }
@@ -743,7 +1446,7 @@ fn attendo(g: &mut Canvas<'_>, m: &Clock, k: Colors, now: Instant) {
         }
         let yesterday = r.as_of.pred_opt().and_then(|date| r.day(date));
         let detail = if account.status != Status::Ready {
-            account.message().to_owned()
+            account.message().into_owned()
         } else if !current {
             format!("Saved on {} · Refresh for today", r.as_of.format("%b %-d"))
         } else if let Some(day) = yesterday {
@@ -782,7 +1485,7 @@ fn attendo(g: &mut Canvas<'_>, m: &Clock, k: Colors, now: Instant) {
             24,
             k.text,
         );
-        g.center(account.message(), 195, 249, 12, k.secondary);
+        g.center(&account.message(), 195, 249, 12, k.secondary);
         g.rect(46., 274., 298., 1., 0., k.control_edge);
         g.center("Hours, counted days and meals", 195, 299, 13, k.text);
         g.center(
