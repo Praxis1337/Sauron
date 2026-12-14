@@ -67,9 +67,30 @@ pub struct Report {
     today_at: i64,
     pub counted: usize,
     pub daily: [Option<u64>; 7],
+    /// The `as_of` day's own row in the period, once the portal publishes
+    /// it: its hours are then part of `total`.
+    pub today_row: TodayRow,
     pub as_of: NaiveDate,
     pub history: Vec<Day>,
     pub updated: NaiveTime,
+    /// Whether this reading was saved on the computer (the snapshot and the
+    /// day file). When it wasn't, the last saved ones are kept as they were.
+    pub stored: bool,
+}
+
+/// What the portal said about the report's own day (`as_of`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TodayRow {
+    /// A summary saved before this was sent.
+    Unknown,
+    /// No row yet: the day's hours aren't in the period's total.
+    Absent,
+    /// The day's row: its hours are in the total; `counted` says whether
+    /// the day counts as one of the period's seven.
+    Row {
+        seconds: Option<u64>,
+        counted: Option<bool>,
+    },
 }
 
 impl Report {
@@ -111,9 +132,6 @@ impl Report {
         for day in &mut daily {
             *day = optional(parts.next()?, 86400)?;
         }
-        if parts.next().is_some() {
-            return None;
-        }
         fn flag(value: &str) -> Option<Option<bool>> {
             match value {
                 "?" => Some(None),
@@ -121,6 +139,18 @@ impl Report {
                 "1" => Some(Some(true)),
                 _ => None,
             }
+        }
+        let today_row = match (parts.next(), parts.next()) {
+            (None, _) => TodayRow::Unknown,
+            (Some("-"), Some("?")) => TodayRow::Absent,
+            (Some(seconds), Some(counted)) => TodayRow::Row {
+                seconds: optional(seconds, 86400)?,
+                counted: flag(counted)?,
+            },
+            (Some(_), None) => return None,
+        };
+        if parts.next().is_some() {
+            return None;
         }
         let as_of: NaiveDate = lines.next()?.parse().ok()?;
         let mut history = Vec::new();
@@ -162,7 +192,9 @@ impl Report {
             today_at: Local::now().timestamp(),
             counted,
             daily,
+            today_row,
             updated: Local::now().time(),
+            stored: true,
         })
     }
     pub fn day(&self, date: NaiveDate) -> Option<&Day> {
@@ -279,6 +311,9 @@ impl View {
             Status::Reviewing => Cow::Borrowed("Finish your changes in Attendo."),
             Status::Refreshing => Cow::Borrowed("Checking your Attendo profile…"),
             Status::Disconnecting => Cow::Borrowed("Removing the local Attendo session…"),
+            Status::Ready if self.report.as_ref().is_some_and(|r| !r.stored) => Cow::Borrowed(
+                "Synced, but couldn't save the hours on this computer. Check free disk space.",
+            ),
             Status::Ready => Cow::Borrowed("Synced with 1337 Attendo"),
             Status::Login if self.report.is_some() => {
                 Cow::Borrowed("Session expired · Showing saved hours. Sign in again.")
@@ -331,6 +366,8 @@ pub struct State {
     pending: Option<Command>,
     /// Completed days Attendo reported, kept locally across disconnects.
     pub days: SavedDays,
+    /// The Disconnect running was asked to erase `days` too.
+    pub erase_days: bool,
 }
 
 pub type Reply = Result<Option<Arc<Report>>, Failure>;
@@ -350,13 +387,18 @@ impl State {
         } else {
             Status::Off
         };
-        let mut saved = days::load(root);
+        if !linked {
+            // A first sign-in that never finished (Sauron quit or crashed
+            // during it) leaves a 42 session no Disconnect button can reach.
+            let _ = fetch(root, Command::Disconnect, None);
+        }
+        let mut saved = days::load(root).unwrap_or_default();
         // Summaries saved before the day file existed still hold dated hours.
         if report
             .as_deref()
             .is_some_and(|r| days::merge(&mut saved, r))
         {
-            let _ = days::save(root, &saved);
+            let _ = days::store(root, report.as_deref().expect("checked"));
         }
         Self {
             view: View {
@@ -368,6 +410,7 @@ impl State {
             last_attempt: None,
             pending: None,
             days: saved,
+            erase_days: false,
         }
     }
 }
@@ -441,10 +484,9 @@ fn accept_summary(folder: &Path, text: &str, previous: Option<&Report>) -> Reply
         report.today_at = old.today_at;
     }
     let saved = format!("reading {}\n{text}", report.today_at);
-    // A full home directory should not prevent viewing a live result.
-    if saved.len() as u64 > SUMMARY_LIMIT || save_summary(folder, &saved).is_err() {
-        let _ = fs::remove_file(folder.join(SUMMARY));
-    }
+    // A full home directory doesn't stop the live result from showing; the
+    // last saved snapshot stays as it was, and the status says so.
+    report.stored = saved.len() as u64 <= SUMMARY_LIMIT && save_summary(folder, &saved).is_ok();
     Ok(Some(Arc::new(report)))
 }
 
@@ -480,9 +522,13 @@ fn fetch(root: &Path, command: Command, previous: Option<&Report>) -> Reply {
         Command::Profile => "review",
         _ => "refresh",
     };
-    let result = run_helper(&folder, mode, previous);
-    if let Ok(Some(report)) = &result {
-        days::store(root, report);
+    let mut result = run_helper(&folder, mode, previous);
+    if let Ok(Some(report)) = &mut result {
+        if days::store(root, report).is_err() {
+            if let Some(report) = Arc::get_mut(report) {
+                report.stored = false;
+            }
+        }
     }
     // An expired session keeps the saved report: the hours stay on screen
     // until you sign in again. Only Disconnect removes them.
@@ -562,13 +608,21 @@ fn run_helper(folder: &Path, mode: &str, previous: Option<&Report>) -> Reply {
         .stdout
         .take()
         .ok_or_else(|| Failure::new(Status::Unavailable))?;
-    let reader = std::thread::spawn(move || {
+    let (sent, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut out = Vec::new();
         let _ = (&mut stdout).take(SUMMARY_LIMIT + 1).read_to_end(&mut out);
+        let _ = sent.send(out);
         // Drain (and drop) anything past the limit so the helper can finish.
         let _ = std::io::copy(&mut stdout, &mut std::io::sink());
-        out
     });
+    // A process the helper started that left its group can hold the pipe
+    // open: its output is never waited on for long.
+    let reader = move || {
+        output
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| Failure::new(Status::Timeout))
+    };
     // A broken web process must not permanently disable the account controls.
     let timeout = Duration::from_secs(if matches!(mode, "sign-in" | "review") {
         610
@@ -581,13 +635,11 @@ fn run_helper(folder: &Path, mode: &str, previous: Option<&Report>) -> Reply {
             Ok(Some(status)) => break status,
             Ok(None) if start.elapsed() >= timeout => {
                 stop(&mut child);
-                let _ = reader.join();
                 return Err(Failure::new(Status::Timeout));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(150)),
             Err(_) => {
                 stop(&mut child);
-                let _ = reader.join();
                 return Err(Failure::new(Status::Unavailable));
             }
         }
@@ -596,9 +648,7 @@ fn run_helper(folder: &Path, mode: &str, previous: Option<&Report>) -> Reply {
     unsafe {
         libc::kill(-group, libc::SIGKILL);
     }
-    let stdout = reader
-        .join()
-        .map_err(|_| Failure::new(Status::Unavailable))?;
+    let stdout = reader()?;
     if !status.success() {
         let detail = status
             .code()
@@ -715,8 +765,20 @@ impl App {
         }
         // A first sign-in that didn't finish leaves no 42 cookies behind:
         // there's no Disconnect button to remove them yet.
-        if pending == Some(Command::SignIn) && !v.linked {
-            let _ = fetch(&self.p.data_dir, Command::Disconnect, None);
+        if pending == Some(Command::SignIn)
+            && !v.linked
+            && fetch(&self.p.data_dir, Command::Disconnect, None).is_err()
+        {
+            v.status = Status::Storage;
+            v.detail = None;
+        }
+        // Disconnect, asked to erase the imported hours too.
+        if pending == Some(Command::Disconnect) && !v.linked && self.attendo.erase_days {
+            self.attendo.erase_days = false;
+            match days::erase(&self.p.data_dir) {
+                Ok(()) => self.attendo.days.clear(),
+                Err(_) => v.status = Status::Storage,
+            }
         }
         if self.c.desktop_clock.attendo_linked != v.linked {
             self.c.desktop_clock.attendo_linked = v.linked;
@@ -729,6 +791,31 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn today_s_own_row_is_read_and_older_summaries_still_load() {
+        let head = "2026-12-09 2026-12-13 0 0 -1 -1 1 0 -1 -1 -1 -1 -1 -1 -1";
+        let row = |extra: &str| Report::parse(&format!("{head}{extra}\n2026-12-14"));
+        assert_eq!(row("").unwrap().today_row, TodayRow::Unknown);
+        assert_eq!(row(" - ?").unwrap().today_row, TodayRow::Absent);
+        assert_eq!(
+            row(" 10800 1").unwrap().today_row,
+            TodayRow::Row {
+                seconds: Some(10800),
+                counted: Some(true)
+            }
+        );
+        assert_eq!(
+            row(" -1 0").unwrap().today_row,
+            TodayRow::Row {
+                seconds: None,
+                counted: Some(false)
+            }
+        );
+        for bad in [" 10800", " - 1", " 99999 1", " 3600 x", " 3600 1 extra"] {
+            assert!(row(bad).is_none(), "{bad}");
+        }
+    }
 
     #[test]
     fn cache_cleanup_preserves_session_and_never_follows_links() {
@@ -767,7 +854,12 @@ mod tests {
         save_summary(&folder, SAMPLE).unwrap();
         let path = folder.join(SUMMARY);
         assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+        // Not linked at start: a sign-in that never finished, whose session
+        // goes.
         assert!(State::new(&root, false).view.report.is_none());
+        assert!(!folder.exists());
+        fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+        save_summary(&folder, SAMPLE).unwrap();
         let view = State::new(&root, true).view;
         assert_eq!(view.status, Status::Saved);
         assert_eq!(view.command(), Command::Refresh);
@@ -854,11 +946,6 @@ mod tests {
         let home = std::env::temp_dir().join(format!("sauron-import-{}", std::process::id()));
         let paths = AppPaths::from_home(home.clone());
         let folder = paths.data_dir.join("attendo-webkit");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&folder)
-            .unwrap();
         let (mut app, _) = App::new((
             paths,
             Config {
@@ -868,6 +955,11 @@ mod tests {
             },
             Tab::LogTime,
         ));
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .unwrap();
         let now = Local
             .with_ymd_and_hms(2026, 12, 13, 12, 0, 0)
             .unwrap()
@@ -1018,11 +1110,6 @@ mod tests {
         let home = std::env::temp_dir().join(format!("sauron-expired-{}", std::process::id()));
         let paths = AppPaths::from_home(home.clone());
         let folder = paths.data_dir.join("attendo-webkit");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&folder)
-            .unwrap();
         let (mut app, _) = App::new((
             paths,
             Config {
@@ -1031,6 +1118,11 @@ mod tests {
             },
             Tab::LogTime,
         ));
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .unwrap();
         let signed_in = accept_summary(&folder, SAMPLE, None);
         app.attendo_result(signed_in);
         assert!(app.c.desktop_clock.attendo_linked);
@@ -1053,11 +1145,6 @@ mod tests {
         let home = std::env::temp_dir().join(format!("sauron-cancel-{}", std::process::id()));
         let paths = AppPaths::from_home(home.clone());
         let folder = paths.data_dir.join("attendo-webkit");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&folder)
-            .unwrap();
         let (mut app, _) = App::new((
             paths,
             Config {
@@ -1066,6 +1153,11 @@ mod tests {
             },
             Tab::LogTime,
         ));
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .unwrap();
         // A first sign-in closed early: the sign-in folder (cookies) goes.
         fs::write(folder.join("session.db"), b"cookies").unwrap();
         app.attendo.pending = Some(Command::SignIn);

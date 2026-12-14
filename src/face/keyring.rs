@@ -42,8 +42,7 @@ fn one_of(copies: Vec<Zeroizing<Vec<u8>>>) -> Result<Option<Zeroizing<Vec<u8>>>,
 enum Kind {
     /// The folder password, bound to the face profile and folders.
     Password,
-    /// The enrolled face profile (a `.npy` vector of one or more 128-number
-    /// fingerprints).
+    /// The enrolled face profile (see [`super::Record`]).
     Profile,
     /// The key of the encrypted detailed log of earlier versions, kept
     /// only so it can be deleted.
@@ -63,6 +62,14 @@ impl Kind {
             Kind::Password => "Sauron directory password",
             Kind::Profile => "Sauron face profile",
             Kind::LogKey => "Sauron detailed log key",
+        }
+    }
+    /// What it is, in an error.
+    fn noun(self) -> &'static str {
+        match self {
+            Kind::Password => "saved password",
+            Kind::Profile => "face profile",
+            Kind::LogKey => "old detailed log key",
         }
     }
     fn missing(self) -> &'static str {
@@ -176,12 +183,14 @@ async fn find_own<'a>(service: &'a SecretService<'a>) -> Result<Option<Collectio
     Ok(legacy)
 }
 
-/// Sauron's own keyring, unlocked, created on first use. `None` when the
-/// keyring service can't hold one (not GNOME Keyring).
+/// Sauron's own keyring, unlocked; created on first use when `create`.
+/// `None` when the keyring service can't hold one (not GNOME Keyring), or
+/// when there is none yet and `create` is false: then nothing is in it.
 #[cfg_attr(test, allow(dead_code))]
 async fn open_own<'a>(
     service: &'a SecretService<'a>,
     login: &Collection<'_>,
+    create: bool,
 ) -> Result<Option<Collection<'a>>, String> {
     if let Some(own) = find_own(service).await? {
         if own.is_locked().await.map_err(unavailable)? {
@@ -205,6 +214,9 @@ async fn open_own<'a>(
             gnome_keyring::unlock(&own.collection_path, password).await?;
         }
         return Ok(Some(own));
+    }
+    if !create {
+        return Ok(None);
     }
     // First use: save a fresh password, then create the keyring with it.
     let password = gnome_keyring::new_password()?;
@@ -247,35 +259,84 @@ async fn open_own<'a>(
         Err(e) => {
             // The keyring may have been made before the reply failed: then
             // its password must stay, or it could never be opened again.
-            if e != gnome_keyring::UNSUPPORTED && own_exists_fresh().await {
-                return Err(format!(
+            let own = own_presence_fresh().await;
+            if may_remove_password(own) {
+                for item in login
+                    .search_items(password_attributes())
+                    .await
+                    .map_err(unavailable)?
+                {
+                    let _ = item.delete().await;
+                }
+            }
+            match own {
+                Presence::Absent if e == gnome_keyring::UNSUPPORTED => Ok(None),
+                Presence::Absent => Err(format!("Sauron's keyring couldn't be created ({e}).")),
+                Presence::Present => Err(format!(
                     "Sauron's keyring was made but didn't answer ({e}). Try again."
-                ));
-            }
-            for item in login
-                .search_items(password_attributes())
-                .await
-                .map_err(unavailable)?
-            {
-                let _ = item.delete().await;
-            }
-            if e == gnome_keyring::UNSUPPORTED {
-                Ok(None)
-            } else {
-                Err(format!("Sauron's keyring couldn't be created ({e})."))
+                )),
+                Presence::Unknown => Err(format!(
+                    "Sauron couldn't tell whether its keyring was made ({e}). Nothing was removed. Try again."
+                )),
             }
         }
     }
 }
 
+/// Whether something is in the keyring, as far as its reply can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presence {
+    Absent,
+    Present,
+    /// No clear reply (no connection, a failed lookup).
+    Unknown,
+}
+
+/// A lookup's result as a [`Presence`]: an error is never "absent".
+fn presence(found: Result<bool, String>) -> Presence {
+    match found {
+        Ok(true) => Presence::Present,
+        Ok(false) => Presence::Absent,
+        Err(_) => Presence::Unknown,
+    }
+}
+
+/// The saved keyring password may go only when Sauron's keyring surely
+/// doesn't exist: deleting it otherwise locks that keyring for good.
+fn may_remove_password(own: Presence) -> bool {
+    own == Presence::Absent
+}
+
 /// Whether Sauron's keyring exists, asked on a fresh connection (the old
 /// one may still have the collection list from before it was made).
 #[cfg_attr(test, allow(dead_code))]
-async fn own_exists_fresh() -> bool {
-    let Ok(service) = SecretService::connect(EncryptionType::Dh).await else {
-        return false;
+async fn own_presence_fresh() -> Presence {
+    let found = match SecretService::connect(EncryptionType::Dh).await {
+        Ok(service) => find_own(&service).await.map(|own| own.is_some()),
+        Err(e) => Err(unavailable(e)),
     };
-    matches!(find_own(&service).await, Ok(Some(_)))
+    presence(found)
+}
+
+/// Shown when a written secret doesn't read back the same.
+const NOT_KEPT: &str = "The keyring didn't keep a secret it was saving. Nothing was removed.";
+
+/// Whether `keyring` holds exactly `secret` for this vault and kind (as one
+/// item, or identical copies).
+#[cfg_attr(test, allow(dead_code))]
+async fn holds(
+    keyring: &Collection<'_>,
+    vault: &str,
+    kind: Kind,
+    secret: &[u8],
+) -> Result<bool, String> {
+    let mut copies = Vec::new();
+    for item in items_in(keyring, vault, kind).await? {
+        copies.push(Zeroizing::new(
+            item.get_secret().await.map_err(unavailable)?,
+        ));
+    }
+    Ok(one_of(copies)?.is_some_and(|kept| *kept == *secret))
 }
 
 /// Every item for this vault and kind in a keyring.
@@ -321,6 +382,10 @@ async fn act_in(
                 )
                 .await
                 .map_err(unavailable)?;
+            // The old copy goes only once the new one reads back the same.
+            if !holds(keyring, vault, kind, secret).await? {
+                return Err(NOT_KEPT.into());
+            }
             clear_old().await?;
             Ok(None)
         }
@@ -362,16 +427,8 @@ async fn act_in(
                 )
                 .await
                 .map_err(unavailable)?;
-            let moved = items_in(keyring, vault, kind).await?;
-            let [copy] = moved.as_slice() else {
-                return Err(
-                    "The keyring didn't keep a secret it was moving. Nothing was removed.".into(),
-                );
-            };
-            if *Zeroizing::new(copy.get_secret().await.map_err(unavailable)?) != *secret {
-                return Err(
-                    "The keyring didn't keep a secret it was moving. Nothing was removed.".into(),
-                );
+            if !holds(keyring, vault, kind, &secret).await? {
+                return Err(NOT_KEPT.into());
             }
             clear_old().await?;
             Ok(Some(secret))
@@ -420,14 +477,14 @@ async fn act(
     let service = SecretService::connect(EncryptionType::Dh)
         .await
         .map_err(unavailable)?;
-    let creating = matches!(action, Action::Store(_));
+    let creating = creates(&action);
     let Some(login) = login_keyring(&service, creating, access).await? else {
         return match action {
             Action::Read | Action::Exists => Err(kind.missing().into()),
             _ => Ok(None),
         };
     };
-    match open_own(&service, &login).await? {
+    match open_own(&service, &login, creating).await? {
         Some(own) => {
             let result = act_in(&own, Some(&login), vault, kind, action).await;
             // Locked again whatever happened, so its secrets are readable
@@ -438,9 +495,16 @@ async fn act(
                 (result, _) => result,
             }
         }
-        // Not GNOME Keyring: keep the secrets in the login keyring.
+        // Not GNOME Keyring, or Sauron's keyring isn't there yet (nothing
+        // is in it): the secrets are in the login keyring, if anywhere.
         None => act_in(&login, None, vault, kind, action).await,
     }
+}
+
+/// Only saving makes a keyring: reading, checking or deleting finds
+/// nothing in one that isn't there.
+fn creates(action: &Action<'_>) -> bool {
+    matches!(action, Action::Store(_))
 }
 
 /// Lock Sauron's keyring; used when an action was cut short.
@@ -551,16 +615,74 @@ pub fn forget_profile(vault: &str) -> Result<(), String> {
     run(Access::Interactive, vault, Kind::Profile, Action::Forget).map(|_| ())
 }
 
-impl Access {
-    pub(crate) fn save_verified_profile(self, vault: &str, profile: &[u8]) -> Result<(), String> {
-        run(self, vault, Kind::Profile, Action::Store(profile))?;
-        let saved = run(self, vault, Kind::Profile, Action::Read)?.ok_or(NO_PROFILE)?;
-        if *saved != profile {
-            let _ = run(self, vault, Kind::Profile, Action::Forget);
-            return Err("The keyring did not keep the face profile. Try again.".into());
+/// Save `secret` and check it reads back the same. On any failure what
+/// was saved before (`before`, or nothing) is put back.
+fn save_verified(
+    access: Access,
+    vault: &str,
+    kind: Kind,
+    secret: &[u8],
+    before: Option<&[u8]>,
+) -> Result<(), String> {
+    if let Err(e) = run(access, vault, kind, Action::Store(secret)) {
+        // Locked: it never opened, so nothing was written.
+        if e != LOCKED {
+            let _ = put_back(access, vault, kind, before);
         }
-        Ok(())
+        return Err(e);
     }
+    match run(access, vault, kind, Action::Read) {
+        Ok(Some(saved)) if *saved == *secret => Ok(()),
+        other => {
+            let e = match other {
+                Err(e) => e,
+                _ => format!("The keyring did not keep the {}. Try again.", kind.noun()),
+            };
+            match put_back(access, vault, kind, before) {
+                Ok(()) => Err(e),
+                Err(again) => Err(format!(
+                    "{e} The previous {} couldn't be put back: {again}",
+                    kind.noun()
+                )),
+            }
+        }
+    }
+}
+
+/// Restore what was saved before a failed write, and check it.
+fn put_back(access: Access, vault: &str, kind: Kind, before: Option<&[u8]>) -> Result<(), String> {
+    let Some(before) = before else {
+        return run(access, vault, kind, Action::Forget).map(|_| ());
+    };
+    run(access, vault, kind, Action::Store(before))?;
+    match run(access, vault, kind, Action::Read)? {
+        Some(saved) if *saved == *before => Ok(()),
+        _ => Err(NOT_KEPT.into()),
+    }
+}
+
+impl Access {
+    /// Save a face profile record and check it reads back the same; on any
+    /// failure the record saved `before` (or none) is put back.
+    pub(crate) fn save_verified_profile(
+        self,
+        vault: &str,
+        profile: &[u8],
+        before: Option<&[u8]>,
+    ) -> Result<(), String> {
+        save_verified(self, vault, Kind::Profile, profile, before)
+    }
+
+    /// The saved face profile record; exactly one matching item must exist.
+    pub(crate) fn read_profile(self, vault: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+        run(self, vault, Kind::Profile, Action::Read)?.ok_or_else(|| NO_PROFILE.into())
+    }
+}
+
+/// Save the folder password and check it reads back the same; on any
+/// failure the value saved `before` (or none) is put back.
+pub fn store_verified(vault: &str, secret: &[u8], before: Option<&[u8]>) -> Result<(), String> {
+    save_verified(Access::Interactive, vault, Kind::Password, secret, before)
 }
 
 /// Delete the key of the encrypted detailed log earlier versions kept.
@@ -598,6 +720,26 @@ pub(crate) mod fake {
         pub static LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// The unlock prompt is cancelled: an interactive request stays locked.
         pub static CANCEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Writes to let through before one fails (once); `None`: none fail.
+        pub static FAIL_AFTER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+        /// The failing write says it worked but keeps nothing, instead of
+        /// returning an error.
+        pub static FAIL_SILENTLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether this write is the one [`FAIL_AFTER`] picked.
+    fn write_fails() -> bool {
+        match FAIL_AFTER.get() {
+            Some(0) => {
+                FAIL_AFTER.set(None);
+                true
+            }
+            Some(n) => {
+                FAIL_AFTER.set(Some(n - 1));
+                false
+            }
+            None => false,
+        }
     }
 
     pub(super) fn run(
@@ -616,6 +758,13 @@ pub(crate) mod fake {
         let items = items.get_or_insert_with(HashMap::new);
         let key = (vault.to_owned(), kind.purpose());
         match action {
+            Action::Store(_) if write_fails() => {
+                if FAIL_SILENTLY.get() {
+                    Ok(None)
+                } else {
+                    Err("The keyring failed to save (test).".into())
+                }
+            }
             Action::Store(secret) => {
                 items.insert(key, secret.to_vec());
                 Ok(None)
@@ -663,6 +812,49 @@ mod tests {
         let p = attributes("/home/u/.local/share/sauron/vault", Kind::Profile);
         assert_eq!(p["purpose"], "face-profile");
         assert_ne!(Kind::Profile.label(), Kind::Password.label());
+    }
+
+    #[test]
+    fn an_unclear_reply_never_deletes_the_keyring_password() {
+        assert_eq!(presence(Ok(false)), Presence::Absent);
+        assert_eq!(presence(Ok(true)), Presence::Present);
+        // No connection or a failed lookup: can't tell, so nothing goes.
+        assert_eq!(presence(Err(LOCKED.into())), Presence::Unknown);
+        assert!(may_remove_password(Presence::Absent));
+        assert!(!may_remove_password(Presence::Present));
+        assert!(!may_remove_password(Presence::Unknown));
+    }
+
+    #[test]
+    fn only_saving_creates_a_keyring() {
+        assert!(creates(&Action::Store(b"s")));
+        assert!(!creates(&Action::Read));
+        assert!(!creates(&Action::Exists));
+        assert!(!creates(&Action::Forget));
+    }
+
+    #[test]
+    fn a_failed_verified_save_puts_back_what_was_there() {
+        let vault = "/test/keyring/verified-save";
+        store_profile(vault, b"before").unwrap();
+        for silently in [false, true] {
+            fake::FAIL_SILENTLY.set(silently);
+            fake::FAIL_AFTER.set(Some(0));
+            assert!(Access::Interactive
+                .save_verified_profile(vault, b"after", Some(b"before"))
+                .is_err());
+            assert_eq!(*read_profile(vault).unwrap(), b"before".to_vec());
+        }
+        // With nothing before, nothing is left.
+        let fresh = "/test/keyring/verified-save-fresh";
+        fake::FAIL_AFTER.set(Some(0));
+        assert!(store_verified(fresh, b"pass", None).is_err());
+        assert_eq!(read(fresh).unwrap_err(), NOT_SET_UP);
+        fake::FAIL_SILENTLY.set(false);
+        store_verified(fresh, b"pass", None).unwrap();
+        assert_eq!(*read(fresh).unwrap(), b"pass".to_vec());
+        forget(fresh).unwrap();
+        forget_profile(vault).unwrap();
     }
 
     #[test]

@@ -13,13 +13,90 @@ pub use model::Change;
 use model::{Frame, Sample};
 pub(super) use notify::restore_gnome_banners;
 use sauron::config::ThemeMode;
-use std::{io::Write, os::unix::net::UnixStream, sync::Arc, time::Instant};
+use std::{
+    io::{Read, Write},
+    os::unix::net::UnixStream,
+    process::{Command, Stdio},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::watch;
+
+/// How long a `gsettings` call may take before it's stopped: a stalled
+/// settings service must not hold up drawing or shutdown.
+const GSETTINGS_LIMIT: Duration = Duration::from_secs(2);
+
+/// What running a program gave.
+#[derive(Debug, PartialEq)]
+pub(super) enum Ran {
+    /// It succeeded and printed this.
+    Done(String),
+    /// It isn't installed.
+    Missing,
+    /// It ran and failed. For gsettings: no such schema or key.
+    Refused,
+    /// It couldn't start, or took too long and was stopped.
+    Stalled,
+}
+
+impl Ran {
+    pub(super) fn ok(self) -> Option<String> {
+        match self {
+            Ran::Done(out) => Some(out),
+            _ => None,
+        }
+    }
+}
+
+/// `gsettings` with `args`, for at most two seconds.
+pub(super) fn gsettings(args: &[&str]) -> Ran {
+    let mut cmd = sauron::tools::command("gsettings");
+    cmd.args(args);
+    run_within(cmd, GSETTINGS_LIMIT)
+}
+
+/// Run `cmd` for at most `limit`, then stop it. Only for short output: it's
+/// read once the program ends.
+fn run_within(mut cmd: Command, limit: Duration) -> Ran {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ran::Missing,
+        Err(_) => return Ran::Stalled,
+    };
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut out = String::new();
+                if let Some(mut pipe) = child.stdout.take() {
+                    let _ = pipe.read_to_string(&mut out);
+                }
+                return if status.success() {
+                    Ran::Done(out)
+                } else {
+                    Ran::Refused
+                };
+            }
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(3)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ran::Stalled;
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct State {
     generation: u64,
     shutting_down: bool,
+    /// The person turned the clock on in this run: if it can't start, a
+    /// notice says why. At launch only Settings does.
+    turned_on: bool,
     link: Option<Link>,
     sample: Option<Sample>,
     test: Option<Instant>,
@@ -147,7 +224,8 @@ impl App {
     }
     fn stop_clock(&mut self) {
         // GNOME's own banners come back at once: the clock's thread may not
-        // get the chance before Sauron quits.
+        // get the chance before Sauron quits, and from now on it may not
+        // touch them.
         notify::restore_gnome_banners();
         self.desktop_clock.link = None;
         self.desktop_clock.generation = self.desktop_clock.generation.wrapping_add(1);
@@ -159,13 +237,18 @@ impl App {
             Event::Failed(reason) => {
                 self.stop_clock();
                 self.desktop_clock.error = Some(reason);
-                self.notice = "Desktop clock unavailable. See Settings → Log time.".into();
+                // Once per time it's turned on, and never at launch (a
+                // Wayland session would say so every time).
+                if std::mem::take(&mut self.desktop_clock.turned_on) {
+                    self.notice = "Desktop clock unavailable. See Settings → Log time.".into();
+                }
             }
             Event::Change(change) => {
                 change.apply(&mut self.c.desktop_clock);
-                if let Change::Enable(_) = change {
+                if let Change::Enable(on) = change {
                     self.stop_clock();
                     self.desktop_clock.error = None;
+                    self.desktop_clock.turned_on = on;
                 }
                 // The week the timer counts may have changed.
                 if let Change::FollowAttendo(_) = change {
@@ -214,6 +297,61 @@ mod tests {
         config::{AppPaths, Config},
         logtime::{watcher::ShutdownHandle, Snapshot},
     };
+
+    #[test]
+    fn programs_run_for_a_limited_time() {
+        let sh = |script: &str| {
+            let mut c = sauron::tools::command("sh");
+            c.args(["-c", script]);
+            c
+        };
+        let limit = Duration::from_secs(2);
+        assert_eq!(run_within(sh("echo on"), limit), Ran::Done("on\n".into()));
+        assert_eq!(run_within(sh("exit 1"), limit), Ran::Refused);
+        let start = Instant::now();
+        assert_eq!(
+            run_within(sh("sleep 10"), Duration::from_millis(100)),
+            Ran::Stalled
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "stopped, not waited"
+        );
+        let missing = sauron::tools::command("sauron-no-such-program");
+        assert_eq!(run_within(missing, limit), Ran::Missing);
+    }
+
+    #[test]
+    fn a_clock_that_can_t_start_says_so_only_when_just_turned_on() {
+        let home = std::env::temp_dir().join(format!("sauron-clock-notice-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut config = Config {
+            logtime_setup_seen: true,
+            ..Default::default()
+        };
+        config.desktop_clock.enabled = true;
+        let (mut app, _) = App::new((AppPaths::from_home(home.clone()), config, Tab::Home));
+        app.notice.clear();
+        let fail = |app: &mut App| {
+            let generation = app.desktop_clock.generation;
+            let _ = app.update(Msg::ClockEvent(
+                generation,
+                Event::Failed("Desktop clock needs a native X11 session".into()),
+            ));
+        };
+        // At launch (on from before): only Settings says why.
+        fail(&mut app);
+        assert!(app.notice.is_empty(), "{}", app.notice);
+        assert!(app.desktop_clock.error.is_some());
+        // Turned on by hand: the notice, once.
+        let _ = app.update(Msg::Clock(Change::Enable(true)));
+        fail(&mut app);
+        assert!(app.notice.contains("unavailable"));
+        app.notice.clear();
+        fail(&mut app);
+        assert!(app.notice.is_empty());
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn live_link_tracks_lock_background_day_selection_and_disable() {

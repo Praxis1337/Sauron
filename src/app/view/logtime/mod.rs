@@ -55,63 +55,6 @@ fn value<'a>(k: Colors, seconds: u64, size: u16) -> El<'a> {
         .into()
 }
 
-/// An uncounted day: a dashed outline at the hours tracked, drawn behind
-/// nothing, so the week shows the day without adding it to the total.
-struct GhostBar {
-    color: Color,
-}
-impl canvas::Program<Msg> for GhostBar {
-    type State = ();
-    fn draw(
-        &self,
-        _: &(),
-        renderer: &Renderer,
-        _: &Theme,
-        bounds: Rectangle,
-        _: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        use canvas::{stroke, LineDash};
-        let mut frame = Frame::new(renderer, bounds.size());
-        let w = (bounds.width - 1.5).max(1.);
-        let h = (bounds.height - 1.5).max(1.);
-        let rect = CanvasPath::rounded_rectangle(
-            Point::new(0.75, 0.75),
-            Size::new(w, h),
-            6f32.min(w / 2.).min(h / 2.).into(),
-        );
-        frame.stroke(
-            &rect,
-            Stroke {
-                style: stroke::Style::Solid(self.color),
-                width: 1.5,
-                line_dash: LineDash {
-                    segments: &[4., 3.],
-                    offset: 0,
-                },
-                ..Default::default()
-            },
-        );
-        vec![frame.into_geometry()]
-    }
-}
-
-fn ghost_bar<'a>(k: Colors, width: f32, height: f32) -> El<'a> {
-    clean_canvas(
-        canvas::Canvas::new(GhostBar { color: k.tertiary })
-            .width(width)
-            .height(height.max(6.)),
-    )
-}
-
-/// A weekday name struck through, for a day Attendo didn't count.
-fn struck<'a>(name: String, size: u16, color: Color) -> El<'a> {
-    let span: iced::widget::text::Span<'a, (), iced::Font> = iced::widget::span(name)
-        .strikethrough(true)
-        .color(color)
-        .size(f32::from(size));
-    iced::widget::rich_text([span]).into()
-}
-
 struct GoalRing {
     k: Colors,
     fraction: f32,
@@ -380,19 +323,32 @@ impl App {
         } else {
             self.log_week_bars(k, height, hours)
         };
+        let mut content = column![header.push(fill_w()).push(controls), chart].spacing(if small {
+            7
+        } else {
+            14
+        });
+        // Days Attendo didn't count this period: not bars, but their hours
+        // are in the total.
+        let (skipped, skipped_secs) = hours.not_counted;
+        if !month && !previous && skipped > 0 {
+            content = content.push(label(
+                format!(
+                    "+{} on {skipped} day{} not counted",
+                    sauron::logtime::format_hm(skipped_secs, true),
+                    if skipped == 1 { "" } else { "s" },
+                ),
+                12,
+                k.secondary,
+            ));
+        }
         glass::panel(
             k,
             16.,
             None,
-            container(
-                column![header.push(fill_w()).push(controls), chart].spacing(if small {
-                    7
-                } else {
-                    14
-                }),
-            )
-            .width(Length::Fill)
-            .padding(if small { [10, 16] } else { [18, 24] }),
+            container(content)
+                .width(Length::Fill)
+                .padding(if small { [10, 16] } else { [18, 24] }),
         )
     }
 
@@ -400,10 +356,7 @@ impl App {
         let state = &self.logtime;
         let show_dates = hours.has_skipped_days();
         let max = (0..7)
-            .map(|i| match hours.slot_ago[i].map(usize::from) {
-                Some(a) if hours.uncounted[a] => hours.days[a],
-                _ => hours.week.slots[i].active_secs,
-            })
+            .map(|i| hours.week.slots[i].active_secs)
             .max()
             .unwrap_or(0)
             .max(3600);
@@ -421,7 +374,6 @@ impl App {
             let hovered = state.hover_bar == Some(i);
             let uncounted = ago.is_some_and(|a| hours.uncounted[a]);
             let recorded = !upcoming
-                && !uncounted
                 && (slot.active_secs > 0
                     || ago.is_some_and(|a| {
                         hours.imported[a] || state.snap.timelines[a].gross_secs > 0
@@ -437,16 +389,15 @@ impl App {
                 k.card_edge
             };
             let progress = ease_out((t - i as f32 * 0.047) / 0.71);
-            let bar_h = if upcoming || uncounted {
+            let bar_h = if upcoming {
                 0.
             } else {
                 (seconds as f32 / max as f32 * (height - 54.) * progress).max(3.)
             };
-            let ghost = ago.filter(|_| uncounted).map_or(0, |a| hours.days[a]);
+            // A day Attendo didn't count: its hours still count toward the
+            // goal, so it's a bar like any other, only named as such.
             let amount = if hovered && uncounted {
                 "Not counted".into()
-            } else if uncounted && ghost > 0 {
-                format_day_bar_dur(ghost)
             } else if active || (hovered && recorded) {
                 format_day_bar_dur(seconds)
             } else if hovered && !upcoming {
@@ -454,17 +405,9 @@ impl App {
             } else {
                 String::new()
             };
-            let shape: El<'_> = if uncounted {
-                ghost_bar(
-                    k,
-                    width,
-                    ghost as f32 / max as f32 * (height - 54.) * progress,
-                )
-            } else {
-                container(Space::new().width(width).height(bar_h))
-                    .style(fill(tone, 6.))
-                    .into()
-            };
+            let shape: El<'_> = container(Space::new().width(width).height(bar_h))
+                .style(fill(tone, 6.))
+                .into();
             let day_name = WEEKDAY_NAMES[(slot.weekday % 7) as usize];
             let name = if show_dates {
                 format!("{day_name} {}", hours.slot_dates[i].day())
@@ -493,11 +436,7 @@ impl App {
                     }
                 ),
                 container(shape).padding([4, 0]),
-                if uncounted {
-                    struck(name, name_size, label_color)
-                } else {
-                    label(name, name_size, label_color).into()
-                }
+                label(name, name_size, label_color)
             ]
             .align_x(Alignment::Center)
             .width(Length::Fill)
@@ -558,9 +497,8 @@ impl App {
             let active = ago == Some(0);
             let hovered = state.hover_bar == Some(i);
             let uncounted = ago.is_some_and(|a| hours.uncounted[a]);
-            let recorded = ago.is_some_and(|a| {
-                !uncounted && (hours.imported[a] || state.snap.timelines[a].gross_secs > 0)
-            });
+            let recorded =
+                ago.is_some_and(|a| hours.imported[a] || state.snap.timelines[a].gross_secs > 0);
             let seconds = ago.map_or(0, |a| hours.days[a]);
             let tone = if active {
                 k.accent
@@ -572,31 +510,23 @@ impl App {
                 k.card_edge
             };
             let progress = ease_out((t - i as f32 * 0.047) / 0.71);
-            let bar_h = if ago.is_none() || uncounted {
+            let bar_h = if ago.is_none() {
                 0.
             } else {
                 (seconds as f32 / max as f32 * (height - 54.) * progress).max(3.)
             };
             let amount = if hovered && uncounted {
                 "Not counted".into()
-            } else if active || (hovered && recorded) || (uncounted && seconds > 0) {
+            } else if active || (hovered && recorded) {
                 format_day_bar_dur(seconds)
             } else if hovered && ago.is_some() {
                 "—".into()
             } else {
                 String::new()
             };
-            let shape: El<'_> = if uncounted {
-                ghost_bar(
-                    k,
-                    width,
-                    seconds as f32 / max as f32 * (height - 54.) * progress,
-                )
-            } else {
-                container(Space::new().width(width).height(bar_h))
-                    .style(fill(tone, 6.))
-                    .into()
-            };
+            let shape: El<'_> = container(Space::new().width(width).height(bar_h))
+                .style(fill(tone, 6.))
+                .into();
             let name = match ago.filter(|_| dated) {
                 Some(a) => {
                     let date = today - Duration::days(a as i64);
@@ -631,11 +561,7 @@ impl App {
                     }
                 ),
                 container(shape).padding([4, 0]),
-                if uncounted {
-                    struck(name.to_owned(), 12, label_color)
-                } else {
-                    label(name, 12, label_color).into()
-                }
+                label(name, 12, label_color)
             ]
             .align_x(Alignment::Center)
             .width(Length::Fill)
@@ -662,7 +588,7 @@ impl App {
         let rows = (lead + count).div_ceil(7);
         let h = ((height - 2. * rows as f32) / (rows + 1) as f32).floor();
         let active = (0..today.day() as usize)
-            .filter(|&i| hours.days[i] > 0 && !hours.uncounted[i])
+            .filter(|&i| hours.days[i] > 0)
             .count();
         let summary = column![
             value(
@@ -697,22 +623,11 @@ impl App {
                     continue;
                 }
                 let ago = today.day().checked_sub(n);
-                let uncounted = ago.is_some_and(|a| hours.uncounted[a as usize]);
-                let seconds = ago
-                    .filter(|_| !uncounted)
-                    .map_or(0, |a| hours.days[a as usize]);
+                let seconds = ago.map_or(0, |a| hours.days[a as usize]);
                 let intensity = (seconds as f32 / 36000.).min(0.68)
                     * ease_out(since(self.logtime.week_changed_at, 0.4));
-                let bg = if uncounted {
-                    Color::TRANSPARENT
-                } else {
-                    mix(k.chip, k.accent, intensity)
-                };
-                let color = if ago.is_none() || uncounted {
-                    k.tertiary
-                } else {
-                    k.text
-                };
+                let bg = mix(k.chip, k.accent, intensity);
+                let color = if ago.is_none() { k.tertiary } else { k.text };
                 let cell = button(container(label(n, 11, color)).center(Length::Fill))
                     .width(Length::Fill)
                     .height(h)
@@ -731,21 +646,7 @@ impl App {
                         },
                         ..Default::default()
                     });
-                // Not counted: an outline instead of a filled day.
-                line = line.push(if uncounted {
-                    iced::widget::stack![
-                        clean_canvas(
-                            canvas::Canvas::new(GhostBar { color: k.tertiary })
-                                .width(Length::Fill)
-                                .height(h)
-                        ),
-                        cell
-                    ]
-                    .width(Length::Fill)
-                    .into()
-                } else {
-                    El::from(cell)
-                });
+                line = line.push(cell);
             }
             grid = grid.push(line);
         }
@@ -1120,7 +1021,7 @@ impl App {
             } else {
                 match counted {
                     Some(true) => "Counted",
-                    Some(false) => "Uncounted",
+                    Some(false) => "Not counted",
                     None => "Saved reading",
                 }
                 .to_string()
@@ -1154,7 +1055,10 @@ impl App {
                             .padding([2, 8])
                             .style(fill(alpha(k.tertiary, 0.25), 6.)),
                         label(
-                            format!("{} · left out of This week", format_hm(hours.days[i], true)),
+                            format!(
+                                "{} · still counts toward your goal",
+                                format_hm(hours.days[i], true)
+                            ),
                             12,
                             k.tertiary
                         )

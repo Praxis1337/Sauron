@@ -4656,3 +4656,117 @@ fn every_popup_and_the_palette_sit_over_one_blurred_page() {
     assert!(app.backdrop.image.is_some());
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn a_port_is_kept_as_typed_and_checked_when_saved() {
+    let home = std::env::temp_dir().join(format!("sg-port-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Settings));
+    app.c.custom_ports.clear();
+    let _ = app.update(Msg::RuleLabel("Web".into()));
+    for typed in ["80a", "70000", "0", "-5", "8.5", "+80", ""] {
+        let _ = app.update(Msg::RulePort(typed.into()));
+        assert_eq!(app.rule_port, typed, "never changed while typed");
+        let _ = app.update(Msg::SaveRule);
+        assert_eq!(app.rule_port, typed, "the draft stays to be corrected");
+        assert_eq!(
+            app.notice, "The port must be a whole number from 1 to 65535.",
+            "{typed}"
+        );
+        assert!(app.c.custom_ports.is_empty(), "{typed}");
+    }
+    let _ = app.update(Msg::RulePort(" 80 ".into()));
+    let _ = app.update(Msg::SaveRule);
+    assert_eq!(app.c.custom_ports.get(&80).map(String::as_str), Some("Web"));
+    assert!(app.rule_port.is_empty());
+    // The same number however it's written.
+    let _ = app.update(Msg::RuleLabel("Again".into()));
+    let _ = app.update(Msg::RulePort("0080".into()));
+    let _ = app.update(Msg::SaveRule);
+    assert_eq!(app.notice, "Port 80 already exists.");
+    assert_eq!(app.rule_port, "0080");
+    assert_eq!(app.c.custom_ports.len(), 1);
+    let _ = app.update(Msg::RulePort("65535".into()));
+    let _ = app.update(Msg::SaveRule);
+    assert!(app.c.custom_ports.contains_key(&65535));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_browser_locked_on_another_computer_opens_only_if_the_person_says_so() {
+    use std::os::unix::fs::symlink;
+    let home = std::env::temp_dir().join(format!("sg-lock-elsewhere-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let paths = AppPaths::from_home(home.clone());
+    let chrome = sauron::browsers::BROWSERS
+        .iter()
+        .find(|b| b.id == "chrome")
+        .unwrap();
+    let profile = chrome.profile_dir(&home);
+    std::fs::create_dir_all(&profile).unwrap();
+    let here = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let elsewhere = format!("not-{}.example", here.trim());
+    let lock = profile.join("SingletonLock");
+    symlink(format!("{elsewhere}-4242"), &lock).unwrap();
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    app.modal = None;
+
+    // The background check leaves it.
+    assert!(!chrome.clear_stale_lock(&home));
+
+    let _ = app.update(Msg::OpenBrowser(
+        "chrome".into(),
+        vec!["--new-window".into()],
+    ));
+    match &app.modal {
+        Some(Modal::BrowserLockedElsewhere(id, args, host)) => {
+            assert_eq!(id, "chrome");
+            assert_eq!(args, &vec!["--new-window".to_string()]);
+            assert_eq!(host, &elsewhere);
+        }
+        _ => panic!("asks first"),
+    }
+    let _ = app.view();
+    // Cancel: nothing opens, the lock stays.
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
+    assert!(std::fs::symlink_metadata(&lock).is_ok());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_near_miss_is_forgotten_when_the_screen_locks_or_the_unlock_is_cancelled() {
+    use sauron::face::{session, Engine};
+    let home = std::env::temp_dir().join(format!(
+        "sauron-near-miss-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    let remember = || {
+        session::remember_miss(session::Miss::new(
+            Engine::ArcFace,
+            0.35,
+            Zeroizing::new(vec![0.; 512]),
+        ))
+    };
+    // The screen locked: what face unlock nearly matched is gone.
+    remember();
+    app.logtime.snap.currently_locked = true;
+    let _ = app.update(Msg::Tick);
+    assert!(!session::has_miss());
+    // Closing the unlock sheet without unlocking drops it too.
+    app.logtime.snap.currently_locked = false;
+    remember();
+    app.open(Modal::Pass(sauron::vault::Mode::Decrypt));
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
+    assert!(!session::has_miss());
+    // Nothing waits for "Was this you?", so the tick doesn't ask.
+    let _ = app.update(Msg::Tick);
+    assert!(!matches!(app.modal, Some(Modal::LearnLook)));
+    std::fs::remove_dir_all(home).unwrap();
+}

@@ -39,28 +39,113 @@ fn knows_profiles_and_cache_patterns() {
 }
 
 #[test]
-fn a_lock_from_another_computer_or_a_gone_process_is_stale() {
+fn tells_a_lock_of_this_computer_from_another_ones() {
     let alive = |pid: u32| pid == 42;
-    // Left on another computer: the home folder followed you here.
-    assert!(stale_lock("c3r6p5.1337.ma-1356290", "c2r4p12", alive));
-    assert!(stale_lock("c3r6p5.1337.ma-42", "c2r4p12.1337.ma", alive));
-    // This computer, short or full name alike.
-    assert!(
-        !stale_lock("c2r4p12.1337.ma-42", "c2r4p12", alive),
-        "still running"
+    // Left on another computer: the home folder followed you here, and
+    // whether it's still open there can't be told.
+    assert_eq!(
+        lock_holder("c3r6p5.1337.ma-1356290", "c2r4p12", alive),
+        Holder::Elsewhere("c3r6p5.1337.ma".into())
     );
-    assert!(stale_lock("c2r4p12.1337.ma-7", "c2r4p12", alive), "gone");
-    assert!(stale_lock("C2R4P12-7", "c2r4p12", alive));
+    assert_eq!(
+        lock_holder("c3r6p5.1337.ma-42", "c2r4p12.1337.ma", alive),
+        Holder::Elsewhere("c3r6p5.1337.ma".into())
+    );
+    // This computer, short or full name alike.
+    assert_eq!(
+        lock_holder("c2r4p12.1337.ma-42", "c2r4p12", alive),
+        Holder::Here { alive: true }
+    );
+    assert_eq!(
+        lock_holder("c2r4p12.1337.ma-7", "c2r4p12", alive),
+        Holder::Here { alive: false }
+    );
+    assert_eq!(
+        lock_holder("C2R4P12-7", "c2r4p12", alive),
+        Holder::Here { alive: false }
+    );
     // Unreadable: never guessed at.
-    assert!(!stale_lock("nonsense", "c2r4p12", alive));
-    assert!(!stale_lock("-42", "c2r4p12", alive));
-    assert!(!stale_lock("c3r6p5-1", "", alive));
+    assert_eq!(lock_holder("nonsense", "c2r4p12", alive), Holder::Unknown);
+    assert_eq!(lock_holder("-42", "c2r4p12", alive), Holder::Unknown);
+    assert_eq!(lock_holder("c3r6p5-1", "", alive), Holder::Unknown);
+}
+
+/// This computer's name, as Chromium writes it in its lock.
+fn hostname() -> String {
+    fs::read_to_string("/proc/sys/kernel/hostname")
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+/// A process id that can't be running (above Linux's highest).
+const GONE: u32 = 999_999_999;
+
+#[test]
+fn a_lock_naming_another_computer_is_only_removed_when_asked() {
+    use std::os::unix::fs::symlink;
+    let home = std::env::temp_dir().join(format!("lock-elsewhere-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let chrome = BROWSERS.iter().find(|b| b.id == "chrome").unwrap();
+    let profile = chrome.profile_dir(&home);
+    fs::create_dir_all(&profile).unwrap();
+    let elsewhere = format!("not-{}.example", hostname());
+    symlink(
+        format!("{elsewhere}-1356290"),
+        profile.join("SingletonLock"),
+    )
+    .unwrap();
+    symlink("1234", profile.join("SingletonCookie")).unwrap();
+    assert_eq!(chrome.locked_elsewhere(&home), Some(elsewhere));
+    // Not by the background check, nor when locking.
+    assert!(!chrome.clear_stale_lock(&home));
+    chrome.clear_caches(&home);
+    assert!(fs::symlink_metadata(profile.join("SingletonLock")).is_ok());
+    assert!(fs::symlink_metadata(profile.join("SingletonCookie")).is_ok());
+    // "Open anyway".
+    assert!(chrome.remove_lock_elsewhere(&home));
+    assert!(fs::symlink_metadata(profile.join("SingletonLock")).is_err());
+    assert!(fs::symlink_metadata(profile.join("SingletonCookie")).is_err());
+    assert_eq!(chrome.locked_elsewhere(&home), None);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_lock_left_here_by_a_gone_browser_is_still_removed() {
+    use std::os::unix::fs::symlink;
+    let home = std::env::temp_dir().join(format!("lock-here-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let chrome = BROWSERS.iter().find(|b| b.id == "chrome").unwrap();
+    let profile = chrome.profile_dir(&home);
+    fs::create_dir_all(&profile).unwrap();
+    let lock = profile.join("SingletonLock");
+    // Still running: left alone.
+    symlink(format!("{}-{}", hostname(), std::process::id()), &lock).unwrap();
+    assert!(!chrome.clear_stale_lock(&home));
+    assert_eq!(chrome.locked_elsewhere(&home), None);
+    assert!(
+        !chrome.remove_lock_elsewhere(&home),
+        "not another computer's"
+    );
+    fs::remove_file(&lock).unwrap();
+    // Gone: removed by the background check.
+    symlink(format!("{}-{GONE}", hostname()), &lock).unwrap();
+    assert!(chrome.clear_stale_lock(&home));
+    assert!(fs::symlink_metadata(&lock).is_err());
+    // And at lock, when nothing here has the profile open.
+    symlink(format!("{}-{GONE}", hostname()), &lock).unwrap();
+    chrome.clear_caches(&home);
+    assert!(fs::symlink_metadata(&lock).is_err());
+    fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
 fn chromium_caches_go_outside_an_open_profile_and_come_back_at_lock() {
     use std::os::unix::fs::symlink;
     let home = std::env::temp_dir().join(format!("caches-out-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+    let home = fs::canonicalize(home).unwrap();
     let brave = BROWSERS.iter().find(|b| b.id == "brave").unwrap();
     let profile = brave.profile_dir(&home);
     fs::create_dir_all(profile.join("Default/Code Cache/js")).unwrap();
@@ -68,8 +153,12 @@ fn chromium_caches_go_outside_an_open_profile_and_come_back_at_lock() {
     fs::write(profile.join("Default/Code Cache/js/old"), "x").unwrap();
     fs::create_dir_all(profile.join("Default/Local Storage")).unwrap();
     // A file of a cache's name is someone's: left alone.
-    fs::write(profile.join("Crashpad"), "mine").unwrap();
-    symlink("c3r6p5.1337.ma-1356290", profile.join("SingletonLock")).unwrap();
+    fs::write(profile.join("ShaderCache"), "mine").unwrap();
+    symlink(
+        format!("{}-{GONE}", hostname()),
+        profile.join("SingletonLock"),
+    )
+    .unwrap();
     symlink("1234", profile.join("SingletonCookie")).unwrap();
 
     brave.link_caches(&home);
@@ -89,7 +178,7 @@ fn chromium_caches_go_outside_an_open_profile_and_come_back_at_lock() {
         outside.join("GrShaderCache")
     );
     assert_eq!(
-        fs::read_to_string(profile.join("Crashpad")).unwrap(),
+        fs::read_to_string(profile.join("ShaderCache")).unwrap(),
         "mine"
     );
     use std::os::unix::fs::PermissionsExt;
@@ -333,4 +422,97 @@ fn finds_who_has_files_open_in_a_folder() {
     let _ = child.wait();
     assert!(users_of(Path::new("/proc"), &dir).is_empty());
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_linked_cache_folder_is_cleared_where_it_really_is() {
+    use std::os::unix::fs::symlink;
+    let base = std::env::temp_dir().join(format!("caches-linked-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let base = fs::canonicalize(base).unwrap();
+    let home = base.join("home");
+    // `~/.cache` on another disk, as on school computers.
+    let real = base.join("disk/.cache");
+    fs::create_dir_all(&real).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    symlink(&real, home.join(".cache")).unwrap();
+    // Something elsewhere a link below it points at: never followed.
+    let others = base.join("others");
+    fs::create_dir_all(&others).unwrap();
+    fs::write(others.join("keep"), "theirs").unwrap();
+
+    let brave = BROWSERS.iter().find(|b| b.id == "brave").unwrap();
+    let profile = brave.profile_dir(&home);
+    fs::create_dir_all(profile.join("Default")).unwrap();
+    fs::write(profile.join("Default/Preferences"), "{}").unwrap();
+    brave.link_caches(&home);
+    let outside = real.join("BraveSoftware/sauron");
+    assert_eq!(
+        fs::read_link(profile.join("Default/Code Cache")).unwrap(),
+        outside.join("Default/Code Cache")
+    );
+    fs::write(outside.join("Default/Code Cache/page"), "plaintext").unwrap();
+    fs::create_dir_all(real.join("BraveSoftware/Default/Cache")).unwrap();
+    fs::write(real.join("BraveSoftware/Default/Cache/x"), "plaintext").unwrap();
+    symlink(&others, real.join("BraveSoftware/elsewhere")).unwrap();
+
+    brave.clear_caches(&home);
+    assert!(!real.join("BraveSoftware").exists(), "cleared");
+    assert!(fs::symlink_metadata(profile.join("Default/Code Cache")).is_err());
+    assert!(fs::symlink_metadata(home.join(".cache"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read_to_string(others.join("keep")).unwrap(), "theirs");
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn caches_moved_outside_go_into_private_empty_folders_only() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let home = std::env::temp_dir().join(format!("caches-private-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+    let home = fs::canonicalize(home).unwrap();
+    let brave = BROWSERS.iter().find(|b| b.id == "brave").unwrap();
+    let profile = brave.profile_dir(&home);
+    fs::create_dir_all(&profile).unwrap();
+    let outside = home.join(".cache/BraveSoftware/sauron");
+    // Left from before, open to others and not empty.
+    fs::create_dir_all(outside.join("GrShaderCache/old")).unwrap();
+    fs::write(outside.join("GrShaderCache/left"), "x").unwrap();
+    for dir in [&outside, &outside.join("GrShaderCache")] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // A link where a cache folder should be: refused, the cache stays inside.
+    let others = home.join("others");
+    fs::create_dir_all(&others).unwrap();
+    symlink(&others, outside.join("ShaderCache")).unwrap();
+    // A crash report folder, and a link to outside earlier versions made.
+    fs::create_dir_all(outside.join("Crashpad")).unwrap();
+    symlink(outside.join("Crashpad"), profile.join("Crashpad")).unwrap();
+
+    brave.link_caches(&home);
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&outside), 0o700);
+    assert_eq!(mode(&outside.join("GrShaderCache")), 0o700);
+    assert_eq!(
+        fs::read_dir(outside.join("GrShaderCache")).unwrap().count(),
+        0
+    );
+    assert_eq!(
+        fs::read_link(profile.join("GrShaderCache")).unwrap(),
+        outside.join("GrShaderCache")
+    );
+    assert!(fs::symlink_metadata(profile.join("ShaderCache")).is_err());
+    assert!(others.is_dir());
+    // Crash reports stay inside the encrypted profile.
+    assert!(fs::symlink_metadata(profile.join("Crashpad")).is_err());
+    assert!(!CHROMIUM_TOP_CACHES.contains(&"Crashpad"));
+    assert!(brave
+        .cache_places(&home)
+        .iter()
+        .all(|(inside, _)| !inside.ends_with("Crashpad")));
+    fs::remove_dir_all(home).unwrap();
 }

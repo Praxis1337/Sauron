@@ -268,6 +268,50 @@ impl Profile {
     }
 }
 
+/// What the keyring holds for an enrolled face: the profile and how many of
+/// its last rows were learned after near misses, saved together so one
+/// write changes both.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub profile: Profile,
+    /// `None` for a record saved before the count was kept in it; the count
+    /// is then in the old `learned` file (none: nothing learned).
+    pub learned: Option<usize>,
+}
+
+/// Starts a record that keeps its learned count. Older records are a bare
+/// `.npy` profile, which starts with `\x93NUMPY`, so the two can't be confused.
+const RECORD_MAGIC: &[u8] = b"SAURON-FACE\0";
+/// The record layout: magic, version, learned count (one byte), profile.
+const RECORD_VERSION: u8 = 2;
+
+impl Record {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = RECORD_MAGIC.to_vec();
+        out.push(RECORD_VERSION);
+        out.push(u8::try_from(self.learned.unwrap_or(0)).unwrap_or(u8::MAX));
+        out.extend_from_slice(&self.profile.encode());
+        out
+    }
+
+    /// Read a record of either layout; `None` unless its profile is valid.
+    /// The learned count is returned as saved: check it before trusting it.
+    pub fn decode(bytes: &[u8]) -> Option<Record> {
+        match bytes.strip_prefix(RECORD_MAGIC) {
+            Some([RECORD_VERSION, learned, profile @ ..]) => Some(Record {
+                profile: Profile::decode(profile)?,
+                learned: Some(usize::from(*learned)),
+            }),
+            // A newer layout, or damaged.
+            Some(_) => None,
+            None => Some(Record {
+                profile: Profile::decode(bytes)?,
+                learned: None,
+            }),
+        }
+    }
+}
+
 /// Scale a fingerprint to unit length; `None` for an unusable one.
 pub fn normalize(v: &[f32]) -> Option<Vec<f32>> {
     let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
@@ -585,6 +629,37 @@ mod tests {
         assert_eq!(Engine::from_tag(""), Some(Engine::SFace));
         assert_eq!(Engine::from_tag("arcface-r50\n"), Some(Engine::ArcFace));
         assert_eq!(Engine::from_tag("other"), None);
+    }
+
+    #[test]
+    fn records_keep_the_learned_count_with_the_profile() {
+        let mut data = vec![0f32; 1024];
+        data[0] = 1.;
+        data[513] = 1.;
+        let profile = Profile {
+            engine: Engine::ArcFace,
+            data,
+        };
+        let record = Record {
+            profile: profile.clone(),
+            learned: Some(1),
+        };
+        let bytes = record.encode();
+        assert!(bytes.starts_with(RECORD_MAGIC));
+        assert_eq!(Record::decode(&bytes), Some(record));
+        // A bare profile from before: read, with no count of its own.
+        assert_eq!(
+            Record::decode(&profile.encode()),
+            Some(Record {
+                profile: profile.clone(),
+                learned: None
+            })
+        );
+        // An unknown layout or a damaged profile is refused.
+        let mut newer = bytes.clone();
+        newer[RECORD_MAGIC.len()] = RECORD_VERSION + 1;
+        assert_eq!(Record::decode(&newer), None);
+        assert_eq!(Record::decode(&bytes[..bytes.len() - 4]), None);
     }
 
     #[test]

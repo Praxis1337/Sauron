@@ -12,7 +12,7 @@ pub use launchers::{launcher_through, sync_launchers, unwrap_entry, wrap_entry};
 
 use std::{
     fs,
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -54,7 +54,8 @@ const CHROMIUM_CACHES: &[&str] = &[
 /// Chromium's busiest caches, at the top of its profile folder and inside
 /// each of its profiles. While the encrypted profile is open they live
 /// outside it (see [`Browser::link_caches`]): written through gocryptfs they
-/// make the browser several times slower.
+/// make the browser several times slower. Crash reports (Crashpad) are not
+/// among them: they can hold what was on a page, so they stay encrypted.
 const CHROMIUM_TOP_CACHES: &[&str] = &[
     "GrShaderCache",
     "ShaderCache",
@@ -62,8 +63,10 @@ const CHROMIUM_TOP_CACHES: &[&str] = &[
     "component_crx_cache",
     "BrowserMetrics",
     "DeferredBrowserMetrics",
-    "Crashpad",
 ];
+/// Moved outside by earlier versions, now kept inside: a link to outside
+/// left from then is taken away.
+const CHROMIUM_MOVED_BEFORE: &[&str] = &["Crashpad"];
 const CHROMIUM_PROFILE_CACHES: &[&str] = &[
     "Code Cache",
     "GPUCache",
@@ -267,22 +270,52 @@ impl Browser {
         self.profile_caches == CHROMIUM_CACHES
     }
 
-    /// Where Chromium's caches go while its encrypted profile is open: in
-    /// its own cache folder, which is wiped when the profile locks.
-    fn outside_caches(&self, home: &Path) -> Option<PathBuf> {
-        let first = self.caches.first().filter(|_| self.chromium())?;
-        Some(home.join(first).join("sauron"))
-    }
-
-    /// Each cache inside the profile, with where it goes outside it.
-    fn cache_places(&self, home: &Path) -> Vec<(PathBuf, PathBuf)> {
-        let Some(outside) = self.outside_caches(home) else {
+    /// Its cache folders outside the profile, where they really are: below
+    /// the person's real cache folder (see [`cache_root`]).
+    fn outside_cache_dirs(&self, home: &Path) -> Vec<(PathBuf, PathBuf)> {
+        let Some(root) = cache_root(home) else {
             return Vec::new();
         };
+        self.caches
+            .iter()
+            .filter_map(|cache| cache.strip_prefix(".cache/"))
+            .map(|rest| (root.clone(), root.join(rest)))
+            .collect()
+    }
+
+    /// Where Chromium's caches go while its encrypted profile is open: in
+    /// its own cache folder, which is wiped when the profile locks. With
+    /// the real cache folder it's below.
+    fn outside_caches(&self, home: &Path) -> Option<(PathBuf, PathBuf)> {
+        if !self.chromium() {
+            return None;
+        }
+        let (root, first) = self.outside_cache_dirs(home).into_iter().next()?;
+        Some((root, first.join("sauron")))
+    }
+
+    /// Whether a link in the profile points at the caches moved outside,
+    /// by this version or an earlier one (through the `~/.cache` link).
+    fn points_outside(&self, home: &Path, to: &Path) -> bool {
+        let Some(first) = self.caches.first().filter(|_| self.chromium()) else {
+            return false;
+        };
+        to.starts_with(home.join(first).join("sauron"))
+            || self
+                .outside_caches(home)
+                .is_some_and(|(_, outside)| to.starts_with(outside))
+    }
+
+    /// Each cache inside the profile, with where it goes below the folder
+    /// of caches moved outside.
+    fn cache_places(&self, home: &Path) -> Vec<(PathBuf, PathBuf)> {
+        if !self.chromium() {
+            return Vec::new();
+        }
         let profile = self.profile_dir(home);
         let mut places: Vec<(PathBuf, PathBuf)> = CHROMIUM_TOP_CACHES
             .iter()
-            .map(|name| (profile.join(name), outside.join(name)))
+            .map(|name| (profile.join(name), PathBuf::from(name)))
             .collect();
         // Profiles: Default, Profile 1, … (a folder with its Preferences).
         for entry in fs::read_dir(&profile).into_iter().flatten().flatten() {
@@ -291,23 +324,30 @@ impl Browser {
                 continue;
             }
             for name in CHROMIUM_PROFILE_CACHES {
-                places.push((dir.join(name), outside.join(entry.file_name()).join(name)));
+                places.push((dir.join(name), Path::new(&entry.file_name()).join(name)));
             }
         }
         places
     }
 
     /// Point the busiest caches of an open encrypted Chromium profile at a
-    /// private folder outside it, made fresh. A cache already inside is
-    /// thrown away (the browser rebuilds it); anything else of that name is
-    /// left alone.
+    /// private folder outside it, made fresh (see [`fresh_private_dir`]);
+    /// one that can't be stays inside. A cache already inside is thrown
+    /// away (the browser rebuilds it); anything else of that name is left
+    /// alone.
     pub fn link_caches(&self, home: &Path) {
-        for (inside, target) in self.cache_places(home) {
-            let made = fs::DirBuilder::new()
-                .recursive(true)
+        self.unlink_moved_before(home);
+        if self.chromium() && fs::symlink_metadata(home.join(".cache")).is_err() {
+            let _ = fs::DirBuilder::new()
                 .mode(0o700)
-                .create(&target);
-            if made.is_err() {
+                .create(home.join(".cache"));
+        }
+        let Some((root, outside)) = self.outside_caches(home) else {
+            return;
+        };
+        for (inside, rest) in self.cache_places(home) {
+            let target = outside.join(rest);
+            if !fresh_private_dir(&root, &outside, &target) {
                 continue;
             }
             match fs::symlink_metadata(&inside) {
@@ -330,33 +370,49 @@ impl Browser {
     /// Take away the links [`Browser::link_caches`] made, before the profile
     /// locks, so none is left pointing at nothing.
     fn unlink_caches(&self, home: &Path) {
-        let Some(outside) = self.outside_caches(home) else {
-            return;
-        };
+        self.unlink_moved_before(home);
         for (inside, _) in self.cache_places(home) {
-            let ours = fs::symlink_metadata(&inside).is_ok_and(|m| m.file_type().is_symlink())
-                && fs::read_link(&inside).is_ok_and(|to| to.starts_with(&outside));
-            if ours {
-                let _ = fs::remove_file(&inside);
+            self.unlink_if_ours(home, &inside);
+        }
+    }
+
+    /// Take away links to outside that earlier versions made for caches
+    /// now kept inside.
+    fn unlink_moved_before(&self, home: &Path) {
+        if self.chromium() {
+            for name in CHROMIUM_MOVED_BEFORE {
+                self.unlink_if_ours(home, &self.profile_dir(home).join(name));
             }
         }
     }
 
-    /// Remove Chromium's lock when it can't belong to a running browser:
-    /// it names another computer (the home folder followed you here) or a
-    /// process that's gone, and no program here has the profile open.
-    /// Returns whether it was removed.
-    pub fn clear_stale_lock(&self, home: &Path) -> bool {
-        if !self.chromium() {
-            return false;
+    fn unlink_if_ours(&self, home: &Path, inside: &Path) {
+        let ours = fs::symlink_metadata(inside).is_ok_and(|m| m.file_type().is_symlink())
+            && fs::read_link(inside).is_ok_and(|to| self.points_outside(home, &to));
+        if ours {
+            let _ = fs::remove_file(inside);
         }
-        let profile = self.profile_dir(home);
-        let Ok(target) = fs::read_link(profile.join(SINGLETON[0])) else {
-            return false;
-        };
+    }
+
+    /// Who holds its Chromium lock, if there is one.
+    fn lock_holder(&self, home: &Path) -> Option<Holder> {
+        if !self.chromium() {
+            return None;
+        }
+        let target = fs::read_link(self.profile_dir(home).join(SINGLETON[0])).ok()?;
         let here = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
         let alive = |pid: u32| Path::new("/proc").join(pid.to_string()).exists();
-        if !stale_lock(&target.to_string_lossy(), here.trim(), alive)
+        Some(lock_holder(&target.to_string_lossy(), here.trim(), alive))
+    }
+
+    /// Remove Chromium's lock when it was left on this computer by a
+    /// process that's gone, and no program here has the profile open. A
+    /// lock naming another computer is never removed here: the browser may
+    /// still be open there (see [`Browser::locked_elsewhere`]). Returns
+    /// whether it was removed.
+    pub fn clear_stale_lock(&self, home: &Path) -> bool {
+        let profile = self.profile_dir(home);
+        if self.lock_holder(home) != Some(Holder::Here { alive: false })
             || !users_of(Path::new("/proc"), &profile).is_empty()
         {
             return false;
@@ -365,23 +421,53 @@ impl Browser {
         true
     }
 
+    /// The other computer named by its Chromium lock (its home folder
+    /// followed the person here): the browser may still be open there, so
+    /// Sauron asks before opening it here.
+    pub fn locked_elsewhere(&self, home: &Path) -> Option<String> {
+        match self.lock_holder(home)? {
+            Holder::Elsewhere(host) => Some(host),
+            _ => None,
+        }
+    }
+
+    /// Remove a lock naming another computer, once the person said to open
+    /// the browser anyway. Returns whether it was removed.
+    pub fn remove_lock_elsewhere(&self, home: &Path) -> bool {
+        if self.locked_elsewhere(home).is_none() {
+            return false;
+        }
+        remove_lock(&self.profile_dir(home));
+        true
+    }
+
     /// Delete its caches: outside the profile, and inside `profile` (when
     /// it's open). Returns the bytes freed. Never follows a symbolic link
-    /// out of a cache folder.
+    /// out of a cache folder: `~/.cache` itself may be one (to a bigger
+    /// disk), followed once to the person's own folder (see
+    /// [`cache_root`]), and nothing below it.
     pub fn clear_caches(&self, home: &Path) -> u64 {
         self.unlink_caches(home);
-        // Closed: a lock left now would only stop the next computer.
-        if self.chromium() && users_of(Path::new("/proc"), &self.profile_dir(home)).is_empty() {
-            remove_lock(&self.profile_dir(home));
+        // Closed: a lock of this computer's left now would only stop the
+        // next one. One naming another computer stays (it may be open there).
+        let profile = self.profile_dir(home);
+        if self.chromium()
+            && !matches!(self.lock_holder(home), Some(Holder::Elsewhere(_)))
+            && users_of(Path::new("/proc"), &profile).is_empty()
+        {
+            remove_lock(&profile);
         }
         let mut freed = 0;
-        let mut targets: Vec<PathBuf> = self.caches.iter().map(|c| home.join(c)).collect();
-        let profile = self.profile_dir(home);
-        collect_named(&profile, self.profile_caches, &mut targets, 0);
-        for target in targets {
+        let mut targets = self.outside_cache_dirs(home);
+        let mut inside = Vec::new();
+        collect_named(&profile, self.profile_caches, &mut inside, 0);
+        targets.extend(inside.into_iter().map(|dir| (home.to_owned(), dir)));
+        for (top, target) in targets {
             // Every folder on the way a real one (not a link to elsewhere).
-            let mut on_the_way = target.ancestors().skip(1).take_while(|a| *a != home);
-            if on_the_way.any(|a| fs::symlink_metadata(a).map_or(true, |m| !m.is_dir())) {
+            let mut on_the_way = target.ancestors().skip(1).take_while(|a| *a != top);
+            if !target.starts_with(&top)
+                || on_the_way.any(|a| fs::symlink_metadata(a).map_or(true, |m| !m.is_dir()))
+            {
                 continue;
             }
             let Ok(meta) = fs::symlink_metadata(&target) else {
@@ -397,14 +483,26 @@ impl Browser {
     }
 }
 
-/// Whether Chromium's lock (`<computer>-<pid>`) is left over: from another
-/// computer, or from a process of this one that is gone.
-fn stale_lock(target: &str, here: &str, alive: impl Fn(u32) -> bool) -> bool {
+/// Who holds Chromium's lock (`<computer>-<pid>`).
+#[derive(Debug, PartialEq, Eq)]
+enum Holder {
+    /// A process of this computer, still running or not.
+    Here { alive: bool },
+    /// Another computer, by its name: whether the browser is still open
+    /// there can't be told from here.
+    Elsewhere(String),
+    /// Unreadable, or this computer's name unknown: never guessed at.
+    Unknown,
+}
+
+/// Who holds Chromium's lock, `target` being what its link points at and
+/// `here` this computer's name.
+fn lock_holder(target: &str, here: &str, alive: impl Fn(u32) -> bool) -> Holder {
     let Some((host, pid)) = target.rsplit_once('-') else {
-        return false;
+        return Holder::Unknown;
     };
-    if here.is_empty() {
-        return false;
+    if here.is_empty() || host.is_empty() {
+        return Holder::Unknown;
     }
     let short = |name: &str| {
         name.split('.')
@@ -413,9 +511,84 @@ fn stale_lock(target: &str, here: &str, alive: impl Fn(u32) -> bool) -> bool {
             .to_ascii_lowercase()
     };
     if short(host) != short(here) {
-        return !host.is_empty();
+        return Holder::Elsewhere(host.to_owned());
     }
-    pid.parse().is_ok_and(|pid| !alive(pid))
+    match pid.parse() {
+        Ok(pid) => Holder::Here { alive: alive(pid) },
+        Err(_) => Holder::Unknown,
+    }
+}
+
+/// This account's user id.
+fn own_uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+/// The person's cache folder (`~/.cache`) where it really is: a link to
+/// elsewhere (a bigger disk, say) is followed once, here, and the folder it
+/// leads to must be this account's own. `None` when there's none such.
+fn cache_root(home: &Path) -> Option<PathBuf> {
+    let real = fs::canonicalize(home.join(".cache")).ok()?;
+    let meta = fs::symlink_metadata(&real).ok()?;
+    (meta.is_dir() && meta.uid() == own_uid()).then_some(real)
+}
+
+/// Make `target` an empty folder only this account can open, for caches
+/// moved out of the encrypted profile. Every folder from `root` (the real
+/// cache folder) down to it must be a real folder (not a link) of this
+/// account's, made when missing; from `outside` (Sauron's folder of moved
+/// caches) down, each is set to 0700, and above it none may be writable by
+/// others. What `target` already holds is deleted. Returns false (nothing
+/// should be put there) when any of that can't be done.
+fn fresh_private_dir(root: &Path, outside: &Path, target: &Path) -> bool {
+    let Ok(rest) = target.strip_prefix(root) else {
+        return false;
+    };
+    let mut dir = root.to_path_buf();
+    for part in rest.components() {
+        dir.push(part);
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(_) => return false,
+        }
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
+            return false;
+        };
+        if !meta.is_dir() || meta.uid() != own_uid() {
+            return false;
+        }
+        let mode = meta.mode() & 0o7777;
+        let wanted = if dir.starts_with(outside) {
+            0o700
+        } else {
+            mode & !0o022
+        };
+        if mode != wanted && fs::set_permissions(&dir, fs::Permissions::from_mode(wanted)).is_err()
+        {
+            return false;
+        }
+    }
+    let Ok(entries) = fs::read_dir(target) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let path = entry.path();
+        // Never follows a link: a folder's own contents, a link itself.
+        let gone = match entry.file_type() {
+            Ok(t) if t.is_dir() => fs::remove_dir_all(&path),
+            Ok(_) => fs::remove_file(&path),
+            Err(e) => Err(e),
+        };
+        if gone.is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 /// Delete Chromium's lock files, only ever links, never what they point at.
@@ -478,7 +651,7 @@ pub fn for_profile(home: &Path, folder: &Path) -> Option<&'static Browser> {
 /// This account's processes with a file open inside `folder`: the browser
 /// using that profile, if it's running.
 pub fn users_of(proc: &Path, folder: &Path) -> Vec<u32> {
-    let own = unsafe { libc::getuid() };
+    let own = own_uid();
     let mut pids = Vec::new();
     for entry in fs::read_dir(proc).into_iter().flatten().flatten() {
         let Some(pid) = entry
@@ -491,10 +664,7 @@ pub fn users_of(proc: &Path, folder: &Path) -> Vec<u32> {
         if pid == std::process::id() {
             continue;
         }
-        let ours = {
-            use std::os::unix::fs::MetadataExt;
-            fs::metadata(entry.path()).is_ok_and(|m| m.uid() == own)
-        };
+        let ours = fs::metadata(entry.path()).is_ok_and(|m| m.uid() == own);
         if !ours {
             continue;
         }

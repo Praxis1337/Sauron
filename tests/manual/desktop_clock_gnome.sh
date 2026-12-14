@@ -42,7 +42,7 @@ xdotool key Escape
 sleep .5
 "$1" --settings --foreground & app_pid=$!
 pill='Sauron desktop clock'
-panel='Sauron Log time'
+island='Sauron Log time island'
 wait_for_window() {
     for i in {1..60}; do
         if xwininfo -name "$1" 2>/dev/null | grep -q "Map State: $2"; then return; fi
@@ -55,20 +55,27 @@ wait_for_window() {
 wait_for_window "$pill" IsViewable
 sleep .6
 # All clicks use screen coordinates so they have to pass through the shell.
-xdotool mousemove 1060 13 click 1
-wait_for_window "$panel" IsViewable
-xdotool mousemove 1172 13 click 1
+# On the top bar the island sits over GNOME's clock, in the middle.
+x=720
+# A click grows the island into its calendar card.
+xdotool mousemove $x 13 click 1
+wait_for_window "$island" IsViewable
+# Clicking it again keeps the card open.
 sleep .4
-wait_for_window "$panel" IsViewable
 xdotool click 1
-wait_for_window "$panel" IsUnMapped
-xdotool mousemove 1060 13 click 3
-wait_for_window "$panel" IsViewable
-xdotool key Escape
-wait_for_window "$panel" IsUnMapped
-xdotool mousemove 1060 13 mousedown 1 mousemove 990 14 sleep .25 mouseup 1
-sleep .3
-xdotool mousemove 933 13 click 1
-wait_for_window "$panel" IsViewable
+sleep .4
+wait_for_window "$island" IsViewable
+# A click anywhere else folds it back.
+xdotool mousemove 700 450 click 1
+wait_for_window "$island" IsUnMapped
+# So does moving the pointer away from it.
+xdotool mousemove $x 13 click 1
+wait_for_window "$island" IsViewable
+sleep .4
+xdotool mousemove 700 450
+wait_for_window "$island" IsUnMapped
+# On the top bar it keeps its place: a drag there is just a click.
+xdotool mousemove $x 13 mousedown 1 mousemove $((x - 15)) 14 sleep .25 mouseup 1
+wait_for_window "$island" IsViewable
 echo 'GNOME top-bar clock passed'
 TEST

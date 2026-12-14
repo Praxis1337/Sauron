@@ -1379,15 +1379,9 @@ fn execute_inner(
             // The password worked: face unlock may be tried again.
             face::reset_failures(p);
             outcome.decrypted = true;
-            // A face check that just failed was you: learn that look.
-            if let Ok(true) = face::learn_after_password_locked(p, &pass) {
-                audit_best_effort(
-                    audit,
-                    &mut outcome,
-                    "FACE_LOOK_LEARNED",
-                    "Face unlock learned how you look now",
-                );
-            }
+            // A face check that just failed may have been you: the app asks
+            // "Was this you?" before that look is learned.
+            let _ = face::ask_after_password_locked(p, &pass);
             audit_best_effort(
                 audit,
                 &mut outcome,
