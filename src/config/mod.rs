@@ -1,5 +1,5 @@
 mod clock;
-pub use clock::ClockPrefs;
+pub use clock::{ClockPrefs, TimerShows};
 mod paths;
 mod storage;
 #[cfg(test)]

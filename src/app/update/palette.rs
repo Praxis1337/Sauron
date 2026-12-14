@@ -87,6 +87,7 @@ const ALL_COMMANDS: &[Command] = &[
     Command::SettingsSection(3),
     Command::SettingsSection(4),
     Command::SettingsSection(5),
+    Command::SettingsSection(6),
     Command::CheckUpdates,
     Command::OpenAuditLog,
     Command::BugReport,
@@ -160,10 +161,13 @@ impl Command {
             }
             Command::SettingsSection(2) => &["settings", "encryption", "vault", "face", "phone"],
             Command::SettingsSection(3) => &["settings", "share", "lan", "transfer", "pin"],
-            Command::SettingsSection(4) => {
+            Command::SettingsSection(4) => &[
+                "settings", "log time", "attendo", "clock", "goal", "idle", "timer",
+            ],
+            Command::SettingsSection(5) => {
                 &["settings", "focus", "notes", "timer", "sprint", "trash"]
             }
-            Command::SettingsSection(5) => {
+            Command::SettingsSection(6) => {
                 &["settings", "keyboard", "shortcuts", "keys", "hotkeys"]
             }
             Command::SettingsSection(_) => &["settings"],
@@ -256,8 +260,9 @@ impl App {
             Command::SettingsSection(1) => "Settings: Protection",
             Command::SettingsSection(2) => "Settings: Encryption",
             Command::SettingsSection(3) => "Settings: Share",
-            Command::SettingsSection(4) => "Settings: Focus and Notes",
-            Command::SettingsSection(5) => "Keyboard shortcuts",
+            Command::SettingsSection(4) => "Settings: Log time",
+            Command::SettingsSection(5) => "Settings: Focus and Notes",
+            Command::SettingsSection(6) => "Keyboard shortcuts",
             Command::SettingsSection(_) => "Settings",
             Command::CheckUpdates => "Check for updates",
             Command::OpenAuditLog => "Open audit log",

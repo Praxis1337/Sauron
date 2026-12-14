@@ -1,13 +1,13 @@
 //! Display-only projection. The session watcher is the sole owner of recorded time.
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
 use sauron::{
-    config::{Accent, ClockPrefs},
+    config::{Accent, ClockPrefs, TimerShows},
     logtime::{DayStatus, Snapshot, WeekView},
 };
 use std::time::{Duration, Instant};
 
 pub const PANEL: (i32, i32) = (390, 476);
-pub const PILL_W: i32 = 218;
+pub const PILL_W: i32 = 184;
 pub const TEST_ALERT: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +38,13 @@ pub enum Action {
     More,
     Less,
     Open,
+    Shows(TimerShows),
+    ClickAway,
 }
+
+/// The Settings page's rows: where the first starts, and each one's height.
+pub const SETTINGS_TOP: i32 = 110;
+pub const SETTINGS_ROW: i32 = 41;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -52,6 +58,12 @@ pub enum Change {
     Dock,
     Seconds,
     Goal(i16),
+    Warn(u16),
+    FollowAttendo(bool),
+    ShowNeed(bool),
+    NeedWeekdays(bool),
+    Shows(TimerShows),
+    ClickAway(bool),
 }
 impl Change {
     pub fn apply(self, p: &mut ClockPrefs) {
@@ -70,6 +82,13 @@ impl Change {
             Self::Pin => p.pinned = !p.pinned,
             Self::Dock => p.docked = !p.docked,
             Self::Seconds => p.seconds = !p.seconds,
+            Self::Warn(v) if ClockPrefs::WARN_CHOICES.contains(&v) => p.warn_secs = v,
+            Self::Warn(_) => {}
+            Self::FollowAttendo(v) => p.follow_attendo = v,
+            Self::ShowNeed(v) => p.show_need = v,
+            Self::NeedWeekdays(v) => p.need_weekdays = v,
+            Self::Shows(v) => p.shows = v,
+            Self::ClickAway(v) => p.click_away = v,
             Self::Goal(step) => {
                 p.weekly_goal_mins = p
                     .weekly_goal_mins
@@ -202,13 +221,8 @@ impl Clock {
         self.opened = now;
         self.hover = None;
     }
-    pub fn pill_click(&mut self, x: i32, now: Instant) {
-        let page = if x >= PILL_W - 34 {
-            Page::Settings
-        } else {
-            Page::Overview
-        };
-        self.switch(!self.show || page != self.page, page, now);
+    pub fn pill_click(&mut self, now: Instant) {
+        self.switch(!self.show, Page::Overview, now);
     }
     pub fn set_warning(&mut self, now: Instant, remaining: Option<u64>) -> bool {
         let old = (self.warning, self.remaining);
@@ -284,25 +298,31 @@ impl Clock {
             (38..=352, 285..=409) if self.page == Page::Overview => {
                 Some(Day(((x - 38) / 45) as usize))
             }
-            (18..=372, 110..=403) if self.page == Page::Settings => match (y - 110) / 58 {
-                0 => Some(Dock),
-                1 if (205..=250).contains(&x) => Some(Less),
-                1 if (310..=358).contains(&x) => Some(More),
-                2 => Some(Seconds),
-                3 if (199..=294).contains(&x) => Some(Alert),
-                3 => Some(Reminder),
-                4 => Some(Motion),
-                _ => None,
-            },
+            (18..=372, SETTINGS_TOP..=399) if self.page == Page::Settings => {
+                match (y - SETTINGS_TOP) / SETTINGS_ROW {
+                    0 => Some(Dock),
+                    1 if (205..=250).contains(&x) => Some(Less),
+                    1 if (310..=358).contains(&x) => Some(More),
+                    2 if (198..=350).contains(&x) => {
+                        Some(Shows(TimerShows::ALL[((x - 198) / 51).min(2) as usize]))
+                    }
+                    3 => Some(ClickAway),
+                    4 => Some(Seconds),
+                    5 if (199..=294).contains(&x) => Some(Alert),
+                    5 => Some(Reminder),
+                    6 => Some(Motion),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
 }
 
 /// The last 15 seconds before a user-chosen idle reminder, independent of lock policy.
-pub fn reminder(idle: Option<u32>, minutes: u16) -> Option<u64> {
+pub fn reminder(idle: Option<u32>, minutes: u16, warn_secs: u16) -> Option<u64> {
     let left = (u32::from(minutes) * 60_000).checked_sub(idle?)?;
-    (1..=15_000)
+    (1..=u32::from(warn_secs) * 1000)
         .contains(&left)
         .then(|| u64::from(left.div_ceil(1000)))
 }
@@ -313,7 +333,9 @@ impl Clock {
         let mut actions = vec![Open, Pin, Close];
         match self.page {
             Page::Settings => {
-                actions.extend([Disable, Dock, Less, More, Seconds, Reminder, Alert, Motion])
+                actions.extend([Disable, Dock, Less, More]);
+                actions.extend(TimerShows::ALL.map(Shows));
+                actions.extend([ClickAway, Seconds, Reminder, Alert, Motion])
             }
             Page::Attendo if self.showing_history() => {
                 actions.extend([History, Recent, Previous]);
@@ -359,6 +381,8 @@ impl Clock {
             Dock if !self.can_dock && !self.frame.prefs.docked => return None,
             Dock => Change::Dock,
             Seconds => Change::Seconds,
+            Shows(v) => Change::Shows(v),
+            ClickAway => Change::ClickAway(!self.frame.prefs.click_away),
             Reminder => Change::Reminder(!self.frame.prefs.reminder),
             Motion => Change::Motion(!self.frame.prefs.motion),
             More => Change::Goal(30),
@@ -572,8 +596,11 @@ mod tests {
             (Some(60000), None),
             (Some(120000), None),
         ] {
-            assert_eq!(reminder(idle, 1), result);
+            assert_eq!(reminder(idle, 1, 15), result);
         }
+        // A longer warning starts earlier.
+        assert_eq!(reminder(Some(30000), 1, 30), Some(30));
+        assert_eq!(reminder(Some(29999), 1, 30), None);
         let now = Instant::now();
         let mut clock = Clock::new(now);
         clock.frame.prefs.motion = false;
@@ -607,10 +634,24 @@ mod tests {
         let now = Instant::now();
         let mut m = Clock::new(now);
         assert!(m.frame.prefs.enabled && m.frame.prefs.docked);
-        m.pill_click(PILL_W - 19, now);
+        m.pill_click(now);
         assert!(m.show);
+        assert_eq!(m.page, Page::Overview);
+        let settings = m.hit(319, 32).unwrap();
+        m.activate(settings, now);
         assert_eq!(m.page, Page::Settings);
-        assert_eq!(m.hit(242, 310), Some(Action::Alert));
+        assert_eq!(m.hit(242, 335), Some(Action::Alert));
+        assert_eq!(m.hit(320, 335), Some(Action::Reminder));
+        assert_eq!(m.hit(260, 212), Some(Action::Shows(TimerShows::ToGo)));
+        assert_eq!(m.hit(340, 212), Some(Action::Shows(TimerShows::Week)));
+        assert_eq!(m.hit(100, 253), Some(Action::ClickAway));
+        assert_eq!(m.hit(100, 376), Some(Action::Motion));
+        let mut p = m.frame.prefs;
+        match m.activate(Action::Shows(TimerShows::ToGo), now) {
+            Some(super::super::Event::Change(c)) => c.apply(&mut p),
+            _ => panic!("expected a change"),
+        }
+        assert_eq!(p.shows, TimerShows::ToGo);
         let tab = m.hit(180, 440).unwrap();
         m.activate(tab, now);
         assert_eq!(m.page, Page::Attendo);
@@ -618,9 +659,9 @@ mod tests {
         assert_eq!(m.hit(281, 390), Some(Action::Sync));
         m.frame.attendo.linked = true;
         assert_eq!(m.hit(281, 390), Some(Action::Disconnect));
-        m.pill_click(80, now);
-        assert_eq!(m.page, Page::Overview);
-        m.pill_click(80, now);
+        m.pill_click(now);
         assert!(!m.show);
+        m.pill_click(now);
+        assert!(m.show && m.page == Page::Overview);
     }
 }

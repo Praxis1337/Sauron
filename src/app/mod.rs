@@ -52,7 +52,9 @@ use std::{
 use subscriptions::browser_watch;
 use subscriptions::running_browsers;
 pub(crate) use types::{AreaStats, FeedItem};
-use types::{Banner, El, FaceCheck, Guide, LogTimeStep, Modal, PhoneRun, PhoneStep, Setup};
+use types::{
+    Backdrop, Banner, El, FaceCheck, Guide, LogTimeStep, Modal, PhoneRun, PhoneStep, Setup,
+};
 pub use types::{
     BrowserInfo, LogWriter, Msg, PhoneFill, Switch, TimelineView, UnlockHow, VaultPick,
 };
@@ -131,6 +133,7 @@ pub struct App {
     alert_sent: VecDeque<Modal>,
     modal: Option<Modal>,
     opened: Instant,
+    backdrop: Backdrop,
     pass: Zeroizing<String>,
     again: Zeroizing<String>,
     installing_helper: bool,
@@ -454,6 +457,7 @@ impl App {
             alert_feed: Default::default(),
             alert_sent: VecDeque::new(),
             opened: Instant::now(),
+            backdrop: Backdrop::default(),
             pass: Zeroizing::default(),
             again: Zeroizing::default(),
             busy: false,

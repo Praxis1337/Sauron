@@ -532,6 +532,12 @@ fn desktop_clock_round_trip_and_validation() {
         weekly_goal_mins: 1830,
         reminder: true,
         idle_mins: 7,
+        warn_secs: 30,
+        follow_attendo: false,
+        show_need: false,
+        need_weekdays: true,
+        shows: crate::config::TimerShows::Week,
+        click_away: false,
     };
     assert_eq!(
         Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap())
@@ -547,6 +553,9 @@ fn desktop_clock_round_trip_and_validation() {
         "clock_weekly_goal_mins=0",
         "clock_weekly_goal_mins=10081",
         "clock_idle_mins=61",
+        "clock_warn_secs=20",
+        "clock_shows=3",
+        "clock_click_away=sometimes",
     ] {
         let ini = format!("[Settings]\n{invalid}\n");
         assert!(Config::parse_ini_bytes(ini.as_bytes()).is_err());

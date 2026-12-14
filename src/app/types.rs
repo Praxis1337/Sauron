@@ -435,7 +435,8 @@ pub enum Msg {
         previous: bool,
         index: u8,
     },
-    LogTimeBlur(Instant, Option<iced::widget::image::Handle>),
+    /// The page behind the popups, blurred, for the stack begun at this time.
+    Backdrop(Instant, Option<iced::widget::image::Handle>),
     /// Open the Log time how-it-works / setup popup.
     LogTimeShowSetup,
     /// Advance to the next step in the Log time setup popup.
@@ -601,6 +602,18 @@ pub enum LogRange {
     Week,
     Previous,
     Month,
+}
+
+/// The page behind the popups: blurred once when the first one opens, and
+/// kept until the last one closes.
+#[derive(Default)]
+pub(super) struct Backdrop {
+    /// When the first popup opened: the blur and tint fade in from it.
+    pub since: Option<Instant>,
+    /// The popup (by when it opened) already seen, so each is looked at once.
+    pub seen: Option<Instant>,
+    /// The page as it was, blurred. None until made, or when it can't be.
+    pub image: Option<iced::widget::image::Handle>,
 }
 
 pub(super) enum Modal {

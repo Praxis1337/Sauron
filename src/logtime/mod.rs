@@ -351,15 +351,21 @@ impl WeekView {
     /// Round remaining time up so a partial minute never reads as complete.
     /// Today's share of what's left of `goal_secs`: the rest of the week's
     /// goal spread evenly over today and the days still to come, counting
-    /// what today already has. `None` once the week's goal is reached.
-    pub fn today_need(&self, goal_secs: u64) -> Option<u64> {
+    /// what today already has. `weekdays`: only Monday to Friday get a
+    /// share, so a weekend day needs nothing. `None` once the week's goal
+    /// is reached, or today gets no share.
+    pub fn today_need(&self, goal_secs: u64, weekdays: bool) -> Option<u64> {
         let i = self
             .slots
             .iter()
             .position(|s| s.status == DayStatus::Today)?;
+        let counts = |s: &WeekSlot| !weekdays || s.weekday < 5;
+        if !counts(&self.slots[i]) {
+            return None;
+        }
         let before = self.total_secs - self.slots[i].active_secs.min(self.total_secs);
         let left = goal_secs.checked_sub(before).filter(|v| *v > 0)?;
-        let days = (self.slots.len() - i) as u64;
+        let days = self.slots[i..].iter().filter(|s| counts(s)).count() as u64;
         // Rounded up to the minute, so doing it is never a minute short.
         Some(left.div_ceil(days).div_ceil(60) * 60)
     }

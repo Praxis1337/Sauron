@@ -143,13 +143,17 @@ impl App {
             Event::Failed(reason) => {
                 self.stop_clock();
                 self.desktop_clock.error = Some(reason);
-                self.notice = "Desktop clock unavailable. See Settings → General.".into();
+                self.notice = "Desktop clock unavailable. See Settings → Log time.".into();
             }
             Event::Change(change) => {
                 change.apply(&mut self.c.desktop_clock);
                 if let Change::Enable(_) = change {
                     self.stop_clock();
                     self.desktop_clock.error = None;
+                }
+                // The week the timer counts may have changed.
+                if let Change::FollowAttendo(_) = change {
+                    self.clock_anchor();
                 }
                 self.save();
             }
