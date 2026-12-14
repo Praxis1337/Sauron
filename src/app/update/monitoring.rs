@@ -281,6 +281,10 @@ impl App {
             }
             Msg::Tick => {
                 self.ticks = self.ticks.wrapping_add(1);
+                // A locked screen: a near miss from before can't be learned.
+                if self.logtime.snap.currently_locked {
+                    sauron::face::session::forget_miss();
+                }
                 // A face check in progress may be waiting for a hidden camera.
                 self.camera_hidden = self.busy
                     && Self::uses_camera(self.modal.as_ref())

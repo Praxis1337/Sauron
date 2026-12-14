@@ -79,6 +79,28 @@ fn marker(p: &AppPaths) -> PathBuf {
     p.face_dir.join("enrolled")
 }
 
+/// How many of the profile's rows were learned after near misses (the
+/// last ones); the rest are enrolment. Missing: none learned yet.
+fn learned_file(p: &AppPaths) -> PathBuf {
+    p.face_dir.join("learned")
+}
+
+fn learned_count(p: &AppPaths) -> usize {
+    fs::read_to_string(learned_file(p))
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .map_or(0, |n| n.min(crate::face::MAX_LEARNED))
+}
+
+fn set_learned_count(p: &AppPaths, n: usize) -> Result<()> {
+    let path = learned_file(p);
+    let _ = fs::remove_file(&path);
+    if n == 0 {
+        return Ok(());
+    }
+    private_file(&path).and_then(|mut f| f.write_all(n.to_string().as_bytes()).map_err(err))
+}
+
 /// Failed face checks in a row before face unlock pauses. There is no
 /// liveness test, so this is what limits someone trying photos at your desk.
 pub const MAX_FAILURES: u32 = 5;
@@ -226,11 +248,35 @@ fn store_profile(p: &AppPaths, bytes: &[u8]) -> Result<()> {
 /// the keyring, then wipe the file. Returns whether there was one to move.
 fn move_legacy_profile(p: &AppPaths, access: keyring::Access) -> Result<bool> {
     let path = legacy_profile(p);
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => Zeroizing::new(bytes),
+    // A newer face profile is enrolled: an old file that came back (from a
+    // backup, say) must not replace it.
+    if fs::read_to_string(marker(p))
+        .ok()
+        .and_then(|tag| Engine::from_tag(&tag))
+        .is_some_and(|e| e != Engine::SFace)
+    {
+        return Ok(false);
+    }
+    // Not through a link, and small: an old profile is a few hundred bytes.
+    const LEGACY_MAX: u64 = 16 * 1024;
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+    {
+        Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(err(e)),
     };
+    if !file.metadata().map_err(err)?.is_file() {
+        return Err(invalid());
+    }
+    let mut raw = Vec::new();
+    io::Read::read_to_end(&mut io::Read::take(&file, LEGACY_MAX + 1), &mut raw).map_err(err)?;
+    if raw.len() as u64 > LEGACY_MAX {
+        return Err(invalid());
+    }
+    let bytes = Zeroizing::new(raw);
     if !npy::read_vector(&bytes).is_ok_and(|v| valid_profile(&v)) {
         return Err(invalid());
     }
@@ -382,6 +428,7 @@ fn forget_face_unchecked(p: &AppPaths) -> Result<()> {
         keyring::forget_profile(&old)
             .map_err(|e| format!("Could not remove the face profile from the keyring: {e}"))?;
     }
+    let _ = fs::remove_file(learned_file(p));
     match fs::remove_file(marker(p)) {
         Ok(()) => (),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -552,14 +599,21 @@ const LEARN_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
 /// to the profile, so it is re-tied, which needs the saved password to be
 /// the one just typed; otherwise nothing changes. Returns whether a look
 /// was learned.
+#[cfg(test)]
 pub(super) fn learn_after_password(p: &AppPaths, pass: &str) -> Result<bool> {
+    let _lock = operation_lock(p)?;
+    learn_after_password_locked(p, pass)
+}
+
+/// [`learn_after_password`] for a caller already holding the vault's
+/// operation lock (unlocking holds it; taking it again would wait on itself).
+pub(super) fn learn_after_password_locked(p: &AppPaths, pass: &str) -> Result<bool> {
     let Some(miss) = session::take_miss(LEARN_WITHIN) else {
         return Ok(false);
     };
     if !enrolled(p) {
         return Ok(false);
     }
-    let _lock = operation_lock(p)?;
     let mut profile = reference(p)?;
     if profile.engine != miss.engine {
         return Ok(false);
@@ -578,11 +632,19 @@ pub(super) fn learn_after_password(p: &AppPaths, pass: &str) -> Result<bool> {
         return Ok(false);
     }
     let before = profile.encode();
-    profile.learn(&miss.fingerprint);
-    if !profile.valid() {
+    let rows = profile.data.len() / profile.engine.width();
+    let learned = learned_count(p).min(rows.saturating_sub(1));
+    // Close enough to the faces you enrolled, never just to a look learned
+    // before; and only a few learned looks, the oldest replaced.
+    if !profile.learn_anchored(&miss.fingerprint, rows - learned) || !profile.valid() {
         return Ok(false);
     }
+    let now_learned = profile.data.len() / profile.engine.width() - (rows - learned);
     store_profile(p, &profile.encode())?;
+    if let Err(e) = set_learned_count(p, now_learned) {
+        let _ = store_profile(p, &before);
+        return Err(e);
+    }
     let tied = binding(p, &dirs).and_then(|bound| {
         let mut value = Zeroizing::new(bound);
         value.push('\n');
@@ -592,6 +654,7 @@ pub(super) fn learn_after_password(p: &AppPaths, pass: &str) -> Result<bool> {
     if let Err(e) = tied {
         // Put the old profile back, so the saved password still matches it.
         let _ = store_profile(p, &before);
+        let _ = set_learned_count(p, learned);
         return Err(e);
     }
     Ok(true)
@@ -679,7 +742,11 @@ pub fn confirm_owner_with(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes
         }
     };
     keyring_saved(p).map_err(not_saved)?;
-    check_face(p, audit, eyes)?;
+    let checked = check_face(p, audit, eyes);
+    // This check only opens the detailed log: it must never teach face
+    // unlock a look, even if the folder password comes next.
+    session::forget_miss();
+    checked?;
     let mut dirs = overlay::registered(p).unwrap_or_default();
     dirs.sort();
     let value = keyring_read(p).map_err(not_saved)?;
@@ -994,15 +1061,23 @@ mod tests {
             enroll: |_| Ok(arc(0)),
             verify: matches,
         };
+        // A different look of the enrolled face (0.6 from it).
+        let near = {
+            let mut v = vec![0f32; 512];
+            v[0] = 0.6;
+            v[1] = 0.8;
+            v
+        };
         let miss = |at: std::time::Instant, engine: Engine| {
             session::remember_miss(session::Miss {
                 at,
                 engine,
                 score: 0.35,
-                fingerprint: arc(1).data,
+                fingerprint: near.clone(),
             })
         };
         let now = std::time::Instant::now;
+        let _ = &now;
         let p = paths("learn");
         private_tree(&p).unwrap();
         save_profile(&p, &arc(0)).unwrap();

@@ -19,6 +19,16 @@ def page(periods, **extra):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_odd_optional_fields_keep_the_profile(self):
+        current = {"weekStart": "2026-12-09", "weekEnd": "2026-12-15", "total": 5,
+                   "daily": [{"date": "2026-12-09", "hours": 5, "counted": True}]}
+        data = json.dumps({"todayHoursEstimation": "25:00", "todayHours": 25, "periods": [current]})
+        page = ("<script>self.__next_f.push(" + json.dumps([1, data]) + ");</script>"
+                "<p>Attendance target 200h per counted-day period</p>")
+        head = summary(page, TODAY).splitlines()[0].split()
+        self.assertEqual(head[2], "18000")
+        self.assertEqual(head[3], "0")
+
     def test_after_sign_in_other_attendo_pages_lead_to_the_profile(self):
         self.assertTrue(landed("https://attendo.1337.ma/"))
         self.assertTrue(landed("https://attendo.1337.ma/students/dashboard"))

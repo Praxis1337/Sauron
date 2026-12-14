@@ -51,9 +51,15 @@ pub fn random(n: usize) -> Result<Zeroizing<Vec<u8>>, String> {
 /// A fresh random keyring password: 32 random bytes, written as hex.
 pub fn new_password() -> Result<Zeroizing<String>, String> {
     let bytes = random(32)?;
-    Ok(Zeroizing::new(
-        bytes.iter().map(|b| format!("{b:02x}")).collect(),
-    ))
+    // Written straight into a wiped string of the right size: no copies of
+    // the password left behind in freed memory.
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = Zeroizing::new(String::with_capacity(64));
+    for b in bytes.iter() {
+        out.push(char::from(HEX[usize::from(b >> 4)]));
+        out.push(char::from(HEX[usize::from(b & 15)]));
+    }
+    Ok(out)
 }
 
 /// The AES key both sides derive from a Diffie-Hellman exchange: the shared

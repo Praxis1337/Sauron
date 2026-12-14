@@ -640,6 +640,19 @@ fn serve(
             }
             let mut activate = None;
             match event {
+                // A window that went away under us (the shell rebuilt its
+                // overlay, a monitor changed): set the clock up again
+                // instead of giving up on it.
+                Event::Error(e)
+                    if matches!(
+                        e.error_kind,
+                        x11rb::protocol::ErrorKind::Window
+                            | x11rb::protocol::ErrorKind::Match
+                            | x11rb::protocol::ErrorKind::Drawable
+                    ) =>
+                {
+                    return Ok(true)
+                }
                 Event::Error(e) => return Err(format!("X11: {e:?}").into()),
                 Event::RandrScreenChangeNotify(e) if (e.width, e.height) != d.screen_size => {
                     return Ok(true)
@@ -748,8 +761,12 @@ fn serve(
                 return Err("X11 compositor stopped".into());
             }
             fullscreen = d.fullscreen();
-            next_tick =
-                now + Duration::from_millis(1001 - u64::from(wall.timestamp_subsec_millis()));
+            next_tick = now
+                + Duration::from_millis(
+                    1001u64
+                        .saturating_sub(u64::from(wall.timestamp_subsec_millis()))
+                        .max(1),
+                );
         }
         let data = m.frame.sample.filter(|_| !fullscreen).and_then(|sample| {
             sample
@@ -831,12 +848,15 @@ fn serve(
                     )?;
                     if opening {
                         last_focus = Some(d.c.get_input_focus()?.reply()?.focus);
-                        d.c.set_input_focus(
-                            InputFocus::POINTER_ROOT,
-                            panel.id,
-                            x11rb::CURRENT_TIME,
-                        )?
-                        .check()?;
+                        // The panel may stop being viewable mid-way (a monitor
+                        // or the window manager changed): not worth failing for.
+                        let _ =
+                            d.c.set_input_focus(
+                                InputFocus::POINTER_ROOT,
+                                panel.id,
+                                x11rb::CURRENT_TIME,
+                            )?
+                            .check();
                     }
                 }
             }

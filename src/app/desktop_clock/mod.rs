@@ -45,8 +45,12 @@ fn spawn(generation: &u64) -> mpsc::Receiver<Msg> {
     let result = std::thread::Builder::new()
         .name("desktop-clock".into())
         .spawn(move || {
-            // Whether the app still takes events (a full or closed channel: no).
-            let mut send = |event| tx.try_send(Msg::ClockEvent(generation, event)).is_ok();
+            // Whether the app is still there. A full queue (the app busy for a
+            // moment) only drops this event; a closed one ends the clock.
+            let mut send = |event| match tx.try_send(Msg::ClockEvent(generation, event)) {
+                Ok(()) => true,
+                Err(e) => !e.is_disconnected(),
+            };
             let mut run = || -> Result<(), Box<dyn std::error::Error>> {
                 let (mut reader, writer) = UnixStream::pair()?;
                 reader.set_nonblocking(true)?;
