@@ -266,6 +266,9 @@ impl View {
 pub struct State {
     pub view: View,
     last_attempt: Option<Instant>,
+    /// What the running (or last) request was, so its result is read in
+    /// context: a cancelled sign-in isn't a cancelled review.
+    pending: Option<Command>,
 }
 
 pub type Reply = Result<Option<Arc<Report>>, Status>;
@@ -292,6 +295,7 @@ impl State {
                 status,
             },
             last_attempt: None,
+            pending: None,
         }
     }
 }
@@ -418,6 +422,7 @@ fn trim_cache(folder: &Path) {
 }
 
 fn run_helper(folder: &Path, mode: &str, previous: Option<&Report>) -> Reply {
+    use std::os::unix::process::CommandExt;
     let mut child = sauron::tools::command("python3")
         .args(["-I", "-c", include_str!("profile.py")])
         .arg(folder)
@@ -425,8 +430,30 @@ fn run_helper(folder: &Path, mode: &str, previous: Option<&Report>) -> Reply {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
+        // Its own process group, so a timeout ends WebKit's helper processes
+        // with it, not just Python.
+        .process_group(0)
         .spawn()
         .map_err(|_| Status::Unavailable)?;
+    let group = child.id() as libc::pid_t;
+    let stop = |child: &mut std::process::Child| {
+        // SAFETY: a negative pid signals the helper's own process group.
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    // Read its output as it comes, up to the summary's size: a full pipe
+    // would otherwise stall it until the timeout.
+    let mut stdout = child.stdout.take().ok_or(Status::Unavailable)?;
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = (&mut stdout).take(SUMMARY_LIMIT + 1).read_to_end(&mut out);
+        // Drain (and drop) anything past the limit so the helper can finish.
+        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+        out
+    });
     // A broken web process must not permanently disable the account controls.
     let timeout = Duration::from_secs(if matches!(mode, "sign-in" | "review") {
         610
@@ -434,19 +461,34 @@ fn run_helper(folder: &Path, mode: &str, previous: Option<&Report>) -> Reply {
         35
     });
     let start = Instant::now();
-    while child.try_wait().map_err(|_| Status::Unavailable)?.is_none() {
-        if start.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Status::Timeout);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() >= timeout => {
+                stop(&mut child);
+                let _ = reader.join();
+                return Err(Status::Timeout);
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(150)),
+            Err(_) => {
+                stop(&mut child);
+                let _ = reader.join();
+                return Err(Status::Unavailable);
+            }
         }
-        std::thread::sleep(Duration::from_millis(150));
+    };
+    // Python is done; anything it started goes with it.
+    unsafe {
+        libc::kill(-group, libc::SIGKILL);
     }
-    let output = child.wait_with_output().map_err(|_| Status::Unavailable)?;
-    if !output.status.success() {
+    let stdout = reader.join().map_err(|_| Status::Unavailable)?;
+    if !status.success() {
         return Err(Status::Unavailable);
     }
-    let text = std::str::from_utf8(&output.stdout)
+    if stdout.len() as u64 > SUMMARY_LIMIT {
+        return Err(Status::Format);
+    }
+    let text = std::str::from_utf8(&stdout)
         .map_err(|_| Status::Format)?
         .trim();
     match text {
@@ -497,10 +539,13 @@ impl App {
             Command::Disconnect => Status::Disconnecting,
         };
         let root = self.p.data_dir.clone();
+        // A sign-in again (after the session ran out) keeps today's baseline.
         let previous = match command {
             Command::Refresh | Command::Profile => self.attendo.view.report.clone(),
+            Command::SignIn if self.attendo.view.linked => self.attendo.view.report.clone(),
             _ => None,
         };
+        self.attendo.pending = Some(command);
         Task::perform(
             async move {
                 off_runtime("Attendo", move || {
@@ -513,6 +558,7 @@ impl App {
         )
     }
     pub(super) fn attendo_result(&mut self, result: Reply) {
+        let pending = self.attendo.pending.take();
         let v = &mut self.attendo.view;
         match result {
             Ok(Some(report)) => {
@@ -521,12 +567,19 @@ impl App {
                 v.status = Status::Ready;
             }
             Ok(None) => *v = View::default(),
-            Err(Status::Off) if v.report.is_some() => {
-                v.status = Status::Saved;
-                self.attendo.last_attempt = None;
+            // Closing "Sign in again" leaves the session expired: no refresh
+            // is started for it, and the saved hours stay.
+            Err(Status::Off) if pending == Some(Command::SignIn) && v.linked => {
+                v.status = Status::Login;
             }
+            Err(Status::Off) if v.report.is_some() => v.status = Status::Saved,
             Err(Status::Off) if v.linked => v.status = Status::Login,
             Err(error) => v.status = error,
+        }
+        // A first sign-in that didn't finish leaves no 42 cookies behind:
+        // there's no Disconnect button to remove them yet.
+        if pending == Some(Command::SignIn) && !v.linked {
+            let _ = fetch(&self.p.data_dir, Command::Disconnect, None);
         }
         if self.c.desktop_clock.attendo_linked != v.linked {
             self.c.desktop_clock.attendo_linked = v.linked;
@@ -763,6 +816,48 @@ mod tests {
         assert!(app.attendo.view.message().contains("Showing saved hours"));
         assert_eq!(app.attendo.view.command(), Command::SignIn);
         assert!(State::new(&app.p.data_dir, true).view.report.is_some());
+        drop(app);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn cancelled_sign_ins_keep_state_and_leave_no_cookies() {
+        use sauron::{
+            cli::Tab,
+            config::{AppPaths, Config},
+        };
+        let home = std::env::temp_dir().join(format!("sauron-cancel-{}", std::process::id()));
+        let paths = AppPaths::from_home(home.clone());
+        let folder = paths.data_dir.join("attendo-webkit");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .unwrap();
+        let (mut app, _) = App::new((
+            paths,
+            Config {
+                logtime_setup_seen: true,
+                ..Default::default()
+            },
+            Tab::LogTime,
+        ));
+        // A first sign-in closed early: the sign-in folder (cookies) goes.
+        fs::write(folder.join("session.db"), b"cookies").unwrap();
+        app.attendo.pending = Some(Command::SignIn);
+        app.attendo_result(Err(Status::Off));
+        assert!(!folder.exists());
+        // Linked, session expired, "Sign in again" closed: still expired,
+        // hours kept, and no refresh is due at once.
+        fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+        app.attendo_result(accept_summary(&folder, SAMPLE, None));
+        app.attendo_result(Err(Status::Login));
+        app.attendo.last_attempt = Some(Instant::now());
+        app.attendo.pending = Some(Command::SignIn);
+        app.attendo_result(Err(Status::Off));
+        assert_eq!(app.attendo.view.status, Status::Login);
+        assert!(app.attendo.view.report.is_some());
+        assert!(app.attendo.last_attempt.is_some());
         drop(app);
         fs::remove_dir_all(home).unwrap();
     }

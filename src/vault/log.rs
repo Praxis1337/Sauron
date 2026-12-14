@@ -58,19 +58,31 @@ pub fn open_with_access(
         ),
         Ok(bytes) => (key_from(&bytes)?, None),
         Err(e) if e == keyring::NO_LOG_KEY => {
+            // The new key first, saved and read back; only then is the old
+            // log set aside, so a keyring failure on the way leaves it as it
+            // was (and says nothing untrue the next time).
+            let key = manik::new_key().map_err(err)?;
+            access.store_log_key(vault, key.as_ref())?;
+            if *access.read_log_key(vault)? != key[..] {
+                let _ = keyring::forget_log_key(vault);
+                return Err("The keyring didn't keep the detailed log's key.".into());
+            }
             let note = if manik::exists(dir) {
-                let kept = manik::set_aside(dir).map_err(err)?;
+                let kept = match manik::set_aside(dir) {
+                    Ok(kept) => kept,
+                    Err(e) => {
+                        // Without the old log moved, the new key would meet
+                        // it next time: take the key back.
+                        let _ = keyring::forget_log_key(vault);
+                        return Err(err(e));
+                    }
+                };
                 Some(format!(
                     "The detailed log's key was missing from the keyring, so the old log can't be read. It was kept as {kept} and a new log was started."
                 ))
             } else {
                 None
             };
-            let key = manik::new_key().map_err(err)?;
-            access.store_log_key(vault, key.as_ref())?;
-            if *access.read_log_key(vault)? != key[..] {
-                return Err("The keyring didn't keep the detailed log's key.".into());
-            }
             (key, note)
         }
         Err(e) => return Err(e),

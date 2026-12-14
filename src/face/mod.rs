@@ -140,6 +140,16 @@ impl Engine {
         }
     }
 
+    /// How close a look must be to the faces you enrolled (never to looks
+    /// learned since) before it may be learned. Checked against enrolment
+    /// only, so learning can't drift step by step toward someone else.
+    pub fn anchor_floor(self) -> Option<f32> {
+        match self {
+            Engine::SFace => None,
+            Engine::ArcFace => Some(0.38),
+        }
+    }
+
     /// Written in the enrolled marker, so the interface can tell which kind
     /// of profile is saved without opening the keyring.
     pub fn tag(self) -> &'static str {
@@ -206,6 +216,35 @@ impl Profile {
         profile_similarity(&self.data, v)
     }
 
+    /// Learn a look after a near miss: only when it is at least the engine's
+    /// anchor floor from one of the `enrolled` fingerprints (the first rows,
+    /// as enrolment saved them), and at most [`MAX_LEARNED`] learned looks
+    /// are kept, the oldest going first. Returns whether it was learned.
+    pub fn learn_anchored(&mut self, v: &[f32], enrolled: usize) -> bool {
+        let width = self.engine.width();
+        let Some(floor) = self.engine.anchor_floor() else {
+            return false;
+        };
+        let count = self.data.len() / width;
+        if v.len() != width || count == 0 {
+            return false;
+        }
+        let enrolled = enrolled.clamp(1, count);
+        if profile_similarity(&self.data[..enrolled * width], v) < floor {
+            return false;
+        }
+        let learned = count - enrolled;
+        if learned >= MAX_LEARNED || count >= MAX_FINGERPRINTS {
+            if learned == 0 {
+                return false;
+            }
+            // The oldest learned look goes; the enrolled ones never do.
+            self.data.drain(enrolled * width..(enrolled + 1) * width);
+        }
+        self.data.extend_from_slice(v);
+        true
+    }
+
     /// Add a fingerprint. When the profile is full, it replaces the most
     /// similar one other than the first (looking straight ahead), so the
     /// profile keeps covering different looks.
@@ -254,6 +293,8 @@ pub const FINGERPRINT: usize = 128;
 /// Most fingerprints a profile may hold: one looking straight ahead and one
 /// for each angle the guided enrollment asks for.
 pub const MAX_FINGERPRINTS: usize = 16;
+/// Looks learned after near misses, kept apart from the enrolled ones.
+pub const MAX_LEARNED: usize = 3;
 
 /// An SFace profile (one or more 128-number fingerprints) that passes the
 /// checks; see [`Profile::valid`].
@@ -435,6 +476,45 @@ pub(crate) fn round_even(x: f32) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn learning_stays_near_enrolment_and_keeps_few_looks() {
+        let unit = |pairs: &[(usize, f32)]| {
+            let mut v = vec![0f32; 512];
+            for &(i, x) in pairs {
+                v[i] = x;
+            }
+            let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            v.iter().map(|x| x / n).collect::<Vec<f32>>()
+        };
+        let enrolled = unit(&[(0, 1.)]);
+        let mut p = Profile {
+            engine: Engine::ArcFace,
+            data: enrolled.clone(),
+        };
+        // A look near the enrolled face is learned.
+        let near = unit(&[(0, 0.6), (1, 0.8)]);
+        assert!(p.learn_anchored(&near, 1));
+        // A look that only resembles the learned one, not the enrolled face,
+        // is refused: learning can't walk toward someone else.
+        let drift = unit(&[(0, 0.2), (1, 0.98)]);
+        assert!(p.similarity(&drift) >= 0.30);
+        assert!(!p.learn_anchored(&drift, 1));
+        let stranger = unit(&[(2, 1.)]);
+        assert!(!p.learn_anchored(&stranger, 1));
+        // At most MAX_LEARNED learned looks; the oldest goes, enrolment stays.
+        for i in 0..5 {
+            assert!(p.learn_anchored(&unit(&[(0, 0.7), (3 + i, 0.7)]), 1));
+        }
+        assert_eq!(p.data.len() / 512, 1 + MAX_LEARNED);
+        assert_eq!(&p.data[..512], &enrolled[..]);
+        // SFace never learns.
+        let mut s = Profile {
+            engine: Engine::SFace,
+            data: unit(&[(0, 1.)])[..128].to_vec(),
+        };
+        assert!(!s.learn_anchored(&near[..128], 1));
+    }
+
     use super::*;
 
     #[test]

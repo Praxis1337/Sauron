@@ -1379,7 +1379,7 @@ fn execute_inner(
             face::reset_failures(p);
             outcome.decrypted = true;
             // A face check that just failed was you: learn that look.
-            if let Ok(true) = face::learn_after_password(p, &pass) {
+            if let Ok(true) = face::learn_after_password_locked(p, &pass) {
                 audit_best_effort(
                     audit,
                     &mut outcome,

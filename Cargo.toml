@@ -47,7 +47,7 @@ hkdf = "=0.12.4"
 # Tags each line of the encrypted detailed log (manik.txt). Already used by
 # hkdf, so it adds no new crates.
 hmac = "=0.12.1"
-aes = "=0.8.4"
+aes = { version = "=0.8.4", features = ["zeroize"] }
 cbc = { version = "=0.1.2", features = ["block-padding", "alloc"] }
 serde = "1"
 # Reads the X screen and monitor sizes to recognise screen-capture buffers,

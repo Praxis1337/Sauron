@@ -548,10 +548,11 @@ pub fn folder_problem(folder: &str) -> Option<&'static str> {
             || part.starts_with('.')
             || part.chars().count() > 120
             || part.chars().any(|c| {
-                matches!(
-                    c,
-                    '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#' | '^' | '[' | ']'
-                )
+                c.is_control()
+                    || matches!(
+                        c,
+                        '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#' | '^' | '[' | ']'
+                    )
             })
     });
     if bad {
@@ -747,12 +748,17 @@ pub fn count_md(dir: &Path) -> usize {
             .map(|e| {
                 let path = e.path();
                 let hidden = e.file_name().to_string_lossy().starts_with('.');
+                // Never through a link: it could lead out of the notes folder.
+                let kind = e.file_type().ok();
                 if hidden {
                     0
-                } else if path.is_dir() && depth < 8 {
+                } else if kind.is_some_and(|t| t.is_dir()) && depth < 8 {
                     walk(&path, depth + 1)
                 } else {
-                    usize::from(path.extension().is_some_and(|x| x == "md"))
+                    usize::from(
+                        kind.is_some_and(|t| t.is_file())
+                            && path.extension().is_some_and(|x| x == "md"),
+                    )
                 }
             })
             .sum()
@@ -793,7 +799,15 @@ fn load_into(dir: &Path, folder: &str, depth: usize, notes: &mut Vec<Note>) -> i
         if file.starts_with('.') {
             continue;
         }
-        if path.is_dir() {
+        // Real folders and files only: a link could lead out of the notes
+        // folder, and saving would then write outside it.
+        let Ok(kind) = e.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
             if depth < 8 {
                 let inner = if folder.is_empty() {
                     file.to_string()
@@ -883,11 +897,50 @@ pub fn all_folders(notes: &[Note], extra: &[String]) -> Vec<String> {
 }
 
 /// Makes a folder (and its parents) under `dir`, for notes to go in later.
+fn outside() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "not a path inside the notes folder",
+    )
+}
+
+/// `rel` under `dir`, only through real folders: no absolute path, no `..`
+/// or empty part, and no link anywhere along it (the last part may not
+/// exist yet). Everything that writes, moves or deletes a note uses this.
+fn inside(dir: &Path, rel: &str) -> io::Result<PathBuf> {
+    if rel.is_empty() || rel.starts_with('/') || rel.contains('\0') {
+        return Err(outside());
+    }
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut cur = dir.to_path_buf();
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() || *part == "." || *part == ".." {
+            return Err(outside());
+        }
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() => return Err(outside()),
+            Ok(m) if i + 1 < parts.len() && !m.is_dir() => return Err(outside()),
+            _ => {}
+        }
+    }
+    Ok(cur)
+}
+
+/// The trash folder, which must be a real folder (or not there yet).
+fn trash_dir(dir: &Path) -> io::Result<PathBuf> {
+    let bin = dir.join(".trash");
+    match fs::symlink_metadata(&bin) {
+        Ok(m) if !m.is_dir() || m.file_type().is_symlink() => Err(outside()),
+        _ => Ok(bin),
+    }
+}
+
 pub fn make_folder(dir: &Path, folder: &str) -> io::Result<()> {
     if let Some(why) = folder_problem(folder) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
-    fs::create_dir_all(dir.join(folder))
+    fs::create_dir_all(inside(dir, folder)?)
 }
 
 /// Removes an empty folder. One that still holds anything is refused.
@@ -895,7 +948,7 @@ pub fn remove_folder(dir: &Path, folder: &str) -> io::Result<()> {
     if folder.is_empty() || folder_problem(folder).is_some() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a folder"));
     }
-    fs::remove_dir(dir.join(folder))
+    fs::remove_dir(inside(dir, folder)?)
 }
 
 /// Renames or moves a folder under `dir` (`old` and `new` are relative paths
@@ -913,8 +966,8 @@ pub fn rename_folder(dir: &Path, old: &str, new: &str) -> io::Result<()> {
             "invalid folder rename",
         ));
     }
-    let from = dir.join(old);
-    let to = dir.join(new);
+    let from = inside(dir, old)?;
+    let to = inside(dir, new)?;
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -937,7 +990,7 @@ pub fn rename_folder(dir: &Path, old: &str, new: &str) -> io::Result<()> {
 /// Writes a file whole, through a temporary file, so a crash never leaves
 /// half a note. Returns the new modification time.
 pub fn write(dir: &Path, file: &str, text: &str) -> io::Result<Option<SystemTime>> {
-    let path = dir.join(file);
+    let path = inside(dir, file)?;
     let parent = path.parent().unwrap_or(dir);
     fs::create_dir_all(parent)?;
     let base = path
@@ -1053,10 +1106,11 @@ pub fn path_problem(
         return Some("A note needs a name.");
     }
     if n.chars().any(|c| {
-        matches!(
-            c,
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#' | '^' | '[' | ']'
-        )
+        c.is_control()
+            || matches!(
+                c,
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#' | '^' | '[' | ']'
+            )
     }) || n.starts_with('.')
     {
         return Some("Names can't have / \\ : * ? \" < > | # ^ [ ] or start with a dot.");
@@ -1097,8 +1151,8 @@ fn same_inode(a: &Path, b: &Path) -> bool {
 /// are paths from the Focus folder without `.md` (`School/Exam plan`). The
 /// new place must be free.
 pub fn rename(dir: &Path, old: &str, new: &str) -> io::Result<()> {
-    let from = dir.join(format!("{old}.md"));
-    let to = dir.join(format!("{new}.md"));
+    let from = inside(dir, &format!("{old}.md"))?;
+    let to = inside(dir, &format!("{new}.md"))?;
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -1204,12 +1258,12 @@ pub fn rename_folder_links(text: &str, old_folder: &str, new_folder: &str) -> St
 /// own trash), so a deleted note can still be got back. Returns where it
 /// went (`None`: it was never saved).
 pub fn trash(dir: &Path, path: &str) -> io::Result<Option<PathBuf>> {
-    let from = dir.join(format!("{path}.md"));
-    if !from.exists() {
+    let from = inside(dir, &format!("{path}.md"))?;
+    if !fs::symlink_metadata(&from).is_ok_and(|m| m.is_file()) {
         return Ok(None);
     }
     let name = path.rsplit('/').next().unwrap_or(path);
-    let bin = dir.join(".trash");
+    let bin = trash_dir(dir)?;
     fs::create_dir_all(&bin)?;
     let mut to = bin.join(format!("{name}.md"));
     let mut i = 2;
@@ -1229,7 +1283,8 @@ pub fn trash(dir: &Path, path: &str) -> io::Result<Option<PathBuf>> {
         .map_or(0, |d| d.as_secs());
     let index_path = bin.join(TRASH_INDEX);
     let had_index = index_path.exists();
-    let prev_index = read_trash_index(dir);
+    // An index that exists but can't be read is never overwritten.
+    let prev_index = read_trash_index(dir)?;
     let mut index = prev_index.clone();
     index.retain(|e| e.file != file);
     index.push(TrashEntry {
@@ -1265,9 +1320,13 @@ struct TrashEntry {
     name: Option<String>,
 }
 
-fn read_trash_index(dir: &Path) -> Vec<TrashEntry> {
-    fs::read_to_string(dir.join(".trash").join(TRASH_INDEX))
-        .unwrap_or_default()
+fn read_trash_index(dir: &Path) -> io::Result<Vec<TrashEntry>> {
+    let text = match fs::read_to_string(trash_dir(dir)?.join(TRASH_INDEX)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    Ok(text
         .lines()
         .filter_map(|l| {
             let mut p = l.splitn(4, '\t');
@@ -1288,7 +1347,7 @@ fn read_trash_index(dir: &Path) -> Vec<TrashEntry> {
                 },
             )
         })
-        .collect()
+        .collect())
 }
 
 fn folder_problem_or_top(folder: &str) -> bool {
@@ -1296,8 +1355,11 @@ fn folder_problem_or_top(folder: &str) -> bool {
 }
 
 fn write_trash_index(dir: &Path, index: &[TrashEntry]) -> io::Result<()> {
+    // A tab or a line break inside a field would break the rows, or forge one.
+    let clean = |s: &str| !s.contains(['\t', '\r', '\n']);
     let text: String = index
         .iter()
+        .filter(|e| clean(&e.file) && clean(&e.folder))
         .map(|e| match e.name.as_deref() {
             Some(name) if !name.contains(['\t', '\r', '\n']) => {
                 format!("{}\t{}\t{}\t{name}\n", e.file, e.folder, e.when)
@@ -1305,7 +1367,7 @@ fn write_trash_index(dir: &Path, index: &[TrashEntry]) -> io::Result<()> {
             _ => format!("{}\t{}\t{}\n", e.file, e.folder, e.when),
         })
         .collect();
-    write(&dir.join(".trash"), TRASH_INDEX, &text).map(|_| ())
+    write(&trash_dir(dir)?, TRASH_INDEX, &text).map(|_| ())
 }
 
 /// A note in the trash.
@@ -1323,8 +1385,8 @@ pub struct Trashed {
 
 /// The notes in the trash, the most recently trashed first.
 pub fn list_trash(dir: &Path) -> Vec<Trashed> {
-    let index = read_trash_index(dir);
-    let Ok(entries) = fs::read_dir(dir.join(".trash")) else {
+    let index = read_trash_index(dir).unwrap_or_default();
+    let Ok(entries) = trash_dir(dir).and_then(fs::read_dir) else {
         return Vec::new();
     };
     let mut out: Vec<Trashed> = entries
@@ -1381,16 +1443,22 @@ fn fit_restore_name(base: &str, suffix: &str) -> String {
 /// Puts a trashed note back in its folder. A name already taken there gets
 /// " (restored)". Returns the note's new path (`School/Exam plan`).
 pub fn restore(dir: &Path, t: &Trashed, notes: &[Note]) -> io::Result<String> {
-    if t.file.contains('/') || t.file.starts_with('.') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a trashed note",
-        ));
+    let not_trashed = || io::Error::new(io::ErrorKind::InvalidInput, "not a trashed note");
+    if t.file.is_empty()
+        || t.file.contains(['/', '\0'])
+        || t.file.starts_with('.')
+        || !t.file.ends_with(".md")
+    {
+        return Err(not_trashed());
     }
     if let Some(problem) = folder_problem(&t.folder) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
     }
-    let from = dir.join(".trash").join(&t.file);
+    let from = trash_dir(dir)?.join(&t.file);
+    // A real file in the trash: never a folder or a link.
+    if !fs::symlink_metadata(&from).is_ok_and(|m| m.is_file()) {
+        return Err(not_trashed());
+    }
     let base = sanitize_restore_name(&t.name);
     let mut name = fit_restore_name(&base, "");
     let mut n = 1;
@@ -1419,14 +1487,15 @@ pub fn restore(dir: &Path, t: &Trashed, notes: &[Note]) -> io::Result<String> {
     } else {
         format!("{}/{name}", t.folder)
     };
-    let to = dir.join(format!("{path}.md"));
+    let to = inside(dir, &format!("{path}.md"))?;
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
     }
     fs::rename(&from, &to)?;
-    let mut index = read_trash_index(dir);
-    index.retain(|e| e.file != t.file);
-    let _ = write_trash_index(dir, &index);
+    if let Ok(mut index) = read_trash_index(dir) {
+        index.retain(|e| e.file != t.file);
+        let _ = write_trash_index(dir, &index);
+    }
     Ok(path)
 }
 
@@ -1438,10 +1507,18 @@ pub fn delete_trashed(dir: &Path, file: &str) -> io::Result<()> {
             "not a trashed note",
         ));
     }
-    fs::remove_file(dir.join(".trash").join(file))?;
-    let mut index = read_trash_index(dir);
-    index.retain(|e| e.file != file);
-    let _ = write_trash_index(dir, &index);
+    let target = trash_dir(dir)?.join(file);
+    if !fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a trashed note",
+        ));
+    }
+    fs::remove_file(target)?;
+    if let Ok(mut index) = read_trash_index(dir) {
+        index.retain(|e| e.file != file);
+        let _ = write_trash_index(dir, &index);
+    }
     Ok(())
 }
 
@@ -2083,5 +2160,49 @@ mod tests {
 
         fs::set_permissions(&tmp_index, fs::Permissions::from_mode(0o644)).unwrap();
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn notes_never_reach_outside_their_folder() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("sg-notes-escape-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("focus");
+        let outside = root.join("outside");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.md"), "keep").unwrap();
+        symlink(&outside, dir.join("escape")).unwrap();
+        // A linked folder isn't loaded, counted, written or trashed through.
+        assert!(load_notes(&dir).unwrap().is_empty());
+        assert_eq!(count_md(&dir), 0);
+        assert!(write(&dir, "escape/secret.md", "pwned").is_err());
+        assert!(write(&dir, "../pwned.md", "x").is_err());
+        assert!(write(&dir, "/tmp/pwned.md", "x").is_err());
+        assert!(trash(&dir, "escape/secret").is_err());
+        assert!(rename(&dir, "escape/secret", "mine").is_err());
+        assert_eq!(
+            fs::read_to_string(outside.join("secret.md")).unwrap(),
+            "keep"
+        );
+        // A linked trash is refused, and Restore needs a real trashed file.
+        fs::remove_file(dir.join("escape")).unwrap();
+        symlink(&outside, dir.join(".trash")).unwrap();
+        assert!(list_trash(&dir).is_empty());
+        assert!(delete_trashed(&dir, "secret.md").is_err());
+        assert!(outside.join("secret.md").exists());
+        fs::remove_file(dir.join(".trash")).unwrap();
+        let empty = Trashed {
+            file: String::new(),
+            name: "oops".into(),
+            folder: String::new(),
+            when: None,
+        };
+        assert!(restore(&dir, &empty, &[]).is_err());
+        // Tabs and line breaks can't be in names.
+        assert!(folder_problem("a\tb").is_some());
+        assert!(folder_problem("a\nb").is_some());
+        assert!(path_problem("", "x\ny", &[], None).is_some());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

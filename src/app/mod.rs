@@ -84,6 +84,8 @@ pub struct App {
     /// Entries waiting for the detailed log to open (at most 1000), with
     /// when they happened.
     log_queue: Vec<(String, String, chrono::DateTime<chrono::Local>)>,
+    /// When this run started, for the detailed log's first line.
+    started: chrono::DateTime<chrono::Local>,
     /// Entries that didn't fit in the queue: how many, first and last time.
     log_dropped: Option<(
         u64,
@@ -425,6 +427,7 @@ impl App {
             user_name: sauron::logins::own_user(),
             detailed_log: None,
             log_queue: Vec::new(),
+            started: chrono::Local::now(),
             log_dropped: None,
             // The first attempt follows the legacy profile check.
             log_opening: true,

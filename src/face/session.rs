@@ -1041,6 +1041,12 @@ pub fn take_miss(within: Duration) -> Option<Miss> {
         .filter(|m| m.at.elapsed() <= within)
 }
 
+/// Forget any near miss: the screen locked, or a check that isn't an
+/// unlock (the detailed log's) must never teach face unlock a look.
+pub fn forget_miss() {
+    *MISS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// Remember a near miss (for tests of what happens next).
 pub fn remember_miss(miss: Miss) {
     *MISS.lock().unwrap_or_else(|e| e.into_inner()) = Some(miss);
