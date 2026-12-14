@@ -14,7 +14,10 @@ mod updates_settings;
 mod vault;
 pub(in crate::app) use vault::lock_busy_who;
 
-use super::{off_runtime_result, on_window, system_theme, welcome, App, LogTimeStep, Modal, Msg};
+use super::{
+    off_runtime_result, on_window, system_theme, types::Backdrop, welcome, App, LogTimeStep, Modal,
+    Msg,
+};
 use iced::Task;
 use sauron::{cli::Tab, config::ThemeMode};
 use std::time::{Duration, Instant};
@@ -22,8 +25,53 @@ use std::time::{Duration, Instant};
 impl App {
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         let task = self.update_inner(msg);
+        let backdrop = self.sync_backdrop();
         self.sync_clock();
-        task
+        match backdrop {
+            Some(shot) => Task::batch([task, shot]),
+            None => task,
+        }
+    }
+
+    /// The first popup over a page asks for a blurred picture of it, to sit
+    /// behind every popup until the last one closes. One popup leading to
+    /// another keeps it: a new picture would have the old popup in it.
+    fn sync_backdrop(&mut self) -> Option<Task<Msg>> {
+        // What floats over the page: a popup, or else the command palette
+        // (kept while it fades out).
+        let key = match (&self.modal, &self.palette) {
+            (Some(_), _) => self.opened,
+            (None, Some(p)) => p.at,
+            (None, None) if self.palette_showing() => return None,
+            (None, None) => {
+                self.backdrop = Backdrop::default();
+                return None;
+            }
+        };
+        if self.backdrop.seen == Some(key) {
+            return None;
+        }
+        self.backdrop.seen = Some(key);
+        if self.backdrop.since.is_some() {
+            return None;
+        }
+        let at = Instant::now();
+        self.backdrop.since = Some(at);
+        Some(on_window(move |id| {
+            iced::window::screenshot(id).then(move |shot| {
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            welcome::blurred(&shot).map(|(_, soft)| soft)
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    },
+                    move |image| Msg::Backdrop(at, image),
+                )
+            })
+        }))
     }
 
     fn update_inner(&mut self, msg: Msg) -> Task<Msg> {
@@ -178,7 +226,7 @@ impl App {
                     self.palette_dismiss();
                 }
                 let go = self.update(Msg::Tab(Tab::Settings));
-                let section = self.update(Msg::SettingsSection(5));
+                let section = self.update(Msg::SettingsSection(6));
                 return Task::batch([go, section]);
             }
             Msg::SettingsSection(i) => {
@@ -187,7 +235,7 @@ impl App {
                     self.section_changed = Instant::now();
                 }
                 self.settings_section = i;
-                if i == 4 && self.focus.loaded {
+                if i == 5 && self.focus.loaded {
                     self.focus.trash = sauron::focus::list_trash(&self.focus.dir);
                 }
             }
@@ -393,6 +441,10 @@ impl App {
                 });
             }
             Msg::Resized(size) => {
+                // The picture behind a popup no longer fits: only the tint.
+                if self.window_size != size {
+                    self.backdrop.image = None;
+                }
                 self.window_size = size;
                 if self.c.ui.set_window_size(size.width, size.height) {
                     self.ui_dirty_at = Some(Instant::now());
@@ -597,6 +649,11 @@ impl App {
             | Msg::ShareTogglePeerSelect(..)
             | Msg::ShareClearPeerSelection
             | Msg::ShareSendSelected => return self.handle_share(msg),
+            Msg::Backdrop(at, image) => {
+                if self.backdrop.since == Some(at) {
+                    self.backdrop.image = image;
+                }
+            }
             Msg::Attendo(command) => return self.attendo_command(command),
             Msg::AttendoResult(result) => self.attendo_result(result),
             Msg::SystemThemeChanged(mode) => {
@@ -621,7 +678,6 @@ impl App {
             | Msg::LogTimeRange(..)
             | Msg::LogTimeClock
             | Msg::LogTimeHistory { .. }
-            | Msg::LogTimeBlur(..)
             | Msg::LogTimeShowSetup
             | Msg::LogTimeStepNext
             | Msg::LogTimeStepBack

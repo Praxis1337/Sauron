@@ -1,6 +1,6 @@
 //! Iced state & update handler for the Log Time tab.
 
-use crate::app::{on_window, types::LogRange, welcome, App, LogTimeStep, Modal, Msg, TimelineView};
+use crate::app::{types::LogRange, App, LogTimeStep, Modal, Msg, TimelineView};
 use iced::Task;
 use sauron::logtime::{
     seat::current_unix_secs,
@@ -27,7 +27,6 @@ pub struct LogTimeState {
     pub view_from: TimelineView,
     pub view_changed_at: Instant,
     pub range: LogRange,
-    pub blur: Option<iced::widget::image::Handle>,
     /// Day inspected in the session sheet, relative to the current snapshot.
     pub selected_days_ago: Option<u8>,
 }
@@ -74,32 +73,16 @@ impl LogTimeState {
             view_from: TimelineView::Session,
             view_changed_at: now_inst,
             range: LogRange::Week,
-            blur: None,
             selected_days_ago: None,
         }
     }
 }
 
 impl App {
+    // Every popup gets the blurred page behind it (see `sync_backdrop`).
     fn open_log_sheet(&mut self, modal: Modal) -> Task<Msg> {
-        self.logtime.blur = None;
         self.open(modal);
-        let at = self.opened;
-        on_window(move |id| {
-            iced::window::screenshot(id).then(move |shot| {
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            welcome::blurred(&shot).map(|(_, soft)| soft)
-                        })
-                        .await
-                        .ok()
-                        .flatten()
-                    },
-                    move |image| Msg::LogTimeBlur(at, image),
-                )
-            })
-        })
+        Task::none()
     }
 
     pub(super) fn handle_logtime(&mut self, msg: Msg) -> Task<Msg> {
@@ -188,11 +171,6 @@ impl App {
                     self.modal = Some(sheet);
                 } else {
                     return self.open_log_sheet(sheet);
-                }
-            }
-            Msg::LogTimeBlur(at, image) => {
-                if at == self.opened && self.modal.is_some() {
-                    self.logtime.blur = image;
                 }
             }
             Msg::LogTimeShowSetup => {

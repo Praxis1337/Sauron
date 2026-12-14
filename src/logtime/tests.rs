@@ -673,12 +673,23 @@ fn today_needs_its_share_of_what_the_week_still_needs() {
     let week = super::WeekView::from_days(0, 2, days);
     // 30h goal: 19h 53m + today's 10m left over today and tomorrow.
     assert_eq!(
-        week.today_need(30 * 3600),
+        week.today_need(30 * 3600, false),
         Some((20 * 3600 + 3 * 60) / 2 / 60 * 60 + 60)
     );
     // Goal already reached before today: nothing needed.
-    assert_eq!(week.today_need(5 * 3600), None);
+    assert_eq!(week.today_need(5 * 3600, false), None);
     // The last day of the week needs everything that's left.
     let last = super::WeekView::from_days(1, 2, [(0, false); 7]);
-    assert_eq!(last.today_need(3600), Some(3600));
+    assert_eq!(last.today_need(3600, false), Some(3600));
+    // Weekdays only: Monday and Tuesday share it the same; a Saturday gets
+    // nothing, and Friday carries all that's left.
+    assert_eq!(
+        week.today_need(30 * 3600, true),
+        week.today_need(30 * 3600, false)
+    );
+    let saturday = super::WeekView::from_days(5, 0, [(0, false); 7]);
+    assert_eq!(saturday.today_need(3600, true), None);
+    let friday = super::WeekView::from_days(4, 0, [(0, false); 7]);
+    assert_eq!(friday.today_need(3600, true), Some(3600));
+    assert_eq!(friday.today_need(3 * 3600, false), Some(3600));
 }

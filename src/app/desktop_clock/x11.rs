@@ -729,7 +729,7 @@ fn serve(
                         // A quick drag can finish before a separate motion event arrives.
                         g.update(e.root_x, e.root_y, &m, &mut pos);
                         if !g.moved {
-                            m.pill_click(i32::from(e.event_x), now)
+                            m.pill_click(now)
                         } else if !m.frame.prefs.pinned {
                             let (x, y, height) = d.place(pos, m.frame.prefs.docked && m.can_dock);
                             let (rx, ry) = d.relative(x, y);
@@ -787,7 +787,7 @@ fn serve(
         }
         if now >= next_idle {
             last_real = if data.is_some() && prefs.reminder {
-                reminder(d.idle(), prefs.idle_mins)
+                reminder(d.idle(), prefs.idle_mins, prefs.warn_secs)
             } else {
                 None
             };
@@ -812,7 +812,7 @@ fn serve(
         // A click anywhere else closes the panel. The desktop and some
         // windows take no focus when clicked, so losing focus isn't enough:
         // look at the pointer while the panel is open.
-        if m.show && panel.visible {
+        if m.show && panel.visible && m.frame.prefs.click_away {
             let p = d.c.query_pointer(d.root)?.reply()?;
             let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
             let (x, y) = (i32::from(p.root_x) - d.x, i32::from(p.root_y) - d.y);
@@ -923,7 +923,7 @@ fn serve(
                 .as_millis() as i32
                 + 1;
             // Look at the pointer often enough to see a quick click.
-            if m.show && panel.visible {
+            if m.show && panel.visible && m.frame.prefs.click_away {
                 wait.min(25)
             } else {
                 wait

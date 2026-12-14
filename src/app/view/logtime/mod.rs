@@ -156,7 +156,12 @@ impl App {
             "Waiting for a session".into()
         };
         // Today's share of what the week's goal still needs.
-        let status = match week.today_need(goal) {
+        let prefs = self.c.desktop_clock;
+        let need = prefs
+            .show_need
+            .then(|| week.today_need(goal, prefs.need_weekdays))
+            .flatten();
+        let status = match need {
             Some(need) if hours.days[0] < need => {
                 format!("{status} · {} to go", format_hm(need - hours.days[0], true))
             }

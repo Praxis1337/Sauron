@@ -1326,7 +1326,7 @@ fn logtime_view_renders_clean_cards_and_home_summary() {
         })
     ));
     let _ = app.update(Msg::Close);
-    assert!(app.logtime.blur.is_none());
+    assert!(app.backdrop.since.is_none() && app.backdrop.image.is_none());
 
     std::fs::remove_dir_all(home).unwrap();
 }
@@ -4346,9 +4346,9 @@ fn notes_trash_markdown_and_shortcuts_in_the_app() {
     assert!(app.focus.trash.is_empty());
     // Ctrl+/ opens Settings on the shortcuts; the new sections draw.
     let _ = app.update(Msg::ShowShortcuts);
-    assert_eq!((app.tab, app.settings_section), (Tab::Settings, 5));
+    assert_eq!((app.tab, app.settings_section), (Tab::Settings, 6));
     let _ = app.view();
-    let _ = app.update(Msg::SettingsSection(4));
+    let _ = app.update(Msg::SettingsSection(5));
     let _ = app.view();
     std::fs::remove_dir_all(home).unwrap();
 }
@@ -4499,12 +4499,12 @@ fn ctrl_slash_dismisses_palette_and_settings_refreshes_trash_count() {
         app.palette.is_none(),
         "Ctrl+/ left Command Palette open over Settings"
     );
-    assert_eq!((app.tab, app.settings_section), (Tab::Settings, 5));
+    assert_eq!((app.tab, app.settings_section), (Tab::Settings, 6));
 
     // Bug 12: External change in .trash/ is picked up when viewing Settings › Focus and Notes.
     std::fs::create_dir_all(app.focus.dir.join(".trash")).unwrap();
     std::fs::write(app.focus.dir.join(".trash/External.md"), "obsidian").unwrap();
-    let _ = app.update(Msg::SettingsSection(4));
+    let _ = app.update(Msg::SettingsSection(5));
     assert_eq!(
         app.focus.trash.len(),
         1,
@@ -4663,3 +4663,51 @@ fn palette_rename_closes_trash_view() {
 }
 
 mod regressions;
+
+#[test]
+fn every_popup_and_the_palette_sit_over_one_blurred_page() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-backdrop-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+    app.focused = true;
+    let picture = || Some(iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]));
+
+    // A popup from any tab asks for the page's picture once.
+    let _ = app.update(Msg::ShowDiscord);
+    let first = app.backdrop.since.expect("asked for the blurred page");
+    let _ = app.update(Msg::Backdrop(first, picture()));
+    assert!(app.backdrop.image.is_some());
+    let _ = app.view();
+    // One popup leading to another keeps the same picture.
+    let _ = app.update(Msg::LogTimeClock);
+    let _ = app.update(Msg::ShowDiscord);
+    assert_eq!(app.backdrop.since, Some(first));
+    assert!(app.backdrop.image.is_some());
+    // A late picture for an older stack is ignored.
+    let _ = app.update(Msg::Close);
+    assert!(app.backdrop.since.is_none() && app.backdrop.image.is_none());
+    let _ = app.update(Msg::Backdrop(first, picture()));
+    assert!(app.backdrop.image.is_none());
+    // Resizing drops the picture but keeps the tint; closing clears it all.
+    let _ = app.update(Msg::ShowDiscord);
+    let at = app.backdrop.since.unwrap();
+    let _ = app.update(Msg::Backdrop(at, picture()));
+    let _ = app.update(Msg::Resized(iced::Size::new(900., 700.)));
+    assert!(app.backdrop.image.is_none() && app.backdrop.since.is_some());
+    let _ = app.view();
+    let _ = app.update(Msg::Close);
+    // The command palette gets it too, and keeps it when a command opens a
+    // popup from it.
+    let _ = app.update(Msg::PaletteOpen);
+    let at = app.backdrop.since.expect("the palette asked too");
+    let _ = app.update(Msg::Backdrop(at, picture()));
+    let _ = app.view();
+    let _ = app.update(Msg::ShowDiscord);
+    assert_eq!(app.backdrop.since, Some(at));
+    assert!(app.backdrop.image.is_some());
+    std::fs::remove_dir_all(home).unwrap();
+}
