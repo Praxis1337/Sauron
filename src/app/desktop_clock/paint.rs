@@ -924,8 +924,12 @@ struct Tabs<'a> {
 /// The island grown into an alert, a banner or, on a click, into one of
 /// its cards: one shape that springs from the capsule and back, over
 /// frosted glass, its content fading in out of a blur. The cards are pages
-/// behind tabs; switching slides them sideways. Returns the picture and
-/// the shape's rectangle.
+/// behind tabs; switching slides them sideways. Returns the picture, the
+/// shape's rectangle now, and the rectangle it's going to (the same once it
+/// settles), so the pointer can be held by where the island is going.
+/// The grown shape's rectangle in its window: x, y, width, height, radius.
+pub type GrownRect = (f32, f32, f32, f32, f32);
+
 #[allow(clippy::too_many_arguments)]
 pub fn grown(
     m: &Clock,
@@ -942,7 +946,7 @@ pub fn grown(
     backdrop: Option<&Pixmap>,
     capsule: Shape,
     now: Instant,
-) -> (Pixmap, (f32, f32, f32, f32, f32)) {
+) -> (Pixmap, GrownRect, (f32, f32, f32, f32)) {
     use super::island::{ALERT_H, CAL, GROWN_H};
     let (ew, eh) = (GROWN_W, GROWN_H);
     let docked = capsule.h < 38.;
@@ -986,8 +990,19 @@ pub fn grown(
         Mode::Card => card(CAL.0, CAL.1),
     };
     let s = island.shape(target, now, motion);
-    let (sw, sh) = (s.w.clamp(8., ew as f32 - 2.), s.h.clamp(8., eh as f32));
-    let x = (ew as f32 / 2. + s.x - sw / 2.).clamp(1., ew as f32 - 1. - sw);
+    let place = |s: Shape| {
+        let (w, h) = (s.w.clamp(8., ew as f32 - 2.), s.h.clamp(8., eh as f32));
+        (
+            (ew as f32 / 2. + s.x - w / 2.).clamp(1., ew as f32 - 1. - w),
+            w,
+            h,
+        )
+    };
+    let (x, sw, sh) = place(s);
+    let settled = {
+        let (x, w, h) = place(target);
+        (x, 0., w, h)
+    };
     let y = 0.;
     let r = s.r.min(sh / 2.);
     let mask = rounded_mask(ew, eh, x, y, sw, sh, r);
@@ -1167,7 +1182,7 @@ pub fn grown(
             lay_slide(&mut out, &p, a, dx, mask.as_ref());
         }
     }
-    (out, (x, y, sw, sh, r))
+    (out, (x, y, sw, sh, r), settled)
 }
 
 /// Lay `layer` in as it slides sideways by `dx`, at opacity `a` (from 0 to
