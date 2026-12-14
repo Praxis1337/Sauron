@@ -48,7 +48,7 @@ impl App {
                 report.updated.format("%H:%M")
             )
         } else {
-            account.message().into()
+            account.message().into_owned()
         };
         let mut actions = Row::new().spacing(6).push(btn(
             k,
@@ -74,15 +74,21 @@ impl App {
             self.stack(210.),
         )];
 
-        let week = vec![
-            setting(
+        let goal_setting = if let Some(target) = self.attendo_goal_secs() {
+            setting_wide(
                 k,
-                "Follow Attendo's week",
-                Some("Start on its period's first day. Only days it counted get a bar.".into()),
-                switch(k, p.follow_attendo, 18, 1., |v| {
-                    Msg::Clock(Change::FollowAttendo(v))
-                }),
-            ),
+                "Weekly goal",
+                Some("Synced from your Attendo profile. Disconnect to set manually.".into()),
+                row![
+                    strong(sauron::logtime::format_hm(target, true), 13, k.text),
+                    label("· Attendo", 12, k.secondary),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
+                self.stack(175.),
+            )
+        } else {
             setting_wide(
                 k,
                 "Weekly goal",
@@ -93,7 +99,22 @@ impl App {
                     Msg::Clock(Change::Goal(30)),
                 ),
                 self.stack(175.),
+            )
+        };
+
+        let week = vec![
+            setting(
+                k,
+                "Follow Attendo's week",
+                Some(
+                    "Use Attendo's period, total and counted days. Uncounted days stay in History."
+                        .into(),
+                ),
+                switch(k, p.follow_attendo, 18, 1., |v| {
+                    Msg::Clock(Change::FollowAttendo(v))
+                }),
             ),
+            goal_setting,
         ];
 
         let mut target = vec![setting(

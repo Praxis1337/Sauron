@@ -180,8 +180,13 @@ impl App {
                 Space::new().height(Length::Fill),
                 label(
                     format!(
-                        "{} this week",
-                        sauron::logtime::format_hm(week.total_secs, true)
+                        "{} {}",
+                        sauron::logtime::format_hm(week.total_secs, true),
+                        if hours.extended_period() {
+                            "this period"
+                        } else {
+                            "this week"
+                        }
                     ),
                     11,
                     k.tertiary

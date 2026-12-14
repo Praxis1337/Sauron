@@ -146,6 +146,36 @@ class ProfileTests(unittest.TestCase):
         for url in ("http://attendo.1337.ma", "https://attendo.1337.ma.invalid", "https://bad@attendo.1337.ma", "file:///tmp/", "https://attendo.1337.ma:8888/"):
             self.assertFalse(trusted(url, True))
 
+    def test_blocked_origin_never_leaks_paths_queries_or_credentials(self):
+        origin = helper["blocked_origin"]
+        self.assertEqual(origin("https://user:secret@evil.example/cb?token=abc#frag"), "evil.example")
+        self.assertEqual(origin("http://attendo.1337.ma/students/profile?x=1"), "http:attendo.1337.ma")
+        self.assertEqual(origin("https://attendo.1337.ma:8443/login?code=123"), "attendo.1337.ma:8443")
+        self.assertEqual(origin("file:///home/student/.ssh/id_rsa"), "file")
+        self.assertEqual(origin("javascript:alert(document.cookie)"), "javascript")
+        self.assertEqual(origin("data:text/html,secret"), "data")
+        self.assertEqual(origin("https://bad\nhost.example/secret"), "invalid")
+        self.assertEqual(origin("https://" + "a" * 65 + ".example/secret"), "https")
+        self.assertEqual(origin(""), "unknown")
+
+    def test_summary_error_codes_and_estimation_seconds(self):
+        with self.assertRaises(ValueError) as empty_err:
+            summary(page([]), TODAY)
+        self.assertEqual(empty_err.exception.args[0], "empty")
+
+        too_many = {"weekStart": "2026-12-01", "weekEnd": "2026-12-15", "total": 8,
+                    "daily": [{"date": f"2026-12-{day:02}", "hours": 1, "counted": True}
+                              for day in range(1, 9)]}
+        with self.assertRaises(ValueError) as count_err:
+            summary(page([too_many]), TODAY)
+        self.assertEqual(count_err.exception.args[0], "counted")
+
+        current = {"weekStart": "2026-12-09", "weekEnd": "2026-12-15", "total": 4,
+                   "daily": [{"date": "2026-12-12", "hours": 4, "counted": True}]}
+        data = json.dumps({"todayHoursEstimation": "03:42:15", "todayHours": None, "periods": [current]})
+        doc = "<script>self.__next_f.push(" + json.dumps([1, data]) + ");</script>"
+        self.assertEqual(summary(doc, TODAY).splitlines()[0].split()[5:7], ["13320", "1"])
+
 
 if __name__ == "__main__":
     unittest.main()
