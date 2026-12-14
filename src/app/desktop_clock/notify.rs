@@ -42,6 +42,11 @@ pub struct Notice {
     /// It updates one the app sent before (a download's progress, a
     /// chat's newest message) instead of adding one.
     replaces: bool,
+    /// The app's desktop entry, when it names one ("org.gnome.Nautilus").
+    pub entry: Option<String>,
+    /// The process that sent it, then its parents: the app's window is
+    /// one of theirs.
+    pub pids: Vec<u32>,
 }
 
 impl Notice {
@@ -64,6 +69,8 @@ impl Notice {
             tone: tone(app),
             at: SystemTime::now(),
             replaces: false,
+            entry: None,
+            pids: Vec::new(),
         }
     }
 }
@@ -93,11 +100,15 @@ fn notice(args: Args, at: SystemTime) -> Option<Notice> {
     let (app, replaces, _icon, summary, body, _actions, hints, _timeout) = args;
     // Without a name, the app's desktop entry: "org.gnome.Nautilus" reads
     // "Nautilus".
+    let entry = hints
+        .get("desktop-entry")
+        .and_then(|v| text(v))
+        .map(|e| e.trim().trim_end_matches(".desktop").to_owned())
+        .filter(|e| !e.is_empty());
     let app = Some(app.trim().to_owned())
         .filter(|a| !a.is_empty())
         .or_else(|| {
-            let entry = text(hints.get("desktop-entry")?)?;
-            let last = entry.rsplit('.').next()?.to_owned();
+            let last = entry.as_deref()?.rsplit('.').next()?.to_owned();
             Some(last).filter(|l| !l.is_empty())
         })
         .unwrap_or_else(|| "Notification".into());
@@ -112,7 +123,49 @@ fn notice(args: Args, at: SystemTime) -> Option<Notice> {
         body,
         at,
         replaces: replaces != 0,
+        entry,
+        pids: Vec::new(),
     })
+}
+
+/// `pid`, then its parents, nearest first: a few, never init.
+fn lineage(pid: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut at = pid;
+    while at > 1 && out.len() < 5 {
+        out.push(at);
+        at = match parent(at) {
+            Some(p) => p,
+            None => break,
+        };
+    }
+    out
+}
+
+/// A process's parent, from /proc. The name, in brackets, may hold spaces
+/// and brackets: the fields come after its last ')'.
+fn parent(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The process behind a bus name, asked of the bus itself.
+async fn sender_pid(bus: &zbus::Connection, name: &str) -> Option<u32> {
+    let reply = tokio::time::timeout(
+        Duration::from_millis(300),
+        bus.call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetConnectionUnixProcessID",
+            &(name,),
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    reply.body().deserialize::<u32>().ok()
 }
 
 /// The same notification: one service passing it on to another.
@@ -218,6 +271,9 @@ async fn listen(incoming: Arc<Mutex<Vec<Notice>>>, stop: Arc<AtomicBool>) {
     let Ok(bus) = zbus::Connection::session().await else {
         return;
     };
+    // A monitor can't ask the bus anything: a second connection asks who
+    // sent each one.
+    let ask = zbus::Connection::session().await.ok();
     let mut stream = zbus::MessageStream::from(&bus);
     let became = bus
         .call_method(
@@ -249,13 +305,19 @@ async fn listen(incoming: Arc<Mutex<Vec<Notice>>>, stop: Arc<AtomicBool>) {
         let Ok(args) = msg.body().deserialize::<Args>() else {
             continue;
         };
-        if let Some(n) = notice(args, SystemTime::now()) {
+        if let Some(mut n) = notice(args, SystemTime::now()) {
             let now = Instant::now();
             if last
                 .as_ref()
                 .is_some_and(|(l, at)| same(l, &n) && now - *at < REPEAT)
             {
                 continue;
+            }
+            // Asked at once: a sender like notify-send is gone moments later.
+            if let (Some(ask), Some(from)) = (&ask, msg.header().sender()) {
+                if let Some(pid) = sender_pid(ask, from.as_str()).await {
+                    n.pids = lineage(pid);
+                }
             }
             last = Some((n.clone(), now));
             let mut q = incoming.lock().unwrap_or_else(|e| e.into_inner());
@@ -336,18 +398,26 @@ pub fn restore_gnome_banners() {
 pub struct Tray {
     pub list: Vec<Arc<Notice>>,
     pub unseen: usize,
-    /// Do not disturb: no banners, only the count.
+    /// Do not disturb: no banners, only the dot.
     pub dnd: bool,
-    /// The first row the list card shows.
+    /// The first group the list card shows.
     pub scroll: usize,
+    /// The app whose group is opened on the list, showing all of its.
+    pub open: Option<String>,
     queue: VecDeque<Arc<Notice>>,
-    banner: Option<(Arc<Notice>, Instant)>,
+    /// The banner, when it runs out, and how long it was given.
+    banner: Option<(Arc<Notice>, Instant, Duration)>,
     /// Changes whenever any of it does.
     pub version: u64,
 }
 
-/// Rows the list card shows at once.
-pub const ROWS: usize = 4;
+/// One app's notifications on the list: its name and where they are in
+/// `Tray::list`, newest first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub app: String,
+    pub items: Vec<usize>,
+}
 
 impl Tray {
     /// A new notification. `quiet`: the island can't show a banner now
@@ -357,7 +427,7 @@ impl Tray {
         let n = Arc::new(n);
         if n.replaces {
             if let Some(i) = self.list.iter().position(|o| o.app == n.app) {
-                if let Some((b, _)) = &mut self.banner {
+                if let Some((b, ..)) = &mut self.banner {
                     if b.app == n.app {
                         *b = n.clone();
                     }
@@ -378,23 +448,24 @@ impl Tray {
         if self.banner.is_some() {
             self.queue.push_back(n)
         } else {
-            self.banner = Some((n, now + HOLD))
+            self.banner = Some((n, now + HOLD, HOLD))
         }
     }
 
     /// The banner to show now; the next one waiting takes its place when it
     /// runs out. Under the pointer (`held`) it stays.
     pub fn banner(&mut self, now: Instant, held: bool) -> Option<Arc<Notice>> {
-        if let Some((_, until)) = &mut self.banner {
-            if held {
-                *until = (*until).max(now + AFTER_HOVER);
+        if let Some((_, until, span)) = &mut self.banner {
+            if held && *until < now + AFTER_HOVER {
+                *until = now + AFTER_HOVER;
+                *span = AFTER_HOVER;
             }
             if now >= *until {
-                self.banner = self.queue.pop_front().map(|n| (n, now + NEXT));
+                self.banner = self.queue.pop_front().map(|n| (n, now + NEXT, NEXT));
                 self.version += 1;
             }
         }
-        self.banner.as_ref().map(|(n, _)| n.clone())
+        self.banner.as_ref().map(|(n, ..)| n.clone())
     }
 
     /// How many banners wait behind the one on show.
@@ -404,7 +475,42 @@ impl Tray {
 
     /// When the banner on show runs out.
     pub fn until(&self) -> Option<Instant> {
-        self.banner.as_ref().map(|(_, u)| *u)
+        self.banner.as_ref().map(|(_, u, _)| *u)
+    }
+
+    /// How much of its time the banner on show has left, from 1 to 0.
+    pub fn countdown(&self, now: Instant) -> Option<f32> {
+        self.banner.as_ref().map(|(_, until, span)| {
+            let left = until.saturating_duration_since(now).as_secs_f32();
+            (left / span.as_secs_f32().max(0.001)).clamp(0., 1.)
+        })
+    }
+
+    /// On to the next banner waiting, if any; else the banner folds.
+    pub fn skip(&mut self, now: Instant) {
+        if self.banner.is_some() {
+            self.banner = self.queue.pop_front().map(|n| (n, now + NEXT, NEXT));
+            self.version += 1;
+        }
+    }
+
+    /// This one's read: off the list, and on to the next banner.
+    pub fn read(&mut self, n: &Arc<Notice>, now: Instant) {
+        if let Some(i) = self.list.iter().position(|o| Arc::ptr_eq(o, n)) {
+            self.list.remove(i);
+            if i < self.unseen {
+                self.unseen -= 1;
+            }
+        }
+        self.queue.retain(|q| !Arc::ptr_eq(q, n));
+        if self
+            .banner
+            .as_ref()
+            .is_some_and(|(b, ..)| Arc::ptr_eq(b, n))
+        {
+            self.skip(now);
+        }
+        self.version += 1;
     }
 
     /// The list was opened: everything is seen, and no banner is due.
@@ -413,14 +519,62 @@ impl Tray {
         self.queue.clear();
         self.banner = None;
         self.scroll = 0;
+        self.open = None;
         self.version += 1;
     }
 
-    pub fn dismiss(&mut self, i: usize) {
-        if i < self.list.len() {
-            self.list.remove(i);
-            self.unseen = self.unseen.min(self.list.len());
-            self.scroll = self.scroll.min(self.list.len().saturating_sub(ROWS));
+    /// Everything on the list is seen (it's on screen).
+    pub fn mark_seen(&mut self) {
+        if self.unseen > 0 {
+            self.unseen = 0;
+            self.version += 1;
+        }
+    }
+
+    /// The list by app: the app with the newest first, each with its own.
+    pub fn groups(&self) -> Vec<Group> {
+        let mut out: Vec<Group> = Vec::new();
+        for (i, n) in self.list.iter().enumerate() {
+            match out.iter_mut().find(|g| g.app == n.app) {
+                Some(g) => g.items.push(i),
+                None => out.push(Group {
+                    app: n.app.clone(),
+                    items: vec![i],
+                }),
+            }
+        }
+        out
+    }
+
+    /// Open an app's group on the list, or close it if it's open; one at a time.
+    pub fn toggle_group(&mut self, app: &str) {
+        self.open = match &self.open {
+            Some(a) if a == app => None,
+            _ => Some(app.to_owned()),
+        };
+        self.version += 1;
+    }
+
+    /// Every notification from `app`, gone.
+    pub fn dismiss_app(&mut self, app: &str) {
+        let before = self.list.len();
+        let mut i = 0;
+        let limit = self.unseen;
+        let mut unseen = limit;
+        self.list.retain(|n| {
+            let keep = n.app != app;
+            if !keep && i < limit {
+                unseen -= 1;
+            }
+            i += 1;
+            keep
+        });
+        self.unseen = unseen;
+        if self.open.as_deref() == Some(app) {
+            self.open = None;
+        }
+        if self.list.len() != before {
+            self.scroll = self.scroll.min(self.groups().len().saturating_sub(1));
             self.version += 1;
         }
     }
@@ -439,9 +593,9 @@ impl Tray {
         self.version += 1;
     }
 
-    /// Scroll the list card by `by` rows.
+    /// Scroll the list card by `by` groups.
     pub fn scroll_by(&mut self, by: i32) {
-        let most = self.list.len().saturating_sub(ROWS);
+        let most = self.groups().len().saturating_sub(1);
         let to = (self.scroll as i64 + i64::from(by)).clamp(0, most as i64) as usize;
         if to != self.scroll {
             self.scroll = to;
@@ -490,11 +644,23 @@ mod tests {
             "desktop-entry".into(),
             OwnedValue::try_from(Value::from("org.gnome.Nautilus")).unwrap(),
         );
-        assert_eq!(notice(a, SystemTime::now()).unwrap().app, "Nautilus");
+        let n = notice(a, SystemTime::now()).unwrap();
+        assert_eq!(n.app, "Nautilus");
+        assert_eq!(n.entry.as_deref(), Some("org.gnome.Nautilus"));
         assert_eq!(tone("Chat"), tone("chat"), "an app keeps its colour");
         let a = Notice::example("Mail", "Hi", "there");
         assert!(same(&a, &Notice::example("Mail", "Hi", "there")));
         assert!(!same(&a, &Notice::example("Mail", "Hi", "again")));
+    }
+
+    #[test]
+    fn a_process_s_lineage_goes_up_to_its_parents() {
+        let me = std::process::id();
+        let up = lineage(me);
+        assert_eq!(up.first(), Some(&me));
+        assert_eq!(up.get(1).copied(), parent(me));
+        assert!(!up.contains(&1) && up.len() <= 5);
+        assert!(lineage(1).is_empty());
     }
 
     #[test]
@@ -534,8 +700,9 @@ mod tests {
         assert_eq!(t.unseen, 2);
         t.seen();
         assert_eq!(t.unseen, 0);
-        t.dismiss(0);
-        assert_eq!(t.list[0].title, "One");
+        t.dismiss_app("Mail");
+        assert!(t.list.is_empty());
+        t.add(Notice::example("Mail", "Three", ""), now, true);
         t.clear();
         assert!(t.list.is_empty());
     }
@@ -554,16 +721,52 @@ mod tests {
     }
 
     #[test]
-    fn the_list_scrolls_within_its_rows() {
+    fn the_list_groups_by_app_and_scrolls_by_group() {
         let now = Instant::now();
         let mut t = Tray::default();
-        for i in 0..6 {
-            t.add(Notice::example("Mail", &i.to_string(), ""), now, true);
+        for (app, title) in [("Mail", "1"), ("Chat", "2"), ("Mail", "3"), ("Files", "4")] {
+            t.add(Notice::example(app, title, ""), now, true);
         }
-        t.scroll_by(5);
+        let g = t.groups();
+        let apps: Vec<_> = g.iter().map(|g| g.app.as_str()).collect();
+        assert_eq!(apps, ["Files", "Mail", "Chat"], "newest app first");
+        assert_eq!(g[1].items, [1, 3]);
+        t.scroll_by(9);
         assert_eq!(t.scroll, 2);
         t.scroll_by(-9);
         assert_eq!(t.scroll, 0);
-        assert_eq!(t.list.len().min(KEEP), 6);
+        t.toggle_group("Mail");
+        assert_eq!(t.open.as_deref(), Some("Mail"));
+        t.toggle_group("Chat");
+        assert_eq!(t.open.as_deref(), Some("Chat"), "one open at a time");
+        assert_eq!(t.unseen, 4);
+        t.dismiss_app("Mail");
+        assert_eq!(t.list.len(), 2);
+        assert_eq!(t.unseen, 2, "its unseen ones go with it");
+        assert_eq!(t.list.len().min(KEEP), 2);
+    }
+
+    #[test]
+    fn a_banner_counts_down_and_can_be_read_or_skipped() {
+        let now = Instant::now();
+        let mut t = Tray::default();
+        t.add(Notice::example("Mail", "One", ""), now, false);
+        t.add(Notice::example("Chat", "Two", ""), now, false);
+        t.add(Notice::example("Chat", "Three", ""), now, false);
+        assert_eq!(t.countdown(now), Some(1.));
+        let half = t.countdown(now + HOLD / 2).unwrap();
+        assert!((half - 0.5).abs() < 0.01, "{half}");
+        // Next: the one after it, the first stays unread on the list.
+        t.skip(now);
+        assert_eq!(t.banner(now, false).unwrap().title, "Two");
+        assert_eq!((t.list.len(), t.unseen), (3, 3));
+        // Read: off the list, and on to the next.
+        let two = t.banner(now, false).unwrap();
+        t.read(&two, now);
+        assert_eq!((t.list.len(), t.unseen), (2, 2));
+        assert_eq!(t.banner(now, false).unwrap().title, "Three");
+        t.skip(now);
+        assert_eq!(t.banner(now, false), None);
+        assert_eq!(t.countdown(now), None);
     }
 }

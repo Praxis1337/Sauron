@@ -120,7 +120,6 @@ impl App {
                         // The same saving as quitting: the new copy starts
                         // from what's on disk.
                         self.flush_before_exit();
-                        sauron::vault::log::remove_exports();
                         return on_window(iced::window::close);
                     }
                     Err(error) => error,

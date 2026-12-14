@@ -32,7 +32,7 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
   - [`phone.rs`](../src/app/update/phone.rs) — Phone passkey pairing, QR/BLE events, password autofill
   - [`logtime.rs`](../src/app/update/logtime.rs) — Active session time state, school Intra calibration reference, and log export
   - [`share/`](../src/app/update/share/) — Cluster Share state, events, peer/transfer commands, and Vault destination link
-  - [`logs.rs`](../src/app/update/logs.rs) — Detailed log unlocking, viewing, clearing, bug reports
+  - [`logs.rs`](../src/app/update/logs.rs) — Audit log, bug reports, removal of the old detailed log
   - [`updates_settings.rs`](../src/app/update/updates_settings.rs) — App updates, `gocryptfs` install/update, presets, toggles, custom port rules, theme/accent
 - **View Layer (`src/app/view/`)** — [`src/app/view/mod.rs`](../src/app/view/mod.rs) coordinates responsive layout and delegates rendering to:
   - [`chrome.rs`](../src/app/view/chrome.rs) — Title bar, macOS-style traffic lights, sidebar, status bar, working bar

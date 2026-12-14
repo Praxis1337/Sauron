@@ -256,79 +256,33 @@ fn quitting_never_waits_for_endless_background_waits() {
 }
 
 #[test]
-fn every_event_reaches_the_detailed_log_even_before_it_opens() {
-    let home = std::env::temp_dir().join(format!("sg-manik-{}", std::process::id()));
+fn a_locked_keyring_moves_the_old_face_profile_once_it_opens() {
+    let home = std::env::temp_dir().join(format!("sg-deferred-{}", std::process::id()));
     std::fs::create_dir(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
-    app.c.auto_alert_modal = false;
-    // Before the keyring answers: kept in memory.
-    app.log(
-        "screenshot",
-        "xwd took a picture of your screen (pid 4, uid 5)",
-    );
-    app.alert("Someone is signed in remotely.".into(), Detector::Sessions);
-    assert_eq!(app.log_queue.len(), 2);
-    // A locked startup, a quiet retry and a cancelled unlock all preserve the queue.
-    let _ = app.update(Msg::ProfileSecured(Ok(false)));
-    for request in [Msg::LogRetry, Msg::LogUnlock, Msg::LogUnlock] {
-        let _ = app.update(Msg::LogOpened(Err(sauron::face::keyring::LOCKED.into())));
-        assert!(!app.log_opening && app.detailed_log.is_none());
-        assert!(app.modal.is_none());
-        assert_eq!(app.log_queue.len(), 2);
-        let _ = app.update(request);
-        assert!(app.log_opening);
+    let feed = app.feed.len();
+    // Locked: said once, then tried again every minute without a word.
+    for _ in 0..2 {
+        let _ = app.update(Msg::ProfileSecured(Err(
+            sauron::face::keyring::LOCKED.into()
+        )));
+        assert!(app.profile_deferred);
+        let _ = app.update(Msg::ProfileRetry);
     }
-    let dir = home.join("log");
-    std::fs::create_dir(&dir).unwrap();
-    let key = [5u8; 32];
-    let writer = sauron::manik::Writer::open(&dir, &key).unwrap();
-    let _ = app.update(Msg::LogOpened(Ok((
-        std::sync::Arc::new(std::sync::Mutex::new(writer)),
-        None,
-    ))));
-    assert!(app.log_queue.is_empty());
+    assert_eq!(app.feed.len(), feed + 1);
+    // Moved (or nothing to move): no more retries.
+    let _ = app.update(Msg::ProfileSecured(Ok(false)));
+    assert!(!app.profile_deferred);
+    // Events go to audit.log alone, alerts included.
     app.log("camera", "cheese is using your camera");
-    // New entries turn the status dot red until the log is viewed.
-    assert!(app.log_unread > 0);
-    let _ = app.update(Msg::LogShown(Ok(sauron::manik::Report::default())));
-    assert_eq!(app.log_unread, 0);
-    app.log("camera", "cheese is using your camera again");
-    // Settings opens it any time; with no encrypted folders it asks to
-    // set them up.
-    let _ = app.update(Msg::ShowLog);
-    assert!(matches!(app.modal, Some(Modal::DetailedLog)));
-    let _ = app.update(Msg::Confirm);
-    assert!(app.modal.is_none() && app.tab == Tab::Vault);
-    // Clearing happens only from the open viewer, after confirming.
-    app.log_report = Some(sauron::manik::Report::default());
-    app.modal = Some(Modal::DetailedLog);
-    let _ = app.update(Msg::ClearLog);
-    assert!(!app.busy, "not without the confirmation");
-    let _ = app.update(Msg::ClearLogAsk);
-    assert!(app.log_confirm_clear);
-    let before = sauron::manik::read(&dir, &key);
-    let kinds: Vec<&str> = before.entries.iter().map(|e| e.kind.as_str()).collect();
-    assert_eq!(
-        kinds,
-        ["detailed_log", "screenshot", "alert", "camera", "camera"]
+    let _ = app.update(Msg::OldLogRemoved(Ok(true)));
+    let audit = std::fs::read_to_string(&app.p.audit_log).unwrap();
+    assert!(
+        audit.contains("camera: cheese is using your camera"),
+        "{audit}"
     );
-    let _ = app.update(Msg::ClearLog);
-    assert!(app.busy);
-    // What the background job does, then its result.
-    app.detailed_log
-        .as_ref()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .clear()
-        .unwrap();
-    let _ = app.update(Msg::LogCleared(Ok(())));
-    assert!(!app.busy && app.modal.is_none() && app.log_unread == 0);
-    let after = sauron::manik::read(&dir, &key);
-    assert!(after.problems.is_empty(), "{:?}", after.problems);
-    let kinds: Vec<&str> = after.entries.iter().map(|e| e.kind.as_str()).collect();
-    assert_eq!(kinds, ["log_cleared"]);
+    assert!(audit.contains("detailed_log_removed"), "{audit}");
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -357,12 +311,6 @@ fn another_accounts_shell_alerts_and_the_log_keeps_the_whole_command() {
     let alert = app.last_alert.clone().unwrap();
     assert!(alert.contains("bocal is active on terminal pts/0"));
     assert!(!alert.contains(&hash), "the alert stays readable");
-    let queued = app
-        .log_queue
-        .iter()
-        .find(|(kind, _, _)| kind == "foreign_activity")
-        .unwrap();
-    assert!(queued.1.contains(&hash), "the log keeps everything");
     let plain = std::fs::read_to_string(&app.p.audit_log).unwrap_or_default();
     assert!(plain.contains("bocal"), "{plain}");
     assert!(
@@ -421,12 +369,12 @@ fn the_browser_setup_walks_through_its_steps() {
 }
 
 #[test]
-fn console_activity_only_reaches_the_detailed_log() {
+fn console_activity_only_reaches_the_audit_log() {
     let home = std::env::temp_dir().join(format!("sg-console-{}", std::process::id()));
     std::fs::create_dir(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
-    let (unseen, feed, unread) = (app.unseen, app.feed.len(), app.log_unread);
+    let (unseen, feed) = (app.unseen, app.feed.len());
     let xorg = sauron::foreign::Activity {
         user: "root".into(),
         uid: 0,
@@ -444,11 +392,11 @@ fn console_activity_only_reaches_the_detailed_log() {
         "no alert, no feed line"
     );
     assert!(app.alert.is_none() && app.modal.is_none());
-    assert_eq!(app.log_unread, unread + 1, "the dot turns red");
-    assert!(app
-        .log_queue
-        .iter()
-        .any(|(kind, text, _)| kind == "foreign_activity" && text.contains("tty=tty7")));
+    let audit = std::fs::read_to_string(&app.p.audit_log).unwrap();
+    assert!(
+        audit.contains("foreign_activity") && audit.contains("tty=tty7"),
+        "{audit}"
+    );
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -1038,10 +986,9 @@ fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords()
         Event::Secret(Ok(Zeroizing::new(secret))),
     ));
     assert!(app.busy, "the decrypted password submitted Unlock");
-    assert!(app
-        .log_queue
-        .iter()
-        .any(|(kind, _, _)| kind == "phone_used"));
+    assert!(std::fs::read_to_string(&app.p.audit_log)
+        .unwrap()
+        .contains("phone_used"));
     app.busy = false;
 
     // After a password change, phone unlock is turned off and its record removed.
@@ -1611,7 +1558,6 @@ fn ignored_connections_log_silently_without_popups_notifications_or_badges() {
         state: "ESTAB",
     };
 
-    let unread_before = app.log_unread;
     let _ = app.update(Msg::Network {
         previous: [false, false],
         peers: Vec::new(),
@@ -1621,13 +1567,12 @@ fn ignored_connections_log_silently_without_popups_notifications_or_badges() {
         vnc_events: Vec::new(),
     });
 
-    // Zero popups, zero alerts, zero review counts, zero unread dot increment!
+    // Zero popups, zero alerts, zero review counts!
     assert_eq!(app.unseen, 0);
     assert_eq!(app.review, [0, 0, 0]);
     assert!(app.alert.is_none());
     assert!(app.modal.is_none());
     assert!(app.pending.is_empty());
-    assert_eq!(app.log_unread, unread_before);
 
     // Both open and close were written to audit.log with full protocol/direction/state info.
     let audit_txt = std::fs::read_to_string(&paths.audit_log).unwrap();

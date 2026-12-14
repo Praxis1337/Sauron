@@ -54,9 +54,12 @@ impl App {
                         self.entry(note.into());
                         self.log("face_profile_secured", note);
                     }
-                    Err(e) if e == keyring::LOCKED && self.detailed_log.is_none() => {
-                        self.profile_deferred = true;
-                        self.entry("Your old face profile is still unencrypted. Sauron will move it when the keyring opens.".into());
+                    Err(e) if e == keyring::LOCKED => {
+                        // Said once; tried again every minute until it opens.
+                        if !std::mem::replace(&mut self.profile_deferred, true) {
+                            self.entry("Your old face profile is still unencrypted. Sauron will move it when the keyring opens.".into());
+                        }
+                        return Task::none();
                     }
                     Err(e) => {
                         let note = format!("Your face profile is still in its old unencrypted file: {e} Sauron tries again next time it starts.");
@@ -64,13 +67,15 @@ impl App {
                         self.log("face_profile_secured", &note);
                     }
                 }
-                // One keyring job at a time: the detailed log's key next. Only
-                // the start-up wait is lifted here; an open already running
-                // (an unlock you asked for) is left alone.
-                if std::mem::take(&mut self.log_waits_for_profile) {
-                    self.log_opening = false;
+                self.profile_deferred = false;
+                // One keyring job at a time: what the old detailed log left
+                // next, once this is settled.
+                return self.remove_old_log();
+            }
+            Msg::ProfileRetry => {
+                if self.profile_deferred {
+                    return self.secure_profile();
                 }
-                return self.open_log(keyring::Access::Background);
             }
             Msg::ModelsReady(result) => {
                 self.busy = false;

@@ -54,10 +54,9 @@ use subscriptions::running_browsers;
 pub(crate) use types::{AreaStats, FeedItem};
 use types::{
     Backdrop, Banner, El, FaceCheck, Guide, LogTimeStep, Modal, PhoneRun, PhoneStep, Setup,
+    VaultState,
 };
-pub use types::{
-    BrowserInfo, LogWriter, Msg, PhoneFill, Switch, TimelineView, UnlockHow, VaultPick,
-};
+pub use types::{BrowserInfo, Msg, PhoneFill, Switch, TimelineView, UnlockHow, VaultPick};
 pub(crate) use view::Detector;
 use zeroize::Zeroizing;
 
@@ -81,35 +80,13 @@ pub struct App {
     recent_logins: Vec<(String, Instant)>,
     /// This account's user name, as login records show it.
     user_name: String,
-    /// The detailed log, once its key is out of the keyring.
-    detailed_log: Option<LogWriter>,
-    /// Entries waiting for the detailed log to open (at most 1000), with
-    /// when they happened.
-    log_queue: Vec<(String, String, chrono::DateTime<chrono::Local>)>,
-    /// When this run started, for the detailed log's first line.
-    started: chrono::DateTime<chrono::Local>,
-    /// Entries that didn't fit in the queue: how many, first and last time.
-    log_dropped: Option<(
-        u64,
-        chrono::DateTime<chrono::Local>,
-        chrono::DateTime<chrono::Local>,
-    )>,
-    /// Opening the detailed log is under way.
-    log_opening: bool,
-    /// Resume a legacy profile migration after the login keyring opens.
+    /// The old face profile waits for the login keyring to open: tried
+    /// again every minute.
     profile_deferred: bool,
-    /// At start the detailed log waits for the face-profile check (one
-    /// keyring job at a time); this marks that wait, and only it.
-    log_waits_for_profile: bool,
-    /// What Settings says about the detailed log.
-    log_status: String,
-    /// The detailed log, read back for the viewer.
-    log_report: Option<sauron::manik::Report>,
-    /// Entries written since the detailed log was last viewed: the status
-    /// dot turns red while there are any.
-    log_unread: usize,
-    /// The viewer is asking whether to clear the log.
-    log_confirm_clear: bool,
+    /// Readings of the vault's state made so far, and whether one is under
+    /// way in the background.
+    vault_reads: u64,
+    vault_reading: bool,
     sharers: BTreeSet<Sharer>,
     process_generation: u64,
     processes_unavailable: bool,
@@ -428,18 +405,9 @@ impl App {
             sessions_unavailable: false,
             recent_logins: Vec::new(),
             user_name: sauron::logins::own_user(),
-            detailed_log: None,
-            log_queue: Vec::new(),
-            started: chrono::Local::now(),
-            log_dropped: None,
-            // The first attempt follows the legacy profile check.
-            log_opening: true,
             profile_deferred: false,
-            log_waits_for_profile: true,
-            log_status: "Opening…".into(),
-            log_report: None,
-            log_unread: 0,
-            log_confirm_clear: false,
+            vault_reads: 0,
+            vault_reading: false,
             sharers: BTreeSet::new(),
             process_generation: 0,
             processes_unavailable: false,
@@ -601,8 +569,6 @@ impl App {
             app.guide_picked = ["firefox", "chrome"].into_iter().collect();
             app.modal = Some(Modal::BrowserSetup(step));
         }
-        // Plain-text copies of the detailed log left by a crash.
-        sauron::vault::log::remove_exports();
         let browsers = app.refresh_browsers();
         (
             app,

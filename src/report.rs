@@ -3,7 +3,7 @@
 //! the system and desktop, which detectors work, the settings, and app-level
 //! diagnostics (excluding routine monitoring audits, which live in `audit.log`).
 //! Stored directly inside Sauron's data folder (`bug-report.txt`), never
-//! passwords, face data, keyring secrets or the detailed log.
+//! passwords, face data, keyring secrets or other files in the data folder.
 use crate::config::AppPaths;
 use std::{
     fs::{self, DirBuilder, OpenOptions},
@@ -586,7 +586,7 @@ mod tests {
 [2026-12-01T11:41:00Z] foreign_activity: process on a terminal; user=root pid=1 tty=tty7\n\
 [2026-12-01T11:42:00Z] remote_connection: SSH INBOUND (TCP) local=10.0.0.1:22\n";
         fs::write(&p.audit_log, audit).unwrap();
-        fs::write(p.data_dir.join(crate::manik::FILE), "E 0 secret\n").unwrap();
+        fs::write(p.data_dir.join("index.dat"), "E 0 secret\n").unwrap();
 
         let report_path = save(&p, &["Screenshots: watching".into()]).unwrap();
         assert_eq!(report_path, p.data_dir.join(FILE));
@@ -609,7 +609,10 @@ mod tests {
             !text.contains("remote_connection:"),
             "monitoring audits stay in audit.log"
         );
-        assert!(!text.contains("secret"), "the detailed log stays out");
+        assert!(
+            !text.contains("secret"),
+            "other files in the data folder stay out"
+        );
 
         assert!(text.contains("== Program\nProgram file: "));
         assert!(text.contains("== This Sauron\nRunning for: "));

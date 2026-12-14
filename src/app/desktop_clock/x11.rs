@@ -590,25 +590,6 @@ impl GnomeClock {
     }
 }
 
-fn panel_at(w: i32, h: i32, x: i32, y: i32, ph: i32) -> (i32, i32) {
-    let left = (x + PILL_W / 2 - PANEL.0 / 2).clamp(10, w - PANEL.0 - 10);
-    let below = y + ph + 10;
-    let top = if below + PANEL.1 < h - 8 {
-        below
-    } else if y > PANEL.1 + 16 {
-        y - PANEL.1 - 8
-    } else {
-        // A pill around mid-screen can fit beside the panel on a short monitor.
-        if x > PANEL.0 + 18 {
-            return (x - PANEL.0 - 8, (y - 120).clamp(6, h - PANEL.1 - 6));
-        }
-        if x + PILL_W + PANEL.0 + 18 < w {
-            return (x + PILL_W + 8, (y - 120).clamp(6, h - PANEL.1 - 6));
-        }
-        below.min(h - PANEL.1 - 8)
-    };
-    (left, top)
-}
 /// The screen at `(x, y)`, `w × h` without the windows in `skip`, frosted.
 fn glass(
     behind: &mut Option<super::behind::Behind>,
@@ -621,6 +602,102 @@ fn glass(
         .as_mut()?
         .frost(&d.c, d.root, skip, area, d.y + d.top, (d.x, d.y))
 }
+
+/// Letters and digits only, lowercase: "Google-Chrome" and "google chrome"
+/// read the same.
+fn plain_name(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The window of the app a notification came from: one of the sending
+/// process's (or its parents', nearest first), else one whose class names
+/// its desktop entry or the app, else one whose title names the app. The
+/// most recent first.
+fn app_window(d: &Desktop, n: &super::notify::Notice) -> Option<Window> {
+    let atom = |name: &[u8]| -> Option<Atom> {
+        Some(d.c.intern_atom(false, name).ok()?.reply().ok()?.atom)
+    };
+    let (list, title, utf8, pid) = (
+        atom(b"_NET_CLIENT_LIST")?,
+        atom(b"_NET_WM_NAME")?,
+        atom(b"UTF8_STRING")?,
+        atom(b"_NET_WM_PID")?,
+    );
+    let windows: Vec<Window> =
+        d.c.get_property(false, d.root, list, AtomEnum::WINDOW, 0, 4096)
+            .ok()?
+            .reply()
+            .ok()?
+            .value32()?
+            .collect();
+    let newest = || windows.iter().rev().copied();
+    if !n.pids.is_empty() {
+        let owners: Vec<(Window, u32)> = newest()
+            .filter_map(|w| {
+                let r =
+                    d.c.get_property(false, w, pid, AtomEnum::CARDINAL, 0, 1)
+                        .ok()?
+                        .reply()
+                        .ok()?;
+                let owner = r.value32()?.next()?;
+                Some((w, owner))
+            })
+            .collect();
+        for p in &n.pids {
+            if let Some((w, _)) = owners.iter().find(|(_, o)| o == p) {
+                return Some(*w);
+            }
+        }
+    }
+    let text = |w: Window, prop: Atom, kind: Atom| -> String {
+        d.c.get_property(false, w, prop, kind, 0, 256)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| String::from_utf8_lossy(&r.value).into_owned())
+            .unwrap_or_default()
+    };
+    let class = |w: Window| text(w, AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into());
+    // A desktop entry is usually the class itself ("org.gnome.Nautilus").
+    if let Some(entry) = n.entry.as_deref().map(plain_name).filter(|e| e.len() >= 3) {
+        if let Some(w) = newest().find(|&w| class(w).split('\0').any(|c| plain_name(c) == entry)) {
+            return Some(w);
+        }
+    }
+    let want = plain_name(&n.app);
+    if want.len() < 2 {
+        return None;
+    }
+    let names = |part: &str| {
+        let part = plain_name(part);
+        part == want || part.len() >= 3 && (part.contains(&want) || want.contains(&part))
+    };
+    newest()
+        .find(|&w| class(w).split('\0').any(names))
+        .or_else(|| {
+            newest().find(|&w| want.len() >= 3 && plain_name(&text(w, title, utf8)).contains(&want))
+        })
+}
+
+/// Ask the window manager to bring `w` up, as a pager would, at `time`
+/// (the click's: GNOME refuses a raise it takes for focus stealing).
+fn bring_up(d: &Desktop, w: Window, time: u32) -> Result<()> {
+    let ask = ClientMessageEvent::new(32, w, d.active, [2u32, time, 0, 0, 0]);
+    d.c.send_event(
+        false,
+        d.root,
+        EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+        ask,
+    )?;
+    Ok(())
+}
+
+/// How long a group takes to slide off the list, and the beat between
+/// groups when they all go.
+const LEAVE: Duration = Duration::from_millis(320);
+const CASCADE: Duration = Duration::from_millis(60);
 
 fn edge(d: &Desktop, s: &mut Surface, index: usize, time: f32, motion: bool) -> Result<()> {
     let mut pix = tiny_skia::Pixmap::new(s.w as u32, s.h as u32).unwrap();
@@ -699,7 +776,6 @@ fn serve(
     send: &mut impl FnMut(Output) -> bool,
 ) -> Result<bool> {
     let mut pill = Surface::new(&d, "Sauron desktop clock", PILL_W, 38, true)?;
-    let mut panel = Surface::new(&d, "Sauron Log time", PANEL.0, PANEL.1, true)?;
     // The island grown into an alert: drawn over the capsule, as the same
     // shape.
     let (ew, eh) = (super::island::GROWN_W, super::island::GROWN_H);
@@ -711,16 +787,31 @@ fn serve(
     let mut media_version = 0;
     let mut last_playing: Option<std::sync::Arc<super::media::Playing>> = None;
     let mut bubble_x: Option<(i32, i32)> = None;
-    // The notifications' bubble, where it takes clicks; what the pointer is
-    // over on their list; the banner last shown (it fades out after it's
-    // gone), and the bubble's last count (it tucks away showing it).
-    let mut badge_x: Option<(i32, i32)> = None;
+    // Every player, for the media page's chips; the track shown, and a new
+    // one sliding in (since when, from which side), the side the next one
+    // comes from (the button pressed).
+    let mut players = media.players();
+    let mut last_track: Option<(String, String)> = None;
+    let mut swap: Option<(Instant, f32)> = None;
+    let mut swap_dir = 1.;
+    // The marks by the clock, where they take clicks; what the pointer is
+    // over on the cards (a tab, the list, the media page) and on an opened
+    // banner; the banner last shown (it fades out after it's gone), the
+    // one opened under the pointer, and the pointer was over it.
+    let mut marks_x: Option<(i32, i32)> = None;
+    let mut tab_hover: Option<Mode> = None;
     let mut note_hover: Option<paint::NoteHit> = None;
+    let mut media_hover: Option<paint::MediaHit> = None;
+    let mut banner_hover: Option<paint::BannerHit> = None;
     let mut last_banner: Option<std::sync::Arc<super::notify::Notice>> = None;
-    let mut last_badge = paint::Badge {
-        count: 0,
-        unseen: false,
-    };
+    let mut expanded: Option<std::sync::Arc<super::notify::Notice>> = None;
+    let mut over_banner = false;
+    // The opened banner's app's window, looked up once per banner.
+    let mut app_win: Option<(std::sync::Arc<super::notify::Notice>, Option<Window>)> = None;
+    // Groups sliding off the list: which app, since when.
+    let mut leaving: Vec<(String, Instant)> = Vec::new();
+    // Whether the cards have the Media tab (something is shown playing).
+    let mut tabs_media = false;
     let mut tray_version = tray.version;
     // The calendar card: the month shown and the day picked.
     let mut cal = paint::Calendar::today(chrono::Local::now().date_naive());
@@ -744,7 +835,7 @@ fn serve(
     let mut glass_dirty = false;
     let mut next_glass = Instant::now();
     let mut grown_input: Option<(i32, i32, i32, i32, i32)> = None;
-    // Where the capsule is on screen: the panel grows out of it.
+    // Where the capsule is on screen.
     let mut capsule_rect = (0, 0, 0, 0);
     // The desktop's clock, as GNOME shows it, looked up now and then.
     let mut gnome_clock = GnomeClock::read();
@@ -756,7 +847,6 @@ fn serve(
         h: 0.,
         r: 0.,
     };
-    let mut panel_frost: Option<tiny_skia::Pixmap> = None;
     let mut input_at: Option<Vec<Rounded>> = None;
     let mut next_wave = Instant::now();
     let mut notice = Surface::new(&d, "Sauron idle reminder", 328, 80, false)?;
@@ -765,32 +855,13 @@ fn serve(
         let (w, h) = if i % 2 == 0 { (d.w, 4) } else { (4, d.h - 8) };
         edges.push(Surface::new(&d, "Sauron warning edge", w, h, false)?)
     }
-    // KWin and compatible compositors implement this hint. The local blur
-    // transition also works on GNOME without any shell extension.
-    let blur =
-        d.c.intern_atom(false, b"_KDE_NET_WM_BLUR_BEHIND_REGION")?
-            .reply()?
-            .atom;
-    d.c.change_property32(
-        PropMode::REPLACE,
-        panel.id,
-        blur,
-        AtomEnum::CARDINAL,
-        &[5, 5, (PANEL.0 - 10) as u32, (PANEL.1 - 10) as u32],
-    )?;
-    let mut reveal = super::motion::Reveal::default();
-    let mut m = Clock::new(Instant::now());
+    let mut m = Clock::new();
     m.can_dock = d.gap().is_some();
     let mut pos = d.position(m.frame.prefs.position);
     let mut drag: Option<Drag> = None;
-    let mut pressed = None;
     let mut dirty = true;
     let mut was_animating = false;
     let mut next_tick = Instant::now();
-    // Whether a button was already down outside the clock at the last look,
-    // so one held click closes the panel once.
-    let mut down_outside = false;
-    let mut last_focus = None;
     let mut fullscreen = false;
     let mut last_value = None;
     let mut next_idle = Instant::now();
@@ -811,7 +882,6 @@ fn serve(
         if updates.has_changed().unwrap_or(false) {
             let frame = updates.borrow_and_update().clone();
             if frame.sample.is_none() {
-                pressed = None;
                 drag = None;
             }
             if frame.prefs.position != m.frame.prefs.position
@@ -832,8 +902,6 @@ fn serve(
         if updates.has_changed().is_err() {
             return Ok(false);
         }
-        let panel_id = panel.id;
-        let is_panel = |w: Window| w == panel_id;
         while let Some(event) = match pending.take() {
             Some(event) => Some(event),
             None => d.c.poll_for_event()?,
@@ -850,7 +918,6 @@ fn serve(
             {
                 continue;
             }
-            let mut activate = None;
             match event {
                 // A window that went away under us (the shell rebuilt its
                 // overlay, a monitor changed): set the clock up again
@@ -873,28 +940,8 @@ fn serve(
                 Event::DamageNotify(_) => glass_dirty = true,
                 Event::PropertyNotify(e) if e.atom == d.area => return Ok(true),
                 Event::PropertyNotify(e) if e.atom == d.active => next_tick = now,
-                Event::FocusOut(e) if e.event == panel.id && e.mode == NotifyMode::NORMAL => {
-                    last_focus = None;
-                    m.switch(false, m.page, now);
-                    dirty = true
-                }
-                Event::KeyPress(e) if e.event == panel.id && m.show => {
-                    let sym =
-                        d.c.get_keyboard_mapping(e.detail, 1)?
-                            .reply()?
-                            .keysyms
-                            .first()
-                            .copied();
-                    match sym {
-                        Some(0xff1b) => activate = Some(Action::Close),
-                        Some(0xff09) => m.cycle_focus(e.state.contains(KeyButMask::SHIFT)),
-                        Some(0xff0d | 0xff8d | 0x20) => activate = m.hover,
-                        _ => {}
-                    }
-                    dirty = true
-                }
                 Event::Expose(e) => {
-                    for s in [&pill, &panel, &grown, &notice].into_iter().chain(&edges) {
+                    for s in [&pill, &grown, &notice].into_iter().chain(&edges) {
                         if e.window == s.id && s.visible && e.count == 0 {
                             s.present(&d)?
                         }
@@ -903,11 +950,6 @@ fn serve(
                 Event::ButtonPress(e) => {
                     alert_end = None;
                     if e.event == pill.id || Some(e.event) == pill.dock_input {
-                        // Right-click: the full panel.
-                        if e.detail == 3 {
-                            open = None;
-                            m.switch(true, Page::Overview, now)
-                        }
                         if e.detail == 1 {
                             drag = Some(Drag {
                                 start: (e.root_x as i32, e.root_y as i32),
@@ -916,46 +958,154 @@ fn serve(
                             })
                         }
                     } else if e.event == grown.id {
-                        // The grown island is the island. On the media card a
-                        // click works its buttons; on the week's card it opens
-                        // the full panel; on an alert it opens the card.
-                        if island.mode == Mode::Notices && matches!(e.detail, 4 | 5) {
+                        // The grown island is the island. On a card a click
+                        // works its tabs and buttons; on a banner, or a
+                        // notification in the list, it brings up the app it
+                        // came from (the list, when its window can't be
+                        // found).
+                        let (ex, ey) = (f32::from(e.event_x), f32::from(e.event_y));
+                        let tab = (e.detail == 1 && island.mode.is_card())
+                            .then(|| {
+                                paint::tab_hit(
+                                    capsule_shape,
+                                    island.mode,
+                                    tray.list.len(),
+                                    tabs_media,
+                                    ex,
+                                    ey,
+                                )
+                            })
+                            .flatten();
+                        let motion = m.frame.prefs.motion;
+                        if let Some(t) = tab {
+                            open = Some(t);
+                        } else if island.mode == Mode::Notices && matches!(e.detail, 4 | 5) {
                             // The wheel scrolls the notifications.
                             tray.scroll_by(if e.detail == 4 { -1 } else { 1 });
                         } else if e.detail == 1 && island.mode == Mode::Notice {
-                            // A banner opens the list.
-                            open = Some(Mode::Notices);
+                            match last_banner.clone() {
+                                Some(n) => {
+                                    if let Some(w) = app_window(&d, &n) {
+                                        bring_up(&d, w, e.time)?;
+                                        tray.read(&n, now);
+                                    } else {
+                                        open = Some(Mode::Notices);
+                                    }
+                                }
+                                None => open = Some(Mode::Notices),
+                            }
+                        } else if e.detail == 1 && island.mode == Mode::NoticeFull {
+                            if let Some(n) = last_banner.clone() {
+                                let window = app_win
+                                    .as_ref()
+                                    .filter(|(b, _)| std::sync::Arc::ptr_eq(b, &n))
+                                    .and_then(|(_, w)| *w);
+                                use paint::BannerHit;
+                                match paint::banner_hit(
+                                    fonts,
+                                    capsule_shape,
+                                    &n,
+                                    tray.waiting(),
+                                    window.is_some(),
+                                    ex,
+                                    ey,
+                                ) {
+                                    Some(BannerHit::Read) => tray.read(&n, now),
+                                    Some(BannerHit::Next) => tray.skip(now),
+                                    Some(BannerHit::Open | BannerHit::Banner) => {
+                                        if let Some(w) = window {
+                                            bring_up(&d, w, e.time)?;
+                                            tray.read(&n, now);
+                                        } else {
+                                            open = Some(Mode::Notices);
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
                         } else if e.detail == 1 && island.mode == Mode::Notices {
+                            let groups = tray.groups();
+                            let going = |app: &str, l: &[(String, Instant)]| {
+                                l.iter().any(|(a, _)| a == app)
+                            };
                             match paint::notes_hit(
                                 capsule_shape,
-                                tray.list.len(),
+                                &groups,
+                                tray.open.as_deref(),
                                 tray.scroll,
-                                f32::from(e.event_x),
-                                f32::from(e.event_y),
+                                ex,
+                                ey,
                             ) {
+                                Some(paint::NoteHit::Clear) if motion => {
+                                    // They all go, one after another.
+                                    for (i, g) in groups.iter().skip(tray.scroll).enumerate() {
+                                        if !going(&g.app, &leaving) {
+                                            leaving.push((g.app.clone(), now + CASCADE * i as u32));
+                                        }
+                                    }
+                                }
                                 Some(paint::NoteHit::Clear) => tray.clear(),
                                 Some(paint::NoteHit::Dnd) => tray.toggle_dnd(),
-                                Some(paint::NoteHit::Dismiss(i)) => tray.dismiss(i),
-                                _ => {}
+                                Some(paint::NoteHit::Dismiss(i)) => {
+                                    if let Some(g) = groups.get(i) {
+                                        if !motion {
+                                            tray.dismiss_app(&g.app);
+                                        } else if !going(&g.app, &leaving) {
+                                            leaving.push((g.app.clone(), now));
+                                        }
+                                    }
+                                }
+                                Some(paint::NoteHit::Group(i)) => {
+                                    if let Some(g) = groups.get(i) {
+                                        tray.toggle_group(&g.app);
+                                    }
+                                }
+                                Some(paint::NoteHit::Item(i, j)) => {
+                                    let n = groups
+                                        .get(i)
+                                        .and_then(|g| g.items.get(j))
+                                        .and_then(|&k| tray.list.get(k))
+                                        .cloned();
+                                    match n.as_ref().and_then(|n| Some((n, app_window(&d, n)?))) {
+                                        // Off to the app: it's read, and the
+                                        // card folds.
+                                        Some((n, w)) => {
+                                            bring_up(&d, w, e.time)?;
+                                            tray.read(n, now);
+                                            open = None;
+                                        }
+                                        // No window: the group opens instead.
+                                        None => {
+                                            if let Some(g) = groups.get(i) {
+                                                tray.toggle_group(&g.app);
+                                            }
+                                        }
+                                    }
+                                }
+                                None => {}
                             }
                         } else if e.detail == 1 && island.mode == Mode::Media {
-                            let hit = paint::media_hit(
-                                capsule_shape,
-                                f32::from(e.event_x),
-                                f32::from(e.event_y),
-                            );
+                            let hit = paint::media_hit(fonts, capsule_shape, &players, ex, ey);
                             use super::media::Command;
                             use paint::MediaHit;
                             let command = match (hit, &last_playing) {
                                 (Some(MediaHit::Toggle), _) => Some(Command::Toggle),
                                 (Some(MediaHit::Previous), Some(p)) if p.can_prev => {
+                                    swap_dir = -1.;
                                     Some(Command::Previous)
                                 }
                                 (Some(MediaHit::Next), Some(p)) if p.can_next => {
+                                    swap_dir = 1.;
                                     Some(Command::Next)
                                 }
                                 (Some(MediaHit::Seek(f)), Some(p)) if p.can_seek => {
                                     p.length.map(|l| Command::Seek(l.mul_f32(f)))
+                                }
+                                (Some(MediaHit::Player(i)), _) => {
+                                    players.get(i).map(|p| Command::Pick(p.name.clone()))
+                                }
+                                (Some(MediaHit::Volume(v)), Some(p)) if p.volume.is_some() => {
+                                    Some(Command::Volume(f64::from(v)))
                                 }
                                 _ => None,
                             };
@@ -967,26 +1117,15 @@ fn serve(
                             // up to today is picked.
                             let today = chrono::Local::now().date_naive();
                             let start = m.frame.sample.map_or(0, |s| s.week.slots[0].weekday);
-                            match paint::cal_hit(
-                                capsule_shape,
-                                cal,
-                                start,
-                                f32::from(e.event_x),
-                                f32::from(e.event_y),
-                            ) {
+                            match paint::cal_hit(capsule_shape, cal, start, ex, ey) {
                                 Some(paint::CalHit::Previous) => cal = cal.turn(-1, today),
                                 Some(paint::CalHit::Next) => cal = cal.turn(1, today),
                                 Some(paint::CalHit::Day(day)) if day <= today => cal.pick = day,
                                 _ => {}
                             }
-                        } else if e.detail == 3 {
-                            open = None;
-                            m.switch(true, Page::Overview, now)
-                        } else if e.detail == 1 && !m.show {
+                        } else if e.detail == 1 {
                             open = Some(Mode::Card);
                         }
-                    } else if is_panel(e.event) && e.detail == 1 {
-                        pressed = m.hit(e.event_x as i32, e.event_y as i32)
                     }
                     dirty = true;
                 }
@@ -994,17 +1133,7 @@ fn serve(
                     if let Some(g) = &mut drag {
                         g.update(e.root_x, e.root_y, &m, &mut pos);
                         dirty = true;
-                    } else if is_panel(e.event) {
-                        let action = m.hit(e.event_x as i32, e.event_y as i32);
-                        if m.hover != action {
-                            m.hover = action;
-                            dirty = true
-                        }
                     }
-                }
-                Event::LeaveNotify(e) if is_panel(e.event) => {
-                    m.hover = None;
-                    dirty = true
                 }
                 Event::ButtonRelease(e) if e.detail == 1 => {
                     if let Some(mut g) = drag.take() {
@@ -1014,22 +1143,19 @@ fn serve(
                             // A click grows the island into its card (or the
                             // bubble into what's playing). Clicking it again
                             // keeps the card open: a click away folds it back.
-                            // With the panel open, it closes it.
-                            if m.show {
-                                m.pill_click(now)
+                            // The dot by the clock opens the notifications,
+                            // the bubble what's playing, the rest the calendar.
+                            let x = i32::from(e.event_x);
+                            let on_bubble = bubble_x.is_some_and(|(a, b)| (a..b).contains(&x));
+                            let on_marks = marks_x.is_some_and(|(a, b)| (a..b).contains(&x));
+                            let want = if on_marks {
+                                Mode::Notices
+                            } else if on_bubble {
+                                Mode::Media
                             } else {
-                                let x = i32::from(e.event_x);
-                                let on_bubble = bubble_x.is_some_and(|(a, b)| (a..b).contains(&x));
-                                let on_badge = badge_x.is_some_and(|(a, b)| (a..b).contains(&x));
-                                let want = if on_badge {
-                                    Mode::Notices
-                                } else if on_bubble {
-                                    Mode::Media
-                                } else {
-                                    Mode::Card
-                                };
-                                open = Some(want);
-                            }
+                                Mode::Card
+                            };
+                            open = Some(want);
                         } else if !m.frame.prefs.pinned {
                             let (x, y, height) = d.place(pos, m.frame.prefs.docked && m.can_dock);
                             let (rx, ry) = d.relative(x, y);
@@ -1040,20 +1166,10 @@ fn serve(
                             };
                             send(Output::Change(Change::Position(rx, ry)));
                         }
-                    } else if is_panel(e.event) {
-                        let action = m.hit(e.event_x as i32, e.event_y as i32);
-                        if action == pressed.take() {
-                            activate = action;
-                        }
                     }
                     dirty = true;
                 }
                 _ => {}
-            }
-            if let Some(output) = activate.and_then(|a| m.activate(a, now)) {
-                if !send(output) {
-                    return Ok(false);
-                }
             }
         }
         let now = Instant::now();
@@ -1078,10 +1194,8 @@ fn serve(
         });
         if data.is_none() {
             drag = None;
-            pressed = None;
             alert_end = None;
             last_real = None;
-            m.switch(false, m.page, now);
             dirty |= m.set_warning(now, None);
             last_value = None;
         }
@@ -1098,39 +1212,6 @@ fn serve(
             .map(|end| (end - now).as_secs() + 1);
         m.testing = test.is_some();
         dirty |= m.set_warning(now, test.or(last_real));
-        if !m.show && panel.visible {
-            if let Some(old) = last_focus.take() {
-                if d.c.get_input_focus()?.reply()?.focus == panel.id {
-                    let _ =
-                        d.c.set_input_focus(InputFocus::POINTER_ROOT, old, x11rb::CURRENT_TIME)?
-                            .check();
-                }
-            }
-            reveal = super::motion::Reveal::default();
-            panel_frost = None;
-            panel.hide(&d)?;
-        }
-        // A click anywhere else closes the panel. The desktop and some
-        // windows take no focus when clicked, so losing focus isn't enough:
-        // look at the pointer while the panel is open.
-        if m.show && panel.visible && m.frame.prefs.click_away {
-            let p = d.c.query_pointer(d.root)?.reply()?;
-            let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
-            let (x, y) = (i32::from(p.root_x) - d.x, i32::from(p.root_y) - d.y);
-            let over = |s: &Surface| {
-                (s.at.0..s.at.0 + s.w).contains(&x) && (s.at.1..s.at.1 + s.h).contains(&y)
-            };
-            let (cx, cy, cw, ch) = capsule_rect;
-            let on_capsule = (cx..cx + cw).contains(&x) && (cy..cy + ch).contains(&y);
-            let down = u16::from(p.mask) & u16::from(buttons) != 0 && !over(&panel) && !on_capsule;
-            if down && !down_outside {
-                m.switch(false, m.page, now);
-                dirty = true;
-            }
-            down_outside = down;
-        } else {
-            down_outside = false;
-        }
         let motion = m.frame.prefs.motion;
         // While a card is open, follow the pointer.
         if open.is_some() && grown.visible {
@@ -1142,17 +1223,31 @@ fn serve(
                 (x - 6..x + w + 6).contains(&px) && (y - 6..y + h + 6).contains(&py)
             };
             let over = inside(grown_rect) || inside(capsule_rect);
-            // The calendar's month arrows light up under the pointer.
+            let (gx, gy) = grown.at;
+            let (ex, ey) = ((px - gx) as f32, (py - gy) as f32);
+            // The tab under the pointer lights up.
+            let tab = island
+                .mode
+                .is_card()
+                .then(|| {
+                    paint::tab_hit(
+                        capsule_shape,
+                        island.mode,
+                        tray.list.len(),
+                        tabs_media,
+                        ex,
+                        ey,
+                    )
+                })
+                .flatten();
+            if tab != tab_hover {
+                tab_hover = tab;
+                dirty = true;
+            }
+            // So do the calendar's month arrows.
             if island.mode == Mode::Card {
                 let start = m.frame.sample.map_or(0, |s| s.week.slots[0].weekday);
-                let (gx, gy) = grown.at;
-                let hover = match paint::cal_hit(
-                    capsule_shape,
-                    cal,
-                    start,
-                    (px - gx) as f32,
-                    (py - gy) as f32,
-                ) {
+                let hover = match paint::cal_hit(capsule_shape, cal, start, ex, ey) {
                     Some(paint::CalHit::Previous) => -1,
                     Some(paint::CalHit::Next) => 1,
                     _ => 0,
@@ -1162,18 +1257,26 @@ fn serve(
                     dirty = true;
                 }
             }
-            // The row (and its ×) or button under the pointer on the list.
+            // The group (and its ×) or button under the pointer on the list.
             if island.mode == Mode::Notices {
-                let (gx, gy) = grown.at;
                 let hover = paint::notes_hit(
                     capsule_shape,
-                    tray.list.len(),
+                    &tray.groups(),
+                    tray.open.as_deref(),
                     tray.scroll,
-                    (px - gx) as f32,
-                    (py - gy) as f32,
+                    ex,
+                    ey,
                 );
                 if hover != note_hover {
                     note_hover = hover;
+                    dirty = true;
+                }
+            }
+            // The seek bar shows its knob, a button or chip lights up.
+            if island.mode == Mode::Media {
+                let hover = paint::media_hit(fonts, capsule_shape, &players, ex, ey);
+                if hover != media_hover {
+                    media_hover = hover;
                     dirty = true;
                 }
             }
@@ -1194,9 +1297,39 @@ fn serve(
             dirty = true;
         }
         island.set_bubble(playing.is_some(), now);
-        if playing.is_none() && open == Some(Mode::Media) {
-            open = None;
+        let now_players = media.players();
+        if !std::sync::Arc::ptr_eq(&now_players, &players) {
+            players = now_players;
+            dirty = true;
         }
+        // Nothing left to play: back to the calendar.
+        if playing.is_none() && open == Some(Mode::Media) {
+            open = Some(Mode::Card);
+        }
+        // A new track slides in from the side of the button pressed.
+        if let Some(p) = &playing {
+            let track = (p.player.clone(), p.title.clone());
+            if last_track.as_ref() != Some(&track) {
+                if last_track.is_some() && motion {
+                    swap = Some((now, swap_dir));
+                }
+                last_track = Some(track);
+                swap_dir = 1.;
+            }
+        }
+        if swap
+            .is_some_and(|(at, _)| now.saturating_duration_since(at) > Duration::from_millis(450))
+        {
+            swap = None;
+        }
+        // Groups that have slid off the list go from it.
+        leaving.retain(|(app, at)| {
+            let gone = now.saturating_duration_since(*at) >= LEAVE;
+            if gone {
+                tray.dismiss_app(app);
+            }
+            !gone
+        });
         if let Some(p) = &playing {
             last_playing = Some(p.clone());
         } else if island.bubble(now, motion) <= 0. && !island.grown(now, motion) {
@@ -1204,16 +1337,51 @@ fn serve(
         }
         // New notifications: a banner when the island can show one, else
         // only the count. The pointer over a banner keeps it.
-        let quiet = data.is_none() || m.show || open.is_some();
+        let quiet = data.is_none() || open.is_some();
         for n in notices.take() {
             tray.add(n, now, quiet);
         }
-        let held = island.mode == Mode::Notice && grown.visible && {
+        // The pointer coming onto a banner opens it; it stays open while the
+        // banner lasts.
+        let pointer = if island.mode.is_banner() && grown.visible {
             let p = d.c.query_pointer(d.root)?.reply()?;
-            let (px, py) = (i32::from(p.root_x) - d.x, i32::from(p.root_y) - d.y);
+            Some((i32::from(p.root_x) - d.x, i32::from(p.root_y) - d.y))
+        } else {
+            None
+        };
+        let held = pointer.is_some_and(|(px, py)| {
             let (x, y, w, h) = grown_rect;
             (x..x + w).contains(&px) && (y..y + h).contains(&py)
+        });
+        if held && !over_banner && island.mode == Mode::Notice {
+            expanded.clone_from(&last_banner);
+            app_win = last_banner.clone().map(|n| (n.clone(), app_window(&d, &n)));
+            dirty = true;
+        }
+        over_banner = held;
+        let hover = match (pointer, &last_banner) {
+            (Some((px, py)), Some(n)) if held && island.mode == Mode::NoticeFull => {
+                let (gx, gy) = grown.at;
+                let can_open = app_win
+                    .as_ref()
+                    .is_some_and(|(b, w)| std::sync::Arc::ptr_eq(b, n) && w.is_some());
+                paint::banner_hit(
+                    fonts,
+                    capsule_shape,
+                    n,
+                    tray.waiting(),
+                    can_open,
+                    (px - gx) as f32,
+                    (py - gy) as f32,
+                )
+                .filter(|h| *h != paint::BannerHit::Banner)
+            }
+            _ => None,
         };
+        if hover != banner_hover {
+            banner_hover = hover;
+            dirty = true;
+        }
         let banner = if quiet { None } else { tray.banner(now, held) };
         let new_banner = match (&banner, &last_banner) {
             (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b),
@@ -1222,12 +1390,23 @@ fn serve(
         if banner.is_some() {
             last_banner.clone_from(&banner);
         }
-        island.set_badge(!tray.list.is_empty(), now);
+        // The list on screen sees everything on it.
+        if island.mode == Mode::Notices {
+            tray.mark_seen();
+        }
+        // The dot by the clock while some wait unseen, once the banners are
+        // done; it pops in.
+        let marks = paint::Marks {
+            dot: tray.unseen > 0 && banner.is_none(),
+            moon: tray.dnd,
+        };
+        island.set_dot(marks.dot, now);
         if tray.version != tray_version {
             tray_version = tray.version;
             dirty = true;
         }
-        let animate = m.animate(now) || island.moving(now, motion);
+        let animate =
+            m.animate() || island.moving(now, motion) || !leaving.is_empty() || swap.is_some();
         // The liquid's surface moves gently while time counts, and the
         // bubble's bars dance while something plays.
         let wave = motion && data.is_some() && m.warning.is_none() && now >= next_wave;
@@ -1241,7 +1420,9 @@ fn serve(
         let card_open = grown.visible && island.mode.is_card() && now >= next_flow;
         let refresh_glass =
             card_open && !island.moving(now, motion) && (glass_dirty || now >= next_glass);
-        let flow = refresh_glass || card_open && motion && island.mode == Mode::Media;
+        // A banner's ring counts down.
+        let ticking = grown.visible && island.mode == Mode::Notice && now >= next_flow;
+        let flow = refresh_glass || card_open && motion && island.mode == Mode::Media || ticking;
         if flow {
             next_flow = now + Duration::from_millis(50);
         }
@@ -1265,10 +1446,14 @@ fn serve(
             let clock = (ph != 38).then(|| gnome_clock.format(wall));
             let changed = last_value != Some((value, t.week.total_secs / 60, t.percent))
                 || clock != last_clock;
-            // The panel and grown island are bigger: draw them only when
-            // they change, not for every ripple of the liquid.
-            let panel_due = dirty || m.animate(now) || was_animating || changed;
-            let grown_due = panel_due || island.moving(now, motion) || flow;
+            // The grown island is bigger: draw it only when it changes, not
+            // for every ripple of the liquid.
+            let grown_due = dirty
+                || m.animate()
+                || was_animating
+                || changed
+                || island.moving(now, motion)
+                || flow;
             if dirty || animate || was_animating || wave || flow || changed {
                 last_value = Some((value, t.week.total_secs / 60, t.percent));
                 last_clock.clone_from(&clock);
@@ -1277,39 +1462,37 @@ fn serve(
                     pill.free(&d)?;
                     pill = Surface::new(&d, "Sauron desktop clock", PILL_W, ph, true)?;
                 }
-                let look = paint::look(&m, fonts, &t, &mut island, ph != 38, clock, now);
+                let look = paint::look(&m, fonts, &t, &mut island, ph != 38, clock, marks, now);
                 // The capsule's shape first; it's drawn once the island knows
                 // what it's growing into.
                 let (_, capsule, _) =
-                    paint::pill(&m, fonts, &look, ph, &mut island, None, None, false, now);
+                    paint::pill(&m, fonts, &look, ph, &mut island, None, false, now);
                 capsule_shape = capsule;
                 // The island grows into an alert when one is due, and folds
-                // back after; the panel opening takes its place.
-                if m.show {
-                    open = None;
-                }
-                let target = if m.show || drag.is_some() {
+                // back after.
+                // Only a real drag folds it: a press that may still be a
+                // click leaves an open card as it is.
+                let dragging = drag.as_ref().is_some_and(|g| g.moved);
+                let target = if dragging {
                     Mode::Compact
                 } else if let Some(a) = look.alert {
                     Mode::Alert(a)
                 } else if let Some(o) = open {
                     o
-                } else if banner.is_some() {
-                    Mode::Notice
+                } else if let Some(b) = &banner {
+                    let opened = expanded
+                        .as_ref()
+                        .is_some_and(|e| std::sync::Arc::ptr_eq(e, b));
+                    if opened {
+                        Mode::NoticeFull
+                    } else {
+                        Mode::Notice
+                    }
                 } else {
                     Mode::Compact
                 };
                 let (gx, gy) = (x + PILL_W / 2 - ew / 2, y.min(d.h - eh));
-                if m.show && grown.visible {
-                    // The panel takes over at once.
-                    island.set_mode(Mode::Compact, capsule, now);
-                    island.settle();
-                    grown.hide(&d)?;
-                    grown_frost = None;
-                    if let Some(b) = behind.as_mut() {
-                        b.stop(&d.c);
-                    }
-                } else if target != island.mode {
+                if target != island.mode {
                     if target == Mode::Card {
                         // The calendar opens on today.
                         cal = paint::Calendar::today(wall.date_naive());
@@ -1327,12 +1510,12 @@ fn serve(
                     };
                     if !grown.visible {
                         // The screen behind it, frosted.
-                        let skip = [pill.id, grown.id, panel.id];
+                        let skip = [pill.id, grown.id];
                         grown_frost = glass(&mut behind, &d, &skip, (gx, gy, ew, eh));
                         next_glass = now + Duration::from_secs(1);
                     }
                     island.set_mode(target, from, now);
-                } else if target == Mode::Notice && new_banner && grown.visible {
+                } else if target.is_banner() && new_banner && grown.visible {
                     // The next banner takes this one's place.
                     island.renew(grown_shape, now);
                 }
@@ -1341,7 +1524,7 @@ fn serve(
                 // or peeks out at the edges as the shape springs. Only the
                 // media card grows from the bubble beside it: the capsule
                 // stays, and the bubble is what's drawn in the grown window.
-                let grown_now = island.grown(now, motion) && !m.show;
+                let grown_now = island.grown(now, motion);
                 let shown_media = playing
                     .clone()
                     .or_else(|| last_playing.clone())
@@ -1350,28 +1533,8 @@ fn serve(
                     || island.mode == Mode::Media
                     || island.mode == Mode::Compact && island.was == Mode::Media;
                 let bubble = shown_media.as_deref().filter(|_| !grown_now);
-                if !tray.list.is_empty() {
-                    last_badge = paint::Badge {
-                        count: if tray.unseen > 0 {
-                            tray.unseen
-                        } else {
-                            tray.list.len()
-                        },
-                        unseen: tray.unseen > 0,
-                    };
-                }
-                let badge = (!grown_now).then_some(last_badge);
-                let (img, _, badge_place) = paint::pill(
-                    &m,
-                    fonts,
-                    &look,
-                    ph,
-                    &mut island,
-                    bubble,
-                    badge,
-                    keep_capsule,
-                    now,
-                );
+                let (img, _, at_marks) =
+                    paint::pill(&m, fonts, &look, ph, &mut island, bubble, keep_capsule, now);
                 pill.show(&d, x, y, img)?;
                 if resized && ph != 38 && pill.attach_dock_input(&d).is_err() {
                     // Preserve the preference, but never leave an unclickable timer.
@@ -1394,40 +1557,41 @@ fn serve(
                     shapes.push((bl, 0, bw, ph, ph / 2));
                     bubble_x = Some((bl - 3, bl + bw + 3));
                 }
-                // And on the notifications' bubble.
-                badge_x = None;
-                if let Some(b) = badge_place.filter(|_| island.badge(now, motion) > 0.5) {
-                    let bw = b.w.round() as i32;
-                    let bl =
-                        ((PILL_W as f32 / 2. + b.x - b.w / 2.).round() as i32).min(PILL_W - bw - 1);
-                    shapes.push((bl, 0, bw, ph, ph / 2));
-                    badge_x = Some((bl - 3, bl + bw + 3));
-                }
+                // The marks by the clock take their own clicks.
+                marks_x = at_marks.filter(|_| !grown_now);
                 if resized || input_at.as_ref() != Some(&shapes) {
                     pill.set_input(&d, &shapes)?;
                     input_at = Some(shapes);
                 }
                 // Docked, the bar's whole height above and below it counts.
-                let right = [bubble_x, badge_x]
-                    .into_iter()
-                    .flatten()
-                    .map(|(_, b)| b)
-                    .max()
-                    .unwrap_or(left + iw);
+                let right = bubble_x.map_or(left + iw, |(_, b)| b);
                 capsule_rect = if ph == 38 {
                     (x + left, y, right - left, ph)
                 } else {
                     (x + left, 0, right - left, d.top.max(y + ph))
                 };
 
-                if island.grown(now, motion) && !m.show {
+                if island.grown(now, motion) {
                     if grown_due || !grown.visible {
                         if refresh_glass {
-                            let skip = [pill.id, grown.id, panel.id];
+                            let skip = [pill.id, grown.id];
                             if let Some(f) = glass(&mut behind, &d, &skip, (gx, gy, ew, eh)) {
                                 grown_frost = Some(f);
                             }
                         }
+                        let groups = tray.groups();
+                        let going: Vec<(String, f32)> = leaving
+                            .iter()
+                            .map(|(app, at)| {
+                                let t = now.saturating_duration_since(*at).as_secs_f32();
+                                (app.clone(), (t / LEAVE.as_secs_f32()).clamp(0., 1.))
+                            })
+                            .collect();
+                        tabs_media = shown_media.is_some();
+                        let can_open = match (&app_win, &last_banner) {
+                            (Some((b, w)), Some(n)) => std::sync::Arc::ptr_eq(b, n) && w.is_some(),
+                            _ => false,
+                        };
                         let (img, (rx, ry, rw, rh, rr)) = paint::grown(
                             &m,
                             fonts,
@@ -1439,11 +1603,26 @@ fn serve(
                             &paint::Notes {
                                 banner: banner.as_deref().or(last_banner.as_deref()),
                                 waiting: tray.waiting(),
+                                countdown: tray.countdown(now),
+                                can_open,
+                                banner_hover,
                                 list: &tray.list,
+                                groups: &groups,
+                                open: tray.open.as_deref(),
+                                leaving: &going,
                                 scroll: tray.scroll,
                                 dnd: tray.dnd,
                                 hover: note_hover,
                                 wall: std::time::SystemTime::now(),
+                            },
+                            &paint::Cards {
+                                tab_hover,
+                                players: &players,
+                                media_hover,
+                                swap: swap.map(|(at, dir)| {
+                                    let t = now.saturating_duration_since(at).as_secs_f32();
+                                    ((t / 0.45).clamp(0., 1.), dir)
+                                }),
                             },
                             cal,
                             wall.naive_local(),
@@ -1476,45 +1655,6 @@ fn serve(
                     grown_frost = None;
                     if let Some(b) = behind.as_mut() {
                         b.stop(&d.c);
-                    }
-                }
-                if m.show && panel_due {
-                    // Under the capsule, centred on it.
-                    let (cx, _, cw, _) = capsule_rect;
-                    let (px, py) = panel_at(d.w, d.h, cx + cw / 2 - PILL_W / 2, y, ph);
-                    let offset = if m.page == m.from {
-                        ((1. - m.progress(now, 0., 0.22)) * 8.) as i32
-                    } else {
-                        0
-                    };
-                    let opening = !panel.visible;
-                    if opening {
-                        // The screen behind it, frosted.
-                        // Only once: the panel's glass doesn't follow.
-                        let skip = [pill.id, grown.id, panel.id];
-                        panel_frost = glass(&mut behind, &d, &skip, (px, py, PANEL.0, PANEL.1));
-                        if let Some(b) = behind.as_mut() {
-                            b.stop(&d.c);
-                        }
-                    }
-                    let sharp = paint::panel(&m, fonts, now, &sample, &t, panel_frost.is_some());
-                    let shown = reveal.render(&m, now, sharp, py < y);
-                    let shown = match &panel_frost {
-                        Some(frost) => paint::over_frost(frost, shown, m.progress(now, 0., 0.26)),
-                        None => shown,
-                    };
-                    panel.show(&d, px, py + if py < y { offset } else { -offset }, shown)?;
-                    if opening {
-                        last_focus = Some(d.c.get_input_focus()?.reply()?.focus);
-                        // The panel may stop being viewable mid-way (a monitor
-                        // or the window manager changed): not worth failing for.
-                        let _ =
-                            d.c.set_input_focus(
-                                InputFocus::POINTER_ROOT,
-                                panel.id,
-                                x11rb::CURRENT_TIME,
-                            )?
-                            .check();
                     }
                 }
             }
@@ -1568,6 +1708,10 @@ fn serve(
             if motion && m.frame.sample.is_some() && m.warning.is_none() {
                 soonest = soonest.min(next_wave);
             }
+            if grown.visible && island.mode == Mode::Notice {
+                // The banner's ring counts down.
+                soonest = soonest.min(next_flow);
+            }
             if grown.visible && island.mode.is_card() {
                 // Changed glass comes at most every 50 ms; otherwise it's
                 // read once a second. The media card's bars dance.
@@ -1581,10 +1725,7 @@ fn serve(
                 .as_millis() as i32
                 + 1;
             // Look at the pointer often enough to see a quick click.
-            if m.show && panel.visible && m.frame.prefs.click_away
-                || open.is_some()
-                || island.mode == Mode::Notice
-            {
+            if open.is_some() || island.mode.is_banner() {
                 wait.min(25)
             } else {
                 wait
@@ -1604,7 +1745,7 @@ mod tests {
     use super::*;
     #[test]
     fn quick_drag_respects_pin_and_dock() {
-        let mut m = Clock::new(Instant::now());
+        let mut m = Clock::new();
         let mut pos = (889, 27);
         let mut g = Drag {
             start: (960, 44),
@@ -1649,12 +1790,5 @@ mod tests {
             twelve: true,
         };
         assert_eq!(c.format(at), "2:05 PM");
-    }
-    #[test]
-    fn placement_flips_and_clamps() {
-        assert_eq!(panel_at(1280, 800, 0, 36, 38), (35, 84));
-        assert_eq!(panel_at(1280, 800, -100, 36, 38), (10, 84));
-        assert_eq!(panel_at(1280, 800, 1088, 740, 38), (880, 256));
-        assert_eq!(panel_at(1280, 720, 700, 330, 38), (302, 210));
     }
 }

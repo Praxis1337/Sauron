@@ -50,7 +50,8 @@ pub struct ClockPrefs {
     /// Spread that share over weekdays only.
     pub need_weekdays: bool,
     pub shows: TimerShows,
-    /// A click anywhere else closes the timer's panel.
+    /// Closed the timer's former panel on a click away. Nothing uses it
+    /// now; kept so settings written by earlier versions read the same.
     pub click_away: bool,
 }
 

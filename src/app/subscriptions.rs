@@ -13,9 +13,9 @@ impl App {
         Subscription::batch([
             self.clock_subscription(),
             iced::system::theme_changes().map(Msg::SystemThemeChanged),
-            // The keyring was locked when the detailed log tried to open.
-            if self.detailed_log.is_none() && !self.log_opening {
-                iced::time::every(Duration::from_secs(60)).map(|_| Msg::LogRetry)
+            // The keyring was locked when the old face profile was to move.
+            if self.profile_deferred {
+                iced::time::every(Duration::from_secs(60)).map(|_| Msg::ProfileRetry)
             } else {
                 Subscription::none()
             },

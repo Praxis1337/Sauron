@@ -40,7 +40,7 @@ impl App {
         let alert = Self::is_alert(Some(m));
         let update = matches!(m, Modal::Update);
         let status = matches!(m, Modal::Status(_) | Modal::Discord | Modal::EyeRuleInfo);
-        let log = matches!(m, Modal::DetailedLog | Modal::BrowserSetup(_));
+        let log = matches!(m, Modal::BrowserSetup(_));
         let detail = matches!(
             m,
             Modal::LogTimeDay | Modal::LogTimeClock | Modal::LogTimeHistory { .. }
@@ -483,9 +483,7 @@ impl App {
                         FaceCheck::Enroll => {
                             "Look straight at the camera and hold still while Sauron learns your face."
                         }
-                        FaceCheck::Enable | FaceCheck::Confirm => {
-                            "One quick look to confirm it's you."
-                        }
+                        FaceCheck::Enable => "One quick look to confirm it's you.",
                     }
                     .into()
                 },
@@ -506,7 +504,6 @@ impl App {
                     FaceCheck::Unlock => "Face unlock didn't work",
                     FaceCheck::Enroll => "Couldn't enroll your face",
                     FaceCheck::Enable => "Face unlock wasn't turned on",
-                    FaceCheck::Confirm => "Couldn't confirm it's you",
                 },
                 self.error.clone(),
             ),
@@ -1086,176 +1083,6 @@ impl App {
                             Msg::Confirm,
                         ),
                     ));
-            }
-            Modal::DetailedLog => {
-                let file = self.p.data_dir.join(sauron::manik::FILE);
-                body = body
-                    .push(
-                        row![icon(Icon::Lock, 22).color(k.accent), title("Detailed log")]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                    )
-                    .push(mono(file.display(), k.secondary));
-                match &self.log_report {
-                    None => {
-                        body = body.push(para("Everything Sauron noticed on your post, in detail: what happened, when, and which program, account or address was involved."));
-                        if self.has_encrypted_folders() {
-                            if self.face_enrolled {
-                                if let Some(ring) = self.halo_block(k) {
-                                    body = body.push(ring);
-                                } else if !self.camera_on {
-                                    body = body.push(self.camera_warning(k));
-                                }
-                                if !self.busy || self.halo.is_none() {
-                                    let again = matches!(self.halo, Some((halo::Kind::Failed, ..)));
-                                    body = body.push(btn(
-                                        k,
-                                        Btn::Push,
-                                        Some(Icon::FaceId),
-                                        if again {
-                                            "Try again"
-                                        } else {
-                                            "Use face unlock"
-                                        },
-                                        (!self.busy && self.camera_on).then_some(Msg::LogFace),
-                                    ));
-                                }
-                                body = body.push(para("Or enter your folder password:"));
-                            }
-                            body =
-                                body.push(self.secret(k, "Folder password", &self.pass, Msg::Pass));
-                        }
-                        // While the camera looks, the ring shows what's happening.
-                        if !self.error.is_empty() && self.halo.is_none() {
-                            body = body.push(label(&self.error, 12, k.danger));
-                        }
-                        let (confirm, style) = if !self.has_encrypted_folders() {
-                            body = body.push(para(sauron::vault::log::NEEDS_VAULT));
-                            ("Set up encrypted folders", Btn::Primary)
-                        } else if self.busy {
-                            ("Opening…", Btn::Primary)
-                        } else {
-                            ("Show log", Btn::Primary)
-                        };
-                        body = body.push(self.buttons(
-                            k,
-                            ("Cancel", Msg::Close),
-                            (confirm, style, Msg::Confirm),
-                        ));
-                    }
-                    Some(report) => {
-                        let status: El = if report.problems.is_empty() {
-                            container(
-                                row![
-                                    icon(Icon::ShieldLock, 16).color(k.success),
-                                    label(
-                                        if report.starts_at > 0 {
-                                            format!(
-                                                "Intact: {} entries, none removed or changed. Entries before #{} were cleared to save space.",
-                                                report.entries.len(),
-                                                report.starts_at
-                                            )
-                                        } else {
-                                            format!(
-                                                "Intact: {} entries, none removed or changed.",
-                                                report.entries.len()
-                                            )
-                                        },
-                                        12,
-                                        k.text
-                                    ),
-                                ]
-                                .spacing(8)
-                                .align_y(Alignment::Center),
-                            )
-                            .padding([8, 12])
-                            .width(Length::Fill)
-                            .style(fill(k.tint(k.success), 8.))
-                            .into()
-                        } else {
-                            let mut list = Column::new().spacing(4).push(strong(
-                                "Someone changed this log",
-                                13,
-                                k.danger,
-                            ));
-                            for problem in report.problems.iter().take(12) {
-                                list = list.push(label(format!("• {problem}"), 12, k.text));
-                            }
-                            if report.problems.len() > 12 {
-                                list = list.push(label(
-                                    format!("…and {} more.", report.problems.len() - 12),
-                                    12,
-                                    k.secondary,
-                                ));
-                            }
-                            container(list)
-                                .padding([8, 12])
-                                .width(Length::Fill)
-                                .style(fill(k.tint(k.danger), 8.))
-                                .into()
-                        };
-                        let mut entries = Column::new().spacing(8);
-                        if report.entries.is_empty() {
-                            entries = entries.push(label("No entries yet.", 12, k.secondary));
-                        }
-                        // Newest first; the most recent 400.
-                        for e in report.entries.iter().rev().take(400) {
-                            entries = entries.push(
-                                column![
-                                    row![
-                                        strong(&e.kind, 11, k.text),
-                                        fill_w(),
-                                        mono(format!("#{} · {}", e.seq, e.time), k.tertiary)
-                                            .size(10),
-                                    ]
-                                    .align_y(Alignment::Center),
-                                    label(&e.detail, 12, k.secondary),
-                                ]
-                                .spacing(2),
-                            );
-                        }
-                        let list = container(
-                            scrollable(container(entries).padding([10, 12])).style(rail(k)),
-                        )
-                        .height(300)
-                        .style(boxed(k.window, k.separator, 0.5, 8.));
-                        body = body.push(status).push(list);
-                        if !self.error.is_empty() {
-                            body = body.push(label(&self.error, 12, k.danger));
-                        }
-                        if self.log_confirm_clear {
-                            body = body
-                                .push(strong("Clear the detailed log?", 13, k.danger))
-                                .push(para(
-                                    "Every entry is deleted for good and a new, empty log starts.",
-                                ))
-                                .push(self.buttons(
-                                    k,
-                                    ("Keep it", Msg::ClearLogCancel),
-                                    (
-                                        if self.busy {
-                                            "Clearing…"
-                                        } else {
-                                            "Clear log"
-                                        },
-                                        Btn::Destructive,
-                                        Msg::ClearLog,
-                                    ),
-                                ));
-                            return body.into();
-                        }
-                        body = body.push(para("Open in text editor shows every entry in full. That copy is deleted when Sauron quits.")).push(
-                            row![
-                                fill_w(),
-                                btn(k, Btn::Destructive, Some(Icon::Trash), "Clear log…", (!self.busy).then_some(Msg::ClearLogAsk)),
-                                btn(k, Btn::Push, Some(Icon::ExternalLink), "Open in text editor", Some(Msg::LogInEditor)),
-                                btn(k, Btn::Primary, None, "Close", Some(Msg::Close)),
-                            ]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                        );
-                    }
-                }
             }
             Modal::FocusTask(id) => {
                 use crate::app::update::focus::{FocusMsg, TASK_SUBTASK_FIELD};

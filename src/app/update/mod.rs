@@ -209,8 +209,6 @@ impl App {
                     self.shutdown_clock();
                     self.eyes.overlay.shutdown();
                     self.flush_before_exit();
-                    // Plain-text copies of the detailed log don't outlive Sauron.
-                    sauron::vault::log::remove_exports();
                     self.log(
                         "monitor_stopped",
                         "Sauron stopped; monitoring ends until it starts again.",
@@ -371,11 +369,6 @@ impl App {
             Msg::Close => {
                 // Not while an update installs: Sauron restarts at its end.
                 if !self.busy && !self.update_busy {
-                    // Plain-text copies of the detailed log made for the
-                    // text editor go with the log's sheet.
-                    if matches!(self.modal, Some(Modal::DetailedLog)) {
-                        sauron::vault::log::remove_exports();
-                    }
                     if matches!(self.modal, Some(Modal::LogTimeSetup(_)))
                         && !self.c.logtime_setup_seen
                     {
@@ -512,6 +505,7 @@ impl App {
             | Msg::Login(..)
             | Msg::Processes(..)
             | Msg::Tick
+            | Msg::VaultRead(..)
             | Msg::Network { .. }
             | Msg::Simulate
             | Msg::Ack
@@ -581,6 +575,7 @@ impl App {
             | Msg::FinishFaceSetup
             | Msg::SetupNext
             | Msg::ProfileSecured(..)
+            | Msg::ProfileRetry
             | Msg::ModelsReady(..)
             | Msg::FaceUnlock
             | Msg::FaceEnroll
@@ -598,22 +593,10 @@ impl App {
             | Msg::PhoneEvent(..)
             | Msg::PhoneSaved(..)
             | Msg::PhoneForgotten(..) => return self.handle_phone(msg),
-            Msg::LogOpened(..)
-            | Msg::LogRetry
-            | Msg::LogUnlock
-            | Msg::ShowLog
+            Msg::OldLogRemoved(..)
             | Msg::OpenAuditLog
-            | Msg::ClearLogAsk
-            | Msg::ClearLogCancel
-            | Msg::ClearLog
-            | Msg::LogCleared(..)
-            | Msg::LogSetUpVault
             | Msg::BugReport
-            | Msg::BugReportSaved(..)
-            | Msg::LogInEditor
-            | Msg::LogOpenedInEditor(..)
-            | Msg::LogFace
-            | Msg::LogShown(..) => return self.handle_logs(msg),
+            | Msg::BugReportSaved(..) => return self.handle_logs(msg),
             Msg::ShareService(..)
             | Msg::ShareEvent(..)
             | Msg::ShareToggleReceive(..)

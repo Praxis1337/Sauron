@@ -21,12 +21,104 @@ fn knows_profiles_and_cache_patterns() {
     // A folder merely holding a profile (all of ~/.config) isn't a browser's.
     assert!(for_profile(home, &home.join(".config")).is_none());
     let patterns = chrome.excludes();
-    assert!(patterns.contains(&"Code Cache/".to_string()));
-    assert!(patterns.contains(&"BrowserMetrics/".to_string()));
-    assert!(patterns.contains(&"DeferredBrowserMetrics/".to_string()));
-    assert!(patterns.contains(&"Crashpad/".to_string()));
-    assert!(patterns.contains(&"**/Service Worker/ScriptCache/".to_string()));
+    // Folders and the links to them alike, and Chromium's lock.
+    assert!(patterns.contains(&"Code Cache".to_string()));
+    assert!(patterns.contains(&"BrowserMetrics".to_string()));
+    assert!(patterns.contains(&"DeferredBrowserMetrics".to_string()));
+    assert!(patterns.contains(&"Crashpad".to_string()));
+    assert!(patterns.contains(&"**/Service Worker/ScriptCache".to_string()));
+    assert!(patterns.contains(&"/SingletonLock".to_string()));
     assert!(!patterns.iter().any(|p| p.contains("CacheStorage")));
+    let firefox = BROWSERS.iter().find(|b| b.id == "firefox").unwrap();
+    assert!(!firefox.chromium());
+    assert!(!firefox.excludes().iter().any(|p| p.contains("Singleton")));
+    // What moves outside is all among the caches it already leaves out.
+    for name in CHROMIUM_TOP_CACHES.iter().chain(CHROMIUM_PROFILE_CACHES) {
+        assert!(CHROMIUM_CACHES.contains(name), "{name}");
+    }
+}
+
+#[test]
+fn a_lock_from_another_computer_or_a_gone_process_is_stale() {
+    let alive = |pid: u32| pid == 42;
+    // Left on another computer: the home folder followed you here.
+    assert!(stale_lock("c3r6p5.1337.ma-1356290", "c2r4p12", alive));
+    assert!(stale_lock("c3r6p5.1337.ma-42", "c2r4p12.1337.ma", alive));
+    // This computer, short or full name alike.
+    assert!(
+        !stale_lock("c2r4p12.1337.ma-42", "c2r4p12", alive),
+        "still running"
+    );
+    assert!(stale_lock("c2r4p12.1337.ma-7", "c2r4p12", alive), "gone");
+    assert!(stale_lock("C2R4P12-7", "c2r4p12", alive));
+    // Unreadable: never guessed at.
+    assert!(!stale_lock("nonsense", "c2r4p12", alive));
+    assert!(!stale_lock("-42", "c2r4p12", alive));
+    assert!(!stale_lock("c3r6p5-1", "", alive));
+}
+
+#[test]
+fn chromium_caches_go_outside_an_open_profile_and_come_back_at_lock() {
+    use std::os::unix::fs::symlink;
+    let home = std::env::temp_dir().join(format!("caches-out-{}", std::process::id()));
+    let brave = BROWSERS.iter().find(|b| b.id == "brave").unwrap();
+    let profile = brave.profile_dir(&home);
+    fs::create_dir_all(profile.join("Default/Code Cache/js")).unwrap();
+    fs::write(profile.join("Default/Preferences"), "{}").unwrap();
+    fs::write(profile.join("Default/Code Cache/js/old"), "x").unwrap();
+    fs::create_dir_all(profile.join("Default/Local Storage")).unwrap();
+    // A file of a cache's name is someone's: left alone.
+    fs::write(profile.join("Crashpad"), "mine").unwrap();
+    symlink("c3r6p5.1337.ma-1356290", profile.join("SingletonLock")).unwrap();
+    symlink("1234", profile.join("SingletonCookie")).unwrap();
+
+    brave.link_caches(&home);
+    let outside = home.join(".cache/BraveSoftware/sauron");
+    let code = profile.join("Default/Code Cache");
+    assert_eq!(
+        fs::read_link(&code).unwrap(),
+        outside.join("Default/Code Cache")
+    );
+    assert!(outside.join("Default/Code Cache").is_dir(), "made fresh");
+    assert!(
+        !outside.join("Default/Code Cache/js").exists(),
+        "the old one thrown away"
+    );
+    assert_eq!(
+        fs::read_link(profile.join("GrShaderCache")).unwrap(),
+        outside.join("GrShaderCache")
+    );
+    assert_eq!(
+        fs::read_to_string(profile.join("Crashpad")).unwrap(),
+        "mine"
+    );
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    // Twice is the same.
+    brave.link_caches(&home);
+    assert_eq!(
+        fs::read_link(&code).unwrap(),
+        outside.join("Default/Code Cache")
+    );
+    // Nothing else of the profile moves.
+    assert!(!fs::symlink_metadata(profile.join("Default/Local Storage"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    // Locking: links, lock and the outside copies all go; data stays.
+    brave.clear_caches(&home);
+    assert!(fs::symlink_metadata(&code).is_err());
+    assert!(fs::symlink_metadata(profile.join("GrShaderCache")).is_err());
+    assert!(fs::symlink_metadata(profile.join("SingletonLock")).is_err());
+    assert!(fs::symlink_metadata(profile.join("SingletonCookie")).is_err());
+    assert!(!outside.exists());
+    assert!(profile.join("Default/Local Storage").is_dir());
+    assert!(profile.join("Default/Preferences").is_file());
+    fs::remove_dir_all(home).unwrap();
 }
 
 #[test]

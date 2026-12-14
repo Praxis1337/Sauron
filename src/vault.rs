@@ -25,7 +25,8 @@ pub use installer::{
 };
 mod backup;
 pub mod face;
-pub mod log;
+mod old_log;
+pub use old_log::remove_old_log;
 mod overlay;
 pub mod phone;
 mod reset;

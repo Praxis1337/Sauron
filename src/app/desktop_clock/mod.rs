@@ -4,7 +4,6 @@ mod behind;
 mod island;
 mod media;
 mod model;
-mod motion;
 mod notify;
 mod paint;
 mod x11;
@@ -12,7 +11,7 @@ use super::{App, Msg};
 use iced::{futures::channel::mpsc, Subscription, Task};
 pub use model::Change;
 use model::{Frame, Sample};
-use sauron::{cli::Tab, config::ThemeMode};
+use sauron::config::ThemeMode;
 use std::{io::Write, os::unix::net::UnixStream, sync::Arc, time::Instant};
 use tokio::sync::watch;
 
@@ -36,8 +35,6 @@ pub struct Link {
 pub enum Event {
     Ready(Link),
     Change(Change),
-    Open(u8),
-    Attendo(super::attendo::Command),
     Test,
     Failed(String),
 }
@@ -176,22 +173,6 @@ impl App {
                 self.save();
             }
             Event::Test => self.desktop_clock.test = Some(Instant::now()),
-            Event::Attendo(cmd) => return self.attendo_command(cmd),
-            Event::Open(days) => {
-                if self.logtime.snap.currently_locked {
-                    return Task::none();
-                }
-                let show = self.update(Msg::ShowWindow);
-                if self.modal.is_some() || self.welcome.is_some() || self.palette.is_some() {
-                    return show;
-                }
-                let tab = self.update(Msg::Tab(Tab::LogTime));
-                let selected = (1..=30).contains(&days).then_some(days);
-                if self.logtime.selected_days_ago != selected {
-                    return Task::batch([show, tab, self.update(Msg::LogTimeSelectDay(selected))]);
-                }
-                return Task::batch([show, tab]);
-            }
         }
         Task::none()
     }
@@ -228,6 +209,7 @@ impl App {
 mod tests {
     use super::*;
     use sauron::{
+        cli::Tab,
         config::{AppPaths, Config},
         logtime::{watcher::ShutdownHandle, Snapshot},
     };
@@ -283,15 +265,8 @@ mod tests {
         assert_eq!(rx.borrow().sample.unwrap().today, 5);
         let _ = app.update(snapshot(true));
         assert!(rx.borrow().sample.is_none());
-        let _ = app.update(Msg::ClockEvent(generation, Event::Open(3)));
-        assert_eq!(app.tab, Tab::Home);
         let _ = app.update(snapshot(false));
         assert!(rx.borrow().sample.is_some());
-        for _ in 0..2 {
-            let _ = app.update(Msg::ClockEvent(generation, Event::Open(3)));
-            assert_eq!(app.tab, Tab::LogTime);
-            assert_eq!(app.logtime.selected_days_ago, Some(3));
-        }
         let _ = app.update(Msg::Clock(Change::Enable(false)));
         assert!(rx.has_changed().is_err());
         let _ = app.update(Msg::Clock(Change::Enable(true)));

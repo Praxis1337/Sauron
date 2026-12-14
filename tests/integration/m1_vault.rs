@@ -917,51 +917,6 @@ fn secrets_live_in_saurons_own_keyring_locked_between_uses() {
 }
 
 #[test]
-#[ignore = "requires a disposable GNOME Keyring session"]
-fn the_detailed_log_key_lives_in_the_real_keyring() {
-    let test_home =
-        std::env::var_os("SCREENGUARD_TEST_KEYRING_HOME").expect("use disposable session");
-    assert_eq!(std::env::var_os("HOME").as_ref(), Some(&test_home));
-    let home = std::path::PathBuf::from(test_home).join("manik");
-    fs::create_dir_all(&home).unwrap();
-    let p = AppPaths::from_home(home);
-    let (mut writer, note) = vault::log::open(&p).unwrap();
-    assert!(note.is_none());
-    writer
-        .write("remote_login", "bocal signed in from 10.23.1.3")
-        .unwrap();
-    drop(writer);
-    // The next run finds the same key in the keyring.
-    let (mut writer, note) = vault::log::open(&p).unwrap();
-    assert!(note.is_none());
-    writer.write("screenshot", "xwd took a picture").unwrap();
-    drop(writer);
-    // No encrypted folders here: the viewer stays shut.
-    assert_eq!(
-        vault::log::show(&p, "").unwrap_err(),
-        vault::log::NEEDS_VAULT
-    );
-    let key = sauron::face::keyring::read_log_key(p.vault_dir.to_str().unwrap()).unwrap();
-    let key: [u8; 32] = key[..].try_into().unwrap();
-    let report = sauron::manik::read(&p.data_dir, &key);
-    assert!(report.problems.is_empty(), "{:?}", report.problems);
-    assert_eq!(report.entries.len(), 2);
-    // Edited on disk: the viewer says so.
-    let file = p.data_dir.join(sauron::manik::FILE);
-    let text = fs::read_to_string(&file).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
-    let kept: String = lines
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| *i != 1)
-        .map(|(_, l)| format!("{l}\n"))
-        .collect();
-    fs::write(&file, kept).unwrap();
-    let report = sauron::manik::read(&p.data_dir, &key);
-    assert!(!report.problems.is_empty());
-}
-
-#[test]
 fn adding_folders_checks_the_choice_before_touching_anything() {
     let tmp = TestDir::new("add_folders");
     let home = tmp.path().join("home");
