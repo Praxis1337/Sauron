@@ -251,8 +251,9 @@ pub struct Rgb {
 }
 
 /// YUYV (two pixels in four bytes: Y0 U Y1 V) to RGB, BT.601 limited range.
+/// An odd width still takes a whole last pair, whose second pixel is unused.
 pub fn yuyv_to_rgb(raw: &[u8], width: usize, height: usize, stride: usize) -> Option<Rgb> {
-    let row_bytes = width.checked_mul(2)?;
+    let row_bytes = width.div_ceil(2).checked_mul(4)?;
     let needed = stride
         .checked_mul(height.checked_sub(1)?)?
         .checked_add(row_bytes)?;
@@ -261,9 +262,9 @@ pub fn yuyv_to_rgb(raw: &[u8], width: usize, height: usize, stride: usize) -> Op
     }
     let mut data = Vec::with_capacity(width * height * 3);
     for y in 0..height {
-        let row = &raw[y * stride..y * stride + row_bytes];
+        let row = raw.get(y * stride..y * stride + row_bytes)?;
         for x in 0..width {
-            let pair = &row[(x / 2) * 4..(x / 2) * 4 + 4];
+            let pair = row.get((x / 2) * 4..(x / 2) * 4 + 4)?;
             let luma = pair[if x % 2 == 0 { 0 } else { 2 }] as f32 - 16.;
             let (u, v) = (pair[1] as f32 - 128., pair[3] as f32 - 128.);
             let c = 1.164 * luma;
@@ -507,6 +508,11 @@ mod tests {
         let padded = yuyv_to_rgb(&[16, 128, 16, 128, 9, 9, 235, 128, 235, 128], 2, 2, 6).unwrap();
         assert_eq!(padded.data[6..9], [255, 255, 255]);
         assert!(yuyv_to_rgb(&[0; 7], 2, 2, 4).is_none());
+        // An odd width: the last pixel's pair is read whole, never past the row.
+        let odd = yuyv_to_rgb(&[16, 128, 235, 128, 235, 128, 16, 128], 3, 1, 8).unwrap();
+        assert_eq!(odd.data, vec![0, 0, 0, 255, 255, 255, 255, 255, 255]);
+        // Rows too short for the last pair are refused, not read past.
+        assert!(yuyv_to_rgb(&[16, 128, 235, 128, 235, 128], 3, 1, 6).is_none());
     }
 
     #[test]

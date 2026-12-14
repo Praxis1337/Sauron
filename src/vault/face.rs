@@ -4,7 +4,11 @@
 // Everything runs in-process in Rust: IR camera capture, YuNet detection,
 // SFace fingerprints (crate::face) and the Secret Service keyring.
 use super::*;
-use crate::face::{keyring, models, npy, session, valid_profile, Engine, Profile};
+use crate::face::{keyring, models, npy, session, valid_profile, Engine, Profile, Record};
+use std::{
+    sync::{Mutex, MutexGuard},
+    time::Duration,
+};
 
 /// What the camera does during setup and unlock. The app always uses
 /// [`CAMERA`]; tests substitute their own to exercise the vault logic.
@@ -79,26 +83,37 @@ fn marker(p: &AppPaths) -> PathBuf {
     p.face_dir.join("enrolled")
 }
 
-/// How many of the profile's rows were learned after near misses (the
-/// last ones); the rest are enrolment. Missing: none learned yet.
+/// Where earlier versions kept how many of the profile's rows were learned
+/// after near misses (the last ones). Now the count is in the keyring record
+/// with the profile; this file is only read for a record from before, and
+/// removed once a new record replaces it. Missing: none learned.
 fn learned_file(p: &AppPaths) -> PathBuf {
     p.face_dir.join("learned")
 }
 
-fn learned_count(p: &AppPaths) -> usize {
-    fs::read_to_string(learned_file(p))
-        .ok()
-        .and_then(|s| s.trim().parse::<usize>().ok())
-        .map_or(0, |n| n.min(crate::face::MAX_LEARNED))
-}
+/// Shown when the learned count doesn't fit the profile.
+const INCONSISTENT: &str = "Face unlock can't tell which looks you enrolled and which it learned, so it won't learn new ones. Forget face and enroll again to fix this.";
 
-fn set_learned_count(p: &AppPaths, n: usize) -> Result<()> {
-    let path = learned_file(p);
-    let _ = fs::remove_file(&path);
-    if n == 0 {
-        return Ok(());
+/// How many of the record's rows were learned. An error when that can't be
+/// told or doesn't fit the profile: learning then stays off, rather than
+/// treat learned looks as enrolled ones.
+fn learned_of(p: &AppPaths, record: &Record) -> Result<usize> {
+    let n = match record.learned {
+        Some(n) => n,
+        None => match fs::read_to_string(learned_file(p)) {
+            Ok(text) => text
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| INCONSISTENT.to_string())?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(err(e)),
+        },
+    };
+    let rows = record.profile.data.len() / record.profile.engine.width();
+    if n > crate::face::MAX_LEARNED || n >= rows {
+        return Err(INCONSISTENT.into());
     }
-    private_file(&path).and_then(|mut f| f.write_all(n.to_string().as_bytes()).map_err(err))
+    Ok(n)
 }
 
 /// Failed face checks in a row before face unlock pauses. There is no
@@ -239,24 +254,46 @@ fn mark_enrolled(p: &AppPaths, engine: Engine) -> Result<()> {
         })
 }
 
-/// Save a profile in the keyring and check it reads back the same.
+/// Save a new profile record in the keyring where there was none, and
+/// check it reads back the same (else none is left).
 fn store_profile(p: &AppPaths, bytes: &[u8]) -> Result<()> {
-    keyring::Access::Interactive.save_verified_profile(vault_key(p)?, bytes)
+    keyring::Access::Interactive.save_verified_profile(vault_key(p)?, bytes, None)
+}
+
+/// Shown when an old unencrypted profile file turns up while the keyring
+/// holds a different face profile: the file is left as it is.
+pub const LEGACY_CONFLICT: &str = "An old unencrypted face profile file was found, but a different face profile is already in the keyring, so the old file was left as it is. Forget face removes it.";
+
+/// Say an SFace profile is enrolled, replacing a marker that says otherwise.
+fn mark_sface(p: &AppPaths) -> Result<()> {
+    if fs::read_to_string(marker(p)).is_ok_and(|tag| Engine::from_tag(&tag) == Some(Engine::SFace))
+    {
+        return Ok(());
+    }
+    if mark_enrolled(p, Engine::SFace).is_ok() {
+        return Ok(());
+    }
+    let temporary = p.face_dir.join(format!(".enrolled-{}", unique()));
+    let written = private_file(&temporary).and_then(|f| f.sync_all().map_err(err));
+    match written.and_then(|_| fs::rename(&temporary, marker(p)).map_err(err)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = fs::remove_file(&temporary);
+            Err(e)
+        }
+    }
 }
 
 /// Move a profile saved by an earlier version from its unencrypted file into
-/// the keyring, then wipe the file. Returns whether there was one to move.
+/// the keyring, then wipe the file. Returns whether there was one.
+///
+/// Moved only when the keyring surely has no face profile (under any vault
+/// key): an old file that came back (from a backup, say) never replaces
+/// one. The same profile already there: the file is just wiped. A
+/// different one: the file stays and [`LEGACY_CONFLICT`] is returned. A
+/// keyring that can't say: nothing changes this time.
 fn move_legacy_profile(p: &AppPaths, access: keyring::Access) -> Result<bool> {
     let path = legacy_profile(p);
-    // A newer face profile is enrolled: an old file that came back (from a
-    // backup, say) must not replace it.
-    if fs::read_to_string(marker(p))
-        .ok()
-        .and_then(|tag| Engine::from_tag(&tag))
-        .is_some_and(|e| e != Engine::SFace)
-    {
-        return Ok(false);
-    }
     // Not through a link, and small: an old profile is a few hundred bytes.
     const LEGACY_MAX: u64 = 16 * 1024;
     let file = match OpenOptions::new()
@@ -280,12 +317,21 @@ fn move_legacy_profile(p: &AppPaths, access: keyring::Access) -> Result<bool> {
     if !npy::read_vector(&bytes).is_ok_and(|v| valid_profile(&v)) {
         return Err(invalid());
     }
-    access.save_verified_profile(vault_key(p)?, &bytes)?;
-    if let Err(e) = mark_enrolled(p, Engine::SFace) {
-        if !marker(p).is_file() {
-            return Err(e);
+    let vault = vault_key(p)?;
+    let mut saved = Vec::new();
+    for key in std::iter::once(vault.to_owned()).chain(legacy_vault_keys(p)) {
+        match access.read_profile(&key) {
+            Ok(found) => saved.push(found),
+            Err(e) if e == keyring::NO_PROFILE => (),
+            Err(e) => return Err(e),
         }
     }
+    if saved.is_empty() {
+        access.save_verified_profile(vault, &bytes, None)?;
+    } else if saved.iter().any(|found| **found != **bytes) {
+        return Err(LEGACY_CONFLICT.into());
+    }
+    mark_sface(p)?;
     wipe(&path)?;
     Ok(true)
 }
@@ -304,7 +350,13 @@ pub fn secure_legacy_profile(p: &AppPaths) -> Result<bool> {
 /// under a pre-rename vault key like `~/.local/share/beaucold/vault` or
 /// `~/.local/share/screenguard/vault` to the current key).
 fn profile_bytes(p: &AppPaths) -> Result<Zeroizing<Vec<u8>>> {
-    move_legacy_profile(p, keyring::Access::Interactive)?;
+    match move_legacy_profile(p, keyring::Access::Interactive) {
+        // The keyring's own profile stays the one used.
+        Err(e) if e == LEGACY_CONFLICT => (),
+        other => {
+            other?;
+        }
+    }
     if !marker(p).is_file() {
         return Err(keyring::NO_PROFILE.into());
     }
@@ -326,7 +378,9 @@ fn profile_bytes(p: &AppPaths) -> Result<Zeroizing<Vec<u8>>> {
 
 /// The saved profile, checked the way the Python version checked it.
 fn reference(p: &AppPaths) -> Result<Profile> {
-    Profile::decode(&profile_bytes(p)?).ok_or_else(invalid)
+    Record::decode(&profile_bytes(p)?)
+        .map(|r| r.profile)
+        .ok_or_else(invalid)
 }
 
 /// Save a new profile in the keyring, never replacing an enrolled one.
@@ -339,7 +393,11 @@ fn save_profile(p: &AppPaths, profile: &Profile) -> Result<()> {
     if !profile.valid() {
         return Err(invalid());
     }
-    store_profile(p, &profile.encode())?;
+    let record = Record {
+        profile: profile.clone(),
+        learned: Some(0),
+    };
+    store_profile(p, &Zeroizing::new(record.encode()))?;
     if let Err(e) = mark_enrolled(p, profile.engine) {
         let _ = vault_key(p).map(keyring::forget_profile);
         return Err(e);
@@ -499,7 +557,8 @@ fn keyring_read(p: &AppPaths) -> Result<Zeroizing<String>> {
             let mut migrated = None;
             for old in legacy_vault_keys(p) {
                 if let Ok(found) = keyring::read(&old) {
-                    keyring::store(vault, &found)?;
+                    // The old copy goes only once the new one reads back.
+                    keyring::store_verified(vault, &found, None)?;
                     let _ = keyring::forget(&old);
                     migrated = Some(found);
                     break;
@@ -585,81 +644,201 @@ pub fn forget_after_password_change(p: &AppPaths) -> Result<()> {
     forget_unchecked(p)
 }
 
-/// Update the saved face-unlock keyring binding after the encrypted folder set
-/// changes using a verified `pass`, so face unlock keeps working without
-/// re-enabling. Does nothing when no face is enrolled or no password is saved.
 /// How long after a failed face check typing the folder password still
-/// counts as "that was me".
-const LEARN_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+/// counts as "that might have been me".
+const LEARN_WITHIN: Duration = Duration::from_secs(120);
+
+/// How long "Was this you?" waits for an answer, from the near miss.
+const ANSWER_WITHIN: Duration = Duration::from_secs(300);
+
+/// A near miss the folder password made worth asking about, waiting for
+/// the person to say it was them. Kept in memory only; the fingerprint is
+/// wiped when it goes.
+struct Asking {
+    miss: session::Miss,
+    /// SHA-256 of the saved keyring value the typed password matched:
+    /// learning goes ahead only while that same value is saved.
+    saved: Zeroizing<[u8; 32]>,
+}
+
+static ASKING: Mutex<Option<Asking>> = Mutex::new(None);
+
+fn asking() -> MutexGuard<'static, Option<Asking>> {
+    ASKING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn digest(value: &str) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(Sha256::digest(value.as_bytes()).into())
+}
+
+/// What learning a near miss's look would change.
+struct Lesson {
+    dirs: Vec<PathBuf>,
+    /// The record saved now, and the saved password value tied to it.
+    before: Zeroizing<Vec<u8>>,
+    value: Zeroizing<String>,
+    /// The record with the look added.
+    next: Record,
+}
+
+/// The lesson in a near miss, if it may be learned now: face unlock is on
+/// and tied to the saved profile and folders, the miss was made by the
+/// profile's models, the learned count fits, and the look is close enough
+/// to the faces you enrolled (see [`Profile::learn_anchored`]).
+fn lesson(p: &AppPaths, miss: &session::Miss) -> Result<Option<Lesson>> {
+    if !enrolled(p) {
+        return Ok(None);
+    }
+    let before = profile_bytes(p)?;
+    let record = Record::decode(&before).ok_or_else(invalid)?;
+    if record.profile.engine != miss.engine {
+        return Ok(None);
+    }
+    let value = match keyring_read(p) {
+        Ok(v) => v,
+        Err(e) if e == keyring::NOT_SET_UP => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some((bound, _)) = value.split_once('\n') else {
+        return Ok(None);
+    };
+    let dirs = directories(p)?;
+    if binding(p, &dirs)? != bound {
+        return Ok(None);
+    }
+    let learned = learned_of(p, &record)?;
+    let mut profile = record.profile;
+    let width = profile.engine.width();
+    let enrolled_rows = profile.data.len() / width - learned;
+    // Close enough to the faces you enrolled, never just to a look learned
+    // before; and only a few learned looks, the oldest replaced.
+    if !profile.learn_anchored(&miss.fingerprint, enrolled_rows) || !profile.valid() {
+        return Ok(None);
+    }
+    let learned = Some(profile.data.len() / width - enrolled_rows);
+    Ok(Some(Lesson {
+        dirs,
+        before,
+        value,
+        next: Record { profile, learned },
+    }))
+}
 
 /// The folder password just opened the folders. If a face check failed
 /// shortly before and was probably the owner looking different (see
-/// [`Engine::learn_floor`]), add that look to the profile, so face unlock
-/// keeps up with glasses, beards and lighting. The saved password is tied
-/// to the profile, so it is re-tied, which needs the saved password to be
-/// the one just typed; otherwise nothing changes. Returns whether a look
-/// was learned.
+/// [`Engine::learn_floor`]), and the password is the one face unlock has
+/// saved, keep that near miss to ask "Was this you?". Nothing is learned
+/// until the answer is yes ([`learn_look`]). Returns whether to ask.
 #[cfg(test)]
-pub(super) fn learn_after_password(p: &AppPaths, pass: &str) -> Result<bool> {
+pub(super) fn ask_after_password(p: &AppPaths, pass: &str) -> Result<bool> {
     let _lock = operation_lock(p)?;
-    learn_after_password_locked(p, pass)
+    ask_after_password_locked(p, pass)
 }
 
-/// [`learn_after_password`] for a caller already holding the vault's
+/// [`ask_after_password`] for a caller already holding the vault's
 /// operation lock (unlocking holds it; taking it again would wait on itself).
-pub(super) fn learn_after_password_locked(p: &AppPaths, pass: &str) -> Result<bool> {
+pub(super) fn ask_after_password_locked(p: &AppPaths, pass: &str) -> Result<bool> {
+    *asking() = None;
     let Some(miss) = session::take_miss(LEARN_WITHIN) else {
         return Ok(false);
     };
-    if !enrolled(p) {
+    let Some(lesson) = lesson(p, &miss)? else {
         return Ok(false);
-    }
-    let mut profile = reference(p)?;
-    if profile.engine != miss.engine {
-        return Ok(false);
-    }
+    };
     // Only when face unlock is on with this very password.
-    let value = match keyring_read(p) {
-        Ok(v) => v,
-        Err(e) if e == keyring::NOT_SET_UP => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    let Some((bound, saved_pass)) = value.split_once('\n') else {
-        return Ok(false);
-    };
-    let dirs = directories(p)?;
-    if saved_pass != pass || binding(p, &dirs)? != bound {
+    if lesson.value.split_once('\n').map(|(_, saved)| saved) != Some(pass) {
         return Ok(false);
     }
-    let before = profile.encode();
-    let rows = profile.data.len() / profile.engine.width();
-    let learned = learned_count(p).min(rows.saturating_sub(1));
-    // Close enough to the faces you enrolled, never just to a look learned
-    // before; and only a few learned looks, the oldest replaced.
-    if !profile.learn_anchored(&miss.fingerprint, rows - learned) || !profile.valid() {
-        return Ok(false);
-    }
-    let now_learned = profile.data.len() / profile.engine.width() - (rows - learned);
-    store_profile(p, &profile.encode())?;
-    if let Err(e) = set_learned_count(p, now_learned) {
-        let _ = store_profile(p, &before);
-        return Err(e);
-    }
-    let tied = binding(p, &dirs).and_then(|bound| {
-        let mut value = Zeroizing::new(bound);
-        value.push('\n');
-        value.push_str(pass);
-        keyring::store(vault_key(p)?, value.as_bytes())
+    *asking() = Some(Asking {
+        miss,
+        saved: digest(&lesson.value),
     });
-    if let Err(e) = tied {
-        // Put the old profile back, so the saved password still matches it.
-        let _ = store_profile(p, &before);
-        let _ = set_learned_count(p, learned);
-        return Err(e);
-    }
     Ok(true)
 }
 
+/// Whether "Was this you?" is waiting for an answer.
+pub fn look_to_confirm() -> bool {
+    asking()
+        .as_ref()
+        .is_some_and(|a| a.miss.fresh(ANSWER_WITHIN))
+}
+
+/// Forget the near miss and any question about it, wiping the face data:
+/// the answer was no, the screen locked, the unlock was cancelled, or
+/// Sauron is quitting.
+pub fn forget_look() {
+    session::forget_miss();
+    *asking() = None;
+}
+
+/// Drop a near miss, or a question, gone stale: too old, or the computer
+/// slept since. Run on the app's regular tick.
+pub fn expire_looks() {
+    session::expire_miss(LEARN_WITHIN);
+    let mut asking = asking();
+    if asking
+        .as_ref()
+        .is_some_and(|a| !a.miss.fresh(ANSWER_WITHIN))
+    {
+        *asking = None;
+    }
+}
+
+/// The answer to "Was this you?" was yes: add that look to the profile, so
+/// face unlock keeps up with glasses, beards and lighting. The saved
+/// password is tied to the profile, so it is re-tied; that only happens
+/// while it is still the one the typed password matched. On any failure
+/// the profile and saved password are put back as they were. Returns
+/// whether a look was learned.
+pub fn learn_look(p: &AppPaths) -> Result<bool> {
+    let _lock = operation_lock(p)?;
+    let Some(asked) = asking().take() else {
+        return Ok(false);
+    };
+    if !asked.miss.fresh(ANSWER_WITHIN) {
+        return Ok(false);
+    }
+    let Some(lesson) = lesson(p, &asked.miss)? else {
+        return Ok(false);
+    };
+    if digest(&lesson.value) != asked.saved {
+        return Ok(false);
+    }
+    let Some((_, pass)) = lesson.value.split_once('\n') else {
+        return Ok(false);
+    };
+    let vault = vault_key(p)?;
+    let next = Zeroizing::new(lesson.next.encode());
+    keyring::Access::Interactive.save_verified_profile(vault, &next, Some(&lesson.before))?;
+    let tied = binding(p, &lesson.dirs).and_then(|bound| {
+        let mut value = Zeroizing::new(bound);
+        value.push('\n');
+        value.push_str(pass);
+        keyring::store_verified(vault, value.as_bytes(), Some(lesson.value.as_bytes()))
+    });
+    if let Err(e) = tied {
+        // Put the old profile back, so the saved password still matches it.
+        return Err(
+            match keyring::Access::Interactive.save_verified_profile(
+                vault,
+                &lesson.before,
+                Some(&next),
+            ) {
+                Ok(()) => e,
+                Err(again) => {
+                    format!("{e} The previous face profile couldn't be put back: {again}")
+                }
+            },
+        );
+    }
+    // The count is in the record now: a count file from before is stale.
+    let _ = fs::remove_file(learned_file(p));
+    Ok(true)
+}
+
+/// Update the saved face-unlock keyring binding after the encrypted folder set
+/// changes using a verified `pass`, so face unlock keeps working without
+/// re-enabling. Does nothing when no face is enrolled or no password is saved.
 pub(super) fn rebind_if_saved(p: &AppPaths, pass: &str) -> Result<bool> {
     if !enrolled(p) {
         return Ok(false);
@@ -832,6 +1011,8 @@ mod tests {
 
     #[test]
     fn a_face_check_confirms_the_owner_and_shares_the_failure_limit() {
+        // Confirming forgets the near miss other tests remember.
+        let _turn = one_at_a_time();
         fn matches(_: &AppPaths, _: &Profile) -> Result<()> {
             Ok(())
         }
@@ -1043,44 +1224,62 @@ mod tests {
         fs::remove_dir_all(&p.home_dir).unwrap();
     }
 
-    /// The only test that touches the remembered near miss (it is global).
-    #[test]
-    fn a_near_miss_is_learned_after_the_folder_password() {
-        fn arc(at: usize) -> Profile {
-            let mut data = vec![0f32; 512];
-            data[at] = 1.;
-            Profile {
-                engine: Engine::ArcFace,
-                data,
-            }
+    /// Tests touching the remembered near miss and the question about it
+    /// (both global) take turns.
+    static LOOKS: Mutex<()> = Mutex::new(());
+
+    fn one_at_a_time() -> MutexGuard<'static, ()> {
+        LOOKS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn arc(at: usize) -> Profile {
+        let mut data = vec![0f32; 512];
+        data[at] = 1.;
+        Profile {
+            engine: Engine::ArcFace,
+            data,
         }
-        fn matches(_: &AppPaths, _: &Profile) -> Result<()> {
-            Ok(())
+    }
+
+    /// A different look of the face `arc(0)` (0.6 from it).
+    fn near() -> Vec<f32> {
+        let mut v = vec![0f32; 512];
+        v[0] = 0.6;
+        v[1] = 0.8;
+        v
+    }
+
+    fn miss_now(engine: Engine, look: Vec<f32>) {
+        session::remember_miss(session::Miss::new(engine, 0.35, Zeroizing::new(look)));
+    }
+
+    /// A near miss `ago`, with the computer asleep for `slept` of it.
+    fn miss_back(ago: Duration, slept: Duration) -> session::Miss {
+        session::Miss {
+            at: std::time::Instant::now() - (ago - slept),
+            booted: session::since_boot() - ago,
+            engine: Engine::ArcFace,
+            score: 0.35,
+            fingerprint: Zeroizing::new(near()),
         }
-        let seen = Eyes {
-            enroll: |_| Ok(arc(0)),
-            verify: matches,
-        };
-        // A different look of the enrolled face (0.6 from it).
-        let near = {
-            let mut v = vec![0f32; 512];
-            v[0] = 0.6;
-            v[1] = 0.8;
-            v
-        };
-        let miss = |at: std::time::Instant, engine: Engine| {
-            session::remember_miss(session::Miss {
-                at,
-                engine,
-                score: 0.35,
-                fingerprint: near.clone(),
-            })
-        };
-        let now = std::time::Instant::now;
-        let _ = &now;
-        let p = paths("learn");
+    }
+
+    fn matches(_: &AppPaths, _: &Profile) -> Result<()> {
+        Ok(())
+    }
+
+    const SEEN: Eyes = Eyes {
+        enroll: |_| Ok(unit(1)),
+        verify: matches,
+    };
+
+    /// An enrolled ArcFace profile record, saved as `record`, and one
+    /// encrypted folder. Face unlock isn't turned on yet (see [`tie`]).
+    fn learner(label: &str, record: &[u8]) -> AppPaths {
+        let p = paths(label);
         private_tree(&p).unwrap();
-        save_profile(&p, &arc(0)).unwrap();
+        store_profile(&p, record).unwrap();
+        mark_enrolled(&p, Engine::ArcFace).unwrap();
         let alpha = p.home_dir.join("Alpha");
         fs::create_dir_all(&alpha).unwrap();
         let store = overlay::store(&p, &alpha);
@@ -1088,37 +1287,239 @@ mod tests {
         fs::write(store.join("path"), alpha.as_os_str().as_bytes()).unwrap();
         fs::write(store.join("mount-id"), b"1:1").unwrap();
         fs::write(store.join("cipher/gocryptfs.conf"), b"conf").unwrap();
-        let count = |p: &AppPaths| reference(p).unwrap().data.len() / 512;
+        p
+    }
+
+    /// Turn face unlock on with `pass`.
+    fn tie(p: &AppPaths, pass: &str) {
+        let mut value = binding(p, &directories(p).unwrap()).unwrap();
+        value.push('\n');
+        value.push_str(pass);
+        keyring::store(vault_key(p).unwrap(), value.as_bytes()).unwrap();
+    }
+
+    fn rows(p: &AppPaths) -> usize {
+        reference(p).unwrap().data.len() / 512
+    }
+
+    fn saved_record(p: &AppPaths) -> Record {
+        Record::decode(&keyring::read_profile(vault_key(p).unwrap()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_near_miss_is_learned_only_once_you_say_it_was_you() {
+        let _turn = one_at_a_time();
+        let fresh = Record {
+            profile: arc(0),
+            learned: Some(0),
+        };
+        let p = learner("learn", &fresh.encode());
 
         // Face unlock not turned on yet: nothing to learn for.
-        miss(now(), Engine::ArcFace);
-        assert!(!learn_after_password(&p, "secret").unwrap());
-        let mut value = binding(&p, &directories(&p).unwrap()).unwrap();
-        value.push_str("\nsecret");
-        keyring::store(vault_key(&p).unwrap(), value.as_bytes()).unwrap();
-        // No failed check just before: nothing learned.
-        assert!(!learn_after_password(&p, "secret").unwrap());
-        // Too long ago, another password, or the old models: nothing learned.
-        miss(now() - std::time::Duration::from_secs(300), Engine::ArcFace);
-        assert!(!learn_after_password(&p, "secret").unwrap());
-        miss(now(), Engine::ArcFace);
-        assert!(!learn_after_password(&p, "other").unwrap());
-        miss(now(), Engine::SFace);
-        assert!(!learn_after_password(&p, "secret").unwrap());
-        assert_eq!(count(&p), 1);
-        // Right after a near miss, with the saved password: learned, and the
-        // saved password is tied to the new profile, so face unlock works.
-        miss(now(), Engine::ArcFace);
-        assert!(learn_after_password(&p, "secret").unwrap());
-        assert_eq!(count(&p), 2);
-        confirm_owner_with(&p, None, &seen).unwrap();
-        // The near miss is used up.
-        assert!(!learn_after_password(&p, "secret").unwrap());
+        miss_now(Engine::ArcFace, near());
+        assert!(!ask_after_password(&p, "secret").unwrap());
+        tie(&p, "secret");
+        // No failed check just before: nothing to ask about.
+        assert!(!ask_after_password(&p, "secret").unwrap());
+        // Too long ago, a suspend since, another password, or the old
+        // models: nothing to ask about.
+        session::remember_miss(miss_back(Duration::from_secs(300), Duration::ZERO));
+        assert!(!ask_after_password(&p, "secret").unwrap());
+        session::remember_miss(miss_back(Duration::from_secs(61), Duration::from_secs(60)));
+        assert!(!ask_after_password(&p, "secret").unwrap());
+        miss_now(Engine::ArcFace, near());
+        assert!(!ask_after_password(&p, "other").unwrap());
+        miss_now(Engine::SFace, near());
+        assert!(!ask_after_password(&p, "secret").unwrap());
+        assert!(!look_to_confirm());
+
+        // Right after a near miss, with the saved password: asked, but
+        // nothing learned before the answer.
+        miss_now(Engine::ArcFace, near());
+        assert!(ask_after_password(&p, "secret").unwrap());
+        assert!(look_to_confirm());
+        assert!(!session::has_miss());
+        assert_eq!(rows(&p), 1);
+        // No: forgotten, nothing learned.
+        forget_look();
+        assert!(!look_to_confirm());
+        assert!(!learn_look(&p).unwrap());
+        assert_eq!(rows(&p), 1);
+
+        // Yes: learned, with the count in the same record, and the saved
+        // password tied to the new profile, so face unlock works.
+        miss_now(Engine::ArcFace, near());
+        assert!(ask_after_password(&p, "secret").unwrap());
+        assert!(learn_look(&p).unwrap());
+        assert_eq!(rows(&p), 2);
+        assert_eq!(saved_record(&p).learned, Some(1));
+        confirm_owner_with(&p, None, &SEEN).unwrap();
+        // The question is used up.
+        assert!(!look_to_confirm());
+        assert!(!learn_look(&p).unwrap());
+
+        // A question left waiting goes when the computer slept, or on the
+        // tick once stale; a near miss too.
+        *asking() = Some(Asking {
+            miss: miss_back(Duration::from_secs(61), Duration::from_secs(60)),
+            saved: digest("x"),
+        });
+        assert!(!look_to_confirm());
+        expire_looks();
+        assert!(asking().is_none());
+        session::remember_miss(miss_back(Duration::from_secs(300), Duration::ZERO));
+        expire_looks();
+        assert!(!session::has_miss());
+        miss_now(Engine::ArcFace, near());
+        expire_looks();
+        assert!(session::has_miss(), "a fresh one stays");
+        forget_look();
+        assert!(!session::has_miss());
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
+    fn learning_leaves_everything_as_it_was_when_a_write_fails() {
+        let _turn = one_at_a_time();
+        let fresh = Record {
+            profile: arc(0),
+            learned: Some(0),
+        };
+        let p = learner("learn-fail", &fresh.encode());
+        tie(&p, "secret");
+        let vault = vault_key(&p).unwrap();
+        let profile = keyring::read_profile(vault).unwrap();
+        let value = keyring::read(vault).unwrap();
+        // The writes in order: the new profile record, then the password
+        // tied to it. Each fails once, with an error or silently.
+        for (after, silently) in [(0, false), (0, true), (1, false), (1, true)] {
+            miss_now(Engine::ArcFace, near());
+            assert!(ask_after_password(&p, "secret").unwrap());
+            keyring::fake::FAIL_SILENTLY.set(silently);
+            keyring::fake::FAIL_AFTER.set(Some(after));
+            assert!(
+                learn_look(&p).is_err(),
+                "write {after}, silently {silently}"
+            );
+            keyring::fake::FAIL_AFTER.set(None);
+            keyring::fake::FAIL_SILENTLY.set(false);
+            assert_eq!(*keyring::read_profile(vault).unwrap(), *profile);
+            assert_eq!(*keyring::read(vault).unwrap(), *value);
+            confirm_owner_with(&p, None, &SEEN).unwrap();
+        }
+        miss_now(Engine::ArcFace, near());
+        assert!(ask_after_password(&p, "secret").unwrap());
+        assert!(learn_look(&p).unwrap());
+        assert_eq!(rows(&p), 2);
+        confirm_owner_with(&p, None, &SEEN).unwrap();
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
+    fn an_old_learned_count_is_honoured_then_moved_into_the_record() {
+        let _turn = one_at_a_time();
+        // Saved by an earlier version: a bare profile, one enrolled row and
+        // one learned, the count in its own file.
+        let old = Profile {
+            engine: Engine::ArcFace,
+            data: [arc(0).data, arc(1).data].concat(),
+        };
+        let p = learner("learn-old", &old.encode());
+        tie(&p, "secret");
+        fs::write(learned_file(&p), b"1").unwrap();
+        // A look close only to the learned row: that row is no anchor.
+        let mut drift = vec![0f32; 512];
+        drift[1] = 0.6;
+        drift[2] = 0.8;
+        miss_now(Engine::ArcFace, drift);
+        assert!(!ask_after_password(&p, "secret").unwrap());
+        // Close to the enrolled row: learned, the count now in the record.
+        miss_now(Engine::ArcFace, near());
+        assert!(ask_after_password(&p, "secret").unwrap());
+        assert!(learn_look(&p).unwrap());
+        assert_eq!(saved_record(&p).learned, Some(2));
+        assert_eq!(rows(&p), 3);
+        assert!(!learned_file(&p).exists());
+        confirm_owner_with(&p, None, &SEEN).unwrap();
+        fs::remove_dir_all(&p.home_dir).unwrap();
+
+        // A count that doesn't fit the profile, or can't be read: learning
+        // refuses rather than guess.
+        let q = learner("learn-bad", &old.encode());
+        tie(&q, "secret");
+        for count in [&b"2"[..], b"many"] {
+            fs::write(learned_file(&q), count).unwrap();
+            miss_now(Engine::ArcFace, near());
+            assert_eq!(ask_after_password(&q, "secret").unwrap_err(), INCONSISTENT);
+            assert!(!look_to_confirm());
+        }
+        assert_eq!(rows(&q), 2);
+        fs::remove_dir_all(&q.home_dir).unwrap();
+    }
+
+    #[test]
+    fn an_old_unencrypted_profile_never_replaces_one_in_the_keyring() {
+        let old = unit(7).encode();
+        let with_file = |label: &str| {
+            let p = paths(label);
+            fs::create_dir_all(&p.face_dir).unwrap();
+            fs::write(legacy_profile(&p), &old).unwrap();
+            p
+        };
+        // The same profile already in the keyring: the file is just wiped.
+        let p = with_file("legacy-same");
+        keyring::store_profile(vault_key(&p).unwrap(), &old).unwrap();
+        assert!(secure_legacy_profile(&p).unwrap());
+        assert!(!legacy_profile(&p).exists());
+        assert_eq!(*keyring::read_profile(vault_key(&p).unwrap()).unwrap(), old);
+        assert_eq!(reference(&p).unwrap(), unit(7));
+        fs::remove_dir_all(&p.home_dir).unwrap();
+
+        // A different one: the file stays, and the keyring's profile is the
+        // one used.
+        let p = paths("legacy-other");
+        save_profile(&p, &unit(8)).unwrap();
+        fs::write(legacy_profile(&p), &old).unwrap();
+        assert_eq!(secure_legacy_profile(&p).unwrap_err(), LEGACY_CONFLICT);
+        assert_eq!(fs::read(legacy_profile(&p)).unwrap(), old);
+        assert_eq!(reference(&p).unwrap(), unit(8));
+        fs::remove_dir_all(&p.home_dir).unwrap();
+
+        // A profile under a pre-rename key counts too.
+        let p = with_file("legacy-renamed");
+        let renamed = legacy_vault_keys(&p).remove(0);
+        keyring::store_profile(&renamed, &unit(9).encode()).unwrap();
+        assert_eq!(secure_legacy_profile(&p).unwrap_err(), LEGACY_CONFLICT);
+        assert!(legacy_profile(&p).exists());
+        assert_eq!(*keyring::read_profile(&renamed).unwrap(), unit(9).encode());
+        keyring::forget_profile(&renamed).unwrap();
+        fs::remove_dir_all(&p.home_dir).unwrap();
+
+        // The keyring can't say (locked): nothing changes this time.
+        let p = with_file("legacy-unclear");
+        keyring::fake::LOCKED.set(true);
+        assert_eq!(secure_legacy_profile(&p).unwrap_err(), keyring::LOCKED);
+        keyring::fake::LOCKED.set(false);
+        assert_eq!(fs::read(legacy_profile(&p)).unwrap(), old);
+        assert!(!marker(&p).exists());
+
+        // None anywhere, whatever the marker says: moved, and the marker
+        // now says which models made it.
+        mark_enrolled(&p, Engine::ArcFace).unwrap();
+        assert!(secure_legacy_profile(&p).unwrap());
+        assert!(!legacy_profile(&p).exists());
+        assert_eq!(*keyring::read_profile(vault_key(&p).unwrap()).unwrap(), old);
+        assert_eq!(
+            Engine::from_tag(&fs::read_to_string(marker(&p)).unwrap()),
+            Some(Engine::SFace)
+        );
         fs::remove_dir_all(&p.home_dir).unwrap();
     }
 
     #[test]
     fn rebind_if_saved_updates_binding_and_forget_after_password_change_clears_secret() {
+        // Confirming forgets the near miss other tests remember.
+        let _turn = one_at_a_time();
         fn matches(_: &AppPaths, _: &Profile) -> Result<()> {
             Ok(())
         }

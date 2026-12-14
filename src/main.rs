@@ -293,7 +293,8 @@ fn open_browser(args: &[String]) -> Option<ExitCode> {
         }
         Err(_) => false,
     };
-    if open {
+    // A lock naming another computer: Sauron asks before opening it.
+    if open && browser.locked_elsewhere(&paths.home_dir).is_none() {
         return Some(match browser.launch(&paths.home_dir, rest) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

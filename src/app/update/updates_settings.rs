@@ -125,20 +125,9 @@ impl App {
                     Err(error) => error,
                 };
             }
-            Msg::RulePort(v) => {
-                let digits: String = v.chars().filter(|c| c.is_ascii_digit()).collect();
-
-                if digits.is_empty() {
-                    self.rule_port.clear();
-                } else {
-                    let value = digits.chars().fold(0u32, |n, c| {
-                        n.saturating_mul(10)
-                            .saturating_add(c.to_digit(10).unwrap_or(0))
-                    });
-
-                    self.rule_port = value.min(u16::MAX as u32).to_string();
-                }
-            }
+            // Kept as typed: checked when saved, never changed under the
+            // person's fingers.
+            Msg::RulePort(v) => self.rule_port = v,
             Msg::RuleLabel(v) => self.rule_label = v,
             Msg::IgnoreHost(v) => self.ignore_host = v,
             Msg::IgnoreLabel(v) => self.ignore_label = v,
@@ -300,29 +289,27 @@ impl App {
                     }
                 }
             }
+            // Refused, the draft stays as typed to be corrected.
             Msg::SaveRule => {
-                if let Some(port) = self
-                    .rule_port
-                    .trim()
-                    .parse::<u16>()
-                    .ok()
-                    .filter(|p| *p != 0)
-                {
-                    if Config::valid_port_label(&self.rule_label) {
-                        if self.c.custom_ports.contains_key(&port) {
-                            self.notice = format!("Port {port} already exists.");
-                            return Task::none();
-                        }
-                        self.c
-                            .custom_ports
-                            .insert(port, self.rule_label.trim().to_string());
-                        self.rule_port.clear();
-                        self.rule_label.clear();
-                        self.save();
-                        return Task::none();
-                    }
+                let Some(port) = port_number(&self.rule_port) else {
+                    self.notice = "The port must be a whole number from 1 to 65535.".into();
+                    return Task::none();
+                };
+                if !Config::valid_port_label(&self.rule_label) {
+                    self.notice = "Enter a label of up to 128 bytes.".into();
+                    return Task::none();
                 }
-                self.notice = "Enter a port from 1–65535 and a label of up to 128 bytes.".into();
+                // The number itself: "0080" is port 80.
+                if self.c.custom_ports.contains_key(&port) {
+                    self.notice = format!("Port {port} already exists.");
+                    return Task::none();
+                }
+                self.c
+                    .custom_ports
+                    .insert(port, self.rule_label.trim().to_string());
+                self.rule_port.clear();
+                self.rule_label.clear();
+                self.save();
             }
             Msg::DropRule(port) => {
                 self.c.custom_ports.remove(&port);
@@ -529,4 +516,13 @@ impl App {
         }
         Task::none()
     }
+}
+
+/// A port typed in Settings: digits only (spaces around allowed), 1–65535.
+fn port_number(typed: &str) -> Option<u16> {
+    let digits = typed.trim();
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u16>().ok().filter(|port| *port != 0)
 }

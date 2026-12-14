@@ -51,6 +51,30 @@ fn in_place(dir: &Path, spec: &Spec) -> bool {
     sized(spec.file, spec.size) || compact_of(spec.file).is_some_and(|c| sized(c.file, c.size))
 }
 
+/// A model file's bytes, read only if it is a regular file of exactly
+/// `size` bytes: never through a link, never waiting on a pipe, and never
+/// more than `size` bytes. `None` when its length is wrong (nothing read).
+fn read_model(path: &Path, size: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "not a regular file",
+        ));
+    }
+    if meta.len() != size {
+        return Ok(None);
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+    file.take(size.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 == size).then_some(bytes))
+}
+
 fn compact_verified(compact: &Compact, bytes: &[u8]) -> bool {
     bytes.len() as u64 == compact.size && format!("{:x}", Sha256::digest(bytes)) == compact.sha256
 }
@@ -67,7 +91,7 @@ fn obtain(
         return obtain_with(dir, spec, fetch);
     };
     let path = dir.join(compact.file);
-    if let Ok(bytes) = fs::read(&path) {
+    if let Ok(Some(bytes)) = read_model(&path, compact.size) {
         if compact_verified(compact, &bytes) {
             return Ok(bytes);
         }
@@ -230,7 +254,7 @@ pub(crate) fn curl(url: &str, out: &Path, limit: u64) -> Result<(), String> {
         .append(true)
         .create(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(out)
         .map_err(|e| e.to_string())?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
@@ -265,6 +289,14 @@ pub(crate) fn curl(url: &str, out: &Path, limit: u64) -> Result<(), String> {
     crate::tools::download_capped(command.arg(url), &mut file, limit - have)
 }
 
+/// What a fetch left in `temporary`; a wrong length reads as nothing, so it
+/// fails its checksum like any other wrong download.
+fn read_download(temporary: &Path, size: u64) -> Result<Vec<u8>, String> {
+    read_model(temporary, size)
+        .map(Option::unwrap_or_default)
+        .map_err(|e| e.to_string())
+}
+
 /// Read a pinned file from `dir`, or fetch it from the first source that
 /// serves exactly the right bytes.
 pub(crate) fn obtain_with(
@@ -273,7 +305,7 @@ pub(crate) fn obtain_with(
     fetch: impl Fn(&str, &Path, u64) -> Result<(), String>,
 ) -> Result<Vec<u8>, String> {
     let path = dir.join(spec.file);
-    if let Ok(bytes) = fs::read(&path) {
+    if let Ok(Some(bytes)) = read_model(&path, spec.size) {
         if verified(spec, &bytes) {
             return Ok(bytes);
         }
@@ -288,8 +320,8 @@ pub(crate) fn obtain_with(
     let mut problem = String::new();
     for url in spec.sources() {
         let resuming = fs::metadata(&temporary).is_ok_and(|m| m.len() > 0);
-        let mut fetched = fetch(&url, &temporary, spec.size)
-            .and_then(|_| fs::read(&temporary).map_err(|e| e.to_string()));
+        let mut fetched =
+            fetch(&url, &temporary, spec.size).and_then(|_| read_download(&temporary, spec.size));
         // What was there didn't fit, or this server can't carry on from it:
         // start over. Any other failure (say the mirror lacks the file)
         // keeps it for the next source.
@@ -307,7 +339,7 @@ pub(crate) fn obtain_with(
         if resuming && start_over {
             let _ = fs::remove_file(&temporary);
             fetched = fetch(&url, &temporary, spec.size)
-                .and_then(|_| fs::read(&temporary).map_err(|e| e.to_string()));
+                .and_then(|_| read_download(&temporary, spec.size));
         }
         match fetched {
             Ok(bytes) if verified(spec, &bytes) => {
@@ -632,6 +664,29 @@ mod tests {
             .unwrap();
         assert!(in_place(&dir, &r50));
         assert_eq!(missing_mb(&dir, Engine::ArcFace), 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn model_files_are_checked_on_the_open_file_before_reading() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = temp("special");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.onnx");
+        // A pipe in the model's place is refused at once, never waited on.
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(read_model(&path, 5).is_err());
+        let serve =
+            |_: &str, out: &Path, _: u64| fs::write(out, b"hello").map_err(|e| e.to_string());
+        assert_eq!(obtain_with(&dir, &hello(), serve).unwrap(), b"hello");
+        // The wrong length is not read at all; a link is never followed.
+        fs::write(&path, b"hello, world").unwrap();
+        assert_eq!(read_model(&path, 5).unwrap(), None);
+        let link = dir.join("link.onnx");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(read_model(&link, 12).is_err());
+        assert_eq!(read_model(&path, 12).unwrap().unwrap(), b"hello, world");
         fs::remove_dir_all(&dir).unwrap();
     }
 

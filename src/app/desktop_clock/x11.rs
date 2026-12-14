@@ -24,6 +24,24 @@ use x11rb::{
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+/// A reason the clock can't run here at all (Wayland, no display, one too
+/// small): trying again won't help. Anything else (the shell restarting, a
+/// monitor changing) is tried again a while.
+#[derive(Debug)]
+struct Permanent(String);
+
+impl std::fmt::Display for Permanent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for Permanent {}
+
+fn permanent(why: impl Into<String>) -> Box<dyn Error> {
+    Box::new(Permanent(why.into()))
+}
+
 struct Desktop {
     c: RustConnection,
     root: Window,
@@ -47,9 +65,14 @@ impl Desktop {
         if std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
             || std::env::var_os("WAYLAND_DISPLAY").is_some()
         {
-            return Err("Desktop clock needs a native X11 session".into());
+            return Err(permanent("Desktop clock needs a native X11 session"));
         }
-        let (c, n) = RustConnection::connect(None)?;
+        let (c, n) = RustConnection::connect(None).map_err(|e| match e {
+            x11rb::errors::ConnectError::DisplayParsingError(_) => {
+                permanent(format!("no X11 display: {e}"))
+            }
+            e => e.into(),
+        })?;
         let screen = &c.setup().roots[n];
         let root = screen.root;
         let screen_size = (screen.width_in_pixels, screen.height_in_pixels);
@@ -62,10 +85,10 @@ impl Desktop {
         }
         let version = shape::query_version(&c)?.reply()?;
         if (version.major_version, version.minor_version) < (1, 1) {
-            return Err("X Shape input regions unavailable".into());
+            return Err(permanent("X Shape input regions unavailable"));
         }
         if c.setup().image_byte_order != ImageOrder::LSB_FIRST {
-            return Err("unsupported pixel order".into());
+            return Err(permanent("unsupported pixel order"));
         }
         let visual = screen
             .allowed_depths
@@ -78,7 +101,7 @@ impl Desktop {
                     && v.green_mask == 0xff00
                     && v.blue_mask == 255
             })
-            .ok_or("No compatible ARGB visual")?
+            .ok_or_else(|| permanent("No compatible ARGB visual"))?
             .visual_id;
         let map = c.generate_id()?;
         c.create_colormap(ColormapAlloc::NONE, map, root, visual)?
@@ -98,7 +121,9 @@ impl Desktop {
         let (x, y, w, h) = (m.x as i32, m.y as i32, m.width as i32, m.height as i32);
         let (min_w, min_h) = min_display();
         if w < min_w || h < min_h {
-            return Err(format!("Desktop clock needs a display at least {min_w} × {min_h}").into());
+            return Err(permanent(format!(
+                "Desktop clock needs a display at least {min_w} × {min_h}"
+            )));
         }
         let area = c.intern_atom(false, b"_NET_WORKAREA")?.reply()?.atom;
         let reply = c
@@ -559,12 +584,9 @@ struct GnomeClock {
 impl GnomeClock {
     fn read() -> Self {
         let get = |key: &str| {
-            std::process::Command::new("gsettings")
-                .args(["get", "org.gnome.desktop.interface", key])
-                .output()
+            super::gsettings(&["get", "org.gnome.desktop.interface", key])
                 .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .map(|o| o.trim().to_owned())
         };
         let on = |key: &str, default: bool| get(key).map_or(default, |v| v == "true");
         Self {
@@ -702,17 +724,17 @@ fn bring_up(d: &Desktop, w: Window) -> Result<()> {
 }
 
 /// GNOME's shortcut for its notification list (`toggle-message-tray`), as
-/// key symbols: its modifiers, then its key. Super+V unless changed.
-fn message_tray_shortcut() -> (Vec<u32>, u32) {
-    let set = std::process::Command::new("gsettings")
-        .args(["get", "org.gnome.shell.keybindings", "toggle-message-tray"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    set.as_deref()
-        .and_then(parse_shortcut)
-        .unwrap_or((vec![SUPER_L], u32::from(b'v')))
+/// key symbols: its modifiers, then its key. None when it can't be read or
+/// used (none set, gsettings failed, a key Sauron can't press): then the
+/// island opens its own list instead of pressing keys GNOME may not mean.
+fn message_tray_shortcut() -> Option<(Vec<u32>, u32)> {
+    shortcut_from(
+        super::gsettings(&["get", "org.gnome.shell.keybindings", "toggle-message-tray"]).ok(),
+    )
+}
+
+fn shortcut_from(read: Option<String>) -> Option<(Vec<u32>, u32)> {
+    parse_shortcut(&read?)
 }
 
 const SUPER_L: u32 = 0xffeb;
@@ -749,7 +771,7 @@ fn open_gnome_list(d: &Desktop) -> Result<()> {
     use x11rb::protocol::xtest::ConnectionExt as _;
     const KEY_PRESS: u8 = 2;
     const KEY_RELEASE: u8 = 3;
-    let (mods, key) = message_tray_shortcut();
+    let (mods, key) = message_tray_shortcut().ok_or("GNOME's notification shortcut is unset")?;
     let setup = d.c.setup();
     let (first, last) = (setup.min_keycode, setup.max_keycode);
     let map = d.c.get_keyboard_mapping(first, last - first + 1)?.reply()?;
@@ -900,22 +922,104 @@ pub fn run(
     let mut tray = super::notify::Tray::default();
     // Dropped when the clock stops: GNOME's banners come back with it.
     let mut banners = super::notify::GnomeBanners::new(&mut tray, Instant::now());
+    let mut retry = Reconnect::default();
     loop {
-        let d = Desktop::open()?;
-        if !serve(
-            d,
-            wake,
-            updates,
-            &mut fonts,
-            &media,
-            (&notices, &mut tray, &mut banners),
-            &mut send,
-        )? {
-            return Ok(());
+        let started = Instant::now();
+        let served = Desktop::open().and_then(|d| {
+            serve(
+                d,
+                wake,
+                updates,
+                &mut fonts,
+                &media,
+                (&notices, &mut tray, &mut banners),
+                &mut send,
+            )
+        });
+        let now = Instant::now();
+        match served {
+            Ok(false) => return Ok(()),
+            // Rebuild against the new monitor layout, keeping relative
+            // preferences.
+            Ok(true) => retry = Reconnect::default(),
+            Err(e) if e.is::<Permanent>() => return Err(e),
+            // The connection went (the shell restarted, a monitor changed):
+            // set up again in a moment, for a while, while GNOME's banners
+            // stand in for the island.
+            Err(e) => {
+                let Some(wait) = retry.failed(started, now) else {
+                    return Err(e);
+                };
+                let until = now + wait;
+                loop {
+                    let now = Instant::now();
+                    if now >= until {
+                        break;
+                    }
+                    banners.sync(false, &mut tray, now);
+                    if stopped(wake, updates, until.min(now + Duration::from_millis(250))) {
+                        return Ok(());
+                    }
+                }
+            }
         }
-        // Rebuild against the new monitor layout, keeping relative preferences.
         updates.mark_changed();
     }
+}
+
+/// How long the clock keeps trying to set up again after its connection
+/// fails, and how long it waits between tries.
+const RECONNECT_FOR: Duration = Duration::from_secs(60);
+const RECONNECT_FIRST: Duration = Duration::from_secs(1);
+const RECONNECT_MOST: Duration = Duration::from_secs(2);
+
+/// Tries to set the clock up again after a failure.
+#[derive(Default)]
+struct Reconnect {
+    /// Since when it has been failing, with no good run between.
+    since: Option<Instant>,
+    wait: Duration,
+}
+
+impl Reconnect {
+    /// A run that `started` failed at `now`: how long to wait before the
+    /// next try, or None once it has been failing too long. A run that
+    /// lasted starts the count over.
+    fn failed(&mut self, started: Instant, now: Instant) -> Option<Duration> {
+        if now.saturating_duration_since(started) >= RECONNECT_FOR {
+            *self = Self::default();
+        }
+        let since = *self.since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= RECONNECT_FOR {
+            return None;
+        }
+        self.wait = if self.wait.is_zero() {
+            RECONNECT_FIRST
+        } else {
+            (self.wait * 2).min(RECONNECT_MOST)
+        };
+        Some(self.wait)
+    }
+}
+
+/// Wait until `until`, or until the app stops the clock: true then.
+fn stopped(wake: &mut UnixStream, updates: &watch::Receiver<Frame>, until: Instant) -> bool {
+    let ms = until.saturating_duration_since(Instant::now()).as_millis() as i32;
+    let mut fd = libc::pollfd {
+        fd: wake.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: the descriptor stays open for this bounded poll.
+    unsafe {
+        libc::poll(&mut fd, 1, ms.max(0));
+    }
+    let closed = match wake.read(&mut [0; 256]) {
+        Ok(0) => true,
+        Err(e) => !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted),
+        Ok(_) => false,
+    };
+    closed || updates.has_changed().is_err()
 }
 
 fn serve(
@@ -1985,10 +2089,41 @@ mod tests {
             parse_shortcut("['<Primary><Alt>N']"),
             Some((vec![0xffe3, 0xffe9], u32::from(b'n')))
         );
-        // Nothing set, or a key that isn't one letter: Super+V is used.
+        // Nothing set, unreadable, or a key that isn't one letter: no keys
+        // are pressed, and the island opens its own list.
         assert_eq!(parse_shortcut("@as []"), None);
         assert_eq!(parse_shortcut("['<Super>F10']"), None);
         assert_eq!(parse_shortcut("['<Hyper>v']"), None);
+        assert_eq!(parse_shortcut("['disabled']"), None);
+        assert_eq!(shortcut_from(None), None);
+        assert_eq!(shortcut_from(Some("@as []\n".into())), None);
+        assert_eq!(
+            shortcut_from(Some("['<Super>m']\n".into())),
+            Some((vec![SUPER_L], u32::from(b'm')))
+        );
+    }
+
+    #[test]
+    fn lost_connections_are_tried_again_for_a_while() {
+        let t = Instant::now();
+        let s = |n| t + Duration::from_secs(n);
+        let mut r = Reconnect::default();
+        // Failing at once, again and again: 1 s, then every 2 s, for a
+        // minute.
+        assert_eq!(r.failed(t, s(0)), Some(Duration::from_secs(1)));
+        assert_eq!(r.failed(s(1), s(1)), Some(Duration::from_secs(2)));
+        assert_eq!(r.failed(s(3), s(3)), Some(Duration::from_secs(2)));
+        assert_eq!(r.failed(s(59), s(59)), Some(Duration::from_secs(2)));
+        assert_eq!(r.failed(s(61), s(61)), None, "then it gives up");
+        // A run that lasted starts over.
+        let mut r = Reconnect::default();
+        assert!(r.failed(t, s(0)).is_some());
+        assert_eq!(r.failed(s(1), s(500)), Some(Duration::from_secs(1)));
+        // Wayland, no display, too small: never tried again.
+        let e: Box<dyn Error> = permanent("Desktop clock needs a native X11 session");
+        assert!(e.is::<Permanent>());
+        let e: Box<dyn Error> = "X11 compositor stopped".into();
+        assert!(!e.is::<Permanent>());
     }
 
     #[test]

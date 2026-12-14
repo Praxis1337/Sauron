@@ -61,6 +61,12 @@ impl App {
                         }
                         return Task::none();
                     }
+                    // Another profile is enrolled: the old file is a
+                    // leftover, never moved over it.
+                    Err(e) if e == vault::face::LEGACY_CONFLICT => {
+                        self.entry(e.clone());
+                        self.log("face_profile_secured", &e);
+                    }
                     Err(e) => {
                         let note = format!("Your face profile is still in its old unencrypted file: {e} Sauron tries again next time it starts.");
                         self.entry(note.clone());
@@ -214,6 +220,46 @@ impl App {
                     },
                     Msg::FaceConfigured,
                 );
+            }
+            Msg::LearnLook(yes) => {
+                if self.busy || !matches!(self.modal, Some(Modal::LearnLook)) {
+                    return Task::none();
+                }
+                if !yes {
+                    vault::face::forget_look();
+                    self.next();
+                    return Task::none();
+                }
+                self.busy = true;
+                self.error.clear();
+                let paths = self.p.clone();
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || vault::face::learn_look(&paths))
+                            .await
+                            .map_err(|e| e.to_string())?
+                    },
+                    Msg::LookLearned,
+                );
+            }
+            Msg::LookLearned(result) => {
+                self.busy = false;
+                match result {
+                    Ok(true) => {
+                        let note = "Face unlock learned how you look now.";
+                        self.entry(note.into());
+                        self.log("FACE_LOOK_LEARNED", note);
+                    }
+                    Ok(false) => self.entry(
+                        "Face unlock didn't learn that look: too much time passed, or face unlock changed since. Nothing was saved.".into(),
+                    ),
+                    Err(e) => self.entry(format!(
+                        "Face unlock couldn't learn that look, and nothing was changed: {e}"
+                    )),
+                }
+                if matches!(self.modal, Some(Modal::LearnLook)) {
+                    self.next();
+                }
             }
             Msg::FaceConfigured(result) => {
                 self.busy = false;

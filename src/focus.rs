@@ -2,8 +2,8 @@
 //! Obsidian vault can hold them.
 //!
 //! - Tasks live in one `Tasks.md`, under `## Now`, `## Next` and `## Done`,
-//!   as `- [ ]` lines that Obsidian (and its Tasks plugin) reads: a `#tag`
-//!   puts a task in a list, `📅 Fri` is a soft date, `⏱ 47m` the time spent,
+//!   as `- [ ]` lines that Obsidian (and its Tasks plugin) reads: a trailing
+//!   `#tag` puts a task in a list, `📅 Fri` is a soft date, `⏱ 47m` the time spent,
 //!   and indented checkboxes are its steps.
 //! - Every other `.md` file in the folder is a note, newest first.
 //!
@@ -157,18 +157,24 @@ pub fn short_time(secs: u64) -> String {
     }
 }
 
-fn parse_time(s: &str) -> u64 {
-    let mut total = 0;
+/// Seconds in `1h 05m 10s`. `None` when a number doesn't parse or the total
+/// doesn't fit, so a broken time counts as absent instead of wrapping.
+fn parse_time(s: &str) -> Option<u64> {
+    let mut total: u64 = 0;
     for part in s.split_whitespace() {
-        if let Some(h) = part.strip_suffix('h') {
-            total += h.parse::<u64>().unwrap_or(0) * 3600;
+        let (num, unit) = if let Some(h) = part.strip_suffix('h') {
+            (h, 3600)
         } else if let Some(m) = part.strip_suffix('m') {
-            total += m.parse::<u64>().unwrap_or(0) * 60;
+            (m, 60)
         } else if let Some(s) = part.strip_suffix('s') {
-            total += s.parse::<u64>().unwrap_or(0);
-        }
+            (s, 1)
+        } else {
+            continue;
+        };
+        let secs = num.parse::<u64>().ok()?.checked_mul(unit)?;
+        total = total.checked_add(secs)?;
     }
-    total
+    Some(total)
 }
 
 /// Time spent as written in `Tasks.md`: minutes as `short_time` shows them,
@@ -278,22 +284,18 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
         }
         // "title #tag 📅 date ⏱ 47m", the two markers in either order.
         let (rest, date, time) = split_markers(rest);
-        let spent = parse_time(time);
+        let spent = parse_time(time).unwrap_or(0);
         let date = date.trim().to_string();
-        // A lone hashtag is a valid title. When the title itself is a
-        // hashtag, the following hashtag is the list written by the editor.
+        // The list is the trailing `#tag` Sauron writes after the title. Tags
+        // anywhere else are part of the title, and a lone hashtag is a title.
         let mut words: Vec<_> = rest.split_whitespace().collect();
-        let list = if words.len() > 1 {
-            let tag = |word: &str| word.strip_prefix('#').and_then(normalize_tag);
-            let idx = if words.len() == 2 && tag(words[1]).is_some() {
-                Some(1)
-            } else {
-                words.iter().position(|w| tag(w).is_some())
-            };
-            idx.and_then(|i| tag(words.remove(i)))
-        } else {
-            None
+        let list = match words.as_slice() {
+            [_, .., last] => last.strip_prefix('#').and_then(normalize_tag),
+            _ => None,
         };
+        if list.is_some() {
+            words.pop();
+        }
         let title = words.join(" ");
         if title.is_empty() {
             continue;
@@ -451,27 +453,152 @@ impl Revision {
     }
 
     /// Check the original contents before replacing a Markdown file. Comparing
-    /// bytes also catches two edits within one filesystem timestamp.
-    pub fn save(&mut self, dir: &Path, file: &str, text: &str) -> io::Result<Option<SystemTime>> {
-        let on_disk = match fs::read_to_string(dir.join(file)) {
+    /// bytes also catches two edits within one filesystem timestamp. A file
+    /// changed elsewhere is left as it is and `text` goes to a conflict copy
+    /// beside it; the caller then loads the file again.
+    pub fn save(&mut self, dir: &Path, file: &str, text: &str) -> io::Result<Saved> {
+        let path = inside(dir, file)?;
+        let on_disk = match read_text(&path) {
             Ok(s) => Self::of(&s),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Self::Missing,
+            // No longer text (or no longer a plain file): someone else's now.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput
+                ) =>
+            {
+                Self::Unreadable
+            }
             Err(e) => return Err(e),
         };
         let next = Self::of(text);
-        if on_disk != *self && on_disk != next {
-            return Err(io::Error::other(
-                "file changed elsewhere. Keep a copy of your edits before reloading.",
-            ));
+        if on_disk == next {
+            *self = next;
+            return Ok(Saved::Written(modified(dir, file)));
         }
-        let stamp = if on_disk == next {
-            modified(dir, file)
-        } else {
-            write(dir, file, text)?
-        };
+        if on_disk != *self {
+            let copy = save_conflict_copy(dir, file, text)?;
+            return Ok(Saved::Conflict { copy });
+        }
+        let stamp = write(dir, file, text)?;
         *self = next;
-        Ok(stamp)
+        Ok(Saved::Written(stamp))
     }
+}
+
+/// What saving a file did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Saved {
+    /// Written (or already so on disk): its new modification time.
+    Written(Option<SystemTime>),
+    /// It changed elsewhere since it was read, so it was left as it is and
+    /// the text went to `copy` (a path from the Focus folder) instead.
+    Conflict { copy: String },
+}
+
+/// Saves `text` beside `file` as `Name (Sauron conflict).md` (then
+/// `Name (Sauron conflict 2).md`, …), never over an existing file. Returns
+/// the copy's path from the Focus folder.
+fn save_conflict_copy(dir: &Path, file: &str, text: &str) -> io::Result<String> {
+    let (folder, name) = match file.rsplit_once('/') {
+        Some((folder, name)) => (folder, name),
+        None => ("", file),
+    };
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    for i in 1..=100 {
+        let suffix = if i == 1 {
+            " (Sauron conflict)".to_string()
+        } else {
+            format!(" (Sauron conflict {i})")
+        };
+        let copy_name = format!("{}.md", fit_restore_name(stem, &suffix));
+        let copy = if folder.is_empty() {
+            copy_name
+        } else {
+            format!("{folder}/{copy_name}")
+        };
+        if fs::symlink_metadata(inside(dir, &copy)?).is_ok() {
+            continue;
+        }
+        write(dir, &copy, text)?;
+        return Ok(copy);
+    }
+    Err(io::Error::other("no free name for a conflict copy"))
+}
+
+/// The most Sauron reads from one Focus file.
+const MAX_FILE: u64 = 4 * 1024 * 1024;
+
+/// Reads a regular file as text: never through a link, never waiting on a
+/// pipe or device, and nothing over 4 MiB.
+pub fn read_text(path: &Path) -> io::Result<String> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let too_big = || io::Error::new(io::ErrorKind::InvalidData, "file is over 4 MiB");
+    if meta.len() > MAX_FILE {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(too_big());
+    }
+    String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// Replaces `path` whole through a temporary file beside it, so a crash
+/// never leaves half a file. A stale temp (even a planted link) is removed
+/// first, and the new one is never opened through a link. The file keeps its
+/// permissions; a new one is private (0600).
+fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::{
+        io::Write,
+        os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    };
+    let (Some(parent), Some(base)) = (path.parent(), path.file_name()) else {
+        return Err(outside());
+    };
+    let tmp = parent.join(format!(".{}.sauron-tmp", base.to_string_lossy()));
+    let mode = fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .map_or(0o600, |m| m.permissions().mode() & 0o777);
+    // Removing a link removes the link, never what it points at.
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&tmp)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(mode)))
+        .and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = written.and_then(|()| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    // The rename itself survives a crash once the folder is synced too.
+    if let Ok(folder) = fs::File::open(parent) {
+        let _ = folder.sync_all();
+    }
+    Ok(())
 }
 
 /// One note: a `.md` file in the Focus folder, or in a folder inside it.
@@ -747,10 +874,12 @@ pub fn count_md(dir: &Path) -> usize {
         rd.filter_map(Result::ok)
             .map(|e| {
                 let path = e.path();
-                let hidden = e.file_name().to_string_lossy().starts_with('.');
+                // Names that aren't UTF-8 are left out, as `load_notes` does.
+                let name = e.file_name();
+                let skip = name.to_str().is_none_or(|n| n.starts_with('.'));
                 // Never through a link: it could lead out of the notes folder.
                 let kind = e.file_type().ok();
-                if hidden {
+                if skip {
                     0
                 } else if kind.is_some_and(|t| t.is_dir()) && depth < 8 {
                     walk(&path, depth + 1)
@@ -800,7 +929,8 @@ fn load_into(dir: &Path, folder: &str, depth: usize, notes: &mut Vec<Note>) -> i
             continue;
         }
         // Real folders and files only: a link could lead out of the notes
-        // folder, and saving would then write outside it.
+        // folder, and saving would then write outside it; a pipe or device
+        // would hang the read.
         let Ok(kind) = e.file_type() else {
             continue;
         };
@@ -822,10 +952,10 @@ fn load_into(dir: &Path, folder: &str, depth: usize, notes: &mut Vec<Note>) -> i
         let Some(name) = file.strip_suffix(".md") else {
             continue;
         };
-        if folder.is_empty() && name == TASKS_FILE.trim_end_matches(".md") {
+        if !kind.is_file() || (folder.is_empty() && name == TASKS_FILE.trim_end_matches(".md")) {
             continue;
         }
-        let (text, read_only) = match fs::read_to_string(&path) {
+        let (text, read_only) = match read_text(&path) {
             Ok(text) => (text, false),
             Err(_) => (String::new(), true),
         };
@@ -991,24 +1121,17 @@ pub fn rename_folder(dir: &Path, old: &str, new: &str) -> io::Result<()> {
 /// half a note. Returns the new modification time.
 pub fn write(dir: &Path, file: &str, text: &str) -> io::Result<Option<SystemTime>> {
     let path = inside(dir, file)?;
-    let parent = path.parent().unwrap_or(dir);
-    fs::create_dir_all(parent)?;
-    let base = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = parent.join(format!(".{base}.sauron-tmp"));
-    fs::write(&tmp, text)?;
-    if let Err(e) = fs::rename(&tmp, &path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(fs::metadata(&path).and_then(|m| m.modified()).ok())
+    fs::create_dir_all(path.parent().unwrap_or(dir))?;
+    replace_file(&path, text.as_bytes())?;
+    Ok(modified(dir, file))
 }
 
-/// When a file last changed (`None` when it doesn't exist).
+/// When a file last changed (`None` when it doesn't exist). A link's own
+/// time, never what it points at.
 pub fn modified(dir: &Path, file: &str) -> Option<SystemTime> {
-    fs::metadata(dir.join(file)).and_then(|m| m.modified()).ok()
+    fs::symlink_metadata(dir.join(file))
+        .and_then(|m| m.modified())
+        .ok()
 }
 
 /// A name for a new note that no note has yet ("Untitled", "Untitled 2"…).
@@ -1321,7 +1444,7 @@ struct TrashEntry {
 }
 
 fn read_trash_index(dir: &Path) -> io::Result<Vec<TrashEntry>> {
-    let text = match fs::read_to_string(trash_dir(dir)?.join(TRASH_INDEX)) {
+    let text = match read_text(&trash_dir(dir)?.join(TRASH_INDEX)) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e),
@@ -2100,22 +2223,18 @@ mod tests {
 
     #[test]
     fn trash_unwritable_index_leaves_note_in_original_folder() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!("sg-focus-trash-ro-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("School")).unwrap();
         fs::create_dir_all(dir.join(".trash")).unwrap();
         fs::write(dir.join("School/Exam.md"), "exam notes").unwrap();
 
-        // Make the atomic temp file for `.sauron-trash` unwritable so
-        // `write_trash_index` returns Permission denied.
+        // A folder where the atomic temp file for `.sauron-trash` goes can't
+        // be cleared away, so `write_trash_index` fails.
         let tmp_index = dir.join(".trash/..sauron-trash.sauron-tmp");
-        fs::write(&tmp_index, "").unwrap();
-        fs::set_permissions(&tmp_index, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::create_dir_all(tmp_index.join("x")).unwrap();
 
-        let err = trash(&dir, "School/Exam").unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(trash(&dir, "School/Exam").is_err());
         // The note must remain untouched in `School/` and never stranded in `.trash/`.
         assert_eq!(
             fs::read_to_string(dir.join("School/Exam.md")).unwrap(),
@@ -2124,8 +2243,7 @@ mod tests {
         assert!(!dir.join(".trash/Exam.md").exists());
 
         // Also verify failure when `.sauron-trash` itself is a directory (EISDIR on rename).
-        fs::set_permissions(&tmp_index, fs::Permissions::from_mode(0o644)).unwrap();
-        fs::remove_file(&tmp_index).unwrap();
+        fs::remove_dir_all(&tmp_index).unwrap();
         fs::create_dir(dir.join(".trash/.sauron-trash")).unwrap();
         assert!(trash(&dir, "School/Exam").is_err());
         assert_eq!(
@@ -2149,8 +2267,7 @@ mod tests {
 
         // Even if the index becomes unwritable later, restore still succeeds
         // rather than reporting an error after already moving the note back.
-        fs::write(&tmp_index, "").unwrap();
-        fs::set_permissions(&tmp_index, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::create_dir_all(tmp_index.join("x")).unwrap();
         let restored = restore(&dir, &item, &[]).unwrap();
         assert_eq!(restored, "School/Exam");
         assert_eq!(
@@ -2158,7 +2275,6 @@ mod tests {
             "exam notes"
         );
 
-        fs::set_permissions(&tmp_index, fs::Permissions::from_mode(0o644)).unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2204,5 +2320,193 @@ mod tests {
         assert!(folder_problem("a\nb").is_some());
         assert!(path_problem("", "x\ny", &[], None).is_some());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sg-focus-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn hashtags_in_titles_stay_in_the_title_after_a_round_trip() {
+        let task = |title: &str, list: &str| Task {
+            id: 0,
+            title: title.into(),
+            description: String::new(),
+            section: Section::Next,
+            list: Some(list.into()),
+            date: String::new(),
+            spent: 0,
+            steps: Vec::new(),
+        };
+        let tasks = [
+            task("fix #bug", "exam"),
+            task("#urgent Finish homework", "school"),
+        ];
+        let back = parse_tasks(&format_tasks(&tasks));
+        assert_eq!(back.len(), 2);
+        for (a, b) in tasks.iter().zip(&back) {
+            assert_eq!((&a.title, &a.list), (&b.title, &b.list));
+        }
+        // Written by hand: the trailing tag is the list, a lone tag a title.
+        let t = parse_tasks("- [ ] Revise #exam 📅 Fri\n- [ ] #exam\n");
+        assert_eq!(
+            (t[0].title.as_str(), t[0].list.as_deref()),
+            ("Revise", Some("exam"))
+        );
+        assert_eq!((t[1].title.as_str(), t[1].list.as_deref()), ("#exam", None));
+    }
+
+    #[test]
+    fn a_time_too_big_to_count_is_dropped_not_wrapped() {
+        assert_eq!(parse_time("1h 05m 10s"), Some(3910));
+        assert_eq!(parse_time("18446744073709551615h"), None);
+        assert_eq!(parse_time("5124095576030431h 5124095576030431h"), None);
+        assert_eq!(parse_time("99999999999999999999999s"), None);
+        let t = parse_tasks("- [ ] Big #exam ⏱ 18446744073709551615h 📅 Fri\n");
+        assert_eq!(t.len(), 1);
+        assert_eq!((t[0].title.as_str(), t[0].spent), ("Big", 0));
+        assert_eq!(
+            (t[0].list.as_deref(), t[0].date.as_str()),
+            (Some("exam"), "Fri")
+        );
+    }
+
+    #[test]
+    fn a_planted_temp_link_is_never_written_through() {
+        use std::os::unix::fs::symlink;
+        let root = scratch("temp-link");
+        let dir = root.join("focus");
+        fs::create_dir_all(dir.join(".trash")).unwrap();
+        let victim = root.join("victim");
+        fs::write(&victim, "keep").unwrap();
+        for (file, tmp) in [
+            ("Plans.md", ".Plans.md.sauron-tmp"),
+            (TASKS_FILE, ".Tasks.md.sauron-tmp"),
+        ] {
+            symlink(&victim, dir.join(tmp)).unwrap();
+            write(&dir, file, "mine").unwrap();
+            assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), "mine");
+            assert!(fs::symlink_metadata(dir.join(tmp)).is_err());
+        }
+        symlink(&victim, dir.join(".trash/..sauron-trash.sauron-tmp")).unwrap();
+        trash(&dir, "Plans").unwrap();
+        assert_eq!(list_trash(&dir)[0].name, "Plans");
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+        // A save checks the path before it reads anything.
+        symlink(&root, dir.join("escape")).unwrap();
+        let mut rev = Revision::Missing;
+        assert!(rev.save(&dir, "escape/victim.md", "x").is_err());
+        assert!(rev.save(&dir, "../victim.md", "x").is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn saving_keeps_a_files_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("perms");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        for (file, perms) in [("Private.md", 0o600), ("Shared.md", 0o644)] {
+            fs::write(dir.join(file), "old").unwrap();
+            fs::set_permissions(dir.join(file), fs::Permissions::from_mode(perms)).unwrap();
+            write(&dir, file, "new").unwrap();
+            assert_eq!(mode(&dir.join(file)), perms);
+        }
+        write(&dir, "Fresh.md", "new").unwrap();
+        assert_eq!(mode(&dir.join("Fresh.md")), 0o600);
+        // The trash index too.
+        trash(&dir, "Fresh").unwrap();
+        let index = dir.join(".trash").join(TRASH_INDEX);
+        assert_eq!(mode(&index), 0o600);
+        fs::set_permissions(&index, fs::Permissions::from_mode(0o640)).unwrap();
+        trash(&dir, "Shared").unwrap();
+        assert_eq!(mode(&index), 0o640);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_conflict_keeps_both_versions() {
+        let dir = scratch("conflict");
+        fs::create_dir_all(dir.join("School")).unwrap();
+        fs::write(dir.join("School/Plans.md"), "original").unwrap();
+        let mut rev = Revision::of("original");
+        fs::write(dir.join("School/Plans.md"), "theirs").unwrap();
+        assert_eq!(
+            rev.save(&dir, "School/Plans.md", "mine").unwrap(),
+            Saved::Conflict {
+                copy: "School/Plans (Sauron conflict).md".into()
+            }
+        );
+        assert_eq!(
+            rev.save(&dir, "School/Plans.md", "mine again").unwrap(),
+            Saved::Conflict {
+                copy: "School/Plans (Sauron conflict 2).md".into()
+            }
+        );
+        let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap();
+        assert_eq!(read("School/Plans.md"), "theirs");
+        assert_eq!(read("School/Plans (Sauron conflict).md"), "mine");
+        assert_eq!(read("School/Plans (Sauron conflict 2).md"), "mine again");
+        // Tasks.md, and a file deleted elsewhere, too.
+        let mut tasks = Revision::of("- [ ] Old\n");
+        let copy = tasks.save(&dir, TASKS_FILE, "- [ ] Mine\n").unwrap();
+        assert_eq!(
+            copy,
+            Saved::Conflict {
+                copy: "Tasks (Sauron conflict).md".into()
+            }
+        );
+        assert!(!dir.join(TASKS_FILE).exists());
+        // Loading the other version makes saving work again.
+        let mut rev = Revision::of(&read("School/Plans.md"));
+        assert!(matches!(
+            rev.save(&dir, "School/Plans.md", "merged").unwrap(),
+            Saved::Written(Some(_))
+        ));
+        assert_eq!(read("School/Plans.md"), "merged");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn names_that_arent_utf8_are_neither_loaded_nor_counted() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = scratch("non-utf8");
+        fs::write(dir.join("Good.md"), "fine").unwrap();
+        let bad = std::ffi::OsStr::from_bytes(b"Bad\xff");
+        fs::write(dir.join(bad).with_extension("md"), "x").unwrap();
+        fs::create_dir_all(dir.join(bad)).unwrap();
+        fs::write(dir.join(bad).join("Inside.md"), "x").unwrap();
+        let notes = load_notes(&dir).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(count_md(&dir), notes.len());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pipes_and_links_are_not_read() {
+        let dir = scratch("fifo");
+        fs::write(dir.join("Good.md"), "fine").unwrap();
+        for name in ["Pipe.md", TASKS_FILE] {
+            let c = std::ffi::CString::new(dir.join(name).into_os_string().into_encoded_bytes())
+                .unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        }
+        // Each would block forever if it were opened for reading normally.
+        let notes = load_notes(&dir).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(count_md(&dir), 1);
+        assert!(read_text(&dir.join("Pipe.md")).is_err());
+        assert!(read_text(&dir.join(TASKS_FILE)).is_err());
+        std::os::unix::fs::symlink(dir.join("Good.md"), dir.join("Link.md")).unwrap();
+        assert!(read_text(&dir.join("Link.md")).is_err());
+        // Over 4 MiB is refused, so the note stays read-only.
+        fs::write(dir.join("Huge.md"), vec![b'a'; MAX_FILE as usize + 1]).unwrap();
+        assert!(read_text(&dir.join("Huge.md")).is_err());
+        let notes = load_notes(&dir).unwrap();
+        assert!(notes.iter().find(|n| n.name == "Huge").unwrap().read_only);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

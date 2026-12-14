@@ -175,6 +175,10 @@ pub enum Msg {
     PhoneForgotten(Result<(), String>),
     FaceEnroll,
     ForgetFacePrompt,
+    /// The answer to "Was this you?": yes learns that look, no forgets it.
+    LearnLook(bool),
+    /// Learning the look finished: whether one was learned, or why not.
+    LookLearned(Result<bool, String>),
     FaceProfileChanged(Result<(), String>),
     FaceConfigured(Result<String, String>),
     ChangePassword,
@@ -332,6 +336,8 @@ pub enum Msg {
     CloseUsers,
     /// Open a browser (by id, with its arguments), unlocking its profile first.
     OpenBrowser(String, Vec<String>),
+    /// Open it although its lock names another computer: the lock goes.
+    OpenBrowserAnyway(String, Vec<String>),
     /// Start the browser protection setup, maybe with one browser chosen.
     BrowserGuide(Option<&'static str>),
     GuideNext,
@@ -395,6 +401,10 @@ pub enum Msg {
     ShareClearPeerSelection,
     ShareSendSelected,
     Attendo(super::attendo::Command),
+    /// Disconnect Attendo, asking first whether to keep the imported hours.
+    AttendoAskDisconnect,
+    /// Disconnect Attendo; `true` erases the imported hours too.
+    AttendoDisconnect(bool),
     AttendoResult(super::attendo::Reply),
     SystemThemeChanged(iced::theme::Mode),
     Clock(super::desktop_clock::Change),
@@ -601,6 +611,9 @@ pub(super) struct Backdrop {
 pub(super) enum Modal {
     FaceSettings,
     ForgetFace,
+    /// After the folder password opened the folders: was the face check
+    /// that just failed, close to the enrolled face, really you?
+    LearnLook,
     /// Guided phone passkey setup menu (steps + live QR/Bluetooth pairing).
     PhoneSetup(PhoneStep),
     /// Stop phone unlock.
@@ -618,6 +631,9 @@ pub(super) enum Modal {
     ClearFolder(PathBuf, usize),
     /// Warning before adding a risky folder (contains apps/launchers or is a hidden dotfile dir).
     WarnAddFolder(PathBuf, Vec<String>),
+    /// A browser about to open whose lock names another computer (by id,
+    /// its arguments, and that computer's name): open anyway?
+    BrowserLockedElsewhere(String, Vec<String>, String),
     /// Full task detail popup (full description, interactive subtasks, quick actions).
     FocusTask(u64),
     /// The state of one area of the session (remote access, suspicious
@@ -658,6 +674,8 @@ pub(super) enum Modal {
     },
     /// "How it works" explanation for the 20-20-20 rule and non-gamma dimming.
     EyeRuleInfo,
+    /// Disconnecting Attendo: keep or erase the imported hours.
+    AttendoDisconnect,
 }
 
 /// The Vault page's banner: what a lock (or other vault action) did.
