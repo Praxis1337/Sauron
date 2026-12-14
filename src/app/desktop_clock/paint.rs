@@ -1,5 +1,5 @@
 //! Software drawing shared by the clock's small ARGB windows.
-use super::island::{Alert, Island, Mode, Shape};
+use super::island::{Alert, Island, Mode, Shape, GROWN_W};
 use super::model::*;
 use crate::{
     icons::{self, Icon},
@@ -458,6 +458,9 @@ fn liquid(
 pub struct Look {
     pub tone: Color,
     pub alert: Option<Alert>,
+    /// The desktop's own date and time, drawn where it shows it (docked).
+    clock: Option<String>,
+    clock_w: f32,
     timer: String,
     note: &'static str,
     fill: f32,
@@ -467,12 +470,18 @@ pub struct Look {
     pub alert_w: f32,
 }
 
+/// The room around the capsule's content and between the clock and timer.
+const PAD: f32 = 14.;
+const GAP: f32 = 12.;
+
+#[allow(clippy::too_many_arguments)]
 pub fn look(
     m: &Clock,
     fonts: &mut Fonts,
     t: &Totals,
     island: &mut Island,
     docked: bool,
+    clock: Option<String>,
     now: Instant,
 ) -> Look {
     let mut g = Canvas::new(fonts, 1, 1);
@@ -534,32 +543,65 @@ pub fn look(
             format_hm(t.active, true),
         ),
     };
-    let mut compact_w = 9.5 + 8. + g.width(&timer, 14) + 30.;
+    let mut timer_w = 9.5 + 8. + g.width(&timer, 14);
     if !note.is_empty() {
-        compact_w += 6. + g.width(note, 12);
+        timer_w += 6. + g.width(note, 12);
     }
+    let clock_w = clock.as_ref().map_or(0., |c| g.width(c, 14));
+    let compact_w = if clock.is_some() {
+        PAD + clock_w + GAP + 1. + GAP + timer_w + PAD
+    } else {
+        timer_w + 2. * PAD + 2.
+    };
     let alert_w = 16. + 8. + g.width(&alert_text.1, 13) + 9. + g.width(&alert_text.2, 12) + 36.;
     Look {
         tone,
         alert,
+        clock,
+        clock_w,
         timer,
         note,
         fill,
         alert_text,
         compact_w,
-        alert_w: alert_w.clamp(220., super::island::EXPANDED.0 as f32 - 8.),
+        alert_w: alert_w.clamp(220., GROWN_W as f32 - 8.),
     }
 }
 
-/// The capsule's own content: the gauge and the timer, centred on `cx`.
-fn compact_content(g: &mut Canvas, k: &Colors, l: &Look, cx: f32, cy: f32, phase: Option<f32>) {
+/// Where the capsule's left edge is: centred on the top bar. Docked, it
+/// covers the desktop's own clock, wider than it either way.
+fn capsule_left(iw: f32) -> f32 {
+    (PILL_W as f32 - iw) / 2.
+}
+
+/// The capsule's own content between `x0` and `x0 + iw`: the clock, a thin
+/// line, the gauge and the timer; or, without the clock, gauge and timer
+/// centred.
+#[allow(clippy::too_many_arguments)]
+fn compact_content(
+    g: &mut Canvas,
+    k: &Colors,
+    l: &Look,
+    x0: f32,
+    iw: f32,
+    cy: f32,
+    phase: Option<f32>,
+) {
     let tw = g.width(&l.timer, 14);
     let nw = if l.note.is_empty() {
         0.
     } else {
         6. + g.width(l.note, 12)
     };
-    let left = cx - (9.5 + 8. + tw + nw) / 2.;
+    let left = match &l.clock {
+        Some(clock) => {
+            g.text(clock, (x0 + PAD) as i32, cy as i32, 14, k.text);
+            let line = x0 + PAD + l.clock_w + GAP;
+            hairline(g, k, line, cy);
+            line + 1. + GAP
+        }
+        None => x0 + iw / 2. - (9.5 + 8. + tw + nw) / 2.,
+    };
     let edge = if k.dark {
         Color {
             a: 0.5,
@@ -584,6 +626,22 @@ fn compact_content(g: &mut Canvas, k: &Colors, l: &Look, cx: f32, cy: f32, phase
     }
 }
 
+/// A thin upright line between the island's parts.
+fn hairline(g: &mut Canvas, k: &Colors, x: f32, cy: f32) {
+    let hair = if k.dark {
+        Color {
+            a: 0.18,
+            ..Color::WHITE
+        }
+    } else {
+        Color {
+            a: 0.15,
+            ..Color::BLACK
+        }
+    };
+    g.rect(x, cy - 6.5, 1., 13., 0., hair);
+}
+
 /// An alert's content: icon, what happened and a detail, centred on `cx`.
 fn alert_content(g: &mut Canvas, k: &Colors, l: &Look, cx: f32, cy: f32) {
     let (icon, title, sub) = &l.alert_text;
@@ -601,18 +659,8 @@ fn alert_content(g: &mut Canvas, k: &Colors, l: &Look, cx: f32, cy: f32) {
     );
 }
 
-/// The least width of the capsule: docked, it covers the desktop's own
-/// date and time, so it never gets narrower than they are.
-pub fn least_width(docked: bool) -> f32 {
-    if docked {
-        ISLAND_ROOM as f32 - 8.
-    } else {
-        84.
-    }
-}
-
-/// The capsule at the width it has sprung to. The window is `PILL_W` wide;
-/// the capsule sits in its middle. Returns its shape too.
+/// The capsule at the width it has sprung to, in a `PILL_W` window. Returns
+/// its shape too.
 pub fn pill(
     m: &Clock,
     fonts: &mut Fonts,
@@ -625,16 +673,22 @@ pub fn pill(
     let docked = height != 38;
     let k = island_palette(m, docked);
     let p = m.frame.prefs;
-    let least = least_width(docked);
-    island.aim(l.compact_w.clamp(least, PILL_W as f32 - 4.), now, p.motion);
-    let iw = island
-        .width(now, p.motion)
-        .clamp(if docked { least } else { 40. }, PILL_W as f32 - 2.);
-    let x0 = (PILL_W as f32 - iw) / 2.;
+    let least = if docked { ISLAND_ROOM as f32 - 8. } else { 84. };
+    let most = PILL_W as f32 - 4.;
+    island.aim(l.compact_w.clamp(least, most), now, p.motion);
+    // With the clock it never gets narrower than the clock and its room.
+    let floor = if l.clock.is_some() {
+        l.clock_w + 2. * PAD
+    } else {
+        40.
+    };
+    let iw = island.width(now, p.motion).clamp(floor, most);
+    let x0 = capsule_left(iw).max(1.);
+    let iw = iw.min(PILL_W as f32 - 1. - x0);
     let h = height as f32;
     let r = h / 2.;
     let (base, line) = glass(&k);
-    // Docked it hides the date under it, so no see-through.
+    // Docked it hides the desktop's clock under it, so no see-through.
     let fill = Color {
         a: if docked { 1. } else { 0.92 },
         ..base
@@ -644,16 +698,22 @@ pub fn pill(
     let mut layer = Canvas::new(&mut *g.fonts, PILL_W, height);
     let phase = (p.motion && m.warning.is_none())
         .then(|| now.duration_since(island.content_at).as_secs_f32() * 2.4);
-    compact_content(&mut layer, &k, l, PILL_W as f32 / 2., h / 2., phase);
+    compact_content(&mut layer, &k, l, x0, iw, h / 2., phase);
     let mask = rounded_mask(PILL_W, height, x0, 0., iw, h, r);
     lay(&mut g.img, &layer.img, 1., mask.as_ref());
-    (g.img, Shape { w: iw, h, r })
+    let shape = Shape {
+        x: x0 + iw / 2. - PILL_W as f32 / 2.,
+        w: iw,
+        h,
+        r,
+    };
+    (g.img, shape)
 }
 
-/// The island grown: one shape that springs from the capsule into an alert
-/// or the card and back, over frosted glass, its content fading in out of
-/// a blur. `top`: it grows down from its top edge (else up from its
-/// bottom). Returns the picture and the shape's rectangle in the window.
+/// The island grown into an alert or, on a click, into the week's card:
+/// one shape that springs from the capsule and back, over frosted glass,
+/// its content fading in out of a blur. Returns the picture and the shape's
+/// rectangle.
 #[allow(clippy::too_many_arguments)]
 pub fn grown(
     m: &Clock,
@@ -664,35 +724,37 @@ pub fn grown(
     island: &Island,
     backdrop: Option<&Pixmap>,
     capsule: Shape,
-    top: bool,
     now: Instant,
 ) -> (Pixmap, (f32, f32, f32, f32, f32)) {
-    use super::island::{ALERT_H, CARD, EXPANDED};
-    let (ew, eh) = EXPANDED;
+    use super::island::{ALERT_H, CARD, GROWN_H};
+    let (ew, eh) = (GROWN_W, GROWN_H);
     let docked = capsule.h < 38.;
     let k = island_palette(m, docked);
     let motion = m.frame.prefs.motion;
-    let target = |mode: Mode| match mode {
+    let target = match island.mode {
         Mode::Compact => capsule,
         Mode::Alert(_) => Shape {
+            x: 0.,
             w: l.alert_w,
             h: ALERT_H,
             r: ALERT_H / 2.,
         },
+        // Under the capsule's middle.
         Mode::Card => Shape {
+            x: capsule.x,
             w: CARD.0,
             h: CARD.1,
             r: 24.,
         },
     };
-    let s = island.shape(target(island.mode), now, motion);
-    let (sw, sh) = (s.w.clamp(8., ew as f32), s.h.clamp(8., eh as f32));
-    let x = (ew as f32 - sw) / 2.;
-    let y = if top { 0. } else { eh as f32 - sh };
+    let s = island.shape(target, now, motion);
+    let (sw, sh) = (s.w.clamp(8., ew as f32 - 2.), s.h.clamp(8., eh as f32));
+    let x = (ew as f32 / 2. + s.x - sw / 2.).clamp(1., ew as f32 - 1. - sw);
+    let y = 0.;
     let r = s.r.min(sh / 2.);
     let mask = rounded_mask(ew, eh, x, y, sw, sh, r);
 
-    // How much of each look is showing: the capsule's, an alert's, the card's.
+    // How much of each look is showing: the capsule's and an alert's.
     let compact = island.layer(Mode::Compact, now, motion);
     let alert = [island.mode, island.was]
         .into_iter()
@@ -700,8 +762,7 @@ pub fn grown(
             Mode::Alert(a) => Some((a, island.layer(mode, now, motion))),
             _ => None,
         });
-    let frosted = backdrop.is_some();
-    let open = if frosted { 0.62 } else { 0.95 };
+    let open = if backdrop.is_some() { 0.62 } else { 0.95 };
     let closed = if docked { 1. } else { 0.92 };
     let (base, line) = glass(&k);
     let tint = alert.map_or(0., |(_, a)| a * 0.16);
@@ -726,10 +787,10 @@ pub fn grown(
     g.ring(x, y, sw, sh, r, 1., edge);
     lay(&mut out, &g.img, 1., None);
 
-    let centre = (ew as f32 / 2., y + sh / 2.);
+    let centre = (x + sw / 2., y + sh / 2.);
     if compact > 0. {
         let mut c = Canvas::new(&mut *g.fonts, ew, eh);
-        compact_content(&mut c, &k, l, centre.0, centre.1, None);
+        compact_content(&mut c, &k, l, x, sw, centre.1, None);
         lay_soft(&mut out, &c.img, compact, centre, 0., true, mask.as_ref());
     }
     if let Some((_, a)) = alert.filter(|(_, a)| *a > 0.) {
@@ -738,8 +799,7 @@ pub fn grown(
         lay_soft(&mut out, &c.img, a, centre, 0., true, mask.as_ref());
     }
     if island.row(0, now, motion) > 0. {
-        let ox = (ew as f32 - CARD.0) / 2.;
-        let oy = if top { 0. } else { eh as f32 - CARD.1 };
+        let ox = (ew as f32 / 2. + capsule.x - CARD.0 / 2.).clamp(0., ew as f32 - CARD.0);
         card_rows(
             &mut out,
             &mut g,
@@ -749,7 +809,7 @@ pub fn grown(
             t,
             sample,
             island,
-            (ox, oy),
+            (ox, 0.),
             now,
             mask.as_ref(),
         );
@@ -865,8 +925,8 @@ fn card_rows(
     // With a target for today, the middle tile is what today still needs;
     // without one, what the week still needs.
     let middle = match need {
-        Some(n) if t.active >= n => ("TODAY'S GOAL", "Done".to_owned()),
-        Some(n) => ("TO GO TODAY", short_hm(n - t.active)),
+        Some(n) if t.active >= n => ("TARGET", "Done".to_owned()),
+        Some(n) => ("TO GO", short_hm(n - t.active)),
         None if t.left == 0 => ("WEEK", "Goal met".to_owned()),
         None => ("WEEK LEFT", short_hm(t.left)),
     };
@@ -891,8 +951,12 @@ fn card_rows(
         for (i, (label, value)) in tiles.iter().enumerate() {
             let tx = ox + 18. + i as f32 * (tw + 8.);
             c.rect(tx, oy + 108., tw, 56., 12., tile);
-            c.text(label, tx as i32 + 11, y + 125, 11, k.secondary);
-            c.text(value, tx as i32 + 11, y + 146, 13, k.text);
+            // Kept inside its tile, whatever the label or value.
+            let mut inside = Canvas::new(&mut *c.fonts, w, h);
+            inside.text(label, tx as i32 + 11, y + 125, 11, k.secondary);
+            inside.text(value, tx as i32 + 11, y + 146, 13, k.text);
+            let clip = rounded_mask(w, h, tx, oy + 108., tw - 6., 56., 12.);
+            lay(&mut c.img, &inside.img, 1., clip.as_ref());
         }
     });
 }
