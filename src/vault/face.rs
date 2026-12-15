@@ -1257,7 +1257,8 @@ mod tests {
     fn miss_back(ago: Duration, slept: Duration) -> session::Miss {
         session::Miss {
             at: std::time::Instant::now() - (ago - slept),
-            booted: session::since_boot() - ago,
+            // Clamped: a runner just started may have been up for less.
+            booted: session::since_boot().saturating_sub(ago),
             engine: Engine::ArcFace,
             score: 0.35,
             fingerprint: Zeroizing::new(near()),

@@ -1392,7 +1392,8 @@ mod tests {
     fn a_near_miss_goes_stale_with_time_or_a_suspend() {
         let miss = |ago: Duration, slept: Duration| Miss {
             at: Instant::now() - ago,
-            booted: since_boot() - ago - slept,
+            // Clamped: a runner just started may have been up for less.
+            booted: since_boot().saturating_sub(ago + slept),
             engine: Engine::ArcFace,
             score: 0.35,
             fingerprint: Zeroizing::new(vec![1.; 512]),

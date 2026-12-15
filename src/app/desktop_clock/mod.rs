@@ -6,6 +6,7 @@ mod media;
 mod model;
 mod notify;
 mod paint;
+mod picture;
 mod x11;
 use super::{App, Msg};
 use iced::{futures::channel::mpsc, Subscription, Task};
