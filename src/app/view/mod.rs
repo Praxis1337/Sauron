@@ -87,7 +87,24 @@ impl Detector {
 
 impl App {
     pub(super) fn k(&self) -> Colors {
+        let k = Colors::new(self.appearance());
+        if self.glass_shown() {
+            k.acrylic(self.c.ui.glass_strength)
+        } else {
+            k
+        }
+    }
+
+    /// The colours with every surface solid: popups, the palette and the
+    /// sidebar's search float over the page, so the page mustn't show
+    /// through them.
+    pub(super) fn k_solid(&self) -> Colors {
         Colors::new(self.appearance())
+    }
+
+    /// The acrylic glass is on and has a picture of the desktop to show.
+    pub(super) fn glass_shown(&self) -> bool {
+        self.c.ui.glass && self.acrylic.is_some()
     }
 
     // ------------------------------------------------------------ Layout
@@ -170,6 +187,9 @@ impl App {
     /// window gets rounded corners. (Not a shader: a shader here was drawn
     /// over dialogs that iced folded into its layer.)
     pub(super) fn backdrop(&self, k: Colors) -> El<'_> {
+        if let Some(glass) = self.acrylic.as_ref().filter(|_| self.glass_shown()) {
+            return self.acrylic_backdrop(k, glass);
+        }
         let bg = k.window;
         container(Space::new().width(Length::Fill).height(Length::Fill))
             .style(move |_: &Theme| container::Style {
@@ -183,8 +203,61 @@ impl App {
             .into()
     }
 
+    /// Acrylic glass, bottom to top: the desktop behind, frosted (made a
+    /// third of full size; the GPU smooths it as it stretches it back); the
+    /// window colour over it, so text reads on any wallpaper; a fine grain;
+    /// a thin edge.
+    fn acrylic_backdrop(&self, k: Colors, glass: &super::acrylic::Glass) -> El<'_> {
+        use iced::widget::image::{FilterMethod, Image};
+        let tint = crate::theme::alpha(
+            k.window,
+            super::acrylic::adapted(k.dark, self.c.ui.glass_strength, glass.luma, glass.spread),
+        );
+        let edge = if k.dark {
+            iced::Color::from_rgba(1., 1., 1., 0.08)
+        } else {
+            crate::theme::alpha(k.card_edge, 0.9)
+        };
+        let full = || Space::new().width(Length::Fill).height(Length::Fill);
+        iced::widget::Stack::new()
+            .push(
+                Image::new(glass.image.clone())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(iced::ContentFit::Fill)
+                    .filter_method(FilterMethod::Linear)
+                    .border_radius(WINDOW_RADIUS),
+            )
+            .push(container(full()).style(move |_: &Theme| container::Style {
+                background: Some(tint.into()),
+                border: iced::Border {
+                    radius: WINDOW_RADIUS.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }))
+            .push(
+                Image::new(super::acrylic::grain())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(iced::ContentFit::Cover)
+                    .filter_method(FilterMethod::Nearest)
+                    .border_radius(WINDOW_RADIUS),
+            )
+            .push(container(full()).style(move |_: &Theme| container::Style {
+                border: iced::Border {
+                    color: edge,
+                    width: 1.,
+                    radius: WINDOW_RADIUS.into(),
+                },
+                ..Default::default()
+            }))
+            .into()
+    }
+
     pub(super) fn render(&self) -> El<'_> {
         let k = self.k();
+        let solid = self.k_solid();
         let slide = (1. - ease_out(since(self.tab_changed, 0.22))) * 8.;
         let body: El = match self.tab {
             Tab::Home => self.home(k),
@@ -239,16 +312,16 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill);
         if crate::app::NEW_SIDEBAR && self.compact() && self.side_search_open {
-            base = base.push(self.side_popover(k));
+            base = base.push(self.side_popover(solid));
         }
         if self.palette_showing() && self.modal.is_none() {
-            base = base.push(self.palette_view(k));
+            base = base.push(self.palette_view(solid));
         }
         let base: El = base.into();
         let page = match &self.modal {
             Some(m) => Element::new(Layers {
                 base,
-                dialog: self.sheet(k, m),
+                dialog: self.sheet(solid, m),
             }),
             None => base,
         };

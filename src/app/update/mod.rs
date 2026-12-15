@@ -447,9 +447,16 @@ impl App {
                     self.backdrop.image = None;
                 }
                 self.window_size = size;
+                // The window's id may not have been known at the start.
+                let raw = if self.raw_window.is_none() && self.c.ui.glass {
+                    super::helpers::raw_window()
+                } else {
+                    Task::none()
+                };
                 if self.c.ui.set_window_size(size.width, size.height) {
                     self.ui_dirty_at = Some(Instant::now());
                 }
+                return raw;
             }
             Msg::Status(area) => self.open(Modal::Status(area)),
             Msg::ShowDiscord => self.open(Modal::Discord),
@@ -505,6 +512,7 @@ impl App {
             | Msg::Preset(..)
             | Msg::StatusSettings
             | Msg::SetAccent(..)
+            | Msg::GlassStrength(..)
             | Msg::SetTheme(..)
             | Msg::PinFavoriteAndStartup
             | Msg::FavoriteAndStartupDone(..) => return self.handle_updates_settings(msg),
@@ -646,6 +654,13 @@ impl App {
             Msg::Backdrop(at, image) => {
                 if self.backdrop.since == Some(at) {
                     self.backdrop.image = image;
+                }
+            }
+            // An X window id always fits 32 bits; anything else isn't X.
+            Msg::RawWindow(id) => self.raw_window = u32::try_from(id).ok().filter(|&w| w != 0),
+            Msg::Acrylic(image) => {
+                if self.c.ui.glass {
+                    self.acrylic = image;
                 }
             }
             Msg::Attendo(command) => return self.attendo_command(command),

@@ -1,6 +1,6 @@
 //! Iced owns preferences and time. The X11 worker receives only the latest small
 //! display model. Dropping the link wakes poll and releases its entire connection.
-mod behind;
+pub(super) mod behind;
 mod island;
 mod media;
 mod model;

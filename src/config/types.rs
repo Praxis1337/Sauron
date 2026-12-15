@@ -2,6 +2,8 @@ pub const DEFAULT_VNC_LOG: &str = "/var/log/x11vnc.log";
 pub const DEFAULT_WINDOW_WIDTH: u32 = 980;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 640;
 pub const MIN_WINDOW_WIDTH: u32 = 780;
+/// The acrylic glass's strength out of the box: halfway.
+pub const DEFAULT_GLASS_STRENGTH: u8 = 50;
 pub const MIN_WINDOW_HEIGHT: u32 = 520;
 pub const MAX_WINDOW_WIDTH: u32 = 7680;
 pub const MAX_WINDOW_HEIGHT: u32 = 4320;
@@ -24,6 +26,11 @@ pub struct UiPrefs {
     pub sidebar_icons: bool,
     /// News already seen: ids from `crate::sidebar::NEWS`.
     pub sidebar_seen: Vec<String>,
+    /// Acrylic glass: the window shows the desktop behind it, frosted.
+    pub glass: bool,
+    /// How much of the desktop shows through the glass, 0 (subtle) to 100
+    /// (clear).
+    pub glass_strength: u8,
 }
 
 impl Default for UiPrefs {
@@ -36,6 +43,8 @@ impl Default for UiPrefs {
             sidebar_collapsed: Vec::new(),
             sidebar_icons: false,
             sidebar_seen: Vec::new(),
+            glass: true,
+            glass_strength: DEFAULT_GLASS_STRENGTH,
         }
     }
 }

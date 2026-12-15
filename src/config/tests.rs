@@ -484,6 +484,22 @@ fn unit_sidebar_pins_and_folded_sections_roundtrip() {
     assert!(loaded.ui.sidebar_icons);
     assert_eq!(loaded.ui.sidebar_seen, vec!["eyes-2".to_string()]);
 
+    // Acrylic glass: on and halfway by default, and only changes are saved.
+    let fresh = Config::default();
+    assert!(fresh.ui.glass);
+    assert_eq!(fresh.ui.glass_strength, 50);
+    let text = String::from_utf8(fresh.serialize_ini_bytes().unwrap()).unwrap();
+    assert!(!text.contains("glass"));
+    cfg.ui.glass = false;
+    cfg.ui.glass_strength = 80;
+    let loaded = Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap()).unwrap();
+    assert!(!loaded.ui.glass);
+    assert_eq!(loaded.ui.glass_strength, 80);
+    let odd = Config::parse_ini_bytes(b"[Settings]\nglass_strength=250\n").unwrap();
+    assert_eq!(odd.ui.glass_strength, 100);
+    cfg.ui.glass = true;
+    cfg.ui.glass_strength = 50;
+
     // Everything unpinned stays unpinned.
     cfg.ui.sidebar_pins = Some(Vec::new());
     let loaded = Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap()).unwrap();

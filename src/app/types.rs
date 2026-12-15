@@ -29,6 +29,8 @@ pub enum Switch {
     StartAtLogin,
     /// Update to dev builds (from the `dev` branch) instead of stable ones.
     DevBuilds,
+    /// Acrylic glass: the desktop shows through the window, frosted.
+    Glass,
 }
 #[derive(Clone)]
 pub enum Msg {
@@ -431,6 +433,12 @@ pub enum Msg {
     },
     /// The page behind the popups, blurred, for the stack begun at this time.
     Backdrop(Instant, Option<iced::widget::image::Handle>),
+    /// The window's id on the X server, for the acrylic glass.
+    RawWindow(u64),
+    /// The desktop behind the window, frosted (`None`: none to show).
+    Acrylic(Option<super::acrylic::Glass>),
+    /// The acrylic glass's strength slider, 0 (subtle) to 100 (clear).
+    GlassStrength(u8),
     /// Open the Log time how-it-works / setup popup.
     LogTimeShowSetup,
     /// Advance to the next step in the Log time setup popup.

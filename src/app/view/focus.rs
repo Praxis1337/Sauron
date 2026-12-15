@@ -2541,7 +2541,7 @@ impl App {
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .style(move |_: &Theme| container::Style {
-                        background: Some(k.card_inset.into(),),
+                        background: Some(k.paper.into(),),
                         border: iced::Border {
                             radius: iced::border::Radius {
                                 top_left: 0.,

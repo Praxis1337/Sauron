@@ -8,8 +8,8 @@ mod types;
 
 pub use paths::AppPaths;
 pub use types::{
-    Accent, SecurityPreset, ThemeMode, UiPrefs, DEFAULT_VNC_LOG, DEFAULT_WINDOW_HEIGHT,
-    DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    Accent, SecurityPreset, ThemeMode, UiPrefs, DEFAULT_GLASS_STRENGTH, DEFAULT_VNC_LOG,
+    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
 };
 
 use std::fmt;
@@ -407,6 +407,8 @@ impl Config {
         let mut parsed_sidebar_pins: Option<Vec<crate::cli::Tab>> = None;
         let mut parsed_sidebar_collapsed: Option<Vec<crate::sidebar::Section>> = None;
         let mut parsed_sidebar_icons: Option<bool> = None;
+        let mut parsed_glass: Option<bool> = None;
+        let mut parsed_glass_strength: Option<u8> = None;
         let mut parsed_sidebar_seen: Option<Vec<String>> = None;
         let mut parsed_eye_dim_enabled: Option<bool> = None;
         let mut parsed_eye_dim_level: Option<u8> = None;
@@ -808,6 +810,18 @@ impl Config {
                     Err(e) if lenient => warnings.push(e.to_string()),
                     Err(e) => return Err(e),
                 },
+                "glass" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_glass = Some(v),
+                    Err(e) if lenient => warnings.push(e.to_string()),
+                    Err(e) => return Err(e),
+                },
+                // Out of range or unreadable: the default, quietly.
+                "glass_strength" => {
+                    parsed_glass_strength = std::str::from_utf8(trim_ascii_bytes(val_bytes))
+                        .ok()
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .map(|v| v.min(100));
+                }
                 "sidebar_seen" => {
                     parsed_sidebar_seen = Some(
                         String::from_utf8_lossy(val_bytes)
@@ -1035,6 +1049,12 @@ impl Config {
         }
         if let Some(v) = parsed_sidebar_icons {
             cfg.ui.sidebar_icons = v;
+        }
+        if let Some(v) = parsed_glass {
+            cfg.ui.glass = v;
+        }
+        if let Some(v) = parsed_glass_strength {
+            cfg.ui.glass_strength = v;
         }
         if let Some(seen) = parsed_sidebar_seen {
             cfg.ui.sidebar_seen = seen;
@@ -1363,6 +1383,14 @@ impl Config {
         }
         if self.ui.sidebar_icons {
             out.extend_from_slice(b"sidebar_icons=true\n");
+        }
+        if !self.ui.glass {
+            out.extend_from_slice(b"glass=false\n");
+        }
+        if self.ui.glass_strength != crate::config::DEFAULT_GLASS_STRENGTH {
+            out.extend_from_slice(
+                format!("glass_strength={}\n", self.ui.glass_strength.min(100)).as_bytes(),
+            );
         }
         if !self.ui.sidebar_seen.is_empty() {
             out.extend_from_slice(

@@ -1097,6 +1097,11 @@ impl App {
         }
     }
 }
+/// Ask for Sauron's window's id on the X server (for the acrylic glass).
+pub(super) fn raw_window() -> Task<Msg> {
+    on_window(|id| iced::window::raw_id::<Msg>(id).map(Msg::RawWindow))
+}
+
 /// Act on Sauron's window (its only one).
 pub(super) fn on_window(f: impl Fn(iced::window::Id) -> Task<Msg> + Send + 'static) -> Task<Msg> {
     iced::window::oldest().and_then(f)

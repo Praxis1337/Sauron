@@ -928,7 +928,7 @@ impl App {
         } else {
             channel_row
         };
-        let general: Vec<El> = vec![
+        let mut general: Vec<El> = vec![
                 setting_wide(k, "Appearance", None, appearance, stack_theme),
                 setting_wide(
                     k,
@@ -1140,8 +1140,34 @@ impl App {
                 ("Share", sections)
             }
             0 => {
+                // Acrylic glass after the accent, its strength while it's on.
+                let mut glass_rows = vec![setting(
+                    k,
+                    "Acrylic glass",
+                    Some("Your desktop shows through the window, frosted.".into()),
+                    switch(
+                        k,
+                        self.c.ui.glass,
+                        18,
+                        self.flip(&format!("{:?}", Switch::Glass)),
+                        |v| Msg::Toggle(Switch::Glass, v),
+                    ),
+                )];
+                if self.c.ui.glass {
+                    glass_rows.push(setting(
+                        k,
+                        "Glass strength",
+                        Some("From subtle to clear.".into()),
+                        iced::widget::slider(0..=100, self.c.ui.glass_strength, Msg::GlassStrength)
+                            .step(1u8)
+                            .width(180)
+                            .into(),
+                    ));
+                }
+                let look_rows = 2 + glass_rows.len();
+                general.splice(2..2, glass_rows);
                 let mut rows = general.into_iter();
-                let look = (&mut rows).take(2).collect();
+                let look = (&mut rows).take(look_rows).collect();
                 let updates: Vec<El> = (&mut rows).take(2).collect();
                 let running = (&mut rows).take(3).collect();
                 let help = rows.collect();

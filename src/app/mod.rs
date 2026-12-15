@@ -1,3 +1,4 @@
+mod acrylic;
 mod appicon;
 mod attendo;
 mod banner;
@@ -22,7 +23,7 @@ mod welcome;
 /// is active. Disabled by default via Cargo feature `new-sidebar`.
 pub(crate) const NEW_SIDEBAR: bool = cfg!(feature = "new-sidebar");
 
-use helpers::{hide_window, notify, on_window, show_window, system_theme};
+use helpers::{hide_window, notify, on_window, raw_window, show_window, system_theme};
 
 use crate::theme::Colors;
 use banner::{check_updates, prepare_banner};
@@ -111,6 +112,11 @@ pub struct App {
     modal: Option<Modal>,
     opened: Instant,
     backdrop: Backdrop,
+    /// Sauron's window on the X server, once known: the acrylic glass
+    /// reads what's behind it.
+    raw_window: Option<u32>,
+    /// The desktop behind the window, frosted, while the glass is on.
+    acrylic: Option<acrylic::Glass>,
     pass: Zeroizing<String>,
     again: Zeroizing<String>,
     installing_helper: bool,
@@ -430,6 +436,8 @@ impl App {
             alert_sent: VecDeque::new(),
             opened: Instant::now(),
             backdrop: Backdrop::default(),
+            raw_window: None,
+            acrylic: None,
             pass: Zeroizing::default(),
             again: Zeroizing::default(),
             busy: false,
@@ -523,7 +531,10 @@ impl App {
         } else {
             Task::none()
         };
-        let check = Task::perform(async {}, |_| Msg::AutoCheckUpdates);
+        let check = Task::batch([
+            Task::perform(async {}, |_| Msg::AutoCheckUpdates),
+            raw_window(),
+        ]);
         let remind = Task::perform(async {}, |_| Msg::BackupReminder);
         app.sync_launchers();
         // Released builds join the desktop: GNOME's app list, start at

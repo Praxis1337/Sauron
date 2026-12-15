@@ -94,8 +94,10 @@ pub struct Colors {
     pub card: Color,
     /// The 1px warm border on every card and tile.
     pub card_edge: Color,
-    /// A group inside a card, and the Notes paper.
+    /// A group inside a card.
     pub card_inset: Color,
+    /// The Notes paper: stays solid under acrylic glass, for reading.
+    pub paper: Color,
     /// Chips, pills and small wells.
     pub chip: Color,
     pub sidebar: Color,
@@ -147,6 +149,24 @@ pub fn accent_colors(accent: sauron::config::Accent) -> (u32, u32) {
 }
 
 impl Colors {
+    /// The page's surfaces see-through, over acrylic glass of `strength` (0
+    /// subtle, 100 clear). Cards stay nearly solid, so text in them reads as
+    /// on paper; the glass shows mostly around and between them. Grey text
+    /// moves a third of the way to the main text colour, to keep its
+    /// contrast on the glass. The sidebar, fields, chips and the Notes paper
+    /// stay solid.
+    pub fn acrylic(self, strength: u8) -> Self {
+        let s = f32::from(strength.min(100)) / 100.;
+        Self {
+            card: alpha(self.card, 0.94 - 0.2 * s),
+            group: alpha(self.group, 0.94 - 0.2 * s),
+            card_inset: alpha(self.card_inset, 0.95 - 0.2 * s),
+            secondary: mix(self.secondary, self.text, 0.33),
+            tertiary: mix(self.tertiary, self.text, 0.33),
+            ..self
+        }
+    }
+
     /// The same colours at `t` of their opacity, for something fading out
     /// as a whole (iced has no opacity for a whole widget).
     pub fn faded(self, t: f32) -> Self {
@@ -171,6 +191,7 @@ impl Colors {
             card: f(self.card),
             card_edge: f(self.card_edge),
             card_inset: f(self.card_inset),
+            paper: f(self.paper),
             chip: f(self.chip),
             sidebar: f(self.sidebar),
             sidebar_edge: f(self.sidebar_edge),
@@ -208,6 +229,7 @@ impl Colors {
             card: c(0x30302e, 0xffffff),
             card_edge: c(0x3a3936, 0xe8e3d7),
             card_inset: c(0x2a2a28, 0xfbfaf6),
+            paper: c(0x2a2a28, 0xfbfaf6),
             chip: c(0x3a3936, 0xf3efe5),
             sidebar: c(0x1f1e1d, 0xefece3),
             sidebar_edge: c(0x33322f, 0xe3dfd3),

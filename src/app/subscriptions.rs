@@ -13,6 +13,11 @@ impl App {
         Subscription::batch([
             self.clock_subscription(),
             iced::system::theme_changes().map(Msg::SystemThemeChanged),
+            // Acrylic glass: the desktop behind the window, frosted.
+            match self.raw_window {
+                Some(w) if self.c.ui.glass => super::acrylic::watch(w),
+                _ => Subscription::none(),
+            },
             // The keyring was locked when the old face profile was to move.
             if self.profile_deferred {
                 iced::time::every(Duration::from_secs(60)).map(|_| Msg::ProfileRetry)

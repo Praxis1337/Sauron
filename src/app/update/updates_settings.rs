@@ -390,6 +390,15 @@ impl App {
                         self.microphone_in_use = false;
                         self.own_camera_use = false;
                     }
+                    Switch::Glass => {
+                        self.c.ui.glass = v;
+                        self.save();
+                        if v {
+                            return super::super::helpers::raw_window();
+                        }
+                        self.acrylic = None;
+                        return Task::none();
+                    }
                     Switch::ShareHideUser => {
                         self.c.share_hide_user = v;
                         self.share.send_cmd(sauron::share::ShareCmd::SetHideUser(v));
@@ -469,6 +478,11 @@ impl App {
                 // Every area's switches are in Protection.
                 self.settings_section = 1;
                 return task;
+            }
+            Msg::GlassStrength(v) => {
+                self.c.ui.glass_strength = v.min(100);
+                // Saved once the slider rests.
+                self.ui_dirty_at = Some(Instant::now());
             }
             Msg::SetAccent(accent) => {
                 self.c.accent = accent;
