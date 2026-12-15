@@ -358,8 +358,11 @@ impl Surface {
         let c = &d.c;
         let x = (self.at.0 + d.x) as i16;
         let y = (self.at.1 + d.y) as i16;
+        // Looked at in its middle, on the bar: the grown island reaches far
+        // below it.
+        let probe = self.h.min((d.top - self.at.1).max(1)) / 2;
         let hit = c
-            .translate_coordinates(d.root, d.root, x + self.w as i16 / 2, y + self.h as i16 / 2)?
+            .translate_coordinates(d.root, d.root, x + self.w as i16 / 2, y + probe as i16)?
             .reply()?
             .child;
         if hit == self.id {
@@ -379,8 +382,14 @@ impl Surface {
             return Err("Top bar does not accept clock input".into());
         }
         // The whole height of the bar, so its very top and bottom edge
-        // above and below the capsule are Sauron's too.
-        self.dock_span = (self.at.1.max(0), d.top.max(self.at.1 + self.h));
+        // above and below the capsule are Sauron's too. Only the bar's: the
+        // grown island takes its clicks below it itself.
+        let bottom = if self.h > d.top {
+            d.top
+        } else {
+            d.top.max(self.at.1 + self.h)
+        };
+        self.dock_span = (self.at.1.max(0), bottom);
         let id = c.generate_id()?;
         c.create_window(
             0,
@@ -414,6 +423,23 @@ impl Surface {
         )?
         .check()?;
         c.map_window(id)?.check()?;
+        Ok(())
+    }
+
+    /// Keep the island taking the top bar's clicks. GNOME takes them over
+    /// the pill only once its shell is up, and not while a fullscreen
+    /// window hides the bar: until then there's no hit area to add, so it's
+    /// looked for again. GNOME Shell restarting takes its overlay, and the
+    /// hit area in it, away: then it's added again.
+    fn keep_dock_input(&mut self, d: &Desktop) -> Result<()> {
+        if let Some(input) = self.dock_input {
+            if d.c.get_window_attributes(input)?.reply().is_ok() {
+                return Ok(());
+            }
+            self.dock_input = None;
+        }
+        // Not possible yet (the bar covered): looked for again later.
+        let _ = self.attach_dock_input(d);
         Ok(())
     }
 
@@ -530,6 +556,12 @@ impl Surface {
             )?;
             if let Some(input) = self.dock_input {
                 c.map_window(input)?;
+                // Over the other's: the grown island, shown, takes the
+                // clicks on the bar that the capsule under it would.
+                c.configure_window(
+                    input,
+                    &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+                )?;
             }
             self.visible = true
         }
@@ -708,93 +740,57 @@ fn app_window(d: &Desktop, n: &super::notify::Notice) -> Option<Window> {
         })
 }
 
-/// Ask the window manager to bring `w` up, as a pager would. No timestamp:
-/// GNOME then takes its own "now". With the click's, GNOME ignores the
-/// raise whenever it has seen any later input (the button coming up), and
-/// only marks the window as wanting attention.
-fn bring_up(d: &Desktop, w: Window) -> Result<()> {
-    let ask = ClientMessageEvent::new(32, w, d.active, [2u32, 0, 0, 0, 0]);
+/// The X server's time now, for asking GNOME to bring an app up after a
+/// click. It's later than any input the server has seen, so GNOME takes
+/// the ask as the person's own. The click's time doesn't do: GNOME has seen
+/// later input (the button coming up) and only marks the window as wanting
+/// attention ("Discord is ready"). Without a time, GNOME refuses too. Read
+/// on a connection of its own: waiting for the reply there leaves the
+/// island's events where they are.
+fn server_time() -> Result<u32> {
+    let (c, screen) = RustConnection::connect(None)?;
+    let root = c.setup().roots[screen].root;
+    let w = c.generate_id()?;
+    c.create_window(
+        0,
+        w,
+        root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        x11rb::COPY_FROM_PARENT,
+        &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+    )?;
+    c.change_property8(
+        PropMode::REPLACE,
+        w,
+        AtomEnum::WM_NAME,
+        AtomEnum::STRING,
+        b"",
+    )?;
+    c.flush()?;
+    loop {
+        if let Event::PropertyNotify(e) = c.wait_for_event()? {
+            if e.window == w {
+                return Ok(e.time);
+            }
+        }
+    }
+}
+
+/// Ask the window manager to bring `w` up, as a pager would, at `time`
+/// (the server's, just read: see [`server_time`]).
+fn bring_up(d: &Desktop, w: Window, time: u32) -> Result<()> {
+    let ask = ClientMessageEvent::new(32, w, d.active, [2u32, time, 0, 0, 0]);
     d.c.send_event(
         false,
         d.root,
         EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
         ask,
     )?;
-    Ok(())
-}
-
-/// GNOME's shortcut for its notification list (`toggle-message-tray`), as
-/// key symbols: its modifiers, then its key. None when it can't be read or
-/// used (none set, gsettings failed, a key Sauron can't press): then the
-/// island opens its own list instead of pressing keys GNOME may not mean.
-fn message_tray_shortcut() -> Option<(Vec<u32>, u32)> {
-    shortcut_from(
-        super::gsettings(&["get", "org.gnome.shell.keybindings", "toggle-message-tray"]).ok(),
-    )
-}
-
-fn shortcut_from(read: Option<String>) -> Option<(Vec<u32>, u32)> {
-    parse_shortcut(&read?)
-}
-
-const SUPER_L: u32 = 0xffeb;
-
-/// The first accelerator in a GSettings list such as `['<Super>v']`.
-fn parse_shortcut(list: &str) -> Option<(Vec<u32>, u32)> {
-    let first = list.split('\'').nth(1)?;
-    let mut rest = first;
-    let mut mods = Vec::new();
-    while let Some(tail) = rest.strip_prefix('<') {
-        let (name, after) = tail.split_once('>')?;
-        mods.push(match name.to_ascii_lowercase().as_str() {
-            "super" => SUPER_L,
-            "control" | "ctrl" | "primary" => 0xffe3,
-            "alt" => 0xffe9,
-            "shift" => 0xffe1,
-            _ => return None,
-        });
-        rest = after;
-    }
-    let mut chars = rest.chars();
-    let key = match (chars.next(), chars.next()) {
-        (Some(c), None) if c.is_ascii_graphic() => u32::from(c.to_ascii_lowercase()),
-        _ => return None,
-    };
-    Some((mods, key))
-}
-
-/// GNOME's own notification list, opened with its shortcut. There a click
-/// on a notification does what GNOME does: the app opens what it's about
-/// (a chat's conversation). Sauron can't do that itself: apps take that
-/// click only from GNOME.
-fn open_gnome_list(d: &Desktop) -> Result<()> {
-    use x11rb::protocol::xtest::ConnectionExt as _;
-    const KEY_PRESS: u8 = 2;
-    const KEY_RELEASE: u8 = 3;
-    let (mods, key) = message_tray_shortcut().ok_or("GNOME's notification shortcut is unset")?;
-    let setup = d.c.setup();
-    let (first, last) = (setup.min_keycode, setup.max_keycode);
-    let map = d.c.get_keyboard_mapping(first, last - first + 1)?.reply()?;
-    let per = usize::from(map.keysyms_per_keycode.max(1));
-    let code = |sym: u32| {
-        map.keysyms
-            .chunks(per)
-            .position(|syms| syms.contains(&sym))
-            .map(|i| first + i as u8)
-    };
-    let codes = mods
-        .iter()
-        .chain([&key])
-        .map(|&sym| code(sym))
-        .collect::<Option<Vec<_>>>()
-        .ok_or("GNOME's notification shortcut has no key")?;
-    for &c in &codes {
-        d.c.xtest_fake_input(KEY_PRESS, c, x11rb::CURRENT_TIME, d.root, 0, 0, 0)?;
-    }
-    for &c in codes.iter().rev() {
-        d.c.xtest_fake_input(KEY_RELEASE, c, x11rb::CURRENT_TIME, d.root, 0, 0, 0)?;
-    }
-    d.c.flush()?;
     Ok(())
 }
 
@@ -1063,14 +1059,17 @@ fn note_at(
 
 /// Open what a notification is about, as a click on it in GNOME's list
 /// would: a GTK app's action, run by the app, and the app's window brought
-/// up. False when there's neither (GNOME's list is then the way).
-fn open_notice(d: &Desktop, n: &super::notify::Notice, time: u32) -> Result<bool> {
+/// up; an app that's closed is started. False when there's nothing to open
+/// (a notification sent from a terminal).
+fn open_notice(d: &Desktop, n: &super::notify::Notice, click: u32) -> Result<bool> {
+    // The server's time now, not the click's: see `server_time`.
+    let time = server_time().unwrap_or(click);
     let ran = super::notify::activate(n, None, time);
     let window = app_window(d, n);
     if let Some(w) = window {
-        bring_up(d, w)?;
+        bring_up(d, w, time)?;
     }
-    Ok(ran || window.is_some())
+    Ok(ran || window.is_some() || super::notify::launch(n, time))
 }
 
 fn edge(d: &Desktop, s: &mut Surface, index: usize, time: f32, motion: bool) -> Result<()> {
@@ -1268,9 +1267,6 @@ fn serve(
     let mut last_banner: Option<std::sync::Arc<super::notify::Notice>> = None;
     let mut expanded: Option<std::sync::Arc<super::notify::Notice>> = None;
     let mut over_banner = false;
-    // A notification was clicked: GNOME's own list opens once the button is
-    // up (a popup opened under a held button would close on its release).
-    let mut gnome_list = false;
     // The opened banner's app's window, looked up once per banner.
     let mut app_win: Option<(std::sync::Arc<super::notify::Notice>, Option<Window>)> = None;
     // The list card's moving parts; how far it's scrolled, where it's
@@ -1340,6 +1336,8 @@ fn serve(
     let mut dirty = true;
     let mut was_animating = false;
     let mut next_tick = Instant::now();
+    // When the docked pill's hit area on the top bar is next looked at.
+    let mut next_dock_look = Instant::now();
     let mut fullscreen = false;
     let mut last_value = None;
     let mut next_idle = Instant::now();
@@ -1435,13 +1433,16 @@ fn serve(
                                 moved: false,
                             })
                         }
-                    } else if e.event == grown.id {
+                    } else if e.event == grown.id || Some(e.event) == grown.dock_input {
                         // The grown island is the island. On a card a click
                         // works its tabs and buttons; on a banner, or a
                         // notification in the list, it brings up the app it
                         // came from (the list, when its window can't be
                         // found).
-                        let (ex, ey) = (f32::from(e.event_x), f32::from(e.event_y));
+                        // Where on the island, from the screen: over the bar
+                        // the click comes through its hit area there.
+                        let ex = (i32::from(e.root_x) - d.x - grown.at.0) as f32;
+                        let ey = (i32::from(e.root_y) - d.y - grown.at.1) as f32;
                         let tab = (e.detail == 1 && island.mode.is_card())
                             .then(|| {
                                 paint::tab_hit(
@@ -1462,13 +1463,11 @@ fn serve(
                             scroll_to += if e.detail == 4 { -WHEEL } else { WHEEL };
                         } else if e.detail == 1 && island.mode == Mode::Notice {
                             // As a click on GNOME's own banner: it opens
-                            // what it's about; where the island can't,
-                            // GNOME's list can.
+                            // what it's about; with nothing to open, it's
+                            // just read.
                             match last_banner.clone() {
                                 Some(n) => {
-                                    if !open_notice(&d, &n, e.time)? {
-                                        gnome_list = true;
-                                    }
+                                    open_notice(&d, &n, e.time)?;
                                     tray.read(&n, now);
                                 }
                                 None => open = Some(Mode::Notices),
@@ -1492,15 +1491,17 @@ fn serve(
                                     Some(BannerHit::Read) => tray.read(&n, now),
                                     Some(BannerHit::Next) => tray.skip(now),
                                     Some(BannerHit::Button(b)) => {
-                                        super::notify::activate(&n, Some(b), e.time);
+                                        super::notify::activate(
+                                            &n,
+                                            Some(b),
+                                            server_time().unwrap_or(e.time),
+                                        );
                                         tray.read(&n, now);
                                     }
                                     // Open, or the banner itself: what it's
                                     // about, as GNOME's would.
                                     Some(BannerHit::Open | BannerHit::Banner) => {
-                                        if !open_notice(&d, &n, e.time)? {
-                                            gnome_list = true;
-                                        }
+                                        open_notice(&d, &n, e.time)?;
                                         tray.read(&n, now);
                                     }
                                     None => {}
@@ -1563,7 +1564,11 @@ fn serve(
                                 // and the notification goes.
                                 Some(NoteHit::Button(i, j, b)) => {
                                     if let Some(n) = note_at(tray, &groups, (i, j)) {
-                                        super::notify::activate(&n, Some(b), e.time);
+                                        super::notify::activate(
+                                            &n,
+                                            Some(b),
+                                            server_time().unwrap_or(e.time),
+                                        );
                                         moves.go(tray, n.key(), now, motion);
                                     }
                                 }
@@ -1637,7 +1642,8 @@ fn serve(
                         dirty = true;
                     }
                     // A notification follows the pointer to the right.
-                    if let Some(p) = moves.press.as_mut().filter(|_| e.event == grown.id) {
+                    let on_grown = e.event == grown.id || Some(e.event) == grown.dock_input;
+                    if let Some(p) = moves.press.as_mut().filter(|_| on_grown) {
                         let dx = e.root_x.saturating_sub(p.x);
                         p.moved |= dx.abs() > SWIPE_START;
                         p.dx = f32::from(dx).max(0.);
@@ -1655,11 +1661,14 @@ fn serve(
                                 moves.snap = Some((p.key, p.dx, now));
                             }
                         } else if let Some(n) = tray.find(p.key).cloned() {
-                            if !open_notice(&d, &n, p.time)? {
-                                gnome_list = true;
+                            if open_notice(&d, &n, p.time)? {
+                                tray.read(&n, now);
+                                open = None;
+                            } else {
+                                // Nothing to open: it's read, and slides
+                                // off the list, which stays.
+                                moves.go(tray, p.key, now, m.frame.prefs.motion);
                             }
-                            tray.read(&n, now);
-                            open = None;
                         }
                     }
                     dirty = true;
@@ -1761,18 +1770,6 @@ fn serve(
         m.testing = test.is_some();
         dirty |= m.set_warning(now, test.or(last_real));
         let motion = m.frame.prefs.motion;
-        if gnome_list {
-            let p = d.c.query_pointer(d.root)?.reply()?;
-            let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
-            if u16::from(p.mask) & u16::from(buttons) == 0 {
-                gnome_list = false;
-                // Without GNOME's shortcut, the island's own list.
-                if open_gnome_list(&d).is_err() {
-                    open = Some(Mode::Notices);
-                }
-                dirty = true;
-            }
-        }
         // While a card is open, follow the pointer.
         if open.is_some() && grown.visible {
             let p = d.c.query_pointer(d.root)?.reply()?;
@@ -2220,7 +2217,13 @@ fn serve(
                             capsule,
                             now,
                         );
+                        let showing = !grown.visible;
                         grown.show(&d, gx, gy, img)?;
+                        if showing && ph != 38 {
+                            // Docked, it reaches over the bar: its clicks
+                            // there come through a hit area of its own.
+                            grown.keep_dock_input(&d)?;
+                        }
                         grown_shape = Shape {
                             x: rx + rw / 2. - ew as f32 / 2.,
                             w: rw,
@@ -2270,6 +2273,15 @@ fn serve(
             }
             island.set_mode(Mode::Compact, grown_shape, now);
             island.settle();
+        }
+        // Docked, the pill takes the top bar's clicks through its hit area
+        // there: kept there once a second, whatever GNOME did since.
+        if pill.visible && pill.h != 38 && now >= next_dock_look {
+            next_dock_look = now + Duration::from_secs(1);
+            pill.keep_dock_input(&d)?;
+            if grown.visible {
+                grown.keep_dock_input(&d)?;
+            }
         }
         if dirty || animate || was_animating {
             if let Some(start) = m.warning {
@@ -2328,7 +2340,7 @@ fn serve(
                 .as_millis() as i32
                 + 1;
             // Look at the pointer often enough to see a quick click.
-            if open.is_some() || island.mode.is_banner() || gnome_list {
+            if open.is_some() || island.mode.is_banner() {
                 wait.min(25)
             } else {
                 wait
@@ -2365,30 +2377,6 @@ mod tests {
         assert!(g.moved);
         assert_eq!(pos, (769, 106));
     }
-    #[test]
-    fn gnome_s_notification_shortcut_is_read_as_keys() {
-        assert_eq!(
-            parse_shortcut("['<Super>v', '<Super>m']\n"),
-            Some((vec![SUPER_L], u32::from(b'v')))
-        );
-        assert_eq!(
-            parse_shortcut("['<Primary><Alt>N']"),
-            Some((vec![0xffe3, 0xffe9], u32::from(b'n')))
-        );
-        // Nothing set, unreadable, or a key that isn't one letter: no keys
-        // are pressed, and the island opens its own list.
-        assert_eq!(parse_shortcut("@as []"), None);
-        assert_eq!(parse_shortcut("['<Super>F10']"), None);
-        assert_eq!(parse_shortcut("['<Hyper>v']"), None);
-        assert_eq!(parse_shortcut("['disabled']"), None);
-        assert_eq!(shortcut_from(None), None);
-        assert_eq!(shortcut_from(Some("@as []\n".into())), None);
-        assert_eq!(
-            shortcut_from(Some("['<Super>m']\n".into())),
-            Some((vec![SUPER_L], u32::from(b'm')))
-        );
-    }
-
     #[test]
     fn lost_connections_are_tried_again_for_a_while() {
         let t = Instant::now();

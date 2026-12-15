@@ -1471,7 +1471,7 @@ fn peek_layout(c: &mut Canvas, n: &Notice, waiting: usize) -> Peek {
 
 fn peek_content(c: &mut Canvas, k: &Colors, n: &Notice, notes: &Notes, p: &Peek, ox: f32) {
     let cy = PEEK_H / 2.;
-    tile(c, n, ox + 6., cy - 12., 24.);
+    face(c, n, ox + 6., cy - 12., 24.);
     let mut x = ox + 39.;
     c.bold = true;
     c.text(&p.title, x as i32, cy as i32, 13, k.text);
@@ -1591,7 +1591,7 @@ pub fn banner_hit(
 /// app's name and how long ago, two lines of text, and its buttons.
 fn full_content(c: &mut Canvas, k: &Colors, n: &Notice, notes: &Notes, ox: f32) {
     let (w, _) = NOTICE;
-    tile(c, n, ox + 12., 12., 38.);
+    face(c, n, ox + 12., 12., 38.);
     let tx = ox + FULL_TEXT;
     let meta = format!("{} · {}", n.app, ago(n.at, notes.list.wall));
     let meta = fit(c, &meta, 12, 140.);
@@ -2101,7 +2101,9 @@ fn tile(c: &mut Canvas, n: &Notice, x: f32, y: f32, size: f32) {
     let px = match size {
         s if s >= 30. => 17,
         s if s >= 22. => 13,
-        _ => 10,
+        s if s >= 16. => 10,
+        s if s >= 13. => 9,
+        _ => 8,
     };
     c.bold = true;
     c.center(
@@ -2112,6 +2114,65 @@ fn tile(c: &mut Canvas, n: &Notice, x: f32, y: f32, size: f32) {
         Color::WHITE,
     );
     c.bold = false;
+}
+
+/// A notification's picture (the sender's face in a chat) as a circle,
+/// with its app's tile small in the corner; without one, the app's tile.
+fn face(c: &mut Canvas, n: &Notice, x: f32, y: f32, size: f32) {
+    let Some(picture) = n.picture.as_deref() else {
+        return tile(c, n, x, y, size);
+    };
+    let Some(src) = tiny_skia::PixmapRef::from_bytes(&picture.rgba, picture.side, picture.side)
+    else {
+        return tile(c, n, x, y, size);
+    };
+    let side = size.ceil() as u32 + 2;
+    let Some(mut layer) = Pixmap::new(side, side) else {
+        return;
+    };
+    // The picture, filling a circle.
+    let scale = size / picture.side as f32;
+    let fill = Paint {
+        shader: tiny_skia::Pattern::new(
+            src,
+            tiny_skia::SpreadMode::Pad,
+            tiny_skia::FilterQuality::Bicubic,
+            1.,
+            Transform::from_scale(scale, scale),
+        ),
+        anti_alias: true,
+        ..Default::default()
+    };
+    if let Some(p) = round_path(0., 0., size, size, size / 2.) {
+        layer.fill_path(&p, &fill, FillRule::Winding, Transform::identity(), None);
+    }
+    // Room cut out of it for the app's tile.
+    let badge = (size * 0.4).round();
+    let (bx, by) = (size - badge + 2., size - badge + 2.);
+    let gap = 1.5;
+    let mut clear = Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    clear.blend_mode = tiny_skia::BlendMode::Clear;
+    if let Some(p) = round_path(
+        bx - gap,
+        by - gap,
+        badge + 2. * gap,
+        badge + 2. * gap,
+        (badge + 2. * gap) * 0.3,
+    ) {
+        layer.fill_path(&p, &clear, FillRule::Winding, Transform::identity(), None);
+    }
+    c.img.draw_pixmap(
+        0,
+        0,
+        layer.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::from_translate(x, y),
+        None,
+    );
+    tile(c, n, x + bx, y + by, badge);
 }
 
 /// A crescent moon, `r` round, for Do not disturb.
@@ -2238,7 +2299,7 @@ fn draw_note(
     if ln.h < ln.rest_h * 0.6 {
         return;
     }
-    tile(c, n, x + N_PAD, y + N_PAD, ICON);
+    face(c, n, x + N_PAD, y + N_PAD, ICON);
     let tx = x + TEXT_X;
     let ty = y + N_PAD + TITLE_H / 2.;
     let when = ago(n.at, l.wall);
@@ -3377,6 +3438,33 @@ mod tests {
             hover: None,
             wall: std::time::SystemTime::now(),
         }
+    }
+
+    #[test]
+    fn a_notification_s_picture_stands_in_for_its_app_s_tile() {
+        let mut fonts = Fonts::new();
+        let blue = image::RgbaImage::from_pixel(8, 8, image::Rgba([20, 90, 230, 255]));
+        let mut data = std::io::Cursor::new(Vec::new());
+        blue.write_to(&mut data, image::ImageFormat::Png).unwrap();
+        let mut n = Notice::example("Discord", "Mouad", "hi");
+        n.picture = super::super::picture::from_bytes(&data.into_inner());
+        let mut c = Canvas::new(&mut fonts, 40, 40);
+        face(&mut c, &n, 0., 0., 34.);
+        let at = |c: &Canvas, x: u32, y: u32| {
+            let p = c.img.pixel(x, y).unwrap();
+            [p.red(), p.green(), p.blue(), p.alpha()]
+        };
+        // The picture in the middle, round (its corner is empty), and the
+        // app's tile in the bottom right.
+        assert_eq!(at(&c, 12, 12), [20, 90, 230, 255]);
+        assert_eq!(at(&c, 1, 1)[3], 0);
+        let t = n.tone;
+        assert_eq!(at(&c, 34, 27), [t[0], t[1], t[2], 255]);
+        // Without a picture, the app's tile.
+        n.picture = None;
+        let mut c = Canvas::new(&mut fonts, 40, 40);
+        face(&mut c, &n, 0., 0., 34.);
+        assert_eq!(at(&c, 4, 12), [t[0], t[1], t[2], 255]);
     }
 
     #[test]
