@@ -21,7 +21,9 @@ pub const NOTICE: (f32, f32) = (400., 104.);
 pub const LIST_W: f32 = 380.;
 /// The room between the capsule and the bubble beside it.
 pub const BUBBLE_GAP: f32 = 6.;
-pub const GROWN_H: i32 = 300;
+/// The grown window's height: room for the notifications' card, the
+/// tallest.
+pub const GROWN_H: i32 = 440;
 pub const GROWN_W: i32 = 640;
 
 /// Something worth a moment of the island's attention.

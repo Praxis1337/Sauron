@@ -870,6 +870,208 @@ impl Hold {
 /// groups when they all go.
 const LEAVE: Duration = Duration::from_millis(320);
 const CASCADE: Duration = Duration::from_millis(60);
+/// How long a notification takes to slide off the list, one just come
+/// stays lit, a group takes to fold or unfold, one swiped not far enough
+/// takes to spring back, and the Do not disturb line to come or go.
+const GO: Duration = Duration::from_millis(420);
+const COME: Duration = Duration::from_millis(1600);
+const UNFOLD: Duration = Duration::from_millis(380);
+const SNAP: Duration = Duration::from_millis(260);
+const DND_LINE: Duration = Duration::from_millis(300);
+/// How far right a notification must be swiped to go, and how far the
+/// pointer moves before a press is a swipe and not a click.
+const SWIPE_AWAY: f32 = 110.;
+const SWIPE_START: i16 = 6;
+/// How far one turn of the wheel scrolls the list.
+const WHEEL: f32 = 56.;
+
+/// How far along something is that started `at` and takes `span`, from 0
+/// to 1.
+fn progress(now: Instant, at: Instant, span: Duration) -> f32 {
+    (now.saturating_duration_since(at).as_secs_f32() / span.as_secs_f32()).clamp(0., 1.)
+}
+
+/// A press on a notification in the list: which, where the press began
+/// (root x) and its time; how far right it's been dragged, and whether it
+/// moved enough to be a swipe rather than a click.
+struct Press {
+    key: u64,
+    x: i16,
+    time: u32,
+    dx: f32,
+    moved: bool,
+}
+
+/// What on the list card is moving, and how far along it is.
+#[derive(Default)]
+struct ListMotion {
+    leaving: Vec<(String, f32)>,
+    going: Vec<(u64, f32)>,
+    coming: Vec<(u64, f32)>,
+    unfold: Vec<(String, f32)>,
+    swipe: Option<(u64, f32)>,
+    dnd_line: f32,
+}
+
+/// The list card's moving parts, from when each started.
+#[derive(Default)]
+struct ListMoves {
+    /// Groups sliding off the list: which app, since when.
+    leaving: Vec<(String, Instant)>,
+    /// Notifications sliding off, and just come: by key, since when.
+    going: Vec<(u64, Instant)>,
+    coming: Vec<(u64, Instant)>,
+    /// Groups folding or unfolding: which app, opening, since when.
+    unfolding: Vec<(String, bool, Instant)>,
+    press: Option<Press>,
+    /// One springing back from a swipe too short: its key, from how far,
+    /// since when.
+    snap: Option<(u64, f32, Instant)>,
+    /// Do not disturb as last seen, and since when.
+    dnd: (bool, Option<Instant>),
+}
+
+impl ListMoves {
+    fn now(&self, now: Instant) -> ListMotion {
+        let swipe = match (&self.press, self.snap) {
+            (Some(p), _) if p.moved => Some((p.key, p.dx)),
+            (_, Some((key, dx, at))) => Some((
+                key,
+                dx * (1. - super::island::ease(progress(now, at, SNAP))),
+            )),
+            _ => None,
+        };
+        let line = self.dnd.1.map_or(1., |at| progress(now, at, DND_LINE));
+        ListMotion {
+            leaving: self
+                .leaving
+                .iter()
+                .map(|(app, at)| (app.clone(), progress(now, *at, LEAVE)))
+                .collect(),
+            going: self
+                .going
+                .iter()
+                .map(|(k, at)| (*k, progress(now, *at, GO)))
+                .collect(),
+            coming: self
+                .coming
+                .iter()
+                .map(|(k, at)| (*k, progress(now, *at, COME)))
+                .collect(),
+            unfold: self
+                .unfolding
+                .iter()
+                .map(|(app, opening, at)| {
+                    let p = progress(now, *at, UNFOLD);
+                    (app.clone(), if *opening { p } else { 1. - p })
+                })
+                .collect(),
+            swipe,
+            dnd_line: if self.dnd.0 { line } else { 1. - line },
+        }
+    }
+
+    fn moving(&self) -> bool {
+        !self.leaving.is_empty()
+            || !self.going.is_empty()
+            || !self.coming.is_empty()
+            || !self.unfolding.is_empty()
+            || self.snap.is_some()
+            || self.dnd.1.is_some()
+    }
+
+    /// Send the one with this key off the list: sliding, or at once.
+    fn go(&mut self, tray: &mut super::notify::Tray, key: u64, now: Instant, motion: bool) {
+        if !motion {
+            tray.remove(key, now);
+        } else if !self.going.iter().any(|(k, _)| *k == key) {
+            self.going.push((key, now));
+        }
+    }
+
+    /// Let go of what's done moving; the notifications and groups done
+    /// sliding off go from the list.
+    fn settle(&mut self, tray: &mut super::notify::Tray, now: Instant) {
+        self.leaving.retain(|(app, at)| {
+            let gone = now.saturating_duration_since(*at) >= LEAVE;
+            if gone {
+                tray.dismiss_app(app);
+            }
+            !gone
+        });
+        self.going.retain(|(key, at)| {
+            let gone = now.saturating_duration_since(*at) >= GO;
+            if gone {
+                tray.remove(*key, now);
+            }
+            !gone
+        });
+        self.coming
+            .retain(|(_, at)| now.saturating_duration_since(*at) < COME);
+        self.unfolding
+            .retain(|(.., at)| now.saturating_duration_since(*at) < UNFOLD);
+        if self
+            .snap
+            .is_some_and(|(.., at)| now.saturating_duration_since(at) >= SNAP)
+        {
+            self.snap = None;
+        }
+        if self
+            .dnd
+            .1
+            .is_some_and(|at| now.saturating_duration_since(at) >= DND_LINE)
+        {
+            self.dnd.1 = None;
+        }
+    }
+}
+
+/// The list card as drawn and clicked now.
+fn list_of<'a>(
+    tray: &'a super::notify::Tray,
+    groups: &'a [super::notify::Group],
+    mv: &'a ListMotion,
+    hover: Option<paint::NoteHit>,
+    scroll: f32,
+) -> paint::List<'a> {
+    paint::List {
+        items: &tray.list,
+        groups,
+        open: &tray.open,
+        unfold: &mv.unfold,
+        leaving: &mv.leaving,
+        going: &mv.going,
+        coming: &mv.coming,
+        full: &tray.full,
+        swipe: mv.swipe,
+        scroll,
+        dnd_line: mv.dnd_line,
+        hover,
+        wall: std::time::SystemTime::now(),
+    }
+}
+
+/// The notification at a group's place and its own in the group.
+fn note_at(
+    tray: &super::notify::Tray,
+    groups: &[super::notify::Group],
+    (i, j): (usize, usize),
+) -> Option<std::sync::Arc<super::notify::Notice>> {
+    let k = *groups.get(i)?.items.get(j)?;
+    tray.list.get(k).cloned()
+}
+
+/// Open what a notification is about, as a click on it in GNOME's list
+/// would: a GTK app's action, run by the app, and the app's window brought
+/// up. False when there's neither (GNOME's list is then the way).
+fn open_notice(d: &Desktop, n: &super::notify::Notice, time: u32) -> Result<bool> {
+    let ran = super::notify::activate(n, None, time);
+    let window = app_window(d, n);
+    if let Some(w) = window {
+        bring_up(d, w)?;
+    }
+    Ok(ran || window.is_some())
+}
 
 fn edge(d: &Desktop, s: &mut Surface, index: usize, time: f32, motion: bool) -> Result<()> {
     let mut pix = tiny_skia::Pixmap::new(s.w as u32, s.h as u32).unwrap();
@@ -1071,8 +1273,15 @@ fn serve(
     let mut gnome_list = false;
     // The opened banner's app's window, looked up once per banner.
     let mut app_win: Option<(std::sync::Arc<super::notify::Notice>, Option<Window>)> = None;
-    // Groups sliding off the list: which app, since when.
-    let mut leaving: Vec<(String, Instant)> = Vec::new();
+    // The list card's moving parts; how far it's scrolled, where it's
+    // gliding to, and when that was last moved.
+    let mut moves = ListMoves {
+        dnd: (tray.dnd, None),
+        ..Default::default()
+    };
+    let mut scroll = 0f32;
+    let mut scroll_to = 0f32;
+    let mut last_pass = Instant::now();
     // Whether the cards have the Media tab (something is shown playing).
     let mut tabs_media = false;
     let mut tray_version = tray.version;
@@ -1250,14 +1459,17 @@ fn serve(
                             open = Some(t);
                         } else if island.mode == Mode::Notices && matches!(e.detail, 4 | 5) {
                             // The wheel scrolls the notifications.
-                            tray.scroll_by(if e.detail == 4 { -1 } else { 1 });
+                            scroll_to += if e.detail == 4 { -WHEEL } else { WHEEL };
                         } else if e.detail == 1 && island.mode == Mode::Notice {
-                            // As a click on GNOME's own banner: in its list,
-                            // the notification opens what it's about.
+                            // As a click on GNOME's own banner: it opens
+                            // what it's about; where the island can't,
+                            // GNOME's list can.
                             match last_banner.clone() {
                                 Some(n) => {
+                                    if !open_notice(&d, &n, e.time)? {
+                                        gnome_list = true;
+                                    }
                                     tray.read(&n, now);
-                                    gnome_list = true;
                                 }
                                 None => open = Some(Mode::Notices),
                             }
@@ -1279,72 +1491,98 @@ fn serve(
                                 ) {
                                     Some(BannerHit::Read) => tray.read(&n, now),
                                     Some(BannerHit::Next) => tray.skip(now),
-                                    // Open: the app's window, as it says.
-                                    Some(BannerHit::Open) if window.is_some() => {
-                                        if let Some(w) = window {
-                                            bring_up(&d, w)?;
-                                        }
+                                    Some(BannerHit::Button(b)) => {
+                                        super::notify::activate(&n, Some(b), e.time);
                                         tray.read(&n, now);
                                     }
-                                    // The banner itself: as GNOME's would.
+                                    // Open, or the banner itself: what it's
+                                    // about, as GNOME's would.
                                     Some(BannerHit::Open | BannerHit::Banner) => {
+                                        if !open_notice(&d, &n, e.time)? {
+                                            gnome_list = true;
+                                        }
                                         tray.read(&n, now);
-                                        gnome_list = true;
                                     }
                                     None => {}
                                 }
                             }
                         } else if e.detail == 1 && island.mode == Mode::Notices {
                             let groups = tray.groups();
-                            let going = |app: &str, l: &[(String, Instant)]| {
-                                l.iter().any(|(a, _)| a == app)
+                            let laid = {
+                                let mv = moves.now(now);
+                                let list = list_of(tray, &groups, &mv, note_hover, scroll);
+                                paint::list_layout(fonts, &list)
                             };
-                            match paint::notes_hit(
-                                capsule_shape,
-                                &groups,
-                                tray.open.as_deref(),
-                                tray.scroll,
-                                ex,
-                                ey,
-                            ) {
-                                Some(paint::NoteHit::Clear) if motion => {
+                            let any = !tray.list.is_empty();
+                            use paint::NoteHit;
+                            let hit = paint::notes_hit(&laid, capsule_shape, any, scroll, ex, ey);
+                            let key = |ij| note_at(tray, &groups, ij).map(|n| n.key());
+                            match hit {
+                                Some(NoteHit::Clear) if motion => {
                                     // They all go, one after another.
-                                    for (i, g) in groups.iter().skip(tray.scroll).enumerate() {
-                                        if !going(&g.app, &leaving) {
-                                            leaving.push((g.app.clone(), now + CASCADE * i as u32));
+                                    for (i, g) in groups.iter().enumerate() {
+                                        if !moves.leaving.iter().any(|(a, _)| *a == g.app) {
+                                            moves
+                                                .leaving
+                                                .push((g.app.clone(), now + CASCADE * i as u32));
                                         }
                                     }
                                 }
-                                Some(paint::NoteHit::Clear) => tray.clear(),
-                                Some(paint::NoteHit::Dnd) => tray.toggle_dnd(),
-                                Some(paint::NoteHit::Dismiss(i)) => {
+                                Some(NoteHit::Clear) => tray.clear(),
+                                Some(NoteHit::Dnd) => tray.toggle_dnd(),
+                                Some(NoteHit::ClearApp(i)) => {
                                     if let Some(g) = groups.get(i) {
                                         if !motion {
                                             tray.dismiss_app(&g.app);
-                                        } else if !going(&g.app, &leaving) {
-                                            leaving.push((g.app.clone(), now));
+                                        } else if !moves.leaving.iter().any(|(a, _)| *a == g.app) {
+                                            moves.leaving.push((g.app.clone(), now));
                                         }
                                     }
                                 }
-                                Some(paint::NoteHit::Group(i)) => {
+                                Some(NoteHit::More(i)) => {
                                     if let Some(g) = groups.get(i) {
+                                        let opening = !tray.is_open(&g.app);
                                         tray.toggle_group(&g.app);
+                                        moves.unfolding.retain(|(a, ..)| *a != g.app);
+                                        if motion {
+                                            moves.unfolding.push((g.app.clone(), opening, now));
+                                        }
                                     }
                                 }
-                                Some(paint::NoteHit::Item(i, j)) => {
-                                    let n = groups
-                                        .get(i)
-                                        .and_then(|g| g.items.get(j))
-                                        .and_then(|&k| tray.list.get(k))
-                                        .cloned();
-                                    // As a click on it in GNOME's list: it's
-                                    // read, the card folds, and GNOME's list
-                                    // opens on it.
-                                    if let Some(n) = n {
-                                        tray.read(&n, now);
-                                        open = None;
-                                        gnome_list = true;
+                                Some(NoteHit::Expand(i, j)) => {
+                                    if let Some(k) = key((i, j)) {
+                                        tray.toggle_full(k);
                                     }
+                                }
+                                Some(NoteHit::Dismiss(i, j)) => {
+                                    if let Some(k) = key((i, j)) {
+                                        moves.go(tray, k, now, motion);
+                                    }
+                                }
+                                // The app's own button: the app does it,
+                                // and the notification goes.
+                                Some(NoteHit::Button(i, j, b)) => {
+                                    if let Some(n) = note_at(tray, &groups, (i, j)) {
+                                        super::notify::activate(&n, Some(b), e.time);
+                                        moves.go(tray, n.key(), now, motion);
+                                    }
+                                }
+                                // A click opens it, once the button's up; a
+                                // drag to the right swipes it away.
+                                Some(NoteHit::Open(i, j)) => {
+                                    if let Some(k) = key((i, j)) {
+                                        moves.snap = None;
+                                        moves.press = Some(Press {
+                                            key: k,
+                                            x: e.root_x,
+                                            time: e.time,
+                                            dx: 0.,
+                                            moved: false,
+                                        });
+                                    }
+                                }
+                                Some(NoteHit::Below) => {
+                                    scroll_to = scroll + (laid.view - 60.).max(WHEEL);
                                 }
                                 None => {}
                             }
@@ -1398,6 +1636,33 @@ fn serve(
                         g.update(e.root_x, e.root_y, &m, &mut pos);
                         dirty = true;
                     }
+                    // A notification follows the pointer to the right.
+                    if let Some(p) = moves.press.as_mut().filter(|_| e.event == grown.id) {
+                        let dx = e.root_x.saturating_sub(p.x);
+                        p.moved |= dx.abs() > SWIPE_START;
+                        p.dx = f32::from(dx).max(0.);
+                        dirty = true;
+                    }
+                }
+                Event::ButtonRelease(e) if e.detail == 1 && moves.press.is_some() => {
+                    // Let go of a notification: a click opens it, a swipe
+                    // far enough sends it off, else it springs back.
+                    if let Some(p) = moves.press.take() {
+                        if p.moved {
+                            if p.dx > SWIPE_AWAY {
+                                moves.go(tray, p.key, now, m.frame.prefs.motion);
+                            } else if m.frame.prefs.motion {
+                                moves.snap = Some((p.key, p.dx, now));
+                            }
+                        } else if let Some(n) = tray.find(p.key).cloned() {
+                            if !open_notice(&d, &n, p.time)? {
+                                gnome_list = true;
+                            }
+                            tray.read(&n, now);
+                            open = None;
+                        }
+                    }
+                    dirty = true;
                 }
                 Event::ButtonRelease(e) if e.detail == 1 => {
                     if let Some(mut g) = drag.take() {
@@ -1551,16 +1816,19 @@ fn serve(
                     dirty = true;
                 }
             }
-            // The group (and its ×) or button under the pointer on the list.
+            // What's under the pointer on the list lights up; the list keeps
+            // within what it can scroll.
             if island.mode == Mode::Notices {
-                let hover = paint::notes_hit(
-                    capsule_shape,
-                    &tray.groups(),
-                    tray.open.as_deref(),
-                    tray.scroll,
-                    ex,
-                    ey,
-                );
+                let groups = tray.groups();
+                let laid = {
+                    let mv = moves.now(now);
+                    let list = list_of(tray, &groups, &mv, note_hover, scroll);
+                    paint::list_layout(fonts, &list)
+                };
+                scroll_to = scroll_to.clamp(0., laid.most_scroll());
+                let any = !tray.list.is_empty();
+                let hover = paint::notes_hit(&laid, capsule_shape, any, scroll, ex, ey)
+                    .filter(|_| moves.press.as_ref().is_none_or(|p| !p.moved));
                 if hover != note_hover {
                     note_hover = hover;
                     dirty = true;
@@ -1575,9 +1843,11 @@ fn serve(
                 }
             }
             let down = u16::from(p.mask) & u16::from(buttons) != 0 && !over;
-            // The pointer leaving it, or a click anywhere else, folds it back.
+            // The pointer leaving it, or a click anywhere else, folds it back;
+            // not while it swipes a notification away.
             let held = card_hold.holds((px, py), over, now);
-            if !held || down && !down_outside_card {
+            let swiping = moves.press.is_some();
+            if !swiping && (!held || down && !down_outside_card) {
                 open = None;
                 dirty = true;
             }
@@ -1618,14 +1888,23 @@ fn serve(
         {
             swap = None;
         }
-        // Groups that have slid off the list go from it.
-        leaving.retain(|(app, at)| {
-            let gone = now.saturating_duration_since(*at) >= LEAVE;
-            if gone {
-                tray.dismiss_app(app);
-            }
-            !gone
-        });
+        // What's slid off the list goes from it. The list glides to where
+        // it's scrolled.
+        moves.settle(tray, now);
+        if tray.dnd != moves.dnd.0 {
+            moves.dnd = (tray.dnd, motion.then_some(now));
+        }
+        let pass = now
+            .saturating_duration_since(last_pass)
+            .as_secs_f32()
+            .min(0.1);
+        last_pass = now;
+        let scrolling = (scroll_to - scroll).abs() > 0.5;
+        if scrolling && motion {
+            scroll += (scroll_to - scroll) * (1. - (-pass * 16.).exp());
+        } else {
+            scroll = scroll_to;
+        }
         if let Some(p) = &playing {
             last_playing = Some(p.clone());
         } else if island.bubble(now, motion) <= 0. && !island.grown(now, motion) {
@@ -1637,8 +1916,19 @@ fn serve(
         // GNOME's banners are hidden only while the island stands in for
         // them.
         banners.sync(notices.listening() && data.is_some(), tray, now);
-        for n in notices.take() {
-            tray.add(n, now, quiet);
+        for heard in notices.take() {
+            match heard {
+                super::notify::Heard::New(n) => {
+                    // Come while the list is open: it drops in, lit.
+                    let key = n.key();
+                    tray.add(*n, now, quiet);
+                    if motion && open == Some(Mode::Notices) && tray.find(key).is_some() {
+                        moves.coming.push((key, now));
+                        moves.coming.truncate(super::notify::KEEP);
+                    }
+                }
+                super::notify::Heard::Gone(key) => tray.remove(key, now),
+            }
         }
         // The pointer coming onto a banner opens it; it stays open while the
         // banner lasts.
@@ -1709,8 +1999,11 @@ fn serve(
             tray_version = tray.version;
             dirty = true;
         }
-        let animate =
-            m.animate() || island.moving(now, motion) || !leaving.is_empty() || swap.is_some();
+        let animate = m.animate()
+            || island.moving(now, motion)
+            || moves.moving()
+            || scrolling
+            || swap.is_some();
         // The liquid's surface moves gently while time counts, and the
         // bubble's bars dance while something plays.
         let wave = motion && data.is_some() && m.warning.is_none() && now >= next_wave;
@@ -1802,8 +2095,11 @@ fn serve(
                         cal = paint::Calendar::today(wall.date_naive());
                     }
                     if target == Mode::Notices {
-                        // Opening the list sees them all.
+                        // Opening the list sees them all, from the top.
                         tray.seen();
+                        scroll = 0.;
+                        scroll_to = 0.;
+                        moves.unfolding.clear();
                     }
                     let from = if grown.visible {
                         grown_shape
@@ -1884,13 +2180,9 @@ fn serve(
                             }
                         }
                         let groups = tray.groups();
-                        let going: Vec<(String, f32)> = leaving
-                            .iter()
-                            .map(|(app, at)| {
-                                let t = now.saturating_duration_since(*at).as_secs_f32();
-                                (app.clone(), (t / LEAVE.as_secs_f32()).clamp(0., 1.))
-                            })
-                            .collect();
+                        let mv = moves.now(now);
+                        let list = list_of(tray, &groups, &mv, note_hover, scroll);
+                        let laid = paint::list_layout(fonts, &list);
                         tabs_media = shown_media.is_some();
                         let can_open = match (&app_win, &last_banner) {
                             (Some((b, w)), Some(n)) => std::sync::Arc::ptr_eq(b, n) && w.is_some(),
@@ -1910,14 +2202,8 @@ fn serve(
                                 countdown: tray.countdown(now),
                                 can_open,
                                 banner_hover,
-                                list: &tray.list,
-                                groups: &groups,
-                                open: tray.open.as_deref(),
-                                leaving: &going,
-                                scroll: tray.scroll,
-                                dnd: tray.dnd,
-                                hover: note_hover,
-                                wall: std::time::SystemTime::now(),
+                                list,
+                                laid: &laid,
                             },
                             &paint::Cards {
                                 tab_hover,

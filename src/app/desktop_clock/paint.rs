@@ -24,6 +24,9 @@ pub struct Fonts {
     cache: SwashCache,
     ui: &'static str,
     serif: &'static str,
+    /// Each notification's words in lines, by its key: its first lines,
+    /// and all of them.
+    wraps: std::collections::HashMap<u64, (Vec<String>, Vec<String>)>,
 }
 impl Fonts {
     pub fn new() -> Self {
@@ -38,6 +41,7 @@ impl Fonts {
             cache: SwashCache::new(),
             ui: theme::choose_fonts(),
             serif,
+            wraps: std::collections::HashMap::new(),
         }
     }
 }
@@ -985,7 +989,7 @@ pub fn grown(
             h: NOTICE.1,
             r: 26.,
         },
-        Mode::Notices => card(LIST_W, notes.list_h()),
+        Mode::Notices => card(LIST_W, notes.laid.h),
         // Under the capsule's middle.
         Mode::Card => card(CAL.0, CAL.1),
     };
@@ -1114,7 +1118,7 @@ pub fn grown(
             continue;
         }
         let tabs = Tabs {
-            count: notes.list.len(),
+            count: notes.list.items.len(),
             media,
             hover: cards.tab_hover,
             glide: if page == island.mode {
@@ -1152,11 +1156,11 @@ pub fn grown(
                     dest,
                     &mut g,
                     &k,
-                    notes,
+                    &notes.list,
+                    notes.laid,
                     &tabs,
                     island,
                     (card_left(capsule, LIST_W), 0.),
-                    (LIST_W, notes.list_h()),
                     now,
                     clip,
                 ),
@@ -1404,26 +1408,9 @@ pub struct Notes<'a> {
     pub can_open: bool,
     /// The opened banner's button under the pointer.
     pub banner_hover: Option<BannerHit>,
-    /// Newest first.
-    pub list: &'a [std::sync::Arc<Notice>],
-    /// The list by app.
-    pub groups: &'a [Group],
-    /// The app whose group is opened.
-    pub open: Option<&'a str>,
-    /// Groups sliding away, by app, and how far they are (0 to 1).
-    pub leaving: &'a [(String, f32)],
-    /// The first group shown.
-    pub scroll: usize,
-    pub dnd: bool,
-    /// What the pointer is over on the list.
-    pub hover: Option<NoteHit>,
-    pub wall: std::time::SystemTime,
-}
-
-impl Notes<'_> {
-    fn list_h(&self) -> f32 {
-        list_h(self.groups, self.open, self.leaving, self.scroll)
-    }
+    /// The list card, and how it's laid out.
+    pub list: List<'a>,
+    pub laid: &'a Laid,
 }
 
 fn rgb([r, g, b]: [u8; 3]) -> Color {
@@ -1515,17 +1502,22 @@ const FULL_BUTTONS: (f32, f32) = (72., 24.);
 /// What a click on the opened banner lands on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BannerHit {
-    /// Bring up the app's window.
+    /// What it's about: the app's action, or its window.
     Open,
+    /// One of the app's own buttons.
+    Button(usize),
+    /// Off the list, unopened.
     Read,
     /// The next banner waiting.
     Next,
-    /// The banner itself: it opens the list.
+    /// The banner itself: as Open.
     Banner,
 }
 
 /// The opened banner's buttons: what each does, its label, left edge
-/// (from the banner's left) and width.
+/// (from the banner's left) and width. Open is there when there's
+/// something to open: the app's action (a GTK app's), or its window; then
+/// the app's first button, Dismiss, and Next.
 fn full_buttons(
     c: &mut Canvas,
     n: &Notice,
@@ -1533,24 +1525,39 @@ fn full_buttons(
     can_open: bool,
 ) -> Vec<(BannerHit, String, f32, f32)> {
     let mut labels = Vec::new();
-    if can_open {
+    if can_open || n.gtk.is_some() {
         labels.push((BannerHit::Open, format!("Open {}", n.app)));
     }
-    labels.push((BannerHit::Read, "Mark read".to_owned()));
+    if let Some(b) = n.buttons().next() {
+        labels.push((BannerHit::Button(0), b.to_owned()));
+    }
+    labels.push((BannerHit::Read, "Dismiss".to_owned()));
     if waiting > 0 {
         labels.push((BannerHit::Next, format!("Next ({waiting})")));
     }
-    let mut x = FULL_TEXT;
-    labels
-        .into_iter()
-        .map(|(hit, label)| {
-            let label = fit(c, &label, 12, 140.);
-            let w = c.width(&label, 12) + 24.;
-            let at = x;
-            x += w + 6.;
-            (hit, label, at, w)
-        })
-        .collect()
+    let place = |c: &mut Canvas, labels: &[(BannerHit, String)]| {
+        let mut x = FULL_TEXT;
+        labels
+            .iter()
+            .map(|(hit, label)| {
+                let label = fit(c, label, 12, 140.);
+                let w = c.width(&label, 12) + 24.;
+                let at = x;
+                x += w + 6.;
+                (*hit, label, at, w)
+            })
+            .collect::<Vec<_>>()
+    };
+    let fits = |b: &[(BannerHit, String, f32, f32)]| {
+        b.last().is_none_or(|(_, _, x, w)| x + w <= NOTICE.0 - 14.)
+    };
+    let all = place(c, &labels);
+    if fits(&all) {
+        return all;
+    }
+    // Too many for one line: the app's own button goes first.
+    labels.retain(|(hit, _)| !matches!(hit, BannerHit::Button(_)));
+    place(c, &labels)
 }
 
 /// What's under `(x, y)` in the grown window, on the opened banner.
@@ -1586,7 +1593,7 @@ fn full_content(c: &mut Canvas, k: &Colors, n: &Notice, notes: &Notes, ox: f32) 
     let (w, _) = NOTICE;
     tile(c, n, ox + 12., 12., 38.);
     let tx = ox + FULL_TEXT;
-    let meta = format!("{} · {}", n.app, ago(n.at, notes.wall));
+    let meta = format!("{} · {}", n.app, ago(n.at, notes.list.wall));
     let meta = fit(c, &meta, 12, 140.);
     let mw = c.width(&meta, 12);
     c.text(&meta, (ox + w - 14. - mw) as i32, 23, 12, k.secondary);
@@ -1654,114 +1661,365 @@ fn wrap(c: &mut Canvas, s: &str, px: u8, most: f32, lines: usize) -> Vec<String>
     out
 }
 
-/// The list card's layout: where the groups start; each group's left edge
-/// and width, its head (with its padding), one notification's height, the
-/// "more" line, and the room between groups; the round buttons' size and
-/// top.
-const LIST_TOP: f32 = 50.;
-const GROUP: (f32, f32) = (10., LIST_W - 20.);
-const G_HEAD: f32 = 34.;
-const ITEM_H: f32 = 40.;
-const MORE_H: f32 = 18.;
+/// What the list card shows, and how its parts move.
+pub struct List<'a> {
+    /// Newest first.
+    pub items: &'a [std::sync::Arc<Notice>],
+    /// The list by app.
+    pub groups: &'a [Group],
+    /// The apps whose groups are unfolded, showing all of theirs.
+    pub open: &'a [String],
+    /// Groups folding or unfolding: the app, and how far open (0 to 1).
+    pub unfold: &'a [(String, f32)],
+    /// Groups sliding away, by app, and how far they are (0 to 1).
+    pub leaving: &'a [(String, f32)],
+    /// Notifications sliding away, by key, and how far they are (0 to 1).
+    pub going: &'a [(u64, f32)],
+    /// Notifications just come, by key, and how long ago (0 to 1).
+    pub coming: &'a [(u64, f32)],
+    /// The notifications opened to their whole text, by key.
+    pub full: &'a [u64],
+    /// The one being swiped away, by key, and how far right it is.
+    pub swipe: Option<(u64, f32)>,
+    /// How far down the list is scrolled, in pixels.
+    pub scroll: f32,
+    /// How far the Do not disturb line is out, and its switch on (0 to 1).
+    pub dnd_line: f32,
+    /// What the pointer is over on the list.
+    pub hover: Option<NoteHit>,
+    pub wall: std::time::SystemTime,
+}
+
+/// The list card's layout, from the card's top left: the toolbar's line
+/// (top, height) under the tabs; the room the Do not disturb line takes;
+/// the groups' left edge and width; a group's header and the room between
+/// groups; a notification's padding, icon and where its words start, its
+/// title's and each line's height, the room between notifications; a
+/// button's height; the "Show more" line; the hint at the bottom.
+const TOOLS: (f32, f32) = (50., 26.);
+const DND_ROOM: f32 = 38.;
+const VIEW_TOP: f32 = TOOLS.0 + TOOLS.1 + 6.;
+const SIDE: f32 = 10.;
+const ROW_W: f32 = LIST_W - 2. * SIDE;
+const G_HEAD: f32 = 30.;
 const G_GAP: f32 = 6.;
-const ROUND: f32 = 24.;
-const ROUND_Y: f32 = 15.;
+const N_PAD: f32 = 10.;
+const ICON: f32 = 34.;
+const TEXT_X: f32 = N_PAD + ICON + 11.;
+const TITLE_H: f32 = 18.;
+const LINE_H: f32 = 17.;
+const N_GAP: f32 = 4.;
+const BUTTON_H: f32 = 24.;
+const MORE_H: f32 = 30.;
+const FOOT_H: f32 = 28.;
+/// How many of an app's show before "Show more", and how tall the list is
+/// when there's nothing in it.
+pub const SHOW: usize = 3;
+const EMPTY_H: f32 = 118.;
+/// How wide a notification's words may be (clear of its × and chevron),
+/// and how many lines its whole text may take.
+const TEXT_W: f32 = ROW_W - TEXT_X - 34.;
+const FULL_LINES: usize = 40;
 
-/// A group placed on the list: which, its top and height, how many of its
-/// notifications show and how many more it has, and how far it's gone.
-struct Placed {
-    i: usize,
-    y: f32,
-    h: f32,
-    shown: usize,
-    more: usize,
-    leave: f32,
+/// One notification laid out: where it is in the list (`idx`) and in its
+/// group (`j`); its top and height in the list, as moving now, and the
+/// height it has at rest; its lines; whether it has more than they show;
+/// its buttons (label, left edge, width) and their top; how it moves.
+pub struct LaidNote {
+    pub idx: usize,
+    pub j: usize,
+    pub key: u64,
+    pub y: f32,
+    pub h: f32,
+    rest_h: f32,
+    lines: Vec<String>,
+    pub more_text: bool,
+    buttons: Vec<(String, f32, f32)>,
+    buttons_y: f32,
+    /// Shown at this much, slid right by `dx`, risen by `rise` as it comes
+    /// in, and lit by `glow` while new.
+    alpha: f32,
+    dx: f32,
+    rise: f32,
+    glow: f32,
 }
 
-/// Where each group goes, from the first shown; one leaving gives up its
-/// room as it goes. Returns them and where the last one ends.
-fn place_groups(
-    groups: &[Group],
-    open: Option<&str>,
-    leaving: &[(String, f32)],
-    scroll: usize,
-) -> (Vec<Placed>, f32) {
-    let mut y = LIST_TOP;
-    let mut out = Vec::new();
-    for (i, g) in groups.iter().enumerate().skip(scroll) {
-        let shown = if open == Some(g.app.as_str()) {
-            g.items.len()
-        } else {
-            1
-        };
-        let more = g.items.len() - shown;
-        let h = G_HEAD + ITEM_H * shown as f32 + if more > 0 { MORE_H } else { 0. } + 8.;
-        let leave = leaving
-            .iter()
-            .find(|(a, _)| *a == g.app)
-            .map_or(0., |(_, p)| *p);
-        out.push(Placed {
-            i,
-            y,
-            h,
-            shown,
-            more,
-            leave,
-        });
-        y += (h + G_GAP) * (1. - super::island::ease(leave));
+/// One app's group laid out: which, its top and height in the list, how
+/// it slides away, its notifications, and its "Show more" line (top, how
+/// many more, unfolded).
+pub struct LaidGroup {
+    pub i: usize,
+    pub y: f32,
+    pub h: f32,
+    alpha: f32,
+    dx: f32,
+    pub notes: Vec<LaidNote>,
+    pub more: Option<(f32, usize, bool)>,
+}
+
+/// The list card laid out: the list's top on the card, how tall the part
+/// shown is and how tall all of it is, the card's height, the groups, how
+/// many notifications wait below the part shown and the width of the chip
+/// that says so; the toolbar's parts (the title shown, Do not disturb's
+/// and Clear all's left edge and width) and each group's Clear (width).
+pub struct Laid {
+    pub top: f32,
+    pub view: f32,
+    pub content: f32,
+    pub h: f32,
+    pub groups: Vec<LaidGroup>,
+    pub below: usize,
+    below_w: f32,
+    title: bool,
+    dnd: (f32, f32),
+    clear: (f32, f32),
+    clear_app: f32,
+}
+
+impl Laid {
+    /// How far the list can scroll.
+    pub fn most_scroll(&self) -> f32 {
+        (self.content - self.view).max(0.)
     }
-    (out, y)
 }
 
-/// How tall the list card is: as tall as its groups, at most the window.
-pub fn list_h(
-    groups: &[Group],
-    open: Option<&str>,
-    leaving: &[(String, f32)],
-    scroll: usize,
-) -> f32 {
-    use super::island::GROWN_H;
-    let least = LIST_TOP + 44.;
-    if groups.is_empty() {
-        return least;
-    }
-    let (_, end) = place_groups(groups, open, leaving, scroll);
-    (end + 4.).clamp(least, GROWN_H as f32 - 8.)
-}
-
-/// The round buttons on the list's first line, from the card's left: Clear
-/// all (when there's anything) at the end, Do not disturb before it.
-fn round_buttons(any: bool) -> (Option<f32>, f32) {
-    let end = LIST_W - 18. - ROUND;
-    if any {
-        (Some(end), end - 8. - ROUND)
-    } else {
-        (None, end)
-    }
-}
-
-/// What a click on the list card lands on.
+/// What a click on the list card lands on: by group (its place in the
+/// groups) and notification (its place in the group).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NoteHit {
     Dnd,
     Clear,
-    /// An app's group, by its place in the groups: its header, or the
-    /// line under it to show the rest.
-    Group(usize),
-    /// One of a group's notifications, by the group's place and its own
-    /// in the group: it opens the app it came from.
-    Item(usize, usize),
-    /// Its ×: all of the app's go.
-    Dismiss(usize),
+    /// A group's Clear: all of the app's go.
+    ClearApp(usize),
+    /// A group's "Show more" line.
+    More(usize),
+    /// A notification: it opens what it's about.
+    Open(usize, usize),
+    /// Its ×.
+    Dismiss(usize, usize),
+    /// Its chevron: its whole text, or back to its first lines.
+    Expand(usize, usize),
+    /// One of its buttons.
+    Button(usize, usize, usize),
+    /// The chip saying how many more wait below: it scrolls to them.
+    Below,
+}
+
+impl NoteHit {
+    /// The group it's in, if any.
+    fn group(self) -> Option<usize> {
+        match self {
+            NoteHit::ClearApp(i)
+            | NoteHit::More(i)
+            | NoteHit::Open(i, _)
+            | NoteHit::Dismiss(i, _)
+            | NoteHit::Expand(i, _)
+            | NoteHit::Button(i, ..) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// The notification it's on, if any.
+    fn note(self) -> Option<(usize, usize)> {
+        match self {
+            NoteHit::Open(i, j)
+            | NoteHit::Dismiss(i, j)
+            | NoteHit::Expand(i, j)
+            | NoteHit::Button(i, j, _) => Some((i, j)),
+            _ => None,
+        }
+    }
+}
+
+/// A notification's words in lines `TEXT_W` wide: its first two, and all
+/// of them. Wrapping measures every word, so each one's are kept.
+fn body_lines(c: &mut Canvas, n: &Notice) -> (Vec<String>, Vec<String>) {
+    if let Some(l) = c.fonts.wraps.get(&n.key()) {
+        return l.clone();
+    }
+    let all = wrap(c, &n.body, 12, TEXT_W, FULL_LINES);
+    let short = if all.len() > 2 {
+        wrap(c, &n.body, 12, TEXT_W, 2)
+    } else {
+        all.clone()
+    };
+    if c.fonts.wraps.len() >= 256 {
+        c.fonts.wraps.clear();
+    }
+    c.fonts.wraps.insert(n.key(), (short.clone(), all.clone()));
+    (short, all)
+}
+
+/// A notification's height at rest: its padding, title, lines and buttons,
+/// and never less than its icon needs.
+fn note_h(lines: usize, buttons: bool) -> f32 {
+    let h =
+        N_PAD + TITLE_H + LINE_H * lines as f32 + if buttons { 8. + BUTTON_H } else { 0. } + N_PAD
+            - 1.;
+    h.max(2. * N_PAD + ICON)
+}
+
+/// How far open an app's group is: moving, or at rest.
+fn openness(l: &List, app: &str) -> f32 {
+    l.unfold
+        .iter()
+        .find(|(a, _)| a == app)
+        .map(|(_, f)| super::island::ease(*f))
+        .unwrap_or(if l.open.iter().any(|a| a == app) {
+            1.
+        } else {
+            0.
+        })
+}
+
+/// Lay the list card out: the toolbar, then each app's group, its newest
+/// few (all of them unfolded), each moving as it comes, goes or is swiped.
+pub fn list_layout(fonts: &mut Fonts, l: &List) -> Laid {
+    use super::island::{ease, spring, GROWN_H};
+    let mut c = Canvas::new(fonts, 1, 1);
+    let any = !l.items.is_empty();
+    let clear_w = c.width("Clear all", 12) + 22.;
+    let clear_x = LIST_W - 14. - clear_w;
+    let dnd_w = 10. + 12. + 7. + c.width("Do not disturb", 12) + 8. + 24. + 8.;
+    let dnd_x = clear_x - 6. - dnd_w;
+    let title = 18. + c.width("Notifications", 15) + 8. <= dnd_x;
+    let clear_app = c.width("Clear", 12) + 18.;
+    let top = VIEW_TOP + DND_ROOM * ease(l.dnd_line);
+    let mut groups = Vec::new();
+    let mut y = 0.;
+    for (i, g) in l.groups.iter().enumerate() {
+        let leave = l
+            .leaving
+            .iter()
+            .find(|(a, _)| *a == g.app)
+            .map_or(0., |(_, p)| ease(*p));
+        let open = openness(l, &g.app);
+        let gy = y;
+        let mut ny = gy + G_HEAD;
+        let mut notes = Vec::new();
+        for (j, &idx) in g.items.iter().enumerate() {
+            let Some(n) = l.items.get(idx) else {
+                continue;
+            };
+            let shown = if j < SHOW { 1. } else { open };
+            if shown <= 0. {
+                continue;
+            }
+            let (short, all) = body_lines(&mut c, n);
+            let full = l.full.contains(&n.key());
+            let more_text = all.len() > short.len();
+            let lines = if full { all } else { short };
+            let mut buttons = Vec::new();
+            let mut bx = TEXT_X;
+            for label in n.buttons() {
+                let label = fit(&mut c, label, 12, 140.);
+                let w = c.width(&label, 12) + 22.;
+                if bx + w > ROW_W - 12. {
+                    break;
+                }
+                buttons.push((label, bx, w));
+                bx += w + 6.;
+            }
+            let rest_h = note_h(lines.len(), !buttons.is_empty());
+            let buttons_y = N_PAD + TITLE_H + LINE_H * lines.len() as f32 + 8.;
+            // Going: it slides out to the right, then its room closes.
+            let (mut alpha, mut dx, mut room) = (shown, 0., shown);
+            if let Some((_, p)) = l.going.iter().find(|(k, _)| *k == n.key()) {
+                let out = ease((p / 0.45).min(1.));
+                alpha *= 1. - out;
+                dx = ROW_W * 1.05 * out;
+                room *= 1. - ease(((p - 0.45) / 0.55).clamp(0., 1.));
+            }
+            if let Some((_, s)) = l.swipe.filter(|(k, _)| *k == n.key()) {
+                dx = s.max(0.);
+                alpha *= 1. - (s / 260.).clamp(0., 0.7);
+            }
+            // Coming: it drops in from just above, lit a while.
+            let (mut rise, mut glow) = (0., 0.);
+            if let Some((_, q)) = l.coming.iter().find(|(k, _)| *k == n.key()) {
+                let t = (q / 0.22).clamp(0., 1.);
+                rise = -10. * (1. - spring(t));
+                alpha *= ease(t);
+                room *= ease(t);
+                glow = 1. - q;
+            }
+            let h = rest_h * room;
+            notes.push(LaidNote {
+                idx,
+                j,
+                key: n.key(),
+                y: ny,
+                h,
+                rest_h,
+                lines,
+                more_text,
+                buttons,
+                buttons_y,
+                alpha,
+                dx,
+                rise,
+                glow,
+            });
+            ny += h + N_GAP * room;
+        }
+        let more = (g.items.len() > SHOW).then(|| {
+            let m = (ny, g.items.len() - SHOW, open > 0.5);
+            ny += MORE_H;
+            m
+        });
+        let h = ny - gy + 2.;
+        groups.push(LaidGroup {
+            i,
+            y: gy,
+            h,
+            alpha: 1. - leave,
+            dx: ROW_W * 1.1 * leave,
+            notes,
+            more,
+        });
+        // One leaving gives up its room as it goes.
+        y = gy + (h + G_GAP) * (1. - leave);
+    }
+    let content = y + 4.;
+    let most = GROWN_H as f32 - 8. - top - FOOT_H;
+    let view = if any { content.min(most) } else { EMPTY_H };
+    let h = top + view + if any { FOOT_H } else { 0. };
+    let bottom = l.scroll + view - 6.;
+    let below = groups
+        .iter()
+        .flat_map(|g| &g.notes)
+        .filter(|n| n.y + n.h * 0.5 > bottom && n.alpha > 0.)
+        .count();
+    let below_w = c.width(&format!("↓ {below} more"), 12) + 22.;
+    Laid {
+        top,
+        view,
+        content,
+        h,
+        groups,
+        below,
+        below_w,
+        title,
+        dnd: (dnd_x, dnd_w),
+        clear: (clear_x, clear_w),
+        clear_app,
+    }
+}
+
+/// The chip saying how many wait below, on the card: left, top, width,
+/// height.
+fn below_chip(laid: &Laid) -> (f32, f32, f32, f32) {
+    let (w, h) = (laid.below_w, 24.);
+    ((LIST_W - w) / 2., laid.top + laid.view - 10. - h, w, h)
 }
 
 /// What's under `(x, y)` in the grown window, on the open list card (but
 /// its tabs).
 pub fn notes_hit(
+    laid: &Laid,
     capsule: Shape,
-    groups: &[Group],
-    open: Option<&str>,
-    scroll: usize,
+    any: bool,
+    scroll: f32,
     x: f32,
     y: f32,
 ) -> Option<NoteHit> {
@@ -1769,30 +2027,61 @@ pub fn notes_hit(
     if !(0. ..LIST_W).contains(&lx) {
         return None;
     }
-    if (ROUND_Y..ROUND_Y + ROUND).contains(&y) {
-        let (clear, dnd) = round_buttons(!groups.is_empty());
-        if clear.is_some_and(|c| (c..c + ROUND).contains(&lx)) {
-            return Some(NoteHit::Clear);
-        }
-        if (dnd..dnd + ROUND).contains(&lx) {
+    let inside = |(a, w): (f32, f32), v: f32| (a..a + w).contains(&v);
+    if inside(TOOLS, y) {
+        if inside(laid.dnd, lx) {
             return Some(NoteHit::Dnd);
         }
+        if any && inside(laid.clear, lx) {
+            return Some(NoteHit::Clear);
+        }
         return None;
     }
-    if !(GROUP.0..GROUP.0 + GROUP.1).contains(&lx) {
+    if !(laid.top..laid.top + laid.view).contains(&y) {
         return None;
     }
-    let (placed, _) = place_groups(groups, open, &[], scroll);
-    let p = placed.iter().find(|p| (p.y..p.y + p.h).contains(&y))?;
-    let (xx, xy) = (GROUP.0 + GROUP.1 - 18., p.y + 18.);
-    if (lx - xx).abs() < 12. && (y - xy).abs() < 12. {
-        return Some(NoteHit::Dismiss(p.i));
+    if laid.below > 0 {
+        let (bx, by, bw, bh) = below_chip(laid);
+        if inside((bx, bw), lx) && inside((by, bh), y) {
+            return Some(NoteHit::Below);
+        }
     }
-    let item = ((y - p.y - G_HEAD) / ITEM_H).floor();
-    if item >= 0. && (item as usize) < p.shown {
-        return Some(NoteHit::Item(p.i, item as usize));
+    let (rx, cy) = (lx - SIDE, y - laid.top + scroll);
+    if !(0. ..ROW_W).contains(&rx) {
+        return None;
     }
-    Some(NoteHit::Group(p.i))
+    let g = laid
+        .groups
+        .iter()
+        .find(|g| g.dx == 0. && (g.y..g.y + g.h).contains(&cy))?;
+    if cy < g.y + G_HEAD {
+        let clear = ROW_W - 8. - laid.clear_app;
+        return (rx >= clear).then_some(NoteHit::ClearApp(g.i));
+    }
+    if let Some(n) = g.notes.iter().find(|n| (n.y..n.y + n.h).contains(&cy)) {
+        let (nx, ny) = (rx, cy - n.y);
+        let near = |px: f32, py: f32| (nx - px).abs() < 12. && (ny - py).abs() < 12.;
+        if near(ROW_W - 19., 19.) {
+            return Some(NoteHit::Dismiss(g.i, n.j));
+        }
+        if n.more_text && near(ROW_W - 19., n.h - 19.) {
+            return Some(NoteHit::Expand(g.i, n.j));
+        }
+        if inside((n.buttons_y, BUTTON_H), ny) {
+            if let Some(b) = n
+                .buttons
+                .iter()
+                .position(|(_, bx, bw)| inside((*bx, *bw), nx))
+            {
+                return Some(NoteHit::Button(g.i, n.j, b));
+            }
+        }
+        return Some(NoteHit::Open(g.i, n.j));
+    }
+    match g.more {
+        Some((my, ..)) if (my..my + MORE_H).contains(&cy) => Some(NoteHit::More(g.i)),
+        _ => None,
+    }
 }
 
 /// How long ago, shortly: "now", "5m", "2h", "3d".
@@ -1870,155 +2159,445 @@ fn cross(c: &mut Canvas, x: f32, y: f32, r: f32, color: Color) {
     c.outline(&[(x + r, y - r), (x - r, y + r)], 1.5, color);
 }
 
-/// The list card's rows: the tabs with the round buttons, then each app's
-/// group (its latest, or all of them when it's opened), each rising in
-/// after the one before; a group leaving slides out to the right.
+/// A small chevron pointing down, or up.
+fn chevron(c: &mut Canvas, x: f32, y: f32, up: bool, color: Color) {
+    let d = if up { -2.2 } else { 2.2 };
+    c.outline(&[(x - 4., y - d), (x, y + d), (x + 4., y - d)], 1.6, color);
+}
+
+/// The part of the window the list shows: inside the card's shape, and
+/// fading out at an edge with more beyond it.
+#[allow(clippy::too_many_arguments)]
+fn list_mask(
+    w: i32,
+    h: i32,
+    card: Option<&tiny_skia::Mask>,
+    top: f32,
+    view: f32,
+    fade_top: bool,
+    fade_bottom: bool,
+) -> Option<tiny_skia::Mask> {
+    let mut m = tiny_skia::Mask::new(w as u32, h as u32)?;
+    let (w, h) = (w as usize, h as usize);
+    let data = m.data_mut();
+    for y in 0..h {
+        let fy = y as f32 + 0.5;
+        let mut a = if (top..top + view).contains(&fy) {
+            1.
+        } else {
+            0.
+        };
+        if fade_top {
+            a *= ((fy - top) / 26.).clamp(0., 1.);
+        }
+        if fade_bottom {
+            a *= ((top + view - fy) / 34.).clamp(0., 1.);
+        }
+        let v = (a * 255.).round() as u8;
+        data[y * w..(y + 1) * w].fill(v);
+    }
+    if let Some(card) = card {
+        for (d, c) in data.iter_mut().zip(card.data()) {
+            *d = ((*d as u16 * *c as u16 + 127) / 255) as u8;
+        }
+    }
+    Some(m)
+}
+
+/// One notification, its top left at `(x, y)`: its icon, title, when, its
+/// lines and buttons; under the pointer its × (in place of when) and, with
+/// more to read, its chevron.
+#[allow(clippy::too_many_arguments)]
+fn draw_note(
+    c: &mut Canvas,
+    k: &Colors,
+    l: &List,
+    n: &Notice,
+    ln: &LaidNote,
+    i: usize,
+    (x, y): (f32, f32),
+) {
+    let hover = l.hover.and_then(|h| h.note()) == Some((i, ln.j));
+    let h = ln.h.max(1.);
+    c.rect(x, y, ROW_W, h, 14., faint(if hover { 0.085 } else { 0.05 }));
+    if ln.glow > 0. {
+        c.ring(
+            x,
+            y,
+            ROW_W,
+            h,
+            14.,
+            1.5,
+            Color {
+                a: 0.9 * ln.glow,
+                ..k.accent
+            },
+        );
+    }
+    // Folding to nothing: only its card, no words spilling out of it.
+    if ln.h < ln.rest_h * 0.6 {
+        return;
+    }
+    tile(c, n, x + N_PAD, y + N_PAD, ICON);
+    let tx = x + TEXT_X;
+    let ty = y + N_PAD + TITLE_H / 2.;
+    let when = ago(n.at, l.wall);
+    let ww = c.width(&when, 12);
+    if hover {
+        let lit = l.hover == Some(NoteHit::Dismiss(i, ln.j));
+        let (cx, cy) = (x + ROW_W - 19., y + 19.);
+        c.circle(cx, cy, 11., faint(if lit { 0.22 } else { 0.1 }));
+        cross(c, cx, cy, 3., if lit { k.text } else { k.secondary });
+    } else {
+        c.text(
+            &when,
+            (x + ROW_W - 12. - ww) as i32,
+            ty as i32,
+            12,
+            k.secondary,
+        );
+    }
+    let title = if n.title.is_empty() { &n.app } else { &n.title };
+    c.bold = true;
+    let title = fit(c, title, 13, ROW_W - TEXT_X - 12. - ww.max(22.) - 8.);
+    c.text(&title, tx as i32, ty as i32, 13, k.text);
+    c.bold = false;
+    let ink = mix(k.secondary, k.text, 0.5);
+    for (r, line) in ln.lines.iter().enumerate() {
+        let ly = y + N_PAD + TITLE_H + LINE_H * r as f32;
+        if ly + LINE_H > y + h + 1. {
+            break;
+        }
+        c.text(line, tx as i32, (ly + LINE_H / 2.) as i32, 12, ink);
+    }
+    if ln.buttons_y + BUTTON_H <= h + 1. {
+        for (b, (label, bx, bw)) in ln.buttons.iter().enumerate() {
+            let lit = l.hover == Some(NoteHit::Button(i, ln.j, b));
+            let fill = match (b, lit) {
+                (0, true) => Color {
+                    a: 0.42,
+                    ..k.accent
+                },
+                (0, false) => Color {
+                    a: 0.28,
+                    ..k.accent
+                },
+                (_, true) => faint(0.2),
+                _ => faint(0.09),
+            };
+            let by = y + ln.buttons_y;
+            c.rect(x + bx, by, *bw, BUTTON_H, BUTTON_H / 2., fill);
+            c.center(
+                label,
+                (x + bx + bw / 2.) as i32,
+                (by + BUTTON_H / 2.) as i32,
+                12,
+                k.text,
+            );
+        }
+    }
+    if hover && ln.more_text {
+        let lit = l.hover == Some(NoteHit::Expand(i, ln.j));
+        let (cx, cy) = (x + ROW_W - 19., y + h - 19.);
+        c.circle(cx, cy, 11., faint(if lit { 0.22 } else { 0.1 }));
+        let full = l.full.contains(&ln.key);
+        chevron(c, cx, cy, full, if lit { k.text } else { k.secondary });
+    }
+}
+
+/// An app's group, its top left at `(x, y)`: its header (the app's tile and
+/// name, how many, and under the pointer its Clear), the notifications
+/// that aren't moving on their own, and its "Show more" line.
+#[allow(clippy::too_many_arguments)]
+fn draw_group(
+    c: &mut Canvas,
+    k: &Colors,
+    l: &List,
+    laid: &Laid,
+    lg: &LaidGroup,
+    (x, y): (f32, f32),
+    moving: &dyn Fn(&LaidNote) -> bool,
+) {
+    let grp = &l.groups[lg.i];
+    let Some(first) = grp.items.first().and_then(|&i| l.items.get(i)) else {
+        return;
+    };
+    let hy = y + G_HEAD / 2.;
+    tile(c, first, x + 8., hy - 8., 16.);
+    c.bold = true;
+    let name = fit(c, &grp.app, 12, ROW_W - 120.);
+    c.text(&name, (x + 32.) as i32, hy as i32, 12, k.text);
+    let nw = c.width(&name, 12);
+    c.bold = false;
+    if grp.items.len() > 1 {
+        let count = grp.items.len().to_string();
+        c.text(
+            &count,
+            (x + 32. + nw + 8.) as i32,
+            hy as i32,
+            12,
+            k.secondary,
+        );
+    }
+    if l.hover.and_then(|h| h.group()) == Some(lg.i) {
+        let lit = l.hover == Some(NoteHit::ClearApp(lg.i));
+        let w = laid.clear_app;
+        let cx = x + ROW_W - 8. - w;
+        c.rect(
+            cx,
+            hy - 11.,
+            w,
+            22.,
+            11.,
+            faint(if lit { 0.2 } else { 0.08 }),
+        );
+        c.center(
+            "Clear",
+            (cx + w / 2.) as i32,
+            hy as i32,
+            12,
+            if lit { k.text } else { k.secondary },
+        );
+    }
+    for ln in lg.notes.iter().filter(|n| !moving(n)) {
+        if let Some(n) = l.items.get(ln.idx) {
+            draw_note(c, k, l, n, ln, lg.i, (x, y + ln.y - lg.y));
+        }
+    }
+    if let Some((my, more, open)) = lg.more {
+        let my = y + my - lg.y;
+        let lit = l.hover == Some(NoteHit::More(lg.i));
+        if lit {
+            c.rect(x, my + 1., ROW_W, MORE_H - 4., 13., faint(0.05));
+        }
+        let cy = my + MORE_H / 2. - 1.;
+        // A little stack of the app's tiles, for what's tucked away.
+        for s in (0..more.min(3)).rev() {
+            let sx = x + 10. + 9. * s as f32;
+            c.rect(
+                sx - 1.,
+                cy - 8.,
+                16.,
+                16.,
+                5.5,
+                Color::from_rgba8(30, 28, 26, 1.),
+            );
+            c.rect(sx, cy - 7., 14., 14., 4.5, rgb(first.tone));
+        }
+        let label = if open {
+            "Show less".to_owned()
+        } else {
+            format!("Show {more} more")
+        };
+        let lx = x + 10. + 9. * more.min(3) as f32 + 14.;
+        let ink = if lit { k.text } else { k.secondary };
+        c.text(&label, lx as i32, cy as i32, 12, ink);
+        chevron(c, x + ROW_W - 16., cy, open, ink);
+    }
+}
+
+/// The list card's rows: the tabs, the toolbar (Do not disturb and Clear
+/// all, written out), the Do not disturb line, then each app's group rising
+/// in after the one before, inside the part shown, which scrolls and fades
+/// at an edge with more beyond it; the chip saying how many wait below, and
+/// the hint at the bottom. A group leaving, and a notification going or
+/// swiped, slide out to the right; a new one drops in, lit.
 #[allow(clippy::too_many_arguments)]
 fn notice_rows(
     out: &mut Pixmap,
     g: &mut Canvas,
     k: &Colors,
-    notes: &Notes,
+    l: &List,
+    laid: &Laid,
     tabs: &Tabs,
     island: &Island,
     (ox, oy): (f32, f32),
-    (cw, ch): (f32, f32),
     now: Instant,
     mask: Option<&tiny_skia::Mask>,
 ) {
+    use super::island::ease;
     let motion = tabs.motion;
-    let centre = (ox + cw / 2., oy + ch / 2.);
+    let centre = (ox + LIST_W / 2., oy + laid.h / 2.);
     let row = |i: usize| island.row(Mode::Notices, i, now, motion);
+    let any = !l.items.is_empty();
     put(out, g, (row(0), 0.), centre, mask, &mut |c| {
         let (tx, ty) = tabs_at(Mode::Notices, tabs.count, tabs.media.is_some());
         draw_tabs(c, k, tabs, Mode::Notices, (ox + tx, oy + ty));
-        let (clear, dnd) = round_buttons(!notes.groups.is_empty());
-        let cy = oy + ROUND_Y + ROUND / 2.;
-        // Do not disturb: a moon, lit while it's on.
-        let hot = notes.hover == Some(NoteHit::Dnd);
-        let fill = match (notes.dnd, hot) {
-            (true, h) => Color {
-                a: if h { 0.45 } else { 0.35 },
-                ..k.accent
-            },
-            (false, true) => faint(0.2),
-            (false, false) => faint(0.08),
-        };
-        c.circle(ox + dnd + ROUND / 2., cy, ROUND / 2., fill);
-        let ink = if notes.dnd || hot {
-            k.text
-        } else {
-            k.secondary
-        };
-        crescent(c, ox + dnd + ROUND / 2., cy, 5.5, ink);
-        if let Some(x) = clear {
-            let hot = notes.hover == Some(NoteHit::Clear);
-            c.circle(
-                ox + x + ROUND / 2.,
-                cy,
-                ROUND / 2.,
-                faint(if hot { 0.2 } else { 0.08 }),
-            );
-            let ink = if hot { k.text } else { k.secondary };
-            cross(c, ox + x + ROUND / 2., cy, 3.6, ink);
-        }
     });
-    if notes.groups.is_empty() {
-        put(out, g, (row(1), 0.), centre, mask, &mut |c| {
+    put(out, g, (row(1), 0.), centre, mask, &mut |c| {
+        let (top, th) = TOOLS;
+        let cy = oy + top + th / 2.;
+        if laid.title {
+            c.text("Notifications", (ox + 18.) as i32, cy as i32, 15, k.text);
+        }
+        // Do not disturb: a moon, the words, and a switch.
+        let (dx, dw) = laid.dnd;
+        let hot = l.hover == Some(NoteHit::Dnd);
+        c.rect(
+            ox + dx,
+            oy + top,
+            dw,
+            th,
+            th / 2.,
+            faint(if hot { 0.16 } else { 0.08 }),
+        );
+        crescent(c, ox + dx + 16., cy, 5., k.text);
+        c.text(
+            "Do not disturb",
+            (ox + dx + 29.) as i32,
+            cy as i32,
+            12,
+            k.text,
+        );
+        let on = ease(l.dnd_line);
+        let sx = ox + dx + dw - 8. - 24.;
+        let off = faint(0.18);
+        let track = Color {
+            r: off.r + (k.accent.r - off.r) * on,
+            g: off.g + (k.accent.g - off.g) * on,
+            b: off.b + (k.accent.b - off.b) * on,
+            a: off.a + (1. - off.a) * on,
+        };
+        c.rect(sx, cy - 7., 24., 14., 7., track);
+        c.circle(sx + 7. + 10. * on, cy, 5., Color::WHITE);
+        // Clear all: faint when there's nothing to clear.
+        let (cx, cw) = laid.clear;
+        let hot = any && l.hover == Some(NoteHit::Clear);
+        c.rect(
+            ox + cx,
+            oy + top,
+            cw,
+            th,
+            th / 2.,
+            faint(if hot { 0.16 } else { 0.08 }),
+        );
+        let ink = if any { k.text } else { k.secondary };
+        c.center("Clear all", (ox + cx + cw / 2.) as i32, cy as i32, 12, ink);
+    });
+    if l.dnd_line > 0. {
+        let a = row(1).min(ease(l.dnd_line));
+        put(out, g, (a, 0.), centre, mask, &mut |c| {
+            let y = oy + VIEW_TOP;
+            let tint = Color {
+                a: 0.15,
+                ..k.accent
+            };
+            c.rect(ox + 14., y, LIST_W - 28., DND_ROOM - 8., 10., tint);
+            let cy = y + (DND_ROOM - 8.) / 2.;
+            let ink = mix(k.accent, k.text, 0.55);
+            crescent(c, ox + 28., cy, 4.5, ink);
+            let say = "No banners. New ones still arrive here.";
+            let say = fit(c, say, 12, LIST_W - 28. - 40.);
+            c.text(&say, (ox + 40.) as i32, cy as i32, 12, ink);
+        });
+    }
+    if !any {
+        put(out, g, (row(2), 0.), centre, mask, &mut |c| {
+            let (cx, cy) = (ox + LIST_W / 2., oy + laid.top + 32.);
+            c.circle(cx, cy, 20., Color::from_rgba8(79, 166, 106, 0.18));
+            c.outline(
+                &[
+                    (cx - 8., cy + 0.5),
+                    (cx - 2., cy + 6.5),
+                    (cx + 9., cy - 6.5),
+                ],
+                3.,
+                Color::from_rgb8(111, 191, 127),
+            );
+            c.bold = true;
             c.center(
                 "You're all caught up",
-                (ox + cw / 2.) as i32,
-                (oy + LIST_TOP + 16.) as i32,
+                cx as i32,
+                (cy + 40.) as i32,
                 13,
+                k.text,
+            );
+            c.bold = false;
+            c.center(
+                "New notifications will show up here.",
+                cx as i32,
+                (cy + 59.) as i32,
+                12,
                 k.secondary,
             );
         });
         return;
     }
-    let (placed, _) = place_groups(notes.groups, notes.open, notes.leaving, notes.scroll);
-    for (r, p) in placed.iter().enumerate() {
-        if p.y > ch + 4. {
-            break;
+    let (ew, eh) = (out.width() as i32, out.height() as i32);
+    let fade_top = l.scroll > 0.5;
+    let fade_bottom = l.scroll < laid.most_scroll() - 0.5;
+    let clip = list_mask(
+        ew,
+        eh,
+        mask,
+        oy + laid.top,
+        laid.view,
+        fade_top,
+        fade_bottom,
+    );
+    let clip = clip.as_ref().or(mask);
+    let moving = |n: &LaidNote| n.alpha < 0.999 || n.dx != 0. || n.rise != 0. || n.glow > 0.;
+    let (view_a, view_b) = (l.scroll - 8., l.scroll + laid.view + 8.);
+    let mut r = 0;
+    for lg in &laid.groups {
+        if lg.y + lg.h < view_a || lg.y > view_b || lg.alpha <= 0. {
+            continue;
         }
-        let a = row(1 + r);
-        let leave = super::island::ease(p.leave);
-        let how = if p.leave > 0. {
-            (a * (1. - leave), GROUP.1 * 1.1 * leave)
+        let a = row(2 + r);
+        r += 1;
+        let (x, y) = (ox + SIDE, oy + laid.top + lg.y - l.scroll);
+        let how = if lg.dx > 0. {
+            (a * lg.alpha, lg.dx)
         } else {
             (a, 0.)
         };
-        put(out, g, how, centre, mask, &mut |c| {
-            let grp = &notes.groups[p.i];
-            let (gx, gy, gw) = (ox + GROUP.0, oy + p.y, GROUP.1);
-            let hover = matches!(
-                notes.hover,
-                Some(NoteHit::Group(j) | NoteHit::Dismiss(j) | NoteHit::Item(j, _)) if j == p.i
-            );
-            c.rect(gx, gy, gw, p.h, 14., faint(if hover { 0.08 } else { 0.05 }));
-            let Some(first) = grp.items.first().and_then(|&i| notes.list.get(i)) else {
-                return;
-            };
-            tile(c, first, gx + 8., gy + 10., 16.);
-            let hy = gy + 18.;
-            let name = fit(c, &grp.app, 12, gw - 120.);
-            c.text(&name, (gx + 32.) as i32, hy as i32, 12, k.text);
-            if grp.items.len() > 1 {
-                let nw = c.width(&name, 12);
-                c.text(
-                    &grp.items.len().to_string(),
-                    (gx + 32. + nw + 8.) as i32,
-                    hy as i32,
-                    12,
-                    k.secondary,
-                );
-            }
-            if hover {
-                // Its ×: the whole group goes.
-                let lit = notes.hover == Some(NoteHit::Dismiss(p.i));
-                let x = gx + gw - 18.;
-                c.circle(x, hy, 10., faint(if lit { 0.24 } else { 0.1 }));
-                cross(c, x, hy, 3., k.text);
-            }
-            for (j, &idx) in grp.items.iter().take(p.shown).enumerate() {
-                let Some(n) = notes.list.get(idx) else {
-                    continue;
-                };
-                let top = gy + G_HEAD + j as f32 * ITEM_H;
-                if notes.hover == Some(NoteHit::Item(p.i, j)) {
-                    c.rect(gx + 4., top - 5., gw - 8., ITEM_H - 2., 10., faint(0.07));
-                }
-                let when = ago(n.at, notes.wall);
-                let ww = c.width(&when, 12);
-                c.text(
-                    &when,
-                    (gx + gw - 10. - ww) as i32,
-                    (top + 9.) as i32,
-                    12,
-                    k.secondary,
-                );
-                let title = if n.title.is_empty() { &n.app } else { &n.title };
-                c.bold = true;
-                let title = fit(c, title, 13, gw - 48. - 10. - ww - 8.);
-                c.text(&title, (gx + 48.) as i32, (top + 9.) as i32, 13, k.text);
-                c.bold = false;
-                if !n.body.is_empty() {
-                    let body = fit(c, &n.body, 12, gw - 48. - 10.);
-                    let ink = mix(k.secondary, k.text, 0.35);
-                    c.text(&body, (gx + 48.) as i32, (top + 27.) as i32, 12, ink);
-                }
-            }
-            if p.more > 0 {
-                let y = gy + G_HEAD + ITEM_H * p.shown as f32 + 6.;
-                c.text(
-                    &format!("{} more · click to show", p.more),
-                    (gx + 48.) as i32,
-                    y as i32,
-                    12,
-                    k.secondary,
-                );
-            }
+        put(out, g, how, centre, clip, &mut |c| {
+            draw_group(c, k, l, laid, lg, (x, y), &moving)
         });
+        // The ones moving on their own, each laid in at its own opacity.
+        for ln in lg.notes.iter().filter(|n| moving(n) && n.alpha > 0.) {
+            let Some(n) = l.items.get(ln.idx) else {
+                continue;
+            };
+            let mut c = Canvas::new(&mut *g.fonts, ew, eh);
+            let ny = y + ln.y - lg.y + ln.rise;
+            draw_note(&mut c, k, l, n, ln, lg.i, (x, ny));
+            lay_slide(
+                out,
+                &c.img,
+                (a * ln.alpha * lg.alpha).min(1.),
+                ln.dx + lg.dx,
+                clip,
+            );
+        }
     }
+    let foot_a = row(2 + r);
+    put(out, g, (foot_a, 0.), centre, mask, &mut |c| {
+        if laid.below > 0 {
+            let (bx, by, bw, bh) = below_chip(laid);
+            let lit = l.hover == Some(NoteHit::Below);
+            let fill = if lit {
+                Color::from_rgba8(74, 72, 68, 0.97)
+            } else {
+                Color::from_rgba8(58, 56, 52, 0.95)
+            };
+            c.rect(ox + bx, oy + by, bw, bh, bh / 2., fill);
+            c.center(
+                &format!("↓ {} more", laid.below),
+                (ox + bx + bw / 2.) as i32,
+                (oy + by + bh / 2.) as i32,
+                12,
+                k.text,
+            );
+        }
+        c.text(
+            "Click to open · Swipe right to dismiss",
+            (ox + 18.) as i32,
+            (oy + laid.top + laid.view + FOOT_H / 2.) as i32,
+            12,
+            k.secondary,
+        );
+    });
 }
 
 /// Where the media card's left edge is in the grown window: under the
@@ -2775,22 +3354,34 @@ pub fn notice(fonts: &mut Fonts, remaining: u64, testing: bool, m: &Clock) -> Pi
 mod tests {
     use super::*;
 
-    fn groups(apps: &[(&str, usize)]) -> Vec<Group> {
-        let mut at = 0;
-        apps.iter()
-            .map(|(app, n)| {
-                let items = (at..at + n).collect();
-                at += n;
-                Group {
-                    app: (*app).into(),
-                    items,
-                }
-            })
-            .collect()
+    /// A list card as the island would draw it, from a tray.
+    fn list<'a>(
+        t: &'a super::super::notify::Tray,
+        groups: &'a [Group],
+        scroll: f32,
+        going: &'a [(u64, f32)],
+        leaving: &'a [(String, f32)],
+    ) -> List<'a> {
+        List {
+            items: &t.list,
+            groups,
+            open: &t.open,
+            unfold: &[],
+            leaving,
+            going,
+            coming: &[],
+            full: &t.full,
+            swipe: None,
+            scroll,
+            dnd_line: 0.,
+            hover: None,
+            wall: std::time::SystemTime::now(),
+        }
     }
 
     #[test]
-    fn the_notification_list_s_groups_and_buttons_take_clicks() {
+    fn the_notification_list_lays_out_and_takes_clicks() {
+        use super::super::notify::{Action, Gtk, Tray};
         let capsule = Shape {
             x: 0.,
             w: 300.,
@@ -2798,51 +3389,134 @@ mod tests {
             r: 13.,
         };
         let left = card_left(capsule, LIST_W);
-        let g = groups(&[("Chat", 3), ("Mail", 1)]);
-        let hit = |open, scroll, x: f32, y| notes_hit(capsule, &g, open, scroll, left + x, y);
-        // Chat shows its latest and a "more" line; Mail comes after it.
-        let chat = G_HEAD + ITEM_H + MORE_H + 8.;
-        assert_eq!(hit(None, 0, 100., LIST_TOP + 20.), Some(NoteHit::Group(0)));
-        let mail = LIST_TOP + chat + G_GAP + 10.;
-        assert_eq!(hit(None, 0, 100., mail), Some(NoteHit::Group(1)));
-        assert_eq!(
-            hit(None, 1, 100., LIST_TOP + 20.),
-            Some(NoteHit::Group(1)),
-            "scrolled"
+        let mut fonts = Fonts::new();
+        let now = Instant::now();
+        let mut t = Tray::default();
+        let mut mail = Notice::example("Software", "Updates ready", "3 to install");
+        mail.gtk = Some(Gtk {
+            app_id: "org.gnome.Software".into(),
+            default: Action {
+                name: None,
+                target: None,
+            },
+            buttons: vec![(
+                "Install".into(),
+                Action {
+                    name: Some("install".into()),
+                    target: None,
+                },
+            )],
+        });
+        t.add(mail, now, true);
+        t.add(
+            Notice::example("Chat", "Saad", &"a long message ".repeat(20)),
+            now,
+            true,
         );
-        // Opened, Chat shows all three: Mail moves down, under Chat's last.
-        assert_eq!(hit(Some("Chat"), 0, 100., mail), Some(NoteHit::Item(0, 2)));
-        // A notification itself, under its group's header; the "more" line
-        // under it shows the rest.
-        let first = LIST_TOP + G_HEAD + 10.;
-        assert_eq!(hit(None, 0, 100., first), Some(NoteHit::Item(0, 0)));
-        assert_eq!(hit(None, 0, 100., first + ITEM_H), Some(NoteHit::Group(0)));
+        for i in 0..4 {
+            t.add(
+                Notice::example("Chat", &format!("Ana {i}"), "hi"),
+                now,
+                true,
+            );
+        }
+        let groups = t.groups();
+        assert_eq!(groups[0].app, "Chat");
+        let laid = list_layout(&mut fonts, &list(&t, &groups, 0., &[], &[]));
+        let chat = &laid.groups[0];
+        assert_eq!(chat.notes.len(), SHOW, "the newest few");
+        assert_eq!(chat.more.map(|(_, n, open)| (n, open)), Some((2, false)));
+        let hit = |laid: &Laid, scroll: f32, x: f32, y: f32| {
+            notes_hit(laid, capsule, true, scroll, left + x, y)
+        };
+        // Where a part of the list is, on the card.
+        let at = |laid: &Laid, y: f32| laid.top + y;
+        let first = &chat.notes[0];
         assert_eq!(
-            hit(Some("Chat"), 0, 100., first + ITEM_H),
-            Some(NoteHit::Item(0, 1))
+            hit(&laid, 0., SIDE + 120., at(&laid, first.y + 20.)),
+            Some(NoteHit::Open(0, 0))
         );
-        let x = GROUP.0 + GROUP.1 - 18.;
-        assert_eq!(hit(None, 0, x, LIST_TOP + 18.), Some(NoteHit::Dismiss(0)));
-        let (clear, dnd) = round_buttons(true);
-        let y = ROUND_Y + 5.;
-        assert_eq!(hit(None, 0, clear.unwrap() + 5., y), Some(NoteHit::Clear));
-        assert_eq!(hit(None, 0, dnd + 5., y), Some(NoteHit::Dnd));
         assert_eq!(
-            hit(None, 0, 200., y),
-            None,
-            "the line between isn't a button"
+            hit(&laid, 0., SIDE + ROW_W - 19., at(&laid, first.y + 19.)),
+            Some(NoteHit::Dismiss(0, 0))
         );
-        // Empty, Do not disturb takes the end.
-        assert_eq!(round_buttons(false), (None, clear.unwrap()));
-        assert_eq!(list_h(&[], None, &[], 0), LIST_TOP + 44.);
-        let many = groups(&[("A", 9), ("B", 9), ("C", 9), ("D", 9)]);
-        assert!(list_h(&many, Some("A"), &[], 0) <= super::super::island::GROWN_H as f32 - 8.);
-        // A group leaving gives up its room.
-        let gone = [("Chat".to_owned(), 1.)];
         assert_eq!(
-            list_h(&g, None, &gone, 0),
-            list_h(&groups(&[("Mail", 1)]), None, &[], 0)
+            hit(&laid, 0., SIDE + ROW_W - 20., at(&laid, chat.y + 10.)),
+            Some(NoteHit::ClearApp(0))
         );
+        assert_eq!(hit(&laid, 0., SIDE + 40., at(&laid, chat.y + 10.)), None);
+        let (more_y, ..) = chat.more.unwrap();
+        assert_eq!(
+            hit(&laid, 0., SIDE + 100., at(&laid, more_y + 10.)),
+            Some(NoteHit::More(0))
+        );
+        // The toolbar: Do not disturb, and Clear all only with something to
+        // clear.
+        let y = TOOLS.0 + 10.;
+        assert_eq!(hit(&laid, 0., laid.dnd.0 + 5., y), Some(NoteHit::Dnd));
+        assert_eq!(hit(&laid, 0., laid.clear.0 + 5., y), Some(NoteHit::Clear));
+        assert_eq!(
+            notes_hit(&laid, capsule, false, 0., left + laid.clear.0 + 5., y),
+            None
+        );
+        assert!(laid.dnd.0 + laid.dnd.1 < laid.clear.0, "side by side");
+        // The long one has more to read: its chevron opens all of it.
+        let long = groups[0]
+            .items
+            .iter()
+            .position(|&k| t.list[k].title == "Saad")
+            .unwrap();
+        assert!(long >= SHOW, "tucked away for now");
+        t.toggle_group("Chat");
+        let laid = list_layout(&mut fonts, &list(&t, &groups, 0., &[], &[]));
+        assert_eq!(laid.groups[0].notes.len(), 5, "unfolded, all of them");
+        let saad = &laid.groups[0].notes[long];
+        assert!(saad.more_text && saad.lines.len() == 2);
+        assert_eq!(
+            hit(
+                &laid,
+                0.,
+                SIDE + ROW_W - 19.,
+                at(&laid, saad.y + saad.h - 19.)
+            ),
+            Some(NoteHit::Expand(0, long))
+        );
+        let short_h = saad.h;
+        t.toggle_full(saad.key);
+        let laid = list_layout(&mut fonts, &list(&t, &groups, 0., &[], &[]));
+        let saad = &laid.groups[0].notes[long];
+        assert!(saad.lines.len() > 2 && saad.h > short_h + LINE_H);
+        // Taller than the card can be: it scrolls, and says how many wait.
+        assert!(laid.content > laid.view);
+        assert!(laid.h <= super::super::island::GROWN_H as f32 - 8.);
+        assert!(laid.below > 0);
+        let (bx, by, bw, _) = below_chip(&laid);
+        assert_eq!(hit(&laid, 0., bx + bw / 2., by + 5.), Some(NoteHit::Below));
+        // Scrolled to the end: the app's button on the last one.
+        let end = laid.most_scroll();
+        let laid = list_layout(&mut fonts, &list(&t, &groups, end, &[], &[]));
+        assert_eq!(laid.below, 0);
+        let sw = &laid.groups[1];
+        let n = &sw.notes[0];
+        let (_, bx, bw) = &n.buttons[0];
+        let y = at(&laid, n.y + n.buttons_y + 5.) - end;
+        assert_eq!(
+            hit(&laid, end, SIDE + bx + bw / 2., y),
+            Some(NoteHit::Button(1, 0, 0))
+        );
+        // One gone gives up its room; so does a group gone.
+        let key = laid.groups[0].notes[0].key;
+        let gone = [(key, 1.)];
+        let less = list_layout(&mut fonts, &list(&t, &groups, 0., &gone, &[]));
+        assert_eq!(less.groups[0].notes[0].h, 0.);
+        assert!(less.content < laid.content);
+        let leaving = [("Chat".to_owned(), 1.)];
+        let less = list_layout(&mut fonts, &list(&t, &groups, 0., &[], &leaving));
+        assert!(less.content < laid.content / 2.);
+        // Nothing to show: the card says so.
+        let empty = Tray::default();
+        let laid = list_layout(&mut fonts, &list(&empty, &[], 0., &[], &[]));
+        assert_eq!(laid.h, VIEW_TOP + EMPTY_H);
         assert_eq!(
             ago(
                 std::time::SystemTime::UNIX_EPOCH,
@@ -2895,13 +3569,40 @@ mod tests {
         let buttons = full_buttons(&mut Canvas::new(&mut fonts, 1, 1), &n, 2, true);
         let hits: Vec<_> = buttons.iter().map(|b| b.0).collect();
         assert_eq!(hits, [BannerHit::Open, BannerHit::Read, BannerHit::Next]);
+        assert_eq!(buttons[1].1, "Dismiss");
         for (hit, _, x, w) in &buttons {
             assert_eq!(
                 banner_hit(&mut fonts, capsule, &n, 2, true, left + x + w / 2., y),
                 Some(*hit)
             );
         }
-        // No window to open and none waiting: only Mark read.
+        // A GTK app's: Open runs its action, and its own button comes
+        // next; with too many for the line, that button gives way.
+        let mut gtk = n.clone();
+        gtk.gtk = Some(super::super::notify::Gtk {
+            app_id: "org.example.Chat".into(),
+            default: super::super::notify::Action {
+                name: None,
+                target: None,
+            },
+            buttons: vec![(
+                "Reply".into(),
+                super::super::notify::Action {
+                    name: Some("reply".into()),
+                    target: None,
+                },
+            )],
+        });
+        let b = full_buttons(&mut Canvas::new(&mut fonts, 1, 1), &gtk, 0, false);
+        let hits: Vec<_> = b.iter().map(|b| b.0).collect();
+        assert_eq!(
+            hits,
+            [BannerHit::Open, BannerHit::Button(0), BannerHit::Read]
+        );
+        gtk.app = "A very long application name indeed".into();
+        let b = full_buttons(&mut Canvas::new(&mut fonts, 1, 1), &gtk, 9, false);
+        assert!(b.iter().all(|(_, _, x, w)| x + w <= NOTICE.0 - 14.));
+        // No window to open and none waiting: only Dismiss.
         let only = full_buttons(&mut Canvas::new(&mut fonts, 1, 1), &n, 0, false);
         assert_eq!(only.len(), 1);
         assert_eq!(
