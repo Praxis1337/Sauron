@@ -1,0 +1,887 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sauron · notification panel, before and after</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{
+  --page:#1f1e1d; --panel:#262624; --edge:#3a3936;
+  --text:#f5f4ef; --sec:#a6a39a; --ter:#7d7a72;
+  --accent:#d97757; --accent-ink:#1b1310;
+  --glass:rgba(28,28,26,.82); --glass-edge:rgba(255,255,255,.09);
+  --f05:rgba(255,255,255,.05); --f08:rgba(255,255,255,.08); --f12:rgba(255,255,255,.12); --f16:rgba(255,255,255,.16);
+  --spring:cubic-bezier(.3,1.3,.5,1); --out:cubic-bezier(.2,.8,.2,1); --in:cubic-bezier(.5,0,.75,0);
+  --font:"Inter","Cantarell","Ubuntu",system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--page);color:var(--text);font:13px/1.35 var(--font);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+h1{font-size:22px;margin:0 0 4px;font-weight:650;letter-spacing:-.01em}
+h2{font-size:15px;margin:0 0 12px;font-weight:600}
+.wrap{max-width:1280px;margin:0 auto;padding:28px 28px 60px}
+.lede{color:var(--sec);margin:0 0 22px;max-width:760px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:24px;align-items:start}
+
+/* ───────── the desktop stage ───────── */
+.stage{position:relative;height:640px;border-radius:16px;overflow:hidden;border:1px solid var(--edge);
+  background:
+    radial-gradient(1200px 500px at 20% 110%,#3d2a5c 0%,transparent 60%),
+    radial-gradient(900px 600px at 90% 0%,#1d4a63 0%,transparent 55%),
+    linear-gradient(160deg,#20253a,#2b1d33 60%,#1a1a24);
+  user-select:none}
+.topbar{position:absolute;inset:0 0 auto;height:30px;background:#000;display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:13px;font-weight:600;z-index:1}
+.topbar .sys{display:flex;gap:12px;opacity:.9;font-weight:500}
+.topbar .sys i{width:14px;height:14px;border-radius:3px;background:#ddd;display:inline-block;opacity:.85;mask:radial-gradient(circle,#000 55%,transparent 56%)}
+
+/* the island pill, over GNOME's clock */
+.pill{position:absolute;top:1px;left:50%;transform:translateX(-50%);height:28px;border-radius:14px;background:#0b0b0a;
+  display:flex;align-items:center;gap:10px;padding:0 6px 0 14px;z-index:5;cursor:pointer;
+  box-shadow:0 0 0 1px rgba(255,255,255,.06);transition:opacity .2s}
+.pill .clock{font-weight:600}
+.pill .timer{color:var(--accent);font-weight:600;font-variant-numeric:tabular-nums}
+.pill .sep{width:1px;height:12px;background:var(--f16)}
+.marks{display:flex;align-items:center;gap:6px;height:20px;padding:0 8px 0 6px;border-radius:10px;transition:background .2s}
+.marks:hover{background:var(--f12)}
+.dots{display:flex}
+.dots span{width:9px;height:9px;border-radius:50%;margin-left:-3px;box-shadow:0 0 0 2px #0b0b0a}
+.dots span:first-child{margin-left:0}
+.marks .n{font-size:11px;font-weight:700;color:var(--sec);font-variant-numeric:tabular-nums}
+.marks .moon{display:none;width:12px;height:12px}
+body.dnd .marks .moon{display:block}
+.marks.bump{animation:bump .45s var(--spring)}
+@keyframes bump{0%{transform:scale(1)}40%{transform:scale(1.25)}100%{transform:scale(1)}}
+
+/* ───────── the card ───────── */
+.card{position:absolute;top:36px;left:50%;width:380px;margin-left:-190px;border-radius:22px;
+  background:var(--glass);backdrop-filter:blur(26px) saturate(1.5);-webkit-backdrop-filter:blur(26px) saturate(1.5);
+  border:1px solid var(--glass-edge);box-shadow:0 18px 50px rgba(0,0,0,.45);z-index:4;
+  transform-origin:50% -14px;transform:translateY(-14px) scale(.4,.08);opacity:0;pointer-events:none;
+  transition:transform .22s var(--in),opacity .16s linear}
+.card.open{transform:none;opacity:1;pointer-events:auto;transition:transform .46s var(--spring),opacity .14s linear}
+.card .rise{opacity:0;transform:translateY(8px)}
+.card.open .rise{opacity:1;transform:none;transition:opacity .3s var(--out),transform .42s var(--spring);transition-delay:calc(var(--i,0)*35ms + 60ms)}
+
+.head{padding:14px 14px 8px 18px}
+.tabs{display:inline-flex;gap:2px;padding:2px;border-radius:13px;background:var(--f05);position:relative}
+.tab{height:22px;padding:0 12px;border-radius:11px;color:var(--sec);font-size:12px;display:flex;align-items:center;gap:6px;position:relative;z-index:1}
+.tab.on{color:var(--text)}
+.tab .chip{min-width:18px;height:14px;padding:0 5px;border-radius:7px;background:var(--accent);color:var(--accent-ink);font-size:10px;font-weight:700;display:inline-grid;place-items:center}
+.tab .chip.pop{animation:bump .45s var(--spring)}
+.tabs .glide{position:absolute;top:2px;height:22px;border-radius:11px;background:var(--f16);transition:left .35s var(--spring),width .35s var(--spring)}
+
+.toolbar{display:flex;align-items:center;gap:8px;margin-top:12px}
+.toolbar .title{font-size:15px;font-weight:650;margin-right:auto;white-space:nowrap}
+.btn{height:26px;padding:0 11px;white-space:nowrap;flex:none;border-radius:13px;background:var(--f08);font-size:12px;display:inline-flex;align-items:center;gap:7px;transition:background .15s,color .15s}
+.btn:hover{background:var(--f16)}
+.btn:active{transform:scale(.97)}
+.btn[disabled]{opacity:.4;pointer-events:none}
+.switch{width:24px;height:14px;border-radius:7px;background:var(--f16);position:relative;transition:background .25s}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:10px;height:10px;border-radius:50%;background:#fff;transition:transform .3s var(--spring)}
+body.dnd .switch{background:var(--accent)}
+body.dnd .switch::after{transform:translateX(10px)}
+.moonico{transition:transform .5s var(--spring)}
+body.dnd .btn.dnd .moonico{transform:rotate(-25deg) scale(1.1)}
+.dndline{display:grid;grid-template-rows:0fr;transition:grid-template-rows .3s var(--out)}
+.dndline>div{overflow:hidden}
+.dndline p{margin:8px 0 0;padding:7px 10px;border-radius:10px;background:rgba(217,119,87,.14);color:#f0c4b3;font-size:12px;display:flex;gap:8px;align-items:center}
+body.dnd .dndline{grid-template-rows:1fr}
+
+/* scrolling list, with fades and the "more below" pill */
+.scroller{max-height:330px;overflow-y:auto;padding:4px 10px 12px;scrollbar-width:none;position:relative;transition:max-height .3s}
+.scroller::-webkit-scrollbar{display:none}
+.scroller.fb{mask-image:linear-gradient(#000 calc(100% - 40px),transparent);-webkit-mask-image:linear-gradient(#000 calc(100% - 40px),transparent)}
+.scroller.ft{mask-image:linear-gradient(transparent,#000 30px);-webkit-mask-image:linear-gradient(transparent,#000 30px)}
+.scroller.ft.fb{mask-image:linear-gradient(transparent,#000 30px,#000 calc(100% - 40px),transparent);-webkit-mask-image:linear-gradient(transparent,#000 30px,#000 calc(100% - 40px),transparent)}
+.below{position:absolute;left:50%;bottom:12px;transform:translate(-50%,8px);opacity:0;pointer-events:none;height:24px;padding:0 11px;border-radius:12px;
+  background:rgba(60,58,54,.95);box-shadow:0 4px 14px rgba(0,0,0,.4);font-size:12px;display:flex;align-items:center;gap:6px;transition:opacity .2s,transform .3s var(--spring)}
+.below.show{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+
+.group{margin-top:8px;transition:transform .32s var(--in),opacity .25s linear}
+.group.out{transform:translateX(110%);opacity:0}
+.ghead{display:flex;align-items:center;gap:8px;height:28px;padding:0 6px 0 8px;color:var(--sec);font-size:12px}
+.ghead .ico{width:16px;height:16px;border-radius:5px;padding:2px}
+.ghead .name{color:var(--text);font-weight:600}
+.ghead .gx{margin-left:auto;height:22px;padding:0 9px;border-radius:11px;opacity:0;transition:opacity .15s,background .15s;font-size:11.5px;color:var(--sec)}
+.group:hover .gx{opacity:1}
+.ghead .gx:hover{background:var(--f12);color:var(--text)}
+
+.note{position:relative;display:grid;grid-template-columns:34px 1fr;gap:11px;padding:10px 12px 10px 10px;margin-bottom:4px;border-radius:14px;background:var(--f05);
+  cursor:pointer;overflow:hidden;touch-action:pan-y;transition:background .15s,transform .3s var(--spring),opacity .2s}
+.note:hover{background:var(--f08)}
+.note:active:not(.drag){transform:scale(.985)}
+.note .ico{width:34px;height:34px;border-radius:10px;padding:7px}
+.note .top{display:flex;align-items:baseline;gap:8px;min-width:0}
+.note .t{font-weight:650;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.note .when{margin-left:auto;color:var(--ter);font-size:11.5px;white-space:nowrap;transition:opacity .15s}
+.note:hover .when{opacity:0}
+.note .b{margin:2px 0 0;color:#cfccc4;font-size:12.5px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.note.full .b{-webkit-line-clamp:unset;display:block}
+.note .acts{display:flex;gap:6px;margin-top:8px}
+.note .acts .btn{height:24px;font-size:11.5px}
+.note .acts .btn.main{background:rgba(217,119,87,.28)}
+.note .acts .btn.main:hover{background:rgba(217,119,87,.42)}
+.note .x,.note .chev{position:absolute;width:22px;height:22px;border-radius:11px;display:grid;place-items:center;color:var(--sec);opacity:0;transition:opacity .15s,background .15s,transform .3s var(--spring)}
+.note .x{top:8px;right:8px}
+.note .chev{bottom:8px;right:8px}
+.note:hover .x,.note:hover .chev{opacity:1}
+.note .x:hover,.note .chev:hover{background:var(--f16);color:var(--text)}
+.note.full .chev{transform:rotate(180deg)}
+.note .opens{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:8px;background:rgba(217,119,87,.92);color:var(--accent-ink);font-weight:650;opacity:0;pointer-events:none;transition:opacity .15s}
+.note.opening .opens{opacity:1}
+.note.arrive{animation:arrive .55s var(--spring)}
+.note.arrive::after{content:"";position:absolute;inset:0;border-radius:14px;box-shadow:inset 0 0 0 1.5px var(--accent);animation:glow 1.6s ease-out forwards;pointer-events:none}
+@keyframes arrive{from{opacity:0;transform:translateY(-10px) scale(.97)}}
+@keyframes glow{from{opacity:1}to{opacity:0}}
+.note.promoted{animation:fadein .35s var(--out)}
+@keyframes fadein{from{opacity:0;transform:translateY(6px)}}
+.swipehint{position:absolute;inset:0;border-radius:14px;display:flex;align-items:center;justify-content:flex-end;padding-right:16px;color:var(--sec);font-size:12px;pointer-events:none}
+
+.extra{display:grid;grid-template-rows:0fr;transition:grid-template-rows .38s var(--out)}
+.extra>div{overflow:hidden;min-height:0}
+.group.more .extra{grid-template-rows:1fr}
+.extra .note{opacity:0;transform:translateY(-6px);transition:opacity .25s,transform .35s var(--spring),background .15s}
+.group.more .extra .note{opacity:1;transform:none;transition-delay:calc(var(--k)*40ms)}
+.showmore{display:flex;align-items:center;gap:8px;height:28px;margin:0 0 2px;padding:0 10px;border-radius:14px;color:var(--sec);font-size:12px;width:100%}
+.showmore:hover{background:var(--f05);color:var(--text)}
+.showmore .stackdots{display:flex}
+.showmore .stackdots i{width:14px;height:14px;border-radius:5px;margin-left:-5px;box-shadow:0 0 0 2px rgba(28,28,26,1)}
+.showmore .stackdots i:first-child{margin-left:0}
+.showmore svg{margin-left:auto;transition:transform .35s var(--spring)}
+.group.more .showmore svg{transform:rotate(180deg)}
+
+.empty{display:none;flex-direction:column;align-items:center;gap:6px;padding:26px 0 30px;color:var(--sec)}
+.empty b{color:var(--text);font-size:14px}
+.card.isempty .empty{display:flex}
+.empty svg path{stroke-dasharray:40;stroke-dashoffset:40}
+.card.isempty .empty svg path{animation:draw .6s .15s var(--out) forwards}
+.empty svg circle{transform-origin:center;transform:scale(.6);opacity:0}
+.card.isempty .empty svg circle{animation:popin .45s var(--spring) forwards}
+@keyframes draw{to{stroke-dashoffset:0}}
+@keyframes popin{to{transform:scale(1);opacity:1}}
+
+.foot{padding:0 18px 12px;color:var(--ter);font-size:11.5px;display:flex;gap:14px;transition:opacity .4s}
+.foot kbd{font:inherit;color:var(--sec)}
+
+/* the calendar page stays as it is */
+.calpage{display:none;padding:10px 18px 22px;color:var(--sec)}
+.card.cal .calpage{display:block}
+.card.cal .notespage{display:none}
+
+/* ───────── the banner growing out of the island ───────── */
+.banner{position:absolute;top:1px;left:50%;transform:translateX(-50%);z-index:6;background:#0b0b0a;border-radius:14px;height:28px;width:200px;
+  overflow:hidden;opacity:0;pointer-events:none;box-shadow:0 0 0 1px rgba(255,255,255,.06);
+  transition:width .45s var(--spring),height .45s var(--spring),border-radius .45s var(--spring),opacity .15s,top .45s var(--spring),background .3s}
+.banner.show{opacity:1;pointer-events:auto}
+.banner.full{height:118px;width:400px;border-radius:24px;top:2px;background:rgba(14,14,13,.96);box-shadow:0 18px 40px rgba(0,0,0,.5),0 0 0 1px rgba(255,255,255,.08)}
+.bpeek{position:absolute;inset:0 0 auto;height:28px;display:flex;align-items:center;gap:9px;padding:0 9px 0 4px;white-space:nowrap;transition:opacity .2s}
+.banner.full .bpeek{opacity:0}
+.bpeek .ico{width:20px;height:20px;border-radius:7px;flex:none;padding:3px}
+.bpeek b{font-weight:650;flex:none;max-width:170px;overflow:hidden;text-overflow:ellipsis}
+.bpeek span{color:var(--sec);overflow:hidden;text-overflow:ellipsis;max-width:220px;flex:none}
+.bpeek .more{background:var(--f12);border-radius:8px;padding:0 6px;font-size:11px;color:var(--text);flex:none}
+.ring{flex:none;margin-left:auto}
+.ring circle{fill:none;stroke-width:2;stroke-linecap:round}
+.ring .run{stroke:rgba(255,255,255,.65);transform:rotate(-90deg);transform-origin:center}
+.bfull{position:absolute;inset:0;padding:14px 16px 0 14px;display:grid;grid-template-columns:40px 1fr;gap:12px;opacity:0;transition:opacity .2s;cursor:pointer}
+.banner.full .bfull{opacity:1;transition-delay:.12s}
+.bfull .ico{width:40px;height:40px;border-radius:12px;padding:8px}
+.bfull .top{display:flex;gap:8px;align-items:baseline}
+.bfull .top b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bfull .top small{margin-left:auto;color:var(--sec);font-size:12px;white-space:nowrap}
+.bfull p{margin:3px 0 0;color:#cfccc4;font-size:13px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.bfull .acts{display:flex;gap:6px;margin-top:9px}
+.bfull .acts .btn{height:24px;font-size:12px}
+.bfull .acts .btn.main{background:rgba(217,119,87,.32)}
+
+/* ───────── the app coming up ───────── */
+.appwin{position:absolute;left:50%;top:150px;width:470px;margin-left:-235px;border-radius:14px;background:#2b2a28;border:1px solid #3d3c39;box-shadow:0 30px 80px rgba(0,0,0,.55);
+  overflow:hidden;z-index:3;opacity:0;transform:translateY(24px) scale(.94);pointer-events:none;transition:opacity .2s,transform .45s var(--spring)}
+.appwin.show{opacity:1;transform:none;pointer-events:auto}
+.appwin .bar{height:36px;background:#232220;display:flex;align-items:center;gap:10px;padding:0 12px;font-weight:600}
+.appwin .bar .ico{width:18px;height:18px;border-radius:6px;padding:3px}
+.appwin .bar small{color:var(--sec);font-weight:400}
+.appwin .bar .close{margin-left:auto;width:18px;height:18px;border-radius:9px;background:#3d3c39}
+.appwin .body{padding:18px;display:grid;gap:10px}
+.appwin .line{height:10px;border-radius:5px;background:#383734}
+.appwin .hit{padding:10px 12px;border-radius:10px;background:rgba(217,119,87,.16);box-shadow:inset 0 0 0 1px rgba(217,119,87,.5);animation:glow2 1.8s ease-out}
+.appwin .hit b{display:block;margin-bottom:2px}
+.appwin .how{color:var(--ter);font-size:11.5px}
+@keyframes glow2{0%{box-shadow:inset 0 0 0 1px rgba(217,119,87,1),0 0 0 6px rgba(217,119,87,.25)}100%{box-shadow:inset 0 0 0 1px rgba(217,119,87,.5),0 0 0 0 rgba(217,119,87,0)}}
+.hintbubble{position:absolute;left:50%;top:46px;transform:translateX(-50%);color:rgba(255,255,255,.75);font-size:12.5px;display:flex;gap:6px;align-items:center;pointer-events:none;transition:opacity .3s}
+
+/* reduced motion: everything settles at once */
+body.still *,body.still *::before,body.still *::after{transition-duration:1ms!important;animation-duration:1ms!important;transition-delay:0s!important;animation-delay:0s!important}
+
+/* ───────── side column ───────── */
+.side{display:grid;gap:14px}
+.box{background:var(--panel);border:1px solid var(--edge);border-radius:14px;padding:14px}
+.box h3{margin:0 0 10px;font-size:13px}
+.ctl{display:grid;gap:8px}
+.ctl .btn{justify-content:flex-start;height:30px;border-radius:9px;background:#30302e;border:1px solid var(--edge)}
+.ctl .btn:hover{background:#3a3936}
+.ctl label{display:flex;gap:8px;align-items:center;color:var(--sec);font-size:12px;margin-top:4px}
+.changes{margin:0;padding:0;list-style:none;display:grid;gap:9px;counter-reset:c}
+.changes li{display:grid;grid-template-columns:20px 1fr;gap:8px;color:var(--sec);font-size:12.5px}
+.changes li::before{counter-increment:c;content:counter(c);width:18px;height:18px;border-radius:9px;background:rgba(217,119,87,.2);color:#f0c4b3;font-size:11px;font-weight:700;display:grid;place-items:center}
+.changes b{color:var(--text);font-weight:600}
+
+/* ───────── before / after ───────── */
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:34px}
+.frame{background:linear-gradient(160deg,#2a2f45,#2b1d33);border-radius:16px;border:1px solid var(--edge);padding:26px;display:flex;flex-direction:column;align-items:center;gap:14px}
+.frame .cap{align-self:flex-start;font-weight:600}
+.frame .cap small{color:var(--sec);font-weight:400;margin-left:6px}
+.old{width:380px;height:292px;border-radius:22px;background:var(--glass);border:1px solid var(--glass-edge);position:relative;overflow:hidden;font-size:12px}
+.old .otabs{position:absolute;left:18px;top:14px;height:26px;border-radius:13px;background:var(--f05);display:flex;gap:2px;padding:2px}
+.old .otabs span{height:22px;border-radius:11px;padding:0 12px;display:flex;align-items:center;gap:6px;color:var(--sec)}
+.old .otabs .on{background:var(--f16);color:var(--text)}
+.old .round{position:absolute;top:15px;width:24px;height:24px;border-radius:12px;background:var(--f08);display:grid;place-items:center;color:var(--sec)}
+.old .og{position:absolute;left:10px;width:360px;border-radius:14px;background:var(--f05)}
+.old .og .h{position:absolute;left:8px;top:10px;display:flex;align-items:center;gap:8px}
+.old .tile{width:16px;height:16px;border-radius:4.5px;display:grid;place-items:center;color:#fff;font-weight:700;font-size:10px}
+.old .og .it{position:absolute;left:38px;right:10px;top:38px}
+.old .og .it b{display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:250px}
+.old .og .it span{display:block;color:#bdbab2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:4px}
+.old .og .it i{position:absolute;right:0;top:0;font-style:normal;color:var(--sec)}
+.old .og .m{position:absolute;left:38px;color:var(--sec)}
+.mk{position:absolute;width:20px;height:20px;border-radius:10px;background:#e5484d;color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;box-shadow:0 0 0 3px rgba(229,72,77,.25);z-index:2}
+.issues{align-self:stretch;margin:0;padding:0;list-style:none;display:grid;gap:7px;font-size:12.5px;color:var(--sec)}
+.issues li{display:grid;grid-template-columns:22px 1fr;gap:6px}
+.issues li span{width:18px;height:18px;border-radius:9px;background:#e5484d;color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center}
+.issues b{color:var(--text);font-weight:600}
+.issues.good li span{background:#4fa66a}
+.mini{width:380px;border-radius:22px;background:var(--glass);border:1px solid var(--glass-edge);pointer-events:none}
+.mini .scroller{max-height:330px;overflow:hidden}
+.note .gtk{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Notification panel: before and after</h1>
+  <p class="lede">The island and panel below work like the planned version. Click the <b>dot by the timer</b> to open it. Try clicking, swiping or hovering notifications, or send some from the right. Animations follow the app's motion setting. Turn on “Reduce motion” to see the still version.</p>
+
+  <div class="row">
+    <!-- ───────── live demo ───────── -->
+    <div class="stage" id="stage">
+      <div class="topbar"><span>Activities</span><span class="sys"><i></i><i></i><i></i></span></div>
+
+      <div class="pill" id="pill" title="Click the dot for notifications, the rest for the calendar">
+        <span class="clock">Tue Dec 15 &nbsp;14:32</span>
+        <span class="sep"></span>
+        <span class="timer">3h 12m</span>
+        <span class="marks" id="marks" title="Notifications">
+          <span class="dots" id="dots"></span>
+          <span class="n" id="pillCount"></span>
+          <svg class="moon" viewBox="0 0 16 16"><path d="M12.5 10.2A5.5 5.5 0 0 1 5.8 3.5 5.5 5.5 0 1 0 12.5 10.2z" fill="#a6a39a"/></svg>
+        </span>
+      </div>
+
+      <div class="banner" id="banner">
+        <div class="bpeek" id="bpeek"></div>
+        <div class="bfull" id="bfull"></div>
+      </div>
+
+      <div class="hintbubble" id="hint">↑ click the dot to open notifications</div>
+
+      <div class="card" id="card">
+        <div class="head">
+          <div class="tabs rise" style="--i:0" id="tabs">
+            <span class="glide" id="glide"></span>
+            <button class="tab" data-tab="cal">Calendar</button>
+            <button class="tab on" data-tab="notes">Notifications <span class="chip" id="tabChip">0</span></button>
+          </div>
+          <div class="notespage">
+            <div class="toolbar rise" style="--i:1">
+              <span class="title">Notifications</span>
+              <button class="btn dnd" id="dndBtn" title="Silence banners; notifications still arrive here">
+                <svg class="moonico" width="13" height="13" viewBox="0 0 16 16"><path d="M12.5 10.2A5.5 5.5 0 0 1 5.8 3.5 5.5 5.5 0 1 0 12.5 10.2z" fill="currentColor"/></svg>
+                Do not disturb <span class="switch"></span>
+              </button>
+              <button class="btn" id="clearAll">Clear all</button>
+            </div>
+            <div class="dndline"><div><p><svg width="12" height="12" viewBox="0 0 16 16"><path d="M12.5 10.2A5.5 5.5 0 0 1 5.8 3.5 5.5 5.5 0 1 0 12.5 10.2z" fill="currentColor"/></svg>No banners. New notifications still arrive here, nothing is lost.</p></div></div>
+          </div>
+        </div>
+        <div class="notespage">
+          <div style="position:relative">
+            <div class="scroller" id="scroller"></div>
+            <button class="below" id="below">↓ <span></span></button>
+          </div>
+          <div class="empty">
+            <svg width="44" height="44" viewBox="0 0 44 44"><circle cx="22" cy="22" r="20" fill="rgba(79,166,106,.18)"/><path d="M13 22.5l6 6 12-13" fill="none" stroke="#6fbf7f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <b>You're all caught up</b>
+            <span>New notifications will show up here.</span>
+          </div>
+          <div class="foot rise" style="--i:3" id="foot"><span><kbd>Click</kbd> opens it</span><span><kbd>Swipe →</kbd> dismisses</span><span><kbd>⌄</kbd> reads the rest</span></div>
+        </div>
+        <div class="calpage">The calendar page stays as it is today. Only the notifications page changes.</div>
+      </div>
+
+      <div class="appwin" id="appwin"></div>
+    </div>
+
+    <!-- ───────── controls and what changed ───────── -->
+    <div class="side">
+      <div class="box">
+        <h3>Try it</h3>
+        <div class="ctl">
+          <button class="btn" id="sendOne">＋ Send a notification</button>
+          <button class="btn" id="sendThree">＋ Send three at once</button>
+          <button class="btn" id="toggleDnd">☾ Toggle Do not disturb</button>
+          <button class="btn" id="reset">↺ Reset the demo</button>
+          <label><input type="checkbox" id="still"> Reduce motion</label>
+        </div>
+      </div>
+      <div class="box">
+        <h3>What changes</h3>
+        <ol class="changes">
+          <li><span><b>Click opens the notification</b> itself: the conversation, the file or the update, the way GNOME does. When an app gives Sauron nothing to run, its window comes up instead.</span></li>
+          <li><span><b>Up to 3 per app</b> on show, newest first. “Show N more” unfolds the rest.</span></li>
+          <li><span><b>Dismiss one at a time</b>: its ×, or swipe it right. Each app's “Clear” and “Clear all” are labelled.</span></li>
+          <li><span><b>Two lines of text</b>, and ⌄ shows the whole message.</span></li>
+          <li><span><b>The app's own buttons</b> (Install, Show in Files…) when it sends them.</span></li>
+          <li><span><b>Smooth scrolling</b>, with a fade and a “↓ 4 more” chip when the list goes on below.</span></li>
+          <li><span><b>Do not disturb is labelled</b> and only silences banners. Every notification is kept whole.</span></li>
+          <li><span><b>New ones slide in</b> while the panel is open, instead of only adding to the count.</span></li>
+          <li><span><b>Real app icons</b> instead of a coloured letter. Here they're stand-in drawings.</span></li>
+        </ol>
+      </div>
+    </div>
+  </div>
+
+  <!-- ───────── before / after, still ───────── -->
+  <div class="compare">
+    <div class="frame">
+      <div class="cap">Now <small>the panel as it is drawn today (292 px tall at most)</small></div>
+      <div class="old" id="old"></div>
+      <ul class="issues">
+        <li><span>1</span><div><b>A click doesn't open it.</b> It closes the card and opens GNOME's own list, where you click it a second time.</div></li>
+        <li><span>2</span><div><b>One per app.</b> The rest hide behind “5 more · click to show”, one app open at a time.</div></li>
+        <li><span>3</span><div><b>Unlabelled round buttons.</b> A moon and an ×. The × clears everything.</div></li>
+        <li><span>4</span><div><b>Only a whole app can go</b> (an × that shows on hover), never one notification.</div></li>
+        <li><span>5</span><div><b>One line of text</b>, cut, with no way to read the rest.</div></li>
+        <li><span>6</span><div><b>A letter instead of the icon.</b></div></li>
+        <li><span>7</span><div><b>The last app is cut off</b> with no sign there's more. The wheel jumps a whole app at a time.</div></li>
+      </ul>
+    </div>
+    <div class="frame">
+      <div class="cap">Planned <small>same notifications, same width</small></div>
+      <div class="mini" id="mini"></div>
+      <ul class="issues good">
+        <li><span>1</span><div><b>Click → the conversation opens</b> in the app, and the card folds away.</div></li>
+        <li><span>2</span><div><b>Three per app</b>, “Show 3 more” unfolds in place.</div></li>
+        <li><span>3</span><div><b>“Do not disturb” and “Clear all”</b> written out. Each app gets its own “Clear”.</div></li>
+        <li><span>4</span><div><b>× or swipe</b> on each notification.</div></li>
+        <li><span>5</span><div><b>Two lines</b>, ⌄ for the whole message.</div></li>
+        <li><span>6</span><div><b>The app's icon.</b></div></li>
+        <li><span>7</span><div><b>Fade and a “↓ more” chip.</b> Scrolling goes line by line. The panel can grow to about 420 px tall.</div></li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ───────── data ───────── */
+const GLYPH = {
+  chat:'<path d="M5 6h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" fill="#fff"/>',
+  down:'<path d="M12 4v10m0 0l-4-4m4 4l4-4M5 19h14" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+  box:'<path d="M12 3l8 4v10l-8 4-8-4V7z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M4 7l8 4 8-4M12 11v10" stroke="#fff" stroke-width="2" fill="none"/>',
+  cal:'<rect x="4" y="6" width="16" height="14" rx="2.5" fill="none" stroke="#fff" stroke-width="2"/><path d="M4 10h16M8 3.5v4M16 3.5v4" stroke="#fff" stroke-width="2" stroke-linecap="round"/>',
+  folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="#fff"/>',
+  mail:'<rect x="3" y="6" width="18" height="13" rx="2.5" fill="none" stroke="#fff" stroke-width="2"/><path d="M4 8l8 6 8-6" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>'
+};
+const APPS = {
+  discord:{name:'Discord', color:'#5865f2', glyph:'chat', letter:'D'},
+  calendar:{name:'Calendar', color:'#4f86e8', glyph:'cal', letter:'C'},
+  zen:{name:'Zen Browser', color:'#e0804f', glyph:'down', letter:'Z'},
+  updates:{name:'Software', color:'#43a97f', glyph:'box', letter:'S'},
+  files:{name:'Files', color:'#c49a3c', glyph:'folder', letter:'F'},
+  mail:{name:'Thunderbird', color:'#d6608c', glyph:'mail', letter:'T'}
+};
+const SEED = [
+  {app:'discord', title:'Yassine · #rush-02', body:'pushed the fix for the vault recovery, can you review it before 6? I left two comments on the trash rollback part, the rest looks good to me. Also the GNOME dock setting needs a second look on 42.', min:1, open:'the #rush-02 channel, on Yassine\'s message'},
+  {app:'calendar', title:'Peer evaluation in 15 minutes', body:'Cluster e2r4 · Sauron 0.7.0-beta · with Mouad', min:3, acts:['Snooze 5 min'], open:'the evaluation in Calendar'},
+  {app:'discord', title:'Mouad', body:'are you coming to the eval?', min:4, open:'your conversation with Mouad'},
+  {app:'zen', title:'Download finished', body:'sauron-0.7.0-beta-x86_64.tar.gz · 18.4 MB', min:9, open:'the browser window that downloaded it'},
+  {app:'discord', title:'Saad', body:'can you check the PR when you have a minute', min:12, open:'your conversation with Saad'},
+  {app:'updates', title:'Updates ready', body:'3 updates are ready to install, including Firefox and Mesa.', min:25, acts:['Install','Not now'], open:'the Updates page in Software'},
+  {app:'discord', title:'Hiba', body:'lunch?', min:31, open:'your conversation with Hiba'},
+  {app:'discord', title:'Amine', body:'sent an image', min:40, open:'your conversation with Amine'},
+  {app:'files', title:'Copy finished', body:'thesis-final-v3.pdf was copied to Documents', min:52, acts:['Show in Files'], open:'Documents, with the file selected'},
+  {app:'discord', title:'Yassine', body:'morning! standup in 10', min:64, open:'your conversation with Yassine'}
+];
+const INCOMING = [
+  {app:'discord', title:'Mouad', body:'I\'m at the cluster, e2r4 is free', open:'your conversation with Mouad'},
+  {app:'mail', title:'Intra · Evaluation booked', body:'Your evaluation for Sauron is confirmed for 15:00 with mouad.', open:'the message in Thunderbird'},
+  {app:'calendar', title:'Standup starts now', body:'Room 2 · 15 min', acts:['Join'], open:'the event in Calendar'},
+  {app:'discord', title:'Saad', body:'approved ✅ merge when ready', open:'your conversation with Saad'},
+  {app:'zen', title:'Tab is using a lot of memory', body:'intra.42.fr is slowing down Zen Browser.', open:'that tab in Zen Browser'},
+  {app:'updates', title:'Update installed', body:'Restart Zen Browser to finish updating.', acts:['Restart now'], open:'Software'}
+];
+const SHOW = 3;
+let notes, nextId = 1, unseen = 0, inc = 0, dnd = false, isOpen = false, page = 'notes';
+const $ = s => document.querySelector(s);
+const el = (h) => { const t = document.createElement('template'); t.innerHTML = h.trim(); return t.content.firstElementChild; };
+const ico = (a, cls='ico') => `<svg class="${cls}" viewBox="0 0 24 24" style="background:${APPS[a].color}">${GLYPH[APPS[a].glyph]}</svg>`;
+const ago = m => m < 1 ? 'now' : m < 60 ? m + 'm' : Math.floor(m / 60) + 'h';
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const still = () => document.body.classList.contains('still');
+const wait = ms => new Promise(r => setTimeout(r, still() ? 1 : ms));
+
+function reset(){
+  notes = SEED.map(n => ({...n, id: nextId++}));
+  unseen = notes.length; inc = 0;
+  setDnd(false);
+  closeCard(true);
+  hideBanner(true);
+  $('#appwin').classList.remove('show');
+  $('#hint').style.opacity = 1;
+  build(); counts();
+}
+
+/* groups: the app with the newest first */
+function groups(){
+  const out = [];
+  for (const n of notes){
+    let g = out.find(g => g.app === n.app);
+    if (!g) out.push(g = {app:n.app, items:[]});
+    g.items.push(n);
+  }
+  return out;
+}
+
+/* ───────── building the list ───────── */
+function noteEl(n, k){
+  const acts = (n.acts||[]).map((a,i) => `<button class="btn ${i===0?'main':''}" data-act="${esc(a)}">${esc(a)}</button>`).join('');
+  const e = el(`<article class="note" data-id="${n.id}" style="--k:${k||0}">
+      ${ico(n.app)}
+      <div style="min-width:0">
+        <div class="top"><span class="t">${esc(n.title)}</span><span class="when">${ago(n.min)}</span></div>
+        <p class="b">${esc(n.body)}</p>
+        ${acts ? `<div class="acts">${acts}</div>` : ''}
+      </div>
+      <button class="x" title="Dismiss"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M1.5 1.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+      <button class="chev" title="Read the rest" hidden><svg width="11" height="11" viewBox="0 0 12 12"><path d="M2.5 4.5L6 8l3.5-3.5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <div class="opens"><svg width="14" height="14" viewBox="0 0 16 16"><path d="M6 3h7v7M13 3L4 12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>Opening ${esc(APPS[n.app].name)}…</div>
+    </article>`);
+  wire(e, n);
+  return e;
+}
+
+function groupEl(g){
+  const e = el(`<section class="group" data-app="${g.app}">
+      <div class="ghead">${ico(g.app,'ico')}<span class="name">${APPS[g.app].name}</span><span class="cnt">${g.items.length > 1 ? g.items.length : ''}</span>
+        <button class="gx">Clear</button></div>
+      <div class="list"></div>
+      <div class="extra"><div></div></div>
+    </section>`);
+  fillGroup(e, g);
+  e.querySelector('.gx').onclick = ev => { ev.stopPropagation(); clearGroup(g.app); };
+  return e;
+}
+
+function fillGroup(e, g, fresh){
+  const list = e.querySelector('.list'), extra = e.querySelector('.extra>div');
+  const before = new Set([...e.querySelectorAll('.note')].map(x => x.dataset.id));
+  list.innerHTML = ''; extra.innerHTML = '';
+  g.items.slice(0, SHOW).forEach(n => {
+    const x = noteEl(n);
+    if (fresh === n.id) x.classList.add('arrive');
+    else if (before.size && !before.has(String(n.id))) x.classList.add('promoted');
+    list.append(x);
+  });
+  g.items.slice(SHOW).forEach((n,k) => extra.append(noteEl(n,k)));
+  e.querySelector('.showmore')?.remove();
+  const rest = g.items.length - SHOW;
+  if (rest > 0){
+    const dots = g.items.slice(SHOW, SHOW+3).map(() => `<i style="background:${APPS[g.app].color}"></i>`).join('');
+    const b = el(`<button class="showmore"><span class="stackdots">${dots}</span><span class="lbl"></span>
+      <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 4.5L6 8l3.5-3.5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg></button>`);
+    b.onclick = () => { e.classList.toggle('more'); label(); setTimeout(fades, 420); };
+    const label = () => b.querySelector('.lbl').textContent = e.classList.contains('more') ? 'Show less' : `Show ${rest} more`;
+    label();
+    e.append(b);
+  } else e.classList.remove('more');
+  e.querySelector('.cnt').textContent = g.items.length > 1 ? g.items.length : '';
+  requestAnimationFrame(() => e.querySelectorAll('.note').forEach(chevron));
+}
+
+function chevron(n){
+  const b = n.querySelector('.b'), c = n.querySelector('.chev');
+  c.hidden = !(b.scrollHeight > b.clientHeight + 2 || n.classList.contains('full'));
+}
+
+function build(){
+  const s = $('#scroller');
+  s.innerHTML = '';
+  groups().forEach(g => s.append(groupEl(g)));
+  s.scrollTop = 0;
+  empty(); fades();
+}
+
+/* ───────── wiring a notification ───────── */
+function wire(e, n){
+  let sx = null, dx = 0, moved = false;
+  e.addEventListener('pointerdown', ev => {
+    if (ev.target.closest('button')) return;
+    sx = ev.clientX; dx = 0; moved = false;
+    e.setPointerCapture(ev.pointerId);
+  });
+  e.addEventListener('pointermove', ev => {
+    if (sx === null) return;
+    dx = Math.max(0, ev.clientX - sx);
+    if (dx > 5){ moved = true; e.classList.add('drag'); }
+    if (moved){
+      e.style.transition = 'none';
+      e.style.transform = `translateX(${dx}px)`;
+      e.style.opacity = String(1 - Math.min(dx / 260, .7));
+    }
+  });
+  const up = () => {
+    if (sx === null) return;
+    sx = null;
+    e.style.transition = ''; e.classList.remove('drag');
+    if (dx > 110) dismiss(n.id, e);
+    else { e.style.transform = ''; e.style.opacity = ''; }
+  };
+  e.addEventListener('pointerup', up);
+  e.addEventListener('pointercancel', up);
+  e.addEventListener('click', ev => {
+    if (moved){ moved = false; return; }
+    const b = ev.target.closest('button');
+    if (b?.classList.contains('x')) return dismiss(n.id, e);
+    if (b?.classList.contains('chev')) return expand(e);
+    if (b?.dataset.act) return act(n, e, b.dataset.act);
+    if (b) return;
+    openNote(n, e);
+  });
+}
+
+async function expand(e){
+  const b = e.querySelector('.b'), from = b.offsetHeight;
+  e.classList.toggle('full');
+  const to = b.offsetHeight;
+  if (!still()) b.animate([{height:from+'px'},{height:to+'px'}], {duration:280, easing:'cubic-bezier(.2,.8,.2,1)'});
+  setTimeout(fades, 300);
+}
+
+/* the note goes right, then its room closes */
+async function collapse(e, dir = 1){
+  e.style.height = e.offsetHeight + 'px';
+  e.style.transition = 'transform .24s cubic-bezier(.5,0,.75,0), opacity .2s linear';
+  e.style.transform = `translateX(${dir * 110}%)`; e.style.opacity = '0';
+  await wait(200);
+  e.style.transition = 'height .26s cubic-bezier(.2,.8,.2,1), margin .26s, padding .26s';
+  e.style.height = '0px'; e.style.marginBottom = '0px'; e.style.paddingTop = '0px'; e.style.paddingBottom = '0px';
+  await wait(260);
+}
+
+async function dismiss(id, e){
+  const n = notes.find(x => x.id === id);
+  if (!n) return;
+  const g = e.closest('.group');
+  const last = notes.filter(x => x.app === n.app).length === 1;
+  await (last ? collapseGroup(g) : collapse(e));
+  notes = notes.filter(x => x.id !== id);
+  settle(n.app, g);
+}
+
+function settle(app, g){
+  const left = groups().find(x => x.app === app);
+  if (left) fillGroup(g, left); else g.remove();
+  counts(); empty(); fades();
+}
+
+async function collapseGroup(g){
+  g.style.height = g.offsetHeight + 'px';
+  g.classList.add('out');
+  await wait(240);
+  g.style.transition = 'height .28s cubic-bezier(.2,.8,.2,1), margin .28s';
+  g.style.overflow = 'hidden';
+  g.style.height = '0px'; g.style.marginTop = '0px';
+  await wait(280);
+}
+
+async function clearGroup(app){
+  const g = [...document.querySelectorAll('#scroller .group')].find(x => x.dataset.app === app);
+  if (!g) return;
+  await collapseGroup(g);
+  notes = notes.filter(n => n.app !== app);
+  g.remove(); counts(); empty(); fades();
+}
+
+async function clearAll(){
+  const gs = [...document.querySelectorAll('#scroller .group')];
+  gs.forEach((g, i) => setTimeout(() => g.classList.add('out'), still() ? 0 : i * 60));
+  await wait(gs.length * 60 + 260);
+  notes = [];
+  build(); counts();
+}
+
+/* ───────── opening one ───────── */
+async function openNote(n, e){
+  e?.classList.add('opening');
+  await wait(380);
+  notes = notes.filter(x => x.id !== n.id);
+  closeCard();
+  hideBanner();
+  showApp(n);
+  await wait(300);
+  if (e){ const g = e.closest('.group'); if (g) settle(n.app, g); }
+  else { build(); counts(); }
+}
+
+function act(n, e, label){
+  showApp(n, label);
+  notes = notes.filter(x => x.id !== n.id);
+  collapse(e).then(() => { const g = e.closest('.group'); if (g) settle(n.app, g); });
+}
+
+let appTimer;
+function showApp(n, label){
+  const w = $('#appwin');
+  w.innerHTML = `<div class="bar">${ico(n.app)}${APPS[n.app].name}<small>· ${esc(label ? '“' + label + '”' : n.open)}</small><span class="close"></span></div>
+    <div class="body"><div class="line" style="width:70%"></div><div class="line" style="width:45%"></div>
+      <div class="hit"><b>${esc(n.title)}</b>${esc(n.body.length > 120 ? n.body.slice(0,120)+'…' : n.body)}</div>
+      <div class="line" style="width:55%"></div>
+      <div class="how">${label ? `Ran the app's own “${esc(label)}” button.` : `Opened ${esc(n.open)}, as a click in GNOME's list would.`}</div></div>`;
+  w.classList.remove('show'); void w.offsetWidth; w.classList.add('show');
+  clearTimeout(appTimer);
+  appTimer = setTimeout(() => w.classList.remove('show'), 3200);
+}
+$('#appwin').onclick = () => $('#appwin').classList.remove('show');
+
+/* ───────── counts, empty, fades ───────── */
+function counts(){
+  const n = notes.length;
+  $('#tabChip').textContent = n;
+  $('#tabChip').style.display = n ? '' : 'none';
+  const seen = groups().slice(0,3);
+  $('#dots').innerHTML = unseen ? seen.map(g => `<span style="background:${APPS[g.app].color}"></span>`).join('') : '';
+  $('#pillCount').textContent = unseen ? unseen : '';
+  $('#marks').style.display = unseen || dnd ? '' : 'none';
+  $('#clearAll').disabled = !n;
+  glide();
+}
+function empty(){ $('#card').classList.toggle('isempty', notes.length === 0); $('#foot').style.display = notes.length ? '' : 'none'; }
+function fades(){
+  const s = $('#scroller');
+  const top = s.scrollTop > 4, bottom = s.scrollTop + s.clientHeight < s.scrollHeight - 4;
+  s.classList.toggle('ft', top); s.classList.toggle('fb', bottom);
+  const below = [...s.querySelectorAll('.note')].filter(x => x.offsetParent && x.getBoundingClientRect().top > s.getBoundingClientRect().bottom - 8).length;
+  const b = $('#below');
+  b.classList.toggle('show', bottom && below > 0);
+  b.querySelector('span').textContent = below + ' more';
+}
+$('#scroller').addEventListener('scroll', fades);
+$('#below').onclick = () => $('#scroller').scrollBy({top:220, behavior: still() ? 'auto' : 'smooth'});
+
+/* ───────── the card ───────── */
+function openCard(which){
+  page = which;
+  const c = $('#card');
+  c.classList.toggle('cal', which === 'cal');
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === which));
+  if (!isOpen){
+    c.classList.remove('open'); void c.offsetWidth;
+    c.classList.add('open'); isOpen = true;
+    $('#hint').style.opacity = 0;
+    hideBanner();
+  }
+  if (which === 'notes'){ unseen = 0; counts(); }
+  requestAnimationFrame(() => { glide(); fades(); document.querySelectorAll('#scroller .note').forEach(chevron); });
+}
+function closeCard(now){
+  const c = $('#card');
+  if (now){ c.style.transition = 'none'; c.classList.remove('open'); void c.offsetWidth; c.style.transition = ''; }
+  else c.classList.remove('open');
+  isOpen = false;
+}
+function glide(){
+  const on = document.querySelector('.tab.on'); if (!on) return;
+  const g = $('#glide'); g.style.left = on.offsetLeft + 'px'; g.style.width = on.offsetWidth + 'px';
+}
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => openCard(t.dataset.tab));
+$('#pill').onclick = ev => {
+  if (ev.target.closest('#marks')) return openCard('notes');
+  isOpen && page === 'cal' ? closeCard() : openCard('cal');
+};
+$('#stage').addEventListener('pointerdown', ev => {
+  if (!isOpen) return;
+  if (ev.target.closest('#card,#pill,#banner')) return;
+  closeCard();
+});
+let leaveT;
+$('#card').addEventListener('pointerleave', () => { leaveT = setTimeout(() => isOpen && closeCard(), 900); });
+$('#card').addEventListener('pointerenter', () => clearTimeout(leaveT));
+$('#clearAll').onclick = clearAll;
+$('#dndBtn').onclick = () => setDnd(!dnd);
+
+function setDnd(on){
+  dnd = on;
+  document.body.classList.toggle('dnd', on);
+  if (on) hideBanner();
+  counts();
+}
+
+/* ───────── new notifications ───────── */
+function arrive(){
+  const src = INCOMING[inc++ % INCOMING.length];
+  const n = {...src, id: nextId++, min: 0};
+  notes.unshift(n);
+  notes.forEach(x => x !== n && (x.min += 1));
+  if (!isOpen || page !== 'notes') unseen++;
+  // into the list, at the top, sliding in
+  const s = $('#scroller');
+  let g = [...s.querySelectorAll('.group')].find(x => x.dataset.app === n.app);
+  const data = groups().find(x => x.app === n.app);
+  if (g){
+    if (g !== s.firstElementChild){
+      if (isOpen && !still()){
+        const first = g.getBoundingClientRect().top;
+        s.prepend(g);
+        const dy = first - g.getBoundingClientRect().top;
+        g.animate([{transform:`translateY(${dy}px)`},{transform:'none'}], {duration:420, easing:'cubic-bezier(.3,1.3,.5,1)'});
+      } else s.prepend(g);
+    }
+    fillGroup(g, data, n.id);
+  } else {
+    g = groupEl(data);
+    g.querySelector('.note').classList.add('arrive');
+    s.prepend(g);
+  }
+  s.scrollTo({top:0, behavior: still() ? 'auto' : 'smooth'});
+  empty(); counts(); setTimeout(fades, 60);
+  const m = $('#marks'); m.classList.remove('bump'); void m.offsetWidth; m.classList.add('bump');
+  const chip = $('#tabChip'); chip.classList.remove('pop'); void chip.offsetWidth; chip.classList.add('pop');
+  if (!isOpen && !dnd) queueBanner(n);
+}
+
+/* ───────── banners out of the island ───────── */
+let bq = [], bshow = null, bTimer = null, bStart = 0, bLeft = 0, bHeld = false;
+const HOLD = 4200, NEXT = 2600;
+function queueBanner(n){
+  if (bshow){ bq.push(n); paintBanner(); return; }
+  showBanner(n, HOLD);
+}
+function showBanner(n, span){
+  bshow = n; bLeft = span; bStart = performance.now();
+  $('#pill').style.opacity = 0;
+  paintBanner();
+  const b = $('#banner');
+  b.classList.remove('full');
+  b.style.width = '200px';
+  b.classList.add('show');
+  requestAnimationFrame(() => { b.style.width = peekWidth() + 'px'; });
+  tick();
+}
+function peekWidth(){ const p = $('#bpeek'); return Math.min(440, p.scrollWidth + 4); }
+function paintBanner(){
+  const n = bshow; if (!n) return;
+  const more = bq.length ? `<span class="more">+${bq.length}</span>` : '';
+  $('#bpeek').innerHTML = `${ico(n.app)}<b>${esc(n.title)}</b><span>${esc(n.body)}</span>${more}
+    <svg class="ring" width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="6.4" stroke="rgba(255,255,255,.14)"/><circle class="run" cx="9" cy="9" r="6.4" stroke-dasharray="40.2" stroke-dashoffset="0"/></svg>`;
+  const acts = [`<button class="btn main" data-b="open">Open ${esc(APPS[n.app].name)}</button>`]
+    .concat((n.acts||[]).slice(0,1).map(a => `<button class="btn" data-b="act" data-act="${esc(a)}">${esc(a)}</button>`))
+    .concat([`<button class="btn" data-b="read">Dismiss</button>`])
+    .concat(bq.length ? [`<button class="btn" data-b="next">Next (${bq.length})</button>`] : []);
+  $('#bfull').innerHTML = `${ico(n.app)}<div style="min-width:0"><div class="top"><b>${esc(n.title)}</b><small>${esc(APPS[n.app].name)} · now</small></div>
+    <p>${esc(n.body)}</p><div class="acts">${acts.join('')}</div></div>`;
+  if ($('#banner').classList.contains('show') && !$('#banner').classList.contains('full')) $('#banner').style.width = peekWidth() + 'px';
+}
+function tick(){
+  cancelAnimationFrame(bTimer);
+  const step = t => {
+    if (!bshow) return;
+    if (bHeld){ bStart = t; bLeft = Math.max(bLeft, 1500); }
+    const left = bLeft - (t - bStart);
+    const ring = document.querySelector('#bpeek .run');
+    const span = bq.length || bLeft <= NEXT ? NEXT : HOLD;
+    if (ring) ring.style.strokeDashoffset = String(40.2 * (1 - Math.max(0, left) / HOLD));
+    if (left <= 0) return nextBanner();
+    bTimer = requestAnimationFrame(step);
+  };
+  bTimer = requestAnimationFrame(step);
+}
+function nextBanner(){
+  const n = bq.shift();
+  if (n && !bHeld) return showBanner(n, NEXT);
+  hideBanner();
+}
+function hideBanner(now){
+  cancelAnimationFrame(bTimer);
+  bshow = null; bq = []; bHeld = false;
+  const b = $('#banner');
+  b.classList.remove('full');
+  b.style.width = '200px';
+  b.classList.remove('show');
+  setTimeout(() => { if (!bshow) $('#pill').style.opacity = 1; }, now ? 0 : 160);
+}
+$('#banner').addEventListener('pointerenter', () => {
+  if (!bshow) return;
+  bHeld = true;
+  const b = $('#banner'); b.classList.add('full'); b.style.width = '';
+});
+$('#banner').addEventListener('pointerleave', () => {
+  if (!bshow) return;
+  bHeld = false; bStart = performance.now(); bLeft = 1500;
+  const b = $('#banner'); b.classList.remove('full'); b.style.width = peekWidth() + 'px';
+});
+$('#bfull').addEventListener('click', ev => {
+  const n = bshow; if (!n) return;
+  const k = ev.target.closest('button')?.dataset.b;
+  const dropFromList = () => { notes = notes.filter(x => x.id !== n.id); build(); counts(); };
+  if (k === 'next'){ bHeld = false; return nextBanner(); }
+  if (k === 'read'){ dropFromList(); bHeld = false; return nextBanner(); }
+  if (k === 'act'){ const a = ev.target.closest('button').dataset.act; dropFromList(); hideBanner(); return showApp(n, a); }
+  openNote(n, null);
+});
+
+/* ───────── controls ───────── */
+$('#sendOne').onclick = () => arrive();
+$('#sendThree').onclick = () => { arrive(); setTimeout(arrive, 350); setTimeout(arrive, 700); };
+$('#toggleDnd').onclick = () => setDnd(!dnd);
+$('#reset').onclick = reset;
+$('#still').onchange = e => document.body.classList.toggle('still', e.target.checked);
+if (matchMedia('(prefers-reduced-motion: reduce)').matches){ $('#still').checked = true; document.body.classList.add('still'); }
+
+/* ───────── the still before / after ───────── */
+function drawOld(){
+  const o = $('#old');
+  const tile = a => `<span class="tile" style="background:${APPS[a].color}">${APPS[a].letter}</span>`;
+  const gs = groups();
+  let y = 50, html = `<div class="otabs"><span>Calendar</span><span class="on">Notifications <span class="chip" style="min-width:18px;height:14px;padding:0 5px;border-radius:7px;background:var(--accent);color:var(--accent-ink);font-size:10px;font-weight:700;display:inline-grid;place-items:center">${notes.length}</span></span></div>
+    <div class="round" style="left:296px"><svg width="11" height="11" viewBox="0 0 16 16"><path d="M12.5 10.2A5.5 5.5 0 0 1 5.8 3.5 5.5 5.5 0 1 0 12.5 10.2z" fill="currentColor"/></svg></div>
+    <div class="round" style="left:328px"><svg width="8" height="8" viewBox="0 0 10 10"><path d="M1.5 1.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="1.6"/></svg></div>
+    <span class="mk" style="left:350px;top:8px">3</span>`;
+  gs.forEach((g, i) => {
+    const n = g.items[0], more = g.items.length - 1;
+    const h = 34 + 40 + (more ? 18 : 0) + 8;
+    html += `<div class="og" style="top:${y}px;height:${h}px"><div class="h">${tile(g.app)}<span>${APPS[g.app].name}</span>${more ? `<span style="color:var(--sec)">${g.items.length}</span>` : ''}</div>
+      <div class="it"><b>${esc(n.title)}</b><span style="width:300px">${esc(n.body)}</span><i>${ago(n.min)}</i></div>
+      ${more ? `<div class="m" style="top:${34+40+2}px">${more} more · click to show</div>` : ''}</div>`;
+    if (i === 0){
+      html += `<span class="mk" style="left:200px;top:${y+40}px">1</span><span class="mk" style="left:250px;top:${y+74}px">2</span><span class="mk" style="left:342px;top:${y+60}px">5</span><span class="mk" style="left:2px;top:${y+2}px">6</span><span class="mk" style="left:342px;top:${y+4}px">4</span>`;
+    }
+    y += h + 6;
+  });
+  html += `<span class="mk" style="left:180px;top:270px">7</span>`;
+  o.innerHTML = html;
+
+  const m = $('#mini');
+  const c = $('#card').cloneNode(true);
+  c.removeAttribute('id'); c.className = 'card open';
+  c.style.cssText = 'position:static;margin:0;transform:none;opacity:1;width:auto;border:0;background:none;box-shadow:none;backdrop-filter:none';
+  c.querySelectorAll('[id]').forEach(x => x.removeAttribute('id'));
+  c.querySelector('.below')?.remove();
+  c.querySelector('.foot').style.display = 'none';
+  const sc = c.querySelector('.scroller'); sc.classList.add('fb'); sc.style.maxHeight = '360px';
+  m.innerHTML = ''; m.append(c);
+}
+
+reset();
+drawOld();
+window.addEventListener('resize', glide);
+</script>
+</body>
+</html>

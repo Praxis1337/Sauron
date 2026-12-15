@@ -3,6 +3,12 @@
 //! still receives every notification and keeps it in its own list. Only
 //! GNOME's banners are switched off while the island shows them instead,
 //! and back on when it stops.
+//!
+//! Apps send them two ways: the freedesktop `Notify` call, and GTK apps
+//! (and sandboxed ones, through the portal) GNOME's own
+//! `org.gtk.Notifications`. The island hears both. A GTK app's notification
+//! names what a click on it runs, so the island can run it as GNOME does;
+//! the others' only their notification server can run.
 use super::Ran;
 use futures_util::StreamExt;
 use std::{
@@ -40,10 +46,13 @@ const BODY_MOST: usize = 1000;
 const NAME_MOST: usize = 100;
 
 /// Every app's call that shows a notification, and the server's answers,
-/// which hold each one's id.
-const RULES: [&str; 2] = [
+/// which hold each one's id; GTK apps' calls that show one, and take one
+/// back.
+const RULES: [&str; 4] = [
     "type='method_call',interface='org.freedesktop.Notifications',member='Notify'",
     "type='method_return',sender='org.freedesktop.Notifications'",
+    "type='method_call',interface='org.gtk.Notifications',member='AddNotification'",
+    "type='method_call',interface='org.gtk.Notifications',member='RemoveNotification'",
 ];
 
 /// The island's own number for each notification.
@@ -52,6 +61,30 @@ static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 fn next_key() -> u64 {
     NEXT_KEY.fetch_add(1, Ordering::Relaxed)
 }
+
+/// What a click runs in a GTK app: one of its actions ("open-chat", from
+/// "app.open-chat") with its target, or, without one, the app brought up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Action {
+    pub name: Option<String>,
+    pub target: Option<Arc<OwnedValue>>,
+}
+
+/// What a GTK app's notification says beyond its words: the app, what a
+/// click on it runs, and its buttons.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gtk {
+    /// The app's id, its desktop entry and its name on the bus.
+    pub app_id: String,
+    pub default: Action,
+    /// Each button's label, and what it runs.
+    pub buttons: Vec<(String, Action)>,
+}
+
+/// How many of a notification's buttons are kept, and how long a label may
+/// be.
+const BUTTONS_MOST: usize = 3;
+const LABEL_MOST: usize = 40;
 
 /// One notification.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,9 +110,31 @@ pub struct Notice {
     /// The process that sent it, then its parents: the app's window is
     /// one of theirs.
     pub pids: Vec<u32>,
+    /// A GTK app's: what a click and its buttons run.
+    pub gtk: Option<Gtk>,
+}
+
+/// What the listener heard: a notification, or the one with this key taken
+/// back by its app.
+#[derive(Debug)]
+pub enum Heard {
+    New(Box<Notice>),
+    Gone(u64),
 }
 
 impl Notice {
+    /// The island's own number for it.
+    pub fn key(&self) -> u64 {
+        self.key
+    }
+
+    /// Its buttons' labels: only a GTK app's can be run.
+    pub fn buttons(&self) -> impl Iterator<Item = &str> {
+        self.gtk
+            .iter()
+            .flat_map(|g| g.buttons.iter().map(|(label, _)| label.as_str()))
+    }
+
     /// The letter on the app's tile.
     pub fn letter(&self) -> String {
         self.app
@@ -104,6 +159,7 @@ impl Notice {
             banner: true,
             entry: None,
             pids: Vec::new(),
+            gtk: None,
         }
     }
 }
@@ -191,8 +247,249 @@ fn notice(args: Args, at: SystemTime) -> Option<(Notice, u32)> {
         banner: true,
         entry,
         pids: Vec::new(),
+        gtk: None,
     };
     Some((n, replaces))
+}
+
+/// A GTK app's AddNotification as a notification. `name_of` finds the
+/// app's name from its id (its desktop entry's), else the id's last part
+/// stands in.
+fn gtk_notice(
+    app_id: &str,
+    fields: &HashMap<String, OwnedValue>,
+    at: SystemTime,
+    name_of: &mut dyn FnMut(&str) -> Option<String>,
+) -> Option<Notice> {
+    let app_id = app_id.trim().trim_end_matches(".desktop");
+    if app_id.is_empty() || app_id.len() > NAME_MOST * 2 {
+        return None;
+    }
+    let field = |k: &str| fields.get(k).and_then(|v| text(v)).unwrap_or_default();
+    let title = cut(&plain(cut(&field("title"), TITLE_MOST * 8)), TITLE_MOST).to_owned();
+    let body = cut(&plain(cut(&field("body"), BODY_MOST * 8)), BODY_MOST).to_owned();
+    if title.is_empty() && body.is_empty() {
+        return None;
+    }
+    let app = name_of(app_id)
+        .map(|n| cut(n.trim(), NAME_MOST).to_owned())
+        .filter(|n| !n.is_empty())
+        .or_else(|| {
+            let last = app_id.rsplit('.').next()?;
+            Some(cut(last, NAME_MOST).to_owned()).filter(|l| !l.is_empty())
+        })
+        .unwrap_or_else(|| "Notification".into());
+    let default = action(
+        fields.get("default-action").and_then(|v| text(v)),
+        fields.get("default-action-target"),
+    );
+    let buttons = fields
+        .get("buttons")
+        .map(|v| gtk_buttons(v))
+        .unwrap_or_default();
+    Some(Notice {
+        tone: tone(&app),
+        app,
+        title,
+        body,
+        at,
+        key: next_key(),
+        replaces: None,
+        transient: false,
+        banner: true,
+        entry: Some(app_id.to_owned()),
+        pids: Vec::new(),
+        gtk: Some(Gtk {
+            app_id: app_id.to_owned(),
+            default,
+            buttons,
+        }),
+    })
+}
+
+/// An action as GTK names it ("app.open-chat"), and its target. Only the
+/// app's own ("app.") can be run, as in GNOME; anything else brings the
+/// app up.
+fn action(name: Option<String>, target: Option<&OwnedValue>) -> Action {
+    let name = name
+        .as_deref()
+        .and_then(|n| n.strip_prefix("app."))
+        .filter(|n| !n.is_empty() && n.len() <= 255)
+        .map(str::to_owned);
+    let target = target
+        .filter(|_| name.is_some())
+        .and_then(|t| t.try_clone().ok())
+        .map(Arc::new);
+    Action { name, target }
+}
+
+/// A GTK notification's buttons: each a label, an action and its target.
+fn gtk_buttons(v: &Value) -> Vec<(String, Action)> {
+    let list = match v {
+        Value::Array(a) => a,
+        Value::Value(v) => return gtk_buttons(v),
+        _ => return Vec::new(),
+    };
+    list.iter()
+        .filter_map(|b| {
+            let fields = HashMap::<String, OwnedValue>::try_from(b.try_clone().ok()?).ok()?;
+            let label = fields.get("label").and_then(|v| text(v))?;
+            let label = cut(label.trim(), LABEL_MOST).to_owned();
+            let act = action(
+                fields.get("action").and_then(|v| text(v)),
+                fields.get("target"),
+            );
+            (!label.is_empty() && act.name.is_some()).then_some((label, act))
+        })
+        .take(BUTTONS_MOST)
+        .collect()
+}
+
+/// An app's name, from its desktop entry ("Name=" in "[Desktop Entry]").
+fn desktop_name(app_id: &str) -> Option<String> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .into_iter()
+        .collect();
+    let system = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    dirs.extend(
+        system
+            .split(':')
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from),
+    );
+    dirs.push(PathBuf::from("/var/lib/flatpak/exports/share"));
+    let file = format!("{app_id}.desktop");
+    dirs.iter().find_map(|d| {
+        let text = std::fs::read_to_string(d.join("applications").join(&file)).ok()?;
+        desktop_entry_name(&text)
+    })
+}
+
+/// The "Name=" of a desktop file's main group.
+fn desktop_entry_name(text: &str) -> Option<String> {
+    let mut main = false;
+    for line in text.lines().take(400) {
+        let line = line.trim();
+        if line.starts_with('[') {
+            main = line == "[Desktop Entry]";
+        } else if main {
+            if let Some(name) = line.strip_prefix("Name=") {
+                return Some(name.trim().to_owned()).filter(|n| !n.is_empty());
+            }
+        }
+    }
+    None
+}
+
+/// The bus path GApplication exports for an app id: "org.gnome.Nautilus"
+/// is "/org/gnome/Nautilus", a dash is an underscore.
+fn app_path(app_id: &str) -> String {
+    format!("/{}", app_id.replace('.', "/").replace('-', "_"))
+}
+
+/// Whether `s` can be a well-known bus name, as GTK app ids are.
+fn bus_name(s: &str) -> bool {
+    s.len() <= 255
+        && s.split('.').count() >= 2
+        && s.split('.').all(|p| {
+            !p.is_empty()
+                && !p.starts_with(|c: char| c.is_ascii_digit())
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        })
+}
+
+/// Run what a click on `n`, or on its button `button`, runs, as GNOME
+/// does: the app's action, or the app brought up (started, if it isn't
+/// running). `time` is the click's, so the app may take the focus. Only a
+/// GTK app's notification says; false for the others. Runs on a thread of
+/// its own.
+pub fn activate(n: &Notice, button: Option<usize>, time: u32) -> bool {
+    let Some(g) = n.gtk.as_ref().filter(|g| bus_name(&g.app_id)) else {
+        return false;
+    };
+    let act = match button {
+        Some(i) => match g.buttons.get(i) {
+            Some((_, a)) => a.clone(),
+            None => return false,
+        },
+        None => g.default.clone(),
+    };
+    let app = g.app_id.clone();
+    if cfg!(test) {
+        return true;
+    }
+    std::thread::Builder::new()
+        .name("notification-action".into())
+        .spawn(move || {
+            let ran = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .is_ok_and(|rt| rt.block_on(run_action(&app, &act, time)));
+            // Not on the bus and not started by it: started as its
+            // launcher would.
+            if !ran && act.name.is_none() {
+                let _ = std::process::Command::new("gtk-launch")
+                    .arg(&app)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+        })
+        .is_ok()
+}
+
+/// Ask the app itself, through org.freedesktop.Application: true once it
+/// answered.
+async fn run_action(app: &str, act: &Action, time: u32) -> bool {
+    let Ok(bus) = zbus::Connection::session().await else {
+        return false;
+    };
+    let path = app_path(app);
+    let mut platform: HashMap<&str, Value> = HashMap::new();
+    if time != 0 {
+        platform.insert("desktop-startup-id", Value::from(format!("_TIME{time}")));
+    }
+    let call = async {
+        match &act.name {
+            Some(name) => {
+                let target: Vec<Value> = act
+                    .target
+                    .iter()
+                    .filter_map(|t| t.try_clone().ok())
+                    .map(Value::from)
+                    .collect();
+                bus.call_method(
+                    Some(app),
+                    path.as_str(),
+                    Some("org.freedesktop.Application"),
+                    "ActivateAction",
+                    &(name.as_str(), target, &platform),
+                )
+                .await
+            }
+            None => {
+                bus.call_method(
+                    Some(app),
+                    path.as_str(),
+                    Some("org.freedesktop.Application"),
+                    "Activate",
+                    &(&platform,),
+                )
+                .await
+            }
+        }
+    };
+    matches!(
+        tokio::time::timeout(Duration::from_secs(5), call).await,
+        Ok(Ok(_))
+    )
 }
 
 /// `pid`, then its parents, nearest first: a few, never init.
@@ -485,7 +782,7 @@ impl Ids {
 /// The link to the listening thread. Dropping it ends the thread. GNOME's
 /// banners are the clock's to hide and bring back (`GnomeBanners`).
 pub struct Notices {
-    incoming: Arc<Mutex<Vec<Notice>>>,
+    incoming: Arc<Mutex<Vec<Heard>>>,
     stop: Arc<AtomicBool>,
     /// The bus lets Sauron listen: only then can the island stand in for
     /// GNOME's banners.
@@ -524,8 +821,8 @@ impl Notices {
         self.listening.load(Ordering::Relaxed)
     }
 
-    /// The notifications that came since the last look.
-    pub fn take(&self) -> Vec<Notice> {
+    /// What was heard since the last look.
+    pub fn take(&self) -> Vec<Heard> {
         std::mem::take(&mut *self.incoming.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
@@ -539,7 +836,37 @@ impl Drop for Notices {
     }
 }
 
-async fn listen(incoming: Arc<Mutex<Vec<Notice>>>, stop: Arc<AtomicBool>, heard: &AtomicBool) {
+/// How many GTK notifications' ids are remembered, to match an update or
+/// a withdrawal to the island's key.
+const GTK_IDS_MOST: usize = 256;
+
+/// Each GTK app's name, read from its desktop entry once.
+#[derive(Default)]
+struct Names(HashMap<String, Option<String>>);
+
+impl Names {
+    fn of(&mut self, app_id: &str) -> Option<String> {
+        if let Some(n) = self.0.get(app_id) {
+            return n.clone();
+        }
+        if self.0.len() >= 128 {
+            self.0.clear();
+        }
+        let n = desktop_name(app_id);
+        self.0.insert(app_id.to_owned(), n.clone());
+        n
+    }
+}
+
+/// Keep what was heard for the island, at most `KEEP` at a time.
+fn hand_on(incoming: &Mutex<Vec<Heard>>, h: Heard) {
+    let mut q = incoming.lock().unwrap_or_else(|e| e.into_inner());
+    if q.len() < KEEP {
+        q.push(h);
+    }
+}
+
+async fn listen(incoming: Arc<Mutex<Vec<Heard>>>, stop: Arc<AtomicBool>, heard: &AtomicBool) {
     let Ok(bus) = zbus::Connection::session().await else {
         return;
     };
@@ -565,6 +892,8 @@ async fn listen(incoming: Arc<Mutex<Vec<Notice>>>, stop: Arc<AtomicBool>, heard:
     // so the same call is seen twice: the second, moments later, is dropped.
     let mut last: Option<(u64, Instant)> = None;
     let mut ids = Ids::default();
+    let mut gtk_ids: HashMap<(String, String), u64> = HashMap::new();
+    let mut names = Names::default();
     let mut apps = AppSettings::new(gnome_app_rules);
     while !stop.load(Ordering::Relaxed) {
         let msg = match tokio::time::timeout(Duration::from_millis(400), stream.next()).await {
@@ -583,14 +912,41 @@ async fn listen(incoming: Arc<Mutex<Vec<Notice>>>, stop: Arc<AtomicBool>, heard:
             }
             continue;
         }
-        if header.member().map(|m| m.as_str()) != Some("Notify") {
+        let gtk = header.interface().map(|i| i.as_str()) == Some("org.gtk.Notifications");
+        let member = header.member().map(|m| m.as_str().to_owned());
+        // A GTK app takes one back (read elsewhere, or no longer true).
+        if gtk && member.as_deref() == Some("RemoveNotification") {
+            if let Ok((app, id)) = msg.body().deserialize::<(String, String)>() {
+                if let Some(key) = gtk_ids.remove(&(app, id)) {
+                    hand_on(&incoming, Heard::Gone(key));
+                }
+            }
             continue;
         }
-        let Ok(args) = msg.body().deserialize::<Args>() else {
-            continue;
-        };
-        let Some((mut n, replaces)) = notice(args, SystemTime::now()) else {
-            continue;
+        let (mut n, replaces, gtk_id) = match member.as_deref() {
+            Some("AddNotification") if gtk => {
+                let Ok((app, id, fields)) = msg
+                    .body()
+                    .deserialize::<(String, String, HashMap<String, OwnedValue>)>()
+                else {
+                    continue;
+                };
+                let Some(n) = gtk_notice(&app, &fields, SystemTime::now(), &mut |a| names.of(a))
+                else {
+                    continue;
+                };
+                (n, 0, Some((app, id)))
+            }
+            Some("Notify") if !gtk => {
+                let Ok(args) = msg.body().deserialize::<Args>() else {
+                    continue;
+                };
+                let Some((n, replaces)) = notice(args, SystemTime::now()) else {
+                    continue;
+                };
+                (n, replaces, None)
+            }
+            _ => continue,
         };
         let now = Instant::now();
         let print = fingerprint(&n);
@@ -606,14 +962,27 @@ async fn listen(incoming: Arc<Mutex<Vec<Notice>>>, stop: Arc<AtomicBool>, heard:
         }
         n.banner = rules.banners;
         // An update to one the island knows replaces it; an unknown id is a
-        // new one.
-        n.replaces = ids.key(replaces);
-        if let Some(from) = header.sender() {
-            ids.asked(
-                from.as_str(),
-                msg.primary_header().serial_num().get(),
-                n.key,
-            );
+        // new one. A GTK app's names its own: the same id again is an
+        // update.
+        match gtk_id {
+            Some(id) => {
+                n.replaces = gtk_ids.get(&id).copied();
+                if gtk_ids.len() >= GTK_IDS_MOST {
+                    let oldest = n.key.saturating_sub(GTK_IDS_MOST as u64);
+                    gtk_ids.retain(|_, k| *k > oldest);
+                }
+                gtk_ids.insert(id, n.key);
+            }
+            None => {
+                n.replaces = ids.key(replaces);
+                if let Some(from) = header.sender() {
+                    ids.asked(
+                        from.as_str(),
+                        msg.primary_header().serial_num().get(),
+                        n.key,
+                    );
+                }
+            }
         }
         // Asked at once: a sender like notify-send is gone moments later.
         if let (Some(ask), Some(from)) = (&ask, header.sender()) {
@@ -621,10 +990,7 @@ async fn listen(incoming: Arc<Mutex<Vec<Notice>>>, stop: Arc<AtomicBool>, heard:
                 n.pids = lineage(pid);
             }
         }
-        let mut q = incoming.lock().unwrap_or_else(|e| e.into_inner());
-        if q.len() < KEEP {
-            q.push(n);
-        }
+        hand_on(&incoming, Heard::New(Box::new(n)));
     }
 }
 
@@ -1074,10 +1440,11 @@ pub struct Tray {
     pub unseen: usize,
     /// Do not disturb: no banners, only the dot.
     pub dnd: bool,
-    /// The first group the list card shows.
-    pub scroll: usize,
-    /// The app whose group is opened on the list, showing all of its.
-    pub open: Option<String>,
+    /// The apps whose groups are unfolded on the list, showing all of
+    /// theirs (else only the newest few).
+    pub open: Vec<String>,
+    /// The notifications opened to their whole text, by key.
+    pub full: Vec<u64>,
     /// Banners waiting their turn, and since when.
     queue: VecDeque<(Arc<Notice>, Instant)>,
     /// The banner, when it runs out, and how long it was given.
@@ -1096,15 +1463,10 @@ pub struct Group {
 
 impl Tray {
     /// A new notification. `quiet`: the island can't show a banner now
-    /// (a card or the panel is open), so it only counts. In Do Not Disturb
-    /// its words aren't kept: only its app and time, for the dot and the
-    /// count.
-    pub fn add(&mut self, mut n: Notice, now: Instant, quiet: bool) {
+    /// (a card or the panel is open), so it only goes on the list. Do Not
+    /// Disturb only holds the banners back: it's kept whole.
+    pub fn add(&mut self, n: Notice, now: Instant, quiet: bool) {
         self.version += 1;
-        if self.dnd {
-            n.title.clear();
-            n.body.clear();
-        }
         let n = Arc::new(n);
         if n.replaces.is_some_and(|old| self.replace(old, &n)) {
             return;
@@ -1200,21 +1562,31 @@ impl Tray {
 
     /// This one's read: off the list, and on to the next banner.
     pub fn read(&mut self, n: &Arc<Notice>, now: Instant) {
-        if let Some(i) = self.list.iter().position(|o| Arc::ptr_eq(o, n)) {
+        self.remove(n.key, now);
+    }
+
+    /// The one with this key goes, wherever it is: read, dismissed, or
+    /// taken back by its app.
+    pub fn remove(&mut self, key: u64, now: Instant) {
+        if let Some(i) = self.list.iter().position(|o| o.key == key) {
             self.list.remove(i);
             if i < self.unseen {
                 self.unseen -= 1;
             }
         }
-        self.queue.retain(|(q, _)| !Arc::ptr_eq(q, n));
-        if self
-            .banner
-            .as_ref()
-            .is_some_and(|(b, ..)| Arc::ptr_eq(b, n))
-        {
+        self.queue.retain(|(q, _)| q.key != key);
+        self.full.retain(|k| *k != key);
+        if self.banner.as_ref().is_some_and(|(b, ..)| b.key == key) {
             self.skip(now);
         }
+        let apps: Vec<&str> = self.list.iter().map(|n| n.app.as_str()).collect();
+        self.open.retain(|a| apps.contains(&a.as_str()));
         self.version += 1;
+    }
+
+    /// The one with this key, if it's still on the list.
+    pub fn find(&self, key: u64) -> Option<&Arc<Notice>> {
+        self.list.iter().find(|n| n.key == key)
     }
 
     /// The list was opened: everything is seen, and no banner is due.
@@ -1222,8 +1594,8 @@ impl Tray {
         self.unseen = 0;
         self.queue.clear();
         self.banner = None;
-        self.scroll = 0;
-        self.open = None;
+        self.open.clear();
+        self.full.clear();
         self.version += 1;
     }
 
@@ -1250,12 +1622,30 @@ impl Tray {
         out
     }
 
-    /// Open an app's group on the list, or close it if it's open; one at a time.
+    /// Unfold an app's group on the list, or fold it back.
     pub fn toggle_group(&mut self, app: &str) {
-        self.open = match &self.open {
-            Some(a) if a == app => None,
-            _ => Some(app.to_owned()),
-        };
+        match self.open.iter().position(|a| a == app) {
+            Some(i) => {
+                self.open.remove(i);
+            }
+            None => self.open.push(app.to_owned()),
+        }
+        self.version += 1;
+    }
+
+    /// Whether an app's group is unfolded.
+    pub fn is_open(&self, app: &str) -> bool {
+        self.open.iter().any(|a| a == app)
+    }
+
+    /// Open a notification to its whole text, or back to its first lines.
+    pub fn toggle_full(&mut self, key: u64) {
+        match self.full.iter().position(|k| *k == key) {
+            Some(i) => {
+                self.full.remove(i);
+            }
+            None => self.full.push(key),
+        }
         self.version += 1;
     }
 
@@ -1274,11 +1664,10 @@ impl Tray {
             keep
         });
         self.unseen = unseen;
-        if self.open.as_deref() == Some(app) {
-            self.open = None;
-        }
+        self.open.retain(|a| a != app);
+        let keys: Vec<u64> = self.list.iter().map(|n| n.key).collect();
+        self.full.retain(|k| keys.contains(k));
         if self.list.len() != before {
-            self.scroll = self.scroll.min(self.groups().len().saturating_sub(1));
             self.version += 1;
         }
     }
@@ -1302,16 +1691,6 @@ impl Tray {
             self.banner = None;
         }
         self.version += 1;
-    }
-
-    /// Scroll the list card by `by` groups.
-    pub fn scroll_by(&mut self, by: i32) {
-        let most = self.groups().len().saturating_sub(1);
-        let to = (self.scroll as i64 + i64::from(by)).clamp(0, most as i64) as usize;
-        if to != self.scroll {
-            self.scroll = to;
-            self.version += 1;
-        }
     }
 }
 
@@ -1581,12 +1960,13 @@ mod tests {
         t.add(n, now, false);
         assert_eq!((t.list.len(), t.waiting()), (1, 0), "list only");
         t.set_dnd(true);
-        t.add(Notice::example("Chat", "Secret", "words"), now, false);
+        t.add(Notice::example("Chat", "Later", "words"), now, false);
+        assert_eq!(t.banner(now, false), None, "no banner");
         assert_eq!(
-            (t.list[0].app.as_str(), t.list[0].title.as_str()),
-            ("Chat", "")
+            (t.list[0].title.as_str(), t.list[0].body.as_str()),
+            ("Later", "words"),
+            "kept whole, to read later"
         );
-        assert!(t.list[0].body.is_empty());
         assert_eq!(t.unseen, 2, "still counted");
     }
 
@@ -1645,19 +2025,142 @@ mod tests {
         let apps: Vec<_> = g.iter().map(|g| g.app.as_str()).collect();
         assert_eq!(apps, ["Files", "Mail", "Chat"], "newest app first");
         assert_eq!(g[1].items, [1, 3]);
-        t.scroll_by(9);
-        assert_eq!(t.scroll, 2);
-        t.scroll_by(-9);
-        assert_eq!(t.scroll, 0);
         t.toggle_group("Mail");
-        assert_eq!(t.open.as_deref(), Some("Mail"));
         t.toggle_group("Chat");
-        assert_eq!(t.open.as_deref(), Some("Chat"), "one open at a time");
+        assert!(
+            t.is_open("Mail") && t.is_open("Chat"),
+            "each folds on its own"
+        );
+        t.toggle_group("Chat");
+        assert!(t.is_open("Mail") && !t.is_open("Chat"));
+        let key = t.list[1].key();
+        t.toggle_full(key);
+        assert_eq!(t.full, [key]);
         assert_eq!(t.unseen, 4);
         t.dismiss_app("Mail");
         assert_eq!(t.list.len(), 2);
         assert_eq!(t.unseen, 2, "its unseen ones go with it");
-        assert_eq!(t.list.len().min(KEEP), 2);
+        assert!(
+            !t.is_open("Mail") && t.full.is_empty(),
+            "nor is anything of it kept"
+        );
+    }
+
+    #[test]
+    fn one_goes_by_its_key_and_its_app_can_take_it_back() {
+        let now = Instant::now();
+        let mut t = Tray::default();
+        t.add(Notice::example("Mail", "One", ""), now, false);
+        t.add(Notice::example("Chat", "Two", ""), now, false);
+        t.add(Notice::example("Chat", "Three", ""), now, false);
+        let (one, three) = (t.list[2].key(), t.list[0].key());
+        t.toggle_group("Mail");
+        t.toggle_full(one);
+        // On show as the banner: the next one takes its place.
+        assert_eq!(t.banner(now, false).unwrap().key(), one);
+        t.remove(one, now);
+        assert_eq!(t.banner(now, false).unwrap().title, "Two");
+        assert!(t.find(one).is_none() && t.full.is_empty());
+        assert!(!t.is_open("Mail"), "nothing of Mail's is left");
+        assert_eq!((t.list.len(), t.unseen, t.waiting()), (2, 2, 1));
+        t.remove(three, now);
+        assert_eq!(t.waiting(), 0, "nor waiting");
+        let v = t.version;
+        t.remove(9_999_999, now);
+        assert_eq!(t.list.len(), 1);
+        assert!(t.version > v);
+    }
+
+    #[test]
+    fn a_gtk_app_s_notification_says_what_a_click_runs() {
+        let v = |x: Value| OwnedValue::try_from(x).unwrap();
+        let mut fields = HashMap::new();
+        fields.insert("title".to_owned(), v(Value::from("Updates ready")));
+        fields.insert("body".to_owned(), v(Value::from("3 to <b>install</b>")));
+        fields.insert(
+            "default-action".to_owned(),
+            v(Value::from("app.show-updates")),
+        );
+        fields.insert("default-action-target".to_owned(), v(Value::from(7u32)));
+        let button = |label: &str, action: &str| {
+            let mut b: HashMap<String, Value> = HashMap::new();
+            b.insert("label".into(), Value::from(label.to_owned()));
+            b.insert("action".into(), Value::from(action.to_owned()));
+            Value::from(b)
+        };
+        let mut list = zbus::zvariant::Array::new(
+            zbus::zvariant::Signature::from_static_str_unchecked("a{sv}"),
+        );
+        for (l, a) in [
+            ("Install", "app.install"),
+            ("Elsewhere", "win.nope"),
+            ("", "app.x"),
+        ] {
+            list.append(button(l, a)).unwrap();
+        }
+        fields.insert("buttons".to_owned(), v(Value::Array(list)));
+        let mut asked = Vec::new();
+        let n = gtk_notice(
+            "org.gnome.Software.desktop",
+            &fields,
+            SystemTime::now(),
+            &mut |a| {
+                asked.push(a.to_owned());
+                Some("Software".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(asked, ["org.gnome.Software"]);
+        assert_eq!(
+            (n.app.as_str(), n.title.as_str()),
+            ("Software", "Updates ready")
+        );
+        assert_eq!(n.body, "3 to install");
+        assert_eq!(n.entry.as_deref(), Some("org.gnome.Software"));
+        let g = n.gtk.as_ref().unwrap();
+        assert_eq!(g.default.name.as_deref(), Some("show-updates"));
+        assert!(g.default.target.is_some());
+        let labels: Vec<_> = n.buttons().collect();
+        assert_eq!(
+            labels,
+            ["Install"],
+            "only the app's own actions, with a label"
+        );
+        assert!(activate(&n, None, 0) && activate(&n, Some(0), 0));
+        assert!(!activate(&n, Some(5), 0));
+        // No name in its entry: the id's last part. No action: the app.
+        fields.remove("default-action");
+        let n = gtk_notice("com.example.Chat", &fields, SystemTime::now(), &mut |_| {
+            None
+        })
+        .unwrap();
+        assert_eq!(n.app, "Chat");
+        assert_eq!(
+            n.gtk.as_ref().unwrap().default,
+            Action {
+                name: None,
+                target: None
+            }
+        );
+        assert!(gtk_notice("", &fields, SystemTime::now(), &mut |_| None).is_none());
+        let empty = HashMap::new();
+        assert!(gtk_notice("a.b", &empty, SystemTime::now(), &mut |_| None).is_none());
+        // Another app's notification has nothing for the island to run.
+        assert!(!activate(&Notice::example("Chat", "hi", ""), None, 0));
+    }
+
+    #[test]
+    fn an_app_s_bus_path_and_desktop_name() {
+        assert_eq!(app_path("org.gnome.Nautilus"), "/org/gnome/Nautilus");
+        assert_eq!(app_path("com.example.my-app"), "/com/example/my_app");
+        assert!(bus_name("org.gnome.Software") && bus_name("com.example.my-app"));
+        assert!(
+            !bus_name("discord") && !bus_name("a..b") && !bus_name("org.1x") && !bus_name("a b.c")
+        );
+        let entry = "[Desktop Entry]\nType=Application\nName[fr]=Fichiers\nName=Files\n\
+                     [Desktop Action new]\nName=New Window\n";
+        assert_eq!(desktop_entry_name(entry).as_deref(), Some("Files"));
+        assert_eq!(desktop_entry_name("[Other]\nName=No\n"), None);
     }
 
     #[test]
