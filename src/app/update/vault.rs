@@ -1,3 +1,7 @@
+//! Vault page actions: lock/unlock items, removal, backups, and the
+//! Confirm/Done flow of the password sheet.
+
+use super::super::vault_state::{browser_title, LOCK_BUSY_RECHECK};
 use super::super::{
     halo, off_runtime, off_runtime_result, App, FaceCheck, Modal, Msg, PhoneStep, Setup, UnlockHow,
 };
@@ -160,7 +164,7 @@ impl App {
                     );
                 }
                 self.lock_busy_users = users;
-                return Task::perform(tokio::time::sleep(Duration::from_millis(700)), move |_| {
+                return Task::perform(tokio::time::sleep(LOCK_BUSY_RECHECK), move |_| {
                     Msg::LockBusyCheck(generation)
                 });
             }
@@ -309,14 +313,7 @@ impl App {
             Msg::Remove(i) => {
                 if let Some(path) = self.c.encrypt_dirs.get(i).cloned() {
                     if vault::managed(&self.p, &path) {
-                        let name = sauron::browsers::for_profile(&self.p.home_dir, &path)
-                            .map(|b| if b.id == "zen" { "Zen" } else { b.name }.to_string())
-                            .unwrap_or_else(|| {
-                                path.file_name().map_or_else(
-                                    || path.display().to_string(),
-                                    |n| n.to_string_lossy().into_owned(),
-                                )
-                            });
+                        let name = self.folder_display_name(&path);
                         self.open(Modal::RemoveEncryption(name, vec![path]));
                     } else if !self.legacy_vault {
                         self.c.encrypt_dirs.remove(i);
@@ -1025,7 +1022,7 @@ impl App {
                                 {
                                     let folders =
                                         vault::browser_folders(&self.p, b).unwrap_or_default();
-                                    let title = if b.id == "zen" { "Zen" } else { b.name };
+                                    let title = browser_title(b);
                                     if !folders.is_empty() {
                                         browser_unlock = self.unlock_scoped(
                                             title.to_string(),

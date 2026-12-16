@@ -13,7 +13,6 @@ use sauron::vault::{self};
 
 impl App {
     pub(super) fn face_setup(&self, k: Colors, step: Setup) -> El<'_> {
-        let title = |s: &str| strong(s, 15, k.text);
         let para = |s: &str| label(s, 12, k.secondary);
         let current = match step {
             Setup::Intro => 0,
@@ -62,7 +61,7 @@ impl App {
         let mut body = Column::new().spacing(12).push(
             row![
                 icon(Icon::FaceId, 22).color(k.accent),
-                title("Set up face unlock")
+                sheet_title(k, "Set up face unlock")
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -146,7 +145,7 @@ impl App {
                     done as f32 / total as f32
                 };
                 body = body
-                    .push(title("Downloading the face models"))
+                    .push(sheet_title(k, "Downloading the face models"))
                     .push(para("From Sauron's mirror, or a pinned copy on Hugging Face if the mirror is unavailable. This happens once."))
                     .push(
                         progress_bar(0.0..=1.0, share)
@@ -175,7 +174,7 @@ impl App {
                     body = body.push(ring);
                 } else {
                     body = body
-                        .push(title("Enroll your face"))
+                        .push(sheet_title(k, "Enroll your face"))
                         .push(para("Sit in front of the screen and look straight at the infrared camera. Then slowly roll your head around, as if drawing a circle with your nose, until the ring is complete. Glasses are fine."));
                     if !self.camera_on {
                         body = body.push(self.camera_warning(k));
@@ -197,7 +196,7 @@ impl App {
             }
             Setup::Password if !self.has_encrypted_folders() => {
                 body = body
-                    .push(title("Set up encrypted folders first"))
+                    .push(sheet_title(k, "Set up encrypted folders first"))
                     .push(para("Your face is saved. Face unlock opens encrypted folders, and none are set up yet. Set up folders in Settings, then choose Face unlock › Manage… to turn it on."))
                     .push(
                         row![
@@ -212,7 +211,7 @@ impl App {
                     body = body.push(ring);
                 } else {
                     body = body
-                        .push(title("Turn on face unlock"))
+                        .push(sheet_title(k, "Turn on face unlock"))
                         .push(para("Enter your folder password. Sauron checks it, takes one quick look to confirm it's you, then saves it in your keyring."));
                     if !self.error.is_empty() {
                         body = body.push(label(&self.error, 12, k.danger));
@@ -239,7 +238,11 @@ impl App {
                     iced::widget::canvas(halo::Halo {
                         kind: halo::Kind::Matched,
                         t: self.t(),
-                        since: self.opened.elapsed().as_secs_f32(),
+                        since: if self.calm() {
+                            10.
+                        } else {
+                            self.opened.elapsed().as_secs_f32()
+                        },
                         k,
                     })
                     .width(halo::SIZE)

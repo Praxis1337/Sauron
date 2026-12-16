@@ -10,9 +10,8 @@
 
 use super::super::{widgets::*, El};
 use super::{
-    cards::{card, serif},
-    grid::{caps, TileLook},
-    share_card::single_line,
+    cards::{card, card_head, serif_line, single_line, VALUE_PX},
+    grid::TileLook,
 };
 use crate::{
     app::{focus::Mode, update::focus::FocusMsg, App, Msg},
@@ -24,31 +23,10 @@ use iced::{
     widget::{button, column, container, row, text, Column, Space},
     Alignment, Color, Length, Theme,
 };
-use sauron::{focus::Task, home_layout::Shape};
-
-/// A thin progress bar.
-fn bar<'a>(k: Colors, frac: f32, color: Color, height: f32) -> El<'a> {
-    let p = (frac.clamp(0., 1.) * 1000.).round() as u16;
-    let inner: El<'a> = match p {
-        0 => Space::new().width(Length::Fill).height(height).into(),
-        1000.. => container(Space::new().width(Length::Fill).height(height))
-            .style(fill(color, 2.))
-            .into(),
-        _ => row![
-            container(Space::new().height(height))
-                .width(Length::FillPortion(p))
-                .style(fill(color, 2.)),
-            Space::new()
-                .width(Length::FillPortion(1000 - p))
-                .height(height),
-        ]
-        .into(),
-    };
-    container(inner)
-        .width(Length::Fill)
-        .style(fill(k.track, 2.))
-        .into()
-}
+use sauron::{
+    focus::Task,
+    home_layout::{Shape, Widget},
+};
 
 /// A small round tick button.
 fn tick<'a>(k: Colors, done: bool, msg: Option<Msg>) -> El<'a> {
@@ -86,7 +64,7 @@ impl App {
                 look,
                 [16, 18],
                 column![
-                    label("Focus", 14, k.text),
+                    card_head(k, Widget::Focus, false, "", None, None),
                     label(
                         "Can't read Tasks.md. Open Focus for details.",
                         13,
@@ -118,24 +96,13 @@ impl App {
         let desc_preview: Option<&str> =
             task.and_then(|t| t.description.lines().map(str::trim).find(|l| !l.is_empty()));
         let progress = t.progress();
-
-        // NOW, lit while the timer runs.
-        let head = |extra: String| -> El<'_> {
-            row![
-                dot(
-                    if t.running && !locked {
-                        color
-                    } else {
-                        k.tertiary
-                    },
-                    7.
-                ),
-                caps("In Progress", if t.running { color } else { k.secondary }),
-                label(extra, 11, k.tertiary).wrapping(text::Wrapping::None),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .into()
+        // The header's tile is lit while the timer runs.
+        let lit = t.running && !locked;
+        // The mode word fits a Square's header; Large adds the minutes.
+        let mode_word = match t.mode {
+            Mode::Flow => "Flow",
+            Mode::Sprint => "Sprint",
+            Mode::Pomodoro => "Pomodoro",
         };
         let play = |size: f32| -> El<'_> {
             let accent = k.accent;
@@ -203,16 +170,6 @@ impl App {
             }
             c.into()
         };
-        let steps_word = task
-            .filter(|t| !t.steps.is_empty())
-            .map(|t| {
-                format!(
-                    "· {}/{} steps",
-                    t.steps.iter().filter(|s| s.1).count(),
-                    t.steps.len()
-                )
-            })
-            .unwrap_or_default();
 
         match shape {
             Shape::Square => card(
@@ -221,9 +178,9 @@ impl App {
                 look,
                 [14, 16],
                 column![
-                    head(String::new()),
+                    card_head(k, Widget::Focus, lit, mode_word, None, None),
                     container(
-                        serif(&title, 22., k.text)
+                        serif_line(&title, VALUE_PX, k.text)
                             .wrapping(text::Wrapping::WordOrGlyph)
                             .width(Length::Fill),
                     )
@@ -231,7 +188,7 @@ impl App {
                     .height(Length::Fill)
                     .clip(true),
                     row![
-                        column![mono(&clock, k.secondary), bar(k, progress, color, 3.)]
+                        column![mono(&clock, k.secondary), thin_bar(k, progress, color, 3.)]
                             .spacing(5)
                             .width(Length::Fill),
                         play(30.),
@@ -275,28 +232,19 @@ impl App {
                     [14, 18],
                     column![
                         row![
-                            column![
-                                head(steps_word),
-                                container(
-                                    serif(&title, 22., k.text).wrapping(text::Wrapping::None)
-                                )
-                                .width(Length::Fill)
-                                .clip(true),
-                                if let Some(d) = desc_preview {
+                            card_head(k, Widget::Focus, lit, mode_word, None, Some(title.clone()))
+                                .push(if let Some(d) = desc_preview {
                                     single_line(d, 11, k.tertiary)
                                 } else {
                                     next_row
-                                },
-                            ]
-                            .spacing(6)
-                            .width(Length::Fill),
-                            column![serif(&clock, 32., k.text), play(34.)]
+                                }),
+                            column![serif_line(&clock, 32., k.text), play(34.)]
                                 .spacing(8)
                                 .align_x(Alignment::End),
                         ]
                         .spacing(16)
                         .height(Length::Fill),
-                        bar(k, progress, color, 3.),
+                        thin_bar(k, progress, color, 3.),
                     ]
                     .spacing(8)
                     .height(Length::Fill),
@@ -304,9 +252,9 @@ impl App {
             }
             Shape::Tall => {
                 let mut col = column![
-                    head(String::new()),
+                    card_head(k, Widget::Focus, lit, mode_word, None, None),
                     container(
-                        serif(&title, 22., k.text)
+                        serif_line(&title, VALUE_PX, k.text)
                             .wrapping(text::Wrapping::WordOrGlyph)
                             .width(Length::Fill),
                     )
@@ -328,9 +276,9 @@ impl App {
                             .clip(true),
                     )
                     .push(Space::new().height(Length::Fill))
-                    .push(bar(k, progress, color, 3.))
+                    .push(thin_bar(k, progress, color, 3.))
                     .push(
-                        row![serif(&clock, 28., k.text), fill_w(), play(34.)]
+                        row![serif_line(&clock, 28., k.text), fill_w(), play(34.)]
                             .width(Length::Fill)
                             .align_y(Alignment::Center),
                     );
@@ -345,7 +293,11 @@ impl App {
                 };
                 // The rest of Now: tick it done, or move the timer to it.
                 let current = task.map(|t| t.id);
-                let mut others = Column::new().spacing(4);
+                let mut others = Column::new().spacing(4).push(label(
+                    format!("{open} of 3 in Now"),
+                    11,
+                    k.tertiary,
+                ));
                 let mut any = false;
                 for o in fo.now().filter(|o| Some(o.id) != current) {
                     any = true;
@@ -362,17 +314,14 @@ impl App {
                         .align_y(Alignment::Center),
                     );
                 }
-                let mut c = column![
-                    row![
-                        head(format!("· {open} of 3")),
-                        fill_w(),
-                        label(mode, 11, k.tertiary),
-                    ]
-                    .align_y(Alignment::Center),
-                    container(serif(&title, 22., k.text).wrapping(text::Wrapping::None))
-                        .width(Length::Fill)
-                        .clip(true),
-                ]
+                let mut c = column![card_head(
+                    k,
+                    Widget::Focus,
+                    lit,
+                    mode,
+                    None,
+                    Some(title.clone())
+                )]
                 .spacing(8)
                 .height(Length::Fill);
                 if let Some(d) = desc_preview {
@@ -393,8 +342,8 @@ impl App {
                 }
                 c = c.push(
                     row![
-                        serif(&clock, 32., k.text),
-                        container(bar(k, progress, color, 3.)).width(Length::Fill),
+                        serif_line(&clock, 32., k.text),
+                        container(thin_bar(k, progress, color, 3.)).width(Length::Fill),
                         play(34.),
                     ]
                     .spacing(12)

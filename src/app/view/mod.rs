@@ -11,6 +11,7 @@ mod focus;
 mod home;
 mod logtime;
 mod modals;
+mod monitor;
 mod palette;
 mod phone_setup;
 mod settings;
@@ -34,6 +35,23 @@ use sauron::cli::Tab;
 use widgets::{ease_in_out, ease_out, since, switch_value};
 
 pub(super) type El<'a> = Element<'a, Msg>;
+
+thread_local! {
+    /// Reduce motion, for the free motion helpers (`since` and friends).
+    /// Per thread, so parallel tests don't see each other's; iced runs
+    /// update and view on one thread.
+    static CALM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Set by `render` and `App::update` from `App::calm`.
+pub(in crate::app) fn set_calm(v: bool) {
+    CALM.with(|c| c.set(v));
+}
+
+/// Whether motion should jump to its end.
+pub(in crate::app) fn calm() -> bool {
+    CALM.with(|c| c.get())
+}
 
 /// The window's corner radius.
 pub(super) const WINDOW_RADIUS: f32 = 12.;
@@ -184,6 +202,7 @@ impl App {
     }
 
     pub(super) fn render(&self) -> El<'_> {
+        set_calm(self.calm());
         let k = self.k();
         let slide = (1. - ease_out(since(self.tab_changed, 0.22))) * 8.;
         let body: El = match self.tab {

@@ -47,6 +47,16 @@ impl App {
         // Count down continuously regardless of active tab or keyboard/mouse
         // pauses (reading/watching still strains eyes); only screen lock
         // pauses and resets the break timer.
+        // The note in the island: the break starts once its 30 seconds are
+        // up, unless it was answered (or reminders went off, or the screen
+        // locked) first.
+        if let Some((_, until)) = self.desktop_clock.note {
+            if now >= until || !enabled || locked || !self.eyes.timer.break_active {
+                self.desktop_clock.note = None;
+                return self.update(Msg::EyeWarningClosed(Ok(WarningChoice::Start)));
+            }
+            return Task::none();
+        }
         let due = self.eyes.timer.advance(now, enabled, locked);
         if due {
             return self.launch_eye_break_popup();
@@ -60,10 +70,14 @@ impl App {
     /// The small note 30 seconds before a break. The countdown waits on it:
     /// when it closes the break starts, or is snoozed.
     fn launch_eye_warning(&mut self) -> Task<Msg> {
-        if self.eyes.popup_open {
+        if self.eyes.popup_open || self.desktop_clock.note.is_some() {
             return Task::none();
         }
         self.eyes.timer.break_active = true;
+        // The island asks, when it can be seen; else the note's own window.
+        if self.island_note() {
+            return Task::none();
+        }
         self.eyes.popup_open = true;
         if cfg!(test) {
             return Task::none();
@@ -71,7 +85,7 @@ impl App {
         let dark = Colors::new(self.appearance()).dark;
         Task::perform(
             off_runtime_result("eye break note", move || {
-                let program = std::path::PathBuf::from("/proc/self/exe");
+                let program = std::path::PathBuf::from(crate::app::SELF_EXE);
                 eye_popup::show_warning(&program, dark)
             }),
             Msg::EyeWarningClosed,
@@ -80,6 +94,7 @@ impl App {
 
     fn launch_eye_break_popup(&mut self) -> Task<Msg> {
         self.eyes.timer.break_active = true;
+        self.desktop_clock.note = None;
         // One break window at a time.
         if self.eyes.popup_open {
             return Task::none();
@@ -91,7 +106,7 @@ impl App {
         let dark = Colors::new(self.appearance()).dark;
         Task::perform(
             off_runtime_result("eye break window", move || {
-                let program = std::path::PathBuf::from("/proc/self/exe");
+                let program = std::path::PathBuf::from(crate::app::SELF_EXE);
                 eye_popup::show(&program, dark)
             }),
             Msg::EyeBreakClosed,

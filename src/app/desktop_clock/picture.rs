@@ -8,7 +8,7 @@ use zbus::zvariant::Value;
 
 /// The side, in pixels, pictures are kept at: twice the largest they're
 /// drawn, so they stay sharp.
-pub const SIDE: u32 = 80;
+const SIDE: u32 = 80;
 /// The largest picture read, either side, in pixels.
 const SIDE_MOST: i32 = 2048;
 /// The largest image file read.
@@ -99,7 +99,7 @@ pub fn from_bytes(data: &[u8]) -> Option<Arc<Picture>> {
 
 /// A local path or `file://` URI, as apps name their image: None for an
 /// icon's name ("dialog-information").
-pub fn path_of(s: &str) -> Option<PathBuf> {
+fn path_of(s: &str) -> Option<PathBuf> {
     let path = match s.strip_prefix("file://") {
         Some(rest) => unescape(rest)?,
         None => s.to_owned(),

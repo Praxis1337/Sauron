@@ -86,7 +86,11 @@ impl App {
         container(crate::layers::clean_canvas(
             iced::widget::canvas(story::Story {
                 scene,
-                t: self.t(),
+                // Reduce motion: one still picture, unless it means "busy".
+                t: match scene.still() {
+                    Some(still) if self.calm() => still,
+                    _ => self.t(),
+                },
                 k,
             })
             .width(Length::Fill)
@@ -188,7 +192,7 @@ impl App {
                             row![
                                 fill_w(),
                                 btn(k, Btn::Push, None, "Back", idle.then_some(Msg::PhoneStepBack)),
-                                btn(k, Btn::Primary, None, "Close", idle.then_some(Msg::Close)),
+                                btn(k, Btn::Primary, None, "Done", idle.then_some(Msg::Close)),
                             ]
                             .spacing(8),
                         );
@@ -259,7 +263,7 @@ impl App {
                     iced::widget::canvas(qr::Qr {
                         width: *width,
                         modules: modules.clone(),
-                        t: self.t(),
+                        t: if self.calm() { 0. } else { self.t() },
                         k,
                     })
                     .width(236)

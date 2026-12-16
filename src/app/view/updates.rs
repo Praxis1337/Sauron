@@ -1,3 +1,7 @@
+//! The update dialog: the release banner (or a still with a serif title),
+//! the check sheet (checking, up to date, failed), the release notes, the
+//! footer buttons, and the install progress.
+
 use super::super::{glass, App, Msg};
 use super::{widgets::*, El};
 use crate::{
@@ -7,8 +11,8 @@ use crate::{
 use iced::{
     alignment,
     font::Weight,
-    widget::{button, column, container, image, row, scrollable, text, Column},
-    Alignment, Color, Length, Theme,
+    widget::{column, container, image, row, scrollable, text, Column},
+    Alignment, Color, Length,
 };
 
 impl App {
@@ -42,17 +46,6 @@ impl App {
         if !has_banner {
             picture = picture.border_radius(radius);
         }
-        let close = button(icon(Icon::X, 13).color(Color::WHITE))
-            .padding(8)
-            .on_press_maybe((!self.update_busy).then_some(Msg::Close))
-            .style(|_: &Theme, _| button::Style {
-                background: Some(Color::from_rgba(0., 0., 0., 0.22).into()),
-                border: iced::Border {
-                    radius: 8.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
         let mut stack = iced::widget::Stack::new().push(picture);
         if !has_banner {
             let words = column![
@@ -60,10 +53,7 @@ impl App {
                     .size(11)
                     .font(ui_font(Weight::Semibold))
                     .color(Color::from_rgb8(0xe9, 0xd9, 0xc6)),
-                text(title)
-                    .size(32)
-                    .font(crate::theme::serif_font())
-                    .color(Color::WHITE),
+                serif(title, 32., Color::WHITE),
             ]
             .spacing(4);
             stack = stack.push(
@@ -74,14 +64,7 @@ impl App {
                     .padding(pad(0., 24., 20., 24.)),
             );
         }
-        stack
-            .push(
-                container(close)
-                    .width(Length::Fill)
-                    .align_x(alignment::Horizontal::Right)
-                    .padding(14),
-            )
-            .into()
+        stack.into()
     }
 
     /// The update dialog without a release in hand: checking, up to date,
@@ -95,13 +78,6 @@ impl App {
                 .align_x(alignment::Horizontal::Center)
                 .align_y(alignment::Vertical::Center)
                 .style(fill(alpha(color, 0.16), 32.))
-                .into()
-        };
-        let serif = |s: String| -> El<'_> {
-            text(s)
-                .size(28)
-                .font(crate::theme::serif_font())
-                .color(k.text)
                 .into()
         };
         let centred = |s: String| -> El<'_> {
@@ -140,7 +116,7 @@ impl App {
                 format!("You have Sauron {installed}."),
             )
         };
-        let mut content = column![top, serif(title), centred(detail)]
+        let mut content = column![top, serif(title, 28., k.text), centred(detail)]
             .spacing(10)
             .width(Length::Fill)
             .align_x(Alignment::Center);
@@ -271,27 +247,7 @@ impl App {
                 .style(fill(k.tint(k.danger), 10.)),
             );
         }
-        let idle = !self.busy && !self.installing_helper && !self.update_checking;
-        body = body.push(
-            row![
-                btn(
-                    k,
-                    Btn::Primary,
-                    Some(Icon::Download),
-                    "Install and restart",
-                    idle.then_some(Msg::DownloadUpdate)
-                ),
-                btn(
-                    k,
-                    Btn::Push,
-                    None,
-                    "Later",
-                    idle.then_some(Msg::UpdateLater)
-                ),
-            ]
-            .spacing(8)
-            .padding(pad(8., 0., 0., 0.)),
-        );
+        // The buttons are pinned under this by sheet(): see update_footer.
         column![
             self.update_hero(
                 "New version".into(),
@@ -299,9 +255,37 @@ impl App {
                 150.,
                 true,
             ),
-            container(body).padding(pad(18., 22., 20., 22.)),
+            container(body).padding(pad(18., 22., 0., 22.)),
         ]
         .into()
+    }
+
+    /// The new version's buttons, when its popup shows them.
+    pub(super) fn update_footer(&self, k: Colors) -> Option<El<'_>> {
+        if self.update_release.is_none() || self.update_busy {
+            return None;
+        }
+        let idle = !self.busy && !self.installing_helper && !self.update_checking;
+        let buttons = row![
+            btn(
+                k,
+                Btn::Primary,
+                Some(Icon::Download),
+                "Install and restart",
+                idle.then_some(Msg::DownloadUpdate)
+            ),
+            btn(
+                k,
+                Btn::Push,
+                None,
+                "Later",
+                // The popup's only visible close, so it stays enabled
+                // whenever closing can happen (not during other work).
+                (!self.busy && !self.update_busy).then_some(Msg::UpdateLater)
+            ),
+        ]
+        .spacing(8);
+        Some(container(buttons).padding(pad(18., 22., 20., 22.)).into())
     }
 
     /// The install's steps, the current one lit and moving.

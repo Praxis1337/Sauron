@@ -1,12 +1,13 @@
 //! The face models, downloaded once and accepted only if they match the
 //! SHA-256 built into Sauron: YuNet and SFace (OpenCV) for profiles made
-//! before ArcFace, SCRFD and ArcFace (InsightFace) for new ones. The hashes are part of the signed release,
-//! so a changed or tampered download is refused just like a tampered update.
+//! before ArcFace, SCRFD and ArcFace (InsightFace) for new ones. The hashes
+//! are part of the signed release, so a changed or tampered download is
+//! refused just like a tampered update.
 //!
 //! Sources, in order: Sauron's own mirror on R2, then the model's origin at a
 //! pinned commit. Both are listed in `assets/face-models.tsv`, which the
 //! publish workflow also reads to keep the mirror filled.
-use super::{session::Models, Engine};
+use super::Engine;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
@@ -15,10 +16,17 @@ use std::{
 };
 
 const LIST: &str = include_str!("../../assets/face-models.tsv");
-pub const DETECTOR: &str = "face_detection_yunet_2023mar.onnx";
-pub const RECOGNIZER: &str = "face_recognition_sface_2021dec.onnx";
+pub const YUNET_DETECTOR: &str = "face_detection_yunet_2023mar.onnx";
+pub const SFACE_RECOGNIZER: &str = "face_recognition_sface_2021dec.onnx";
 pub const ARC_DETECTOR: &str = "det_500m.onnx";
 pub const ARC_RECOGNIZER: &str = "w600k_r50.onnx";
+
+/// An engine's two ONNX models, already checked against their pinned SHA-256.
+pub struct Models {
+    pub engine: Engine,
+    pub detector: Vec<u8>,
+    pub recognizer: Vec<u8>,
+}
 
 /// A model kept on disk in a smaller form made from its pinned download:
 /// the same weights as 16-bit floats (see [`super::compact`]), turned back
@@ -75,8 +83,13 @@ fn read_model(path: &Path, size: u64) -> std::io::Result<Option<Vec<u8>>> {
     Ok((bytes.len() as u64 == size).then_some(bytes))
 }
 
+/// Whether `bytes` are exactly the pinned file: its size and SHA-256.
+fn pinned(bytes: &[u8], size: u64, sha256: &str) -> bool {
+    bytes.len() as u64 == size && format!("{:x}", Sha256::digest(bytes)) == sha256
+}
+
 fn compact_verified(compact: &Compact, bytes: &[u8]) -> bool {
-    bytes.len() as u64 == compact.size && format!("{:x}", Sha256::digest(bytes)) == compact.sha256
+    pinned(bytes, compact.size, compact.sha256)
 }
 
 /// A model's bytes: its compact form if it has one, made (and the
@@ -128,7 +141,7 @@ fn obtain(
 /// The detector and recogniser an engine needs.
 pub fn files(engine: Engine) -> [&'static str; 2] {
     match engine {
-        Engine::SFace => [DETECTOR, RECOGNIZER],
+        Engine::SFace => [YUNET_DETECTOR, SFACE_RECOGNIZER],
         Engine::ArcFace => [ARC_DETECTOR, ARC_RECOGNIZER],
     }
 }
@@ -226,9 +239,14 @@ pub fn progress(dir: &Path, engine: Engine) -> (u64, u64) {
     (done.min(total), total)
 }
 
+/// The start of the name of a download in progress for `file`.
+fn partial_prefix(file: &str) -> String {
+    format!(".download-{file}-")
+}
+
 /// Size of the largest download in progress for `file`.
 fn partial(dir: &Path, file: &str) -> u64 {
-    let prefix = format!(".download-{file}-");
+    let prefix = partial_prefix(file);
     fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -241,7 +259,7 @@ fn partial(dir: &Path, file: &str) -> u64 {
 }
 
 fn verified(spec: &Spec, bytes: &[u8]) -> bool {
-    bytes.len() as u64 == spec.size && format!("{:x}", Sha256::digest(bytes)) == spec.sha256
+    pinned(bytes, spec.size, spec.sha256)
 }
 
 /// Download `url` into the private file `out` with curl (HTTPS only). If
@@ -258,6 +276,7 @@ pub(crate) fn curl(url: &str, out: &Path, limit: u64) -> Result<(), String> {
         .open(out)
         .map_err(|e| e.to_string())?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
+    // SAFETY: geteuid has no preconditions.
     if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
         return Err("The partial download isn't a private file of yours.".into());
     }
@@ -316,7 +335,7 @@ pub(crate) fn obtain_with(
         .create(dir)
         .map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
     // Kept when a download is cut off, so the next try carries on from it.
-    let temporary = dir.join(format!(".download-{}-partial", spec.file));
+    let temporary = dir.join(format!("{}partial", partial_prefix(spec.file)));
     let mut problem = String::new();
     for url in spec.sources() {
         let resuming = fs::metadata(&temporary).is_ok_and(|m| m.len() > 0);
@@ -417,9 +436,9 @@ mod tests {
         assert!(r50.origin.starts_with(
             "https://huggingface.co/immich-app/buffalo_l/resolve/d09715916a0778919a770c343533641e250b8699/"
         ));
-        let d = spec(DETECTOR).unwrap();
+        let d = spec(YUNET_DETECTOR).unwrap();
         assert_eq!((d.size, d.sha256.len()), (232_589, 64));
-        let r = spec(RECOGNIZER).unwrap();
+        let r = spec(SFACE_RECOGNIZER).unwrap();
         assert_eq!(r.size, 38_696_353);
         let [mirror, origin] = r.sources();
         assert_eq!(
@@ -428,7 +447,7 @@ mod tests {
                 "{}/models/{}/{}",
                 crate::updates::HOST,
                 r.sha256,
-                RECOGNIZER
+                SFACE_RECOGNIZER
             )
         );
         assert!(origin
@@ -443,17 +462,17 @@ mod tests {
         assert_eq!(total, 232_589 + 38_696_353);
         fs::create_dir_all(&dir).unwrap();
         // The small model is in place; the large one is a third downloaded.
-        fs::File::create(dir.join(DETECTOR))
+        fs::File::create(dir.join(YUNET_DETECTOR))
             .unwrap()
             .set_len(232_589)
             .unwrap();
-        fs::File::create(dir.join(format!(".download-{RECOGNIZER}-77")))
+        fs::File::create(dir.join(format!(".download-{SFACE_RECOGNIZER}-77")))
             .unwrap()
             .set_len(12_000_000)
             .unwrap();
         assert_eq!(progress(&dir, Engine::SFace), (232_589 + 12_000_000, total));
         // A model of the wrong size doesn't count as finished.
-        fs::File::create(dir.join(RECOGNIZER))
+        fs::File::create(dir.join(SFACE_RECOGNIZER))
             .unwrap()
             .set_len(5)
             .unwrap();

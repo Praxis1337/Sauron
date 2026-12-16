@@ -1,0 +1,161 @@
+//! Log time: the page, the Home summary and the first-time setup.
+
+use super::*;
+
+#[test]
+fn logtime_view_renders_clean_cards_and_home_summary() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-logtime-ui-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::LogTime));
+
+    app.logtime.snap.today_secs = 4 * 3600 + 12 * 60;
+    app.logtime.snap.week_secs = 18 * 3600 + 40 * 60;
+    app.logtime.snap.month_secs = 72 * 3600 + 5 * 60;
+    let _ = app.view();
+
+    // Selecting Sunday (`6`) updates Config on disk and re-renders both Log time and Home cleanly.
+    let _ = app.update(Msg::LogTimeSetWeekStart(6));
+    assert_eq!(app.c.week_start, 6);
+    assert_eq!(Config::load(&paths).unwrap().week_start, 6);
+    let _ = app.view();
+
+    let _ = app.update(Msg::Tab(Tab::Home));
+    let _ = app.view();
+
+    // The first visit owns the modal until setup finishes.
+    let _ = app.update(Msg::Tab(Tab::LogTime));
+    assert!(matches!(app.modal, Some(Modal::LogTimeSetup(_))));
+    let _ = app.update(Msg::LogTimeSetupDone);
+    assert!(app.modal.is_none());
+    app.logtime.snap.trailing_7_days[1] = (3 * 3600, true);
+    app.logtime.snap.timelines[1] = sauron::logtime::DayTimeline {
+        active_secs: 3 * 3600,
+        locked_secs: 20 * 60,
+        gross_secs: 3 * 3600 + 20 * 60,
+        first_start: Some(1_795_000_000),
+        segments: vec![
+            sauron::logtime::TimelineSegment {
+                start: 1_795_000_000,
+                end: 1_795_005_400,
+                kind: sauron::logtime::SegmentKind::InUse,
+            },
+            sauron::logtime::TimelineSegment {
+                start: 1_795_005_400,
+                end: 1_795_006_600,
+                kind: sauron::logtime::SegmentKind::Locked,
+            },
+        ],
+        hosts: vec!["c1r6p2".into()],
+    };
+    let _ = app.update(Msg::LogTimeSelectDay(Some(1)));
+    assert_eq!(app.logtime.selected_days_ago, Some(1));
+    let _ = app.view();
+    assert!(matches!(app.modal, Some(Modal::LogTimeDay)));
+    let _ = app.update(Msg::LogTimeTimelineView(TimelineView::FullDay));
+    assert_eq!(app.logtime.timeline_view, Some(TimelineView::FullDay));
+    // Clicking the same day again closes its sheet.
+    let _ = app.update(Msg::LogTimeSelectDay(Some(1)));
+    assert_eq!(app.logtime.selected_days_ago, None);
+    assert!(app.modal.is_none());
+    for range in [
+        types::LogRange::Previous,
+        types::LogRange::Month,
+        types::LogRange::Week,
+    ] {
+        let _ = app.update(Msg::LogTimeRange(range));
+        assert_eq!(app.logtime.range, range);
+        let _ = app.view();
+    }
+    let _ = app.update(Msg::LogTimeSelectDay(Some(13)));
+    assert_eq!(app.logtime.selected_days_ago, Some(13));
+    let _ = app.update(Msg::Close);
+    let _ = app.update(Msg::LogTimeClock);
+    assert!(matches!(app.modal, Some(Modal::LogTimeClock)));
+    let _ = app.update(Msg::Close);
+    let _ = app.update(Msg::LogTimeHistory {
+        previous: false,
+        index: 0,
+    });
+    let _ = app.update(Msg::LogTimeHistory {
+        previous: true,
+        index: 6,
+    });
+    assert!(matches!(
+        app.modal,
+        Some(Modal::LogTimeHistory {
+            previous: true,
+            index: 6
+        })
+    ));
+    let _ = app.update(Msg::Close);
+    assert!(app.backdrop.since.is_none() && app.backdrop.image.is_none());
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn logtime_first_time_setup_wizard_steps_and_persists() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-logtime-setup-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Home));
+    app.focused = true;
+
+    assert!(!app.c.logtime_setup_seen);
+    assert!(app.modal.is_none());
+
+    // First visit to Log time opens Step 1 of the animated setup wizard.
+    let _ = app.update(Msg::Tab(Tab::LogTime));
+    assert!(matches!(
+        app.modal,
+        Some(Modal::LogTimeSetup(LogTimeStep::HowItWorks))
+    ));
+    assert!(app.animating());
+    let _ = app.view();
+
+    // Step 1 -> Step 2 (Limitations) -> Step 3 (WeekStart).
+    let _ = app.update(Msg::LogTimeStepNext);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::LogTimeSetup(LogTimeStep::Limitations))
+    ));
+    let _ = app.view();
+
+    let _ = app.update(Msg::LogTimeStepNext);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::LogTimeSetup(LogTimeStep::WeekStart))
+    ));
+    let _ = app.update(Msg::LogTimeSetWeekStart(6));
+    assert_eq!(app.c.week_start, 6);
+    let _ = app.view();
+
+    // Finishing marks logtime_setup_seen on disk and closes the wizard.
+    let _ = app.update(Msg::LogTimeSetupDone);
+    assert!(app.modal.is_none());
+    assert!(app.c.logtime_setup_seen);
+    let loaded = Config::load(&paths).unwrap();
+    assert!(loaded.logtime_setup_seen);
+    assert_eq!(loaded.week_start, 6);
+
+    // Visiting Log time again does NOT reopen the first-time popup.
+    let _ = app.update(Msg::Tab(Tab::Home));
+    let _ = app.update(Msg::Tab(Tab::LogTime));
+    assert!(app.modal.is_none());
+
+    // Reopening manually ("How it works") still works anytime.
+    let _ = app.update(Msg::LogTimeShowSetup);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::LogTimeSetup(LogTimeStep::HowItWorks))
+    ));
+
+    std::fs::remove_dir_all(home).unwrap();
+}

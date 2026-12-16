@@ -8,8 +8,8 @@
 
 use super::{
     widgets::{
-        btn, caps, count_pill, dot, ease_out, fill_w, label, mono, page_intro, segmented, since,
-        strong,
+        btn, caps, count_pill, dot, ease_out, fill_w, label, mono, page_intro, section_title,
+        segmented, serif, since, strong, thin_bar,
     },
     El, MAX_CONTENT_WIDE,
 };
@@ -156,6 +156,9 @@ impl NotesGraph {
         let notes = &fo.notes;
         let mut cache = fo.graph_cache.borrow_mut();
         cache.refresh(notes, active, fo.graph_local);
+        if crate::app::view::calm() {
+            cache.settle();
+        }
         let shown = cache.positions();
         let layout = &cache.layout;
         let index_of: std::collections::HashMap<String, usize> = notes
@@ -402,37 +405,8 @@ impl canvas::Program<Msg> for NotesGraph {
     }
 }
 
-/// A thin bar.
-fn meter<'a>(k: Colors, frac: f32, color: Color) -> El<'a> {
-    let p = (frac.clamp(0., 1.) * 1000.).round() as u16;
-    let inner: El<'a> = match p {
-        0 => Space::new().width(Length::Fill).height(4).into(),
-        1000.. => container(Space::new().width(Length::Fill).height(4))
-            .style(fill(color, 2.))
-            .into(),
-        _ => row![
-            container(Space::new().height(4))
-                .width(Length::FillPortion(p))
-                .style(fill(color, 2.)),
-            Space::new().width(Length::FillPortion(1000 - p)).height(4),
-        ]
-        .into(),
-    };
-    container(inner)
-        .width(Length::Fill)
-        .style(fill(k.track, 2.))
-        .into()
-}
-
 fn card_style(k: Colors) -> impl Fn(&Theme) -> container::Style + Copy {
     boxed(k.card, k.card_edge, 1., 12.)
-}
-
-fn serif<'a>(s: impl ToString, size: f32, color: Color) -> iced::widget::Text<'a> {
-    text(s.to_string())
-        .size(size)
-        .color(color)
-        .font(crate::theme::serif_font())
 }
 
 /// A round check button.
@@ -915,7 +889,7 @@ impl App {
                 m => m.name().to_uppercase(),
             }
         };
-        let pulse = if t.running && !locked {
+        let pulse = if t.running && !locked && !self.calm() {
             0.55 + 0.45 * (self.t() * 3.).sin().abs()
         } else {
             1.
@@ -1244,8 +1218,13 @@ impl App {
         }
         if !done && !t.steps.is_empty() {
             c = c.push(
-                container(meter(k, steps_done as f32 / t.steps.len() as f32, k.accent))
-                    .padding(pad(0., 0., 0., 28.)),
+                container(thin_bar(
+                    k,
+                    steps_done as f32 / t.steps.len() as f32,
+                    k.accent,
+                    4.,
+                ))
+                .padding(pad(0., 0., 0., 28.)),
             );
         }
         if t.section == Section::Now {
@@ -2678,10 +2657,7 @@ impl App {
                 .is_some_and(|(a, at)| a == what && at.elapsed().as_secs_f32() < 4.)
         };
         let mut head = row![column![
-            text("Trash")
-                .size(22)
-                .color(k.text)
-                .font(crate::theme::serif_font()),
+            section_title(k, "Trash"),
             label(
                 "Kept in the focus/.trash folder, where Obsidian keeps its own.",
                 11,
@@ -2985,7 +2961,7 @@ impl App {
                 container(
                     column![
                         icon(Icon::Graph, 28).color(k.tertiary),
-                        serif("Graph", 22., k.text),
+                        section_title(k, "Graph"),
                         label(
                             "Create notes and connect them with [[links]] to see your graph here.",
                             12,

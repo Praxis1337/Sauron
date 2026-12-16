@@ -173,6 +173,13 @@ impl Timer {
         }
     }
 
+    /// Puts `secs` more on the countdown (nothing in Flow, which counts up).
+    pub fn more(&mut self, secs: f64) {
+        if self.length().is_some() {
+            self.elapsed -= secs;
+        }
+    }
+
     /// Lets `secs` pass. Returns the seconds of work done (for the attached
     /// task) and any phase transitions (nothing in Flow mode).
     pub fn advance_events(&mut self, secs: f64) -> (f64, Vec<TimerEvent>) {
@@ -771,6 +778,29 @@ mod tests {
         // The rest of the set ends it.
         t.advance(3. * 30. * 60.);
         assert!(!t.running && t.finished && t.round == 1);
+    }
+
+    #[test]
+    fn more_time_goes_on_the_countdown_only() {
+        let mut t = Timer {
+            running: true,
+            ..Timer::default()
+        };
+        let full = t.shown();
+        t.advance(60.);
+        t.more(300.);
+        assert_eq!(t.shown(), full + 240);
+        assert_eq!(t.progress(), 0., "the ring starts over");
+        let (_, events) = t.advance_events(full as f64 + 239.);
+        assert!(events.is_empty(), "the extra time runs first");
+        let flow = Timer {
+            mode: Mode::Flow,
+            elapsed: 10.,
+            ..Timer::default()
+        };
+        let mut f = flow.clone();
+        f.more(300.);
+        assert_eq!(f.elapsed, flow.elapsed);
     }
 
     #[test]

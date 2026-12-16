@@ -17,7 +17,6 @@ impl App {
     /// the choice of browsers, the space check, the password, the work and
     /// the result.
     pub(super) fn browser_setup(&self, k: Colors, step: Guide) -> El<'_> {
-        let title = |s: &str| strong(s, 15, k.text);
         let para = |s: &str| label(s, 12, k.secondary);
         let current = match step {
             Guide::Vault | Guide::Browsers => 0,
@@ -66,7 +65,11 @@ impl App {
             container(crate::layers::clean_canvas(
                 iced::widget::canvas(story::Story {
                     scene,
-                    t: self.t(),
+                    // Reduce motion: one still picture, unless it means "busy".
+                    t: match scene.still() {
+                        Some(still) if self.calm() => still,
+                        _ => self.t(),
+                    },
                     k,
                 })
                 .width(Length::Fill)
@@ -102,7 +105,7 @@ impl App {
             .push(
                 row![
                     icon(Icon::ShieldLock, 22).color(k.accent),
-                    title("Protect browsers & folders")
+                    sheet_title(k, "Protect browsers & folders")
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),

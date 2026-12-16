@@ -1,107 +1,66 @@
 //! Iced owns preferences and time. The X11 worker receives only the latest small
 //! display model. Dropping the link wakes poll and releases its entire connection.
+//!
+//! Here: the link to the worker thread and the app's side of it. The rest:
+//! - `model`: what the app sends the island, and the worker's own state.
+//! - `tools`: Sauron's tools in the island (alerts, eye breaks, Share,
+//!   Focus, privacy).
+//! - `x11`: the worker: the island's windows and their event loop.
+//! - `island`: the island's shape and timing; `paint`: its drawing;
+//!   `behind`: the frosted glass behind its cards.
+//! - `notify`: notifications; `media`: what's playing; `picture`: images.
+//! - `gsettings`: running `gsettings`, with a time limit.
 mod behind;
+mod gsettings;
 mod island;
 mod media;
 mod model;
 mod notify;
 mod paint;
 mod picture;
+mod tools;
 mod x11;
 use super::{App, Msg};
+pub(super) use gsettings::{gsettings, Ran};
 use iced::{futures::channel::mpsc, Subscription, Task};
-pub use model::Change;
+pub use model::{Change, Tool};
 use model::{Frame, Sample};
 pub(super) use notify::restore_gnome_banners;
-use sauron::config::ThemeMode;
-use std::{
-    io::{Read, Write},
-    os::unix::net::UnixStream,
-    process::{Command, Stdio},
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use sauron::{cli::Tab, config::ThemeMode};
+use std::{io::Write, os::unix::net::UnixStream, sync::Arc, time::Instant};
 use tokio::sync::watch;
-
-/// How long a `gsettings` call may take before it's stopped: a stalled
-/// settings service must not hold up drawing or shutdown.
-const GSETTINGS_LIMIT: Duration = Duration::from_secs(2);
-
-/// What running a program gave.
-#[derive(Debug, PartialEq)]
-pub(super) enum Ran {
-    /// It succeeded and printed this.
-    Done(String),
-    /// It isn't installed.
-    Missing,
-    /// It ran and failed. For gsettings: no such schema or key.
-    Refused,
-    /// It couldn't start, or took too long and was stopped.
-    Stalled,
-}
-
-impl Ran {
-    pub(super) fn ok(self) -> Option<String> {
-        match self {
-            Ran::Done(out) => Some(out),
-            _ => None,
-        }
-    }
-}
-
-/// `gsettings` with `args`, for at most two seconds.
-pub(super) fn gsettings(args: &[&str]) -> Ran {
-    let mut cmd = sauron::tools::command("gsettings");
-    cmd.args(args);
-    run_within(cmd, GSETTINGS_LIMIT)
-}
-
-/// Run `cmd` for at most `limit`, then stop it. Only for short output: it's
-/// read once the program ends.
-fn run_within(mut cmd: Command, limit: Duration) -> Ran {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ran::Missing,
-        Err(_) => return Ran::Stalled,
-    };
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut out = String::new();
-                if let Some(mut pipe) = child.stdout.take() {
-                    let _ = pipe.read_to_string(&mut out);
-                }
-                return if status.success() {
-                    Ran::Done(out)
-                } else {
-                    Ran::Refused
-                };
-            }
-            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(3)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Ran::Stalled;
-            }
-        }
-    }
-}
 
 #[derive(Default)]
 pub(super) struct State {
+    /// Bumped each time the clock stops, so a stopped worker's late events
+    /// are ignored and the next one starts afresh.
     generation: u64,
+    /// Sauron is quitting: the clock doesn't start again.
     shutting_down: bool,
     /// The person turned the clock on in this run: if it can't start, a
     /// notice says why. At launch only Settings does.
     turned_on: bool,
+    /// The running worker, once it's ready.
     link: Option<Link>,
+    /// The week's time as Log time last had it, for the island to count on.
     sample: Option<Sample>,
+    /// When Settings' test of the idle reminder was asked for.
     test: Option<Instant>,
-    pub error: Option<String>,
+    /// Why the clock couldn't start, until it's turned off and on.
+    error: Option<String>,
+    /// The island is on screen, as it last said.
+    shown: bool,
+    /// The Monitor alert the island is asking about (others wait in
+    /// `pending`), and the note before an eye break with when the break
+    /// starts; each with its `Ask::id`.
+    pub(in crate::app) alert: Option<(u64, crate::app::Modal)>,
+    pub(in crate::app) note: Option<(u64, Instant)>,
+    /// Asks so far, for their ids.
+    asks: u64,
+    /// Who's using the camera and since when; since when the screen is
+    /// shared.
+    pub(in crate::app) camera: Option<(String, String)>,
+    pub(in crate::app) screen_since: Option<String>,
 }
 
 #[derive(Clone)]
@@ -114,6 +73,16 @@ pub struct Link {
 pub enum Event {
     Ready(Link),
     Change(Change),
+    /// A button on the island's Focus card.
+    Focus(model::FocusCmd),
+    /// A button on what the island asked (`Ask::id`), by its place.
+    Answer(u64, usize),
+    /// Review on the list's camera or screen line: Monitor, in Sauron's
+    /// window.
+    Review,
+    /// The island came on screen, or went (a full-screen app, the screen
+    /// locked): while it's away Sauron's own windows stand in for it.
+    Shown(bool),
     Test,
     Failed(String),
 }
@@ -189,24 +158,28 @@ impl App {
         let Some(link) = &self.desktop_clock.link else {
             return;
         };
-        let prefs = self.c.desktop_clock;
+        let mut prefs = self.c.desktop_clock;
+        // The island's motion follows Reduce motion; it isn't saved.
+        prefs.motion = !self.calm();
         let hidden =
             self.welcome.is_some() || self.eyes.popup_open || self.logtime.snap.currently_locked;
         let frame = Frame {
-            sample: if hidden {
-                None
-            } else {
-                self.desktop_clock.sample
-            },
+            sample: self.desktop_clock.sample.filter(|_| !hidden),
             prefs,
             light: self.appearance() == ThemeMode::Light,
             attendo: self.attendo.view.clone(),
             accent: self.c.accent,
-            test: if hidden {
-                None
+            focus: (!hidden && prefs.tools.focus)
+                .then(|| self.focus_for_island())
+                .flatten(),
+            ask: (!hidden).then(|| self.island_ask()).flatten(),
+            live: (!hidden).then(|| self.island_live()).flatten(),
+            privacy: if hidden || !prefs.tools.privacy {
+                model::Privacy::default()
             } else {
-                self.desktop_clock.test
+                self.island_privacy()
             },
+            test: self.desktop_clock.test.filter(|_| !hidden),
         };
         if link.frames.send_if_modified(|last| {
             if *last == frame {
@@ -219,6 +192,7 @@ impl App {
             let _ = (&*link.wake).write(&[1]);
         }
     }
+
     pub(super) fn shutdown_clock(&mut self) {
         self.desktop_clock.shutting_down = true;
         self.stop_clock();
@@ -229,6 +203,7 @@ impl App {
         // touch them.
         notify::restore_gnome_banners();
         self.desktop_clock.link = None;
+        self.desktop_clock.shown = false;
         self.desktop_clock.generation = self.desktop_clock.generation.wrapping_add(1);
         self.desktop_clock.test = None;
     }
@@ -241,7 +216,7 @@ impl App {
                 // Once per time it's turned on, and never at launch (a
                 // Wayland session would say so every time).
                 if std::mem::take(&mut self.desktop_clock.turned_on) {
-                    self.notice = "Desktop clock unavailable. See Settings → Log time.".into();
+                    self.notice = "The island is unavailable. See Settings → Island.".into();
                 }
             }
             Event::Change(change) => {
@@ -258,8 +233,13 @@ impl App {
                 self.save();
             }
             Event::Test => self.desktop_clock.test = Some(Instant::now()),
+            Event::Focus(cmd) => return self.island_focus(cmd),
+            Event::Answer(id, button) => return self.island_answer(id, button),
+            Event::Review => return self.bring_up(Tab::Monitor),
+            Event::Shown(shown) => self.desktop_clock.shown = shown,
         }
-        Task::none()
+        // Gone, or a tool's switch turned off: its own window again.
+        self.settle_island()
     }
     pub(super) fn clock_worker_event(&mut self, generation: u64, event: Event) -> Task<Msg> {
         if self.desktop_clock.generation == generation && self.c.desktop_clock.enabled {
@@ -286,7 +266,7 @@ impl App {
         if self.c.desktop_clock.enabled && !self.clock_ready() {
             return "Waiting for an unlocked Log time session.".into();
         }
-        "Keep Log time visible while Sauron runs in the background on X11.".into()
+        "Log time, what's playing and your notifications, in the top bar.".into()
     }
 }
 
@@ -298,40 +278,41 @@ mod tests {
         config::{AppPaths, Config},
         logtime::{watcher::ShutdownHandle, Snapshot},
     };
+    use std::time::Duration;
 
-    #[test]
-    fn programs_run_for_a_limited_time() {
-        let sh = |script: &str| {
-            let mut c = sauron::tools::command("sh");
-            c.args(["-c", script]);
-            c
-        };
-        let limit = Duration::from_secs(2);
-        assert_eq!(run_within(sh("echo on"), limit), Ran::Done("on\n".into()));
-        assert_eq!(run_within(sh("exit 1"), limit), Ran::Refused);
-        let start = Instant::now();
-        assert_eq!(
-            run_within(sh("sleep 10"), Duration::from_millis(100)),
-            Ran::Stalled
-        );
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "stopped, not waited"
-        );
-        let missing = sauron::tools::command("sauron-no-such-program");
-        assert_eq!(run_within(missing, limit), Ran::Missing);
-    }
-
-    #[test]
-    fn a_clock_that_can_t_start_says_so_only_when_just_turned_on() {
-        let home = std::env::temp_dir().join(format!("sauron-clock-notice-{}", std::process::id()));
+    /// A fresh app, its home under `name`, its config changed by `set`
+    /// before launch.
+    fn test_app(name: &str, set: impl FnOnce(&mut Config)) -> (App, std::path::PathBuf) {
+        let home = std::env::temp_dir().join(format!("sauron-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let mut config = Config {
             logtime_setup_seen: true,
             ..Default::default()
         };
-        config.desktop_clock.enabled = true;
-        let (mut app, _) = App::new((AppPaths::from_home(home.clone()), config, Tab::Home));
+        set(&mut config);
+        let (app, _) = App::new((AppPaths::from_home(home.clone()), config, Tab::Home));
+        (app, home)
+    }
+
+    /// Turn the island on and link a worker that's ready: what it's sent.
+    fn link(app: &mut App) -> watch::Receiver<Frame> {
+        let _ = app.update(Msg::Clock(Change::Enable(true)));
+        let generation = app.desktop_clock.generation;
+        let (frames, rx) = watch::channel(Frame::default());
+        let (_reader, writer) = UnixStream::pair().unwrap();
+        let _ = app.update(Msg::ClockEvent(
+            generation,
+            Event::Ready(Link {
+                frames,
+                wake: Arc::new(writer),
+            }),
+        ));
+        rx
+    }
+
+    #[test]
+    fn a_clock_that_can_t_start_says_so_only_when_just_turned_on() {
+        let (mut app, home) = test_app("clock-notice", |c| c.desktop_clock.enabled = true);
         app.notice.clear();
         let fail = |app: &mut App| {
             let generation = app.desktop_clock.generation;
@@ -354,26 +335,145 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
+    /// An app with the island on and on screen, and what it's sent.
+    fn island_app(name: &str) -> (App, watch::Receiver<Frame>, std::path::PathBuf) {
+        let (mut app, home) = test_app(name, |_| {});
+        app.welcome = None;
+        app.modal = None;
+        let rx = link(&mut app);
+        let generation = app.desktop_clock.generation;
+        let _ = app.update(Msg::ClockEvent(generation, Event::Shown(true)));
+        (app, rx, home)
+    }
+
+    fn answer(app: &mut App, id: u64, button: usize) {
+        let generation = app.desktop_clock.generation;
+        let _ = app.update(Msg::ClockEvent(generation, Event::Answer(id, button)));
+    }
+
+    #[test]
+    fn monitor_alerts_ask_in_the_island_one_at_a_time_and_fall_back_to_their_window() {
+        use crate::app::Modal;
+        let (mut app, rx, home) = island_app("island-alerts");
+        let _ = app.update(Msg::Simulate);
+        let ask = rx.borrow().ask.clone().expect("the island asks");
+        assert_eq!(ask.kind, model::AskKind::Alert);
+        assert_eq!(ask.buttons, ["OK", "Show activity"]);
+        assert!(matches!(rx.borrow().live, Some(model::Live::Alert(_))));
+        assert!(app.alert.is_none(), "no alert window");
+        // A second one waits its turn behind it.
+        let _ = app.raise(Modal::Session("ssh from 10.0.0.9".into()));
+        app.sync_clock();
+        let ask = rx.borrow().ask.clone().unwrap();
+        assert_eq!(ask.meta, "1 of 2");
+        assert_eq!(ask.buttons.last().map(String::as_str), Some("Dismiss all"));
+        // OK: the next one.
+        answer(&mut app, ask.id, 0);
+        let next = rx.borrow().ask.clone().unwrap();
+        assert_ne!(next.id, ask.id);
+        assert_eq!(next.title, "Someone signed in remotely");
+        assert!(next.meta.is_empty());
+        // An answer to one that's gone does nothing.
+        answer(&mut app, ask.id, 0);
+        assert_eq!(rx.borrow().ask.as_ref().map(|a| a.id), Some(next.id));
+        answer(&mut app, next.id, 0);
+        assert!(rx.borrow().ask.is_none() && rx.borrow().live.is_none());
+        assert_eq!(app.unseen, 0);
+
+        // Off screen (a full-screen app), the alert waiting goes to its own
+        // window, and new ones do too.
+        let _ = app.update(Msg::Simulate);
+        assert!(rx.borrow().ask.is_some());
+        let generation = app.desktop_clock.generation;
+        let _ = app.update(Msg::ClockEvent(generation, Event::Shown(false)));
+        assert!(rx.borrow().ask.is_none());
+        assert!(app.alert.is_some(), "its window");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_island_s_switch_for_alerts_leaves_them_to_their_window() {
+        let (mut app, rx, home) = island_app("island-alerts-off");
+        let _ = app.update(Msg::Simulate);
+        assert!(rx.borrow().ask.is_some());
+        let _ = app.update(Msg::Clock(Change::Tool(Tool::Alerts, false)));
+        assert!(rx.borrow().ask.is_none());
+        assert!(app.alert.is_some(), "it moved to its window");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_note_before_an_eye_break_asks_in_the_island() {
+        let (mut app, rx, home) = island_app("island-eyes");
+        app.c.eye_comfort.reminder_enabled = true;
+        app.logtime.snap.currently_locked = false;
+        let soon = || Instant::now() - Duration::from_secs(35);
+        app.eyes.timer.postpone_mins(1, soon());
+        let _ = app.tick_eye_break();
+        let _ = app.update(Msg::Background);
+        assert!(!app.eyes.popup_open, "no note window");
+        let ask = rx.borrow().ask.clone().expect("the island asks");
+        assert_eq!(ask.kind, model::AskKind::Break);
+        assert_eq!(ask.buttons, ["Start now", "Snooze 10 min"]);
+        assert!(matches!(rx.borrow().live, Some(model::Live::Break(_))));
+        // Snooze.
+        answer(&mut app, ask.id, 1);
+        assert!(rx.borrow().ask.is_none());
+        assert!(!app.eyes.timer.break_active);
+        assert_eq!(app.eyes.timer.remaining_secs(), 600);
+        // Unanswered, the break starts once its time is up.
+        app.eyes.timer.postpone_mins(1, soon());
+        let _ = app.tick_eye_break();
+        assert!(app.desktop_clock.note.is_some());
+        app.desktop_clock.note = app
+            .desktop_clock
+            .note
+            .map(|(id, _)| (id, Instant::now() - Duration::from_secs(1)));
+        let _ = app.tick_eye_break();
+        assert!(app.desktop_clock.note.is_none());
+        assert!(app.eyes.popup_open, "the break's window");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn share_offers_ask_in_the_island() {
+        use sauron::share::ShareEvent;
+        let (mut app, rx, home) = island_app("island-share");
+        let _ = app.update(Msg::ShareToggleReceive(true));
+        let _ = app.update(Msg::ShareEvent(ShareEvent::IncomingOffer {
+            id: 4,
+            peer_host: "e1r3p2".into(),
+            peer_ip: std::net::IpAddr::from([10, 11, 1, 2]),
+            name: "report.pdf".into(),
+            is_dir: false,
+            is_text: false,
+            file_count: 1,
+            total_bytes: 2_400_000,
+            paired: false,
+        }));
+        let ask = rx.borrow().ask.clone().expect("the island asks");
+        assert_eq!(ask.kind, model::AskKind::Share);
+        assert_eq!(ask.title, "e1r3p2 wants to send you a file");
+        assert!(ask.body.starts_with("report.pdf"));
+        assert_eq!(ask.buttons, ["Accept", "Decline"]);
+        // Its progress once it comes.
+        let _ = app.update(Msg::ShareEvent(ShareEvent::TransferState {
+            id: 4,
+            state: sauron::share::TransferState::Active {
+                done_bytes: 1_200_000,
+                bytes_per_sec: 1,
+            },
+        }));
+        assert!(rx.borrow().ask.is_none());
+        assert_eq!(rx.borrow().live, Some(model::Live::Transfer(50)));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn live_link_tracks_lock_background_day_selection_and_disable() {
-        let home = std::env::temp_dir().join(format!("sauron-clock-test-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        let config = Config {
-            logtime_setup_seen: true,
-            ..Default::default()
-        };
-        let (mut app, _) = App::new((AppPaths::from_home(home.clone()), config, Tab::Home));
-        let _ = app.update(Msg::Clock(Change::Enable(true)));
+        let (mut app, home) = test_app("clock-test", |_| {});
+        let rx = link(&mut app);
         let generation = app.desktop_clock.generation;
-        let (frames, rx) = watch::channel(Frame::default());
-        let (_reader, writer) = UnixStream::pair().unwrap();
-        let _ = app.update(Msg::ClockEvent(
-            generation,
-            Event::Ready(Link {
-                frames,
-                wake: Arc::new(writer),
-            }),
-        ));
         let _ = app.update(Msg::SetTheme(ThemeMode::Light));
         assert!(rx.borrow().light);
         let _ = app.update(Msg::SetTheme(ThemeMode::Dark));
@@ -412,6 +512,27 @@ mod tests {
         let _ = app.update(Msg::Clock(Change::Enable(true)));
         let _ = app.update(Msg::ClockEvent(generation, Event::Change(Change::Goal(30))));
         assert_eq!(app.c.desktop_clock.weekly_goal_mins, 1800);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn reduce_motion_reaches_the_island_and_is_saved_as_chosen() {
+        let (mut app, rx, home) = island_app("island-calm");
+        assert_eq!(app.c.reduce_motion, None);
+        assert!(rx.borrow().prefs.motion, "GNOME isn't read in tests");
+        let _ = app.update(Msg::Toggle(crate::app::types::Switch::ReduceMotion, true));
+        assert_eq!(app.c.reduce_motion, Some(true));
+        assert!(!rx.borrow().prefs.motion);
+        let saved = Config::load(&app.p).unwrap();
+        assert_eq!(saved.reduce_motion, Some(true));
+        assert!(
+            saved.desktop_clock.motion,
+            "the island's own switch isn't saved"
+        );
+        // Turned back off, it stays the person's choice.
+        let _ = app.update(Msg::Toggle(crate::app::types::Switch::ReduceMotion, false));
+        assert_eq!(app.c.reduce_motion, Some(false));
+        assert!(rx.borrow().prefs.motion);
         std::fs::remove_dir_all(home).unwrap();
     }
 }
