@@ -16,7 +16,7 @@ use crate::{
 };
 use iced::{
     alignment, mouse,
-    widget::{button, column, container, mouse_area, pin, row, text, Row, Space, Stack},
+    widget::{button, column, container, mouse_area, pin, row, Row, Space, Stack},
     Alignment, Color, Length, Rectangle, Shadow, Theme,
 };
 use sauron::home_layout::{Placed, Shape, Widget};
@@ -88,8 +88,6 @@ pub(in crate::app::view) fn tile_style(
         }
     }
 }
-
-pub(in crate::app::view) use super::super::widgets::caps;
 
 impl App {
     /// Home: a greeting, Customize, and the widgets.
@@ -192,7 +190,12 @@ impl App {
                 .saved_at
                 .is_some_and(|at| at.elapsed().as_secs_f32() < 2.5)
             {
-                let a = 1. - since_secs(self.home.saved_at, 2., 0.5);
+                // Reduce motion: shown whole, then gone, with no fade.
+                let a = if self.calm() {
+                    1.
+                } else {
+                    1. - since_secs(self.home.saved_at, 2., 0.5)
+                };
                 controls = controls.push(label("Layout saved", 12, alpha(k.success, a)));
             }
             controls = controls.push(btn(
@@ -219,10 +222,7 @@ impl App {
         let head = row![
             column![
                 container(
-                    text(greeting)
-                        .size(if short { 34 } else { 40 })
-                        .color(k.text)
-                        .font(crate::theme::serif_font())
+                    serif(greeting, if short { 34. } else { 40. }, k.text)
                         .wrapping(iced::widget::text::Wrapping::None)
                 )
                 .width(Length::Fill)
@@ -259,7 +259,7 @@ impl App {
         if shown.items.is_empty() && !editing {
             return container(
                 column![
-                    strong("Home is empty", 15, k.text),
+                    section_title(k, "Home is empty"),
                     label("Press Customize to add widgets back.", 13, k.secondary),
                 ]
                 .spacing(6)
@@ -589,7 +589,7 @@ impl App {
 }
 
 /// The icon a widget goes by.
-fn widget_icon(w: Widget) -> Icon {
+pub(super) fn widget_icon(w: Widget) -> Icon {
     match w {
         Widget::LogTime => Icon::Clock,
         Widget::Session => Icon::Shield,
@@ -623,6 +623,9 @@ fn hide_button<'a>(k: Colors, w: Widget) -> El<'a> {
 
 /// 0 → 1 over `span` seconds, starting `delay` seconds after `at`.
 fn since_secs(at: Option<std::time::Instant>, delay: f32, span: f32) -> f32 {
+    if crate::app::view::calm() {
+        return 1.;
+    }
     match at {
         Some(at) => ((at.elapsed().as_secs_f32() - delay) / span).clamp(0., 1.),
         None => 1.,

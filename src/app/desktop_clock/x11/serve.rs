@@ -1,0 +1,1316 @@
+//! The island's event loop: one pass reads the X events, checks the tick
+//! and the idle time, follows the pointer over an open card, catches up with
+//! what's playing, the asks and the notifications, draws what changed, and
+//! waits for the next.
+use super::{
+    apps::{app_window, open_notice, server_time},
+    desktop::{glass, Desktop, GnomeClock},
+    list::{
+        laid_list, list_of, note_at, ListMoves, Press, CASCADE, SWIPE_AWAY, SWIPE_START, WHEEL,
+    },
+    paint,
+    pointer::{over_any, Drag, Hold, Rect},
+    surface::{draw_edge, Rounded, Surface, EDGE},
+    Output, Result, Served,
+};
+use crate::app::desktop_clock::{
+    behind::Behind,
+    island::{Island, Mode, Shape, GROWN_H, GROWN_W, REMINDER},
+    media::{self, Media, Playing},
+    model::{reminder, Ask, Change, Clock, FocusCmd, Frame, FLOAT_H, PILL_W, TEST_ALERT},
+    notify::{self, GnomeBanners, Heard, Notice, Notices, Tray},
+};
+use std::{
+    io::{ErrorKind, Read},
+    os::unix::net::UnixStream,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::sync::watch;
+use x11rb::{
+    connection::Connection,
+    protocol::{xproto::*, Event},
+};
+
+/// How long a new track takes to slide in.
+const SWAP: Duration = Duration::from_millis(450);
+/// How far the idle reminder's card sits above the screen's bottom (its top).
+const REMINDER_LIFT: i32 = 155;
+
+/// Show the island on `d` and run its event loop, until the app stops it
+/// or the windows must be set up again.
+pub(super) fn serve(
+    d: Desktop,
+    wake: &mut UnixStream,
+    updates: &mut watch::Receiver<Frame>,
+    fonts: &mut paint::Fonts,
+    media: &Media,
+    (notices, tray, banners): (&Notices, &mut Tray, &mut GnomeBanners),
+    send: &mut impl FnMut(Output) -> bool,
+) -> Result<Served> {
+    let mut pill = Surface::new(&d, "Sauron desktop clock", PILL_W, FLOAT_H, true)?;
+    // The grown island's window, for every card, banner, ask and alert:
+    // drawn over the capsule, as the same shape.
+    let (grown_w, grown_h) = (GROWN_W, GROWN_H);
+    // The card a click opened, until a click away (or the pointer leaving)
+    // folds it back.
+    let mut open_card: Option<Mode> = None;
+    // What's playing, and the last thing that played (for its bars
+    // tucking away).
+    let mut media_version = 0;
+    let mut last_playing: Option<Arc<Playing>> = None;
+    // Every player, for the media page's chips; the track shown, and a new
+    // one sliding in (since when, from which side), the side the next one
+    // comes from (the button pressed).
+    let mut players = media.players();
+    let mut last_track: Option<(String, String)> = None;
+    let mut swap: Option<(Instant, f32)> = None;
+    let mut swap_dir = 1.;
+    // The capsule's zones, where they take clicks, and the one under the
+    // pointer.
+    let mut zones: Option<paint::Zones> = None;
+    let mut zone_hover: Option<paint::Zone> = None;
+    // What the pointer is over on the cards: a tab, the list, the media
+    // page, the Focus card's buttons.
+    let mut tab_hover: Option<Mode> = None;
+    let mut note_hover: Option<paint::NoteHit> = None;
+    let mut media_hover: Option<paint::MediaHit> = None;
+    let mut focus_hover: Option<paint::FocusHit> = None;
+    // What the island asks: the last one shown (it fades out after it's
+    // answered), the one just answered (so a second click can't answer it
+    // again while the app catches up), and its button under the pointer.
+    let mut last_ask: Option<Ask> = None;
+    let mut answered: Option<u64> = None;
+    let mut ask_hover: Option<usize> = None;
+    // Whether the app was last told the island is on screen.
+    let mut shown_told: Option<bool> = None;
+    // What the Now zone last said, to redraw when it changes.
+    let mut last_now: Option<String> = None;
+    // What the pointer is over on an opened banner; the banner last shown
+    // (it fades out after it's gone), the one opened under the pointer, and
+    // whether the pointer was over it.
+    let mut banner_hover: Option<paint::BannerHit> = None;
+    let mut last_banner: Option<Arc<Notice>> = None;
+    let mut expanded: Option<Arc<Notice>> = None;
+    let mut over_banner = false;
+    // The opened banner's app's window, looked up once per banner.
+    let mut app_win: Option<(Arc<Notice>, Option<Window>)> = None;
+    // The list card's moving parts; how far it's scrolled, where it's
+    // gliding to, and when that was last moved.
+    let mut moves = ListMoves {
+        dnd: (tray.dnd, None),
+        ..Default::default()
+    };
+    let mut scroll = 0f32;
+    let mut scroll_to = 0f32;
+    let mut last_pass = Instant::now();
+    // Whether the cards have the Media tab (something is shown playing).
+    let mut tabs_media = false;
+    let mut tray_version = tray.version;
+    // Do not disturb, as Settings last had it and as the island last told
+    // the app: the two switches are one. At first GNOME's own setting says
+    // which it is, and Settings follows.
+    let mut dnd_pref: Option<bool> = None;
+    let mut dnd_told: Option<bool> = None;
+    // The calendar card: the month shown and the day picked.
+    let mut cal = paint::Calendar::today(chrono::Local::now().date_naive());
+    let mut capsule_shape = Shape::default();
+    let mut next_flow = Instant::now();
+    // Where the grown island is on screen now, and where it's going (the
+    // same once it settles); whether the pointer holds an open card or a
+    // banner.
+    let mut grown_rect: Rect = (0, 0, 0, 0);
+    let mut grown_goal: Rect = (0, 0, 0, 0);
+    let mut card_hold = Hold::default();
+    let mut banner_hold = Hold::default();
+    let mut down_outside_card = false;
+    let mut grown = Surface::new(&d, "Sauron Log time island", grown_w, grown_h, true)?;
+    let mut island = Island::new(Instant::now());
+    let mut grown_frost: Option<tiny_skia::Pixmap> = None;
+    // What's behind the cards, rebuilt from the windows so their glass
+    // follows it while they're open.
+    let mut behind = Behind::new(&d.c, (d.x, d.y, d.w, d.h));
+    // Something behind an open card changed; when its glass was last read
+    // regardless (a window may have moved over it).
+    let mut glass_dirty = false;
+    let mut next_glass = Instant::now();
+    let mut grown_input: Option<Vec<Rounded>> = None;
+    // Where the capsule is on screen.
+    let mut capsule_rect = (0, 0, 0, 0);
+    // The desktop's clock, as GNOME shows it, looked up now and then.
+    let mut gnome_clock = GnomeClock::read();
+    let mut next_clock_look = Instant::now() + Duration::from_secs(60);
+    let mut last_clock: Option<String> = None;
+    let mut grown_shape = Shape::default();
+    let mut input_at: Option<Vec<Rounded>> = None;
+    let mut next_wave = Instant::now();
+    let mut reminder_card =
+        Surface::new(&d, "Sauron idle reminder", REMINDER.0, REMINDER.1, false)?;
+    let mut edges = Vec::new();
+    for i in 0..4 {
+        let (w, h) = if i % 2 == 0 {
+            (d.w, EDGE)
+        } else {
+            (EDGE, d.h - 2 * EDGE)
+        };
+        edges.push(Surface::new(&d, "Sauron warning edge", w, h, false)?)
+    }
+    let mut clock = Clock::new();
+    clock.can_dock = d.gap().is_some();
+    let mut pos = d.position(clock.frame.prefs.position);
+    let mut drag: Option<Drag> = None;
+    let mut dirty = true;
+    let mut was_animating = false;
+    let mut next_tick = Instant::now();
+    // When the docked pill's hit area on the top bar is next looked at.
+    let mut next_dock_look = Instant::now();
+    let mut fullscreen = false;
+    let mut last_value = None;
+    let mut next_idle = Instant::now();
+    let mut test_seen = None;
+    let mut test_until = None;
+    let mut idle_left = None;
+    let mut queued_event = None;
+    loop {
+        match wake.read(&mut [0; 256]) {
+            Ok(0) => return Ok(Served::Stopped),
+            Err(err)
+                if err.kind() != ErrorKind::WouldBlock && err.kind() != ErrorKind::Interrupted =>
+            {
+                return Err(err.into())
+            }
+            _ => {}
+        }
+        if updates.has_changed().unwrap_or(false) {
+            let frame = updates.borrow_and_update().clone();
+            if frame.sample.is_none() {
+                drag = None;
+            }
+            if frame.prefs.position != clock.frame.prefs.position
+                || frame.prefs.docked != clock.frame.prefs.docked
+            {
+                pos = d.position(frame.prefs.position);
+                drag = None;
+            }
+            if frame.test != test_seen {
+                test_seen = frame.test;
+                test_until = frame.test.map(|at| at + TEST_ALERT);
+            }
+            clock.frame = frame;
+            next_idle = Instant::now();
+            next_tick = Instant::now();
+            dirty = true;
+        }
+        if updates.has_changed().is_err() {
+            return Ok(Served::Stopped);
+        }
+        while let Some(event) = match queued_event.take() {
+            Some(event) => Some(event),
+            None => d.c.poll_for_event()?,
+        } {
+            let now = Instant::now();
+            if clock.frame.sample.is_none()
+                && matches!(
+                    event,
+                    Event::ButtonPress(_)
+                        | Event::ButtonRelease(_)
+                        | Event::MotionNotify(_)
+                        | Event::KeyPress(_)
+                )
+            {
+                continue;
+            }
+            match event {
+                // A window that went away under us (the shell rebuilt its
+                // overlay, a monitor changed): set the clock up again
+                // instead of giving up on it.
+                Event::Error(e)
+                    if matches!(
+                        e.error_kind,
+                        x11rb::protocol::ErrorKind::Window
+                            | x11rb::protocol::ErrorKind::Match
+                            | x11rb::protocol::ErrorKind::Drawable
+                    ) =>
+                {
+                    return Ok(Served::Rebuild)
+                }
+                Event::Error(e) => return Err(format!("X11: {e:?}").into()),
+                Event::RandrScreenChangeNotify(e) if (e.width, e.height) != d.screen_size => {
+                    return Ok(Served::Rebuild)
+                }
+                Event::RandrNotify(_) => return Ok(Served::Rebuild),
+                Event::DamageNotify(_) => glass_dirty = true,
+                Event::PropertyNotify(e) if e.atom == d.area => return Ok(Served::Rebuild),
+                Event::PropertyNotify(e) if e.atom == d.active => next_tick = now,
+                Event::Expose(e) => {
+                    for s in [&pill, &grown, &reminder_card].into_iter().chain(&edges) {
+                        if e.window == s.id && s.visible && e.count == 0 {
+                            s.present(&d)?
+                        }
+                    }
+                }
+                Event::ButtonPress(e) => {
+                    test_until = None;
+                    if pill.owns(e.event) {
+                        if e.detail == 1 {
+                            drag = Some(Drag {
+                                start: (e.root_x as i32, e.root_y as i32),
+                                from: pill.at,
+                                moved: false,
+                            })
+                        }
+                    } else if grown.owns(e.event) {
+                        // The grown island is the island. On a card a click
+                        // works its tabs and buttons; on a banner, or a
+                        // notification in the list, it brings up the app it
+                        // came from (the list, when its window can't be
+                        // found).
+                        // Where on the island, from the screen: over the bar
+                        // the click comes through its hit area there.
+                        let (ex, ey) =
+                            grown.local((i32::from(e.root_x) - d.x, i32::from(e.root_y) - d.y));
+                        // On a card, how far down its page.
+                        let focusing = clock.frame.focus.is_some();
+                        let py = ey - paint::page_top(island.mode, tabs_media, focusing);
+                        let tab = (e.detail == 1 && island.mode.is_card())
+                            .then(|| {
+                                paint::tab_hit(
+                                    capsule_shape,
+                                    island.mode,
+                                    tabs_media,
+                                    focusing,
+                                    ex,
+                                    py,
+                                )
+                            })
+                            .flatten();
+                        let motion = clock.frame.prefs.motion;
+                        if let Some(t) = tab {
+                            open_card = Some(t);
+                        } else if island.mode == Mode::Card
+                            && matches!(e.detail, 4 | 5)
+                            && paint::on_list(capsule_shape, clock.frame.prefs.notifications, ex)
+                        {
+                            // The wheel scrolls the notifications.
+                            scroll_to += if e.detail == 4 { -WHEEL } else { WHEEL };
+                        } else if e.detail == 1 && island.mode == Mode::Notice {
+                            // As a click on GNOME's own banner: it opens
+                            // what it's about; with nothing to open, it's
+                            // just read.
+                            match last_banner.clone() {
+                                Some(n) => {
+                                    open_notice(&d, &n, e.time)?;
+                                    tray.read(&n, now);
+                                }
+                                None => open_card = Some(Mode::Card),
+                            }
+                        } else if e.detail == 1 && island.mode == Mode::NoticeFull {
+                            if let Some(n) = last_banner.clone() {
+                                let window = app_win
+                                    .as_ref()
+                                    .filter(|(b, _)| Arc::ptr_eq(b, &n))
+                                    .and_then(|(_, w)| *w);
+                                use paint::BannerHit;
+                                match paint::banner_hit(
+                                    fonts,
+                                    capsule_shape,
+                                    &n,
+                                    window.is_some(),
+                                    ex,
+                                    ey,
+                                ) {
+                                    Some(BannerHit::Read) => tray.read(&n, now),
+                                    // Open, or the banner itself: what it's
+                                    // about, as GNOME's would.
+                                    Some(BannerHit::Open | BannerHit::Banner) => {
+                                        open_notice(&d, &n, e.time)?;
+                                        tray.read(&n, now);
+                                    }
+                                    None => {}
+                                }
+                            }
+                        } else if e.detail == 1
+                            && island.mode == Mode::Card
+                            && paint::on_list(capsule_shape, clock.frame.prefs.notifications, ex)
+                        {
+                            let (groups, laid) = laid_list(
+                                fonts,
+                                tray,
+                                &moves,
+                                note_hover,
+                                scroll,
+                                &clock.frame.privacy,
+                                now,
+                            );
+                            let any = !tray.list.is_empty();
+                            use paint::NoteHit;
+                            let hit = paint::notes_hit(
+                                &laid,
+                                capsule_shape,
+                                any,
+                                scroll,
+                                ex,
+                                py + paint::LIST_SHIFT,
+                            );
+                            let key = |ij| note_at(tray, &groups, ij).map(|n| n.key());
+                            match hit {
+                                Some(NoteHit::Clear) if motion => {
+                                    // They all go, one after another.
+                                    for (i, g) in groups.iter().enumerate() {
+                                        moves.leave(&g.app, now + CASCADE * i as u32);
+                                    }
+                                }
+                                Some(NoteHit::Clear) => tray.clear(),
+                                Some(NoteHit::Dnd) => tray.toggle_dnd(),
+                                Some(NoteHit::Review) => {
+                                    send(Output::Review);
+                                    open_card = None;
+                                }
+                                Some(NoteHit::ClearApp(i)) => {
+                                    if let Some(g) = groups.get(i) {
+                                        if !motion {
+                                            tray.dismiss_app(&g.app);
+                                        } else {
+                                            moves.leave(&g.app, now);
+                                        }
+                                    }
+                                }
+                                Some(NoteHit::More(i)) => {
+                                    if let Some(g) = groups.get(i) {
+                                        let opening = !tray.is_open(&g.app);
+                                        tray.toggle_group(&g.app);
+                                        moves.unfolding.retain(|(a, ..)| *a != g.app);
+                                        if motion {
+                                            moves.unfolding.push((g.app.clone(), opening, now));
+                                        }
+                                    }
+                                }
+                                Some(NoteHit::Expand(i, j)) => {
+                                    if let Some(k) = key((i, j)) {
+                                        tray.toggle_full(k);
+                                    }
+                                }
+                                Some(NoteHit::Dismiss(i, j)) => {
+                                    if let Some(k) = key((i, j)) {
+                                        moves.go(tray, k, now, motion);
+                                    }
+                                }
+                                // The app's own button: the app does it,
+                                // and the notification goes.
+                                Some(NoteHit::Button(i, j, b)) => {
+                                    if let Some(n) = note_at(tray, &groups, (i, j)) {
+                                        notify::activate(
+                                            &n,
+                                            Some(b),
+                                            server_time().unwrap_or(e.time),
+                                        );
+                                        moves.go(tray, n.key(), now, motion);
+                                    }
+                                }
+                                // A click opens it, once the button's up; a
+                                // drag to the right swipes it away.
+                                Some(NoteHit::Open(i, j)) => {
+                                    if let Some(k) = key((i, j)) {
+                                        moves.snap = None;
+                                        moves.press = Some(Press {
+                                            key: k,
+                                            x: e.root_x,
+                                            time: e.time,
+                                            dx: 0.,
+                                            moved: false,
+                                        });
+                                    }
+                                }
+                                Some(NoteHit::Below) => {
+                                    scroll_to = scroll + (laid.view - 60.).max(WHEEL);
+                                }
+                                None => {}
+                            }
+                        } else if e.detail == 1 && island.mode == Mode::Media {
+                            let hit = paint::media_hit(fonts, capsule_shape, &players, ex, py);
+                            use media::Command;
+                            use paint::MediaHit;
+                            let command = match (hit, &last_playing) {
+                                (Some(MediaHit::Toggle), _) => Some(Command::Toggle),
+                                (Some(MediaHit::Previous), Some(p)) if p.can_prev => {
+                                    swap_dir = -1.;
+                                    Some(Command::Previous)
+                                }
+                                (Some(MediaHit::Next), Some(p)) if p.can_next => {
+                                    swap_dir = 1.;
+                                    Some(Command::Next)
+                                }
+                                (Some(MediaHit::Seek(f)), Some(p)) if p.can_seek => {
+                                    p.length.map(|l| Command::Seek(l.mul_f32(f)))
+                                }
+                                (Some(MediaHit::Player(i)), _) => {
+                                    players.get(i).map(|p| Command::Pick(p.name.clone()))
+                                }
+                                (Some(MediaHit::Volume(v)), Some(p)) if p.volume.is_some() => {
+                                    Some(Command::Volume(f64::from(v)))
+                                }
+                                _ => None,
+                            };
+                            if let Some(c) = command {
+                                media.send(c)
+                            }
+                        } else if e.detail == 1 && island.mode == Mode::Focus {
+                            // The Focus card's buttons go to the app's timer.
+                            let cmd =
+                                clock.frame.focus.as_ref().and_then(|f| {
+                                    paint::focus_hit(fonts, capsule_shape, f, ex, py)
+                                });
+                            if let Some(hit) = cmd {
+                                send(Output::Focus(match hit {
+                                    paint::FocusHit::Toggle => FocusCmd::Toggle,
+                                    paint::FocusHit::More => FocusCmd::More,
+                                    paint::FocusHit::Stop => FocusCmd::Stop,
+                                }));
+                            }
+                        } else if e.detail == 1 && island.mode == Mode::Card {
+                            // The calendar: its arrows turn the month, a day
+                            // up to today is picked.
+                            let today = chrono::Local::now().date_naive();
+                            let start = clock.frame.week_start();
+                            let list = clock.frame.prefs.notifications;
+                            match paint::cal_hit(capsule_shape, cal, start, list, ex, py) {
+                                Some(paint::CalHit::Previous) => cal = cal.turn(-1, today),
+                                Some(paint::CalHit::Next) => cal = cal.turn(1, today),
+                                Some(paint::CalHit::Day(day)) if day <= today => cal.pick = day,
+                                _ => {}
+                            }
+                        } else if e.detail == 1 && island.mode == Mode::Ask {
+                            // A button on what the island asks: the app
+                            // answers it.
+                            let ask = clock.frame.ask.as_ref().filter(|a| Some(a.id) != answered);
+                            if let Some(a) = ask {
+                                if let Some(i) = paint::ask_hit(fonts, capsule_shape, a, ex, ey) {
+                                    answered = Some(a.id);
+                                    send(Output::Answer(a.id, i));
+                                }
+                            }
+                        } else if e.detail == 1 {
+                            open_card = Some(Mode::Card);
+                        }
+                    }
+                    dirty = true;
+                }
+                Event::MotionNotify(e) => {
+                    if let Some(g) = &mut drag {
+                        g.update(e.root_x, e.root_y, &clock, &mut pos);
+                        dirty = true;
+                    }
+                    // The capsule's zone under the pointer lights up.
+                    let on_pill = pill.owns(e.event);
+                    let hover = zones
+                        .filter(|_| on_pill && drag.as_ref().is_none_or(|g| !g.moved))
+                        .and_then(|z| z.at(i32::from(e.event_x)));
+                    if hover != zone_hover {
+                        zone_hover = hover;
+                        dirty = true;
+                    }
+                    // A notification follows the pointer to the right.
+                    let on_grown = grown.owns(e.event);
+                    if let Some(p) = moves.press.as_mut().filter(|_| on_grown) {
+                        let dx = e.root_x.saturating_sub(p.x);
+                        p.moved |= dx.abs() > SWIPE_START;
+                        p.dx = f32::from(dx).max(0.);
+                        dirty = true;
+                    }
+                }
+                Event::LeaveNotify(e) if pill.owns(e.event) && zone_hover.is_some() => {
+                    zone_hover = None;
+                    dirty = true;
+                }
+                Event::ButtonRelease(e) if e.detail == 1 && moves.press.is_some() => {
+                    // Let go of a notification: a click opens it, a swipe
+                    // far enough sends it off, else it springs back.
+                    if let Some(p) = moves.press.take() {
+                        if p.moved {
+                            if p.dx > SWIPE_AWAY {
+                                moves.go(tray, p.key, now, clock.frame.prefs.motion);
+                            } else if clock.frame.prefs.motion {
+                                moves.snap = Some((p.key, p.dx, now));
+                            }
+                        } else if let Some(n) = tray.find(p.key).cloned() {
+                            if open_notice(&d, &n, p.time)? {
+                                tray.read(&n, now);
+                                open_card = None;
+                            } else {
+                                // Nothing to open: it's read, and slides
+                                // off the list, which stays.
+                                moves.go(tray, p.key, now, clock.frame.prefs.motion);
+                            }
+                        }
+                    }
+                    dirty = true;
+                }
+                Event::ButtonRelease(e) if e.detail == 1 => {
+                    if let Some(mut g) = drag.take() {
+                        // A quick drag can finish before a separate motion event arrives.
+                        g.update(e.root_x, e.root_y, &clock, &mut pos);
+                        if !g.moved {
+                            // A click grows the island into the card of the
+                            // zone under it: Day the calendar, Now the Focus
+                            // timer (or what's playing), Status the
+                            // notifications. The card grows over the
+                            // capsule. A click away folds it back.
+                            let x = i32::from(e.event_x);
+                            let want = match zones.and_then(|z| z.at(x)) {
+                                Some(paint::Zone::Status) => Mode::Card,
+                                // The Focus timer when it's what Now shows.
+                                Some(paint::Zone::Now)
+                                    if clock.frame.focus.is_some()
+                                        && clock.frame.live.is_none() =>
+                                {
+                                    Mode::Focus
+                                }
+                                Some(paint::Zone::Now) if last_playing.is_some() => Mode::Media,
+                                _ => Mode::Card,
+                            };
+                            open_card = match open_card {
+                                Some(current)
+                                    if paint::Zone::of(current) == paint::Zone::of(want) =>
+                                {
+                                    Some(current)
+                                }
+                                _ => Some(want),
+                            };
+                        } else {
+                            let (x, y, height) =
+                                d.place(pos, clock.frame.prefs.docked && clock.can_dock);
+                            let (rx, ry) = d.relative(x, y);
+                            let ry = if height == FLOAT_H {
+                                ry
+                            } else {
+                                clock.frame.prefs.position.1
+                            };
+                            send(Output::Change(Change::Position(rx, ry)));
+                        }
+                    }
+                    dirty = true;
+                }
+                _ => {}
+            }
+        }
+        let now = Instant::now();
+        let prefs = clock.frame.prefs;
+        let wall = chrono::Local::now();
+        if now >= next_tick {
+            if d.c.get_selection_owner(d.compositor)?.reply()?.owner == 0 {
+                return Err("X11 compositor stopped".into());
+            }
+            fullscreen = d.fullscreen();
+            next_tick = now
+                + Duration::from_millis(
+                    1001u64
+                        .saturating_sub(u64::from(wall.timestamp_subsec_millis()))
+                        .max(1),
+                );
+        }
+        let data = clock
+            .frame
+            .sample
+            .filter(|_| !fullscreen)
+            .and_then(|sample| {
+                sample
+                    .project(now, wall, clock.frame.weekly_goal_secs())
+                    .map(|totals| (sample, totals))
+            });
+        if data.is_none() {
+            drag = None;
+            test_until = None;
+            idle_left = None;
+            dirty |= clock.set_warning(now, None);
+            last_value = None;
+        }
+        if now >= next_idle {
+            idle_left = if data.is_some() && prefs.reminder {
+                reminder(d.idle(), prefs.idle_mins, prefs.warn_secs)
+            } else {
+                None
+            };
+            next_idle = now + Duration::from_millis(if idle_left.is_some() { 100 } else { 1000 });
+        }
+        let test = test_until
+            .filter(|end| *end > now)
+            .map(|end| (end - now).as_secs() + 1);
+        clock.testing = test.is_some();
+        dirty |= clock.set_warning(now, test.or(idle_left));
+        let motion = clock.frame.prefs.motion;
+        // While a card is open, follow the pointer.
+        if open_card.is_some() && grown.visible {
+            let ((px, py), mask) = d.pointer()?;
+            let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
+            // On the card as drawn, where it's springing to, or the
+            // capsule, with a few pixels of slack: mid-animation the drawn
+            // shape can pass under a pointer that hasn't moved.
+            let over = over_any((px, py), &[grown_rect, grown_goal, capsule_rect], 6);
+            let (ex, ey) = grown.local((px, py));
+            // How far down the card's page.
+            let focusing = clock.frame.focus.is_some();
+            let ly = ey - paint::page_top(island.mode, tabs_media, focusing);
+            // The tab under the pointer lights up.
+            let tab = island
+                .mode
+                .is_card()
+                .then(|| paint::tab_hit(capsule_shape, island.mode, tabs_media, focusing, ex, ly))
+                .flatten();
+            if tab != tab_hover {
+                tab_hover = tab;
+                dirty = true;
+            }
+            // So do the calendar's month arrows, and its button.
+            if island.mode == Mode::Card {
+                let start = clock.frame.week_start();
+                let list = clock.frame.prefs.notifications;
+                let hit = paint::cal_hit(capsule_shape, cal, start, list, ex, ly);
+                let hover = match hit {
+                    Some(paint::CalHit::Previous) => -1,
+                    Some(paint::CalHit::Next) => 1,
+                    _ => 0,
+                };
+                if hover != cal.hover {
+                    cal.hover = hover;
+                    dirty = true;
+                }
+            }
+            // What's under the pointer on the list lights up; the list keeps
+            // within what it can scroll.
+            if island.mode == Mode::Card && clock.frame.prefs.notifications {
+                let (_, laid) = laid_list(
+                    fonts,
+                    tray,
+                    &moves,
+                    note_hover,
+                    scroll,
+                    &clock.frame.privacy,
+                    now,
+                );
+                scroll_to = scroll_to.clamp(0., laid.most_scroll());
+                let any = !tray.list.is_empty();
+                let hover = paint::notes_hit(
+                    &laid,
+                    capsule_shape,
+                    any,
+                    scroll,
+                    ex,
+                    ly + paint::LIST_SHIFT,
+                )
+                .filter(|_| moves.press.as_ref().is_none_or(|p| !p.moved));
+                if hover != note_hover {
+                    note_hover = hover;
+                    dirty = true;
+                }
+            }
+            // The Focus card's buttons light up.
+            if island.mode == Mode::Focus {
+                let hover = clock
+                    .frame
+                    .focus
+                    .as_ref()
+                    .and_then(|f| paint::focus_hit(fonts, capsule_shape, f, ex, ly));
+                if hover != focus_hover {
+                    focus_hover = hover;
+                    dirty = true;
+                }
+            }
+            // The seek bar shows its knob, a button or chip lights up.
+            if island.mode == Mode::Media {
+                let hover = paint::media_hit(fonts, capsule_shape, &players, ex, ly);
+                if hover != media_hover {
+                    media_hover = hover;
+                    dirty = true;
+                }
+            }
+            let down = mask & u16::from(buttons) != 0 && !over;
+            // The pointer leaving it, or a click anywhere else, folds it back;
+            // not while it swipes a notification away.
+            let held = card_hold.holds((px, py), over, now);
+            let swiping = moves.press.is_some();
+            if !swiping && (!held || down && !down_outside_card) {
+                open_card = None;
+                dirty = true;
+            }
+            down_outside_card = down;
+        } else {
+            down_outside_card = false;
+            card_hold.reset();
+        }
+        // What's playing: its bars come out with it and tuck away after.
+        let (version, playing) = media.latest();
+        if version != media_version {
+            media_version = version;
+            dirty = true;
+        }
+        island.set_bubble(playing.is_some(), now);
+        let now_players = media.players();
+        if !Arc::ptr_eq(&now_players, &players) {
+            players = now_players;
+            dirty = true;
+        }
+        // Nothing left to play, or the timer stopped: back to the calendar.
+        if playing.is_none() && open_card == Some(Mode::Media)
+            || clock.frame.focus.is_none() && open_card == Some(Mode::Focus)
+        {
+            open_card = Some(Mode::Card);
+        }
+        // A new track slides in from the side of the button pressed.
+        if let Some(p) = &playing {
+            let track = (p.player.clone(), p.title.clone());
+            if last_track.as_ref() != Some(&track) {
+                if last_track.is_some() && motion {
+                    swap = Some((now, swap_dir));
+                }
+                last_track = Some(track);
+                swap_dir = 1.;
+            }
+        }
+        if swap.is_some_and(|(at, _)| now.saturating_duration_since(at) > SWAP) {
+            swap = None;
+        }
+        // What's slid off the list goes from it. The list glides to where
+        // it's scrolled.
+        moves.settle(tray, now);
+        if tray.dnd != moves.dnd.0 {
+            moves.dnd = (tray.dnd, motion.then_some(now));
+        }
+        let pass = now
+            .saturating_duration_since(last_pass)
+            .as_secs_f32()
+            .min(0.1);
+        last_pass = now;
+        let scrolling = (scroll_to - scroll).abs() > 0.5;
+        if scrolling && motion {
+            scroll += (scroll_to - scroll) * (1. - (-pass * 16.).exp());
+        } else {
+            scroll = scroll_to;
+        }
+        if let Some(p) = &playing {
+            last_playing = Some(p.clone());
+        } else if island.bubble(now, motion) <= 0. && !island.grown(now, motion) {
+            last_playing = None;
+        }
+        // The app hears whether the island is on screen: while it isn't,
+        // Sauron's own windows stand in for it.
+        let on_screen = data.is_some();
+        if shown_told != Some(on_screen) && send(Output::Shown(on_screen)) {
+            shown_told = Some(on_screen);
+        }
+        // What the island asks, until it's answered.
+        if answered.is_some_and(|id| clock.frame.ask.as_ref().is_none_or(|a| a.id != id)) {
+            answered = None;
+        }
+        let ask = clock
+            .frame
+            .ask
+            .clone()
+            .filter(|a| Some(a.id) != answered && data.is_some());
+        let new_ask = match (&ask, &last_ask) {
+            (Some(a), Some(b)) => a.id != b.id,
+            (a, _) => a.is_some(),
+        };
+        if ask.is_some() {
+            last_ask.clone_from(&ask);
+        }
+        // Its buttons light up under the pointer.
+        let hover = if island.mode == Mode::Ask && grown.visible {
+            let (ex, ey) = grown.local(d.pointer()?.0);
+            ask.as_ref()
+                .and_then(|a| paint::ask_hit(fonts, capsule_shape, a, ex, ey))
+        } else {
+            None
+        };
+        if hover != ask_hover {
+            ask_hover = hover;
+            dirty = true;
+        }
+        // New notifications: a banner when the island can show one, else
+        // only the count. The pointer over a banner keeps it. They wait
+        // while the island asks something.
+        let quiet = data.is_none() || open_card.is_some() || ask.is_some();
+        // GNOME's banners are hidden only while the island stands in for
+        // them.
+        let shows_notes = prefs.notifications;
+        banners.sync(
+            notices.listening() && data.is_some() && shows_notes,
+            tray,
+            now,
+        );
+        // Do not disturb switched in Settings reaches the island; switched
+        // on the island (or in GNOME), it's told to Settings.
+        if dnd_pref != Some(prefs.dnd) {
+            if dnd_pref.is_some() {
+                tray.set_dnd(prefs.dnd);
+            }
+            dnd_pref = Some(prefs.dnd);
+        }
+        if tray.dnd != prefs.dnd && dnd_told != Some(tray.dnd) {
+            dnd_told = Some(tray.dnd);
+            send(Output::Change(Change::Dnd(tray.dnd)));
+        } else if tray.dnd == prefs.dnd {
+            dnd_told = None;
+        }
+        // With notifications off, the island leaves them to GNOME.
+        if !shows_notes && !tray.list.is_empty() {
+            tray.clear();
+        }
+        for heard in notices.take() {
+            if !shows_notes {
+                continue;
+            }
+            match heard {
+                Heard::New(n) => {
+                    // Come while the list is open: it drops in, lit.
+                    let key = n.key();
+                    tray.add(*n, now, quiet);
+                    if motion && open_card == Some(Mode::Card) && tray.find(key).is_some() {
+                        moves.coming.push((key, now));
+                        moves.coming.truncate(notify::KEEP);
+                    }
+                }
+                Heard::Gone(key) => tray.remove(key, now),
+            }
+        }
+        // The pointer coming onto a banner opens it; it stays open while the
+        // banner lasts.
+        let pointer = if island.mode.is_banner() && grown.visible {
+            Some(d.pointer()?.0)
+        } else {
+            None
+        };
+        // As with a card: where the banner is going counts, and it springing
+        // away from a still pointer doesn't let go of it.
+        let held = match pointer {
+            Some(p) => banner_hold.holds(p, over_any(p, &[grown_rect, grown_goal], 0), now),
+            None => {
+                banner_hold.reset();
+                false
+            }
+        };
+        if held && !over_banner && island.mode == Mode::Notice {
+            expanded.clone_from(&last_banner);
+            app_win = last_banner.clone().map(|n| (n.clone(), app_window(&d, &n)));
+            dirty = true;
+        }
+        over_banner = held;
+        let hover = match (pointer, &last_banner) {
+            (Some(p), Some(n)) if held && island.mode == Mode::NoticeFull => {
+                let can_open = app_win
+                    .as_ref()
+                    .is_some_and(|(b, w)| Arc::ptr_eq(b, n) && w.is_some());
+                let (ex, ey) = grown.local(p);
+                paint::banner_hit(fonts, capsule_shape, n, can_open, ex, ey)
+                    .filter(|h| *h != paint::BannerHit::Banner)
+            }
+            _ => None,
+        };
+        if hover != banner_hover {
+            banner_hover = hover;
+            dirty = true;
+        }
+        let banner = if quiet { None } else { tray.banner(now, held) };
+        let new_banner = match (&banner, &last_banner) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            (a, _) => a.is_some(),
+        };
+        if banner.is_some() {
+            last_banner.clone_from(&banner);
+        }
+        // The list on screen sees everything on it.
+        if island.mode == Mode::Card {
+            tray.mark_seen();
+        }
+        // The Status zone's dot: the camera's or the screen's while in use,
+        // the moon in Do not disturb, lit while some wait unseen once the
+        // banners are done (it pops in), faint once all are seen. The Now
+        // zone while something plays.
+        let marks = paint::Marks {
+            dot: tray.unseen > 0 && banner.is_none(),
+            moon: tray.dnd,
+            count: tray.list.len(),
+            media: playing.is_some(),
+            bell: prefs.notifications,
+            camera: clock.frame.privacy.camera.is_some(),
+            screen: clock.frame.privacy.screen.is_some(),
+        };
+        island.set_dot(marks.dot, now);
+        if tray.version != tray_version {
+            tray_version = tray.version;
+            dirty = true;
+        }
+        let animate = clock.animate()
+            || island.moving(now, motion)
+            || moves.moving()
+            || scrolling
+            || swap.is_some();
+        // The liquid's surface moves gently while time counts, and the
+        // music bars dance while something plays.
+        let wave = motion && data.is_some() && clock.warning.is_none() && now >= next_wave;
+        if wave {
+            let dancing = playing.as_ref().is_some_and(|p| p.playing);
+            next_wave = now + Duration::from_millis(if dancing { 50 } else { 125 });
+        }
+        // An open card's glass follows what changes behind it, at most 20
+        // times a second and not while it springs (reading it takes a few
+        // milliseconds); the media card's bars dance.
+        let card_open = grown.visible && island.mode.is_card() && now >= next_flow;
+        let refresh_glass =
+            card_open && !island.moving(now, motion) && (glass_dirty || now >= next_glass);
+        // A banner's ring counts down, and so does an eye break's.
+        let counting = island.mode == Mode::Notice
+            || island.mode == Mode::Ask && ask.as_ref().is_some_and(|a| a.until.is_some());
+        let ticking = grown.visible && counting && now >= next_flow;
+        let flow = refresh_glass || card_open && motion && island.mode == Mode::Media || ticking;
+        if flow {
+            next_flow = now + Duration::from_millis(50);
+        }
+        if refresh_glass {
+            glass_dirty = false;
+            next_glass = now + Duration::from_secs(1);
+        }
+        if now >= next_clock_look {
+            gnome_clock = GnomeClock::read();
+            next_clock_look = now + Duration::from_secs(60);
+        }
+        if let Some((sample, t)) = data {
+            let value = if prefs.seconds {
+                t.active
+            } else {
+                t.active / 60
+            };
+            let (x, y, ph) = d.place(pos, prefs.docked && clock.can_dock);
+            let docked = ph != FLOAT_H;
+            // Docked, the island sits over the desktop's own clock: it
+            // shows it, as GNOME would.
+            let bar_clock = docked.then(|| gnome_clock.format(wall));
+            // The Now zone's countdowns tick on their own.
+            let now_says = paint::now_text(&clock.frame, now);
+            let changed = last_value != Some((value, t.week.total_secs / 60, t.percent))
+                || bar_clock != last_clock
+                || now_says != last_now;
+            // The grown island is bigger: draw it only when it changes, not
+            // for every ripple of the liquid.
+            let grown_due = dirty
+                || clock.animate()
+                || was_animating
+                || changed
+                || island.moving(now, motion)
+                || flow;
+            if dirty || animate || was_animating || wave || flow || changed {
+                last_value = Some((value, t.week.total_secs / 60, t.percent));
+                last_clock.clone_from(&bar_clock);
+                last_now = now_says;
+                let resized = ph != pill.h;
+                if resized {
+                    pill.free(&d)?;
+                    pill = Surface::new(&d, "Sauron desktop clock", PILL_W, ph, true)?;
+                }
+                let look = paint::look(
+                    &clock,
+                    fonts,
+                    &t,
+                    &mut island,
+                    docked,
+                    bar_clock,
+                    marks,
+                    now,
+                );
+                // The capsule's shape first; it's drawn once the island knows
+                // what it's growing into.
+                let (_, capsule, _) = paint::pill(
+                    &clock,
+                    fonts,
+                    &look,
+                    ph,
+                    &mut island,
+                    None,
+                    false,
+                    None,
+                    now,
+                );
+                capsule_shape = capsule;
+                // The island grows into an alert when one is due, and folds
+                // back after.
+                // Only a real drag folds it: a press that may still be a
+                // click leaves an open card as it is.
+                let dragging = drag.as_ref().is_some_and(|g| g.moved);
+                let target = if dragging {
+                    Mode::Compact
+                } else if let Some(a) = look.alert {
+                    Mode::Alert(a)
+                } else if let Some(o) = open_card {
+                    o
+                } else if ask.is_some() {
+                    Mode::Ask
+                } else if let Some(b) = &banner {
+                    let opened = expanded.as_ref().is_some_and(|e| Arc::ptr_eq(e, b));
+                    if opened {
+                        Mode::NoticeFull
+                    } else {
+                        Mode::Notice
+                    }
+                } else {
+                    Mode::Compact
+                };
+                let (gx, gy) = (x + PILL_W / 2 - grown_w / 2, y.min(d.h - grown_h));
+                if target != island.mode {
+                    if target == Mode::Card {
+                        // The calendar opens on today; the notifications
+                        // beside it are all seen, from the top.
+                        cal = paint::Calendar::today(wall.date_naive());
+                        tray.seen();
+                        scroll = 0.;
+                        scroll_to = 0.;
+                        moves.unfolding.clear();
+                    }
+                    let from = if grown.visible { grown_shape } else { capsule };
+                    if !grown.visible {
+                        // The screen behind it, frosted.
+                        let skip = [pill.id, grown.id];
+                        grown_frost = glass(&mut behind, &d, &skip, (gx, gy, grown_w, grown_h));
+                        next_glass = now + Duration::from_secs(1);
+                    }
+                    island.set_mode(target, from, now);
+                } else if (target.is_banner() && new_banner || target == Mode::Ask && new_ask)
+                    && grown.visible
+                {
+                    // The next banner (or ask) takes this one's place.
+                    island.renew(grown_shape, now);
+                }
+                // While the island is grown, the grown window draws it: the
+                // capsule underneath stays empty, so it never shows through
+                // or peeks out at the edges as the shape springs.
+                let grown_now = island.grown(now, motion);
+                let shown_media = playing
+                    .clone()
+                    .or_else(|| last_playing.clone())
+                    .filter(|_| playing.is_some() || island.bubble(now, motion) > 0.);
+                let hover = zone_hover.filter(|_| !grown_now);
+                let (img, _, at_zones) = paint::pill(
+                    &clock,
+                    fonts,
+                    &look,
+                    ph,
+                    &mut island,
+                    shown_media.as_deref(),
+                    !grown_now,
+                    hover,
+                    now,
+                );
+                pill.show(&d, x, y, img)?;
+                if resized && docked && pill.attach_dock_input(&d).is_err() {
+                    // Preserve the preference, but never leave an unclickable timer.
+                    clock.can_dock = false;
+                    dirty = true;
+                    continue;
+                }
+                // Clicks land only on the capsule, as wide as it is now. Over
+                // the desktop's clock too: the island is Sauron's.
+                let iw = capsule.w.round() as i32;
+                let left = (PILL_W as f32 / 2. + capsule.x - capsule.w / 2.).round() as i32;
+                let shapes = vec![(left, 0, iw, ph, ph / 2)];
+                // Each zone takes its own clicks.
+                zones = at_zones.filter(|_| !grown_now);
+                if resized || input_at.as_ref() != Some(&shapes) {
+                    pill.set_input(&d, &shapes)?;
+                    input_at = Some(shapes);
+                }
+                // Docked, the bar's whole height above and below it counts.
+                let right = left + iw;
+                capsule_rect = if !docked {
+                    (x + left, y, right - left, ph)
+                } else {
+                    (x + left, 0, right - left, d.top.max(y + ph))
+                };
+
+                if island.grown(now, motion) {
+                    if grown_due || !grown.visible {
+                        if refresh_glass {
+                            let skip = [pill.id, grown.id];
+                            if let Some(f) =
+                                glass(&mut behind, &d, &skip, (gx, gy, grown_w, grown_h))
+                            {
+                                grown_frost = Some(f);
+                            }
+                        }
+                        let groups = tray.groups();
+                        let mv = moves.now(now);
+                        let list =
+                            list_of(tray, &groups, &mv, note_hover, scroll, &clock.frame.privacy);
+                        let laid = paint::list_layout(fonts, &list);
+                        tabs_media = shown_media.is_some();
+                        let can_open = match (&app_win, &last_banner) {
+                            (Some((b, w)), Some(n)) => Arc::ptr_eq(b, n) && w.is_some(),
+                            _ => false,
+                        };
+                        let (img, (rx, ry, rw, rh, rr), goal) = paint::grown(
+                            &clock,
+                            fonts,
+                            &look,
+                            &t,
+                            &sample,
+                            &island,
+                            shown_media.as_deref(),
+                            &paint::Notes {
+                                banner: banner.as_deref().or(last_banner.as_deref()),
+                                waiting: tray.waiting(),
+                                can_open,
+                                banner_hover,
+                                list,
+                                laid: &laid,
+                            },
+                            &paint::Cards {
+                                tab_hover,
+                                players: &players,
+                                media_hover,
+                                focus_hover,
+                                ask: ask.as_ref().or(last_ask.as_ref()),
+                                ask_hover,
+                                swap: swap.map(|(at, dir)| {
+                                    let t = now.saturating_duration_since(at).as_secs_f32();
+                                    ((t / SWAP.as_secs_f32()).clamp(0., 1.), dir)
+                                }),
+                            },
+                            cal,
+                            grown_frost.as_ref(),
+                            capsule,
+                            now,
+                        );
+                        let showing = !grown.visible;
+                        grown.show(&d, gx, gy, img)?;
+                        if showing && docked {
+                            // Docked, it reaches over the bar: its clicks
+                            // there come through a hit area of its own.
+                            grown.keep_dock_input(&d)?;
+                        }
+                        grown_shape = Shape {
+                            x: rx + rw / 2. - grown_w as f32 / 2.,
+                            w: rw,
+                            h: rh,
+                            r: rr,
+                        };
+                        let input = (
+                            rx.round() as i32,
+                            ry.round() as i32,
+                            rw.round() as i32,
+                            rh.round() as i32,
+                            rr.round() as i32,
+                        );
+                        let goal = (
+                            goal.0.round() as i32,
+                            goal.1.round() as i32,
+                            goal.2.round() as i32,
+                            goal.3.round() as i32,
+                        );
+                        // While it springs, it also takes clicks where it's
+                        // going, so none fall through to the window behind.
+                        let mut inputs = vec![input];
+                        if (input.0, input.1, input.2, input.3) != goal {
+                            inputs.push((goal.0, goal.1, goal.2, goal.3, input.4));
+                        }
+                        if grown_input.as_ref() != Some(&inputs) {
+                            grown.set_input(&d, &inputs)?;
+                            grown_input = Some(inputs);
+                        }
+                        grown_rect = (gx + input.0, gy + input.1, input.2, input.3);
+                        grown_goal = (gx + goal.0, gy + goal.1, goal.2, goal.3);
+                    }
+                } else if grown.visible {
+                    grown.hide(&d)?;
+                    grown_frost = None;
+                    if let Some(b) = behind.as_mut() {
+                        b.stop(&d.c);
+                    }
+                }
+            }
+        } else {
+            pill.hide(&d)?;
+            grown.hide(&d)?;
+            grown_frost = None;
+            if let Some(b) = behind.as_mut() {
+                b.stop(&d.c);
+            }
+            island.set_mode(Mode::Compact, grown_shape, now);
+            island.settle();
+        }
+        // Docked, the pill takes the top bar's clicks through its hit area
+        // there: kept there once a second, whatever GNOME did since.
+        if pill.visible && pill.h != FLOAT_H && now >= next_dock_look {
+            next_dock_look = now + Duration::from_secs(1);
+            pill.keep_dock_input(&d)?;
+            if grown.visible {
+                grown.keep_dock_input(&d)?;
+            }
+        }
+        if dirty || animate || was_animating {
+            if let Some(start) = clock.warning {
+                let elapsed = now.duration_since(start);
+                for (i, s) in edges.iter_mut().enumerate() {
+                    draw_edge(&d, s, i, elapsed.as_secs_f32(), clock.frame.prefs.motion)?
+                }
+                let shift = if clock.frame.prefs.motion {
+                    (14. * (1. - elapsed.as_secs_f32() / 0.26).max(0.)) as i32
+                } else {
+                    0
+                };
+                reminder_card.show(
+                    &d,
+                    (d.w - REMINDER.0) / 2,
+                    d.h - REMINDER_LIFT + shift,
+                    paint::notice(fonts, clock.remaining, clock.testing, &clock),
+                )?;
+            } else {
+                for s in &mut edges {
+                    s.hide(&d)?
+                }
+                reminder_card.hide(&d)?;
+            }
+            dirty = false;
+            was_animating = animate;
+        }
+        d.c.flush()?;
+        let wait = if animate {
+            16i32
+                .saturating_sub(now.elapsed().as_millis() as i32)
+                .max(1)
+        } else {
+            let mut soonest = next_tick.min(next_idle);
+            // A banner runs out.
+            if let Some(until) = tray.until() {
+                soonest = soonest.min(until);
+            }
+            if motion && clock.frame.sample.is_some() && clock.warning.is_none() {
+                soonest = soonest.min(next_wave);
+            }
+            if grown.visible && island.mode == Mode::Notice {
+                // The banner's ring counts down.
+                soonest = soonest.min(next_flow);
+            }
+            if grown.visible && island.mode.is_card() {
+                // Changed glass comes at most every 50 ms; otherwise it's
+                // read once a second. The media card's bars dance.
+                soonest = soonest.min(if glass_dirty { next_flow } else { next_glass });
+                if motion && island.mode == Mode::Media {
+                    soonest = soonest.min(next_flow);
+                }
+            }
+            let wait = soonest
+                .saturating_duration_since(Instant::now())
+                .as_millis() as i32
+                + 1;
+            // Look at the pointer often enough to see a quick click.
+            if open_card.is_some() || island.mode.is_banner() {
+                wait.min(25)
+            } else {
+                wait
+            }
+        };
+        // Uploading a frame can move input from the socket into x11rb's queue.
+        // Check the queue first so a click never has to wait for the next tick.
+        queued_event = d.c.poll_for_event()?;
+        if queued_event.is_none() {
+            d.wait(wake, wait);
+        }
+    }
+}

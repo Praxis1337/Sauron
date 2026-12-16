@@ -22,6 +22,23 @@ const ART_MOST: u32 = 2048;
 /// cut before anything reads it.
 const TEXT_MOST: usize = 200;
 const NAME_MOST: usize = 100;
+/// How many of a track's artists are read.
+const ARTISTS_MOST: usize = 8;
+/// How big a cover file or download may be.
+const ART_BYTES_MOST: u64 = 6 << 20;
+/// How much memory decoding a cover may take.
+const ART_ALLOC_MOST: u64 = 64 << 20;
+/// The bars' colour when there's no cover to take it from.
+const DEFAULT_TONE: [u8; 3] = [240, 153, 123];
+/// How long a player may take to answer.
+const CALL_WAIT: Duration = Duration::from_millis(800);
+/// How often the players are asked, when nothing else wakes the thread.
+const POLL: Duration = Duration::from_secs(1);
+/// How far the position may stray from where it should be before it counts
+/// as a jump (a seek).
+const DRIFT_MOST: Duration = Duration::from_millis(1500);
+/// How long a player is given to take in a button before it's asked again.
+const SETTLE: Duration = Duration::from_millis(120);
 
 /// `s` cut to `most` characters.
 fn short(s: &str, most: usize) -> String {
@@ -272,7 +289,7 @@ fn read(props: &HashMap<String, OwnedValue>) -> Read {
                         Value::Array(a) => a
                             .inner()
                             .iter()
-                            .take(8)
+                            .take(ARTISTS_MOST)
                             .filter_map(|v| text(v).map(|t| short(&t, TEXT_MOST)))
                             .collect::<Vec<_>>()
                             .join(", "),
@@ -354,10 +371,9 @@ pub(super) fn file_path(url: &str) -> Option<std::path::PathBuf> {
 
 /// The cover's bytes: a local file, or over https (a few MB at most).
 fn art_bytes(url: &str) -> Option<Vec<u8>> {
-    const MOST: u64 = 6 << 20;
     if let Some(path) = file_path(url) {
         let meta = std::fs::metadata(&path).ok()?;
-        if !meta.is_file() || meta.len() > MOST {
+        if !meta.is_file() || meta.len() > ART_BYTES_MOST {
             return None;
         }
         return std::fs::read(path).ok();
@@ -383,14 +399,14 @@ fn art_bytes(url: &str) -> Option<Vec<u8>> {
             "8",
             "--max-filesize",
         ])
-        .arg(MOST.to_string())
+        .arg(ART_BYTES_MOST.to_string())
         .arg("--")
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
         .ok()?;
-    (out.status.success() && out.stdout.len() as u64 <= MOST).then_some(out.stdout)
+    (out.status.success() && out.stdout.len() as u64 <= ART_BYTES_MOST).then_some(out.stdout)
 }
 
 /// A cover, small, and its colour.
@@ -412,7 +428,7 @@ fn cover(bytes: &[u8]) -> Option<Cover> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(ART_MOST);
     limits.max_image_height = Some(ART_MOST);
-    limits.max_alloc = Some(64 << 20);
+    limits.max_alloc = Some(ART_ALLOC_MOST);
     decoder.limits(limits);
     let img = decoder.decode().ok()?.to_rgba8();
     let side = img.width().min(img.height());
@@ -472,8 +488,6 @@ fn tone(img: &image::RgbaImage) -> [u8; 3] {
     rich.map(|v| (v * lift).clamp(40., 250.) as u8)
 }
 
-pub const DEFAULT_TONE: [u8; 3] = [240, 153, 123];
-
 /// A cover read on its own thread, with its job's number.
 type ArtDone = (u64, Option<Cover>);
 
@@ -506,7 +520,7 @@ where
     B: serde::Serialize + zbus::zvariant::DynamicType,
 {
     tokio::time::timeout(
-        Duration::from_millis(800),
+        CALL_WAIT,
         bus.call_method(Some(to), path, Some(iface), method, body),
     )
     .await
@@ -726,7 +740,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                         position: Duration::ZERO,
                         ..r.clone()
                     }
-                    && drift < Duration::from_millis(1500)
+                    && drift < DRIFT_MOST
             }
             _ => false,
         };
@@ -763,7 +777,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             use futures_util::future::{select, Either};
             let command = std::pin::pin!(commands.recv());
             let cover = std::pin::pin!(art_rx.recv());
-            match tokio::time::timeout(Duration::from_secs(1), select(command, cover)).await {
+            match tokio::time::timeout(POLL, select(command, cover)).await {
                 Err(_) => Woke::Time,
                 Ok(Either::Left((c, _))) => Woke::Command(c),
                 Ok(Either::Right((a, _))) => Woke::Art(a),
@@ -783,7 +797,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                     }
                     act(&bus, name, &r, command).await;
                     // Give the player a moment to take it in.
-                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    tokio::time::sleep(SETTLE).await;
                 }
             }
             Woke::Art(done) => arrived = done,

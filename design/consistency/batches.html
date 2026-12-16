@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sauron · the island and one look, batch by batch</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{
+  --page:#1f1e1d; --win:#262624; --card:#30302e; --edge:#3a3936; --inset:#2a2a28;
+  --text:#f5f4ef; --sec:#a6a39a; --ter:#7d7a72;
+  --accent:#d97757; --ink:#1b1310; --ok:#6fbf7f; --danger:#ff7a6b; --cam:#5fd38a; --scr:#f2a33a; --sky:#8fc7ff;
+  --glass:rgba(31,27,25,.74); --hair:rgba(255,255,255,.13); --blur:blur(28px) saturate(1.45);
+  --f05:rgba(255,255,255,.05); --f08:rgba(255,255,255,.08); --f12:rgba(255,255,255,.12); --f16:rgba(255,255,255,.16);
+  --spring:cubic-bezier(.3,1.3,.5,1); --out:cubic-bezier(.2,.8,.2,1);
+  --font:"SF Pro Text","Inter","Cantarell",system-ui,sans-serif;
+  --serif:"Newsreader","Source Serif 4","Liberation Serif",Georgia,serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--page);color:var(--text);font:13px/1.45 var(--font);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+.wrap{max-width:1180px;margin:0 auto;padding:30px 28px 90px}
+h1{font:400 34px/1.15 var(--serif);margin:0 0 6px}
+h2{font:400 28px/1.2 var(--serif);margin:0}
+h3{font-size:13px;font-weight:650;margin:0 0 6px}
+.lede{color:var(--sec);max-width:820px;margin:0 0 18px}
+.k{display:block;font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ter);margin-bottom:8px}
+.ico{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.btn{height:26px;padding:0 11px;border-radius:13px;background:var(--f08);font-size:12px;display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.btn.main{background:var(--accent);color:var(--ink);font-weight:650}
+.glass{background:var(--glass);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);border:1px solid var(--hair);box-shadow:0 18px 50px rgba(0,0,0,.45)}
+
+/* the road */
+.road{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:8px 0 34px;position:sticky;top:0;z-index:20;background:var(--page);padding:10px 0}
+.stop{display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:12px;background:var(--win);border:1px solid var(--edge);text-decoration:none;color:var(--text);transition:border-color .2s,transform .15s}
+.stop:hover{border-color:#55524c;transform:translateY(-1px)}
+.stop .n{width:26px;height:26px;border-radius:13px;display:grid;place-items:center;font-weight:700;font-size:12px;background:var(--f08);flex:none}
+.stop.done .n{background:var(--ok);color:#10210f}
+.stop.next .n{background:var(--accent);color:var(--ink)}
+.stop b{display:block;font-size:12.5px}.stop small{color:var(--ter);font-size:11px}
+
+/* a batch */
+.batch{margin-top:46px;scroll-margin-top:80px}
+.bhead{display:flex;align-items:center;gap:12px;margin-bottom:6px}
+.tag{font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:3px 8px;border-radius:6px}
+.tag.done{background:rgba(111,191,127,.18);color:#b6e5c1}
+.tag.next{background:rgba(217,119,87,.22);color:#f3c0ac}
+.tag.later{background:var(--f08);color:var(--sec)}
+.grid{display:grid;grid-template-columns:300px 1fr;gap:18px;align-items:start;margin-top:14px}
+.list{background:var(--win);border:1px solid var(--edge);border-radius:14px;padding:14px 14px 6px}
+.list ol{margin:0;padding:0;list-style:none;counter-reset:i}
+.list li{counter-increment:i;display:grid;grid-template-columns:22px 1fr;gap:8px;margin-bottom:11px;font-size:12.5px}
+.list li::before{content:counter(i);width:20px;height:20px;border-radius:10px;background:var(--f08);display:grid;place-items:center;font-size:10.5px;font-weight:700;color:var(--sec)}
+.list li span{display:block;color:var(--ter);font-size:11.5px;margin-top:1px}
+.list li.ok::before{content:"✓";background:rgba(111,191,127,.22);color:var(--ok)}
+.note{margin:4px 0 10px;padding:8px 10px;border-radius:10px;background:var(--f05);color:var(--sec);font-size:11.5px}
+.panel{background:var(--win);border:1px solid var(--edge);border-radius:14px;padding:16px}
+
+/* batch 1: real renders */
+.renders{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.render{background:#000;border-radius:10px;padding:8px 0 6px;text-align:center;overflow:hidden}
+.render img{display:block;width:460px;max-width:100%;margin:0 auto;image-rendering:auto}
+.render small{display:block;color:var(--ter);font-size:11px;margin-top:3px}
+.mini3{display:grid;grid-template-columns:1.25fr 1fr .8fr;gap:10px;margin-top:12px}
+.box{background:var(--inset);border:1px solid var(--edge);border-radius:12px;padding:12px}
+.box h4{font:400 20px var(--serif);margin:0 0 8px}
+.line{display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--edge);font-size:12px}
+.line:first-of-type{border-top:0}
+.line .tx{flex:1}.line .tx small{display:block;color:var(--ter);font-size:10.5px}
+.sw{width:24px;height:14px;border-radius:7px;background:var(--f16);position:relative;flex:none;cursor:pointer;transition:background .25s}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:10px;height:10px;border-radius:50%;background:#fff;transition:transform .3s var(--spring)}
+.sw.on{background:var(--accent)}.sw.on::after{transform:translateX(10px)}
+.grp{font-size:9.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ter);margin:10px 0 2px}
+.segs{display:flex;gap:3px;margin:6px 0}.segs i{flex:1;height:3px;border-radius:2px;background:var(--f12)}.segs i.on{background:#e9e4da}
+.ba{display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11px;color:var(--sec)}
+.ba b{display:block;font-size:9.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--ter)}
+
+/* batch 2: glass swap */
+.swap{position:relative;height:330px;border-radius:12px;overflow:hidden;background:#222 url(page.png) center/cover;border:1px solid var(--edge)}
+.swap::before{content:"";position:absolute;inset:0;backdrop-filter:blur(5px);background:rgba(0,0,0,.2)}
+.pop{position:absolute;left:50%;top:50%;width:300px;transform:translate(-50%,-50%);padding:16px;transition:opacity .55s var(--out),transform .6s var(--spring)}
+.pop.old{background:#30302e;border:1px solid #4d4a45;border-radius:18px}
+.pop.new{border-radius:22px}
+.swap.after .pop.old,.swap:not(.after) .pop.new{opacity:0;transform:translate(-50%,-46%) scale(.96)}
+.pop h4{font:400 22px var(--serif);margin:0 0 10px;display:flex;justify-content:space-between}
+.pop .r{display:flex;justify-content:space-between;align-items:center;padding:6px 0;font-size:12px}
+.pill7{display:flex;gap:2px;padding:2px;border-radius:9px;background:var(--f05);margin:4px 0 12px}
+.pill7 span{flex:1;text-align:center;font-size:10.5px;padding:3px 0;border-radius:7px;color:var(--sec)}.pill7 span.on{background:var(--f16);color:var(--text);font-weight:650}
+.toggle{display:inline-flex;padding:2px;border-radius:11px;background:var(--f08);margin-bottom:10px}
+.toggle button{padding:4px 12px;border-radius:9px;font-size:12px;color:var(--sec);transition:background .2s,color .2s}
+.toggle button.on{background:var(--f16);color:var(--text);font-weight:650}
+.lbl{position:absolute;left:10px;top:9px;z-index:3;font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;background:rgba(0,0,0,.55);padding:3px 8px;border-radius:6px;color:#ddd}
+.three{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.three div{background:var(--inset);border-radius:10px;padding:9px 10px;font-size:11.5px;color:var(--sec)}
+.three b{display:block;color:var(--text);font-size:12px;margin-bottom:2px}
+
+/* batch 3: the island, cycling */
+.desk{position:relative;height:350px;border-radius:12px;overflow:hidden;border:1px solid var(--edge);
+  background:radial-gradient(800px 400px at 15% 120%,#5a3423 0%,transparent 60%),radial-gradient(700px 500px at 95% -10%,#1d4a63 0%,transparent 55%),linear-gradient(160deg,#1f2436,#2b1d2f 60%,#18171f)}
+.bar{position:absolute;inset:0 0 auto;height:26px;background:#000;display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;font-weight:600;z-index:2}
+.cap{position:absolute;top:0;left:50%;transform:translateX(-50%);height:26px;border-radius:13px;background:#1f1b19;box-shadow:0 0 0 1px rgba(255,255,255,.1);z-index:4;display:flex;align-items:center;padding:0 10px 0 12px;white-space:nowrap;font-size:12.5px;transition:background .35s}
+.cap.red{background:#3a1511;box-shadow:0 0 0 1px rgba(255,122,107,.45),0 0 14px rgba(255,122,107,.35)}
+.cap .hl{width:1px;height:12px;background:var(--f16);margin:0 9px}
+.gauge{width:8px;height:13px;border-radius:2.5px;border:1.3px solid rgba(255,255,255,.55);position:relative;overflow:hidden;margin-right:6px}
+.gauge i{position:absolute;left:0;right:0;bottom:0;height:40%;background:var(--accent)}
+.now{display:flex;align-items:center;gap:5px;font-weight:650;max-width:0;opacity:0;overflow:hidden;transition:max-width .5s var(--spring),opacity .3s}
+.now.on{max-width:160px;opacity:1}
+.chip{display:none;width:20px;height:16px;border-radius:8px;place-items:center;margin-right:5px}
+.chip.on{display:grid;animation:pop .45s var(--spring)}
+@keyframes pop{0%{transform:scale(.5);opacity:0}100%{transform:none;opacity:1}}
+.eq{display:inline-flex;gap:2px;align-items:flex-end;height:11px}.eq i{width:2.5px;border-radius:1px;background:#e9a07c;animation:eq 1s ease-in-out infinite}
+.eq i:nth-child(1){height:40%}.eq i:nth-child(2){height:80%;animation-delay:-.3s}.eq i:nth-child(3){height:55%;animation-delay:-.6s}.eq i:nth-child(4){height:30%;animation-delay:-.8s}
+@keyframes eq{50%{transform:scaleY(.4)}}
+.eq i{transform-origin:bottom}
+.ban{position:absolute;top:32px;left:50%;width:400px;margin-left:-200px;border-radius:20px;padding:12px 14px;z-index:5;
+  transform-origin:50% -16px;transform:translateY(-12px) scale(.35,.1);opacity:0;transition:transform .22s,opacity .16s}
+.ban.open{transform:none;opacity:1;transition:transform .5s var(--spring),opacity .14s}
+.ban.bad{background:rgba(60,26,22,.8);border-color:rgba(255,122,107,.35)}
+.bg{display:grid;grid-template-columns:36px 1fr;gap:11px}
+.bi{width:36px;height:36px;border-radius:11px;display:grid;place-items:center}
+.bt{font-weight:650;font-size:13px}.bb{color:#d6d2c9;font-size:12px;margin-top:1px}
+.bacts{display:flex;gap:6px;margin-top:9px;flex-wrap:wrap}
+.prog{height:4px;border-radius:2px;background:var(--f12);margin-top:9px;overflow:hidden}.prog i{display:block;height:100%;background:var(--accent);width:0}
+.winfb{position:absolute;right:16px;bottom:16px;width:220px;border-radius:12px;padding:10px 12px;background:#30302e;border:1px solid #4a4945;font-size:11.5px;color:var(--sec);opacity:0;transform:translateY(8px);transition:opacity .3s,transform .4s var(--spring);z-index:3}
+.winfb.on{opacity:1;transform:none}
+.winfb b{color:var(--text);display:block;font-size:12px}
+.steps3{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.steps3 button{padding:5px 10px;border-radius:10px;background:var(--f05);font-size:11.5px;color:var(--sec);transition:background .2s,color .2s}
+.steps3 button.on{background:var(--accent);color:var(--ink);font-weight:650}
+.cap3{color:var(--ter);font-size:11.5px;margin-top:8px;min-height:17px}
+
+/* batch 4 */
+.four{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.mini{border:1px solid var(--edge);border-radius:9px;padding:7px 9px;margin-bottom:6px;background:#30302e}
+.mini .h{display:flex;align-items:center;gap:6px;font-size:11px}
+.mini .tl{width:16px;height:16px;border-radius:5px;background:var(--f08);display:grid;place-items:center}
+.mini .st{margin-left:auto;color:var(--ter);font-size:10px}
+.mini .v{font:400 16px var(--serif);margin-top:2px}
+.wire{height:90px;border-radius:8px;border:1px dashed #4a4945;position:relative}
+.wire i{position:absolute;left:10px;right:10px;height:8px;border-radius:3px;background:var(--f12);transition:top .8s var(--spring)}
+.flip .wire.live i:nth-child(1){top:10px!important}.flip .wire.live i:nth-child(2){top:24px!important}
+.closebar{display:flex;align-items:center;justify-content:space-between;background:var(--inset);border-radius:10px;padding:8px 10px;margin-top:6px}
+.closebar .x{transition:opacity .4s,transform .4s}
+.flip .closebar .x{opacity:0;transform:scale(.4)}
+.ttl{transition:font .4s}
+@media (prefers-reduced-motion:reduce){*{transition-duration:.01s!important;animation-duration:.01s!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-focus" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><circle cx="8" cy="8" r="3"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></symbol>
+  <symbol id="i-cam" viewBox="0 0 16 16"><rect x="1.5" y="4.2" width="9.5" height="7.6" rx="2"/><path d="M11 7l3.5-2v6L11 9"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 1.6l5.2 2v4c0 3.3-2.2 5.6-5.2 6.8C5 13.2 2.8 10.9 2.8 7.6v-4z"/></symbol>
+  <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 2.5v7.5M4.8 7l3.2 3.2L11.2 7M2.8 13.2h10.4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="2"/><path d="M5.2 7V5a2.8 2.8 0 015.6 0v2"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 16 16"><path d="M4 11.5V7.2a4 4 0 018 0v4.3l1.2 1.2H2.8zM6.6 14h2.8"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.3 1.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-screen" viewBox="0 0 16 16"><rect x="1.8" y="2.8" width="12.4" height="8.4" rx="1.5"/><path d="M5.5 13.6h5"/></symbol>
+</svg>
+
+<div class="wrap">
+  <h1>The island and one look, batch by batch</h1>
+  <p class="lede">What each batch changes. Batch 1 is built and running on your desktop, so its pictures are real renders from the app's own drawing code. Batches 2 to 4 are previews of what comes next, with the decisions you made built in.</p>
+
+  <nav class="road">
+    <a class="stop done" href="#b1"><span class="n">1</span><span><b>Pill, Settings, name</b><small>Built · running now</small></span></a>
+    <a class="stop next" href="#b2"><span class="n">2</span><span><b>One glass</b><small>Next</small></span></a>
+    <a class="stop" href="#b3"><span class="n">3</span><span><b>The island's tools</b><small>One at a time</small></span></a>
+    <a class="stop" href="#b4"><span class="n">4</span><span><b>Pages and polish</b><small>Last</small></span></a>
+  </nav>
+
+  <!-- ═════════ BATCH 1 ═════════ -->
+  <section class="batch" id="b1">
+    <div class="bhead"><h2>Batch 1 · the pill, Settings → Island, the name</h2><span class="tag done">Built</span></div>
+    <div class="grid">
+      <div class="list"><ol>
+        <li class="ok"><div>The pill's three zones<span>Day, Now and Status. Each lights up under the pointer and opens its own card.</span></div></li>
+        <li class="ok"><div>Music moves into the pill<span>Bars in the Now zone. The bubble beside the pill is gone.</span></div></li>
+        <li class="ok"><div>The bell counts<span>Lit while some are unseen; the moon in Do not disturb.</span></div></li>
+        <li class="ok"><div>Settings → Island<span>New page, with Show notifications in the island and Do not disturb.</span></div></li>
+        <li class="ok"><div>"Desktop clock" renamed<span>The Log time popup becomes Your week.</span></div></li>
+        <li class="ok"><div>The welcome's click bug and count<span>Fixed: no more invisible layer eating clicks.</span></div></li>
+        <div class="note">Left for later: Animations becoming Reduce motion for the whole app (batch 4).</div>
+      </ol></div>
+      <div class="panel">
+        <span class="k">Real renders of the new pill</span>
+        <div class="renders">
+          <div class="render"><img src="batch1/pill-1-quiet.png" alt=""><small>Quiet: nothing unread</small></div>
+          <div class="render"><img src="batch1/pill-2-unseen.png" alt=""><small>3 unseen: the bell lights up</small></div>
+          <div class="render"><img src="batch1/pill-3-music.png" alt=""><small>Music playing, pointer on Now</small></div>
+          <div class="render"><img src="batch1/pill-4-dnd.png" alt=""><small>Do not disturb, pointer on Status</small></div>
+          <div class="render"><img src="batch1/pill-5-hover-day.png" alt=""><small>Pointer on Day</small></div>
+          <div class="render"><img src="batch1/pill-6-floating.png" alt=""><small>Off the top bar, floating</small></div>
+        </div>
+        <div class="mini3">
+          <div class="box"><h4>Island</h4>
+            <div class="grp">In the top bar</div>
+            <div class="line"><div class="tx">Show the island</div><span class="sw on"></span></div>
+            <div class="line"><div class="tx">Sit in the top bar<small>Floats under it when the bar has no room.</small></div><span class="sw on"></span></div>
+            <div class="grp">Notifications</div>
+            <div class="line"><div class="tx">Show notifications in the island</div><span class="sw on"></span></div>
+            <div class="line"><div class="tx">Do not disturb<small>The same switch as the moon in the list.</small></div><span class="sw" id="b1dnd"></span></div>
+          </div>
+          <div class="box"><h4>Your week</h4>
+            <div class="line"><div class="tx">Weekly goal</div><span style="font-weight:650">− 30h 00m +</span></div>
+            <div style="font-size:11px;color:var(--sec);margin-top:6px">Week starts on</div>
+            <div class="pill7"><span>Sun</span><span class="on">Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--sec)">Island settings ›<span class="btn main" style="height:22px">Done</span></div>
+          </div>
+          <div class="box"><h4>Welcome</h4>
+            <div class="ba"><div><b>Before</b><div class="segs"><i class="on"></i><i></i><i></i><i></i></div>1 of 7</div>
+            <div><b>Now</b><div class="segs" id="wsegs"><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span id="wcount">1 of 7</span></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═════════ BATCH 2 ═════════ -->
+  <section class="batch" id="b2">
+    <div class="bhead"><h2>Batch 2 · one glass</h2><span class="tag next">Next</span></div>
+    <div class="grid">
+      <div class="list"><ol>
+        <li><div>Popups<span>Your week, Attendo history and the others use the island's tint and hairline.</span></div></li>
+        <li><div>The Ctrl+P palette<span>The same glass.</span></div></li>
+        <li><div>The welcome box<span>Already glass, matched to the same recipe.</span></div></li>
+        <div class="note">Page cards stay solid: blurring the desktop behind the whole window would cost too much.</div>
+      </ol></div>
+      <div class="panel">
+        <div class="toggle" id="gtog"><button data-v="0">Today</button><button class="on" data-v="1">After</button></div>
+        <div class="swap after" id="gswap"><span class="lbl" id="glbl">After</span>
+          <div class="pop old"><h4>Your week <span style="font:13px var(--font);color:var(--sec)">✕</span></h4>
+            <div class="r">Weekly goal <b>− 30h 00m +</b></div><div style="font-size:11px;color:var(--sec)">Week starts on</div>
+            <div class="pill7"><span>Sun</span><span class="on">Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div>
+            <div class="r"><span style="color:var(--sec)">Island settings ›</span><span class="btn main">Done</span></div></div>
+          <div class="pop new glass"><h4>Your week <span style="font:13px var(--font);color:var(--sec)">✕</span></h4>
+            <div class="r">Weekly goal <b>− 30h 00m +</b></div><div style="font-size:11px;color:var(--sec)">Week starts on</div>
+            <div class="pill7"><span>Sun</span><span class="on">Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div>
+            <div class="r"><span style="color:var(--sec)">Island settings ›</span><span class="btn main">Done</span></div></div>
+        </div>
+        <div class="three">
+          <div><b>Tint</b>Warm charcoal at 74%, the island's own.</div>
+          <div><b>Edge</b>A 13% white hairline instead of the warm border.</div>
+          <div><b>Blur</b>The page behind, frosted, as today.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═════════ BATCH 3 ═════════ -->
+  <section class="batch" id="b3">
+    <div class="bhead"><h2>Batch 3 · the island gets the other tools</h2><span class="tag later">One at a time</span></div>
+    <p class="lede" style="margin:4px 0 0">Each tool fills the pill's Now or Status zone and keeps its own window for when the island can't be seen (a fullscreen app, or the island off). Built and tested one by one, in this order.</p>
+    <div class="grid">
+      <div class="list"><ol>
+        <li><div>Focus timer<span>Its countdown in Now. Click it for Pause, +5 min, Stop.</span></div></li>
+        <li><div>Eye-break warning<span>The 30 s countdown in Now, with Start now and Snooze. <b style="color:var(--text)">The break itself keeps its window.</b></span></div></li>
+        <li><div>Camera and screen in use<span>A green or orange chip in Status.</span></div></li>
+        <li><div>Monitor alerts<span>The pill turns red. <b style="color:var(--text)">OK, Show activity, Dismiss all</b>, as in today's window.</span></div></li>
+        <li><div>Share offers<span>Accept or Decline, then progress in Now.</span></div></li>
+        <li><div>Quick tiles on Today<span>Vault, Monitor, Share.</span></div></li>
+      </ol></div>
+      <div class="panel">
+        <div class="steps3" id="s3"></div>
+        <div class="desk">
+          <div class="bar"><span>Activities</span><span style="color:#ddd;font-weight:500">◐ ⏻</span></div>
+          <div class="cap" id="cap">
+            <span>Mon 15 Dec&ensp;18:47</span><span class="hl"></span><span class="gauge"><i></i></span><span style="font-variant-numeric:tabular-nums">02:14:00</span>
+            <span class="hl" id="nowhl" style="display:none"></span><span class="now" id="now"></span>
+            <span class="hl"></span><span class="chip" id="chip"></span><svg class="ico" style="width:12px;height:12px;color:var(--accent)"><use href="#i-bell"/></svg><span style="margin-left:5px">3</span>
+          </div>
+          <div class="ban glass" id="ban"><div class="bg"><div class="bi" id="bi"></div><div><div class="bt" id="bt"></div><div class="bb" id="bb"></div><div class="prog" id="bp" style="display:none"><i id="bpi"></i></div><div class="bacts" id="ba"></div></div></div></div>
+          <div class="winfb" id="fb"><b>The break, in its own window</b>As today: it still pulls your eyes off the work.</div>
+        </div>
+        <div class="cap3" id="c3"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═════════ BATCH 4 ═════════ -->
+  <section class="batch" id="b4">
+    <div class="bhead"><h2>Batch 4 · pages and polish</h2><span class="tag later">Last</span></div>
+    <div class="grid">
+      <div class="list"><ol>
+        <li><div>Home cards share one header<span>Icon tile, name, status on the right, value in serif.</span></div></li>
+        <li><div>Pages start at the top<span>Log time stops centring itself.</span></div></li>
+        <li><div>Serif section titles<span>Like page titles.</span></div></li>
+        <li><div>One way to close<span>Done or Esc; the × goes where there's a Done.</span></div></li>
+        <li><div>Reduce motion, for everything<span>Moves to General, for the window and the island.</span></div></li>
+      </ol>
+      <div class="note">The cards on the right flip between today and after every few seconds.</div></div>
+      <div class="panel four" id="four">
+        <div class="box"><span class="k" id="f4a">Home cards · today</span>
+          <div id="homecards"></div></div>
+        <div class="box"><span class="k" id="f4b">Log time page · today</span>
+          <div class="wire live"><i style="top:34px"></i><i style="top:48px;right:40%"></i></div>
+          <div class="closebar"><span class="ttl" id="sttl" style="font-weight:650;font-size:14px">General</span><span style="display:flex;gap:8px;align-items:center"><svg class="ico x"><use href="#i-x"/></svg><span class="btn main" style="height:22px">Done</span></span></div>
+          <div class="line" style="margin-top:8px"><div class="tx">Animations<small id="motsub">Settings → Island · the island only</small></div><span class="sw on"></span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+const $=s=>document.querySelector(s);
+/* batch 1: the switch and the welcome steps play */
+$('#b1dnd').onclick=e=>e.target.classList.toggle('on');
+let w=0;setInterval(()=>{w=(w+1)%7;$('#wsegs').querySelectorAll('i').forEach((el,i)=>el.classList.toggle('on',i<=w));$('#wcount').textContent=(w+1)+' of 7'},900);
+
+/* batch 2: today / after */
+let gAuto=true;
+function glassSet(v){$('#gswap').classList.toggle('after',v);$('#glbl').textContent=v?'After':'Today';document.querySelectorAll('#gtog button').forEach(b=>b.classList.toggle('on',(b.dataset.v=='1')==v))}
+document.querySelectorAll('#gtog button').forEach(b=>b.onclick=()=>{gAuto=false;glassSet(b.dataset.v=='1')});
+let gv=true;setInterval(()=>{if(gAuto){gv=!gv;glassSet(gv)}},3200);
+
+/* batch 3: the tools, one after another */
+const I=(id,c,bg)=>`<span class="bi" style="background:${bg};color:${c}"><svg class="ico" style="width:17px;height:17px"><use href="#${id}"/></svg></span>`;
+const B=(t,k)=>`<span class="btn ${k||''}">${t}</span>`;
+const steps=[
+  {n:'Focus timer',now:`<svg class="ico" style="width:12px;height:12px"><use href="#i-focus"/></svg><span id="ft">18:42</span>`,col:'#f1d3c6',
+   cap:'The countdown sits in Now. Clicking it opens the Focus card.',tick(s){const t=1122-s;$('#ft').textContent=Math.floor(t/60)+':'+String(t%60).padStart(2,'0')}},
+  {n:'Eye-break warning',now:`<svg class="ico" style="width:12px;height:12px"><use href="#i-eye"/></svg><span id="et">0:30</span>`,col:'#a9d4ff',
+   ban:{i:I('i-eye','#8fc7ff','rgba(143,199,255,.16)'),t:'Eye break',b:'Starts in <b id="eb">30s</b>. Look at something 6 m away.',a:B('Start now','main')+B('Snooze 10 min')},
+   cap:'The 30-second warning comes out of the island. At zero, the break opens its own window, as today.',
+   tick(s){const n=Math.max(0,30-s*3);$('#et').textContent='0:'+String(n).padStart(2,'0');const e=$('#eb');if(e)e.textContent=n+'s';if(n==0){hideBan();$('#fb').classList.add('on')}}},
+  {n:'Camera in use',chip:['i-cam','rgba(95,211,138,.22)','#5fd38a'],cap:'A green chip in Status while an app uses the camera; orange for a shared screen.'},
+  {n:'Monitor alert',red:true,now:`<svg class="ico" style="width:12px;height:12px"><use href="#i-shield"/></svg>Remote login`,col:'#ffc4bb',
+   ban:{bad:true,i:I('i-shield','#ffb4a8','rgba(255,122,107,.22)'),t:'Remote login from e2r4p6',b:'Someone signed in to your account over SSH at 18:47.',a:B('OK','main')+B('Show activity')+B('Dismiss all')},
+   cap:'The pill turns red. The same three choices as today\'s alert window.'},
+  {n:'Share offer',now:`<svg class="ico" style="width:12px;height:12px"><use href="#i-down"/></svg><span id="xp">0%</span>`,col:'#f3c0ac',
+   ban:{i:I('i-down','#f3c0ac','rgba(217,119,87,.22)'),t:'Mouad wants to send you a file',b:'<b>report.pdf</b> · 2.4 MB · from e1r3p2',a:B('Accept','main')+B('Decline'),prog:true},
+   cap:'Accept from the banner; the transfer\'s progress stays in Now.',
+   tick(s){const p=Math.min(100,Math.max(0,(s-1)*34));$('#xp').textContent=p+'%';$('#bpi').style.width=p+'%';if(s==1){$('#ba').innerHTML='';$('#bb').innerHTML='Receiving <b>report.pdf</b>…'}if(p>=100){$('#bt').textContent='Saved to Downloads';$('#ba').innerHTML=B('Open')+B('Show in Files')}}},
+];
+let cur=-1,sec=0,auto=true,tm=null;
+function hideBan(){$('#ban').classList.remove('open','bad')}
+function show(i){
+  cur=i;sec=0;const s=steps[i];
+  document.querySelectorAll('#s3 button').forEach((b,j)=>b.classList.toggle('on',j==i));
+  $('#fb').classList.remove('on');hideBan();
+  const now=$('#now');now.classList.remove('on');$('#nowhl').style.display='none';
+  $('#cap').classList.toggle('red',!!s.red);
+  const chip=$('#chip');chip.classList.remove('on');
+  setTimeout(()=>{
+    if(s.now){now.innerHTML=s.now;now.style.color=s.col;$('#nowhl').style.display='';requestAnimationFrame(()=>now.classList.add('on'))}
+    if(s.chip){chip.innerHTML=`<svg class="ico" style="width:11px;height:11px;color:${s.chip[2]}"><use href="#${s.chip[0]}"/></svg>`;chip.style.background=s.chip[1];chip.classList.add('on')}
+    if(s.ban){$('#bi').innerHTML=s.ban.i;$('#bt').textContent=s.ban.t;$('#bb').innerHTML=s.ban.b;$('#ba').innerHTML=s.ban.a;$('#bp').style.display=s.ban.prog?'':'none';$('#bpi').style.width='0';
+      $('#ban').classList.toggle('bad',!!s.ban.bad);setTimeout(()=>$('#ban').classList.add('open'),350)}
+  },250);
+  $('#c3').textContent=s.cap;
+}
+$('#s3').innerHTML=steps.map((s,i)=>`<button>${i+1} · ${s.n}</button>`).join('');
+document.querySelectorAll('#s3 button').forEach((b,i)=>b.onclick=()=>{auto=false;show(i)});
+show(0);
+setInterval(()=>{sec++;const s=steps[cur];s.tick&&s.tick(sec);if(auto&&sec>=6)show((cur+1)%steps.length)},1000);
+
+/* batch 4: today and after, flipping */
+const cardsToday=`<div class="mini"><div class="v">0h 56m</div></div><div class="mini"><div class="h" style="color:#e0a050;font-weight:700;letter-spacing:.05em">EYES COMFORT</div><div class="v">Breaks off</div></div><div class="mini"><div class="h"><span class="tl" style="width:22px;height:22px"></span><b>Share</b></div><div class="v">Receive off</div></div>`;
+const tl=id=>`<span class="tl"><svg class="ico" style="width:10px;height:10px"><use href="#${id}"/></svg></span>`;
+const cardsAfter=`<div class="mini"><div class="h">${tl('i-clock')}Log time<span class="st">Counting</span></div><div class="v">0h 56m</div></div><div class="mini"><div class="h">${tl('i-eye')}Eyes<span class="st">Off</span></div><div class="v">Breaks off</div></div><div class="mini"><div class="h">${tl('i-down')}Share<span class="st">c2r2p8</span></div><div class="v">Receive off</div></div>`;
+let f4=false;
+function flip4(){f4=!f4;$('#four').classList.toggle('flip',f4);$('#homecards').innerHTML=f4?cardsAfter:cardsToday;
+  $('#f4a').textContent='Home cards · '+(f4?'after':'today');$('#f4b').textContent='Log time page, Settings · '+(f4?'after':'today');
+  $('#sttl').style.cssText=f4?'font:400 19px var(--serif)':'font-weight:650;font-size:14px';
+  $('#motsub').textContent=f4?'Settings → General · Reduce motion, the window and the island':'Settings → Island · the island only';
+  $('#motsub').previousSibling.textContent=f4?'Reduce motion':'Animations';}
+$('#homecards').innerHTML=cardsToday;setInterval(flip4,3400);
+</script>
+</body>
+</html>

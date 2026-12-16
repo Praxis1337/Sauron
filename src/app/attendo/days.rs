@@ -1,7 +1,7 @@
 //! Completed days Attendo reported, kept in a private local file so Log time
 //! keeps them after a disconnect and past the portal's 14-day history.
 //! One line per date: `YYYY-MM-DD <seconds|-1> <counted 1|0|?>`.
-use super::Report;
+use super::{report::DAY_SECS, Report};
 use chrono::NaiveDate;
 use std::{
     collections::BTreeMap,
@@ -70,7 +70,7 @@ fn parse(text: &str) -> SavedDays {
         let seconds = match secs {
             "-1" => None,
             s => match s.parse::<u64>() {
-                Ok(v) if v <= 86400 => Some(v),
+                Ok(v) if v <= DAY_SECS => Some(v),
                 _ => continue,
             },
         };
@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn round_trips_and_newest_reading_wins() {
         let mut days = SavedDays::new();
-        let r = Report::parse_for_test(
+        let r = Report::parse(
             "2026-12-09 2026-12-15 0 0 -1 -1 1 0 -1 -1 -1 -1 -1 -1 -1\n2026-12-13\n2026-12-12 18000 1 0 0 —\n2026-12-11 7200 0 ? ? —\n2026-12-10 -1 ? ? ? Lunch",
         )
         .unwrap();
@@ -209,13 +209,13 @@ mod tests {
     #[test]
     fn a_partial_reading_keeps_what_was_saved() {
         let mut days = SavedDays::new();
-        let full = Report::parse_for_test(
+        let full = Report::parse(
             "2026-12-09 2026-12-15 0 0 -1 -1 1 0 -1 -1 -1 -1 -1 -1 -1\n2026-12-13\n2026-12-12 10800 1 ? ? —",
         )
         .unwrap();
         merge(&mut days, &full);
         // The same day, read again with only its counted flag.
-        let partial = Report::parse_for_test(
+        let partial = Report::parse(
             "2026-12-09 2026-12-15 0 0 -1 -1 1 0 -1 -1 -1 -1 -1 -1 -1\n2026-12-13\n2026-12-12 -1 1 ? ? —",
         )
         .unwrap();
@@ -238,7 +238,7 @@ mod tests {
         )
         .unwrap();
         assert!(load(&dir).is_err());
-        let r = Report::parse_for_test(
+        let r = Report::parse(
             "2026-12-09 2026-12-15 0 0 -1 -1 1 0 -1 -1 -1 -1 -1 -1 -1\n2026-12-13\n2026-12-12 10800 1 ? ? —",
         )
         .unwrap();

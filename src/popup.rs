@@ -251,8 +251,18 @@ fn on_window(f: impl Fn(window::Id) -> Task<Msg> + Send + 'static) -> Task<Msg> 
     window::oldest().and_then(f)
 }
 
+/// Reduce motion, as the main window passed it: everything changes in
+/// place.
+fn calm() -> bool {
+    static CALM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CALM.get_or_init(|| std::env::var("SAURON_REDUCE_MOTION").is_ok_and(|v| v == "1"))
+}
+
 /// 0 → 1 over `span` seconds since `t`, after `delay`, eased out.
 fn ease(t: Instant, delay: f32, span: f32) -> f32 {
+    if calm() {
+        return 1.;
+    }
     let x = ((t.elapsed().as_secs_f32() - delay) / span).clamp(0., 1.);
     1. - (1. - x).powi(3)
 }
@@ -391,6 +401,10 @@ impl Popup {
                     Task::none()
                 } else if self.items.len() > 1 {
                     self.going = Some((self.items[self.sel].idx, Instant::now()));
+                    // Reduce motion: the row goes at once.
+                    if calm() {
+                        return self.tick();
+                    }
                     Task::none()
                 } else {
                     self.finish(None)
@@ -433,7 +447,7 @@ impl Popup {
         }
         // OK took a row off the list: once folded away, show the next.
         if let Some((idx, at)) = self.going {
-            if at.elapsed().as_secs_f32() >= FOLD {
+            if calm() || at.elapsed().as_secs_f32() >= FOLD {
                 self.items.retain(|it| it.idx != idx);
                 DONE.lock().unwrap_or_else(|e| e.into_inner()).push(idx);
                 self.going = None;
@@ -457,6 +471,9 @@ impl Popup {
     }
 
     fn animating(&self) -> bool {
+        if calm() {
+            return false;
+        }
         let busy = |t: Instant, s: f32| t.elapsed().as_secs_f32() < s;
         self.items.iter().any(|it| busy(it.arrived, 3.))
             || busy(self.rail_at, 0.45)
@@ -657,7 +674,7 @@ impl Popup {
             // The ring is always there (clear when still), so what is drawn
             // keeps the same shape from frame to frame.
             let t = it.arrived.elapsed().as_secs_f32() - 0.1;
-            let (size, ring_a) = if !it.seen && (0. ..2.4).contains(&t) {
+            let (size, ring_a) = if !calm() && !it.seen && (0. ..2.4).contains(&t) {
                 let ph = 1. - (1. - (t % 1.2) / 1.2).powi(2);
                 (7. + 12. * ph, 0.6 * (1. - ph) * a)
             } else {
@@ -1014,6 +1031,7 @@ fn writeln_ok(stdin: &mut ChildStdin, line: &str) -> bool {
 pub fn show(
     program: &Path,
     dark: bool,
+    calm: bool,
     alert: &Alert,
     feed: &Feed,
 ) -> Result<(Choice, Option<Vec<usize>>), String> {
@@ -1027,6 +1045,7 @@ pub fn show(
         .env_remove("SAURON_LOGIN")
         .env_remove("SCREENGUARD_LOGIN")
         .env("SAURON_ACCENT", crate::theme::accent().as_ini_str())
+        .env("SAURON_REDUCE_MOTION", if calm { "1" } else { "0" })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -1152,7 +1171,7 @@ mod tests {
         let run = |code: i32| {
             let path = fake(code);
             for _ in 0..100 {
-                match show(&path, true, &ALERT, &Feed::default()).map(|(c, _)| c) {
+                match show(&path, true, false, &ALERT, &Feed::default()).map(|(c, _)| c) {
                     Err(e) if e.contains("Text file busy") => {
                         std::thread::sleep(std::time::Duration::from_millis(10))
                     }
@@ -1170,6 +1189,6 @@ mod tests {
         }
         assert!(run(1).is_err_and(|e| e.contains("failed")));
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(show(&dir.join("missing"), true, &ALERT, &Feed::default()).is_err());
+        assert!(show(&dir.join("missing"), true, false, &ALERT, &Feed::default()).is_err());
     }
 }

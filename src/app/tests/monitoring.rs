@@ -1,0 +1,488 @@
+//! Monitoring: alerts from sessions, logins, programs, screenshots,
+//! devices and connections, and the rules that ignore some of them.
+
+use super::*;
+
+#[test]
+fn camera_and_microphone_alerts_can_be_left_running() {
+    use sauron::devices::{Device, Event, User};
+    let home = std::env::temp_dir().join(format!("sg-devices-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = true;
+    let user = |pid, program: &str| User {
+        pid,
+        uid: Some(1000),
+        program: program.into(),
+    };
+    let on = |device, users, stopped| {
+        Msg::Devices(Event::On {
+            device,
+            users,
+            stopped,
+        })
+    };
+    // Sauron's own face check is not news, on or off.
+    let _ = app.update(on(
+        Device::Camera,
+        vec![user(std::process::id(), "sauron")],
+        false,
+    ));
+    assert!(app.alert.is_none() && app.camera_in_use);
+    let _ = app.update(Msg::Devices(Event::Off(Device::Camera)));
+    assert!(app.feed.is_empty() && !app.camera_in_use);
+    // A recorder turning the microphone on raises an alert.
+    let _ = app.update(on(Device::Microphone, vec![user(42, "parec")], false));
+    let Some(alert) = &app.alert else {
+        panic!("no alert")
+    };
+    assert_eq!(App::alert_button(alert), "Leave it running");
+    let (title, detail) = app.alert_text(alert).unwrap();
+    assert_eq!(title, "Your microphone turned on");
+    assert!(detail.contains("parec (pid 42, uid 1000) is using your microphone"));
+    assert!(detail.contains("You can leave it running"));
+    assert!(app.microphone_in_use);
+    let _ = app.update(Msg::Devices(Event::Off(Device::Microphone)));
+    assert!(app.feed[0].text.contains("microphone turned off"));
+    // Nobody visible, and a use too short to name: both still reported.
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
+    let _ = app.update(on(Device::Camera, vec![], false));
+    assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.contains("can't see")));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
+    let _ = app.update(on(Device::Microphone, vec![], true));
+    assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.contains("for a moment")));
+    // Switched off: no more alerts, and the choice is saved.
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
+    let _ = app.update(Msg::Toggle(Switch::Devices, false));
+    let _ = app.update(on(Device::Microphone, vec![user(43, "arecord")], false));
+    assert!(app.alert.is_none());
+    assert!(!Config::load(&app.p).unwrap().device_alerts);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn screenshots_alert_once_and_respect_the_setting() {
+    use sauron::screenshots::{Event, Shot};
+    let home = std::env::temp_dir().join(format!("sg-shots-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = true;
+    let shot = |pid| {
+        Msg::Screenshot(Event::Shot(Shot {
+            pid: Some(pid),
+            uid: Some(1000),
+            program: "xwd".into(),
+            width: 1920,
+            height: 1080,
+        }))
+    };
+    let _ = app.update(shot(41));
+    assert!(matches!(&app.alert, Some(Modal::Screenshot(d)) if d.contains("xwd")));
+    assert_eq!(app.unseen, 1);
+    // The running-program scan finding the same program adds no window.
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
+    let sharer = Sharer {
+        pid: 41,
+        uid: 1000,
+        program: "xwd".into(),
+        tool: "Screen capture",
+    };
+    let _ = app.update(Msg::Processes(
+        app.process_generation,
+        Ok(sauron::procs::Scan {
+            found: vec![sharer],
+            hidden: false,
+        }),
+    ));
+    assert!(app.alert.is_none() && app.pending.is_empty());
+    // ...and a screenshot by a program already reported adds none either.
+    let _ = app.update(shot(41));
+    assert!(app.alert.is_none());
+    // Unavailable is reported once and counts as limited coverage.
+    let _ = app.update(Msg::Screenshot(Event::Unavailable("no X11".into())));
+    assert!(app.limited_coverage());
+    // Switched off: nothing alerts, and the choice is saved.
+    let _ = app.update(Msg::Toggle(Switch::Screenshots, false));
+    let _ = app.update(shot(99));
+    assert!(app.alert.is_none());
+    assert!(!Config::load(&app.p).unwrap().screenshot_alerts);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn alerts_open_one_window_at_a_time_and_fall_back_to_the_sheet() {
+    let home = std::env::temp_dir().join(format!("sg-alerts-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = true;
+    let _ = app.update(Msg::Simulate);
+    let _ = app.update(Msg::Sessions(0, Ok(BTreeSet::from(["c1".into()]))));
+    // The first alert has the window; the second waits, and the app stays usable.
+    assert!(matches!(app.alert, Some(Modal::Threat(..))));
+    assert_eq!(app.pending.len(), 1);
+    assert!(app.modal.is_none());
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
+    assert!(matches!(app.alert, Some(Modal::Session(_))));
+    assert!(app.pending.is_empty() && app.unseen > 0);
+    // Show activity switches to the Monitor tab and marks alerts seen.
+    app.tab = Tab::Settings;
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Activity, None))));
+    assert!(app.alert.is_none() && app.tab == Tab::Monitor && app.unseen == 0);
+    // Alerts sent to the window that it closed without dealing with wait
+    // their turn again; Dismiss all drops them.
+    app.c.auto_alert_modal = false;
+    app.alert = Some(Modal::Session("a".into()));
+    app.alert_sent.push_back(Modal::Session("b".into()));
+    app.alert_sent.push_back(Modal::Session("c".into()));
+    let _ = app.update(Msg::AlertClosed(Ok((
+        crate::popup::Choice::Ok,
+        Some(vec![0, 2]),
+    ))));
+    assert!(app.alert_sent.is_empty());
+    assert!(matches!(&app.pending.front(), Some(Modal::Session(s)) if s == "b"));
+    assert_eq!(app.pending.len(), 1);
+    app.alert = Some(Modal::Session("c".into()));
+    app.alert_sent.push_back(Modal::Session("d".into()));
+    let _ = app.update(Msg::AlertClosed(Ok((
+        crate::popup::Choice::DismissAll,
+        Some(vec![0, 1]),
+    ))));
+    assert!(app.pending.is_empty() && app.alert_sent.is_empty());
+    app.c.auto_alert_modal = true;
+    // If the window can't open, the alert appears inside Sauron instead.
+    let _ = app.update(Msg::Simulate);
+    let _ = app.update(Msg::AlertClosed(Err("no display".into())));
+    assert!(app.alert_window_failed && matches!(app.modal, Some(Modal::Threat(..))));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn another_accounts_shell_alerts_and_the_log_keeps_the_whole_command() {
+    let home = std::env::temp_dir().join(format!("sg-foreign-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = false;
+    app.c.allow_bocal = false;
+    let hash = "f".repeat(64);
+    let activity = sauron::foreign::Activity {
+        user: "bocal".into(),
+        uid: 1500,
+        pid: 4242,
+        tty: "pts/0".into(),
+        command: format!("bash -c curl {hash}"),
+        reason: sauron::foreign::Reason::Terminal,
+        maybe_normal: None,
+        parents: Vec::new(),
+    };
+    let before = app.unseen;
+    let _ = app.update(Msg::Foreign(activity));
+    assert_eq!(app.unseen, before + 1);
+    let alert = app.last_alert.clone().unwrap();
+    assert!(alert.contains("bocal is active on terminal pts/0"));
+    assert!(!alert.contains(&hash), "the alert stays readable");
+    let plain = std::fs::read_to_string(&app.p.audit_log).unwrap_or_default();
+    assert!(plain.contains("bocal"), "{plain}");
+    assert!(
+        plain.contains("curl") && plain.contains(&hash),
+        "audit.log keeps the full executed command: {plain}"
+    );
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn console_activity_only_reaches_the_audit_log() {
+    let home = std::env::temp_dir().join(format!("sg-console-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    let (unseen, feed) = (app.unseen, app.feed.len());
+    let xorg = sauron::foreign::Activity {
+        user: "root".into(),
+        uid: 0,
+        pid: 3049762,
+        tty: "tty7".into(),
+        command: "/usr/lib/xorg/Xorg -core :0 vt7".into(),
+        reason: sauron::foreign::Reason::Terminal,
+        maybe_normal: Some("the desktop's display server"),
+        parents: Vec::new(),
+    };
+    let _ = app.update(Msg::Foreign(xorg));
+    assert_eq!(
+        (app.unseen, app.feed.len()),
+        (unseen, feed),
+        "no alert, no feed line"
+    );
+    assert!(app.alert.is_none() && app.modal.is_none());
+    let audit = std::fs::read_to_string(&app.p.audit_log).unwrap();
+    assert!(
+        audit.contains("foreign_activity") && audit.contains("tty=tty7"),
+        "{audit}"
+    );
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_login_already_over_still_alerts_once() {
+    let home = std::env::temp_dir().join(format!("sg-wtmp-login-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = false;
+    app.c.allow_bocal = false;
+    app.user_name = "me".into();
+    let login = sauron::logins::Login {
+        user: "bocal".into(),
+        line: "pts/0".into(),
+        host: "10.23.1.3".into(),
+        time: 1_795_000_000,
+    };
+    let before = app.unseen;
+    let _ = app.update(Msg::Login(login.clone()));
+    assert_eq!(app.unseen, before + 1);
+    // logind saw the same login: one alert, not two.
+    let _ = app.update(Msg::Sessions(
+        0,
+        Ok(BTreeSet::from([
+            "bocal (uid 1500) from 10.23.1.3, session 7".into(),
+        ])),
+    ));
+    assert_eq!(app.unseen, before + 1);
+    // A login from somewhere else is its own alert.
+    let other = sauron::logins::Login {
+        host: "10.23.1.9".into(),
+        ..login
+    };
+    let _ = app.update(Msg::Login(other));
+    assert_eq!(app.unseen, before + 2);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn login_warning_survives_outage_without_repeating_or_acting_on_stale_results() {
+    let home = std::env::temp_dir().join(format!("sg-sessions-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    app.c.auto_alert_modal = true;
+    let sample = Msg::Sessions(0, Ok(BTreeSet::from(["c42".into()])));
+    let _ = app.update(sample.clone());
+    assert!(matches!(app.alert, Some(Modal::Session(_))));
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
+    let _ = app.update(Msg::Sessions(0, Err(())));
+    assert!(app.limited_coverage());
+    let _ = app.update(sample.clone());
+    assert!(!app.limited_coverage());
+    assert!(app.alert.is_none() && app.modal.is_none());
+    let _ = app.update(Msg::Toggle(Switch::Sessions, false));
+    app.save();
+    assert!(!Config::load(&app.p).unwrap().watch_sessions);
+    let _ = app.update(Msg::Toggle(Switch::Sessions, true));
+    let _ = app.update(sample);
+    assert!(app.alert.is_none() && app.modal.is_none());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn master_switch_keeps_selected_detectors_and_vault_preferences() {
+    let home = std::env::temp_dir().join(format!(
+        "sg-switch-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    let _ = app.update(Msg::Toggle(Switch::Monitoring, false));
+    assert!(!app.active());
+    assert!(app.c.watch_vnc && !app.c.auto_alert_modal);
+    let _ = app.update(Msg::Background);
+    assert!(!app.focused);
+    let _ = app.update(Msg::Toggle(Switch::Monitoring, true));
+    assert!(app.active());
+    assert!(Config::load(&app.p).unwrap().monitoring);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn ignored_connections_log_silently_without_popups_notifications_or_badges() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-ignore-silent-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Settings));
+
+    // Add a custom school server IP via the Settings ignore form.
+    let _ = app.update(Msg::IgnoreHost("10.23.1.3".into()));
+    let _ = app.update(Msg::IgnoreLabel("School SSH".into()));
+    let _ = app.update(Msg::SaveIgnoreRule);
+    assert_eq!(
+        app.c.ignored_hosts.get("10.23.1.3").map(String::as_str),
+        Some("School SSH")
+    );
+    assert_eq!(
+        Config::load(&paths)
+            .unwrap()
+            .ignored_hosts
+            .get("10.23.1.3")
+            .map(String::as_str),
+        Some("School SSH")
+    );
+
+    let ignored_peer = sauron::net_watch::Peer {
+        protocol: "SSH",
+        ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 23, 1, 3)),
+        remote: 41538,
+        local_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 12, 8, 2)),
+        local: 22,
+        outbound: false,
+        state: "ESTAB",
+    };
+
+    let _ = app.update(Msg::Network {
+        previous: [false, false],
+        peers: Vec::new(),
+        closed: Vec::new(),
+        ignored: vec![(ignored_peer.clone(), "School SSH".into())],
+        ignored_closed: vec![(ignored_peer, "School SSH".into())],
+        vnc_events: Vec::new(),
+    });
+
+    // Zero popups, zero alerts, zero review counts!
+    assert_eq!(app.unseen, 0);
+    assert_eq!(app.review, [0, 0, 0]);
+    assert!(app.alert.is_none());
+    assert!(app.modal.is_none());
+    assert!(app.pending.is_empty());
+
+    // Both open and close were written to audit.log with full protocol/direction/state info.
+    let audit_txt = std::fs::read_to_string(&paths.audit_log).unwrap();
+    assert!(audit_txt.contains("ignored_connection: [ignored: School SSH] SSH INBOUND (TCP)"));
+    assert!(audit_txt.contains("local=10.12.8.2:22 remote=10.23.1.3:41538 state=ESTAB"));
+    assert!(audit_txt
+        .contains("ignored_connection_closed: [ignored: School SSH] CLOSED SSH INBOUND (TCP)"));
+
+    // Removing the rule updates Config cleanly.
+    let _ = app.update(Msg::DropIgnoreRule("10.23.1.3".into()));
+    assert!(!app.c.ignored_hosts.contains_key("10.23.1.3"));
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn bocal_subnet_is_ignored_by_default_and_can_be_re_enabled_in_settings() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-bocal-ignore-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Monitor));
+    assert!(app.c.allow_bocal);
+    assert!(app.c.allow_crc_telemetry);
+
+    // By default, Bocal sessions from 10.23.1.3 and routine Bocal/MOTD SSH commands stay silent.
+    let mut sessions = BTreeSet::new();
+    sessions.insert("bocal (uid 1000) from 10.23.1.3, session 734".into());
+    let _ = app.update(Msg::Sessions(app.session_generation, Ok(sessions)));
+    let _ = app.update(Msg::Foreign(sauron::foreign::Activity {
+        user: "bocal".into(),
+        uid: 1000,
+        pid: 4242,
+        tty: "?".into(),
+        command: "iperf3 -c 10.23.1.3 -p 5242".into(),
+        reason: sauron::foreign::Reason::Ssh,
+        maybe_normal: None,
+        parents: Vec::new(),
+    }));
+    let _ = app.update(Msg::Foreign(sauron::foreign::Activity {
+        user: "root".into(),
+        uid: 0,
+        pid: 4243,
+        tty: "?".into(),
+        command: "run-parts --lsbsysinit /etc/update-motd.d".into(),
+        reason: sauron::foreign::Reason::Ssh,
+        maybe_normal: None,
+        parents: Vec::new(),
+    }));
+    // Commands on Bocal's own SSH terminal, and root's under its sudo
+    // (Ansible's become), stay silent too.
+    let _ = app.update(Msg::Foreign(sauron::foreign::Activity {
+        user: "bocal".into(),
+        uid: 1000,
+        pid: 4244,
+        tty: "pts/4".into(),
+        command: "-bash".into(),
+        reason: sauron::foreign::Reason::Terminal,
+        maybe_normal: None,
+        parents: Vec::new(),
+    }));
+    let _ = app.update(Msg::Foreign(sauron::foreign::Activity {
+        user: "root".into(),
+        uid: 0,
+        pid: 4245,
+        tty: "pts/4".into(),
+        command: "journalctl -n 50 --no-pager".into(),
+        reason: sauron::foreign::Reason::Terminal,
+        maybe_normal: None,
+        parents: vec!["root".into(), "bocal".into()],
+    }));
+    assert_eq!(app.unseen, 0);
+    let audit_txt = std::fs::read_to_string(&paths.audit_log).unwrap();
+    assert!(audit_txt.contains("ignored_remote_session: [ignored: Bocal (10.23.0.0/16)]"));
+    assert!(audit_txt.contains("ignored_foreign_activity: [ignored: Bocal (10.23.0.0/16)]"));
+
+    // Turning off the Bocal ignore toggle in Settings persists and re-enables alerts.
+    let _ = app.update(Msg::Toggle(Switch::Bocal, false));
+    assert!(!app.c.allow_bocal);
+    assert!(!Config::load(&paths).unwrap().allow_bocal);
+
+    let mut sessions2 = app.sessions.clone();
+    sessions2.insert("bocal (uid 1000) from 10.23.1.3, session 735".into());
+    let _ = app.update(Msg::Sessions(app.session_generation, Ok(sessions2)));
+    assert_eq!(app.unseen, 1);
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_port_is_kept_as_typed_and_checked_when_saved() {
+    let home = std::env::temp_dir().join(format!("sg-port-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Settings));
+    app.c.custom_ports.clear();
+    let _ = app.update(Msg::RuleLabel("Web".into()));
+    for typed in ["80a", "70000", "0", "-5", "8.5", "+80", ""] {
+        let _ = app.update(Msg::RulePort(typed.into()));
+        assert_eq!(app.rule_port, typed, "never changed while typed");
+        let _ = app.update(Msg::SaveRule);
+        assert_eq!(app.rule_port, typed, "the draft stays to be corrected");
+        assert_eq!(
+            app.notice, "The port must be a whole number from 1 to 65535.",
+            "{typed}"
+        );
+        assert!(app.c.custom_ports.is_empty(), "{typed}");
+    }
+    let _ = app.update(Msg::RulePort(" 80 ".into()));
+    let _ = app.update(Msg::SaveRule);
+    assert_eq!(app.c.custom_ports.get(&80).map(String::as_str), Some("Web"));
+    assert!(app.rule_port.is_empty());
+    // The same number however it's written.
+    let _ = app.update(Msg::RuleLabel("Again".into()));
+    let _ = app.update(Msg::RulePort("0080".into()));
+    let _ = app.update(Msg::SaveRule);
+    assert_eq!(app.notice, "Port 80 already exists.");
+    assert_eq!(app.rule_port, "0080");
+    assert_eq!(app.c.custom_ports.len(), 1);
+    let _ = app.update(Msg::RulePort("65535".into()));
+    let _ = app.update(Msg::SaveRule);
+    assert!(app.c.custom_ports.contains_key(&65535));
+    std::fs::remove_dir_all(home).unwrap();
+}

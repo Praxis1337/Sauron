@@ -1,0 +1,337 @@
+//! The text and shape canvas every window is drawn on: the fonts, the
+//! paths, and fitting and wrapping words.
+use crate::{
+    icons::{self, Icon},
+    theme,
+};
+use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
+use iced::Color;
+use std::f32::consts::TAU;
+use tiny_skia::{FillRule, LineCap, Mask, Paint, PathBuilder, Pixmap, Stroke, Transform};
+
+pub struct Fonts {
+    system: FontSystem,
+    cache: SwashCache,
+    ui: &'static str,
+    serif: &'static str,
+    /// Each notification's words in lines, by its key: its first lines,
+    /// and all of them.
+    pub(super) wraps: std::collections::HashMap<u64, (Vec<String>, Vec<String>)>,
+}
+impl Fonts {
+    pub fn new() -> Self {
+        let mut system = FontSystem::new();
+        system.db_mut().load_font_data(icons::FONT_BYTES.to_vec());
+        let serif = match theme::serif_font().family {
+            iced::font::Family::Name(name) => name,
+            _ => "Liberation Serif",
+        };
+        Self {
+            system,
+            cache: SwashCache::new(),
+            ui: theme::choose_fonts(),
+            serif,
+            wraps: std::collections::HashMap::new(),
+        }
+    }
+}
+/// A solid fill paint in `c`.
+pub(super) fn paint(c: Color) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(tiny_skia::Color::from_rgba(c.r, c.g, c.b, c.a).unwrap());
+    p
+}
+pub(super) struct Canvas<'a> {
+    pub(super) img: Pixmap,
+    pub(super) fonts: &'a mut Fonts,
+    /// Text is set bold while this is on.
+    pub(super) bold: bool,
+}
+impl<'a> Canvas<'a> {
+    pub(super) fn new(fonts: &'a mut Fonts, w: i32, h: i32) -> Self {
+        Self {
+            img: Pixmap::new(w as u32, h as u32).unwrap(),
+            fonts,
+            bold: false,
+        }
+    }
+    pub(super) fn circle(&mut self, cx: f32, cy: f32, r: f32, color: Color) {
+        self.rect(cx - r, cy - r, 2. * r, 2. * r, r, color)
+    }
+    /// A ring's arc round `(cx, cy)`, from the top clockwise, `fraction`
+    /// of the way round.
+    pub(super) fn round_arc(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        r: f32,
+        fraction: f32,
+        width: f32,
+        color: Color,
+    ) {
+        if fraction <= 0. {
+            return;
+        }
+        let n = (64. * fraction).ceil().max(2.) as usize;
+        let pts: Vec<_> = (0..=n)
+            .map(|i| {
+                let a = i as f32 / n as f32 * TAU * fraction;
+                (cx + r * a.sin(), cy - r * a.cos())
+            })
+            .collect();
+        self.outline(&pts, width, color)
+    }
+    pub(super) fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
+        if let Some(path) = round_path(x, y, w, h, r) {
+            self.img.fill_path(
+                &path,
+                &paint(color),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            )
+        }
+    }
+    /// A rounded rectangle's edge, drawn just inside it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn ring(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        width: f32,
+        color: Color,
+    ) {
+        let i = width / 2.;
+        if let Some(path) = round_path(x + i, y + i, w - width, h - width, r - i) {
+            let stroke = Stroke {
+                width,
+                ..Default::default()
+            };
+            self.img
+                .stroke_path(&path, &paint(color), &stroke, Transform::identity(), None)
+        }
+    }
+    pub(super) fn outline(&mut self, pts: &[(f32, f32)], size: f32, color: Color) {
+        let stroke = Stroke {
+            width: size,
+            line_cap: LineCap::Round,
+            ..Default::default()
+        };
+        if let Some(line) = polyline(pts, false) {
+            self.img
+                .stroke_path(&line, &paint(color), &stroke, Transform::identity(), None)
+        }
+    }
+    pub(super) fn poly_masked(&mut self, pts: &[(f32, f32)], color: Color, mask: Option<&Mask>) {
+        if let Some(shape) = polyline(pts, true) {
+            self.img.fill_path(
+                &shape,
+                &paint(color),
+                FillRule::Winding,
+                Transform::identity(),
+                mask,
+            )
+        }
+    }
+    /// A pill-shaped button from its top left, its label centred on it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn button(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        label: &str,
+        fill: Color,
+        ink: Color,
+    ) {
+        self.rect(x, y, w, h, h / 2., fill);
+        self.center(label, (x + w / 2.) as i32, (y + h / 2.) as i32, 12, ink);
+    }
+    pub(super) fn text(&mut self, s: &str, x: i32, y: i32, px: u8, color: Color) {
+        self.label(s, x, y, px, color, false)
+    }
+    pub(super) fn center(&mut self, s: &str, x: i32, y: i32, px: u8, color: Color) {
+        self.label(s, x, y, px, color, true)
+    }
+    pub(super) fn icon(&mut self, i: Icon, x: i32, y: i32, px: u8, color: Color) {
+        self.center(&i.glyph().to_string(), x, y, px, color);
+    }
+    /// How wide a label is, in pixels.
+    pub(super) fn width(&mut self, s: &str, px: u8) -> f32 {
+        let (mut buf, _) = self.shape(s, px);
+        let b = buf.borrow_with(&mut self.fonts.system);
+        b.layout_runs().next().map_or(0., |run| run.line_w)
+    }
+    pub(super) fn shape(&mut self, s: &str, px: u8) -> (Buffer, f32) {
+        let size = px as f32;
+        let family = if s.starts_with(|ch: char| ('\u{e000}'..='\u{f8ff}').contains(&ch)) {
+            "tabler-icons"
+        } else if px >= 22 {
+            self.fonts.serif
+        } else {
+            self.fonts.ui
+        };
+        let weight = if self.bold || matches!(px, 11 | 15 | 17) {
+            Weight::BOLD
+        } else {
+            Weight::NORMAL
+        };
+        let height = (size * 1.4).ceil();
+        let mut buf = Buffer::new(&mut self.fonts.system, Metrics::new(size, height));
+        let mut b = buf.borrow_with(&mut self.fonts.system);
+        b.set_text(
+            s,
+            &Attrs::new().family(Family::Name(family)).weight(weight),
+            Shaping::Advanced,
+            None,
+        );
+        b.shape_until_scroll(true);
+        (buf, height)
+    }
+    /// All text is vertically centered. The two display sizes use Sauron's serif face.
+    pub(super) fn label(&mut self, s: &str, x: i32, y: i32, px: u8, c: Color, center: bool) {
+        let (mut buf, height) = self.shape(s, px);
+        let mut b = buf.borrow_with(&mut self.fonts.system);
+        let width = b.layout_runs().next().map_or(0., |run| run.line_w);
+        let left = if center {
+            x - (width / 2.).round() as i32
+        } else {
+            x
+        };
+        let top = y - height as i32 / 2;
+        let w = self.img.width() as i32;
+        let h = self.img.height() as i32;
+        let data = self.img.data_mut();
+        let color = cosmic_text::Color::rgb(
+            (255. * c.r).round() as u8,
+            (255. * c.g).round() as u8,
+            (255. * c.b).round() as u8,
+        );
+        b.draw(&mut self.fonts.cache, color, |dx, dy, _, _, ink| {
+            let (x, y) = (left + dx, top + dy);
+            if x < 0 || y < 0 || x >= w || y >= h {
+                return;
+            }
+            let offset = ((y * w + x) * 4) as usize;
+            let a = ink.a() as u32;
+            for (channel, value) in
+                data[offset..offset + 4]
+                    .iter_mut()
+                    .zip([ink.r(), ink.g(), ink.b(), 255])
+            {
+                *channel = ((value as u32 * a + *channel as u32 * (255 - a) + 127) / 255) as u8
+            }
+        });
+    }
+}
+/// A rounded rectangle with circular corners.
+pub(super) fn round_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    let r = r.min(w / 2.).min(h / 2.).max(0.);
+    // 0.4477 = 1 - 0.5523, the cubic Bézier circle constant measured from
+    // the corner.
+    let k = r * 0.4477;
+    let mut p = PathBuilder::new();
+    p.move_to(x + r, y);
+    p.line_to(x + w - r, y);
+    p.cubic_to(x + w - k, y, x + w, y + k, x + w, y + r);
+    p.line_to(x + w, y + h - r);
+    p.cubic_to(x + w, y + h - k, x + w - k, y + h, x + w - r, y + h);
+    p.line_to(x + r, y + h);
+    p.cubic_to(x + k, y + h, x, y + h - k, x, y + h - r);
+    p.line_to(x, y + r);
+    p.cubic_to(x, y + k, x + k, y, x + r, y);
+    p.close();
+    p.finish()
+}
+
+/// Straight lines through `pts`, closed back to the first with `close`.
+fn polyline(pts: &[(f32, f32)], close: bool) -> Option<tiny_skia::Path> {
+    let mut path = PathBuilder::new();
+    path.move_to(pts[0].0, pts[0].1);
+    for &(x, y) in &pts[1..] {
+        path.line_to(x, y)
+    }
+    if close {
+        path.close();
+    }
+    path.finish()
+}
+
+/// A paint that clears what it covers, to cut shapes out of a layer.
+pub(super) fn eraser() -> Paint<'static> {
+    Paint {
+        anti_alias: true,
+        blend_mode: tiny_skia::BlendMode::Clear,
+        ..Default::default()
+    }
+}
+
+/// A rounded-rectangle mask, to keep drawing inside a shape.
+pub(super) fn rounded_mask(
+    w: i32,
+    h: i32,
+    x: f32,
+    y: f32,
+    rw: f32,
+    rh: f32,
+    r: f32,
+) -> Option<Mask> {
+    let mut mask = Mask::new(w as u32, h as u32)?;
+    mask.fill_path(
+        &round_path(x, y, rw, rh, r)?,
+        FillRule::Winding,
+        true,
+        Transform::identity(),
+    );
+    Some(mask)
+}
+
+/// `s` broken into at most `lines` lines `most` wide, the last one cut
+/// with "…" if there's more.
+pub(super) fn wrap(c: &mut Canvas, s: &str, px: u8, most: f32, lines: usize) -> Vec<String> {
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < words.len() && out.len() < lines {
+        if out.len() + 1 == lines {
+            out.push(fit(c, &words[i..].join(" "), px, most));
+            break;
+        }
+        let mut line = words[i].to_owned();
+        i += 1;
+        while i < words.len() {
+            let next = format!("{line} {}", words[i]);
+            if c.width(&next, px) > most {
+                break;
+            }
+            line = next;
+            i += 1;
+        }
+        out.push(fit(c, &line, px, most));
+    }
+    out
+}
+
+/// `s` cut to fit `most` pixels, with "…" when it was too long.
+pub(super) fn fit(g: &mut Canvas, s: &str, px: u8, most: f32) -> String {
+    if g.width(s, px) <= most {
+        return s.to_owned();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let t: String = chars[..mid].iter().collect();
+        if g.width(&format!("{}…", t.trim_end()), px) <= most {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+    }
+    let t: String = chars[..lo].iter().collect();
+    format!("{}…", t.trim_end())
+}

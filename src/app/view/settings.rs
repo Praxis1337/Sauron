@@ -1,3 +1,10 @@
+//! The Settings page: the section list (or tabs, when narrow) and the
+//! chosen section, built as groups of rows under captions.
+//!
+//! Sections, in [`SECTIONS`] order: General, Protection, Encryption and
+//! Share are built in `settings`; Log time, Island, Focus and Notes, and
+//! Keyboard each have their own `*_settings` builder.
+
 use super::super::{glass, App, Msg, Switch};
 use super::{widgets::*, El, SETTINGS_NAV};
 use crate::{
@@ -15,13 +22,152 @@ use sauron::{
     vault::{self},
 };
 
+/// The Settings sections in order (`settings_section` is an index into
+/// this): icon, title, and the short name on a tab.
+const SECTIONS: [(Icon, &str, &str); 8] = [
+    (Icon::Settings, "General", "General"),
+    (Icon::Shield, "Protection", "Protection"),
+    (Icon::Lock, "Encryption", "Encryption"),
+    (Icon::Download, "Share", "Share"),
+    (Icon::Clock, "Log time", "Log time"),
+    (Icon::Desktop, "Island", "Island"),
+    (Icon::Target, "Focus and Notes", "Focus"),
+    (Icon::Keyboard, "Keyboard", "Keys"),
+];
+
 impl App {
-    /// Settings › Log time: Attendo, the week and today's target, the
-    /// desktop clock and its idle reminder.
+    /// Settings › Island: the pill over the top bar, its timer, and the
+    /// notifications it shows.
+    fn island_settings(&self, k: Colors) -> Vec<(&'static str, Vec<El<'_>>)> {
+        use crate::app::desktop_clock::Change;
+        use sauron::config::TimerShows;
+        let p = self.c.desktop_clock;
+        let on = |v: bool, change: fn(bool) -> Change| {
+            switch(k, v, 18, 1., move |v| Msg::Clock(change(v)))
+        };
+        let mut bar = vec![setting(
+            k,
+            "Show the island",
+            Some(self.clock_status()),
+            on(p.enabled, Change::Enable),
+        )];
+        if !p.enabled {
+            return vec![("In the top bar", bar)];
+        }
+        bar.push(setting(
+            k,
+            "Sit in the top bar",
+            Some("Floats under it when the bar has no room.".into()),
+            switch(k, p.docked, 18, 1., |_| Msg::Clock(Change::Dock)),
+        ));
+        bar.push(setting(
+            k,
+            "Placement",
+            Some("Drag the island to move it.".into()),
+            btn(k, Btn::Push, None, "Reset", Some(Msg::Clock(Change::Reset))).into(),
+        ));
+        let shows = TimerShows::ALL
+            .into_iter()
+            .map(|v| (v.label(), Msg::Clock(Change::Shows(v)), p.shows == v))
+            .collect();
+        let timer = vec![
+            setting_wide(
+                k,
+                "Timer shows",
+                Some(
+                    match p.shows {
+                        TimerShows::Today => "Today's time so far.",
+                        TimerShows::ToGo => "What's left of today's target.",
+                        TimerShows::Week => "The week's total so far.",
+                    }
+                    .into(),
+                ),
+                segmented(k, shows, None, None),
+                self.stack(segmented_width(&["Today", "To go", "Week"])),
+            ),
+            setting(
+                k,
+                "Show seconds",
+                None,
+                switch(k, p.seconds, 18, 1., |_| Msg::Clock(Change::Seconds)),
+            ),
+        ];
+        let mut notes = vec![setting(
+            k,
+            "Show notifications in the island",
+            Some(
+                "Banners come from the island instead of GNOME, and wait in its list. Apps muted in GNOME stay muted."
+                    .into(),
+            ),
+            on(p.notifications, Change::Notifications),
+        )];
+        if p.notifications {
+            notes.push(setting(
+                k,
+                "Do not disturb",
+                Some(
+                    "Banners wait in the list. The same switch as the moon in the island's list."
+                        .into(),
+                ),
+                on(p.dnd, Change::Dnd),
+            ));
+        }
+        use crate::app::desktop_clock::Tool;
+        let tool = |name: &'static str, about: &'static str, t: Tool, v: bool| {
+            setting(
+                k,
+                name,
+                Some(about.into()),
+                switch(k, v, 18, 1., move |v| Msg::Clock(Change::Tool(t, v))),
+            )
+        };
+        let tools = p.tools;
+        let also = vec![
+            tool(
+                "Focus timer",
+                "Its countdown in the pill's Now zone while it runs.",
+                Tool::Focus,
+                tools.focus,
+            ),
+            tool(
+                "Eye breaks",
+                "The 30-second warning, with Start now and Snooze.",
+                Tool::Breaks,
+                tools.breaks,
+            ),
+            tool(
+                "Camera and screen in use",
+                "A chip in the pill's Status zone while an app uses them.",
+                Tool::Privacy,
+                tools.privacy,
+            ),
+            tool(
+                "Monitor alerts",
+                "Sauron's alert window still opens when the island can't be seen.",
+                Tool::Alerts,
+                tools.alerts,
+            ),
+            tool(
+                "Share requests",
+                "Accept or decline files without opening Sauron.",
+                Tool::Share,
+                tools.share,
+            ),
+        ];
+        vec![
+            ("In the top bar", bar),
+            ("Timer", timer),
+            ("Notifications", notes),
+            ("Also in the island", also),
+        ]
+    }
+
+    /// Settings › Log time: Attendo, the week and today's target, and the
+    /// idle reminder.
     fn log_time_settings(&self, k: Colors) -> Vec<(&'static str, Vec<El<'_>>)> {
         use crate::app::attendo::Status;
         use crate::app::desktop_clock::Change;
-        use sauron::config::{ClockPrefs, TimerShows};
+        use sauron::config::ClockPrefs;
         let p = self.c.desktop_clock;
         let button = |title: &str, msg: Msg| btn(k, Btn::Push, None, title, Some(msg));
         let stepper = |less: Msg, value: String, more: Msg| -> El<'_> {
@@ -160,66 +306,8 @@ impl App {
             ));
         }
 
-        let mut clock = vec![setting(
-            k,
-            "Show desktop clock",
-            Some(self.clock_status()),
-            switch(k, p.enabled, 18, 1., |v| Msg::Clock(Change::Enable(v))),
-        )];
         let mut reminder = Vec::new();
         if p.enabled {
-            clock.push(setting(
-                k,
-                "Top bar",
-                Some("Uses floating mode when the panel has no room.".into()),
-                switch(k, p.docked, 18, 1., |_| Msg::Clock(Change::Dock)),
-            ));
-            clock.push(setting(
-                k,
-                "Notifications",
-                Some(
-                    "The island reads every app's notifications, except apps muted in GNOME, and shows them in place of GNOME's banners. While it does, its moon is the Do Not Disturb switch."
-                        .into(),
-                ),
-                Space::new().width(0).into(),
-            ));
-            let shows = TimerShows::ALL
-                .into_iter()
-                .map(|v| (v.label(), Msg::Clock(Change::Shows(v)), p.shows == v))
-                .collect();
-            clock.push(setting_wide(
-                k,
-                "Timer shows",
-                Some(
-                    match p.shows {
-                        TimerShows::Today => "Today's time so far.",
-                        TimerShows::ToGo => "What's left of today's target.",
-                        TimerShows::Week => "The week's total so far.",
-                    }
-                    .into(),
-                ),
-                segmented(k, shows, None, None),
-                self.stack(segmented_width(&["Today", "To go", "Week"])),
-            ));
-            clock.push(setting(
-                k,
-                "Show seconds",
-                None,
-                switch(k, p.seconds, 18, 1., |_| Msg::Clock(Change::Seconds)),
-            ));
-            clock.push(setting(
-                k,
-                "Animations",
-                None,
-                switch(k, p.motion, 18, 1., |v| Msg::Clock(Change::Motion(v))),
-            ));
-            clock.push(setting(
-                k,
-                "Placement",
-                Some("Drag the timer to move it.".into()),
-                button("Reset", Msg::Clock(Change::Reset)).into(),
-            ));
-
             reminder.push(setting(
                 k,
                 "Idle reminder",
@@ -270,7 +358,14 @@ impl App {
             reminder.push(setting(
                 k,
                 "Preview idle reminder",
-                Some("Try the animation.".into()),
+                Some(
+                    if self.calm() {
+                        "See how it looks."
+                    } else {
+                        "Try the animation."
+                    }
+                    .into(),
+                ),
                 btn(
                     k,
                     Btn::Push,
@@ -286,7 +381,6 @@ impl App {
             ("Attendo", attendo),
             ("Week", week),
             ("Today's target", target),
-            ("Desktop clock", clock),
         ];
         if !reminder.is_empty() {
             groups.push(("Idle reminder", reminder));
@@ -294,8 +388,20 @@ impl App {
         groups
     }
 
-    // --------------------------------------------------------------- Settings
+    /// A setting row with an on/off switch for `key`. The switch slides
+    /// when flipped (its flip key is the `Switch`'s name).
+    fn toggle_row(&self, k: Colors, title: &str, sub: String, on: bool, key: Switch) -> El<'_> {
+        setting(
+            k,
+            title,
+            Some(sub),
+            switch(k, on, 18, self.flip(&format!("{key:?}")), move |v| {
+                Msg::Toggle(key, v)
+            }),
+        )
+    }
 
+    /// The chosen Settings section: its title, then its groups of rows.
     pub(super) fn settings(&self, k: Colors) -> El<'_> {
         let preset_text = match self.c.preset {
             SecurityPreset::Relaxed => "Watches everything; activity feed only, no alert dialogs.",
@@ -328,81 +434,38 @@ impl App {
                     preset,
                     stack_preset,
                 ),
-                setting(
-                    k,
-                    "Monitoring",
-                    Some("Watch for remote access while Sauron runs.".into()),
-                    switch(k, self.c.monitoring, 18, self.flip("Monitoring"), |v| {
-                        Msg::Toggle(Switch::Monitoring, v)
-                    }),
-                ),
-                setting(
-                    k,
-                    "Show alert dialogs",
-                    Some("Open a dialog for each new sign of being watched.".into()),
-                    switch(k, self.c.auto_alert_modal, 18, self.flip("Alerts"), |v| {
-                        Msg::Toggle(Switch::Alerts, v)
-                    }),
-                ),
-                setting(
-                    k,
-                    "Camera and microphone alerts",
-                    Some("Warn when the camera or microphone turns on, even if its light stays off. You can leave it running.".into()),
-                    switch(k, self.c.device_alerts, 18, self.flip("Devices"), |v| {
-                        Msg::Toggle(Switch::Devices, v)
-                    }),
-                ),
-                setting(
-                    k,
-                    "Screenshot alerts",
-                    Some(if self.screenshots_unavailable {
+                self.toggle_row(k, "Monitoring", "Watch for remote access while Sauron runs.".into(), self.c.monitoring, Switch::Monitoring),
+                self.toggle_row(k, "Show alert dialogs", "Open a dialog for each new sign of being watched.".into(), self.c.auto_alert_modal, Switch::Alerts),
+                self.toggle_row(k, "Camera and microphone alerts", "Warn when the camera or microphone turns on, even if its light stays off. You can leave it running.".into(), self.c.device_alerts, Switch::Devices),
+                self.toggle_row(k, "Screenshot alerts", if self.screenshots_unavailable {
                         "Not available on this desktop (needs X11 with RECORD).".into()
                     } else {
                         "Warn when a program takes a picture of your screen. X11 can't block screenshots, so Sauron tells you instead.".into()
-                    }),
-                    switch(k, self.c.screenshot_alerts, 18, self.flip("Screenshots"), |v| {
-                        Msg::Toggle(Switch::Screenshots, v)
-                    }),
-                ),
+                    }, self.c.screenshot_alerts, Switch::Screenshots),
             ];
 
         let mut ignore_rows: Vec<El> = vec![
-            setting(
+            self.toggle_row(
                 k,
                 "GitHub SSH",
-                Some("Keep outgoing SSH to GitHub in logs without popups or notifications.".into()),
-                switch(
-                    k,
-                    self.c.allow_github_ssh,
-                    18,
-                    self.flip("GitHubSsh"),
-                    |v| Msg::Toggle(Switch::GitHubSsh, v),
-                ),
+                "Keep outgoing SSH to GitHub in logs without popups or notifications.".into(),
+                self.c.allow_github_ssh,
+                Switch::GitHubSsh,
             ),
-            setting(
+            self.toggle_row(
                 k,
                 "42-CRC telemetry (10.23.1.31)",
-                Some(
-                    "Keep routine school telemetry in logs without popups or notifications.".into(),
-                ),
-                switch(
-                    k,
-                    self.c.allow_crc_telemetry,
-                    18,
-                    self.flip("CrcTelemetry"),
-                    |v| Msg::Toggle(Switch::CrcTelemetry, v),
-                ),
+                "Keep routine school telemetry in logs without popups or notifications.".into(),
+                self.c.allow_crc_telemetry,
+                Switch::CrcTelemetry,
             ),
-            setting(
+            self.toggle_row(
                 k,
                 "Bocal (10.23.0.0/16)",
-                Some(
-                    "Keep routine campus Bocal SSH, sessions, and checks in logs without alerts."
-                        .into(),
-                ),
-                switch(k, self.c.allow_bocal, 18, self.flip("Bocal"), |v| {
-                    Msg::Toggle(Switch::Bocal, v)
-                }),
+                "Keep routine campus Bocal SSH, sessions, and checks in logs without alerts."
+                    .into(),
+                self.c.allow_bocal,
+                Switch::Bocal,
             ),
         ];
         for (target, name) in &self.c.ignored_hosts {
@@ -766,7 +829,12 @@ impl App {
             .into()
         } else if ready && released {
             // Ready: the Update button, with a soft pulse around it.
-            let glow = 0.5 - 0.5 * (t * std::f32::consts::TAU / 2.2).cos();
+            // Reduce motion: a steady glow.
+            let glow = if self.calm() {
+                1.
+            } else {
+                0.5 - 0.5 * (t * std::f32::consts::TAU / 2.2).cos()
+            };
             row![
                 // The release notes, in the update pop-up.
                 btn(k, Btn::Plain, None, "What's new", Some(Msg::ShowUpdates)),
@@ -937,6 +1005,7 @@ impl App {
                     self.accent_swatches(k),
                     self.stack(6. * 18. + 5. * 8.),
                 ),
+                self.toggle_row(k, "Reduce motion", "Pages, popups and the island change in place, without sliding or fading.".into(), self.calm(), Switch::ReduceMotion),
                 version_row,
                 channel_row,
                 setting(
@@ -1013,54 +1082,49 @@ impl App {
                     btn(k, Btn::Push, Some(Icon::List), "Open…", Some(Msg::BugReport)).into(),
                 ),
             ];
-        let detector = |name: &str, detail: &str, on: bool, key: Switch| {
-            setting(
-                k,
-                name,
-                Some(detail.into()),
-                switch(k, on, 18, self.flip(&format!("{key:?}")), move |v| {
-                    Msg::Toggle(key, v)
-                }),
-            )
-        };
         let detectors = vec![
-            detector(
+            self.toggle_row(
+                k,
                 "Remote desktop (VNC)",
-                "Ports 5900–5999 and reverse 5500.",
+                "Ports 5900–5999 and reverse 5500.".into(),
                 self.c.watch_vnc,
                 Switch::Vnc,
             ),
-            detector(
+            self.toggle_row(
+                k,
                 "SSH",
-                "Port 22, for remote shells.",
+                "Port 22, for remote shells.".into(),
                 self.c.watch_ssh,
                 Switch::Ssh,
             ),
-            detector(
+            self.toggle_row(
+                k,
                 "Remote tools",
-                "AnyDesk, RustDesk, TeamViewer, NoMachine and 42's own services.",
+                "AnyDesk, RustDesk, TeamViewer, NoMachine and 42's own services.".into(),
                 self.c.watch_tools,
                 Switch::Tools,
             ),
-            detector(
+            self.toggle_row(
+                k,
                 "Sessions",
-                "Remote logins and other accounts on this post.",
+                "Remote logins and other accounts on this post.".into(),
                 self.c.watch_sessions,
                 Switch::Sessions,
             ),
-            detector(
+            self.toggle_row(
+                k,
                 "Programs",
-                "Screen-sharing and other suspicious programs.",
+                "Screen-sharing and other suspicious programs.".into(),
                 self.c.watch_processes,
                 Switch::Processes,
             ),
         ];
-        // Sections: 0 General, 1 Protection, 2 Encryption, 3 Share,
-        // 4 Focus and Notes, 5 Keyboard.
+        // The section is an index into SECTIONS.
         let (name, groups): (&str, Vec<(&str, Vec<El>)>) = match self.settings_section {
-            4 => ("Log time", self.log_time_settings(k)),
-            5 => ("Focus and Notes", self.focus_settings(k)),
-            6 => ("Keyboard", self.keyboard_settings(k)),
+            4 => (SECTIONS[4].1, self.log_time_settings(k)),
+            5 => (SECTIONS[5].1, self.island_settings(k)),
+            6 => (SECTIONS[6].1, self.focus_settings(k)),
+            7 => (SECTIONS[7].1, self.keyboard_settings(k)),
             2 => {
                 let mut rows = encryption.into_iter();
                 let mut take = |n: usize| (&mut rows).take(n).collect::<Vec<El>>();
@@ -1078,7 +1142,7 @@ impl App {
                     ("Unlock with", unlock),
                     ("Danger zone", danger),
                 ];
-                ("Encryption", sections)
+                (SECTIONS[2].1, sections)
             }
             3 => {
                 let save_dir = self.share_effective_save_dir();
@@ -1101,47 +1165,27 @@ impl App {
                         )
                         .into(),
                     ),
-                    setting(
-                        k,
-                        "Auto-accept from paired posts",
-                        Some(
-                            "Once you accept a file under your current code, accept further files and snippets from that post automatically."
-                                .into(),
-                        ),
-                        switch(
-                            k,
-                            self.c.share_auto_accept,
-                            18,
-                            self.flip("ShareAutoAccept"),
-                            |v| Msg::Toggle(Switch::ShareAutoAccept, v),
-                        ),
-                    ),
+                    self.toggle_row(k, "Auto-accept from paired posts", "Once you accept a file under your current code, accept further files and snippets from that post automatically."
+                                .into(), self.c.share_auto_accept, Switch::ShareAutoAccept),
                 ];
-                let privacy = vec![setting(
+                let privacy = vec![self.toggle_row(
                     k,
                     "Hide my username on cluster",
-                    Some(
-                        "Broadcast only this post's hostname (for example c2r9p4) to nearby posts."
-                            .into(),
-                    ),
-                    switch(
-                        k,
-                        self.c.share_hide_user,
-                        18,
-                        self.flip("ShareHideUser"),
-                        |v| Msg::Toggle(Switch::ShareHideUser, v),
-                    ),
+                    "Broadcast only this post's hostname (for example c2r9p4) to nearby posts."
+                        .into(),
+                    self.c.share_hide_user,
+                    Switch::ShareHideUser,
                 )];
                 let mut sections = vec![("Transfers", transfers), ("Privacy", privacy)];
                 // Keep an existing preference visible if the helper becomes unavailable.
                 if self.c.share_encrypt_vault || self.share_vault_enabled() {
                     sections.push(("Vault encryption", vec![self.share_vault_setting_row(k)]));
                 }
-                ("Share", sections)
+                (SECTIONS[3].1, sections)
             }
             0 => {
                 let mut rows = general.into_iter();
-                let look = (&mut rows).take(2).collect();
+                let look = (&mut rows).take(3).collect();
                 let updates: Vec<El> = (&mut rows).take(2).collect();
                 let running = (&mut rows).take(3).collect();
                 let help = rows.collect();
@@ -1246,7 +1290,7 @@ impl App {
                     ),
                 ];
                 (
-                    "General",
+                    SECTIONS[0].1,
                     vec![
                         ("Look", look),
                         ("Updates", updates),
@@ -1261,7 +1305,7 @@ impl App {
                 let level = (&mut rows).take(1).collect();
                 let watching = rows.collect();
                 (
-                    "Protection",
+                    SECTIONS[1].1,
                     vec![
                         ("Security level", level),
                         ("Detectors", detectors),
@@ -1272,7 +1316,7 @@ impl App {
                 )
             }
         };
-        let mut page = Column::new().push(bold(name, 20, k.text));
+        let mut page = Column::new().push(section_title(k, name));
         for (cap, rows) in groups {
             page = page
                 .push(container(caption(k, cap)).padding(pad(16., 0., 6., 0.)))
@@ -1456,18 +1500,7 @@ impl App {
     /// Settings: the section list on the left, the chosen section on the right.
     pub(super) fn settings_split(&self, k: Colors) -> El<'_> {
         let mut nav = Column::new().spacing(2);
-        for (i, (glyph, name)) in [
-            (Icon::Settings, "General"),
-            (Icon::Shield, "Protection"),
-            (Icon::Lock, "Encryption"),
-            (Icon::Download, "Share"),
-            (Icon::Clock, "Log time"),
-            (Icon::Target, "Focus and Notes"),
-            (Icon::Keyboard, "Keyboard"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (i, (glyph, name, _)) in SECTIONS.into_iter().enumerate() {
             let on = self.settings_section == i;
             let fg = if on && k.dark { Color::WHITE } else { k.text };
             let glyph_fg = match (on, k.dark) {
@@ -1499,18 +1532,7 @@ impl App {
         if self.settings_tabs() {
             // Narrow: the sections become tabs across the top.
             let mut tabs = Row::new().spacing(2);
-            for (i, name) in [
-                "General",
-                "Protection",
-                "Encryption",
-                "Share",
-                "Log time",
-                "Focus",
-                "Keys",
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            for (i, (_, _, name)) in SECTIONS.into_iter().enumerate() {
                 let on = self.settings_section == i;
                 tabs = tabs.push(
                     button(

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Sauron · Monitor alerts in the island</title>
+<style>
+:root{--glass:rgba(31,27,25,.62);--blur:blur(28px) saturate(1.45);--text:#f2ede8;--sec:#b9b0a8;--hair:rgba(255,255,255,.12);
+--red:#e5534b;--accent:#d97757;--f08:rgba(255,255,255,.08);--f14:rgba(255,255,255,.14)}
+*{box-sizing:border-box}body{margin:0;background:#141210;color:var(--text);font:14px/1.4 "Inter",system-ui,sans-serif;padding:28px 34px}
+h1{font:600 22px/1.2 Georgia,serif;margin:0 0 4px}p.lead{color:var(--sec);margin:0 0 22px;max-width:780px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+.case{border:1px solid var(--hair);border-radius:16px;overflow:hidden;background:#1b1816}
+.case h2{font-size:13px;font-weight:600;margin:0;padding:12px 16px;border-bottom:1px solid var(--hair);display:flex;gap:8px;align-items:center}
+.tag{font-size:11px;padding:2px 8px;border-radius:9px;background:var(--f08);color:var(--sec)}.tag.new{background:rgba(217,119,87,.2);color:#f0b49d}
+.desk{position:relative;height:190px;background:#15191f url("file:///usr/share/backgrounds/Cherry_Tree_in_Lakones_by_elenastravoravdi.jpg") center/cover}
+.bar{height:26px;background:rgba(0,0,0,.6)}
+.ask{position:absolute;left:50%;top:0;transform:translateX(-50%);width:400px;border-radius:0 0 26px 26px;border-radius:26px;
+background:linear-gradient(rgba(229,83,75,.13),rgba(229,83,75,.05)),var(--glass);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);
+border:1px solid rgba(229,83,75,.55);padding:12px 14px 12px 12px;display:grid;grid-template-columns:38px 1fr;gap:4px 11px}
+.ico{width:38px;height:38px;border-radius:50%;background:rgba(229,83,75,.22);display:grid;place-items:center;grid-row:span 3}
+.ico svg{width:17px;height:17px;stroke:#ff8a80;fill:none;stroke-width:2}
+.t{display:flex;align-items:baseline;gap:8px}.t b{font-size:14px}.t .m{margin-left:auto;font-size:12px;color:var(--sec);white-space:nowrap}
+.body{font-size:12.5px;color:var(--sec)}.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.btns{display:flex;gap:6px;margin-top:6px;align-items:center}
+.btn{font-size:12px;padding:4px 12px;border-radius:12px;background:var(--f08);color:var(--text)}
+.btn.p{background:rgba(229,83,75,.32)}.btn.ok{background:rgba(229,83,75,.3)}
+.link{font-size:12px;color:var(--sec);margin-left:auto}
+.x{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;padding:1px 7px;border-radius:9px;background:rgba(229,83,75,.28);color:#ffd2cc}
+.who{color:var(--text)}
+.notes{padding:12px 16px;font-size:12.5px;color:var(--sec)}.notes li{margin:3px 0}
+.full{grid-column:1/-1}
+</style></head><body>
+<h1>Monitor alerts in the island</h1>
+<p class="lead">Spam-aware, easier to read. The same source joins the alert on show and counts up instead of queueing; nothing is hidden: every event still goes to Monitor's activity log.</p>
+<div class="grid">
+
+<div class="case"><h2>Today <span class="tag">as it is</span></h2>
+<div class="desk"><div class="bar"></div>
+<div class="ask" style="top:0">
+ <div class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/></svg></div>
+ <div class="t"><b>Someone signed in remotely</b><span class="m">1 of 9</span></div>
+ <div class="body">sshd: Accepted publickey for zael from 10.11.4.2 port 51920 Detected 18:47</div>
+ <div class="btns"><span class="btn ok">OK</span><span class="btn">Show activity</span><span class="btn">Dismiss all</span></div>
+</div></div>
+<ul class="notes"><li>The raw log line, over two lines</li><li>Nine of them from the same machine: nine alerts to click through</li><li>Three buttons that look alike</li></ul></div>
+
+<div class="case"><h2>After · one alert <span class="tag new">proposed</span></h2>
+<div class="desk"><div class="bar"></div>
+<div class="ask">
+ <div class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/></svg></div>
+ <div class="t"><b>Remote login</b><span class="m">18:47</span></div>
+ <div class="body one"><span class="who">zael</span> from <span class="who">10.11.4.2</span> · SSH</div>
+ <div class="btns"><span class="btn">OK</span><span class="btn p">Show activity</span></div>
+</div></div>
+<ul class="notes"><li>A short title, the time on the right</li><li>One line: who, from where, how; the full log is in Show activity</li><li>Show activity stands out; OK is quiet</li></ul></div>
+
+<div class="case"><h2>After · the same machine again and again <span class="tag new">proposed</span></h2>
+<div class="desk"><div class="bar"></div>
+<div class="ask">
+ <div class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/></svg></div>
+ <div class="t"><b>Inbound SSH connection</b><span class="x">×9</span><span class="m">last 18:52</span></div>
+ <div class="body one">from <span class="who">10.11.4.2</span> · since 18:47</div>
+ <div class="btns"><span class="btn">OK</span><span class="btn p">Show activity</span></div>
+</div></div>
+<ul class="notes"><li>One alert, counting: ×9, since 18:47, last 18:52</li><li>OK clears all nine at once</li><li>The pill says "Remote access ×9"</li></ul></div>
+
+<div class="case"><h2>After · different alerts waiting <span class="tag new">proposed</span></h2>
+<div class="desk"><div class="bar"></div>
+<div class="ask">
+ <div class="ico"><svg viewBox="0 0 24 24"><path d="M3 7h3l2-3h8l2 3h3v12H3z"/><circle cx="12" cy="13" r="4"/></svg></div>
+ <div class="t"><b>Screenshot taken</b><span class="x">×3</span><span class="m">18:50</span></div>
+ <div class="body one">by <span class="who">gnome-screenshot</span></div>
+ <div class="btns"><span class="btn">OK</span><span class="btn p">Show activity</span><span class="link">2 more · Dismiss all</span></div>
+</div></div>
+<ul class="notes"><li>Others wait behind it; "2 more · Dismiss all" only then</li><li>Each kind has its icon: shield, screen, camera, microphone</li></ul></div>
+
+</div></body></html>

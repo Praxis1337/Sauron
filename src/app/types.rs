@@ -1,3 +1,6 @@
+//! Messages, sheets (Modal), setup steps and small value types shared by
+//! update and view.
+
 use iced::{Element, Size};
 use sauron::{
     cli::Tab,
@@ -9,6 +12,19 @@ use sauron::{
 use std::{collections::BTreeSet, path::PathBuf, time::Instant};
 
 pub(super) type El<'a> = Element<'a, Msg>;
+
+/// The Settings sections, in sidebar order (`Msg::SettingsSection`).
+pub(super) mod section {
+    pub const GENERAL: usize = 0;
+    pub const PROTECTION: usize = 1;
+    pub const ENCRYPTION: usize = 2;
+    pub const SHARE: usize = 3;
+    pub const LOG_TIME: usize = 4;
+    pub const ISLAND: usize = 5;
+    pub const FOCUS_NOTES: usize = 6;
+    pub const KEYBOARD: usize = 7;
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Switch {
     Monitoring,
@@ -29,6 +45,8 @@ pub enum Switch {
     StartAtLogin,
     /// Update to dev builds (from the `dev` branch) instead of stable ones.
     DevBuilds,
+    /// Less motion in the window and the island.
+    ReduceMotion,
 }
 #[derive(Clone)]
 pub enum Msg {
@@ -288,10 +306,9 @@ pub enum Msg {
         /// x11vnc log lines about viewers and passwords.
         vnc_events: Vec<String>,
     },
-    /// The alert window closed: whether to show the activity feed, or why it
-    /// could not open.
-    /// What was chosen, and which alerts in the window (by the order they
-    /// were sent) were dealt with; `None` means all of them.
+    /// The alert window closed: what was chosen, and which alerts in the
+    /// window (by the order they were sent) were dealt with (`None` means
+    /// all of them); or why it could not open.
     AlertClosed(Result<(crate::popup::Choice, Option<Vec<usize>>), String>),
     /// Open the unlock sheet and start the face check straight away.
     QuickFace,
@@ -425,6 +442,8 @@ pub enum Msg {
     LogTimeHoverBar(Option<usize>),
     LogTimeRange(LogRange),
     LogTimeClock,
+    /// Settings › Island, from the Log time popup.
+    IslandSettings,
     LogTimeHistory {
         previous: bool,
         index: u8,

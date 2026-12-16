@@ -1,22 +1,28 @@
+//! Message routing: update() wraps update_inner(), which sends each Msg
+//! group to its handler module.
+
 mod browsers;
 pub(super) mod eyes;
 mod face;
 pub(super) mod focus;
+mod gocryptfs;
 mod home;
 mod logs;
 pub(super) mod logtime;
 mod monitoring;
 pub(super) mod palette;
 mod phone;
+mod settings;
 pub(super) mod share;
 pub(super) mod sidebar;
-mod updates_settings;
+mod updates;
 mod vault;
 pub(in crate::app) use vault::lock_busy_who;
 
 use super::{
-    off_runtime_result, on_window, system_theme, types::Backdrop, welcome, App, LogTimeStep, Modal,
-    Msg,
+    off_runtime_result, on_window, system_calm, system_theme,
+    types::{section, Backdrop},
+    welcome, App, LogTimeStep, Modal, Msg,
 };
 use iced::Task;
 use sauron::{cli::Tab, config::ThemeMode};
@@ -24,7 +30,10 @@ use std::time::{Duration, Instant};
 
 impl App {
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        // Motion helpers read this; it may change while handling `msg`.
+        super::view::set_calm(self.calm());
         let task = self.update_inner(msg);
+        super::view::set_calm(self.calm());
         let backdrop = self.sync_backdrop();
         self.sync_clock();
         match backdrop {
@@ -84,15 +93,7 @@ impl App {
             Msg::Focus(true) => return iced::widget::operation::focus_previous(),
             Msg::Focus(false) => return iced::widget::operation::focus_next(),
             Msg::Frame => {
-                // The welcome screen is gone once it has faded out.
-                if self
-                    .welcome
-                    .as_ref()
-                    .and_then(|w| w.leaving)
-                    .is_some_and(|at| at.elapsed().as_secs_f32() > welcome::LEAVE)
-                {
-                    self.welcome = None;
-                }
+                self.drop_left_welcome();
                 self.home_frame();
                 self.focus_open_held_folder();
                 self.poll_scan();
@@ -134,6 +135,11 @@ impl App {
                     self.c.beta_intro_revision = self.c.beta_intro_revision.max(revision);
                     self.c.notice_accepted = true;
                     self.save();
+                }
+                // Reduce motion: no blur and zoom, it just closes.
+                if self.calm() {
+                    self.welcome = None;
+                    return Task::none();
                 }
                 if let Some(w) = self.welcome.as_mut() {
                     if w.leaving.is_none() && !w.snapping {
@@ -178,6 +184,9 @@ impl App {
                 if v && self.c.theme == ThemeMode::System {
                     self.system_theme = system_theme();
                 }
+                if v && self.c.reduce_motion.is_none() && !cfg!(test) {
+                    self.system_calm = system_calm();
+                }
             }
             Msg::NotificationFailed(true) => {
                 self.notice =
@@ -217,6 +226,12 @@ impl App {
                     return on_window(iced::window::close);
                 }
             }
+            Msg::IslandSettings => {
+                let close = self.update(Msg::Close);
+                let go = self.update(Msg::Tab(Tab::Settings));
+                let section = self.update(Msg::SettingsSection(section::ISLAND));
+                return Task::batch([close, go, section]);
+            }
             Msg::ShowShortcuts => {
                 if self.modal.is_some() || self.welcome.is_some() {
                     return Task::none();
@@ -225,7 +240,7 @@ impl App {
                     self.palette_dismiss();
                 }
                 let go = self.update(Msg::Tab(Tab::Settings));
-                let section = self.update(Msg::SettingsSection(6));
+                let section = self.update(Msg::SettingsSection(section::KEYBOARD));
                 return Task::batch([go, section]);
             }
             Msg::SettingsSection(i) => {
@@ -234,9 +249,7 @@ impl App {
                     self.section_changed = Instant::now();
                 }
                 self.settings_section = i;
-                if i == 5 && self.focus.loaded {
-                    self.focus.trash = sauron::focus::list_trash(&self.focus.dir);
-                }
+                self.refresh_settings_trash();
             }
             Msg::Tab(t) => {
                 if t != Tab::Home {
@@ -258,9 +271,7 @@ impl App {
                     self.open(Modal::LogTimeSetup(LogTimeStep::HowItWorks));
                 }
                 if t == Tab::Focus {
-                    if !self.focus.loaded {
-                        self.focus_load();
-                    }
+                    self.ensure_focus_loaded();
                     self.focus.part = super::focus::Part::Tasks;
                 }
                 if t != Tab::Notes {
@@ -270,13 +281,11 @@ impl App {
                     self.focus.folder_rename_draft.clear();
                 }
                 if t == Tab::Notes {
-                    if !self.focus.loaded {
-                        self.focus_load();
-                    }
+                    self.ensure_focus_loaded();
                     self.focus.part = super::focus::Part::Notes;
                 }
-                if t == Tab::Settings && self.settings_section == 5 && self.focus.loaded {
-                    self.focus.trash = sauron::focus::list_trash(&self.focus.dir);
+                if t == Tab::Settings {
+                    self.refresh_settings_trash();
                 }
                 if t == Tab::Vault {
                     return self.refresh_browsers();
@@ -362,10 +371,25 @@ impl App {
                 self.focus.trash_open = false;
                 self.focus.trash_armed = None;
             }
+            // Esc on the Share page cancels the PIN prompt, like its ×.
+            Msg::Close
+                if self.modal.is_none()
+                    && self.tab == Tab::Share
+                    && self.share.pin_target.is_some() =>
+            {
+                return self.update(Msg::SharePinCancel);
+            }
             // The same as the editor's own close: keep a step being typed,
             // drop a new task left without a title.
             Msg::Close if self.modal.is_none() && self.focus.task_editor.is_some() => {
                 return self.update(Msg::Flow(focus::FocusMsg::CloseTaskEditor));
+            }
+            // Esc does what these popups' Cancel does: go back a step.
+            Msg::Close if matches!(self.modal, Some(Modal::ForgetFace)) && !self.busy => {
+                return self.update(Msg::FaceSettings);
+            }
+            Msg::Close if matches!(self.modal, Some(Modal::WarnAddFolder(..))) && !self.busy => {
+                return self.update(Msg::SkipAddFolder);
             }
             Msg::Close => {
                 // Not while an update installs: Sauron restarts at its end.
@@ -488,13 +512,13 @@ impl App {
             | Msg::UpdatesChecked(..)
             | Msg::UpdateLater
             | Msg::DownloadUpdate
-            | Msg::UpdateDownloaded(..)
-            | Msg::RulePort(..)
-            | Msg::RuleLabel(..)
-            | Msg::InstallGocryptfs
+            | Msg::UpdateDownloaded(..) => return self.handle_updates(msg),
+            Msg::InstallGocryptfs
             | Msg::UpdateGocryptfs
             | Msg::GocryptfsInstalled(..)
-            | Msg::GocryptfsChecked(..)
+            | Msg::GocryptfsChecked(..) => return self.handle_gocryptfs(msg),
+            Msg::RulePort(..)
+            | Msg::RuleLabel(..)
             | Msg::SaveRule
             | Msg::DropRule(..)
             | Msg::IgnoreHost(..)
@@ -507,7 +531,7 @@ impl App {
             | Msg::SetAccent(..)
             | Msg::SetTheme(..)
             | Msg::PinFavoriteAndStartup
-            | Msg::FavoriteAndStartupDone(..) => return self.handle_updates_settings(msg),
+            | Msg::FavoriteAndStartupDone(..) => return self.handle_settings(msg),
             Msg::Sessions(..)
             | Msg::Foreign(..)
             | Msg::Login(..)
@@ -689,5 +713,13 @@ impl App {
             | Msg::LogTimeSetupDone => return self.handle_logtime(msg),
         }
         Task::none()
+    }
+
+    /// The Focus and Notes settings show the trash: read it again when that
+    /// section is the one picked (and the notes were read).
+    fn refresh_settings_trash(&mut self) {
+        if self.settings_section == section::FOCUS_NOTES && self.focus.loaded {
+            self.focus.trash = sauron::focus::list_trash(&self.focus.dir);
+        }
     }
 }

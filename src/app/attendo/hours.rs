@@ -1,6 +1,6 @@
 //! Calendar totals shared by Home, Log time and the desktop clock.
 //! The watcher and its lock intervals always remain local to Sauron.
-use super::{App, Report, SavedDays, TodayRow};
+use super::{report::DAY_SECS, App, Report, SavedDays, TodayRow};
 use chrono::{Datelike, NaiveDate};
 use sauron::logtime::{DayStatus, SegmentKind, Snapshot, WeekSlot, WeekView};
 
@@ -130,6 +130,13 @@ fn period_week(
         /// After the report: a bar, its hours local, not in the total.
         Pending,
     }
+    let kind_of = |counted: bool| {
+        if counted {
+            Kind::Counted
+        } else {
+            Kind::NotCounted
+        }
+    };
     struct Entry {
         date: NaiveDate,
         secs: Option<u64>,
@@ -160,26 +167,10 @@ fn period_week(
             .filter(|&s| s > 0)
             .map(|s| entry(Kind::Pending, Some(s)));
         let found = if date < report.as_of {
-            attendo(date).map(|(counted, secs)| {
-                entry(
-                    if counted {
-                        Kind::Counted
-                    } else {
-                        Kind::NotCounted
-                    },
-                    secs,
-                )
-            })
+            attendo(date).map(|(counted, secs)| entry(kind_of(counted), secs))
         } else if date == report.as_of {
             match counted_on_as_of(report) {
-                Some(counted) => Some(entry(
-                    if counted {
-                        Kind::Counted
-                    } else {
-                        Kind::NotCounted
-                    },
-                    in_total_on(report, date),
-                )),
+                Some(counted) => Some(entry(kind_of(counted), in_total_on(report, date))),
                 None => pending,
             }
         } else {
@@ -324,7 +315,7 @@ fn confirmed_today(snap: &Snapshot, report: &Report, today: NaiveDate) -> Option
         .filter(|s| s.kind == SegmentKind::InUse && s.end > report.today_at)
         .map(|s| (s.end - s.start.max(report.today_at)) as u64)
         .sum();
-    Some((recorded + since).min(86400))
+    Some((recorded + since).min(DAY_SECS))
 }
 
 fn calendar_slot_dates(today: NaiveDate, week: &WeekView) -> ([NaiveDate; 7], [Option<u8>; 7]) {
@@ -457,35 +448,17 @@ impl Hours {
             }
             previous.resize(7, None);
             previous.reverse();
-            return Self {
+            return Self::period(
                 days,
                 imported,
                 uncounted,
                 month,
-                week: period.week,
-                slot_dates: period.slot_dates,
-                slot_ago: period.slot_ago,
-                week_start: period.week.slots[0].weekday,
-                period_range: Some(period.range),
-                previous: previous.try_into().ok(),
-                not_counted: period.not_counted,
-            };
+                period,
+                previous.try_into().ok(),
+            );
         }
         let week = WeekView::from_days(snap.today_weekday, start, week_days);
-        let (slot_dates, slot_ago) = calendar_slot_dates(today, &week);
-        Self {
-            days,
-            imported,
-            uncounted,
-            month,
-            week,
-            slot_dates,
-            slot_ago,
-            week_start: start,
-            period_range: None,
-            previous: None,
-            not_counted: (0, 0),
-        }
+        Self::calendar(days, imported, uncounted, month, week, today, start)
     }
 
     /// `follow`: the bars are Attendo's current period (see `period_week`),
@@ -506,20 +479,7 @@ impl Hours {
         let mut uncounted = [false; 31];
         let Some(report) = report.filter(|r| r.as_of <= today) else {
             let week = snap.week_for(local_start);
-            let (slot_dates, slot_ago) = calendar_slot_dates(today, &week);
-            return Self {
-                days,
-                imported,
-                uncounted,
-                month,
-                week,
-                slot_dates,
-                slot_ago,
-                week_start: local_start,
-                period_range: None,
-                previous: None,
-                not_counted: (0, 0),
-            };
+            return Self::calendar(days, imported, uncounted, month, week, today, local_start);
         };
 
         // A portal period may span more than one calendar week. Only dated
@@ -556,19 +516,7 @@ impl Hours {
         if follow && report.start <= today {
             let attendo = |date| recorded(report, date);
             let period = period_week(report, today, &days, week_days[0].1, attendo);
-            return Self {
-                days,
-                imported,
-                uncounted,
-                month,
-                week: period.week,
-                slot_dates: period.slot_dates,
-                slot_ago: period.slot_ago,
-                week_start: period.week.slots[0].weekday,
-                period_range: Some(period.range),
-                previous: None,
-                not_counted: period.not_counted,
-            };
+            return Self::period(days, imported, uncounted, month, period, None);
         }
 
         let week = WeekView::from_days(
@@ -576,6 +524,19 @@ impl Hours {
             local_start,
             week_days,
         );
+        Self::calendar(days, imported, uncounted, month, week, today, local_start)
+    }
+
+    /// Hours shown as the calendar week `week`, which starts on `start`.
+    fn calendar(
+        days: [u64; 31],
+        imported: [bool; 31],
+        uncounted: [bool; 31],
+        month: u64,
+        week: WeekView,
+        today: NaiveDate,
+        start: u8,
+    ) -> Self {
         let (slot_dates, slot_ago) = calendar_slot_dates(today, &week);
         Self {
             days,
@@ -585,10 +546,34 @@ impl Hours {
             week,
             slot_dates,
             slot_ago,
-            week_start: local_start,
+            week_start: start,
             period_range: None,
             previous: None,
             not_counted: (0, 0),
+        }
+    }
+
+    /// Hours shown as Attendo's current period.
+    fn period(
+        days: [u64; 31],
+        imported: [bool; 31],
+        uncounted: [bool; 31],
+        month: u64,
+        period: PeriodWeek,
+        previous: Option<[Option<u8>; 7]>,
+    ) -> Self {
+        Self {
+            days,
+            imported,
+            uncounted,
+            month,
+            week: period.week,
+            slot_dates: period.slot_dates,
+            slot_ago: period.slot_ago,
+            week_start: period.week.slots[0].weekday,
+            period_range: Some(period.range),
+            previous,
+            not_counted: period.not_counted,
         }
     }
 }

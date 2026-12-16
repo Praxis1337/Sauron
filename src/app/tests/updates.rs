@@ -1,0 +1,179 @@
+//! Self-updates and the update sheet, and the dock and startup settings.
+
+use super::*;
+
+#[test]
+fn dev_update_channel_requires_confirmation() {
+    use sauron::updates::Channel;
+    let home = std::env::temp_dir().join(format!("sauron-dev-confirm-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let config = Config {
+        update_channel: Channel::Stable,
+        ..Config::default()
+    };
+    let (mut app, _) = App::new((paths, config, Tab::Settings));
+    let _ = app.update(Msg::AskDevBuilds);
+    assert!(app.confirm_dev_builds);
+    assert_eq!(app.c.update_channel, Channel::Stable);
+    let _ = app.update(Msg::Toggle(Switch::DevBuilds, false));
+    assert!(!app.confirm_dev_builds);
+    let _ = app.update(Msg::Toggle(Switch::DevBuilds, true));
+    assert_eq!(app.c.update_channel, Channel::Stable);
+    let _ = app.update(Msg::AskDevBuilds);
+    let _ = app.update(Msg::Toggle(Switch::DevBuilds, true));
+    assert!(!app.confirm_dev_builds);
+    assert_eq!(Config::load(&app.p).unwrap().update_channel, Channel::Dev);
+    let _ = app.update(Msg::Toggle(Switch::DevBuilds, false));
+    assert_eq!(
+        Config::load(&app.p).unwrap().update_channel,
+        Channel::Stable
+    );
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_background_update_check_never_blocks_locking_or_quitting() {
+    let home = std::env::temp_dir().join(format!("sg-update-check-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
+    let _ = app.update(Msg::AutoCheckUpdates);
+    assert!(app.update_checking && !app.update_busy);
+    // The unlock sheet still answers (here: asking for the passphrase).
+    app.modal = Some(Modal::Pass(Mode::Decrypt));
+    let _ = app.update(Msg::Confirm);
+    assert_eq!(app.error, "Enter a passphrase.");
+    // A second check waits for the first; its result ends the check.
+    let _ = app.update(Msg::CheckUpdates);
+    assert!(app.update_status.is_empty() || !app.update_status.starts_with("Checking"));
+    let _ = app.update(Msg::UpdatesChecked(true, app.c.update_channel, Ok(None)));
+    assert!(!app.update_checking);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn banner_decoding_crops_rounds_top_corners_and_rejects_garbage() {
+    assert!(render_banner_rgba(b"not a png").is_none());
+    let src = image::RgbaImage::from_pixel(64, 32, image::Rgba([10, 132, 255, 255]));
+    let mut encoded = Vec::new();
+    image::DynamicImage::ImageRgba8(src)
+        .write_to(
+            &mut std::io::Cursor::new(&mut encoded),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let rgba = render_banner_rgba(&encoded).unwrap();
+    assert_eq!(rgba.len(), (BANNER_WIDTH * BANNER_HEIGHT * 4) as usize);
+    let alpha_at = |x: u32, y: u32| rgba[((y * BANNER_WIDTH + x) * 4 + 3) as usize];
+    // Top corners are masked transparent; center and bottom corners stay opaque.
+    assert_eq!(alpha_at(0, 0), 0);
+    assert_eq!(alpha_at(BANNER_WIDTH - 1, 0), 0);
+    assert_eq!(alpha_at(BANNER_WIDTH / 2, BANNER_HEIGHT / 2), 255);
+    assert_eq!(alpha_at(0, BANNER_HEIGHT - 1), 255);
+    assert_eq!(alpha_at(BANNER_WIDTH - 1, BANNER_HEIGHT - 1), 255);
+}
+
+#[test]
+fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-update-banner-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+
+    // A dev check finishes after the user selects stable.
+    app.c.update_channel = sauron::updates::Channel::Stable;
+    app.update_checking = true;
+    let _ = app.update(Msg::UpdatesChecked(
+        true,
+        sauron::updates::Channel::Dev,
+        Ok(None),
+    ));
+    assert!(app.update_checking);
+    assert!(app.update_checked_at.is_none());
+
+    // 1. Release WITHOUT a banner on R2 -> `update_banner` is None (uses dynamic version hero).
+    let no_banner = sauron::updates::Release {
+        channel: sauron::updates::Channel::Stable,
+        build: 40,
+        commit: "a".repeat(40),
+        version: "0.6.7-alpha".into(),
+        notes: vec!["Fixes: cleaner update dialog".into()],
+        banner: None,
+    };
+    let _ = app.update(Msg::UpdatesChecked(
+        false,
+        app.c.update_channel,
+        Ok(Some(no_banner)),
+    ));
+    assert!(matches!(app.modal, Some(Modal::Update)));
+    assert!(app.update_banner.is_none());
+    let _ = app.view();
+
+    // 2. Release WITH a verified banner on R2 -> `update_banner` is Some (renders picture only).
+    let mut png = Vec::new();
+    let img = ::image::RgbaImage::from_pixel(440, 126, ::image::Rgba([201, 100, 66, 255]));
+    img.write_to(
+        &mut std::io::Cursor::new(&mut png),
+        ::image::ImageFormat::Png,
+    )
+    .unwrap();
+    let with_banner = sauron::updates::Release {
+        channel: sauron::updates::Channel::Stable,
+        build: 41,
+        commit: "b".repeat(40),
+        version: "0.6.8-alpha".into(),
+        notes: vec!["New feature: custom banner shown cleanly".into()],
+        banner: Some(png),
+    };
+    let _ = app.update(Msg::UpdatesChecked(
+        false,
+        app.c.update_channel,
+        Ok(Some(with_banner)),
+    ));
+    assert!(matches!(app.modal, Some(Modal::Update)));
+    assert!(app.update_banner.is_some());
+    let _ = app.view();
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn settings_pin_favorite_and_startup_updates_config_and_notice() {
+    let (mut app, home) = home_app("pin-fav-startup");
+    app.c.start_at_login = false;
+    app.c.favorite_added = false;
+    let _ = app.update(Msg::Tab(Tab::Settings));
+    let _ = app.view();
+
+    // Non-release builds refuse to overwrite desktop entries and leave config unchanged.
+    let _ = app.update(Msg::PinFavoriteAndStartup);
+    assert!(!app.c.start_at_login);
+    assert!(!app.c.favorite_added);
+    assert!(
+        app.notice.contains("released builds only"),
+        "{}",
+        app.notice
+    );
+
+    // Errors from the background action do not mark start_at_login or favorite_added true.
+    let _ = app.update(Msg::FavoriteAndStartupDone(Err(
+        "Could not enable Start at login: denied".into(),
+    )));
+    assert!(!app.c.start_at_login);
+    assert!(!app.c.favorite_added);
+    assert!(app.notice.contains("denied"), "{}", app.notice);
+
+    // Only a successful completion updates config and shows confirmation.
+    let _ = app.update(Msg::FavoriteAndStartupDone(Ok(
+        "Pinned Sauron to GNOME favourites and enabled Start at login.".into(),
+    )));
+    assert!(app.c.start_at_login);
+    assert!(app.c.favorite_added);
+    assert!(app.notice.contains("GNOME favourites"));
+
+    std::fs::remove_dir_all(home).unwrap();
+}

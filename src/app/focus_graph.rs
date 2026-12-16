@@ -121,6 +121,11 @@ impl GraphCache {
         self.gliding()
     }
 
+    /// Puts every node at its place now, for Reduce motion.
+    pub fn settle(&mut self) {
+        self.from.clear();
+    }
+
     pub fn gliding(&self) -> bool {
         !self.from.is_empty() && self.changed_at.elapsed().as_secs_f32() < SETTLE_SECS
     }
@@ -305,6 +310,20 @@ mod tests {
         assert_eq!(cache.runs, 2);
         cache.refresh(&notes, Some(2), true);
         assert_eq!(cache.runs, 3);
+    }
+
+    #[test]
+    fn settled_nodes_sit_at_their_places_at_once() {
+        let mut notes = vec![note("A", "[[B]]"), note("B", "")];
+        let mut cache = GraphCache::default();
+        cache.refresh(&notes, Some(0), false);
+        notes.push(note("C", "[[A]]"));
+        assert!(cache.refresh(&notes, Some(0), false));
+        cache.settle();
+        assert!(!cache.gliding());
+        let l = &cache.layout;
+        let targets: Vec<(f32, f32)> = l.xs.iter().copied().zip(l.ys.iter().copied()).collect();
+        assert_eq!(cache.positions(), targets);
     }
 
     #[test]

@@ -1,0 +1,90 @@
+//! Face and phone unlock plumbing: the Halo ring, the face setup steps,
+//! the camera prompt and starting a phone run.
+
+use super::{halo, off_runtime_result, App, FaceCheck, Modal, Msg, PhoneFill, PhoneRun, Setup};
+use iced::Task;
+use sauron::vault;
+use std::time::Instant;
+
+impl App {
+    pub(super) fn secure_profile(&self) -> Task<Msg> {
+        let paths = self.p.clone();
+        Task::perform(
+            off_runtime_result("face profile", move || {
+                vault::face::secure_legacy_profile(&paths)
+            }),
+            Msg::ProfileSecured,
+        )
+    }
+    /// What to show while the camera runs; the first time, the face models
+    /// download before the camera starts.
+    pub(super) fn camera_prompt(&self, look: &str) -> String {
+        match vault::face::download_mb(&self.p) {
+            0 => look.to_string(),
+            mb => format!("Downloading the face models ({mb} MB, once), then: {look}"),
+        }
+    }
+    /// Start talking to the phone; the subscription runs it.
+    pub(super) fn start_phone(
+        &mut self,
+        job: sauron::phone::Job,
+        fill: Option<PhoneFill>,
+        salt: [u8; 32],
+    ) {
+        self.phone_runs += 1;
+        self.phone = Some(PhoneRun {
+            id: self.phone_runs,
+            job,
+            fill,
+            salt,
+            qr: None,
+            stage: sauron::phone::Stage::Preparing,
+            status: "Getting ready…".into(),
+        });
+    }
+    /// Show the Halo ring in a new state; the clock restarts only on a change.
+    pub(super) fn set_halo(&mut self, kind: halo::Kind, purpose: FaceCheck) {
+        if self.halo.map(|(k, _, p)| (k, p)) != Some((kind, purpose)) {
+            self.halo = Some((kind, Instant::now(), purpose));
+        }
+    }
+    /// The running face check ended badly: the ring turns red.
+    pub(super) fn halo_failed(&mut self) {
+        if let Some((_, _, purpose)) = self.halo {
+            self.set_halo(halo::Kind::Failed, purpose);
+        }
+    }
+    /// Sheets that offer the face check, where a switched-off camera matters.
+    pub(super) fn uses_camera(m: Option<&Modal>) -> bool {
+        matches!(
+            m,
+            Some(Modal::FaceSettings | Modal::FaceSetup(Setup::Enroll | Setup::Password))
+        ) || matches!(m, Some(Modal::Pass(mode)) if mode.decrypting())
+    }
+    /// The setup step after `step`, skipping what is already done.
+    pub(super) fn setup_after(&self, step: Setup) -> Setup {
+        match step {
+            Setup::Intro if vault::face::download_mb(&self.p) > 0 => Setup::Download,
+            Setup::Intro | Setup::Download if !self.face_enrolled => Setup::Enroll,
+            Setup::Intro | Setup::Download | Setup::Enroll => Setup::Password,
+            Setup::Password | Setup::Done => Setup::Done,
+        }
+    }
+    /// Show a setup step; the download step starts downloading at once.
+    pub(super) fn setup_step(&mut self, step: Setup) -> Task<Msg> {
+        self.open(Modal::FaceSetup(step));
+        if step != Setup::Download {
+            return Task::none();
+        }
+        self.busy = true;
+        let paths = self.p.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || vault::face::prepare_models(&paths))
+                    .await
+                    .map_err(|e| e.to_string())?
+            },
+            Msg::ModelsReady,
+        )
+    }
+}

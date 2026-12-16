@@ -1,3 +1,5 @@
+//! Phone passkey unlock: pairing, use, removal.
+
 use super::super::{off_runtime_result, App, Guide, Modal, Msg, PhoneFill, PhoneStep, UnlockHow};
 use iced::Task;
 use sauron::vault::{self, Mode};

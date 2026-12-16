@@ -21,6 +21,14 @@ pub const NO_PROFILE: &str = "No face is enrolled. Set up face unlock in Setting
 /// told, so nothing is replaced or rotated because of it.
 pub const DUPLICATE: &str =
     "The keyring holds two different copies of a Sauron secret. Nothing was changed.";
+pub const LOCKED: &str = "The desktop keyring is locked.";
+pub const NO_ANSWER: &str = "The desktop keyring did not respond. Use your directory password.";
+/// Shown when a written secret doesn't read back the same.
+const NOT_KEPT: &str = "The keyring didn't keep a secret it was saving. Nothing was removed.";
+/// Long enough to type into a real unlock prompt; a keyring that cannot show
+/// its prompt (or has no default keyring) would otherwise wait forever.
+#[cfg_attr(test, allow(dead_code))]
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The one secret among the copies found. Identical copies (left by a
 /// write that ran twice) are the same secret; different ones are an error,
@@ -80,12 +88,6 @@ impl Kind {
         }
     }
 }
-pub const LOCKED: &str = "The desktop keyring is locked.";
-pub const NO_ANSWER: &str = "The desktop keyring did not respond. Use your directory password.";
-/// Long enough to type into a real unlock prompt; a keyring that cannot show
-/// its prompt (or has no default keyring) would otherwise wait forever.
-#[cfg_attr(test, allow(dead_code))]
-const PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The lookup key keeps its ScreenGuard-era value so saved passwords keep
 /// working; the purpose tells the password and the face profile apart.
@@ -198,12 +200,7 @@ async fn open_own<'a>(
                 .search_items(password_attributes())
                 .await
                 .map_err(unavailable)?;
-            let mut copies = Vec::with_capacity(items.len());
-            for item in &items {
-                copies.push(Zeroizing::new(
-                    item.get_secret().await.map_err(unavailable)?,
-                ));
-            }
+            let copies = secrets_of(&items).await?;
             // Identical copies are the one password; different ones can't
             // be told apart.
             let Some(password) = one_of(copies)? else {
@@ -318,9 +315,6 @@ async fn own_presence_fresh() -> Presence {
     presence(found)
 }
 
-/// Shown when a written secret doesn't read back the same.
-const NOT_KEPT: &str = "The keyring didn't keep a secret it was saving. Nothing was removed.";
-
 /// Whether `keyring` holds exactly `secret` for this vault and kind (as one
 /// item, or identical copies).
 #[cfg_attr(test, allow(dead_code))]
@@ -330,13 +324,46 @@ async fn holds(
     kind: Kind,
     secret: &[u8],
 ) -> Result<bool, String> {
-    let mut copies = Vec::new();
-    for item in items_in(keyring, vault, kind).await? {
+    let items = items_in(keyring, vault, kind).await?;
+    let copies = secrets_of(&items).await?;
+    Ok(one_of(copies)?.is_some_and(|kept| *kept == *secret))
+}
+
+/// Every item's secret, in order.
+#[cfg_attr(test, allow(dead_code))]
+async fn secrets_of(items: &[secret_service::Item<'_>]) -> Result<Vec<Zeroizing<Vec<u8>>>, String> {
+    let mut copies = Vec::with_capacity(items.len());
+    for item in items {
         copies.push(Zeroizing::new(
             item.get_secret().await.map_err(unavailable)?,
         ));
     }
-    Ok(one_of(copies)?.is_some_and(|kept| *kept == *secret))
+    Ok(copies)
+}
+
+/// Save `secret` in `keyring` for this vault and kind, and check it reads
+/// back the same.
+#[cfg_attr(test, allow(dead_code))]
+async fn store_checked(
+    keyring: &Collection<'_>,
+    vault: &str,
+    kind: Kind,
+    secret: &[u8],
+) -> Result<(), String> {
+    keyring
+        .create_item(
+            kind.label(),
+            attributes(vault, kind),
+            secret,
+            true,
+            CONTENT_TYPE,
+        )
+        .await
+        .map_err(unavailable)?;
+    if !holds(keyring, vault, kind, secret).await? {
+        return Err(NOT_KEPT.into());
+    }
+    Ok(())
 }
 
 /// Every item for this vault and kind in a keyring.
@@ -372,32 +399,15 @@ async fn act_in(
     };
     match action {
         Action::Store(secret) => {
-            keyring
-                .create_item(
-                    kind.label(),
-                    attributes(vault, kind),
-                    secret,
-                    true,
-                    CONTENT_TYPE,
-                )
-                .await
-                .map_err(unavailable)?;
             // The old copy goes only once the new one reads back the same.
-            if !holds(keyring, vault, kind, secret).await? {
-                return Err(NOT_KEPT.into());
-            }
+            store_checked(keyring, vault, kind, secret).await?;
             clear_old().await?;
             Ok(None)
         }
         Action::Read => {
             let items = items_in(keyring, vault, kind).await?;
             if !items.is_empty() {
-                let mut copies = Vec::with_capacity(items.len());
-                for item in &items {
-                    copies.push(Zeroizing::new(
-                        item.get_secret().await.map_err(unavailable)?,
-                    ));
-                }
+                let copies = secrets_of(&items).await?;
                 if let Some(secret) = one_of(copies)? {
                     return Ok(Some(secret));
                 }
@@ -407,29 +417,12 @@ async fn act_in(
                 return Err(kind.missing().into());
             };
             let found = items_in(old, vault, kind).await?;
-            let mut copies = Vec::with_capacity(found.len());
-            for item in &found {
-                copies.push(Zeroizing::new(
-                    item.get_secret().await.map_err(unavailable)?,
-                ));
-            }
+            let copies = secrets_of(&found).await?;
             // Two identical copies are one secret; never "missing" for them.
             let Some(secret) = one_of(copies)? else {
                 return Err(kind.missing().into());
             };
-            keyring
-                .create_item(
-                    kind.label(),
-                    attributes(vault, kind),
-                    &secret,
-                    true,
-                    CONTENT_TYPE,
-                )
-                .await
-                .map_err(unavailable)?;
-            if !holds(keyring, vault, kind, &secret).await? {
-                return Err(NOT_KEPT.into());
-            }
+            store_checked(keyring, vault, kind, &secret).await?;
             clear_old().await?;
             Ok(Some(secret))
         }
@@ -443,13 +436,7 @@ async fn act_in(
                 }
             }
             if items.len() > 1 {
-                let mut copies = Vec::with_capacity(items.len());
-                for item in &items {
-                    copies.push(Zeroizing::new(
-                        item.get_secret().await.map_err(unavailable)?,
-                    ));
-                }
-                one_of(copies)?;
+                one_of(secrets_of(&items).await?)?;
             }
             if items.is_empty() {
                 Err(kind.missing().into())

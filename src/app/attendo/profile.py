@@ -1,4 +1,22 @@
-"""Sauron's dedicated, opt-in Attendo sign-in window. Only attendance and meal summaries leave this process."""
+"""Sauron's dedicated, opt-in Attendo sign-in window. Only attendance and meal summaries leave this process.
+
+Usage: profile.py <folder> <sign-in|review|refresh>. One result line goes to a
+private copy of stdout (see the end of this file). Sauron reads it in
+src/app/attendo: Report::parse (report.rs) and parse_helper_output
+(helper.rs). Change both sides together.
+
+Success is the summary from summary():
+  - a header line: start end total target previous today estimate counted
+    d1..d7 [today_secs today_counted]. Hours are in seconds; -1 means unknown.
+    The today pair is "- ?" while the portal has no row for today yet.
+  - the as_of date line.
+  - history rows from history(): date secs counted sponsored can_count meals.
+    A flag is 1, 0 or ? (unknown).
+
+Failure is exactly one token: missing:gi|gtk|webkit, display, cancel, login,
+offline, tls, timeout, renderer[:crashed|memory], blocked:<host> or
+format[:empty|counted|size|decode|parse].
+"""
 import datetime as dt
 import html
 import json
@@ -8,7 +26,20 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-PROFILE = "https://attendo.1337.ma/students/profile"
+ATTENDO_HOST = "attendo.1337.ma"
+PROFILE = f"https://{ATTENDO_HOST}/students/profile"
+# The largest profile page read.
+MAX_PAGE = 4 * 1024 * 1024
+MEALS = ("breakfast", "lunch", "dinner", "snack")
+# Record flags that say a meal was had.
+CONSUMED = ("consumed", "eaten", "taken", "scanned")
+# Days of meal details sent back.
+HISTORY_DAYS = 14
+# Sauron kills this helper 10 s (interactive) or 5 s later than these
+# (INTERACTIVE_TIMEOUT and REFRESH_TIMEOUT in helper.rs).
+INTERACTIVE_SECONDS, REFRESH_SECONDS = 600, 30
+# When a sign-in still shows no profile, offer to go back to it.
+RETRY_OFFER_SECONDS = 12
 
 
 def date(value):
@@ -31,16 +62,16 @@ def flag(row, *keys):
 def meal_labels(row):
     """Only consumption records describe what was eaten. A menu isn't a receipt."""
     result = []
-    for key in ("breakfast", "lunch", "dinner", "snack"):
+    for key in MEALS:
         if flag(row, key, "had" + key.title()) is True:
             result.append(key.title())
     meals = row.get("mealsTaken", row.get("meals", []))
     if isinstance(meals, dict):
-        meals = [k.title() for k in ("breakfast", "lunch", "dinner", "snack") if meals.get(k) is True]
+        meals = [k.title() for k in MEALS if meals.get(k) is True]
     if isinstance(meals, list):
         for item in meals:
             if isinstance(item, dict):
-                if flag(item, "consumed", "eaten", "taken", "scanned") is False or item.get("status") in ("cancelled", "planned", "reserved"):
+                if flag(item, *CONSUMED) is False or item.get("status") in ("cancelled", "planned", "reserved"):
                     continue
                 item = item.get("dish") or item.get("mealType") or item.get("name") or item.get("type")
             if isinstance(item, str):
@@ -48,6 +79,11 @@ def meal_labels(row):
                 if text and all(c.isprintable() for c in text):
                     result.append(text[:36])
     return result
+
+
+def bare(uri):
+    """The address without its query, fragment and trailing slash."""
+    return (uri or "").split("?")[0].split("#")[0].rstrip("/")
 
 
 def mark(value):
@@ -63,19 +99,19 @@ def history(stream, rows, today):
         except ValueError:
             continue
         for record in records:
-            if not isinstance(record, dict) or flag(record, "consumed", "eaten", "taken", "scanned") is False:
+            if not isinstance(record, dict) or flag(record, *CONSUMED) is False:
                 continue
             try:
                 day = date(record.get("date") or record.get("consumedAt"))
             except ValueError:
                 continue
-            if not today - dt.timedelta(days=14) <= day < today:
+            if not today - dt.timedelta(days=HISTORY_DAYS) <= day < today:
                 continue
             row = rows.setdefault(day, {})
             labels = meal_labels(record) or meal_labels({"meals": [record]})
             row.setdefault("labels", []).extend(labels)
     output = [str(today)]
-    recent = today - dt.timedelta(days=14)
+    recent = today - dt.timedelta(days=HISTORY_DAYS)
     oldest = min(recent, today.replace(day=1))
     for day, row in sorted(rows.items(), reverse=True):
         if not oldest <= day < today:
@@ -202,7 +238,7 @@ def trusted(uri, interactive):
         return False
     if url.scheme != "https" or url.username or url.password or port not in (None, 443):
         return False
-    if host == "attendo.1337.ma":
+    if host == ATTENDO_HOST:
         return True
     # 42's sign-in: auth.42.fr, then the intranet (api., profile., signin.).
     return interactive and (host == "auth.42.fr" or host == "intra.42.fr" or host.endswith(".intra.42.fr"))
@@ -223,7 +259,7 @@ def landed_after_sign_in(uri):
     except ValueError:
         return False
     path = url.path.lower()
-    return (url.scheme == "https" and url.hostname == "attendo.1337.ma"
+    return (url.scheme == "https" and url.hostname == ATTENDO_HOST
             and not path.rstrip("/").endswith("/students/profile")
             and not any(word in path for word in ("login", "signin", "sign-in", "auth", "callback", "oauth")))
 
@@ -342,7 +378,7 @@ def login(folder, mode):
             decision.ignore()
             return True
         if kind == WebKit2.PolicyDecisionType.RESPONSE and decision.is_main_frame_main_resource():
-            if decision.get_response().get_content_length() > 4 * 1024 * 1024:
+            if decision.get_response().get_content_length() > MAX_PAGE:
                 decision.ignore()
                 done("format:size")
                 return True
@@ -365,7 +401,7 @@ def login(folder, mode):
     def read(resource, task):
         try:
             raw = resource.get_data_finish(task)
-            if len(raw) > 4 * 1024 * 1024:
+            if len(raw) > MAX_PAGE:
                 return done("format:size")
             try:
                 html_text = bytes(raw).decode("utf-8")
@@ -397,10 +433,10 @@ def login(folder, mode):
         origin.set_text("https://" + urlsplit(uri).hostname)
         if event == WebKit2.LoadEvent.FINISHED and not reviewing:
             resource = view.get_main_resource()
-            path = uri.split("?")[0].split("#")[0].rstrip("/")
+            path = bare(uri)
             # The document itself must be the profile, not another page whose
             # address was changed to it by script.
-            source = ((resource.get_uri() if resource else None) or "").split("?")[0].split("#")[0].rstrip("/")
+            source = bare(resource.get_uri() if resource else None)
             if path == PROFILE and source == PROFILE and trusted(resource.get_uri(), False):
                 resource.get_data(None, read)
             elif (path == PROFILE or landed_after_sign_in(uri)) and visits[0] < 3:
@@ -415,10 +451,10 @@ def login(folder, mode):
     def check_route(*_):
         # A client-side transition may change the URL without requesting a new
         # document. Load the profile itself once so we parse a real response.
-        uri = (view.get_uri() or "").split("?")[0].split("#")[0].rstrip("/")
+        uri = bare(view.get_uri())
         resource = view.get_main_resource()
         if not load_failed and not reviewing and uri == PROFILE and not view.is_loading() and resource:
-            source = (resource.get_uri() or "").split("?")[0].split("#")[0].rstrip("/")
+            source = bare(resource.get_uri())
             if source != PROFILE:
                 view.load_uri(PROFILE)
         return False
@@ -450,13 +486,13 @@ def login(folder, mode):
     view.connect("load-failed-with-tls-errors", lambda *_: done("tls"))
     view.connect("web-process-terminated", terminated)
     if mode == "sign-in":
-        GLib.timeout_add_seconds(12, offer_retry)
+        GLib.timeout_add_seconds(RETRY_OFFER_SECONDS, offer_retry)
     window.connect("delete-event", lambda *_: done("cancel"))
     if interactive:
         window.show_all()
     parent = os.getppid()
     GLib.timeout_add_seconds(1, lambda: os.getppid() == parent or done("cancel"))
-    GLib.timeout_add_seconds(600 if interactive else 30, lambda: done("timeout"))
+    GLib.timeout_add_seconds(INTERACTIVE_SECONDS if interactive else REFRESH_SECONDS, lambda: done("timeout"))
     view.load_uri(PROFILE)
     if not result:
         Gtk.main()

@@ -1,38 +1,43 @@
+//! The iced application: App state, construction and the off-runtime
+//! helpers. Behaviour lives in update/, drawing in view/.
+
+mod alerts;
 mod appicon;
 mod attendo;
 mod banner;
+mod browser_guide;
 mod desktop_clock;
+mod face_phone;
 mod focus;
 mod focus_graph;
 mod glass;
 mod halo;
 mod helpers;
 mod home;
+mod motion;
+mod pass_grace;
 mod qr;
 mod story;
 mod subscriptions;
+mod system;
 #[cfg(test)]
 mod tests;
 mod types;
 mod update;
+mod vault_state;
 mod view;
 mod welcome;
 
 /// Controls whether the redesigned sidebar (search, pins, collapsible sections)
-/// is active. Disabled by default via Cargo feature `new-sidebar`.
+/// is active. On by default (Cargo feature `new-sidebar`); build with
+/// `--no-default-features` for the classic sidebar.
 pub(crate) const NEW_SIDEBAR: bool = cfg!(feature = "new-sidebar");
 
-use helpers::{hide_window, notify, on_window, show_window, system_theme};
+use system::{hide_window, notify, on_window, show_window, system_calm, system_theme};
 
 use crate::theme::Colors;
 use banner::{check_updates, prepare_banner};
-#[cfg(test)]
-use banner::{render_banner_rgba, BANNER_HEIGHT, BANNER_WIDTH};
-#[cfg(test)]
-use iced::Subscription;
 use iced::{theme, Size, Task, Theme};
-#[cfg(test)]
-use sauron::vault::VaultOutcome;
 use sauron::{
     audit::AuditLogger,
     cli::Tab,
@@ -41,15 +46,11 @@ use sauron::{
     procs::Sharer,
     vault::{self, Mode},
 };
-#[cfg(test)]
-use std::time::Duration;
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     path::PathBuf,
     time::Instant,
 };
-#[cfg(test)]
-use subscriptions::browser_watch;
 use subscriptions::running_browsers;
 pub(crate) use types::{AreaStats, FeedItem};
 use types::{
@@ -65,6 +66,9 @@ pub(super) const DISCORD_INVITE: &str = "https://discord.gg/jwWfYKFNkX";
 /// Duration after a successful password entry during which everyday Vault
 /// unlocks do not re-prompt (sensitive security actions still require it).
 pub(super) const PASS_GRACE: std::time::Duration = std::time::Duration::from_secs(180);
+/// The running program file, even after an update or reinstall replaced it
+/// on disk (its path then no longer leads to it).
+const SELF_EXE: &str = "/proc/self/exe";
 
 pub struct App {
     p: AppPaths,
@@ -92,6 +96,8 @@ pub struct App {
     processes_unavailable: bool,
     processes_hidden: bool,
     system_theme: ThemeMode,
+    /// GNOME's animations are off; read at start and on window focus.
+    system_calm: bool,
     focused: bool,
     rule_port: String,
     rule_label: String,
@@ -163,7 +169,6 @@ pub struct App {
     camera_hidden: bool,
     /// The screenshot watcher can't run here (no X11 or no RECORD).
     screenshots_unavailable: bool,
-    /// The camera and microphone, on or off, settled over a few seconds.
     /// The camera or microphone is in use right now (by anyone).
     camera_in_use: bool,
     microphone_in_use: bool,
@@ -417,6 +422,8 @@ impl App {
             processes_unavailable: false,
             processes_hidden: false,
             system_theme: system_theme(),
+            // Tests must not depend on the machine's GNOME settings.
+            system_calm: if cfg!(test) { false } else { system_calm() },
             focused: true,
             rule_port: String::new(),
             rule_label: String::new(),

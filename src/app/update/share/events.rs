@@ -254,7 +254,8 @@ impl App {
                         }
                     }
                 }
-                if !self.focused {
+                // The island asks while it can be seen; else a notification.
+                if !self.focused && !self.island_takes_offers() {
                     return notify(vec![summary]);
                 }
             }

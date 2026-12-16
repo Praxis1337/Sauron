@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sauron Today card</title>
+<meta name="claude:search" content="A working mock-up of a desktop island's Today card: notifications on the left, a month calendar with logged time on the right, over frosted glass on a top bar. Buttons play the states: a message arriving, clearing, Do not disturb, the camera in use, an empty list. It resembles GNOME's date and notification menu, compared with the current version.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#12100f;--ink:#f2ede8;--sec:#b3aaa2;--dim:#7d756e;--glass:rgba(30,26,24,.6);--edge:rgba(255,255,255,.13);
+--accent:#d97757;--good:#6fbf7f;--cam:#5fd38a;--f06:rgba(255,255,255,.06);--f10:rgba(255,255,255,.1);--f16:rgba(255,255,255,.16);
+--spring:cubic-bezier(.3,1.32,.45,1);--ease:cubic-bezier(.2,.7,.2,1)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 Inter,system-ui,sans-serif;overflow-x:clip}
+header{padding:28px max(5vw,16px) 8px}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.05;margin:0 0 8px;font-weight:700}
+header p{margin:0;color:var(--sec);max-width:68ch;font-size:16px}
+.stage{margin:18px max(5vw,16px) 0;border-radius:18px;overflow:hidden;position:relative;height:560px;
+background:#1b1f22 url(wall.jpg) center/cover;border:1px solid var(--edge)}
+.topbar{position:absolute;inset:0 0 auto 0;height:32px;background:rgba(0,0,0,.72);display:flex;justify-content:center;align-items:center;z-index:3}
+.topbar .l,.topbar .r{position:absolute;font-size:13px;color:#ddd}.topbar .l{left:14px}.topbar .r{right:14px;opacity:.8}
+.pill{display:flex;align-items:center;height:26px;border-radius:13px;background:rgba(32,28,26,.96);border:1px solid var(--edge);
+padding:0 6px;font-size:13px;cursor:pointer;white-space:nowrap;transition:opacity .2s}
+.z{padding:2px 9px;border-radius:11px;display:flex;align-items:center;gap:6px}.z:hover{background:var(--f16)}
+.hl{width:1px;height:12px;background:var(--f16)}
+.gauge{width:9px;height:13px;border:1.4px solid #cfc7c0;border-radius:3px;position:relative}.gauge:after{content:"";position:absolute;left:1px;right:1px;bottom:1px;height:55%;background:var(--accent);border-radius:1px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--accent);transition:transform .3s var(--spring),background .3s}
+.dot.seen{background:#8b847e}.dot.cam{background:var(--cam);box-shadow:0 0 0 3px rgba(95,211,138,.25)}
+.dot.pop{animation:pop .6s var(--spring)}@keyframes pop{0%{transform:scale(0)}60%{transform:scale(1.5)}100%{transform:scale(1)}}
+.moon{width:10px;height:10px;border-radius:50%;box-shadow:-3px 0 0 0 #cfc7c0;transform:translateX(2px)}
+.win{position:absolute;border-radius:12px;box-shadow:0 20px 50px rgba(0,0,0,.45)}
+.w1{left:6%;top:90px;width:46%;height:380px;background:#f4f1ea;padding:22px}.w1 i{display:block;height:9px;border-radius:5px;background:#d3ccc0;margin:11px 0}.w1 i:nth-child(3n){width:70%;background:#d97757}
+.w2{right:5%;top:140px;width:30%;height:300px;background:#1c2b3a}
+/* the card */
+.card{position:absolute;top:0;left:50%;width:660px;margin-left:-330px;z-index:4;border-radius:24px;overflow:hidden;
+background:var(--glass);backdrop-filter:blur(28px) saturate(1.45);-webkit-backdrop-filter:blur(28px) saturate(1.45);
+border:1px solid var(--edge);box-shadow:0 24px 60px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.14);
+transform-origin:50% 0;transition:transform .5s var(--spring),opacity .25s,border-radius .4s;display:grid;grid-template-columns:360px 1fr}
+.card.shut{transform:scale(.4,.07);opacity:0;border-radius:60px;pointer-events:none;transition:transform .32s var(--ease),opacity .22s .08s,border-radius .3s}
+.card .in{opacity:0;transform:translateY(8px);filter:blur(3px);transition:opacity .3s,transform .4s var(--ease),filter .3s}
+.card:not(.shut) .in{opacity:1;transform:none;filter:none}
+.card:not(.shut) .in:nth-child(2){transition-delay:.06s}.card:not(.shut) .in:nth-child(3){transition-delay:.12s}.card:not(.shut) .in:nth-child(4){transition-delay:.18s}
+.left{padding:12px 10px 10px;border-right:1px solid var(--f10);display:flex;flex-direction:column;min-height:384px}
+.right{padding:16px 18px 18px}
+/* notifications */
+.cam{display:flex;align-items:center;gap:10px;margin:2px 4px 8px;padding:7px 8px 7px 12px;border-radius:12px;background:rgba(95,211,138,.12);font-size:13px}
+.cam b{width:8px;height:8px;border-radius:50%;background:var(--cam);flex:none;box-shadow:0 0 0 3px rgba(95,211,138,.25)}
+.cam span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.btn{font:inherit;font-size:13px;color:var(--ink);background:var(--f10);border:0;border-radius:12px;padding:4px 12px;cursor:pointer}.btn:hover{background:var(--f16)}
+.list{flex:1;display:flex;flex-direction:column}
+.n{display:grid;grid-template-columns:34px 1fr auto;gap:2px 11px;padding:9px 10px;border-radius:14px;position:relative;
+transition:background .2s,transform .35s var(--ease),opacity .3s,max-height .35s .25s,padding .35s .25s,margin .35s .25s;max-height:80px;overflow:hidden;cursor:pointer}
+.n:hover{background:var(--f06)}
+.av{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:700;color:#fff;grid-row:span 2;position:relative}
+.av em{position:absolute;right:-2px;bottom:-2px;width:14px;height:14px;border-radius:4px;border:2px solid #24201e;font-size:8px;font-style:normal;display:grid;place-items:center}
+.n b{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.n .m{font-size:12px;color:var(--dim);white-space:nowrap;align-self:center}
+.n p{margin:0;grid-column:2/4;font-size:13px;color:var(--sec);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.n .x{position:absolute;right:8px;top:8px;width:22px;height:22px;border-radius:50%;background:var(--f16);display:none;place-items:center;font-size:13px;color:var(--ink)}
+.n:hover .x{display:grid}.n:hover .m{visibility:hidden}
+.n.new{animation:drop .5s var(--spring)}.n.new:after{content:"";position:absolute;inset:0;border-radius:14px;box-shadow:inset 0 0 0 1.5px var(--accent);animation:glow 1.8s forwards}
+@keyframes drop{from{transform:translateY(-14px);opacity:0;max-height:0}to{transform:none;opacity:1;max-height:80px}}
+@keyframes glow{from{opacity:1}to{opacity:0}}
+.n.go{transform:translateX(110%);opacity:0;max-height:0;padding-block:0}
+.more{font-size:13px;color:var(--sec);padding:8px 12px;cursor:pointer;border-radius:12px}.more:hover{background:var(--f06);color:var(--ink)}
+.empty{flex:1;display:grid;place-content:center;justify-items:center;gap:8px;color:var(--dim);font-size:14px}
+.empty svg{width:34px;height:34px;stroke:var(--dim);fill:none;stroke-width:1.6}
+.foot{display:flex;align-items:center;justify-content:space-between;padding:8px 6px 0;margin-top:6px;border-top:1px solid var(--f10)}
+.dnd{display:flex;align-items:center;gap:9px;font-size:13px;cursor:pointer;border-radius:12px;padding:4px 8px}.dnd:hover{background:var(--f06)}
+.sw{width:30px;height:17px;border-radius:9px;background:var(--f16);position:relative;transition:background .25s}.sw:after{content:"";position:absolute;left:2px;top:2px;width:13px;height:13px;border-radius:50%;background:#fff;transition:transform .3s var(--spring)}
+.dnd.on .sw{background:var(--accent)}.dnd.on .sw:after{transform:translateX(13px)}
+.quiet{font-size:12.5px;color:#f0b49d;background:rgba(217,119,87,.14);border-radius:10px;margin:0 4px;max-height:0;overflow:hidden;transition:max-height .35s var(--ease),padding .35s,margin .35s;padding:0 10px}
+.quiet.on{max-height:40px;padding:7px 10px;margin:0 4px 6px}
+/* calendar */
+.wd{font-size:13px;color:var(--sec)}.dt{font-size:21px;font-weight:600;margin-bottom:12px;cursor:pointer}
+.mh{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:14px;font-weight:500}
+.ar{display:flex;gap:4px}.ar button{width:26px;height:26px;border-radius:50%;border:0;background:var(--f06);color:var(--sec);cursor:pointer}.ar button:hover{background:var(--f16);color:var(--ink)}
+.g{display:grid;grid-template-columns:repeat(7,1fr);row-gap:2px;text-align:center;font-size:13px}
+.g .h{font-size:11px;color:var(--dim);font-weight:600;padding:2px 0 4px}
+.d{height:32px;display:grid;place-items:center;position:relative;cursor:pointer;border-radius:50%}
+.d span{width:28px;height:28px;display:grid;place-items:center;border-radius:50%;transition:background .2s}
+.d:hover span{background:var(--f10)}.d.fu{color:var(--dim)}
+.d.today span{background:var(--accent);color:#fff;font-weight:600}
+.d.pick:not(.today) span{box-shadow:inset 0 0 0 1.5px var(--f16);background:var(--f06)}
+.d i{position:absolute;bottom:0;width:4px;height:4px;border-radius:50%}.d i.met{background:var(--good)}.d i.some{background:var(--accent)}
+.lt{margin-top:14px;padding-top:12px;border-top:1px solid var(--f10)}
+.row{display:flex;align-items:baseline;justify-content:space-between;font-size:13px}.row b{font-size:14px;font-weight:600}.row small{color:var(--sec);font-size:12px}
+.bar{height:6px;border-radius:3px;background:var(--f10);margin:6px 0 12px;overflow:hidden}.bar u{display:block;height:100%;border-radius:3px;background:var(--accent);transition:width .6s var(--ease)}
+.wk{display:grid;grid-template-columns:repeat(7,1fr);align-items:end;height:30px;gap:6px;margin-top:6px}
+.wk u{display:block;width:14px;justify-self:center;border-radius:3px;background:var(--f16)}.wk u.met{background:var(--good)}.wk u.now{background:var(--accent)}.wk u.up{background:var(--f06)}
+.wl{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;text-align:center;font-size:11px;color:var(--dim);margin-top:3px}
+/* banner out of the pill */
+.peek{position:absolute;top:0;left:50%;transform:translate(-50%,0) scale(.5,.8);opacity:0;z-index:5;height:30px;border-radius:15px;display:flex;align-items:center;gap:9px;padding:0 12px 0 3px;
+background:rgba(32,28,26,.97);border:1px solid rgba(217,119,87,.5);font-size:13px;white-space:nowrap;transition:transform .45s var(--spring),opacity .2s;pointer-events:none}
+.peek.on{transform:translate(-50%,0) scale(1);opacity:1}.peek .av{width:24px;height:24px;font-size:11px}.peek s{text-decoration:none;color:var(--sec)}
+/* controls */
+.ctl{display:flex;flex-wrap:wrap;gap:8px;margin:14px max(5vw,16px) 0}
+.ctl button{font:inherit;font-size:14px;color:var(--ink);background:#221e1c;border:1px solid var(--edge);border-radius:22px;padding:0 16px;min-height:44px;cursor:pointer}
+.ctl button:hover{border-color:var(--accent)}.ctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctl small{flex-basis:100%;color:var(--dim);font-size:13px}
+.what{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;margin:34px max(5vw,16px) 48px;align-items:start}
+.what h2{font-size:20px;margin:0 0 10px}.what ul{margin:0;padding-left:18px;color:var(--sec)}.what li{margin:6px 0}.what li b{color:var(--ink);font-weight:600}
+.what img{max-width:100%;border-radius:14px;border:1px solid var(--edge);display:block}
+.what figcaption{font-size:13px;color:var(--dim);margin-top:6px}
+@media(max-width:760px){.stage{height:auto;padding-top:40px;padding-bottom:20px}.card{position:relative;left:auto;margin:0 auto;width:calc(100% - 16px);grid-template-columns:1fr}.left{border-right:0;border-bottom:1px solid var(--f10);min-height:0}.what{grid-template-columns:1fr}.win{display:none}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;animation:none!important}}
+</style></head><body>
+<header>
+<h1>The Today card, made calmer</h1>
+<p>Click the pill to open it, anywhere else to close it. The buttons below play what happens most: messages arriving, clearing, Do not disturb, the camera in use.</p>
+</header>
+
+<div class="stage" id="stage">
+ <div class="topbar"><span class="l">Activities</span>
+  <div class="pill" id="pill" role="button" tabindex="0" aria-label="Open the Today card">
+   <span class="z">Tue 15 Dec&nbsp; 14:02</span><span class="hl"></span>
+   <span class="z"><span class="gauge"></span>3:25:00</span>
+   <span class="hl" id="sh"></span><span class="z" id="st"><span class="dot" id="dot"></span></span>
+  </div><span class="r">⏻</span></div>
+ <div class="win w1"><b style="color:#333">notes.md</b><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+ <div class="win w2"></div>
+ <div class="peek" id="peek"></div>
+ <div class="card shut" id="card">
+  <div class="left">
+   <div class="in" id="camline"></div>
+   <div class="quiet" id="quiet">No banners now. New ones still arrive here.</div>
+   <div class="list in" id="list"></div>
+   <div class="foot in">
+    <div class="dnd" id="dnd" role="switch" tabindex="0" aria-checked="false"><span class="sw"></span>Do not disturb</div>
+    <button class="btn" id="clear">Clear</button>
+   </div>
+  </div>
+  <div class="right">
+   <div class="in"><div class="wd">Tuesday</div><div class="dt" id="back">December 15, 2026</div></div>
+   <div class="in"><div class="mh"><span>December</span><span class="ar"><button aria-label="Previous month">‹</button><button aria-label="Next month">›</button></span></div>
+    <div class="g" id="grid"></div></div>
+   <div class="lt in">
+    <div class="row"><b id="dl">Today</b><span><b>3h 25m</b> <small>of 5h</small></span></div>
+    <div class="bar"><u style="width:68%"></u></div>
+    <div class="row"><b>This week</b><span><b>23h 35m</b> <small>of 30h · 78%</small></span></div>
+    <div class="wk" id="wk"></div><div class="wl"><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span><span>M</span><span>T</span></div>
+   </div>
+  </div>
+ </div>
+</div>
+
+<div class="ctl">
+ <button id="b-open">Open or close</button>
+ <button id="b-msg">A message arrives</button>
+ <button id="b-three">Three at once</button>
+ <button id="b-clear">Clear all</button>
+ <button id="b-dnd">Do not disturb</button>
+ <button id="b-cam">Camera in use</button>
+ <button id="b-reset">Start over</button>
+ <small>Sample messages and times. With the card closed, a message peeks out of the pill first; with it open, it drops into the list.</small>
+</div>
+
+<section class="what">
+ <div><h2>What changes</h2><ul>
+  <li><b>The date on top of the calendar</b>, as GNOME shows it. Click it to come back to today.</li>
+  <li><b>Today is a filled circle</b>; days with logged time get a small dot, green once the day's goal is met. No thin bars under every day.</li>
+  <li><b>Notifications are rows, not boxes</b>: who, then one line. The app and the time sit on the right, × only under the pointer.</li>
+  <li><b>Do not disturb and Clear move to the bottom</b>, out of the way, like GNOME's.</li>
+  <li><b>Log time under the month</b> keeps today and the week, with thinner bars.</li>
+  <li><b>Empty is quiet</b>: a bell and "No notifications", not a big tick.</li>
+  <li>It still grows out of the pill and folds back into it.</li>
+ </ul></div>
+ <figure style="margin:0"><img src="today-now.png" alt="The Today card as it is now: boxed notifications on the left with the switches on top, the calendar with bars under each day on the right"><figcaption>As it is now, for comparison.</figcaption></figure>
+</section>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const card=$('card'),list=$('list'),dot=$('dot'),peek=$('peek');
+const tones={Discord:'#5865f2',Slack:'#7c4ddc',Mail:'#3d8fd1',Calendar:'#d97757',Signal:'#3a76f0'};
+const pool=[['Discord','Mouad','are you coming to the cluster?'],['Slack','Saad','the review is done, merging after lunch'],['Calendar','Standup','in 10 minutes · room 2'],['Signal','Ana','lol ok see you there'],['Mail','Inbox','Your order has shipped'],['Discord','Yassine','pushed the fix, can you check CI?']];
+let notes=[],seq=0,dnd=false,cam=false,unseen=0,peekT;
+const start=()=>{notes=[[pool[1],'12m'],[pool[2],'20m'],[pool[4],'1h']].map(([p,t])=>({id:seq++,app:p[0],who:p[1],say:p[2],t}));unseen=2};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const row=(n,fresh)=>`<div class="n${fresh?' new':''}" data-id="${n.id}"><div class="av" style="background:${tones[n.app]}">${esc(n.who[0])}<em style="background:${tones[n.app]}">${esc(n.app[0])}</em></div><b>${esc(n.who)}</b><span class="m">${esc(n.app)} · ${esc(n.t)}</span><p>${esc(n.say)}</p><span class="x" data-x="${n.id}">✕</span></div>`;
+const draw=(fresh)=>{
+ if(!notes.length){list.innerHTML='<div class="empty"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0"/></svg>No notifications</div>';}
+ else{const shown=notes.slice(0,4);list.innerHTML=shown.map(n=>row(n,n.id===fresh)).join('')+(notes.length>4?`<div class="more">Show ${notes.length-4} more</div>`:'');}
+ $('clear').style.visibility=notes.length?'visible':'hidden';
+ pill();
+};
+const pill=()=>{
+ const show=cam||dnd||notes.length>0;$('st').style.display=$('sh').style.display=show?'':'none';
+ dot.className='dot';dot.style.boxShadow='';
+ if(cam)dot.classList.add('cam');else if(dnd){dot.className='moon';}else if(!(unseen>0&&card.classList.contains('shut')))dot.classList.add('seen');
+};
+const open=v=>{card.classList.toggle('shut',!v);if(v){unseen=0;}pill();};
+const toggle=()=>open(card.classList.contains('shut'));
+const arrive=()=>{
+ const p=pool[(seq)%pool.length];const n={id:seq++,app:p[0],who:p[1],say:p[2],t:'now'};notes.unshift(n);
+ if(!card.classList.contains('shut')){draw(n.id);return;}
+ unseen++;draw();
+ if(dnd)return;
+ peek.innerHTML=`<div class="av" style="background:${tones[n.app]}">${esc(n.who[0])}</div><b>${esc(n.who)}</b><s>${esc(n.say)}</s>`;
+ peek.classList.add('on');$('pill').style.opacity=0;clearTimeout(peekT);
+ peekT=setTimeout(()=>{peek.classList.remove('on');$('pill').style.opacity=1;dot.classList.add('pop')},2600);
+};
+const go=id=>{const el=list.querySelector(`[data-id="${id}"]`);if(!el)return;el.classList.add('go');setTimeout(()=>{notes=notes.filter(n=>n.id!==id);draw()},560)};
+const clearAll=()=>{const rows=[...list.querySelectorAll('.n')];rows.forEach((r,i)=>setTimeout(()=>r.classList.add('go'),i*70));setTimeout(()=>{notes=[];draw()},rows.length*70+560)};
+const setDnd=v=>{dnd=v;$('dnd').classList.toggle('on',v);$('dnd').setAttribute('aria-checked',v);$('quiet').classList.toggle('on',v);pill()};
+const setCam=v=>{cam=v;$('camline').innerHTML=v?'<div class="cam"><b></b><span>Camera in use by Zoom · since 18:41</span><button class="btn">Review</button></div>':'';pill()};
+// calendar: December 2026 starts on a Tuesday; week starts Wednesday here as in Log time
+const logged={1:'met',2:'met',3:'met',4:'met',5:'met',6:'some',7:'some',8:'met',9:'some',10:'some',11:'some',12:'some',13:'some',14:'met',15:'some'};
+let pick=15;
+const grid=()=>{const hd=['M','T','W','T','F','S','S'].map(h=>`<span class="h">${h}</span>`).join('');
+ const lead=1;let c='';for(let i=0;i<lead;i++)c+='<span></span>';
+ for(let d=1;d<=31;d++)c+=`<div class="d${d===15?' today':''}${d===pick?' pick':''}${d>15?' fu':''}" data-d="${d}"><span>${d}</span>${logged[d]?`<i class="${logged[d]}"></i>`:''}</div>`;
+ $('grid').innerHTML=hd+c;$('dl').textContent=pick===15?'Today':`Dec ${pick}`;};
+$('wk').innerHTML=[['met',.9],['met',1],['',.35],['',.4],['',.5],['met',1],['now',.68]].map(([k,f])=>`<u class="${k}" style="height:${Math.max(3,f*30)}px"></u>`).join('');
+$('grid').addEventListener('click',e=>{const d=e.target.closest('.d');if(d&&+d.dataset.d<=15){pick=+d.dataset.d;grid()}});
+$('back').addEventListener('click',()=>{pick=15;grid()});
+list.addEventListener('click',e=>{const x=e.target.closest('[data-x]');if(x){e.stopPropagation();go(+x.dataset.x);return}const n=e.target.closest('.n');if(n)go(+n.dataset.id);const m=e.target.closest('.more');if(m){list.innerHTML=notes.map(n=>row(n)).join('')}});
+$('pill').addEventListener('click',toggle);
+$('stage').addEventListener('click',e=>{if(!e.target.closest('.card,.pill'))open(false)});$('pill').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle()}});
+$('dnd').addEventListener('click',()=>setDnd(!dnd));$('dnd').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setDnd(!dnd)}});
+$('clear').addEventListener('click',clearAll);
+$('b-open').addEventListener('click',toggle);
+$('b-msg').addEventListener('click',arrive);
+$('b-three').addEventListener('click',()=>{arrive();setTimeout(arrive,500);setTimeout(arrive,1000)});
+$('b-clear').addEventListener('click',()=>{open(true);setTimeout(clearAll,350)});
+$('b-dnd').addEventListener('click',()=>{open(true);setDnd(!dnd)});
+$('b-cam').addEventListener('click',()=>{setCam(!cam)});
+$('b-reset').addEventListener('click',()=>{start();setDnd(false);setCam(false);pick=15;grid();draw();open(true)});
+start();grid();draw();setTimeout(()=>open(true),350);
+}
+</script>
+</body></html>

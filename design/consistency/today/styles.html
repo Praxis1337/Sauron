@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Today card styles</title>
+<style>
+:root{color-scheme:dark;--ink:#f2ede8;--sec:#b3aaa2;--dim:#7d756e;--accent:#d97757;--good:#6fbf7f;--f06:rgba(255,255,255,.06);--f10:rgba(255,255,255,.1);--f16:rgba(255,255,255,.16);--edge:rgba(255,255,255,.13)}
+*{box-sizing:border-box}
+body{margin:0;background:#12100f;color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;padding:24px 32px 48px}
+h1{font-size:30px;margin:0 0 4px}.lead{color:var(--sec);margin:0 0 22px}
+.v{display:grid;grid-template-columns:minmax(0,700px) minmax(0,1fr);gap:22px;align-items:start;margin-bottom:34px}
+.v h2{font-size:18px;margin:0 0 6px}.v ul{margin:6px 0 0;padding-left:18px;color:var(--sec)}.v li{margin:4px 0}.v .tag{font-size:12px;color:var(--accent);font-weight:600}
+.desk{border-radius:16px;overflow:hidden;background:#1b1f22 url(wall.jpg) center/cover;border:1px solid var(--edge);padding:0 0 22px;position:relative}
+.bar{height:30px;background:rgba(0,0,0,.72);display:flex;justify-content:center;align-items:center;margin-bottom:6px}
+.pill{display:flex;align-items:center;gap:8px;height:24px;border-radius:12px;background:rgba(32,28,26,.96);border:1px solid var(--edge);padding:0 10px;font-size:12.5px}
+.pill i{width:7px;height:7px;border-radius:50%;background:var(--accent)}.pill .hl{width:1px;height:11px;background:var(--f16)}
+.card{margin:0 auto;border-radius:22px;background:rgba(30,26,24,.62);backdrop-filter:blur(26px) saturate(1.4);border:1px solid var(--edge);box-shadow:0 20px 50px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.12)}
+.sec{color:var(--sec)}.dim{color:var(--dim)}.b{font-weight:600}
+.av{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-weight:700;color:#fff;font-size:13px;flex:none}
+.n{display:flex;gap:10px;align-items:center;padding:7px 8px;border-radius:12px}
+.n>div:not(.av){flex:1;min-width:0}.n p{margin:0;font-size:12.5px;color:var(--sec);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.n .t{display:flex;justify-content:space-between;gap:8px}.n .t span{font-size:11.5px;color:var(--dim);white-space:nowrap}
+.g{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;font-size:12px;row-gap:2px}
+.g .h{font-size:10.5px;color:var(--dim);font-weight:600}
+.g .d{height:26px;display:grid;place-items:center;position:relative}.g .d span{width:24px;height:24px;display:grid;place-items:center;border-radius:50%}
+.g .fu{color:var(--dim)}.g .td span{background:var(--accent);color:#fff;font-weight:600}
+.g .d em{position:absolute;bottom:-1px;width:3.5px;height:3.5px;border-radius:50%;background:var(--accent)}.g .d em.m{background:var(--good)}
+.prog{height:6px;border-radius:3px;background:var(--f10);overflow:hidden}.prog u{display:block;height:100%;background:var(--accent);border-radius:3px}
+.wk{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;align-items:end;height:28px}.wk u{display:block;width:12px;justify-self:center;border-radius:3px;background:var(--f16)}.wk u.m{background:var(--good)}.wk u.n{background:var(--accent)}
+.wl{display:grid;grid-template-columns:repeat(7,1fr);font-size:10.5px;color:var(--dim);text-align:center}
+.btn{font-size:12px;padding:3px 11px;border-radius:11px;background:var(--f10)}
+.sw{display:inline-block;width:26px;height:15px;border-radius:8px;background:var(--f16);position:relative;vertical-align:middle}.sw:after{content:"";position:absolute;left:2px;top:2px;width:11px;height:11px;border-radius:50%;background:#fff}
+.ring{--p:68;width:92px;height:92px;border-radius:50%;background:conic-gradient(var(--accent) calc(var(--p)*1%),var(--f10) 0);display:grid;place-items:center;flex:none}
+.ring div{width:76px;height:76px;border-radius:50%;background:#2a2421;display:grid;place-items:center;text-align:center;line-height:1.1}
+.ring b{font-size:17px}.ring small{font-size:11px;color:var(--sec)}
+.tile{background:var(--f06);border-radius:16px;padding:12px}
+@media(max-width:980px){.v{grid-template-columns:1fr}}
+</style></head><body>
+<h1>Today card: five styles</h1>
+<p class="lead">Same content, different shapes. Static on purpose. Sample messages and times.</p>
+<div id="out"></div>
+<script>
+{
+const N=[['Mouad','Discord','are you coming to the cluster?','2m','#5865f2'],['Saad','Slack','the review is done, merging after lunch','12m','#7c4ddc'],['Standup','Calendar','in 10 minutes · room 2','20m','#d97757'],['Inbox','Mail','Your order has shipped','1h','#3d8fd1']];
+const logged={1:'m',2:'m',3:'m',4:'m',5:'m',6:'',7:'',8:'m',9:'',10:'',11:'',12:'',13:'',14:'m',15:''};
+const pill=`<div class="bar"><div class="pill">Tue 15 Dec&nbsp; 14:02<span class="hl"></span>3:25:00<span class="hl"></span><i></i></div></div>`;
+const note=(n,meta=true)=>`<div class="n"><div class="av" style="background:${n[4]}">${n[0][0]}</div><div><div class="t"><b>${n[0]}</b>${meta?`<span>${n[1]} · ${n[3]}</span>`:''}</div><p>${n[2]}</p></div></div>`;
+const month=(small)=>{let c=['M','T','W','T','F','S','S'].map(h=>`<span class="h">${h}</span>`).join('')+'<span></span>';
+ for(let d=1;d<=31;d++)c+=`<div class="d${d===15?' td':''}${d>15?' fu':''}"><span>${d}</span>${d in logged&&d!==15?`<em class="${logged[d]}"></em>`:''}</div>`;return `<div class="g"${small?' style="font-size:11px"':''}>${c}</div>`};
+const week=`<div class="wk">${[['m',.9],['m',1],['',.35],['',.4],['',.5],['m',1],['n',.68]].map(([k,f])=>`<u class="${k}" style="height:${Math.max(3,f*28)}px"></u>`).join('')}</div><div class="wl"><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span><span>M</span><span>T</span></div>`;
+const logt=`<div style="display:flex;justify-content:space-between"><span class="b">Today</span><span><b>3h 25m</b> <span class="sec">of 5h</span></span></div><div class="prog" style="margin:6px 0 12px"><u style="width:68%"></u></div><div style="display:flex;justify-content:space-between;margin-bottom:6px"><span class="b">This week</span><span><b>23h 35m</b> <span class="sec">of 30h · 78%</span></span></div>${week}`;
+const strip=()=>{const days=[['M',14,'m'],['T',15,'t'],['W',16],['T',17],['F',18],['S',19],['S',20]];return `<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center">${days.map(([w,d,k])=>`<div style="padding:6px 0;border-radius:12px;${k==='t'?'background:var(--accent);color:#fff':''}"><div style="font-size:10.5px;${k==='t'?'':'color:var(--dim)'}">${w}</div><div class="b" style="font-size:15px">${d}</div><div style="height:4px;margin-top:3px">${k==='m'?'<span style="display:inline-block;width:4px;height:4px;border-radius:50%;background:var(--good)"></span>':''}</div></div>`).join('')}</div>`};
+
+const V=[
+['A','GNOME classic','Notifications left, calendar right, date on top.',
+ ['Closest to GNOME: nothing to learn','Everything at once: busiest of the five','Wide (≈660 px)'],
+ `<div class="card" style="width:660px;display:grid;grid-template-columns:350px 1fr">
+  <div style="padding:10px;border-right:1px solid var(--f10);display:flex;flex-direction:column">${N.map(n=>note(n)).join('')}<div style="flex:1"></div>
+   <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--f10);padding:8px 6px 0"><span><span class="sw"></span>&nbsp; Do not disturb</span><span class="btn">Clear</span></div></div>
+  <div style="padding:14px 16px"><div class="sec" style="font-size:12px">Tuesday</div><div class="b" style="font-size:19px;margin-bottom:8px">December 15, 2026</div>${month()}<div style="border-top:1px solid var(--f10);margin-top:10px;padding-top:10px">${logt}</div></div></div>`],
+
+['B','One column, week strip','Narrow. Date and Log time on top, this week as a strip, notifications under. The month is one click on the date.',
+ ['Simplest: one thing per row','Narrow: fits under the pill','Month is a click away, not shown'],
+ `<div class="card" style="width:380px;padding:14px 12px">
+  <div style="display:flex;justify-content:space-between;align-items:baseline;padding:0 6px"><div><div class="sec" style="font-size:12px">Tuesday</div><div class="b" style="font-size:19px">December 15 ›</div></div><div style="text-align:right"><b style="font-size:17px">3h 25m</b><div class="sec" style="font-size:12px">of 5h today</div></div></div>
+  <div class="prog" style="margin:10px 6px 12px"><u style="width:68%"></u></div>
+  ${strip()}
+  <div style="border-top:1px solid var(--f10);margin:12px 0 4px"></div>
+  ${N.slice(0,3).map(n=>note(n)).join('')}
+  <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 6px 0"><span class="sec">1 more</span><span class="btn">Clear</span></div></div>`],
+
+['C','Widgets','Rounded tiles, like a phone\'s widgets: a ring for today, a small month, and the notifications as a stack.',
+ ['Friendly, glanceable','Each part its own tile: easy to hide one','Tiles add boxes'],
+ `<div class="card" style="width:600px;padding:12px;display:grid;grid-template-columns:200px 1fr;gap:10px">
+  <div class="tile" style="display:grid;justify-items:center;gap:8px"><div class="ring"><div><b>3h 25m</b><small>of 5h</small></div></div><div class="sec" style="font-size:12px">This week 23h 35m · 78%</div>${week}</div>
+  <div class="tile">${month(true)}</div>
+  <div class="tile" style="grid-column:1/3;padding:6px">
+   <div style="display:flex;justify-content:space-between;padding:6px 8px 2px"><span class="b">Notifications <span class="dim">4</span></span><span class="sec" style="font-size:12px"><span class="sw"></span>&nbsp; Do not disturb &nbsp; · &nbsp;Clear</span></div>
+   ${N.slice(0,2).map(n=>note(n)).join('')}
+   <div style="margin:0 14px;height:6px;border-radius:0 0 10px 10px;background:var(--f10)"></div><div style="margin:0 26px;height:5px;border-radius:0 0 10px 10px;background:var(--f06)"></div></div></div>`],
+
+['D','Log time first','Today\'s time is the hero; the month sits small on the side; notifications fold into one line until clicked.',
+ ['Sauron\'s own: Log time leads','Calm: one line for notifications','Messages need a click to read'],
+ `<div class="card" style="width:640px;padding:16px;display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:18px">
+  <div><div class="sec" style="font-size:12px">Tuesday, December 15</div>
+   <div style="display:flex;gap:16px;align-items:center;margin:8px 0 14px"><div class="ring" style="width:110px;height:110px"><div style="width:92px;height:92px"><b style="font-size:20px">3h 25m</b><small>of 5h</small></div></div>
+    <div><div class="sec" style="font-size:12px">To go</div><b style="font-size:22px">1h 35m</b><div class="sec" style="font-size:12px;margin-top:6px">This week 23h 35m of 30h</div></div></div>
+   ${week}
+   <div style="display:flex;align-items:center;gap:10px;margin-top:14px;padding:8px 10px;border-radius:14px;background:var(--f06)">
+    <div style="display:flex"><div class="av" style="background:#5865f2;width:24px;height:24px;font-size:11px">M</div><div class="av" style="background:#7c4ddc;width:24px;height:24px;font-size:11px;margin-left:-8px;border:2px solid #2a2421">S</div><div class="av" style="background:#d97757;width:24px;height:24px;font-size:11px;margin-left:-8px;border:2px solid #2a2421">C</div></div>
+    <div style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><b>4 notifications</b> <span class="sec">· Mouad: are you coming…</span></div><span class="dim">›</span></div></div>
+  <div><div class="b" style="margin-bottom:6px">December</div>${month(true)}</div></div>`],
+
+['E','Timeline','One list in time order: your notifications and your day together, with the month above. Reads like a diary.',
+ ['Tells the day as a story','Logs and messages in one place','New idea: least like GNOME'],
+ `<div class="card" style="width:600px;padding:14px 16px;display:grid;grid-template-columns:230px 1fr;gap:18px">
+  <div><div class="sec" style="font-size:12px">Tuesday</div><div class="b" style="font-size:19px;margin-bottom:8px">December 15</div>${month(true)}<div style="margin-top:10px">${logt.split('<div style="display:flex;justify-content:space-between;margin-bottom:6px">')[0]}</div></div>
+  <div style="position:relative;padding-left:16px;border-left:1px solid var(--f16)">
+   ${[['14:00','Mouad','are you coming to the cluster?','#5865f2'],['13:50','Saad','the review is done, merging after lunch','#7c4ddc'],['13:42','Standup','in 10 minutes · room 2','#d97757'],['12:10','Locked','for 25 min, lunch','#555'],['09:12','Logged in','c2r9p5 · first in today','#6fbf7f']].map(([t,a,b,c])=>`<div style="position:relative;margin:0 0 12px"><span style="position:absolute;left:-21px;top:5px;width:9px;height:9px;border-radius:50%;background:${c};box-shadow:0 0 0 3px #2a2421"></span><div class="dim" style="font-size:11px">${t}</div><b>${a}</b> <span class="sec" style="font-size:12.5px">${b}</span></div>`).join('')}
+  </div></div>`]
+];
+document.getElementById('out').innerHTML=V.map(([k,name,what,notes,html])=>`<section class="v"><div class="desk">${pill}${html}</div><div><span class="tag">Style ${k}</span><h2>${name}</h2><div class="sec">${what}</div><ul>${notes.map(n=>`<li>${n}</li>`).join('')}</ul></div></section>`).join('');
+}
+</script></body></html>

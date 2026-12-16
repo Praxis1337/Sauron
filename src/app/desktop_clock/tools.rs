@@ -1,0 +1,319 @@
+//! Sauron's tools in the island: Monitor alerts, the note before an eye
+//! break, Share offers, the Focus timer, and the camera and screen in use.
+//! What the island shows of each, and what its buttons do.
+use super::model;
+use crate::app::{App, Msg};
+use iced::Task;
+use sauron::cli::Tab;
+use std::time::{Duration, Instant};
+
+/// Ask ids by kind: the high bits say which, the rest which one.
+const ASK_ALERT: u64 = 1 << 60;
+const ASK_BREAK: u64 = 2 << 60;
+const ASK_SHARE: u64 = 3 << 60;
+const ASK_KIND: u64 = 0xf << 60;
+
+/// How long the note before an eye break shows: the break starts then.
+const BREAK_NOTE: Duration = Duration::from_secs(sauron::eye_comfort::WARNING_SECS as u64);
+
+/// The ask id of the Share offer with this transfer id.
+fn share_ask_id(id: u64) -> u64 {
+    ASK_SHARE | (id & !ASK_KIND)
+}
+
+impl App {
+    /// The Focus timer as the island shows it: while it runs, or is paused
+    /// part way; not once it's done or reset.
+    pub(super) fn focus_for_island(&self) -> Option<model::FocusNow> {
+        use crate::app::focus::{Mode, ROUNDS};
+        let f = &self.focus;
+        let t = &f.timer;
+        if !(t.running || t.elapsed != 0. && !t.finished) {
+            return None;
+        }
+        let label = match t.mode {
+            Mode::Flow => "Flow".to_owned(),
+            Mode::Sprint => "Sprint".to_owned(),
+            Mode::Pomodoro if t.work => format!("Pomodoro · round {} of {ROUNDS}", t.round),
+            Mode::Pomodoro => "Pomodoro · break".to_owned(),
+        };
+        Some(model::FocusNow {
+            elapsed_ms: (t.elapsed * 1000.) as i64,
+            length_secs: t.length().map(|l| l as u64),
+            running: t.running,
+            // Paused, it doesn't move: no tick to count on from.
+            at: f.last_tick.filter(|_| t.running),
+            label,
+            task: f.attached_task().map(|t| t.title.clone()),
+        })
+    }
+
+    /// Whether the island is on screen to stand in for a tool's own window
+    /// (`on`: the tool's switch in Settings › Island).
+    pub(in crate::app) fn island_shows(&self, on: bool) -> bool {
+        on && self.c.desktop_clock.enabled
+            && self.desktop_clock.link.is_some()
+            && self.desktop_clock.shown
+    }
+
+    /// Take an alert into the island, if it can show it: it asks there
+    /// until it's answered. Otherwise it goes back.
+    pub(in crate::app) fn island_alert(
+        &mut self,
+        m: crate::app::Modal,
+    ) -> Result<(), crate::app::Modal> {
+        if !self.island_shows(self.c.desktop_clock.tools.alerts)
+            || self.desktop_clock.alert.is_some()
+            || self.alert_text(&m).is_none()
+        {
+            return Err(m);
+        }
+        self.desktop_clock.asks += 1;
+        self.desktop_clock.alert = Some((ASK_ALERT | self.desktop_clock.asks, m));
+        Ok(())
+    }
+
+    /// The note before an eye break, in the island if it can show it:
+    /// the break starts in 30 seconds unless it's snoozed.
+    pub(in crate::app) fn island_note(&mut self) -> bool {
+        if !self.island_shows(self.c.desktop_clock.tools.breaks) {
+            return false;
+        }
+        self.desktop_clock.asks += 1;
+        self.desktop_clock.note = Some((
+            ASK_BREAK | self.desktop_clock.asks,
+            Instant::now() + BREAK_NOTE,
+        ));
+        true
+    }
+
+    /// Whether Share's offers are answered in the island.
+    pub(in crate::app) fn island_takes_offers(&self) -> bool {
+        self.island_shows(self.c.desktop_clock.tools.share)
+    }
+
+    /// What the island asks: an alert first, then the eye break's note,
+    /// then a Share offer.
+    pub(super) fn island_ask(&self) -> Option<model::Ask> {
+        use model::{Ask, AskKind};
+        if let Some((id, m)) = &self.desktop_clock.alert {
+            let (title, detail) = self.alert_text(m)?;
+            let waiting = self.pending.len();
+            let mut buttons = vec![Self::alert_button(m).to_owned(), "Show activity".to_owned()];
+            if waiting > 0 {
+                buttons.push("Dismiss all".to_owned());
+            }
+            return Some(Ask {
+                id: *id,
+                kind: AskKind::Alert,
+                title,
+                body: detail.lines().map(str::trim).collect::<Vec<_>>().join("  "),
+                buttons,
+                meta: if waiting > 0 {
+                    format!("1 of {}", waiting + 1)
+                } else {
+                    String::new()
+                },
+                until: None,
+            });
+        }
+        if let Some((id, until)) = self.desktop_clock.note {
+            return Some(Ask {
+                id,
+                kind: AskKind::Break,
+                title: "Eye break".into(),
+                body: "Look at something 6 m away for 20 seconds.".into(),
+                buttons: vec!["Start now".into(), "Snooze 10 min".into()],
+                meta: String::new(),
+                until: Some((until, BREAK_NOTE)),
+            });
+        }
+        if !self.island_takes_offers() {
+            return None;
+        }
+        let t = self
+            .share
+            .pending_offer()
+            .filter(|t| self.share.pending_vault_accept != Some(t.id))?;
+        let what = if t.is_text {
+            "a text snippet"
+        } else if t.is_dir {
+            "a folder"
+        } else {
+            "a file"
+        };
+        Some(Ask {
+            id: share_ask_id(t.id),
+            kind: AskKind::Share,
+            title: format!("{} wants to send you {what}", t.peer_host),
+            body: format!(
+                "{} · {}",
+                t.name,
+                sauron::share::format_bytes(t.total_bytes)
+            ),
+            buttons: vec!["Accept".into(), "Decline".into()],
+            meta: match self.share.pending_offers() {
+                0 | 1 => String::new(),
+                n => format!("{} more", n - 1),
+            },
+            until: None,
+        })
+    }
+
+    /// The timed thing in the pill's Now zone, over the Focus timer.
+    pub(super) fn island_live(&self) -> Option<model::Live> {
+        use model::Live;
+        if let Some((_, m)) = &self.desktop_clock.alert {
+            return Some(Live::Alert(Self::alert_short(m)));
+        }
+        if let Some((_, until)) = self.desktop_clock.note {
+            return Some(Live::Break(until));
+        }
+        if !self.c.desktop_clock.tools.share {
+            return None;
+        }
+        let t = self.share.active_transfer()?;
+        match t.state {
+            sauron::share::TransferState::Active { done_bytes, .. } if t.total_bytes > 0 => {
+                let percent = done_bytes.saturating_mul(100) / t.total_bytes;
+                Some(Live::Transfer(percent.min(100) as u8))
+            }
+            _ => None,
+        }
+    }
+
+    /// An alert in a word or two, for the pill.
+    fn alert_short(m: &crate::app::Modal) -> String {
+        use crate::app::Modal;
+        match m {
+            Modal::Threat(..) => "Remote access".into(),
+            Modal::Session(_) => "Remote login".into(),
+            Modal::Foreign(_) => "Someone else".into(),
+            Modal::Program(_) => "Screen shared".into(),
+            Modal::Screenshot(_) => "Screenshot".into(),
+            Modal::Recording(_) => "Recording".into(),
+            Modal::Device(sauron::devices::Device::Camera, _) => "Camera on".into(),
+            Modal::Device(sauron::devices::Device::Microphone, _) => "Microphone on".into(),
+            _ => "Alert".into(),
+        }
+    }
+
+    /// The camera and the screen, while something uses them.
+    pub(super) fn island_privacy(&self) -> model::Privacy {
+        let screen = (!self.sharers.is_empty()).then(|| {
+            let mut tools: Vec<&str> = self.sharers.iter().map(|s| s.tool).collect();
+            tools.dedup();
+            (
+                tools.join(", "),
+                self.desktop_clock.screen_since.clone().unwrap_or_default(),
+            )
+        });
+        model::Privacy {
+            camera: self
+                .desktop_clock
+                .camera
+                .clone()
+                .filter(|_| self.camera_in_use && !self.own_camera_use),
+            screen,
+        }
+    }
+
+    /// The island came on screen or went: what it was asking goes to
+    /// Sauron's own windows while it can't be seen, or its tool's switch
+    /// is off.
+    pub(in crate::app) fn settle_island(&mut self) -> Task<Msg> {
+        if self.island_shows(self.c.desktop_clock.tools.alerts) {
+            return Task::none();
+        }
+        match self.desktop_clock.alert.take() {
+            Some((_, m)) => self.raise(m),
+            None => Task::none(),
+        }
+    }
+
+    /// A button on what the island asked.
+    pub(super) fn island_answer(&mut self, id: u64, button: usize) -> Task<Msg> {
+        match id & ASK_KIND {
+            ASK_ALERT
+                if self
+                    .desktop_clock
+                    .alert
+                    .as_ref()
+                    .is_some_and(|(a, _)| *a == id) =>
+            {
+                self.desktop_clock.alert = None;
+                let mut tasks = Vec::new();
+                match button {
+                    // OK: this one is done.
+                    0 => {}
+                    // Show activity: Monitor, in Sauron's window.
+                    1 => {
+                        self.focused = true;
+                        tasks.push(self.bring_up(Tab::Monitor));
+                    }
+                    // Dismiss all.
+                    _ => self.pending.clear(),
+                }
+                if self.pending.is_empty() {
+                    self.unseen = 0;
+                }
+                if let Some(next) = self.pending.pop_front() {
+                    tasks.push(self.raise(next));
+                }
+                Task::batch(tasks)
+            }
+            ASK_BREAK if self.desktop_clock.note.is_some_and(|(n, _)| n == id) => {
+                use crate::eye_popup::WarningChoice;
+                self.desktop_clock.note = None;
+                let choice = if button == 0 {
+                    WarningChoice::Start
+                } else {
+                    WarningChoice::Snooze(10)
+                };
+                self.update(Msg::EyeWarningClosed(Ok(choice)))
+            }
+            ASK_SHARE => {
+                let Some(t) = self
+                    .share
+                    .pending_offer()
+                    .filter(|t| share_ask_id(t.id) == id)
+                    .map(|t| t.id)
+                else {
+                    return Task::none();
+                };
+                if button != 0 {
+                    return self.update(Msg::ShareDecline(t));
+                }
+                let accept = self.update(Msg::ShareAccept(t));
+                // It couldn't be taken as it is (the Vault is locked, no
+                // room): Share says why, in Sauron's window.
+                let waiting = self.share.transfers.iter().any(|x| {
+                    x.id == t && matches!(x.state, sauron::share::TransferState::PendingAccept)
+                });
+                if waiting {
+                    let up = self.bring_up(Tab::Share);
+                    return Task::batch([accept, up]);
+                }
+                accept
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Sauron's window, on `tab`.
+    pub(super) fn bring_up(&mut self, tab: Tab) -> Task<Msg> {
+        let go = self.update(Msg::Tab(tab));
+        Task::batch([go, crate::app::show_window()])
+    }
+
+    /// A button on the island's Focus card.
+    pub(super) fn island_focus(&mut self, cmd: model::FocusCmd) -> Task<Msg> {
+        use crate::app::update::focus::FocusMsg;
+        match cmd {
+            model::FocusCmd::Toggle => return self.update(Msg::Flow(FocusMsg::Toggle)),
+            model::FocusCmd::Stop => return self.update(Msg::Flow(FocusMsg::Reset)),
+            model::FocusCmd::More => self.focus.timer.more(300.),
+        }
+        Task::none()
+    }
+}
