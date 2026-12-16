@@ -1,3 +1,5 @@
+//! Audit log, bug report, old-log cleanup.
+
 use super::super::{off_runtime, off_runtime_result, App, Msg};
 use iced::Task;
 use sauron::face::keyring;

@@ -21,6 +21,19 @@ use x11rb::{
 const SHRINK: u32 = 3;
 /// The blur, at that size (about 15 px at full size).
 const SIGMA: f32 = 5.;
+/// How much richer and brighter the frosted picture is made.
+const SATURATE: f32 = 1.35;
+const BRIGHTEN: f32 = 1.06;
+/// A region narrower or shorter than this isn't frosted.
+const SMALLEST: i32 = 12;
+/// How many values of a window property are read.
+const PROPERTY_MOST: u32 = 64;
+/// The top bar's colour is read from a row this far above its bottom, this
+/// wide.
+const BAR_SAMPLE_UP: i32 = 3;
+const BAR_SAMPLE_W: u16 = 240;
+/// How often the wallpaper settings are read again.
+const WALLPAPER_RECHECK: Duration = Duration::from_secs(30);
 
 struct Atoms {
     desktop: Atom,
@@ -136,7 +149,7 @@ impl Behind {
         bar: i32,
         monitor: (i32, i32),
     ) -> Option<tiny_skia::Pixmap> {
-        if w < 12 || h < 12 {
+        if w < SMALLEST || h < SMALLEST {
             return None;
         }
         let layers = self.layers(c, root, skip, (x, y, w, h))?;
@@ -156,47 +169,14 @@ impl Behind {
             self.wallpaper_into(&mut out, (x - monitor.0, y - monitor.1, w, h));
         }
         for l in &layers[from..] {
-            let (left, top) = (x.max(l.x), y.max(l.y));
-            let (right, bottom) = ((x + w).min(l.x + l.w), (y + h).min(l.y + l.h));
-            let pix = c.generate_id().ok()?;
-            if c.composite_name_window_pixmap(l.id, pix)
-                .ok()?
-                .check()
-                .is_err()
-            {
-                continue;
-            }
-            let img = c
-                .get_image(
-                    ImageFormat::Z_PIXMAP,
-                    pix,
-                    (left - l.x) as i16,
-                    (top - l.y) as i16,
-                    (right - left) as u16,
-                    (bottom - top) as u16,
-                    !0,
-                )
-                .ok()
-                .and_then(|i| i.reply().ok());
-            let _ = c.free_pixmap(pix);
-            let Some(img) = img else { continue };
-            let rw = (right - left) as usize;
-            for row in 0..(bottom - top) as usize {
-                let Some(src) = img.data.get(row * rw * 4..(row + 1) * rw * 4) else {
-                    break;
-                };
-                let at = (((top - y) as usize + row) * w as usize + (left - x) as usize) * 4;
-                over(&mut out[at..at + rw * 4], src, l.depth == 32);
-            }
+            draw_layer(c, l, (x, y, w, h), &mut out)?;
         }
         // GNOME's top bar isn't a window: its colour, from a row of it
         // away from the island (the island covers its middle).
         let bar_rows = (bar - y).clamp(0, h);
         if bar_rows > 0 {
             let colour = bar_colour(c, root, monitor, bar).unwrap_or([0, 0, 0]);
-            for px in out[..(bar_rows * w * 4) as usize].as_chunks_mut::<4>().0 {
-                px[..3].copy_from_slice(&colour);
-            }
+            fill_bar(&mut out, bar_rows, w, colour);
         }
         frosted(&out, w as u32, h as u32)
     }
@@ -220,7 +200,7 @@ impl Behind {
             .iter()
             .map(|&id| (c.get_window_attributes(id).ok(), c.get_geometry(id).ok()))
             .collect();
-        let now = property(c, root, self.atoms.current).and_then(|v| v.first().copied());
+        let desktop = property(c, root, self.atoms.current).and_then(|v| v.first().copied());
         let mut layers = Vec::new();
         for (&id, (attrs, geometry)) in wanted.iter().zip(asks) {
             let (Some(attrs), Some(g)) = (
@@ -238,7 +218,7 @@ impl Behind {
             if lx >= x + w || ly >= y + h || lx + lw <= x || ly + lh <= y {
                 continue;
             }
-            let Some(solid) = self.showing(c, id, now) else {
+            let Some(solid) = self.showing(c, id, desktop) else {
                 continue;
             };
             layers.push(Layer {
@@ -254,10 +234,11 @@ impl Behind {
         Some(layers)
     }
 
-    /// Whether a window shows on this workspace (GNOME keeps windows on the
-    /// others, and minimised ones, mapped), and if so whether it's
-    /// maximised or fullscreen. The window may be a frame around its client.
-    fn showing(&self, c: &RustConnection, id: Window, now: Option<u32>) -> Option<bool> {
+    /// Whether a window shows on this workspace, `desktop` (GNOME keeps
+    /// windows on the others, and minimised ones, mapped), and if so whether
+    /// it's maximised or fullscreen. The window may be a frame around its
+    /// client.
+    fn showing(&self, c: &RustConnection, id: Window, desktop: Option<u32>) -> Option<bool> {
         let mut ids = vec![id];
         if let Some(tree) = c.query_tree(id).ok().and_then(|t| t.reply().ok()) {
             ids.extend(tree.children);
@@ -270,7 +251,7 @@ impl Behind {
             let state = property(c, client, a.state).unwrap_or_default();
             let shown = desk
                 .first()
-                .is_none_or(|&d| d == u32::MAX || Some(d) == now)
+                .is_none_or(|&d| d == u32::MAX || Some(d) == desktop)
                 && !state.contains(&a.hidden);
             let solid = state.contains(&a.fullscreen)
                 || state.contains(&a.max_h) && state.contains(&a.max_v);
@@ -298,10 +279,61 @@ impl Behind {
     }
 }
 
+/// Lay what window `l` shows of the region `(x, y)`, `w × h` over `out`. A
+/// window that can't be read is left out; None when the X server can't be
+/// asked at all, and the whole picture is given up.
+fn draw_layer(
+    c: &RustConnection,
+    l: &Layer,
+    (x, y, w, h): (i32, i32, i32, i32),
+    out: &mut [u8],
+) -> Option<()> {
+    let (left, top) = (x.max(l.x), y.max(l.y));
+    let (right, bottom) = ((x + w).min(l.x + l.w), (y + h).min(l.y + l.h));
+    let pix = c.generate_id().ok()?;
+    if c.composite_name_window_pixmap(l.id, pix)
+        .ok()?
+        .check()
+        .is_err()
+    {
+        return Some(());
+    }
+    let img = c
+        .get_image(
+            ImageFormat::Z_PIXMAP,
+            pix,
+            (left - l.x) as i16,
+            (top - l.y) as i16,
+            (right - left) as u16,
+            (bottom - top) as u16,
+            !0,
+        )
+        .ok()
+        .and_then(|i| i.reply().ok());
+    let _ = c.free_pixmap(pix);
+    let Some(img) = img else { return Some(()) };
+    let rw = (right - left) as usize;
+    for row in 0..(bottom - top) as usize {
+        let Some(src) = img.data.get(row * rw * 4..(row + 1) * rw * 4) else {
+            break;
+        };
+        let at = (((top - y) as usize + row) * w as usize + (left - x) as usize) * 4;
+        over(&mut out[at..at + rw * 4], src, l.depth == 32);
+    }
+    Some(())
+}
+
+/// Paint the top `rows` rows of the picture, `w` wide, the bar's colour.
+fn fill_bar(out: &mut [u8], rows: i32, w: i32, colour: [u8; 3]) {
+    for px in out[..(rows * w * 4) as usize].as_chunks_mut::<4>().0 {
+        px[..3].copy_from_slice(&colour);
+    }
+}
+
 /// A CARDINAL or ATOM list property.
 fn property(c: &RustConnection, id: Window, name: Atom) -> Option<Vec<u32>> {
     let reply = c
-        .get_property(false, id, name, AtomEnum::ANY, 0, 64)
+        .get_property(false, id, name, AtomEnum::ANY, 0, PROPERTY_MOST)
         .ok()?
         .reply()
         .ok()?;
@@ -342,8 +374,8 @@ fn bar_colour(c: &RustConnection, root: Window, monitor: (i32, i32), bar: i32) -
             ImageFormat::Z_PIXMAP,
             root,
             monitor.0 as i16,
-            (bar - 3).max(monitor.1) as i16,
-            240,
+            (bar - BAR_SAMPLE_UP).max(monitor.1) as i16,
+            BAR_SAMPLE_W,
             1,
             !0,
         )
@@ -363,7 +395,7 @@ fn bar_colour(c: &RustConnection, root: Window, monitor: (i32, i32), bar: i32) -
 
 /// The picture (blue, green, red, opaque) shrunk, blurred and a little
 /// richer and brighter, as frosted glass shows what's behind it.
-pub fn frosted(bgra: &[u8], w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
+fn frosted(bgra: &[u8], w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
     let rgba: Vec<u8> = bgra
         .as_chunks::<4>()
         .0
@@ -382,7 +414,7 @@ pub fn frosted(bgra: &[u8], w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
         let [r, g, b, _] = p.0.map(f32::from);
         let grey = 0.299 * r + 0.587 * g + 0.114 * b;
         for (c, v) in p.0.iter_mut().zip([r, g, b]) {
-            *c = ((grey + (v - grey) * 1.35) * 1.06).clamp(0., 255.) as u8;
+            *c = ((grey + (v - grey) * SATURATE) * BRIGHTEN).clamp(0., 255.) as u8;
         }
     }
     let mut out = tiny_skia::Pixmap::new(soft.width(), soft.height())?;
@@ -431,7 +463,7 @@ fn watch_wallpaper(shared: Weak<Mutex<Wallpaper>>) {
             }
         }
         drop(wall);
-        std::thread::sleep(Duration::from_secs(30));
+        std::thread::sleep(WALLPAPER_RECHECK);
     }
 }
 

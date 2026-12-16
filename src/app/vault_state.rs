@@ -1,0 +1,342 @@
+//! Vault state as the app sees it: reading it from disk, the item and
+//! folder labels, scoped unlocks, the "in use" checks and the banner.
+
+use super::{off_runtime, App, Modal, Msg, VaultPick, VaultState};
+use iced::Task;
+use sauron::{
+    cli::Tab,
+    vault::{self, Mode},
+};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// How often the "in use" sheet looks again at what keeps an item open.
+pub(super) const LOCK_BUSY_RECHECK: Duration = Duration::from_millis(700);
+
+/// A browser's name as Sauron shows it.
+pub(super) fn browser_title(b: &sauron::browsers::Browser) -> &'static str {
+    if b.id == "zen" {
+        "Zen"
+    } else {
+        b.name
+    }
+}
+
+/// A folder's own name, or its whole path when it has none (like `/`).
+pub(super) fn path_label(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+impl App {
+    /// Read the vault's state now, after something changed it.
+    pub(super) fn refresh_vault(&mut self) {
+        // A reading still on its way is older than this one.
+        self.vault_reads = self.vault_reads.wrapping_add(1);
+        let state = read_vault(&self.p, &self.c.encrypt_dirs, !self.busy);
+        self.apply_vault(state);
+    }
+    /// The same, every two seconds, away from the window: a slow home
+    /// folder or a stuck mount never freezes Sauron.
+    pub(super) fn refresh_vault_in_background(&mut self) -> Task<Msg> {
+        if self.vault_reading {
+            return Task::none();
+        }
+        self.vault_reading = true;
+        let (paths, dirs, heal) = (self.p.clone(), self.c.encrypt_dirs.clone(), !self.busy);
+        let read = self.vault_reads;
+        Task::perform(
+            off_runtime("vault state", move || read_vault(&paths, &dirs, heal)),
+            move |state| Msg::VaultRead(read, state.ok().map(Box::new)),
+        )
+    }
+    /// A background reading came back; kept unless a newer one was made.
+    pub(super) fn vault_read(&mut self, read: u64, state: Option<Box<VaultState>>) {
+        self.vault_reading = false;
+        if let Some(state) = state.filter(|_| read == self.vault_reads) {
+            self.apply_vault(*state);
+        }
+    }
+    /// Recreate protected folders that were deleted while locked, and say so.
+    fn apply_vault(&mut self, state: VaultState) {
+        for path in state.healed {
+            let detail = format!(
+                "{} was deleted while locked, so Sauron put it back. Your encrypted files are safe; unlock to open them.",
+                path.display()
+            );
+            self.entry(detail.clone());
+            self.log("folder_restored", &detail);
+            self.notice = detail;
+        }
+        self.count = state.count;
+        self.legacy_vault = state.legacy;
+        self.phone_enrolled = state.phone;
+        self.open_dirs = state.open_dirs;
+        self.backups = state.backups;
+    }
+    /// True when at least one encrypted folder exists (locked or unlocked),
+    /// or when the vault state could not be read.
+    pub(crate) fn has_encrypted_folders(&self) -> bool {
+        self.count != Ok(0)
+            || !self.open_dirs.is_empty()
+            || self
+                .c
+                .encrypt_dirs
+                .iter()
+                .any(|d| vault::managed(&self.p, d))
+    }
+    /// Show the Vault page's banner: a success (fades) or a failure (stays,
+    /// with "Try again" when `retry` is given).
+    pub(super) fn say(
+        &mut self,
+        ok: bool,
+        title: impl Into<String>,
+        text: impl Into<String>,
+        retry: Option<Msg>,
+    ) {
+        self.banner = Some(super::Banner {
+            ok,
+            title: title.into(),
+            text: text.into(),
+            retry,
+            at: Instant::now(),
+        });
+    }
+    /// The programs using any of `folders` (pid, name), each once.
+    pub(super) fn users_in(&self, folders: &[PathBuf]) -> Vec<(u32, String)> {
+        let mut users: Vec<(u32, String)> = vault::in_use_in(&self.p, folders)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|(_, users)| users)
+            .collect();
+        users.sort();
+        users.dedup_by_key(|(pid, _)| *pid);
+        users
+    }
+    /// The "in use" sheet for an item that can't be locked yet. It looks
+    /// again every moment, and locks the item as soon as nothing uses it.
+    pub(super) fn open_lock_busy(
+        &mut self,
+        name: String,
+        folders: Vec<PathBuf>,
+        users: Vec<(u32, String)>,
+    ) -> Task<Msg> {
+        self.open(Modal::LockBusy(name, folders));
+        self.lock_busy_users = users;
+        self.lock_busy_closing = None;
+        self.lock_busy_gen = self.lock_busy_gen.wrapping_add(1);
+        let generation = self.lock_busy_gen;
+        Task::perform(tokio::time::sleep(LOCK_BUSY_RECHECK), move |_| {
+            Msg::LockBusyCheck(generation)
+        })
+    }
+    /// Start an unlock scoped only to `folders`, reusing the 3-minute password
+    /// session or opening the password sheet titled "Unlock <name>".
+    pub(super) fn unlock_scoped(
+        &mut self,
+        name: String,
+        folders: Vec<PathBuf>,
+        next: Msg,
+    ) -> Task<Msg> {
+        // Set first: the 3-minute password session unlocks at once.
+        self.unlock_only = Some((name, folders));
+        self.unlock_item_starting = true;
+        let task = self.update(next);
+        self.unlock_item_starting = false;
+        // Nothing started (phone or face not set up yet): forget it.
+        if !self.busy && !matches!(self.modal, Some(Modal::Pass(m)) if m.decrypting()) {
+            self.unlock_only = None;
+        }
+        task
+    }
+    /// Short human label for an encrypted folder (its browser name when it is
+    /// a browser profile, otherwise its directory name).
+    pub(super) fn folder_display_name(&self, path: &Path) -> String {
+        sauron::browsers::for_profile(&self.p.home_dir, path)
+            .map(|b| browser_title(b).to_string())
+            .unwrap_or_else(|| path_label(path))
+    }
+    #[cfg(not(test))]
+    pub(super) fn forget_face_after_password_change(&self) -> Result<(), String> {
+        vault::face::forget_after_password_change(&self.p)
+    }
+    #[cfg(test)]
+    pub(super) fn forget_face_after_password_change(&self) -> Result<(), String> {
+        self.face_forget_override.clone().unwrap_or(Ok(()))
+    }
+    /// True when an active Share receive or outgoing send is using any folder in `folders`.
+    pub(super) fn share_transfer_uses(&self, folders: &[PathBuf]) -> bool {
+        if self.share.has_active_receive() && self.share_uses_vault() {
+            let save_dir = self.share_effective_save_dir();
+            if folders.iter().any(|f| save_dir.starts_with(f)) {
+                return true;
+            }
+        }
+        self.share.has_active_send_in(folders)
+    }
+    /// Compact "X of N open" label for Home and Monitor when any vault folder is open.
+    pub(super) fn vault_open_label(&self) -> Option<String> {
+        let open = self.open_dirs.len();
+        if open == 0 {
+            return None;
+        }
+        let managed = self
+            .c
+            .encrypt_dirs
+            .iter()
+            .filter(|d| vault::managed(&self.p, d))
+            .count();
+        let total = self
+            .count
+            .as_ref()
+            .ok()
+            .map_or(managed, |locked| open + locked)
+            .max(managed)
+            .max(open);
+        Some(format!("{open} of {total} open"))
+    }
+    pub(super) fn directory_setup(&mut self) {
+        self.tab = Tab::Vault;
+        if self.legacy_vault {
+            self.open(Modal::Pass(Mode::Decrypt));
+        } else if self.vault_setup_needed() {
+            self.open_guide(None);
+        } else {
+            self.notice = "Your encrypted directories are already set up.".into();
+        }
+    }
+    /// Unmanaged folders in `encrypt_dirs` that should be enrolled via
+    /// `vault::add_folders` when the vault already has encrypted folders
+    /// (so existing open folders are never relocked).
+    pub(super) fn folders_to_add(&self) -> Vec<PathBuf> {
+        if self.legacy_vault
+            || vault::registered_folders(&self.p)
+                .unwrap_or_default()
+                .is_empty()
+        {
+            return Vec::new();
+        }
+        self.c
+            .encrypt_dirs
+            .iter()
+            .filter(|d| !vault::managed(&self.p, d))
+            .cloned()
+            .collect()
+    }
+    pub(super) fn paths_in_use(folders: &[PathBuf]) -> Vec<(PathBuf, Vec<(u32, String)>)> {
+        folders
+            .iter()
+            .filter_map(|folder| {
+                let users: Vec<(u32, String)> =
+                    sauron::browsers::users_of(Path::new("/proc"), folder)
+                        .into_iter()
+                        .map(|pid| {
+                            let name = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                                .map(|n| n.trim().to_owned())
+                                .unwrap_or_else(|_| "a program".into());
+                            (pid, name)
+                        })
+                        .collect();
+                (!users.is_empty()).then(|| (folder.clone(), users))
+            })
+            .collect()
+    }
+    pub(super) fn set_in_use_error(&mut self, busy: &[(PathBuf, Vec<(u32, String)>)]) {
+        let names: Vec<String> = busy
+            .iter()
+            .map(
+                |(folder, users)| match sauron::browsers::for_profile(&self.p.home_dir, folder) {
+                    Some(b) => b.name.to_string(),
+                    None => {
+                        let mut programs: Vec<&str> =
+                            users.iter().map(|(_, n)| n.as_str()).collect();
+                        programs.dedup();
+                        format!("{} (in {})", programs.join(", "), folder.display())
+                    }
+                },
+            )
+            .collect();
+        self.close_pids = busy
+            .iter()
+            .flat_map(|(_, users)| users.iter().map(|(pid, _)| *pid))
+            .collect();
+        self.error = format!(
+            "Close {} first: it still has files open.",
+            names.join(" and ")
+        );
+    }
+    pub(super) fn needs_passphrase(&self, mode: Mode) -> bool {
+        mode.decrypting()
+            || (mode == Mode::Encrypt
+                && self
+                    .c
+                    .encrypt_dirs
+                    .iter()
+                    .any(|dir| !vault::managed(&self.p, dir)))
+    }
+
+    /// Protected browsers and standalone encrypted folders that can have their
+    /// encryption removed independently.
+    pub(super) fn protected_items(&self) -> Vec<(VaultPick, String, Vec<PathBuf>)> {
+        let mut items = Vec::new();
+        let mut covered = Vec::<PathBuf>::new();
+        for b in sauron::browsers::BROWSERS {
+            let measured = self.browsers.iter().find(|info| info.browser.id == b.id);
+            let folders: Vec<PathBuf> = match measured {
+                Some(info) if !info.folders.is_empty() => info.folders.clone(),
+                _ => vault::browser_folders_in(&self.c.encrypt_dirs, &self.p.home_dir, b),
+            }
+            .into_iter()
+            .filter(|d| vault::managed(&self.p, d))
+            .collect();
+            if !folders.is_empty() {
+                let name = browser_title(b).to_string();
+                covered.extend(folders.iter().cloned());
+                items.push((VaultPick::Browser(b.id), name, folders));
+            }
+        }
+        for dir in &self.c.encrypt_dirs {
+            if !vault::managed(&self.p, dir)
+                || covered.contains(dir)
+                || sauron::browsers::for_profile(&self.p.home_dir, dir).is_some()
+            {
+                continue;
+            }
+            let name = path_label(dir);
+            items.push((VaultPick::Folder(dir.clone()), name, vec![dir.clone()]));
+        }
+        items
+    }
+
+    /// Stable animation key for switches in the selective encryption-removal picker.
+    pub(super) fn remove_flip_key(pick: &VaultPick) -> String {
+        match pick {
+            VaultPick::Browser(id) => format!("rm-b-{id}"),
+            VaultPick::Folder(path) => format!("rm-f-{}", path.display()),
+        }
+    }
+}
+
+/// What the vault looks like on disk. `heal`: put back folders deleted
+/// while locked (never during another vault job).
+fn read_vault(p: &sauron::config::AppPaths, dirs: &[PathBuf], heal: bool) -> VaultState {
+    VaultState {
+        healed: if heal {
+            vault::heal_missing(p).unwrap_or_default()
+        } else {
+            Vec::new()
+        },
+        count: vault::count(p),
+        legacy: vault::legacy_vault(p),
+        phone: vault::phone::enrolled(p),
+        open_dirs: vault::unlocked_dirs(p).unwrap_or_default(),
+        backups: dirs
+            .iter()
+            .filter_map(|dir| vault::retained_backup(p, dir).map(|b| (dir.clone(), b)))
+            .collect(),
+    }
+}

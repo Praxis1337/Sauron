@@ -1,9 +1,7 @@
 //! Stationary, animated Cluster Share card shown on the Home page.
 
-use super::grid::caps;
-use super::share_canvas::{
-    RailMode, ShareBadgeCanvas, ShareBadgeKind, ShareProgressRail, ShareTopBeam,
-};
+use super::cards::{card_head, single_line};
+use super::share_canvas::{RailMode, ShareProgressRail, ShareTopBeam};
 use crate::{
     app::{
         view::{widgets::*, El},
@@ -15,10 +13,13 @@ use crate::{
 };
 use iced::{
     alignment,
-    widget::{button, canvas, column, container, row, Column, Row, Space, Stack},
+    widget::{button, canvas, column, container, row, Column, Space, Stack},
     Alignment, Color, Length, Theme,
 };
-use sauron::share::{crypto::format_pin, format_bytes, TransferDirection, TransferState};
+use sauron::{
+    home_layout::Widget,
+    share::{crypto::format_pin, format_bytes, TransferDirection, TransferState},
+};
 
 #[derive(Clone, Copy)]
 enum TileTone {
@@ -87,18 +88,10 @@ fn compact_eta(remaining_bytes: u64, bytes_per_sec: u64) -> Option<String> {
     }
 }
 
-pub(super) fn single_line<'a>(s: impl ToString, size: u16, color: Color) -> El<'a> {
-    container(label(s, size, color).wrapping(iced::widget::text::Wrapping::None))
-        .width(Length::Fill)
-        .clip(true)
-        .into()
-}
-
 impl App {
-    /// The animated Share widget: live upload/download progress, the radar
-    /// while listening, incoming offers, and a check inside the badge when
-    /// done. Square: badge on top, words below. Wide: a big badge beside
-    /// the words.
+    /// The animated Share widget: live upload/download progress, incoming
+    /// offers, and what was just sent or saved, under the shared card
+    /// header. Square and Wide: the header, the status line and the rail.
     pub(super) fn home_share_card(
         &self,
         k: Colors,
@@ -108,32 +101,28 @@ impl App {
         look: super::grid::TileLook,
     ) -> El<'_> {
         use sauron::home_layout::Shape;
+        // Reduce motion holds the decorations still (`deco` is their time);
+        // a bar that can't tell how far along it is keeps moving.
+        let calm = self.calm();
+        let deco = if calm { 0. } else { t };
         let vault_on = self.share_uses_vault();
         let vault_locked = self.share_vault_locked();
         let peer_count = self.share.peers.len();
         let recv_peers = self.share.peers.iter().filter(|p| p.receiving).count();
         let pending_n = self.share.pending_offers();
 
-        let pill = |text_val: String, fg: Color, bg: Color, edge: Color, is_mono: bool| -> El<'_> {
-            let content: El<'_> = if is_mono {
-                mono(text_val, fg).size(11).into()
-            } else {
-                strong(text_val, 11, fg).into()
-            };
-            container(content)
-                .padding([2, 8])
-                .style(boxed(bg, edge, 1.0, 999.0))
-                .into()
+        let pulse_alpha = if calm {
+            1.
+        } else {
+            0.70 + 0.30 * (t * 3.4).sin().abs()
         };
 
-        let host_bg = k.chip;
-        let pulse_alpha = 0.70 + 0.30 * (t * 3.4).sin().abs();
-
-        let badge_kind: ShareBadgeKind;
+        // The value in the header, and the status beside the name.
+        let short: &'static str;
+        let status: String;
         let card_tone: TileTone;
         let beam: Option<(Color, bool)>;
         let rail_mode: Option<RailMode>;
-        let top_chip: Option<El<'_>>;
         let dot_color: Color;
         let primary_line: String;
         let secondary_line: String;
@@ -143,13 +132,7 @@ impl App {
         if let Some(tr) = self.share.active_transfer() {
             let is_recv = tr.direction == TransferDirection::Receive;
             let active_color = if is_recv { k.success } else { k.accent };
-            let soft_bg = alpha(active_color, if k.dark { 0.16 } else { 0.13 });
-            let soft_edge = alpha(active_color, if k.dark { 0.38 } else { 0.32 });
-            badge_kind = if is_recv {
-                ShareBadgeKind::Receiving
-            } else {
-                ShareBadgeKind::Sending
-            };
+            short = if is_recv { "Receiving" } else { "Sending" };
             card_tone = if is_recv {
                 TileTone::Success
             } else {
@@ -173,14 +156,11 @@ impl App {
                     };
                     let pct = (frac * 100.0).round() as u32;
                     let arrow = if is_recv { "↓" } else { "↑" };
-                    let chip_text = if has_total {
+                    status = if has_total {
                         format!("{arrow} {pct}%")
-                    } else if is_recv {
-                        "↓ Live".to_string()
                     } else {
-                        "↑ Live".to_string()
+                        format!("{arrow} Live")
                     };
-                    top_chip = Some(pill(chip_text, active_color, soft_bg, soft_edge, true));
                     primary_line = if is_recv {
                         format!("Receiving {name}")
                     } else {
@@ -215,13 +195,7 @@ impl App {
                     });
                 }
                 TransferState::WaitingAccept => {
-                    top_chip = Some(pill(
-                        "Waiting".to_string(),
-                        active_color,
-                        soft_bg,
-                        soft_edge,
-                        false,
-                    ));
+                    status = "Waiting".to_string();
                     primary_line = format!("Waiting · {name}");
                     secondary_line = format!("for {} to accept", tr.peer_host);
                     rail_mode = Some(RailMode::Indeterminate {
@@ -229,13 +203,7 @@ impl App {
                     });
                 }
                 _ => {
-                    top_chip = Some(pill(
-                        if is_recv { "Starting" } else { "Pairing" }.to_string(),
-                        active_color,
-                        soft_bg,
-                        soft_edge,
-                        false,
-                    ));
+                    status = if is_recv { "Starting" } else { "Pairing" }.to_string();
                     primary_line = if is_recv {
                         format!("Receiving {name}")
                     } else {
@@ -249,22 +217,16 @@ impl App {
                 }
             }
         } else if let Some(offer) = self.share.pending_offer() {
-            badge_kind = ShareBadgeKind::Offer;
+            short = "New offer";
             card_tone = TileTone::OfferGlow;
             beam = None;
             rail_mode = None;
             dot_color = alpha(k.accent, pulse_alpha);
-            top_chip = Some(pill(
-                if pending_n == 1 {
-                    "1 offer".to_string()
-                } else {
-                    format!("{pending_n} offers")
-                },
-                Color::WHITE,
-                k.accent,
-                k.accent,
-                false,
-            ));
+            status = if pending_n == 1 {
+                "1 offer".to_string()
+            } else {
+                format!("{pending_n} offers")
+            };
             let name = truncate_tail(&offer.name, 14);
             primary_line = if !offer.is_text && offer.total_bytes > 0 {
                 format!("{name} ({})", format_bytes(offer.total_bytes))
@@ -275,20 +237,12 @@ impl App {
             secondary_color = k.tertiary;
         } else if let Some(done) = self.share.recent_done() {
             let is_recv = done.direction == TransferDirection::Receive;
-            badge_kind = ShareBadgeKind::Done {
-                elapsed: done.at.elapsed().as_secs_f32(),
-            };
+            short = "Done";
             card_tone = TileTone::Normal;
             beam = None;
             rail_mode = Some(RailMode::Done { color: k.success });
             dot_color = k.success;
-            top_chip = Some(pill(
-                if is_recv { "Saved" } else { "Sent" }.to_string(),
-                k.success,
-                alpha(k.success, if k.dark { 0.15 } else { 0.13 }),
-                alpha(k.success, if k.dark { 0.36 } else { 0.30 }),
-                false,
-            ));
+            status = if is_recv { "Saved" } else { "Sent" }.to_string();
             primary_line = truncate_tail(&done.name, 20);
             secondary_line = if is_recv {
                 if done.is_text {
@@ -309,12 +263,13 @@ impl App {
             };
             secondary_color = k.tertiary;
         } else if self.share.receiving {
-            badge_kind = ShareBadgeKind::Listening;
+            short = "Listening";
             card_tone = TileTone::Normal;
             beam = None;
             rail_mode = None;
             dot_color = alpha(k.success, pulse_alpha);
-            top_chip = None;
+            // The code is the control instead.
+            status = String::new();
             clickable_pin = !self.share.pin.is_empty();
             primary_line = if peer_count > 0 {
                 format!("Listening · {peer_count} nearby")
@@ -332,18 +287,12 @@ impl App {
                 secondary_color = k.tertiary;
             }
         } else if peer_count > 0 {
-            badge_kind = ShareBadgeKind::Nearby;
+            short = "Receive off";
             card_tone = TileTone::Normal;
             beam = None;
             rail_mode = None;
             dot_color = k.success;
-            top_chip = Some(pill(
-                truncate_tail(&self.share.local_host, 12),
-                k.secondary,
-                host_bg,
-                k.separator,
-                true,
-            ));
+            status = truncate_tail(&self.share.local_host, 12);
             primary_line = format!(
                 "{peer_count} post{} nearby",
                 if peer_count == 1 { "" } else { "s" }
@@ -355,74 +304,73 @@ impl App {
             };
             secondary_color = k.tertiary;
         } else {
-            badge_kind = ShareBadgeKind::Idle;
+            short = "Receive off";
             card_tone = TileTone::Normal;
             beam = None;
             rail_mode = None;
             dot_color = k.tertiary;
-            top_chip = Some(pill(
-                truncate_tail(&self.share.local_host, 12),
-                k.tertiary,
-                host_bg,
-                k.separator,
-                true,
-            ));
+            status = truncate_tail(&self.share.local_host, 12);
             primary_line = "Ready · receive off".to_string();
             secondary_line = "Encrypted cluster LAN".to_string();
             secondary_color = k.tertiary;
         }
 
-        let badge_size = match shape {
-            Shape::Square | Shape::Tall => 40,
-            Shape::Wide => 64,
-            Shape::Large => 52,
+        // Lit while something needs a look: a transfer or an offer.
+        let lit = self.share.active_transfer().is_some() || self.share.pending_offer().is_some();
+        // Whether the Vault takes what comes in, after the line under it.
+        let secondary_line = match (vault_on, vault_locked) {
+            // Listening already says so.
+            (true, true) if secondary_line.starts_with("Vault locked") => secondary_line,
+            (true, true) => format!("{secondary_line} · Vault locked"),
+            (true, false) => format!("{secondary_line} · Vault"),
+            _ => secondary_line,
         };
-        let badge = clean_canvas(
-            canvas(ShareBadgeCanvas {
-                kind: badge_kind,
-                t,
-                k,
-            })
-            .width(badge_size)
-            .height(badge_size),
-        );
         // The code shows while listening; in Customize it isn't a button,
         // the whole widget is held.
         let has_pin = clickable_pin;
         let clickable_pin = clickable_pin && !look.editing;
 
-        let mut title_row = row![strong("Share", 14, k.text)]
-            .spacing(8)
-            .align_y(Alignment::Center);
-        if vault_on {
-            let (tag_label, tag_color) = if vault_locked {
-                ("Locked", k.warning)
+        // Square, Wide and Large (but during its transfer) don't show the
+        // line under, so the dot line ends with the Vault's state. It never
+        // clips; the text before it gives way.
+        let vault_tag_shown = vault_on
+            && match shape {
+                Shape::Square | Shape::Wide => true,
+                Shape::Large => self.share.active_transfer().is_none(),
+                Shape::Tall => false,
+            };
+        let mut status_row = row![
+            dot(dot_color, 7.),
+            single_line(primary_line.clone(), 12, k.secondary)
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        if vault_tag_shown {
+            let (word, color) = if vault_locked {
+                ("Vault locked", k.warning)
             } else {
                 ("Vault", k.success)
             };
-            title_row = title_row.push(
+            status_row = status_row.push(
                 row![
-                    icon(Icon::Lock, 10).color(tag_color),
-                    label(tag_label, 10, tag_color),
+                    icon(Icon::Lock, 10).color(color),
+                    label(word, 11, color).wrapping(iced::widget::text::Wrapping::None),
                 ]
                 .spacing(3)
                 .align_y(Alignment::Center),
             );
         }
 
-        let status_row = row![
-            dot(dot_color, 7.),
-            single_line(primary_line.clone(), 12, k.secondary)
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
         let rail = |height: f32| -> El<'_> {
             match rail_mode {
                 Some(mode) => clean_canvas(
                     canvas(ShareProgressRail {
                         mode,
-                        t,
+                        t: if matches!(mode, RailMode::Indeterminate { .. }) {
+                            t
+                        } else {
+                            deco
+                        },
                         track: k.track,
                     })
                     .width(Length::Fill)
@@ -503,74 +451,29 @@ impl App {
             }
         };
 
+        // The header every card shares; the code is its control in the
+        // small shapes (Tall and Large show it in the body).
+        let control = match shape {
+            Shape::Square | Shape::Wide => has_pin.then(|| pin_button(11.)),
+            Shape::Tall | Shape::Large => None,
+        };
+        let head = card_head(
+            k,
+            Widget::Share,
+            lit,
+            &status,
+            control,
+            Some(short.to_string()),
+        );
+
         let body: El<'_> = match shape {
-            // Wide: the status shares the title's line, who's nearby fills
-            // the line under it (no empty space on top).
-            Shape::Wide => {
-                let mut head = row![title_row, dot(dot_color, 7.)]
-                    .spacing(8)
-                    .align_y(Alignment::Center);
-                head = head.push(single_line(primary_line, 12, k.secondary));
-                if has_pin {
-                    head = head.push(pin_button(11.));
-                } else if let Some(chip) = top_chip {
-                    head = head.push(chip);
-                }
-                let mut nearby = Row::new().spacing(6).align_y(Alignment::Center);
-                for p in peers.iter().take(3) {
-                    nearby = nearby.push(
-                        container(
-                            row![
-                                dot(if p.receiving { k.success } else { k.tertiary }, 6.),
-                                mono(truncate_tail(&p.host, 10), k.secondary).size(10),
-                            ]
-                            .spacing(5)
-                            .align_y(Alignment::Center),
-                        )
-                        .padding([3, 8])
-                        .style(boxed(
-                            k.track,
-                            Color::TRANSPARENT,
-                            0.,
-                            999.,
-                        )),
-                    );
-                }
-                if peers.len() > 3 {
-                    nearby =
-                        nearby.push(label(format!("+{} more", peers.len() - 3), 11, k.tertiary));
-                }
-                let nearby: El<'_> = if peers.is_empty() {
-                    label("Nobody nearby yet", 11, k.tertiary).into()
-                } else {
-                    container(nearby).clip(true).into()
-                };
-                row![
-                    badge,
-                    column![
-                        head,
-                        nearby,
-                        single_line(secondary_line, 11, secondary_color),
-                        rail(4.),
-                    ]
-                    .spacing(6)
-                    .width(Length::Fill),
-                ]
-                .spacing(16)
-                .align_y(Alignment::Center)
+            // Wide: the header, the status line and the rail.
+            Shape::Wide => column![head, status_row, rail(4.)]
+                .spacing(6)
                 .height(Length::Fill)
-                .into()
-            }
+                .into(),
             // Tall: the code in large type and who's nearby.
             Shape::Tall => {
-                let short = match badge_kind {
-                    ShareBadgeKind::Sending => "Sending",
-                    ShareBadgeKind::Receiving => "Receiving",
-                    ShareBadgeKind::Listening => "Listening",
-                    ShareBadgeKind::Offer => "Offer waiting",
-                    ShareBadgeKind::Done { .. } => "Done",
-                    ShareBadgeKind::Nearby | ShareBadgeKind::Idle => "Receive off",
-                };
                 let code: El<'_> = if has_pin {
                     column![label("Your code", 11, k.tertiary), pin_button(18.)]
                         .spacing(4)
@@ -583,7 +486,12 @@ impl App {
                     .spacing(4)
                     .into()
                 };
-                let room = (((h - 230.) / 22.).floor() as usize).clamp(1, 8);
+                // Rows of 22 px under the header, the code and the line
+                // at the bottom; "+N more" takes a row of its own.
+                let mut room = (((h - 254.) / 22.).floor() as usize).clamp(1, 8);
+                if peers.len() > room {
+                    room = room.saturating_sub(1);
+                }
                 let mut list = Column::new().spacing(6);
                 for p in peers.iter().take(room) {
                     list = list.push(peer_row(p, false));
@@ -598,12 +506,7 @@ impl App {
                     ));
                 }
                 column![
-                    row![
-                        badge,
-                        column![title_row, label(short, 11, k.tertiary)].spacing(2)
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
+                    head,
                     Space::new().height(4),
                     code,
                     Space::new().height(4),
@@ -691,15 +594,9 @@ impl App {
                         14.,
                     ));
                 column![
-                    row![
-                        badge,
-                        column![title_row, status_row]
-                            .spacing(3)
-                            .width(Length::Fill),
-                        code,
-                    ]
-                    .spacing(14)
-                    .align_y(Alignment::Center),
+                    row![head.push(status_row), code]
+                        .spacing(14)
+                        .align_y(Alignment::Center),
                     row![
                         container(list).width(Length::Fill).clip(true),
                         container(drop_zone).width(Length::Fill),
@@ -711,30 +608,23 @@ impl App {
                 .height(Length::Fill)
                 .into()
             }
-            Shape::Square => {
-                let mut top_row = row![badge, fill_w()].align_y(Alignment::Center);
-                if has_pin {
-                    top_row = top_row.push(pin_button(11.));
-                } else if let Some(chip) = top_chip {
-                    top_row = top_row.push(chip);
-                }
-                column![
-                    top_row,
-                    Space::new().height(Length::Fill),
-                    column![title_row, status_row].spacing(3),
-                    Space::new().height(7),
-                    rail(4.),
-                ]
-                .height(Length::Fill)
-                .into()
-            }
+            Shape::Square => column![
+                head,
+                Space::new().height(Length::Fill),
+                status_row,
+                Space::new().height(7),
+                rail(4.),
+            ]
+            .height(Length::Fill)
+            .into(),
         };
 
         let card = container(body)
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(16)
-            .style(share_card_paint(k, card_tone, t, look));
+            .clip(true)
+            .style(share_card_paint(k, card_tone, deco, look));
 
         let Some((beam_color, inbound)) = beam else {
             return card.into();
@@ -746,7 +636,8 @@ impl App {
                     canvas(ShareTopBeam {
                         color: beam_color,
                         inbound,
-                        t,
+                        // Held still mid-card, where it shows whole.
+                        t: if calm { 0.5 / 0.56 } else { t },
                     })
                     .width(Length::Fill)
                     .height(2),

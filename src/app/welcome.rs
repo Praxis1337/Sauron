@@ -40,6 +40,12 @@ impl Welcome {
         }
     }
 
+    /// Whether it has finished fading out, so it can go.
+    pub fn gone(&self) -> bool {
+        self.leaving
+            .is_some_and(|at| at.elapsed().as_secs_f32() > LEAVE)
+    }
+
     /// Move to `step`, so the one on screen fades out and the new one in.
     pub fn go(&mut self, step: u8) {
         let step = step.min(LAST_STEP);
@@ -147,7 +153,8 @@ pub fn frame(t: f32) -> Handle {
     Handle::from_rgba(W, H, rgba)
 }
 
-/// One still frame of the washes, made once: the update screen's hero.
+/// One still frame of the washes, made once: the update screen's hero, and
+/// the welcome background with Reduce motion.
 pub fn still() -> Handle {
     static STILL: std::sync::OnceLock<Handle> = std::sync::OnceLock::new();
     STILL.get_or_init(|| frame(6.)).clone()

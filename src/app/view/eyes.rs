@@ -13,7 +13,7 @@ use iced::{
     widget::{button, column, container, row, scrollable, slider, text, Column, Row, Space},
     Alignment, Color, Length, Theme,
 };
-use sauron::eye_comfort::{format_countdown, EyeTint, INTERVAL_OPTIONS};
+use sauron::eye_comfort::{format_countdown, EyeTint, INTERVAL_OPTIONS, MAX_COMBINED_ALPHA};
 
 impl App {
     pub(super) fn eyes(&self, k: Colors) -> El<'_> {
@@ -52,7 +52,7 @@ impl App {
         // ── Card 1: Screen Dimming & Color Tint ──────────────────────────────
         let dim_header = row![
             column![
-                strong("Screen dimming & tint", 15, k.text),
+                section_title(k, "Screen dimming & tint"),
                 label(
                     "Click-through translucent coat across your desktop. No gamma changes.",
                     12,
@@ -167,7 +167,10 @@ impl App {
         }
 
         dim_card_body = dim_card_body.push(label(
-            "Safety cap: total screen coat never exceeds 78% opacity so text always stays readable.",
+            format!(
+                "Safety cap: total screen coat never exceeds {}% opacity so text always stays readable.",
+                coat_cap_percent()
+            ),
             11,
             k.tertiary,
         ));
@@ -252,7 +255,7 @@ impl App {
 
         let reminder_header = row![
             column![
-                strong("20-20-20 eye-break reminder", 15, k.text),
+                section_title(k, "20-20-20 eye-break reminder"),
                 label(
                     "Every 20 min, look at an object ~20 ft (6+ m) away for 20 seconds. Auto-pauses when locked.",
                     12,
@@ -274,10 +277,7 @@ impl App {
 
         let reminder_controls = row![
             column![
-                text(countdown_text)
-                    .size(32)
-                    .color(k.text)
-                    .font(crate::theme::serif_font()),
+                serif(countdown_text, 32., k.text),
                 label(
                     if ec.reminder_enabled {
                         "Until next 20-second break"
@@ -371,11 +371,6 @@ impl App {
 
     /// "How it works" modal explaining the 20-20-20 rule and non-gamma dimming.
     pub(super) fn eye_rule_info_sheet(&self, k: Colors) -> El<'_> {
-        let close = button(icon(Icon::X, 14).color(k.tertiary))
-            .padding(8)
-            .on_press(Msg::Close)
-            .style(button_paint(k, Btn::Plain));
-
         let badge = container(icon(Icon::Eye, 18).color(k.accent))
             .width(40)
             .height(40)
@@ -383,7 +378,7 @@ impl App {
             .align_y(alignment::Vertical::Center)
             .style(fill(alpha(k.accent, 0.16), 12.));
 
-        let step = |num: &'static str, title: &'static str, body: &'static str| -> El<'_> {
+        let step = |num: &'static str, title: &'static str, body: &str| -> El<'_> {
             row![
                 container(strong(num, 12, k.accent))
                     .width(24)
@@ -409,7 +404,6 @@ impl App {
                 ]
                 .spacing(2)
                 .width(Length::Fill),
-                close,
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -431,15 +425,19 @@ impl App {
             step(
                 "4",
                 "Gentle dimming without gamma changes",
-                "The dimming coat uses a click-through transparent layer capped at 78% opacity so your screen never goes black and display gamma stays untouched.",
+                &format!(
+                    "The dimming coat uses a click-through transparent layer capped at {}% opacity so your screen never goes black and display gamma stays untouched.",
+                    coat_cap_percent()
+                ),
             ),
-            row![
-                fill_w(),
-                btn(k, Btn::Primary, Some(Icon::Check), "Got it", Some(Msg::Close)),
-            ]
-            .padding(pad(6., 0., 0., 0.)),
+            // The Done row is pinned under this by sheet().
         ]
         .spacing(14)
         .into()
     }
+}
+
+/// The screen coat's opacity cap in percent, for the words that name it.
+fn coat_cap_percent() -> u8 {
+    (MAX_COMBINED_ALPHA * 100.).round() as u8
 }

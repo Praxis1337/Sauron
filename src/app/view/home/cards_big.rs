@@ -11,9 +11,9 @@
 
 use super::super::{widgets::*, El};
 use super::{
-    cards::{badge, card, chip, serif},
-    grid::{caps, tile_style, TileLook},
-    share_card::single_line,
+    super::monitor::AREAS,
+    cards::{card, card_head, chip, single_line},
+    grid::TileLook,
 };
 use crate::{
     app::{App, Msg, UnlockHow},
@@ -27,17 +27,11 @@ use iced::{
 };
 use sauron::{
     eye_comfort::EyeTint,
-    logtime::DayStatus,
+    home_layout::Widget,
+    logtime::{DayStatus, WEEKDAY_NAMES},
     vault::{self, Mode},
 };
 use std::path::PathBuf;
-
-const DAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const AREA_NAMES: [(&str, &str); 3] = [
-    ("Remote access", "Remote"),
-    ("Suspicious actions", "Actions"),
-    ("Camera & screen", "Camera"),
-];
 
 /// How the post is, for the Session widget.
 struct SessionInfo {
@@ -64,7 +58,7 @@ fn inset(k: Colors) -> Color {
 }
 
 /// A box of controls inside a card.
-fn group<'a>(k: Colors, body: El<'a>) -> El<'a> {
+fn inset_box<'a>(k: Colors, body: El<'a>) -> El<'a> {
     container(body)
         .width(Length::Fill)
         .padding([10, 12])
@@ -73,7 +67,7 @@ fn group<'a>(k: Colors, body: El<'a>) -> El<'a> {
 }
 
 /// A day's bar as a share of the busiest day.
-fn meter<'a>(k: Colors, frac: f32, color: Color, height: f32) -> El<'a> {
+fn day_meter<'a>(k: Colors, frac: f32, color: Color, height: f32) -> El<'a> {
     let p = (frac.clamp(0., 1.) * 100.).round() as u16;
     let inner: El<'a> = if p == 0 {
         Space::new().width(Length::Fill).height(height).into()
@@ -124,12 +118,12 @@ impl App {
             days = days.push(
                 row![
                     container(if today {
-                        strong(DAY_NAMES[(slot.weekday % 7) as usize], 11, fg)
+                        strong(WEEKDAY_NAMES[(slot.weekday % 7) as usize], 11, fg)
                     } else {
-                        label(DAY_NAMES[(slot.weekday % 7) as usize], 11, fg)
+                        label(WEEKDAY_NAMES[(slot.weekday % 7) as usize], 11, fg)
                     })
                     .width(30),
-                    meter(
+                    day_meter(
                         k,
                         if upcoming {
                             0.
@@ -153,14 +147,14 @@ impl App {
             look,
             [14, 16],
             column![
-                row![
-                    badge(k, Icon::Clock, false, 26.),
-                    strong("Log time", 13, k.text)
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                Space::new().height(6),
-                serif(sauron::logtime::format_hm(hours.days[0], true), 32., k.text),
+                card_head(
+                    k,
+                    Widget::LogTime,
+                    false,
+                    if locked { "Locked" } else { "Counting" },
+                    None,
+                    Some(sauron::logtime::format_hm(hours.days[0], true)),
+                ),
                 row![
                     dot(if locked { k.warning } else { k.accent }, 6.),
                     label(
@@ -237,7 +231,7 @@ impl App {
     pub(super) fn session_tall(&self, k: Colors, look: TileLook) -> El<'_> {
         let s = self.session_info();
         let mut areas = Column::new();
-        for (i, (name, _)) in AREA_NAMES.into_iter().enumerate() {
+        for (i, (_, name, _, _)) in AREAS.into_iter().enumerate() {
             let (state, c, _, _) = self.area_state(k, i);
             areas = areas.push(hline(k)).push(
                 container(
@@ -259,14 +253,7 @@ impl App {
             look,
             [14, 16],
             column![
-                row![
-                    badge(k, Icon::Shield, s.alert, 30.),
-                    fill_w(),
-                    label(s.tag, 11, k.tertiary)
-                ]
-                .align_y(Alignment::Center),
-                Space::new().height(8),
-                serif(s.state, 28., k.text),
+                card_head(k, Widget::Session, s.alert, s.tag, None, Some(s.state)),
                 single_line(s.sub, 11, k.tertiary),
                 Space::new().height(8),
                 areas,
@@ -280,7 +267,7 @@ impl App {
     pub(super) fn session_large(&self, k: Colors, look: TileLook) -> El<'_> {
         let s = self.session_info();
         let mut cards = Row::new().spacing(8);
-        for (i, (_, short)) in AREA_NAMES.into_iter().enumerate() {
+        for (i, (_, _, short, _)) in AREAS.into_iter().enumerate() {
             let (state, c, alert, _) = self.area_state(k, i);
             cards = cards.push(
                 container(
@@ -311,7 +298,7 @@ impl App {
         let mut today = Column::new().spacing(6);
         today = today.push(caps("Today", k.secondary));
         let mut any = false;
-        for (i, (name, _)) in AREA_NAMES.into_iter().enumerate() {
+        for (i, (_, name, _, _)) in AREAS.into_iter().enumerate() {
             let stats = &self.areas[i];
             let n = stats.today();
             if n == 0 {
@@ -354,16 +341,8 @@ impl App {
             look,
             [16, 18],
             column![
-                row![
-                    badge(k, Icon::Shield, s.alert, 52.),
-                    column![
-                        serif(s.state, 28., k.text),
-                        single_line(format!("{} · {}", s.sub, s.tag), 11, k.tertiary),
-                    ]
-                    .spacing(3),
-                ]
-                .spacing(14)
-                .align_y(Alignment::Center),
+                card_head(k, Widget::Session, s.alert, s.tag, None, Some(s.state))
+                    .push(single_line(s.sub, 11, k.tertiary)),
                 cards,
                 today,
             ]
@@ -457,36 +436,18 @@ impl App {
         })
     }
 
-    fn vault_emblem<'a>(&self, k: Colors, any_open: bool, size: f32) -> El<'a> {
-        container(
-            icon(
-                if any_open { Icon::LockOpen } else { Icon::Lock },
-                (size * 0.42) as u16,
-            )
-            .color(k.accent),
-        )
-        .width(size)
-        .height(size)
-        .align_x(alignment::Horizontal::Center)
-        .align_y(alignment::Vertical::Center)
-        .style(fill(alpha(k.accent, 0.14), size * 0.28))
-        .into()
-    }
-
     /// Vault Wide: the state, the items as chips, and Lock all.
     pub(super) fn vault_wide(&self, k: Colors, look: TileLook) -> El<'_> {
         let items = self.vault_items();
         let any_open = items.iter().any(|i| i.open);
         let (state, _, _) = self.vault_summary(k, &items);
-        let mut head = row![caps("Vault", k.accent), fill_w()].align_y(Alignment::Center);
-        if any_open {
-            head = head.push(
-                button(label("Lock all", 11, k.text))
-                    .padding([3, 10])
-                    .on_press_maybe((!look.editing && !self.busy).then_some(Msg::LockAll))
-                    .style(button_paint(k, Btn::Push)),
-            );
-        }
+        let lock_all = any_open.then(|| -> El<'_> {
+            button(label("Lock all", 11, k.text))
+                .padding([3, 10])
+                .on_press_maybe((!look.editing && !self.busy).then_some(Msg::LockAll))
+                .style(button_paint(k, Btn::Push))
+                .into()
+        });
         let chips: El<'_> = if items.is_empty() {
             single_line("Protect a browser or folder to start.", 12, k.secondary)
         } else {
@@ -501,14 +462,15 @@ impl App {
             false,
             look,
             [14, 18],
-            row![
-                self.vault_emblem(k, any_open, 64.),
-                column![head, serif(state, 22., k.text), chips]
-                    .spacing(5)
-                    .width(Length::Fill),
-            ]
-            .spacing(16)
-            .align_y(Alignment::Center),
+            card_head(
+                k,
+                Widget::Vault,
+                any_open,
+                self.vault_tag(),
+                lock_all,
+                Some(state),
+            )
+            .push(chips),
         )
     }
 
@@ -608,8 +570,10 @@ impl App {
                 .style(button_paint(k, Btn::Plain))
                 .into()
         };
-        // Two per row, as many rows as fit, then "Protect a folder".
-        let rows_fit = (((h - 130.) / 58.).floor() as usize).max(1);
+        // Two per row, as many rows as fit, then "Protect a folder". The
+        // header (~88 px), the hint, the gaps and the padding take ~172 px;
+        // each row of tiles ~60 px with its gap.
+        let rows_fit = (((h - 172.) / 60.).floor() as usize).max(1);
         let mut cells: Vec<El<'_>> = items.iter().take(rows_fit * 2 - 1).map(tile).collect();
         let more = items.len().saturating_sub(cells.len());
         let last: El<'_> = if more > 0 {
@@ -653,15 +617,15 @@ impl App {
             look,
             [16, 18],
             column![
-                row![
-                    self.vault_emblem(k, any_open, 40.),
-                    column![serif(state, 22., k.text), single_line(sub, 11, k.tertiary)]
-                        .spacing(2)
-                        .width(Length::Fill),
-                    action,
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
+                card_head(
+                    k,
+                    Widget::Vault,
+                    any_open,
+                    self.vault_tag(),
+                    Some(action),
+                    Some(state)
+                )
+                .push(single_line(sub, 11, k.tertiary)),
                 grid,
                 Space::new().height(Length::Fill),
                 label(
@@ -720,8 +684,9 @@ impl App {
         let ec = &self.c.eye_comfort;
         let idle = !look.editing;
         let mins = self.eyes.timer.remaining_secs().div_ceil(60);
+        // Short, so the serif value fits one column.
         let break_line = if ec.reminder_enabled {
-            format!("Break in {mins} min")
+            format!("Break {mins}m")
         } else {
             "Breaks off".to_string()
         };
@@ -777,9 +742,19 @@ impl App {
             look,
             [14, 14],
             column![
-                caps("Eyes Comfort", rgb(0xe8c27a)),
-                serif(break_line, 22., k.text),
-                group(
+                card_head(
+                    k,
+                    Widget::Eyes,
+                    ec.dim_enabled,
+                    if ec.reminder_enabled {
+                        format!("Every {} min", ec.interval_mins)
+                    } else {
+                        "Off".into()
+                    },
+                    None,
+                    Some(break_line)
+                ),
+                inset_box(
                     k,
                     column![
                         row![
@@ -806,7 +781,7 @@ impl App {
                     .spacing(8)
                     .into()
                 ),
-                group(
+                inset_box(
                     k,
                     column![
                         row![strong("Breaks", 12, k.text), fill_w(), breaks_switch]
@@ -873,24 +848,25 @@ impl App {
         } else {
             Space::new().into()
         };
-        container(
+        card(
+            k,
+            false,
+            look,
+            [16, 18],
             column![
-                row![
-                    caps("Eyes Comfort", rgb(0xe8c27a)),
-                    fill_w(),
-                    label(
-                        if ec.reminder_enabled {
-                            format!("Every {} min", ec.interval_mins)
-                        } else {
-                            "Off".into()
-                        },
-                        11,
-                        k.tertiary
-                    ),
-                ]
-                .align_y(Alignment::Center),
-                serif(title, 22., k.text),
-                group(
+                card_head(
+                    k,
+                    Widget::Eyes,
+                    ec.dim_enabled,
+                    if ec.reminder_enabled {
+                        format!("Every {} min", ec.interval_mins)
+                    } else {
+                        "Off".into()
+                    },
+                    None,
+                    Some(title)
+                ),
+                inset_box(
                     k,
                     column![
                         row![
@@ -920,7 +896,7 @@ impl App {
                     .spacing(8)
                     .into()
                 ),
-                group(
+                inset_box(
                     k,
                     column![
                         row![strong("Breaks every", 12, k.text), fill_w(), breaks_switch]
@@ -935,10 +911,5 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill),
         )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([16, 18])
-        .style(tile_style(k, false, look, 16.))
-        .into()
     }
 }

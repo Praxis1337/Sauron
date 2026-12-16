@@ -515,6 +515,46 @@ fn daily_clock_goal_is_not_reused_as_a_weekly_goal() {
 }
 
 #[test]
+fn reduce_motion_reads_writes_and_migrates_the_island_switch() {
+    // Nothing saved: follow GNOME.
+    let cfg = Config::parse_ini_bytes(b"[Settings]\n").unwrap();
+    assert_eq!(cfg.reduce_motion, None);
+    assert!(!String::from_utf8(cfg.serialize_ini_bytes().unwrap())
+        .unwrap()
+        .contains("reduce_motion"));
+
+    // The island's old Animations off becomes Reduce motion on.
+    let old = Config::parse_ini_bytes(b"[Settings]\nclock_motion=false\n").unwrap();
+    assert_eq!(old.reduce_motion, Some(true));
+    assert!(old.desktop_clock.motion);
+    let saved = String::from_utf8(old.serialize_ini_bytes().unwrap()).unwrap();
+    assert!(!saved.contains("clock_motion"));
+    assert!(saved.contains("reduce_motion=true"));
+
+    // The new key wins over the old one.
+    let both =
+        Config::parse_ini_bytes(b"[Settings]\nreduce_motion=false\nclock_motion=false\n").unwrap();
+    assert_eq!(both.reduce_motion, Some(false));
+
+    let on = Config {
+        reduce_motion: Some(true),
+        ..Config::default()
+    };
+    assert_eq!(
+        Config::parse_ini_bytes(&on.serialize_ini_bytes().unwrap())
+            .unwrap()
+            .reduce_motion,
+        Some(true)
+    );
+
+    let bad = b"[Settings]\nreduce_motion=maybe\n";
+    assert!(Config::parse_ini_bytes(bad).is_err());
+    let (partial, warnings, _) = Config::parse_ini_bytes_inner(bad, true).unwrap();
+    assert!(!warnings.is_empty());
+    assert_eq!(partial.reduce_motion, None);
+}
+
+#[test]
 fn desktop_clock_round_trip_and_validation() {
     let mut cfg = Config::parse_ini_bytes(b"[Settings]\nweek_start=mon\n").unwrap();
     assert_eq!(cfg.desktop_clock, ClockPrefs::default());
@@ -526,7 +566,8 @@ fn desktop_clock_round_trip_and_validation() {
         docked: false,
         position: (980, 123),
         seconds: false,
-        motion: false,
+        // Not saved any more: Reduce motion decides it at run time.
+        motion: true,
         attendo_linked: true,
         weekly_goal_mins: 1830,
         reminder: true,
@@ -537,6 +578,15 @@ fn desktop_clock_round_trip_and_validation() {
         need_weekdays: true,
         shows: crate::config::TimerShows::Week,
         click_away: false,
+        notifications: false,
+        dnd: true,
+        tools: crate::config::IslandTools {
+            focus: false,
+            breaks: true,
+            privacy: false,
+            alerts: true,
+            share: false,
+        },
     };
     assert_eq!(
         Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap())
@@ -562,6 +612,9 @@ fn desktop_clock_round_trip_and_validation() {
         "clock_warn_secs=20",
         "clock_shows=3",
         "clock_click_away=sometimes",
+        "clock_notifications=perhaps",
+        "clock_dnd=2",
+        "clock_show_alerts=often",
     ] {
         let ini = format!("[Settings]\n{invalid}\n");
         assert!(Config::parse_ini_bytes(ini.as_bytes()).is_err());

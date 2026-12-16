@@ -1,3 +1,6 @@
+//! Protected browsers and the browser-protection setup (Guide).
+
+use super::super::vault_state::browser_title;
 use super::super::{
     notify, off_runtime, off_runtime_result, running_browsers, App, Guide, Modal, Msg,
 };
@@ -134,11 +137,7 @@ impl App {
                 self.pending_browser = Some((id, args));
                 self.focused = true;
                 if !self.busy {
-                    let title = if browser.id == "zen" {
-                        "Zen"
-                    } else {
-                        browser.name
-                    };
+                    let title = browser_title(browser);
                     let task =
                         self.unlock_scoped(title.to_string(), folders, Msg::Open(Mode::Decrypt));
                     if !self.busy {

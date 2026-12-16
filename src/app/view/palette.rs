@@ -16,7 +16,7 @@ use crate::{
         App, Msg,
     },
     icons::{icon, Icon},
-    theme::{alpha, boxed, entry_paint, pad, Colors},
+    theme::{alpha, entry_paint, pad, Colors},
 };
 use iced::{
     alignment,
@@ -118,7 +118,7 @@ impl App {
             };
             // Rows arrive one after another when it opens (typing doesn't
             // replay this: it follows the opening time only).
-            let arrive = if live {
+            let arrive = if live && !self.calm() {
                 let delay = STAGGER_SECS * i.min(8) as f32;
                 let t = (p.at.elapsed().as_secs_f32() - delay).max(0.) / ROW_SECS;
                 ease_out(t.min(1.))
@@ -144,16 +144,20 @@ impl App {
         }
         let foot =
             label("↑↓ move · Enter run · Esc close", 11, k.tertiary).wrapping(text::Wrapping::None);
-        // `k` is already faded while it closes.
-        let surface = k.card;
-        let edge = k.control_edge;
+        // The island's glass, as popups have; `k` is already faded while it
+        // closes.
         let panel = container(
             column![field, list, container(foot).padding(pad(4., 6., 0., 6.))]
                 .spacing(8)
                 .width(WIDTH),
         )
         .padding(8)
-        .style(boxed(surface, edge, 1., 12.));
+        .style(crate::app::glass::float_style(
+            k,
+            16.,
+            None,
+            self.backdrop.image.is_some(),
+        ));
         let tint = if self.backdrop.image.is_some() {
             0.3
         } else {

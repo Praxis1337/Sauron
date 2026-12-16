@@ -699,7 +699,7 @@ impl App {
                 let header = row![
                     self.browser_badge(k, browser, 52., 26., 16.),
                     column![
-                        bold(browser_title(browser), 20, k.text),
+                        section_title(k, browser_title(browser)),
                         label("Passwords, history and cookies", 13, k.secondary),
                     ]
                     .spacing(2)
@@ -833,7 +833,7 @@ impl App {
                         .align_y(alignment::Vertical::Center)
                         .style(fill(badge_bg, 16.)),
                     column![
-                        bold(&title_str, 20, k.text),
+                        section_title(k, &title_str),
                         label(sub_str, 13, k.secondary),
                     ]
                     .spacing(2)
@@ -935,7 +935,7 @@ impl App {
                     .align_x(alignment::Horizontal::Center)
                     .align_y(alignment::Vertical::Center)
                     .style(fill(k.tint(k.accent), 16.)),
-                bold("Nothing protected yet", 20, k.text),
+                section_title(k, "Nothing protected yet"),
                 label(
                     "Protect a browser profile or any folder in your home directory so nobody can read your cookies, sessions or private files while locked.",
                     13,
@@ -987,3 +987,87 @@ impl App {
         )
     }
 }
+
+/// A selectable card row, outlined in the accent colour while selected.
+fn glass_card_button<'a>(
+    k: Colors,
+    selected: bool,
+    pad_xy: [u16; 2],
+    content: impl Into<El<'a>>,
+    msg: Option<Msg>,
+) -> El<'a> {
+    button(content)
+        .width(Length::Fill)
+        .padding(pad_xy)
+        .on_press_maybe(msg)
+        .style(button_paint(k, Btn::Card(selected)))
+        .into()
+}
+
+/// Pastel icon badge background & glyph colour for a browser.
+fn browser_palette(id: &str, dark: bool) -> (Color, Color) {
+    match id {
+        "firefox" | "brave" | "opera" | "vivaldi" => {
+            if dark {
+                (Color::from_rgba8(251, 146, 60, 0.22), rgb(0xfdba74))
+            } else {
+                (rgb(0xffe2cc), rgb(0xc2410c))
+            }
+        }
+        "librewolf" | "floorp" => {
+            if dark {
+                (Color::from_rgba8(167, 139, 250, 0.22), rgb(0xc4b5fd))
+            } else {
+                (rgb(0xe9defc), rgb(0x6d28d9))
+            }
+        }
+        _ => {
+            if dark {
+                (Color::from_rgba8(96, 165, 250, 0.22), rgb(0x93c5fd))
+            } else {
+                (rgb(0xdde8ff), rgb(0x1d4ed8))
+            }
+        }
+    }
+}
+
+/// How a Vault card's state pill is coloured.
+#[derive(Clone, Copy)]
+enum BadgeState {
+    Locked,
+    Unlocked,
+    Neutral,
+}
+
+fn vault_badge<'a>(k: Colors, state: BadgeState, label_str: &str) -> El<'a> {
+    let (fg, bg) = match state {
+        BadgeState::Locked => {
+            if k.dark {
+                (rgb(0xffd479), Color::from_rgba8(255, 185, 70, 0.22))
+            } else {
+                (rgb(0x8a4b00), Color::from_rgba8(255, 200, 120, 0.48))
+            }
+        }
+        BadgeState::Unlocked => {
+            if k.dark {
+                (rgb(0x6ee7b7), Color::from_rgba8(74, 222, 128, 0.22))
+            } else {
+                (rgb(0x0f5b33), Color::from_rgba8(120, 220, 160, 0.48))
+            }
+        }
+        BadgeState::Neutral => (k.secondary, alpha(k.secondary, 0.14)),
+    };
+    container(strong(label_str, 11, fg))
+        .padding([3, 9])
+        .style(fill(bg, 999.))
+        .into()
+}
+
+/// One browser row in the Vault split view: `(browser, folders, whole, protected, size)`.
+type VaultBrowserSpec = (
+    &'static sauron::browsers::Browser,
+    Vec<PathBuf>,
+    bool,
+    bool,
+    Option<u64>,
+);

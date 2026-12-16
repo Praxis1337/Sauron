@@ -213,6 +213,19 @@ impl ShareState {
                 .is_some_and(|d| d.at.elapsed() < Duration::from_millis(4200))
     }
 
+    /// What still needs frames on the Home Share card with Reduce motion:
+    /// the bars that can't tell how far along they are, and the time the
+    /// Done label stays.
+    pub fn home_waiting(&self) -> bool {
+        self.active_transfer().is_some_and(|t| match t.state {
+            TransferState::Active { .. } => t.total_bytes == 0,
+            _ => true,
+        }) || self
+            .last_done
+            .as_ref()
+            .is_some_and(|d| d.at.elapsed() < Duration::from_millis(4200))
+    }
+
     pub fn has_active_receive(&self) -> bool {
         self.transfers.iter().any(|t| {
             t.direction == TransferDirection::Receive

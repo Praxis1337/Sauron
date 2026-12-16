@@ -159,6 +159,13 @@ impl SideState {
             || within(self.ctrl_at, 600)
     }
 
+    /// What the sidebar waits on that isn't motion: the numbers come up a
+    /// moment after Ctrl goes down. Reduce motion keeps only this.
+    pub(in crate::app) fn waiting(&self) -> bool {
+        self.ctrl_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(600))
+    }
+
     fn set_focus(&mut self, on: bool) {
         if self.focused != on {
             self.focused = on;

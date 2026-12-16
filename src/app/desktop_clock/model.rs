@@ -1,4 +1,11 @@
-//! Display-only projection. The session watcher is the sole owner of recorded time.
+//! What the app tells the island, and the worker's own state.
+//! - Settings edits sent back from the island: `Change`, `Tool`.
+//! - Log time, as a display-only projection: `Sample`, `DayLog`, `Totals`.
+//!   The session watcher is the sole owner of recorded time.
+//! - Sauron's tools as the island shows them: `FocusNow`, `Ask`, `Live`,
+//!   `Privacy`.
+//! - `Frame`: all of it, the latest sent; `Clock`: the worker's view of it,
+//!   with the idle warning's state.
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
 use sauron::{
     config::{Accent, ClockPrefs, TimerShows},
@@ -10,9 +17,12 @@ use std::time::{Duration, Instant};
 /// itself is narrower and sits in its middle; the rest is see-through and
 /// takes no clicks.
 pub const PILL_W: i32 = 460;
+/// The pill's height when it floats (not docked on the top bar).
+pub const FLOAT_H: i32 = 38;
 /// The island's least width when docked: enough to cover the desktop's own
 /// date and time under it.
 pub const ISLAND_ROOM: i32 = 184;
+/// How long Settings' test of the idle reminder shows it.
 pub const TEST_ALERT: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +32,6 @@ pub enum Change {
     Position(u16, u16),
     Reminder(bool),
     Idle(u16),
-    Motion(bool),
     Dock,
     Seconds,
     Goal(i16),
@@ -31,19 +40,34 @@ pub enum Change {
     ShowNeed(bool),
     NeedWeekdays(bool),
     Shows(TimerShows),
+    Notifications(bool),
+    Dnd(bool),
+    /// One of Sauron's tools in the island, on or off.
+    Tool(Tool, bool),
 }
+
+/// Sauron's tools that can show in the island.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Focus,
+    Breaks,
+    Privacy,
+    Alerts,
+    Share,
+}
+
 impl Change {
     pub fn apply(self, p: &mut ClockPrefs) {
         match self {
             Self::Enable(v) => p.enabled = v,
             Self::Reset => {
-                p.position = ClockPrefs::default().position;
-                p.docked = ClockPrefs::default().docked;
+                let default = ClockPrefs::default();
+                p.position = default.position;
+                p.docked = default.docked;
             }
             Self::Position(x, y) => p.position = (x.min(1000), y.min(1000)),
             Self::Reminder(v) => p.reminder = v,
             Self::Idle(v) => p.idle_mins = v.clamp(1, 60),
-            Self::Motion(v) => p.motion = v,
             Self::Dock => p.docked = !p.docked,
             Self::Seconds => p.seconds = !p.seconds,
             Self::Warn(v) if ClockPrefs::WARN_CHOICES.contains(&v) => p.warn_secs = v,
@@ -52,6 +76,18 @@ impl Change {
             Self::ShowNeed(v) => p.show_need = v,
             Self::NeedWeekdays(v) => p.need_weekdays = v,
             Self::Shows(v) => p.shows = v,
+            Self::Notifications(v) => p.notifications = v,
+            Self::Dnd(v) => p.dnd = v,
+            Self::Tool(tool, v) => {
+                let t = &mut p.tools;
+                *match tool {
+                    Tool::Focus => &mut t.focus,
+                    Tool::Breaks => &mut t.breaks,
+                    Tool::Privacy => &mut t.privacy,
+                    Tool::Alerts => &mut t.alerts,
+                    Tool::Share => &mut t.share,
+                } = v;
+            }
             Self::Goal(step) => {
                 p.weekly_goal_mins = p
                     .weekly_goal_mins
@@ -60,6 +96,17 @@ impl Change {
             }
         }
     }
+}
+
+/// One day of the calendar: time logged (Attendo's, when it has the day),
+/// time locked, when the first session began, and whether Attendo left the
+/// day uncounted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DayLog {
+    pub active: u64,
+    pub locked: u64,
+    pub first: Option<i64>,
+    pub uncounted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,16 +130,6 @@ pub struct Sample {
     pub days: [DayLog; 31],
 }
 
-/// One day of the calendar: time logged (Attendo's, when it has the day),
-/// time locked, when the first session began, and whether Attendo left the
-/// day uncounted.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DayLog {
-    pub active: u64,
-    pub locked: u64,
-    pub first: Option<i64>,
-    pub uncounted: bool,
-}
 impl Sample {
     pub fn new(snap: &Snapshot, week: WeekView, received: Instant, wall: i64) -> Option<Self> {
         if snap.currently_locked || snap.current_session.is_empty() || snap.as_of <= 0 {
@@ -124,23 +161,20 @@ impl Sample {
             period_range: None,
             days: std::array::from_fn(|ago| {
                 let day = &snap.timelines[ago];
-                DayLog {
-                    active: if ago == 0 {
-                        day.active_secs.max(snap.today_secs)
-                    } else {
-                        day.active_secs
-                    },
-                    locked: if ago == 0 {
-                        snap.today_locked_secs
-                    } else {
-                        day.locked_secs
-                    },
-                    first: if ago == 0 {
-                        snap.today_first_start.or(day.first_start)
-                    } else {
-                        day.first_start
-                    },
-                    uncounted: false,
+                if ago == 0 {
+                    DayLog {
+                        active: day.active_secs.max(snap.today_secs),
+                        locked: snap.today_locked_secs,
+                        first: snap.today_first_start.or(day.first_start),
+                        uncounted: false,
+                    }
+                } else {
+                    DayLog {
+                        active: day.active_secs,
+                        locked: day.locked_secs,
+                        first: day.first_start,
+                        uncounted: false,
+                    }
                 }
             }),
         })
@@ -204,13 +238,149 @@ impl Sample {
     }
 }
 
+/// The Focus timer, for the island: where it was at its last tick. The
+/// island counts on from there between ticks.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct FocusNow {
+    /// Milliseconds into the countdown (counted up, in Flow) at `at`. Below
+    /// zero once more time was added than the countdown had used.
+    pub elapsed_ms: i64,
+    /// The countdown's length; none in Flow, which counts up.
+    pub length_secs: Option<u64>,
+    pub running: bool,
+    /// The tick `elapsed_ms` is from, while running.
+    pub at: Option<Instant>,
+    /// "Sprint", "Pomodoro · round 2 of 4", "Pomodoro · break", "Flow".
+    pub label: String,
+    /// The task it's attached to.
+    pub task: Option<String>,
+}
+
+impl FocusNow {
+    /// Seconds into it now: it moves on while running.
+    fn elapsed(&self, now: Instant) -> f64 {
+        let mut e = self.elapsed_ms as f64 / 1000.;
+        if let Some(at) = self.at.filter(|_| self.running) {
+            e += now.saturating_duration_since(at).as_secs_f64().min(5.);
+        }
+        e
+    }
+
+    /// What its clock shows: seconds left, or counted up in Flow.
+    pub fn shown(&self, now: Instant) -> u64 {
+        let e = self.elapsed(now);
+        match self.length_secs {
+            Some(l) => (l as f64 - e).max(0.).ceil() as u64,
+            None => e.max(0.) as u64,
+        }
+    }
+
+    /// How far round its ring is (Flow: through the hour).
+    pub fn progress(&self, now: Instant) -> f32 {
+        let e = self.elapsed(now);
+        match self.length_secs {
+            Some(l) if l > 0 => (e / l as f64).clamp(0., 1.) as f32,
+            Some(_) => 1.,
+            None => ((e.max(0.) % 3600.) / 3600.) as f32,
+        }
+    }
+
+    /// Its clock as text: "18:42", or "1:05:09" past an hour.
+    pub fn clock(&self, now: Instant) -> String {
+        let s = self.shown(now);
+        if s >= 3600 {
+            format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+        } else {
+            format!("{}:{:02}", s / 60, s % 60)
+        }
+    }
+}
+
+/// What the island asks of the Focus timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusCmd {
+    /// Pause, or carry on.
+    Toggle,
+    /// Five more minutes on the countdown.
+    More,
+    Stop,
+}
+
+/// Something the island asks, with its buttons (the main one first): the
+/// note before an eye break, a Monitor alert, a Share offer. It stays until
+/// it's answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    /// Which one; a new one comes in afresh.
+    pub id: u64,
+    pub kind: AskKind,
+    pub title: String,
+    pub body: String,
+    pub buttons: Vec<String>,
+    /// What's said on the right: "1 of 3" alerts.
+    pub meta: String,
+    /// When its countdown ends (the eye break's 30 seconds), and how long
+    /// it is.
+    pub until: Option<(Instant, Duration)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskKind {
+    Alert,
+    Break,
+    Share,
+}
+
+/// The timed thing the Now zone shows over the Focus timer, the most
+/// important first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Live {
+    /// A Monitor alert waits for an answer ("Remote login"): the pill turns
+    /// red.
+    Alert(String),
+    /// An eye break is about to start, then.
+    Break(Instant),
+    /// A file on its way, how far (percent).
+    Transfer(u8),
+}
+
+impl Live {
+    /// "0:24" until the break.
+    pub fn break_clock(until: Instant, now: Instant) -> String {
+        let s = until.saturating_duration_since(now).as_secs_f32().ceil() as u64;
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// The camera or the screen in use: by whom, and since when ("18:41").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Privacy {
+    pub camera: Option<(String, String)>,
+    pub screen: Option<(String, String)>,
+}
+
+impl Privacy {
+    pub fn any(&self) -> bool {
+        self.camera.is_some() || self.screen.is_some()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Frame {
     pub sample: Option<Sample>,
+    /// The Focus timer while one is on (running or paused part way).
+    pub focus: Option<FocusNow>,
+    /// What the island asks, if anything.
+    pub ask: Option<Ask>,
+    /// The timed thing above the Focus timer, if any.
+    pub live: Option<Live>,
+    pub privacy: Privacy,
     pub attendo: crate::app::attendo::View,
     pub prefs: ClockPrefs,
+    /// Sauron's theme is light.
     pub light: bool,
     pub accent: Accent,
+    /// When Settings' test of the idle reminder was asked for.
     pub test: Option<Instant>,
 }
 impl Frame {
@@ -226,13 +396,21 @@ impl Frame {
         self.attendo_goal_secs()
             .unwrap_or_else(|| self.prefs.weekly_goal_secs())
     }
+
+    /// The weekday the week starts on, as Log time has it (0 without one).
+    pub fn week_start(&self) -> u8 {
+        self.sample.map_or(0, |s| s.week.slots[0].weekday)
+    }
 }
+/// A `Sample` counted on to now: today's and the week's time, what's left
+/// of the goal and how much of it is done.
 pub struct Totals {
     pub active: u64,
     pub left: u64,
     pub week: WeekView,
     pub percent: u64,
 }
+/// The worker's view: the latest `Frame`, and the idle warning's state.
 pub struct Clock {
     pub frame: Frame,
     pub warning: Option<Instant>,
@@ -266,7 +444,8 @@ impl Clock {
     }
 }
 
-/// The last 15 seconds before a user-chosen idle reminder, independent of lock policy.
+/// The seconds left in the last `warn_secs` before a user-chosen idle
+/// reminder, independent of lock policy.
 pub fn reminder(idle: Option<u32>, minutes: u16, warn_secs: u16) -> Option<u64> {
     let left = (u32::from(minutes) * 60_000).checked_sub(idle?)?;
     (1..=u32::from(warn_secs) * 1000)
@@ -279,11 +458,11 @@ mod tests {
     use super::*;
     use chrono::Datelike;
 
-    fn anchor_for(snap: &Snapshot, start: u8, received: Instant, wall: i64) -> Option<Sample> {
+    fn sample_for(snap: &Snapshot, start: u8, received: Instant, wall: i64) -> Option<Sample> {
         Sample::new(snap, snap.week_for(start), received, wall)
     }
 
-    fn sample(wall: DateTime<Local>) -> Snapshot {
+    fn snapshot_at(wall: DateTime<Local>) -> Snapshot {
         Snapshot {
             as_of: wall.timestamp(),
             current_session: "active".into(),
@@ -307,8 +486,8 @@ mod tests {
     fn projects_once_and_replaces_the_sample() {
         let start = Instant::now();
         let wall = Local.with_ymd_and_hms(2026, 12, 11, 17, 24, 18).unwrap();
-        let mut snap = sample(wall);
-        let anchor = anchor_for(&snap, 0, start, wall.timestamp()).unwrap();
+        let mut snap = snapshot_at(wall);
+        let anchor = sample_for(&snap, 0, start, wall.timestamp()).unwrap();
         for seconds in [0, 11, 59] {
             let t = anchor
                 .project(
@@ -329,7 +508,7 @@ mod tests {
         let later = wall + chrono::Duration::seconds(60);
         snap.as_of = later.timestamp();
         snap.today_secs += 20;
-        let fresh = anchor_for(&snap, 6, start, later.timestamp()).unwrap();
+        let fresh = sample_for(&snap, 6, start, later.timestamp()).unwrap();
         assert_eq!(fresh.today, 5);
         assert_eq!(fresh.days_ago(0), None);
         assert_eq!(fresh.days_ago(1), Some(4));
@@ -343,10 +522,10 @@ mod tests {
     fn weekly_goal_counts_prior_days_and_resets_on_the_selected_first_day() {
         let now = Instant::now();
         let wall = Local.with_ymd_and_hms(2026, 12, 11, 17, 24, 18).unwrap();
-        let mut snap = sample(wall);
+        let mut snap = snapshot_at(wall);
         snap.today_secs = 108000 - 78480 - 1;
         let goal = ClockPrefs::default().weekly_goal_secs();
-        let anchor = anchor_for(&snap, 0, now, wall.timestamp()).unwrap();
+        let anchor = sample_for(&snap, 0, now, wall.timestamp()).unwrap();
         for (elapsed, left, percent) in [(0, 1, 99), (1, 0, 100), (2, 0, 100)] {
             let t = anchor
                 .project(
@@ -367,7 +546,7 @@ mod tests {
             );
         }
         // With Friday as the week start, only today's active seconds count.
-        let friday = anchor_for(&snap, 4, now, wall.timestamp()).unwrap();
+        let friday = sample_for(&snap, 4, now, wall.timestamp()).unwrap();
         let t = friday.project(now, wall, goal).unwrap();
         assert_eq!(t.week.total_secs, snap.today_secs);
         assert_eq!(t.left, goal - snap.today_secs);
@@ -377,8 +556,8 @@ mod tests {
     fn waits_for_fresh_data_after_lock_sleep_clock_jump_or_midnight() {
         let now = Instant::now();
         let wall = Local.with_ymd_and_hms(2026, 12, 11, 23, 59, 50).unwrap();
-        let mut snap = sample(wall);
-        let anchor = anchor_for(&snap, 0, now, wall.timestamp()).unwrap();
+        let mut snap = snapshot_at(wall);
+        let anchor = sample_for(&snap, 0, now, wall.timestamp()).unwrap();
         assert_eq!(anchor.project(now, wall, 108000).unwrap().left, 16182);
         for (mono, real) in [(0, 6), (0, -1), (10, 10), (1, 3600)] {
             assert!(anchor
@@ -390,7 +569,7 @@ mod tests {
                 .is_none());
         }
         let earlier = wall - chrono::Duration::hours(5);
-        let stale = anchor_for(&sample(earlier), 0, now, earlier.timestamp()).unwrap();
+        let stale = sample_for(&snapshot_at(earlier), 0, now, earlier.timestamp()).unwrap();
         assert!(stale
             .project(
                 now + Duration::from_secs(76),
@@ -399,8 +578,8 @@ mod tests {
             )
             .is_none());
         snap.currently_locked = true;
-        assert!(anchor_for(&snap, 0, now, wall.timestamp()).is_none());
-        assert!(anchor_for(&Snapshot::default(), 0, now, wall.timestamp()).is_none());
+        assert!(sample_for(&snap, 0, now, wall.timestamp()).is_none());
+        assert!(sample_for(&Snapshot::default(), 0, now, wall.timestamp()).is_none());
     }
 
     #[test]
@@ -426,5 +605,42 @@ mod tests {
         assert!(!clock.animate());
         assert!(clock.set_warning(now, None));
         assert_eq!(clock.warning, None);
+    }
+
+    #[test]
+    fn the_island_counts_the_focus_timer_on_between_ticks() {
+        let at = Instant::now();
+        let sprint = FocusNow {
+            elapsed_ms: 60_000,
+            length_secs: Some(25 * 60),
+            running: true,
+            at: Some(at),
+            label: "Sprint".into(),
+            task: None,
+        };
+        assert_eq!(sprint.clock(at), "24:00");
+        assert_eq!(sprint.clock(at + Duration::from_millis(1500)), "23:59");
+        assert_eq!(
+            sprint.clock(at + Duration::from_secs(60)),
+            "23:55",
+            "no tick for a while: it stops 5s on"
+        );
+        let paused = FocusNow {
+            running: false,
+            ..sprint.clone()
+        };
+        assert_eq!(paused.clock(at + Duration::from_secs(30)), "24:00");
+        let more = FocusNow {
+            elapsed_ms: -240_000,
+            ..sprint.clone()
+        };
+        assert_eq!(more.clock(at), "29:00");
+        assert_eq!(more.progress(at), 0.);
+        let flow = FocusNow {
+            elapsed_ms: 3_909_000,
+            length_secs: None,
+            ..sprint
+        };
+        assert_eq!(flow.clock(at), "1:05:09");
     }
 }

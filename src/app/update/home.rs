@@ -116,13 +116,18 @@ impl App {
                 .is_some_and(|(_, _, at)| at.elapsed().as_secs_f32() < 2.2)
             || h.saved_at
                 .is_some_and(|at| at.elapsed().as_secs_f32() < 2.6)
-            || h.edit_changed
-                .is_some_and(|at| at.elapsed().as_secs_f32() < 0.3)
+            || (!self.calm()
+                && h.edit_changed
+                    .is_some_and(|at| at.elapsed().as_secs_f32() < 0.3))
     }
 
     /// Slides every widget whose place changes from `before` to `after`,
     /// starting from where it's drawn now.
     fn home_slide(&mut self, g: &Geo, before: &Layout, after: &Layout, except: Option<Widget>) {
+        // Reduce motion: widgets land in place.
+        if self.calm() {
+            return;
+        }
         let now = Instant::now();
         let drawn: Vec<(Widget, Rectangle)> = before
             .items
@@ -197,7 +202,9 @@ impl App {
                     // into its cell.
                     let live = drag.live().clone();
                     let w = drag.widget();
-                    if let (Drag::Move { at, .. }, Some(p)) = (&drag, live.get(w)) {
+                    if let (Drag::Move { at, .. }, Some(p), false) =
+                        (&drag, live.get(w), self.calm())
+                    {
                         let target = g.rect(p.col, p.row, p.cols(), p.rows());
                         self.home.slides.insert(
                             w,

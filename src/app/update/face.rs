@@ -1,3 +1,5 @@
+//! Face unlock: setup, enrollment, the Halo scan, look learning.
+
 use super::super::{halo, App, FaceCheck, Modal, Msg, Setup, UnlockHow};
 use iced::Task;
 use sauron::{

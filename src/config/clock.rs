@@ -1,4 +1,5 @@
-//! Desktop clock preferences. Placement is relative to the usable primary monitor.
+//! The island's preferences (it began as the desktop clock, hence the
+//! `clock_` keys). Placement is relative to the usable primary monitor.
 use super::{parse_bool, trim_ascii_bytes, ConfigError};
 use std::io::Write;
 
@@ -28,11 +29,42 @@ impl TimerShows {
     }
 }
 
+/// Sauron's other tools that show in the island, each on its own switch.
+/// Off, that tool keeps to its own window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IslandTools {
+    /// The Focus timer's countdown in the Now zone.
+    pub focus: bool,
+    /// The note before an eye break, with Start now and Snooze.
+    pub breaks: bool,
+    /// A chip in the Status zone while the camera or the screen is in use.
+    pub privacy: bool,
+    /// Monitor's alerts; its alert window still opens when the island
+    /// can't be seen.
+    pub alerts: bool,
+    /// Share's offers, to accept or decline, and a file's progress.
+    pub share: bool,
+}
+
+impl Default for IslandTools {
+    fn default() -> Self {
+        Self {
+            focus: true,
+            breaks: true,
+            privacy: true,
+            alerts: true,
+            share: true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockPrefs {
     pub enabled: bool,
     pub docked: bool,
     pub seconds: bool,
+    /// Runtime only: set by App::sync_clock from Reduce motion and never
+    /// saved. Don't add it back to `write`.
     pub motion: bool,
     pub attendo_linked: bool,
     pub weekly_goal_mins: u16,
@@ -52,6 +84,13 @@ pub struct ClockPrefs {
     /// Closed the timer's former panel on a click away. Nothing uses it
     /// now; kept so settings written by earlier versions read the same.
     pub click_away: bool,
+    /// The island shows every app's notifications in place of GNOME's
+    /// banners.
+    pub notifications: bool,
+    /// Do not disturb: banners wait in the list. The island's own switch
+    /// and this are one; GNOME's setting follows them.
+    pub dnd: bool,
+    pub tools: IslandTools,
 }
 
 impl Default for ClockPrefs {
@@ -72,6 +111,9 @@ impl Default for ClockPrefs {
             need_weekdays: false,
             shows: TimerShows::Today,
             click_away: true,
+            notifications: true,
+            dnd: false,
+            tools: IslandTools::default(),
         }
     }
 }
@@ -103,6 +145,8 @@ impl ClockPrefs {
             "clock_pinned" => {}
             "clock_docked" => self.docked = parse_bool(value, line)?,
             "clock_seconds" => self.seconds = parse_bool(value, line)?,
+            // The island-only Animations switch moved to General → Reduce
+            // motion; it is read once so an old "off" can carry over.
             "clock_motion" => self.motion = parse_bool(value, line)?,
             "clock_attendo_linked" => self.attendo_linked = parse_bool(value, line)?,
             // The old clock_goal_mins was a daily target. Leave it behind on upgrade.
@@ -127,6 +171,13 @@ impl ClockPrefs {
             "clock_show_need" => self.show_need = parse_bool(value, line)?,
             "clock_need_weekdays" => self.need_weekdays = parse_bool(value, line)?,
             "clock_click_away" => self.click_away = parse_bool(value, line)?,
+            "clock_notifications" => self.notifications = parse_bool(value, line)?,
+            "clock_dnd" => self.dnd = parse_bool(value, line)?,
+            "clock_show_focus" => self.tools.focus = parse_bool(value, line)?,
+            "clock_show_breaks" => self.tools.breaks = parse_bool(value, line)?,
+            "clock_show_privacy" => self.tools.privacy = parse_bool(value, line)?,
+            "clock_show_alerts" => self.tools.alerts = parse_bool(value, line)?,
+            "clock_show_share" => self.tools.share = parse_bool(value, line)?,
             "clock_shows" => {
                 self.shows = TimerShows::ALL[usize::from(number(0, 2)?)];
             }
@@ -139,13 +190,19 @@ impl ClockPrefs {
             ("enabled", self.enabled),
             ("docked", self.docked),
             ("seconds", self.seconds),
-            ("motion", self.motion),
             ("reminder", self.reminder),
             ("attendo_linked", self.attendo_linked),
             ("follow_attendo", self.follow_attendo),
             ("show_need", self.show_need),
             ("need_weekdays", self.need_weekdays),
             ("click_away", self.click_away),
+            ("notifications", self.notifications),
+            ("dnd", self.dnd),
+            ("show_focus", self.tools.focus),
+            ("show_breaks", self.tools.breaks),
+            ("show_privacy", self.tools.privacy),
+            ("show_alerts", self.tools.alerts),
+            ("show_share", self.tools.share),
         ] {
             let _ = writeln!(out, "clock_{key}={value}");
         }

@@ -1,8 +1,9 @@
-// Face matching gates this app's use of the desktop keyring. Other processes
-// with access to the user's unlocked keyring are outside that boundary.
-//
-// Everything runs in-process in Rust: IR camera capture, YuNet detection,
-// SFace fingerprints (crate::face) and the Secret Service keyring.
+//! Face matching gates this app's use of the desktop keyring. Other processes
+//! with access to the user's unlocked keyring are outside that boundary.
+//!
+//! Everything runs in-process in Rust: IR camera capture, YuNet or SCRFD
+//! detection, SFace or ArcFace fingerprints (crate::face) and the Secret
+//! Service keyring.
 use super::*;
 use crate::face::{keyring, models, npy, session, valid_profile, Engine, Profile, Record};
 use std::{
@@ -91,6 +92,10 @@ fn learned_file(p: &AppPaths) -> PathBuf {
     p.face_dir.join("learned")
 }
 
+/// Shown when enrolling over a face already enrolled.
+const ALREADY_ENROLLED: &str =
+    "A face is already enrolled. Choose Forget face before enrolling again.";
+
 /// Shown when the learned count doesn't fit the profile.
 const INCONSISTENT: &str = "Face unlock can't tell which looks you enrolled and which it learned, so it won't learn new ones. Forget face and enroll again to fix this.";
 
@@ -119,6 +124,7 @@ fn learned_of(p: &AppPaths, record: &Record) -> Result<usize> {
 /// Failed face checks in a row before face unlock pauses. There is no
 /// liveness test, so this is what limits someone trying photos at your desk.
 pub const MAX_FAILURES: u32 = 5;
+// Its "5" must match MAX_FAILURES.
 pub const PAUSED: &str = "Face unlock is paused after 5 failed tries. Unlock with your folder password once to turn it back on.";
 
 /// The count of failed face checks in a row, kept on disk so quitting and
@@ -247,7 +253,7 @@ fn mark_enrolled(p: &AppPaths, engine: Engine) -> Result<()> {
         })
         .map_err(|e| {
             if marker(p).is_file() {
-                "A face is already enrolled. Choose Forget face before enrolling again.".into()
+                ALREADY_ENROLLED.into()
             } else {
                 e
             }
@@ -386,9 +392,7 @@ fn reference(p: &AppPaths) -> Result<Profile> {
 /// Save a new profile in the keyring, never replacing an enrolled one.
 fn save_profile(p: &AppPaths, profile: &Profile) -> Result<()> {
     if enrolled(p) {
-        return Err(
-            "A face is already enrolled. Choose Forget face before enrolling again.".into(),
-        );
+        return Err(ALREADY_ENROLLED.into());
     }
     if !profile.valid() {
         return Err(invalid());
@@ -426,19 +430,41 @@ pub fn enroll(p: &AppPaths) -> Result<()> {
 pub fn enroll_with(p: &AppPaths, eyes: &Eyes) -> Result<()> {
     let _lock = operation_lock(p)?;
     if enrolled(p) {
-        return Err(
-            "A face is already enrolled. Choose Forget face before enrolling again.".into(),
-        );
+        return Err(ALREADY_ENROLLED.into());
     }
     let profile = (eyes.enroll)(p)?;
     save_profile(p, &profile)
+}
+
+/// Whether `pass` could be a folder password at all: not empty, not too
+/// long, and without NUL or line breaks.
+fn password_shape_ok(pass: &str) -> bool {
+    !(pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|c| matches!(c, 0 | 10 | 13)))
+}
+
+/// The keyring value for face unlock: the binding, a line break, then the
+/// folder password.
+fn saved_value(bound: String, pass: &str) -> Zeroizing<String> {
+    let mut value = Zeroizing::new(bound);
+    value.push('\n');
+    value.push_str(pass);
+    value
+}
+
+/// A missing saved password, said as "face unlock isn't on yet".
+fn password_not_saved(e: String) -> String {
+    if e == keyring::NOT_SET_UP {
+        PASSWORD_NOT_SAVED.to_string()
+    } else {
+        e
+    }
 }
 
 /// Check a folder password against every encrypted folder, without
 /// changing them: each folder's key is re-wrapped in a throwaway copy, which
 /// only works with the right password. This even checks unlocked folders.
 pub(super) fn check_password(p: &AppPaths, dirs: &[PathBuf], pass: &str) -> Result<()> {
-    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|c| matches!(c, 0 | 10 | 13)) {
+    if !password_shape_ok(pass) {
         return Err("Enter your current directory password.".into());
     }
     let program = gocryptfs_path(p)?;
@@ -608,7 +634,7 @@ pub fn enable(p: &AppPaths, pass: &str) -> Result<()> {
 pub fn enable_with(p: &AppPaths, pass: &str, eyes: &Eyes) -> Result<()> {
     let _lock = operation_lock(p)?;
     let dirs = directories(p)?;
-    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|c| matches!(c, 0 | 10 | 13)) {
+    if !password_shape_ok(pass) {
         return Err("Enter your current directory password.".into());
     }
     check_password(p, &dirs, pass)?;
@@ -617,9 +643,7 @@ pub fn enable_with(p: &AppPaths, pass: &str, eyes: &Eyes) -> Result<()> {
     if binding(p, &dirs)? != bound {
         return Err("The face profile or directories changed. Retry setup.".into());
     }
-    let mut value = Zeroizing::new(bound);
-    value.push('\n');
-    value.push_str(pass);
+    let value = saved_value(bound, pass);
     keyring::store(vault_key(p)?, value.as_bytes())
 }
 
@@ -811,9 +835,7 @@ pub fn learn_look(p: &AppPaths) -> Result<bool> {
     let next = Zeroizing::new(lesson.next.encode());
     keyring::Access::Interactive.save_verified_profile(vault, &next, Some(&lesson.before))?;
     let tied = binding(p, &lesson.dirs).and_then(|bound| {
-        let mut value = Zeroizing::new(bound);
-        value.push('\n');
-        value.push_str(pass);
+        let value = saved_value(bound, pass);
         keyring::store_verified(vault, value.as_bytes(), Some(lesson.value.as_bytes()))
     });
     if let Err(e) = tied {
@@ -861,10 +883,7 @@ pub(super) fn rebind_if_saved(p: &AppPaths, pass: &str) -> Result<bool> {
     if saved_pass != pass {
         return Ok(false);
     }
-    let bound = binding(p, &dirs)?;
-    let mut value = Zeroizing::new(bound);
-    value.push('\n');
-    value.push_str(pass);
+    let value = saved_value(binding(p, &dirs)?, pass);
     keyring::store(vault_key(p)?, value.as_bytes())?;
     Ok(true)
 }
@@ -913,14 +932,7 @@ pub fn confirm_owner_with(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes
     }
     // Only a face set up with the folder password counts: enrolling alone
     // needs no password, so anyone at the unlocked desktop could do it.
-    let not_saved = |e: String| {
-        if e == keyring::NOT_SET_UP {
-            PASSWORD_NOT_SAVED.to_string()
-        } else {
-            e
-        }
-    };
-    keyring_saved(p).map_err(not_saved)?;
+    keyring_saved(p).map_err(password_not_saved)?;
     let checked = check_face(p, audit, eyes);
     // This check only opens the detailed log: it must never teach face
     // unlock a look, even if the folder password comes next.
@@ -928,7 +940,7 @@ pub fn confirm_owner_with(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes
     checked?;
     let mut dirs = overlay::registered(p).unwrap_or_default();
     dirs.sort();
-    let value = keyring_read(p).map_err(not_saved)?;
+    let value = keyring_read(p).map_err(password_not_saved)?;
     let saved = value.split_once('\n').map(|(bound, _)| bound);
     if saved != Some(binding(p, &dirs)?.as_str()) {
         return Err(PASSWORD_NOT_SAVED.into());
@@ -958,18 +970,11 @@ pub fn unlock_with(
     }
     let dirs = directories(p)?;
     let bound = binding(p, &dirs)?;
-    let not_saved = |e: String| {
-        if e == keyring::NOT_SET_UP {
-            PASSWORD_NOT_SAVED.to_string()
-        } else {
-            e
-        }
-    };
     // Check a password is saved before asking anyone to look at the camera,
     // but read it only once the face matched.
-    keyring_saved(p).map_err(not_saved)?;
+    keyring_saved(p).map_err(password_not_saved)?;
     check_face(p, audit, eyes)?;
-    let value = keyring_read(p).map_err(not_saved)?;
+    let value = keyring_read(p).map_err(password_not_saved)?;
     let (saved, pass) = value
         .split_once('\n')
         .ok_or("Set up face unlock again in Settings.")?;
@@ -1293,9 +1298,7 @@ mod tests {
 
     /// Turn face unlock on with `pass`.
     fn tie(p: &AppPaths, pass: &str) {
-        let mut value = binding(p, &directories(p).unwrap()).unwrap();
-        value.push('\n');
-        value.push_str(pass);
+        let value = saved_value(binding(p, &directories(p).unwrap()).unwrap(), pass);
         keyring::store(vault_key(p).unwrap(), value.as_bytes()).unwrap();
     }
 

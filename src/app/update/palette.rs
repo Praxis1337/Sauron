@@ -3,7 +3,11 @@
 //! app.
 
 use crate::{
-    app::{types::Switch, update::focus::FocusMsg, App, Msg},
+    app::{
+        types::{section, Switch},
+        update::focus::FocusMsg,
+        App, Msg,
+    },
     icons::Icon,
 };
 use iced::Task;
@@ -81,13 +85,14 @@ const ALL_COMMANDS: &[Command] = &[
     Command::ThemeLight,
     Command::ThemeDark,
     Command::ThemeSystem,
-    Command::SettingsSection(0),
-    Command::SettingsSection(1),
-    Command::SettingsSection(2),
-    Command::SettingsSection(3),
-    Command::SettingsSection(4),
-    Command::SettingsSection(5),
-    Command::SettingsSection(6),
+    Command::SettingsSection(section::GENERAL),
+    Command::SettingsSection(section::PROTECTION),
+    Command::SettingsSection(section::ENCRYPTION),
+    Command::SettingsSection(section::SHARE),
+    Command::SettingsSection(section::LOG_TIME),
+    Command::SettingsSection(section::ISLAND),
+    Command::SettingsSection(section::FOCUS_NOTES),
+    Command::SettingsSection(section::KEYBOARD),
     Command::CheckUpdates,
     Command::OpenAuditLog,
     Command::BugReport,
@@ -155,19 +160,47 @@ impl Command {
             Command::ThemeLight => &["theme", "appearance", "light mode", "bright"],
             Command::ThemeDark => &["theme", "appearance", "dark mode", "night"],
             Command::ThemeSystem => &["theme", "appearance", "auto", "system"],
-            Command::SettingsSection(0) => &["settings", "general", "startup", "updates", "theme"],
-            Command::SettingsSection(1) => {
+            Command::SettingsSection(section::GENERAL) => &[
+                "settings",
+                "general",
+                "startup",
+                "updates",
+                "theme",
+                "motion",
+                "animations",
+                "reduce motion",
+            ],
+            Command::SettingsSection(section::PROTECTION) => {
                 &["settings", "protection", "security", "alerts", "bocal"]
             }
-            Command::SettingsSection(2) => &["settings", "encryption", "vault", "face", "phone"],
-            Command::SettingsSection(3) => &["settings", "share", "lan", "transfer", "pin"],
-            Command::SettingsSection(4) => &[
-                "settings", "log time", "attendo", "clock", "goal", "idle", "timer",
+            Command::SettingsSection(section::ENCRYPTION) => {
+                &["settings", "encryption", "vault", "face", "phone"]
+            }
+            Command::SettingsSection(section::SHARE) => {
+                &["settings", "share", "lan", "transfer", "pin"]
+            }
+            Command::SettingsSection(section::LOG_TIME) => &[
+                "settings", "log time", "attendo", "goal", "target", "idle", "reminder",
             ],
-            Command::SettingsSection(5) => {
+            Command::SettingsSection(section::ISLAND) => &[
+                "settings",
+                "island",
+                "top bar",
+                "clock",
+                "timer",
+                "notifications",
+                "do not disturb",
+                "dnd",
+                "banners",
+                "eye breaks",
+                "camera",
+                "alerts",
+                "share requests",
+            ],
+            Command::SettingsSection(section::FOCUS_NOTES) => {
                 &["settings", "focus", "notes", "timer", "sprint", "trash"]
             }
-            Command::SettingsSection(6) => {
+            Command::SettingsSection(section::KEYBOARD) => {
                 &["settings", "keyboard", "shortcuts", "keys", "hotkeys"]
             }
             Command::SettingsSection(_) => &["settings"],
@@ -256,13 +289,14 @@ impl App {
             Command::ThemeLight => "Use light theme",
             Command::ThemeDark => "Use dark theme",
             Command::ThemeSystem => "Follow system theme",
-            Command::SettingsSection(0) => "Settings: General",
-            Command::SettingsSection(1) => "Settings: Protection",
-            Command::SettingsSection(2) => "Settings: Encryption",
-            Command::SettingsSection(3) => "Settings: Share",
-            Command::SettingsSection(4) => "Settings: Log time",
-            Command::SettingsSection(5) => "Settings: Focus and Notes",
-            Command::SettingsSection(6) => "Keyboard shortcuts",
+            Command::SettingsSection(section::GENERAL) => "Settings: General",
+            Command::SettingsSection(section::PROTECTION) => "Settings: Protection",
+            Command::SettingsSection(section::ENCRYPTION) => "Settings: Encryption",
+            Command::SettingsSection(section::SHARE) => "Settings: Share",
+            Command::SettingsSection(section::LOG_TIME) => "Settings: Log time",
+            Command::SettingsSection(section::ISLAND) => "Settings: Island",
+            Command::SettingsSection(section::FOCUS_NOTES) => "Settings: Focus and Notes",
+            Command::SettingsSection(section::KEYBOARD) => "Keyboard shortcuts",
             Command::SettingsSection(_) => "Settings",
             Command::CheckUpdates => "Check for updates",
             Command::OpenAuditLog => "Open audit log",
@@ -422,9 +456,7 @@ impl App {
                 self.side_search_open = false;
                 self.side.panel = false;
                 self.side.focused = false;
-                if !self.focus.loaded {
-                    self.focus_load();
-                }
+                self.ensure_focus_loaded();
                 let now = Instant::now();
                 self.palette_closing = None;
                 self.palette = Some(Palette {
@@ -474,6 +506,11 @@ impl App {
     /// with frozen rows to fade out over [`CLOSE_SECS`].
     pub(in crate::app) fn palette_dismiss(&mut self) {
         if let Some(mut p) = self.palette.take() {
+            // Reduce motion: no copy fading out, it's just gone.
+            if self.calm() {
+                self.palette_closing = None;
+                return;
+            }
             p.closing_rows = self
                 .palette_hits_for(&p)
                 .into_iter()

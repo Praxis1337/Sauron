@@ -56,6 +56,9 @@ const ROW: f32 = 36.;
 /// How far along a motion is that started at `at`, `delay` seconds late;
 /// done when it never ran.
 fn prog(at: Option<Instant>, delay: f32, span: f32) -> f32 {
+    if super::calm() {
+        return 1.;
+    }
     at.map_or(1., |t| {
         ((t.elapsed().as_secs_f32() - delay) / span).clamp(0., 1.)
     })
@@ -285,10 +288,7 @@ impl App {
         } else {
             row![
                 icon(Icon::Shield, 18).color(k.accent),
-                text("Sauron")
-                    .size(21)
-                    .color(k.text)
-                    .font(crate::theme::serif_font()),
+                serif("Sauron", 21., k.text),
                 fill_w(),
                 tooltip(
                     button(icon(Icon::SidebarCollapse, 15).color(k.tertiary))
@@ -962,10 +962,7 @@ impl App {
         } else {
             row![
                 icon(Icon::Shield, 18).color(k.accent),
-                text("Sauron")
-                    .size(21)
-                    .color(k.text)
-                    .font(crate::theme::serif_font()),
+                serif("Sauron", 21., k.text),
             ]
             .spacing(9)
             .align_y(Alignment::Center)

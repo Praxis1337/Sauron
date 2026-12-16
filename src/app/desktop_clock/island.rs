@@ -6,25 +6,54 @@ use std::time::{Duration, Instant};
 
 /// How long a short alert stays before the island folds back.
 pub const ALERT_FOR: Duration = Duration::from_millis(2600);
-/// How tall an alert grows, and the card the island grows into on a click:
-/// the month's calendar beside the day's time. The window they grow in is
-/// a little bigger, so the spring can overshoot.
+/// How tall an alert grows.
 pub const ALERT_H: f32 = 38.;
-pub const CAL: (f32, f32) = (560., 284.);
-/// The card for what's playing, grown out of the media bubble.
+/// The card the island grows into on a click: the notifications beside the
+/// month's calendar and the day's time, as in GNOME's own.
+pub const CAL: (f32, f32) = (LIST_W + CAL_COL, 384.);
+/// The calendar's column, on the card's right.
+pub const CAL_COL: f32 = 284.;
+/// The card for what's playing, grown out of the capsule's Now zone.
 pub const MEDIA: (f32, f32) = (400., 254.);
-/// A notification's banner: one line to peek, and opened under the pointer.
+/// The Focus timer's card: its ring, the task, and its buttons.
+pub const FOCUS: (f32, f32) = (400., 184.);
+/// A notification's banner, one line to peek: its height, and the widest
+/// it gets.
 pub const PEEK_H: f32 = 34.;
 pub const PEEK_MOST: f32 = 440.;
+/// The banner opened under the pointer, with its buttons.
 pub const NOTICE: (f32, f32) = (400., 104.);
-/// The width of the card listing them.
-pub const LIST_W: f32 = 380.;
-/// The room between the capsule and the bubble beside it.
-pub const BUBBLE_GAP: f32 = 6.;
-/// The grown window's height: room for the notifications' card, the
-/// tallest.
+/// The width of the notifications' column, on the card's left.
+pub const LIST_W: f32 = 360.;
+/// The grown window's size: room for the calendar's card, the biggest. It
+/// is a little bigger than the card, so the spring can overshoot.
 pub const GROWN_H: i32 = 440;
-pub const GROWN_W: i32 = 640;
+pub const GROWN_W: i32 = 680;
+/// The idle reminder's card, above the bottom of the screen.
+pub const REMINDER: (i32, i32) = (328, 80);
+
+/// How long the tabs' highlight takes to glide to the new one.
+const GLIDE: f32 = 0.42;
+/// How far a page slides as the tabs switch.
+pub const SLIDE: f32 = 40.;
+
+/// How long the capsule's width springs to a new one.
+const WIDTH_SPRING: f32 = 0.5;
+/// The music bars spring out after a beat (delay, length), and tuck away
+/// (length).
+const BUBBLE_IN: (f32, f32) = (0.05, 0.55);
+const BUBBLE_OUT: f32 = 0.3;
+/// How long the bars count as moving: a little past the longer of the two.
+const BUBBLE_MOVES: f32 = 0.65;
+const _: () = assert!(BUBBLE_MOVES > BUBBLE_IN.0 + BUBBLE_IN.1 && BUBBLE_MOVES > BUBBLE_OUT);
+/// The unread dot pops in for this long, and its ripple spreads after a
+/// beat (delay, length of each of its two rings).
+const DOT_POP: f32 = 0.5;
+const RIPPLE: (f32, f32) = (0.2, 0.9);
+/// How long the grown shape takes to move to where it's going.
+const MORPH_FOR: f32 = 0.8;
+/// Long enough ago that anything started then is done moving.
+const SETTLED: Duration = Duration::from_secs(5);
 
 /// Something worth a moment of the island's attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,20 +73,23 @@ pub enum Mode {
     Alert(Alert),
     /// Grown into the calendar card on a click.
     Card,
-    /// Grown out of the media bubble into what's playing, with its buttons.
+    /// Grown into what's playing, with its buttons.
     Media,
+    /// Grown into the Focus timer, with its buttons.
+    Focus,
     /// A notification's banner, one line, for a few seconds.
     Notice,
     /// The banner opened under the pointer, with its buttons.
     NoticeFull,
-    /// The notifications, on a click of the dot by the clock or a banner.
-    Notices,
+    /// Something Sauron asks, with its buttons (an alert, an eye break, a
+    /// Share offer): it stays until it's answered.
+    Ask,
 }
 
 impl Mode {
     /// One of the cards a click opens: the pages behind the tabs.
     pub fn is_card(self) -> bool {
-        matches!(self, Mode::Card | Mode::Media | Mode::Notices)
+        matches!(self, Mode::Card | Mode::Focus | Mode::Media)
     }
 
     /// A banner, peeking or opened.
@@ -69,22 +101,17 @@ impl Mode {
     fn page(self) -> Option<i8> {
         match self {
             Mode::Card => Some(0),
-            Mode::Notices => Some(1),
+            Mode::Focus => Some(1),
             Mode::Media => Some(2),
             _ => None,
         }
     }
 }
 
-/// How long the tabs' highlight takes to glide to the new one.
-const GLIDE: f32 = 0.42;
-/// How far a page slides as the tabs switch.
-pub const SLIDE: f32 = 40.;
-
 /// A rounded rectangle's size, from the island's top. `x`: how far its
 /// middle is from the window's middle (with the clock on it, the capsule
 /// leans right of the screen's centre).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Shape {
     pub x: f32,
     pub w: f32,
@@ -114,14 +141,18 @@ fn secs(now: Instant, at: Instant) -> f32 {
     now.saturating_duration_since(at).as_secs_f32()
 }
 
-/// How far a bubble is out: it springs out from under the capsule and
-/// slides back under it.
+/// A moment long enough before `now` that anything started then is done.
+fn long_ago(now: Instant) -> Instant {
+    now.checked_sub(SETTLED).unwrap_or(now)
+}
+
+/// How far something is out: it springs in, and eases back out.
 fn out_by((out, at): (bool, Instant), now: Instant, motion: bool) -> f32 {
     let t = secs(now, at);
     match (out, motion) {
         (_, false) => f32::from(u8::from(out)),
-        (true, _) => spring((t - 0.05) / 0.55),
-        (false, _) => 1. - ease(t / 0.3),
+        (true, _) => spring((t - BUBBLE_IN.0) / BUBBLE_IN.1),
+        (false, _) => 1. - ease(t / BUBBLE_OUT),
     }
 }
 
@@ -139,7 +170,8 @@ pub struct Island {
     pub was: Mode,
     from: Shape,
     pub since: Instant,
-    /// The media bubble beside the capsule: whether it's out, since when.
+    /// The music bars in the capsule's Now zone: whether they're out,
+    /// since when.
     bubble: (bool, Instant),
     /// The unread dot by the clock: whether it's on, since when.
     dot: (bool, Instant),
@@ -154,21 +186,10 @@ impl Island {
             last: None,
             mode: Mode::Compact,
             was: Mode::Compact,
-            from: Shape {
-                x: 0.,
-                w: 0.,
-                h: 0.,
-                r: 0.,
-            },
-            since: now.checked_sub(Duration::from_secs(5)).unwrap_or(now),
-            bubble: (
-                false,
-                now.checked_sub(Duration::from_secs(5)).unwrap_or(now),
-            ),
-            dot: (
-                false,
-                now.checked_sub(Duration::from_secs(5)).unwrap_or(now),
-            ),
+            from: Shape::default(),
+            since: long_ago(now),
+            bubble: (false, long_ago(now)),
+            dot: (false, long_ago(now)),
         }
     }
 
@@ -178,7 +199,7 @@ impl Island {
         if !motion || from == 0. {
             return to;
         }
-        from + (to - from) * spring(secs(now, at) / 0.5)
+        from + (to - from) * spring(secs(now, at) / WIDTH_SPRING)
     }
 
     /// Aim for a new width; the capsule springs there from where it is.
@@ -217,15 +238,15 @@ impl Island {
             .map(|(a, _)| a)
     }
 
-    /// Show or tuck away the media bubble; it springs out from under the
-    /// capsule and slides back under it.
+    /// Bring out or tuck away the music bars as something starts or stops
+    /// playing.
     pub fn set_bubble(&mut self, out: bool, now: Instant) {
         if out != self.bubble.0 {
             self.bubble = (out, now);
         }
     }
 
-    /// How far the bubble is out: 0 under the capsule, 1 in its place.
+    /// How far the music bars are out: 0 tucked away, 1 fully there.
     pub fn bubble(&self, now: Instant, motion: bool) -> f32 {
         out_by(self.bubble, now, motion)
     }
@@ -249,14 +270,14 @@ impl Island {
         }
         let t = secs(now, at);
         // A stronger spring than the shapes': it pops.
-        let pop = if t >= 0.5 {
+        let pop = if t >= DOT_POP {
             1.
         } else {
-            let u = t / 0.5;
+            let u = t / DOT_POP;
             1. + 2.8 * (u - 1.).powi(3) + 1.8 * (u - 1.).powi(2)
         };
         // Two rings spread out after a beat.
-        let r = (t - 0.2) / 0.9;
+        let r = (t - RIPPLE.0) / RIPPLE.1;
         let ripple = (0. ..2.).contains(&r).then(|| r.fract());
         (pop.max(0.), ripple)
     }
@@ -360,15 +381,12 @@ impl Island {
 
     /// Finish the change now: no folding back on screen.
     pub fn settle(&mut self) {
-        self.since = self
-            .since
-            .checked_sub(Duration::from_secs(5))
-            .unwrap_or(self.since);
+        self.since = long_ago(self.since);
     }
 
     /// Whether the grown shape is still moving to where it's going.
     pub fn morphing(&self, now: Instant, motion: bool) -> bool {
-        motion && secs(now, self.since) < 0.8
+        motion && secs(now, self.since) < MORPH_FOR
     }
 
     /// Whether the grown window should be on screen: grown, or folding back.
@@ -414,13 +432,14 @@ impl Island {
         }
     }
 
-    /// Whether anything is still moving: the width, the fade, the grown
-    /// shape, or an alert running out.
+    /// Whether anything is still moving: the width, the music bars, the
+    /// unread dot and its ripple, the grown shape, or an alert running out.
     pub fn moving(&self, now: Instant, motion: bool) -> bool {
         motion
-            && (secs(now, self.width.2) < 0.55
-                || secs(now, self.bubble.1) < 0.65
-                || self.dot.0 && secs(now, self.dot.1) < 2.1
+            && (secs(now, self.width.2) < WIDTH_SPRING + 0.05
+                || secs(now, self.bubble.1) < BUBBLE_MOVES
+                // Both rings spread, then a little more.
+                || self.dot.0 && secs(now, self.dot.1) < RIPPLE.0 + 2. * RIPPLE.1 + 0.1
                 || self.morphing(now, motion))
             || self
                 .alert
@@ -580,7 +599,7 @@ mod tests {
         assert_eq!(i.dot(now + Duration::from_secs(3), true), (1., None));
         assert!(i.moving(now + Duration::from_millis(600), true));
         assert_eq!(i.dot(now, false), (1., None), "without motion it's there");
-        assert!(Mode::Notices.is_card() && !Mode::Notice.is_card());
+        assert!(Mode::Focus.is_card() && !Mode::Notice.is_card());
         assert!(Mode::NoticeFull.is_banner() && !Mode::Card.is_banner());
         // A new banner in the same mode: the content comes in again.
         i.set_mode(
@@ -622,16 +641,16 @@ mod tests {
         assert!(!i.switching(), "from the capsule it only opens");
         assert_eq!(i.slide(Mode::Card, now, true), (1., 0.));
         let at = now + Duration::from_secs(1);
-        // Calendar to Notifications: to the right.
-        i.set_mode(Mode::Notices, card, at);
+        // Calendar to Focus: to the right.
+        i.set_mode(Mode::Focus, card, at);
         assert!(i.switching());
-        let (a, dx) = i.slide(Mode::Notices, at, true);
+        let (a, dx) = i.slide(Mode::Focus, at, true);
         assert_eq!((a, dx), (0., SLIDE), "the new page waits on the right");
         let (a, dx) = i.slide(Mode::Card, at + Duration::from_millis(120), true);
         assert!(a < 1. && dx < 0., "the old one leaves left ({a}, {dx})");
         assert_eq!(i.row(Mode::Card, 3, at, true), 1., "it leaves whole");
         let done = at + Duration::from_secs(1);
-        assert_eq!(i.slide(Mode::Notices, done, true), (1., 0.));
+        assert_eq!(i.slide(Mode::Focus, done, true), (1., 0.));
         assert_eq!(i.slide(Mode::Card, done, true).0, 0.);
         assert_eq!(i.glide(at, true), (Mode::Card, 0.));
         assert_eq!(i.glide(done, true), (Mode::Card, 1.));

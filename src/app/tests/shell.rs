@@ -1,0 +1,506 @@
+//! The app shell: windows, quitting, popups and Esc, the intro, and
+//! cross-area edge cases.
+
+use super::*;
+
+#[test]
+fn other_open_profiles_preserve_the_existing_browser_subscription() {
+    use std::hash::Hasher;
+    let ids = |profiles: &[&str]| {
+        iced::advanced::subscription::into_recipes(Subscription::batch(
+            profiles
+                .iter()
+                .map(|path| browser_watch(PathBuf::from(path))),
+        ))
+        .into_iter()
+        .map(|recipe| {
+            let mut hash = iced::advanced::subscription::Hasher::default();
+            recipe.hash(&mut hash);
+            hash.finish()
+        })
+        .collect::<Vec<_>>()
+    };
+    let single = ids(&["firefox"]);
+    let both = ids(&["chromium", "firefox"]);
+    assert_eq!(single[0], both[1]);
+    assert_ne!(both[0], both[1]);
+}
+
+/// Quitting drops the async runtime, which waits for every task on its
+/// blocking pool. Waits that never end (like listening for another copy
+/// of Sauron) must run on their own threads, or quitting hangs.
+#[test]
+fn quitting_never_waits_for_endless_background_waits() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.spawn(async {
+        let _ = off_runtime("endless wait", || {
+            std::thread::sleep(Duration::from_secs(3600))
+        })
+        .await;
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    drop(runtime);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn shutdown_does_not_wait_for_session_watch_or_off_runtime_tasks() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    rt.spawn(async move {
+        let _ = off_runtime("slow test", move || {
+            let _ = started_tx.send(());
+            std::thread::sleep(Duration::from_secs(30));
+        })
+        .await;
+    });
+    let (sess_tx, sess_rx) = std::sync::mpsc::channel();
+    rt.spawn(async move {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _watcher = crate::sessions::watch(move |result| {
+            let _ = tx.send(result);
+        })
+        .unwrap();
+        let _ = rx.recv().await;
+        let _ = sess_tx.send(());
+        std::future::pending::<()>().await;
+    });
+    started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    sess_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let start = Instant::now();
+    drop(rt);
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn discord_modal_opens_copies_link_and_closes() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-discord-ui-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+    app.focused = true;
+
+    let _ = app.update(Msg::ShowDiscord);
+    assert!(matches!(app.modal, Some(Modal::Discord)));
+    assert!(app.discord_copied_at.is_none());
+    let _ = app.view();
+
+    let _ = app.update(Msg::CopyDiscordLink);
+    assert!(app.discord_copied_at.is_some());
+    assert!(app.animating());
+    let _ = app.view();
+
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn resized_window_size_persists_on_background_and_restores_on_start() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-ui-size-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths.clone(), Config::default(), Tab::Home));
+
+    let _ = app.update(Msg::Resized(iced::Size::new(1280., 820.)));
+    assert_eq!(app.c.ui.window_width, 1280);
+    assert_eq!(app.c.ui.window_height, 820);
+    assert!(app.ui_dirty_at.is_some());
+
+    // Closing to background flushes the pending UX save immediately.
+    let _ = app.update(Msg::Background);
+    assert!(app.ui_dirty_at.is_none());
+
+    let loaded = Config::load(&paths).unwrap();
+    assert_eq!(loaded.ui.window_width, 1280);
+    assert_eq!(loaded.ui.window_height, 820);
+
+    let (restored, _) = App::new((paths, loaded, Tab::Home));
+    assert_eq!(restored.window_size, iced::Size::new(1280., 820.));
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn medium_fixes_occupied_grace_outgoing_share_send_change_busy_and_ui_labels() {
+    use sauron::share::{PeerInfo, TransferDirection, TransferState};
+    use sha2::Digest;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = std::env::temp_dir().join(format!(
+        "sg-medium-ui-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    std::fs::create_dir_all(&paths.vault_dir).unwrap();
+    std::fs::set_permissions(&paths.vault_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let alpha = home.join("Alpha");
+    let beta = home.join("Beta");
+    let gamma = home.join("Gamma");
+    for dir in [&alpha, &beta, &gamma] {
+        std::fs::create_dir_all(dir).unwrap();
+        let digest = sha2::Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        let store = paths.vault_dir.join(format!("sg-{digest:x}"));
+        std::fs::create_dir_all(store.join("cipher")).unwrap();
+        std::fs::write(store.join("path"), dir.as_os_str().as_encoded_bytes()).unwrap();
+        std::fs::write(store.join("mount-id"), "1:1").unwrap();
+        std::fs::write(store.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+    }
+
+    let cfg = Config {
+        encrypt_dirs: vec![alpha.clone(), beta.clone(), gamma.clone()],
+        ..Config::default()
+    };
+    let (mut app, _) = App::new((paths, cfg, Tab::Vault));
+    app.modal = None;
+    app.helper_ready = true;
+    app.refresh_vault();
+
+    // #6: 3-minute-session unlock that fails with OCCUPIED opens Modal::Pass(Decrypt)
+    // keeping unlock_only (and the active grace session) so "Clear folder…" is one click away.
+    app.arm_pass_grace(Zeroizing::new("pw".into()));
+    let _ = app.update(Msg::UnlockItem(
+        "Alpha".into(),
+        vec![alpha.clone()],
+        UnlockHow::Password,
+    ));
+    assert!(app.busy && app.modal.is_none());
+    let occ_err = format!("{}{}", vault::OCCUPIED, alpha.display());
+    let _ = app.update(Msg::Done(Err(occ_err.clone())));
+    assert!(!app.busy);
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert_eq!(app.unlock_only, Some(("Alpha".into(), vec![alpha.clone()])));
+    assert_eq!(app.error, occ_err);
+    assert!(app.pass_grace_remaining().is_some());
+    // Busy password sheet with unlock_only renders cleanly (singular busy text).
+    app.busy = true;
+    let _ = app.view();
+    app.busy = false;
+    app.next();
+
+    // #7: Outgoing Share Send reading from Alpha blocks LockAll, LockItem(Alpha),
+    // and RemoveEncryption(Alpha), while leaving unrelated Beta unblocked.
+    app.open_dirs.insert(alpha.clone());
+    app.open_dirs.insert(beta.clone());
+    let peer = PeerInfo {
+        host: "c2r9p3".into(),
+        user: "peer".into(),
+        ip: IpAddr::V4(Ipv4Addr::new(10, 12, 9, 3)),
+        tcp_port: 4242,
+        relation: "same row".into(),
+        receiving: true,
+    };
+    app.share.retry_specs.insert(
+        7,
+        (
+            peer,
+            crate::app::update::share::SendPayload::Files(vec![alpha.join("report.pdf")]),
+        ),
+    );
+    app.share
+        .transfers
+        .push(crate::app::update::share::ShareTransfer {
+            id: 7,
+            direction: TransferDirection::Send,
+            peer_host: "c2r9p3".into(),
+            name: "report.pdf".into(),
+            is_dir: false,
+            is_text: false,
+            file_count: 1,
+            total_bytes: 2048,
+            state: TransferState::Active {
+                done_bytes: 512,
+                bytes_per_sec: 1024,
+            },
+        });
+
+    let _ = app.update(Msg::LockAll);
+    assert!(!app.busy);
+    assert!(app.notice.contains("Share transfer"), "{}", app.notice);
+
+    app.notice.clear();
+    let _ = app.update(Msg::LockItem("Alpha".into(), vec![alpha.clone()]));
+    assert!(!app.busy);
+    let banner = app.banner.clone().expect("a banner says why");
+    assert!(
+        !banner.ok && banner.text.contains("Share transfer"),
+        "{}",
+        banner.text
+    );
+
+    // Unrelated Beta is NOT blocked by an outgoing send from Alpha.
+    let _ = app.update(Msg::LockItem("Beta".into(), vec![beta.clone()]));
+    assert!(app.busy);
+    app.busy = false;
+
+    // RemoveEncryption on Alpha is also blocked while sending from Alpha.
+    let _ = app.update(Msg::UnprotectItem("Alpha".into(), vec![alpha.clone()]));
+    let _ = app.update(Msg::Pass("pw".into()));
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy);
+    assert!(app.error.contains("Share transfer"), "{}", app.error);
+    app.next();
+
+    // Once the outgoing transfer finishes, Alpha is no longer blocked.
+    app.share.transfers[0].state = TransferState::Done {
+        saved_to: None,
+        received_text: None,
+    };
+    assert!(!app.share_transfer_uses(std::slice::from_ref(&alpha)));
+
+    // #8: Settings -> Encryption -> "Change…" is disabled while busy.
+    app.tab = Tab::Settings;
+    app.settings_section = 1;
+    app.busy = true;
+    let _ = app.view();
+    let _ = app.update(Msg::ChangePassword);
+    assert!(app.modal.is_none());
+    app.busy = false;
+    let _ = app.update(Msg::ChangePassword);
+    assert!(matches!(app.modal, Some(Modal::ChangePassword)));
+    app.next();
+
+    // #11: Home/Monitor show "X of N open", and Vault folder inspector renders cleanly.
+    app.open_dirs.clear();
+    app.count = Ok(3);
+    assert_eq!(app.vault_open_label(), None);
+    app.open_dirs.insert(alpha.clone());
+    app.count = Ok(2);
+    assert_eq!(app.vault_open_label().as_deref(), Some("1 of 3 open"));
+    app.tab = Tab::Home;
+    let _ = app.view();
+    app.tab = Tab::Monitor;
+    let _ = app.view();
+    app.tab = Tab::Vault;
+    app.vault_selected = Some(VaultPick::Folder(alpha));
+    let _ = app.view();
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn the_intro_shows_whats_coming_after_the_tools_and_before_the_notice() {
+    use super::welcome::{Welcome, COMING_STEP, LAST_STEP};
+    let home = std::env::temp_dir().join(format!(
+        "sauron-intro-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+    app.welcome = Some(Welcome::new());
+    // Every step draws, the new one included, going forward and back.
+    for _ in 0..LAST_STEP {
+        let _ = app.view();
+        let _ = app.update(Msg::WelcomeNext);
+    }
+    let _ = app.view();
+    assert_eq!(app.welcome.as_ref().unwrap().step, LAST_STEP);
+    let _ = app.update(Msg::WelcomeBack);
+    assert_eq!(app.welcome.as_ref().unwrap().step, COMING_STEP);
+    assert_eq!(COMING_STEP + 1, LAST_STEP, "the closing notice stays last");
+    let _ = app.view();
+    // Someone who only needs to accept the notice lands on it, not on the ideas.
+    assert_eq!(Welcome::notice_only().step, LAST_STEP);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn new_system_edge_case_regressions() {
+    use crate::app::update::{
+        focus::FocusMsg,
+        palette::{Command, PaletteHit},
+    };
+    let (mut app, home) = home_app("repro-bugs");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    let long_ago = Instant::now() - Duration::from_secs(2);
+
+    // Seed an existing note and two folders.
+    std::fs::write(dir.join("Important.md"), "keep me").unwrap();
+    std::fs::create_dir_all(dir.join("School")).unwrap();
+    std::fs::create_dir_all(dir.join("Archive")).unwrap();
+    app.focus_load();
+
+    // Bug 1: external 3s reload while inline-naming a brand-new note must not
+    // wipe the new note and make Enter rename `Important.md`.
+    let _ = app.update(Msg::Flow(FocusMsg::NewNoteIn(String::new())));
+    assert!(app.focus.naming);
+    app.focus.notes_dirty = Some(long_ago);
+    let _ = app.focus_tick(); // settles 700ms save without writing empty Untitled
+    std::fs::write(dir.join("Tasks.md"), "## Now\n- [ ] External edit\n").unwrap();
+    app.ticks = 3;
+    let _ = app.focus_tick();
+    let _ = app.update(Msg::Flow(FocusMsg::NamingDraft("Scratch".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::NamingDone));
+    assert!(
+        dir.join("Important.md").is_file(),
+        "Bug 1: Important.md was hijacked/renamed during inline naming!"
+    );
+    assert!(
+        dir.join("Scratch.md").is_file(),
+        "Bug 1: new note Scratch.md should exist"
+    );
+
+    // Bug 2: leaving a folder row clears `over` unless `over` already moved to
+    // another target (preventing drops in empty sidebar whitespace).
+    let scratch_i = app
+        .focus
+        .notes
+        .iter()
+        .position(|n| n.path() == "Scratch")
+        .unwrap();
+    let _ = app.update(Msg::Flow(FocusMsg::NotePress(scratch_i)));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteMove(iced::Point::new(10., 10.))));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteMove(iced::Point::new(20., 50.))));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteOver(Some("School".into()))));
+    assert_eq!(
+        app.focus.note_drag.as_ref().unwrap().over.as_deref(),
+        Some("School")
+    );
+    // Moving directly onto Archive then receiving late NoteLeave("School") keeps Archive.
+    let _ = app.update(Msg::Flow(FocusMsg::NoteOver(Some("Archive".into()))));
+    let _ = app.update(Msg::Flow(FocusMsg::NoteLeave("School".into())));
+    assert_eq!(
+        app.focus.note_drag.as_ref().unwrap().over.as_deref(),
+        Some("Archive")
+    );
+    // Leaving Archive into empty sidebar space clears `over` so release doesn't drop.
+    let _ = app.update(Msg::Flow(FocusMsg::NoteLeave("Archive".into())));
+    assert!(app.focus.note_drag.as_ref().unwrap().over.is_none());
+    let _ = app.update(Msg::Flow(FocusMsg::NoteRelease));
+    assert!(dir.join("Scratch.md").is_file());
+
+    // Bug 3: picking a state-toggling command in Ctrl+P keeps its frozen row in
+    // the closing fade snapshot instead of losing it on the next frame.
+    let _ = app.update(Msg::PaletteOpen);
+    let _ = app.update(Msg::PaletteQuery("show the graph".into()));
+    let before = app.palette_hits();
+    assert_eq!(before[0], PaletteHit::Command(Command::Graph));
+    let _ = app.update(Msg::PaletteSubmit);
+    assert!(app.focus.graph);
+    let closing = &app.palette_closing.as_ref().unwrap().0;
+    assert_eq!(
+        closing.closing_rows.first().map(|r| &r.hit),
+        Some(&PaletteHit::Command(Command::Graph))
+    );
+    let _ = app.view();
+
+    // Bug 4: Undo after deleting a moved empty folder must not create a phantom folder.
+    let _ = app.update(Msg::Flow(FocusMsg::MoveFolder(
+        "School".into(),
+        "Archive".into(),
+    )));
+    assert!(dir.join("Archive/School").is_dir());
+    let _ = app.update(Msg::Flow(FocusMsg::DeleteFolder("Archive/School".into())));
+    assert!(!dir.join("Archive/School").exists());
+    assert!(app.focus.note_moved.is_none());
+    let _ = app.update(Msg::Flow(FocusMsg::UndoMove));
+    assert!(!app.focus.folder_list().contains(&"School".to_string()));
+    // Direct rename_folder on a missing folder also refuses with NotFound.
+    assert!(sauron::focus::rename_folder(&dir, "MissingFolder", "NewFolder").is_err());
+
+    // Bug 5: pressing Enter on a blank `New folder here` input cancels cleanly
+    // without touching the parent folder's fold state or animation.
+    let _ = app.update(Msg::Flow(FocusMsg::NewFolderIn("Archive".into())));
+    app.focus.fold_at.insert("Archive".into(), long_ago);
+    let _ = app.update(Msg::Flow(FocusMsg::FolderDraft("   ".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::CreateFolder));
+    assert!(!app.focus.adding_folder && app.focus.folder_parent.is_empty());
+    assert_eq!(app.focus.fold_at.get("Archive").copied(), Some(long_ago));
+
+    // Bug 6: adding or deleting notes clears stale graph_hover / graph_hover_prev.
+    let _ = app.update(Msg::Flow(FocusMsg::Graph(true)));
+    let _ = app.update(Msg::Flow(FocusMsg::GraphHover(Some(0))));
+    let _ = app.update(Msg::Flow(FocusMsg::NewNoteIn(String::new())));
+    assert!(app.focus.graph_hover.is_none() && app.focus.graph_hover_prev.is_none());
+    let _ = app.update(Msg::Close); // cancel Untitled
+
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn every_popup_and_the_palette_sit_over_one_blurred_page() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-backdrop-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+    app.focused = true;
+    let picture = || Some(iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]));
+
+    // A popup from any tab asks for the page's picture once.
+    let _ = app.update(Msg::ShowDiscord);
+    let first = app.backdrop.since.expect("asked for the blurred page");
+    let _ = app.update(Msg::Backdrop(first, picture()));
+    assert!(app.backdrop.image.is_some());
+    let _ = app.view();
+    // One popup leading to another keeps the same picture.
+    let _ = app.update(Msg::LogTimeClock);
+    let _ = app.update(Msg::ShowDiscord);
+    assert_eq!(app.backdrop.since, Some(first));
+    assert!(app.backdrop.image.is_some());
+    // A late picture for an older stack is ignored.
+    let _ = app.update(Msg::Close);
+    assert!(app.backdrop.since.is_none() && app.backdrop.image.is_none());
+    let _ = app.update(Msg::Backdrop(first, picture()));
+    assert!(app.backdrop.image.is_none());
+    // Resizing drops the picture but keeps the tint; closing clears it all.
+    let _ = app.update(Msg::ShowDiscord);
+    let at = app.backdrop.since.unwrap();
+    let _ = app.update(Msg::Backdrop(at, picture()));
+    let _ = app.update(Msg::Resized(iced::Size::new(900., 700.)));
+    assert!(app.backdrop.image.is_none() && app.backdrop.since.is_some());
+    let _ = app.view();
+    let _ = app.update(Msg::Close);
+    // The command palette gets it too, and keeps it when a command opens a
+    // popup from it.
+    let _ = app.update(Msg::PaletteOpen);
+    let at = app.backdrop.since.expect("the palette asked too");
+    let _ = app.update(Msg::Backdrop(at, picture()));
+    let _ = app.view();
+    let _ = app.update(Msg::ShowDiscord);
+    assert_eq!(app.backdrop.since, Some(at));
+    assert!(app.backdrop.image.is_some());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn esc_closes_popups_whose_done_is_their_only_close() {
+    let home = std::env::temp_dir().join(format!(
+        "sauron-esc-done-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+    for modal in [
+        Modal::LogTimeClock,
+        Modal::EyeRuleInfo,
+        Modal::Discord,
+        Modal::FocusTask(u64::MAX),
+    ] {
+        app.open(modal);
+        let _ = app.view();
+        let _ = app.update(Msg::Close);
+        assert!(app.modal.is_none());
+    }
+    std::fs::remove_dir_all(home).unwrap();
+}

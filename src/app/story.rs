@@ -55,6 +55,35 @@ pub enum Scene {
     },
 }
 
+impl Scene {
+    /// For Reduce motion: the moment that tells the scene's story as one
+    /// still picture. None for scenes that mean "busy" or "waiting", which
+    /// keep moving.
+    pub fn still(self) -> Option<f32> {
+        match self {
+            // Locked, the code tile out.
+            Scene::Vault => Some(3.9),
+            // Every secret in the lock.
+            Scene::Browser => Some(5.5),
+            // The check drawn.
+            Scene::Done | Scene::PhoneDone => Some(3.9),
+            // The key landed and the lock open.
+            Scene::PhoneSecurity => Some(5.0),
+            // The tunnel up.
+            Scene::PhoneConnect => Some(5.5),
+            // Every dot typed and checked.
+            Scene::PhonePassword => Some(4.2),
+            // The session back on after the lock.
+            Scene::LogTimeTrack => Some(7.0),
+            // The first tracked day grown.
+            Scene::LogTimeLimits => Some(5.0),
+            // Ignores the time; its own change time is set by the caller.
+            Scene::LogTimeWeek { .. } => Some(0.),
+            Scene::Working | Scene::PhoneConnecting | Scene::PhoneApprove => None,
+        }
+    }
+}
+
 pub struct Story {
     pub scene: Scene,
     /// Seconds on the app's clock.
