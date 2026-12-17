@@ -80,7 +80,30 @@ pub fn download_capped(
     output: &mut std::fs::File,
     limit: u64,
 ) -> Result<(), String> {
-    use std::{io::Read, process::Stdio};
+    download_capped_until(cmd, output, limit, &|| false)
+}
+
+/// What [`download_capped_until`] says when `stop` ended the download.
+pub const DOWNLOAD_STOPPED: &str = "The download was cancelled.";
+
+/// [`download_capped`], also stopped as soon as `stop` says so (checked ten
+/// times a second): the person cancelled. The download is killed even while
+/// it waits on a stalled server.
+pub fn download_capped_until(
+    cmd: &mut std::process::Command,
+    output: &mut std::fs::File,
+    limit: u64,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<(), String> {
+    use std::{
+        io::Read,
+        process::Stdio,
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
+    if stop() {
+        return Err(DOWNLOAD_STOPPED.into());
+    }
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -88,12 +111,34 @@ pub fn download_capped(
         .spawn()
         .map_err(|e| e.to_string())?;
     let stdout = child.stdout.take().ok_or("No download output")?;
-    let copied = std::io::copy(&mut stdout.take(limit + 1), output);
+    let pid = child.id() as libc::pid_t;
+    let copying = AtomicBool::new(true);
+    let (copied, stopped) = std::thread::scope(|scope| {
+        let watch = scope.spawn(|| {
+            while copying.load(Ordering::Acquire) {
+                if stop() {
+                    // SAFETY: plain kill(2). The child is only waited for
+                    // after this thread ends, so the pid is still its own.
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    return true;
+                }
+                std::thread::park_timeout(Duration::from_millis(100));
+            }
+            false
+        });
+        let copied = std::io::copy(&mut stdout.take(limit + 1), output);
+        copying.store(false, Ordering::Release);
+        watch.thread().unpark();
+        (copied, watch.join().unwrap_or(false))
+    });
     let too_big = matches!(copied, Ok(n) if n > limit);
     if too_big || copied.is_err() {
         let _ = child.kill();
     }
     let result = child.wait_with_output().map_err(|e| e.to_string())?;
+    if stopped {
+        return Err(DOWNLOAD_STOPPED.into());
+    }
     if too_big {
         return Err(format!("The download is larger than {limit} bytes."));
     }
@@ -146,6 +191,28 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"hi\n");
         let mut failing = std::process::Command::new(path_of("false"));
         assert!(download_capped(&mut failing, &mut out, 1000).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_download_stops_at_once_when_asked() {
+        let path = std::env::temp_dir().join(format!("bc-stopped-{}", std::process::id()));
+        let mut out = std::fs::File::create(&path).unwrap();
+        // A download that never sends anything, like a stalled server.
+        let mut stalled = std::process::Command::new(path_of("sleep"));
+        stalled.arg("30");
+        let asked = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        let started = std::time::Instant::now();
+        let e = download_capped_until(&mut stalled, &mut out, 1000, &|| {
+            std::time::Instant::now() >= asked
+        })
+        .unwrap_err();
+        assert_eq!(e, DOWNLOAD_STOPPED);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // Already stopped: nothing starts.
+        let mut never = std::process::Command::new(path_of("sauron-no-such-tool"));
+        let e = download_capped_until(&mut never, &mut out, 1000, &|| true).unwrap_err();
+        assert_eq!(e, DOWNLOAD_STOPPED);
         std::fs::remove_file(path).unwrap();
     }
 

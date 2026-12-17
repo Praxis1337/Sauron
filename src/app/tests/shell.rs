@@ -504,3 +504,102 @@ fn esc_closes_popups_whose_done_is_their_only_close() {
     }
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn a_hidden_window_draws_nothing_and_reads_the_vault_less_often() {
+    let (mut app, home) = home_app("hidden-window");
+    assert!(!app.hidden);
+    assert_eq!(app.vault_read_ticks(), 2);
+    let _ = app.update(Msg::Background);
+    // The page stays until the window is gone, so it closes on it.
+    assert!(!app.hidden && !app.focused);
+    let _ = app.update(Msg::WindowHidden);
+    assert!(app.hidden);
+    assert_eq!(app.vault_read_ticks(), 10);
+    let _ = app.view();
+    // Shown again by any path: the page is back and the vault read at once.
+    app.vault_reading = false;
+    let _ = app.update(Msg::ShowWindow);
+    assert!(!app.hidden);
+    assert!(app.vault_reading, "read again on show");
+    assert_eq!(app.vault_read_ticks(), 2);
+    let _ = app.update(Msg::Background);
+    let _ = app.update(Msg::WindowHidden);
+    let _ = app.update(Msg::ShowSettings);
+    assert!(!app.hidden && app.tab == Tab::Settings);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// The page goes empty only once the last hide asked has reached the
+/// window, and never after a show.
+#[test]
+fn a_hide_empties_the_page_only_once_the_window_is_gone() {
+    let (mut app, home) = home_app("hide-order");
+    // Hidden, then shown before the hide came back: stays drawn.
+    let _ = app.update(Msg::Background);
+    let _ = app.update(Msg::ShowWindow);
+    let _ = app.update(Msg::WindowHidden);
+    assert!(!app.hidden, "shown since");
+    // Hide, show, hide: the first hide's answer comes while the second
+    // window is still on screen.
+    let _ = app.update(Msg::Background);
+    let _ = app.update(Msg::ShowWindow);
+    let _ = app.update(Msg::Background);
+    let _ = app.update(Msg::WindowHidden);
+    assert!(!app.hidden, "the later hide is still on its way");
+    let _ = app.update(Msg::WindowHidden);
+    assert!(app.hidden);
+    // A stray answer after a show changes nothing.
+    let _ = app.update(Msg::ShowWindow);
+    let _ = app.update(Msg::WindowHidden);
+    assert!(!app.hidden && app.hides_pending == 0);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_popup_opened_while_hidden_gets_its_blurred_page_on_show() {
+    let (mut app, home) = home_app("hidden-popup");
+    let _ = app.update(Msg::Background);
+    let _ = app.update(Msg::WindowHidden);
+    // An empty window has no picture to take.
+    let _ = app.update(Msg::ShowDiscord);
+    assert!(app.modal.is_some());
+    assert!(app.backdrop.since.is_none() && app.backdrop.seen.is_none());
+    let opened = app.opened;
+    std::thread::sleep(Duration::from_millis(5));
+    let _ = app.update(Msg::ShowWindow);
+    assert!(app.opened > opened, "it fades in as the window shows");
+    assert_eq!(app.backdrop.seen, Some(app.opened));
+    assert!(app.backdrop.since.is_some());
+    // Hiding and showing again with the picture taken changes nothing.
+    let opened = app.opened;
+    let _ = app.update(Msg::Background);
+    let _ = app.update(Msg::WindowHidden);
+    let _ = app.update(Msg::ShowWindow);
+    assert_eq!(app.opened, opened);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// The vault's background reading reuses one thread instead of starting
+/// a new one every few seconds.
+#[test]
+fn background_vault_reads_come_back_from_one_thread() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let worker = super::helpers::Worker::new();
+    let ids: Vec<_> = (0..3)
+        .map(|_| {
+            runtime
+                .block_on(worker.run(|| std::thread::current().id()))
+                .unwrap()
+        })
+        .collect();
+    assert!(ids.iter().all(|id| *id == ids[0]));
+    assert_ne!(ids[0], std::thread::current().id());
+    // A job that panics loses only its own answer.
+    assert!(runtime
+        .block_on(worker.run(|| -> u8 { panic!("test panic") }))
+        .is_err());
+    assert_eq!(runtime.block_on(worker.run(|| 7)).unwrap(), 7);
+}

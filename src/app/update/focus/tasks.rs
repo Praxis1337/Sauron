@@ -126,7 +126,8 @@ impl App {
                     self.open(crate::app::Modal::FocusTask(d.id));
                     return cmd;
                 }
-                if let Some(s) = d.section {
+                // Paused, the card goes back where it was.
+                if let Some(s) = d.section.filter(|_| !self.tasks_paused()) {
                     self.focus_drop(d.id, s, d.over);
                 }
             }
@@ -454,7 +455,9 @@ impl App {
             }
             FocusMsg::SaveTaskPopup => {
                 self.flush_pending_subtask();
-                let saved = if self.focus.tasks_dirty.is_some() {
+                // Paused, this stays open and says so rather than close as
+                // if saved.
+                let saved = if self.focus.tasks_dirty.is_some() || self.tasks_paused() {
                     self.focus_save_tasks()
                 } else {
                     Ok(())

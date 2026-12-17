@@ -1,9 +1,13 @@
 //! Background session & lock watcher thread with `inotify` on `/run/42-lock`,
-//! 20s `fsync` heartbeats while unlocked, and `SIGTERM`/`SIGHUP`/graceful-quit hooks.
+//! 20s `fsync` heartbeats while unlocked, and `SIGTERM`/`SIGHUP`/graceful-quit hooks
+//! (the signals themselves are caught in [`crate::shutdown`]).
 
 use super::{
     calc::compute_snapshot,
-    seat::{current_unix_secs, poll_local_session, SEAT42_DIR, SEAT42_FILE, WTMP_PATH},
+    logind::{Asks, Prober},
+    seat::{
+        current_unix_secs, poll_local_session, LocalSession, SEAT42_DIR, SEAT42_FILE, WTMP_PATH,
+    },
     store::{month_key, Store},
     LogoutKind, SessionRecord, Snapshot, Source, HEARTBEAT_SECS,
 };
@@ -12,30 +16,16 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex, MutexGuard,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-static TERM_RECEIVED: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn on_term_signal(_sig: libc::c_int) {
-    TERM_RECEIVED.store(true, Ordering::SeqCst);
-}
-
-fn install_signal_hooks() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| unsafe {
-        // SA_RESETHAND is omitted so the flag stays set while our watcher thread
-        // flushes `logout_at` to `$HOME` before systemd finishes stopping the unit.
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = on_term_signal as *const () as usize;
-        libc::sigemptyset(&mut sa.sa_mask);
-        sa.sa_flags = libc::SA_RESTART;
-        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
-        libc::sigaction(libc::SIGHUP, &sa, std::ptr::null_mut());
-    });
-}
+/// How long the logout flush waits for a watcher still starting (asking
+/// logind and GNOME which session this is) to record and close the
+/// session: a first probe of about two seconds at most, and on a slow bus
+/// a second of about four.
+const STARTUP_WAIT: Duration = Duration::from_secs(10);
 
 /// Shared handle allowing the GUI (`Msg::Quit`) to flush an immediate graceful
 /// logout checkpoint before closing the window.
@@ -43,6 +33,52 @@ fn install_signal_hooks() {
 pub struct ShutdownHandle {
     inner: Arc<Mutex<Option<(StoreHandle, SessionRecord)>>>,
     stopped: Arc<AtomicBool>,
+    /// The session ended (as opposed to a quit): a watcher still starting
+    /// then records the session and closes it itself.
+    logged_out: Arc<AtomicBool>,
+    started: Arc<Started>,
+}
+
+/// Whether the watcher thread is past its start: its session is in the
+/// slot, closed, or (after a quit) never written.
+#[derive(Default)]
+pub(super) struct Started {
+    done: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Started {
+    fn finish(&self) {
+        *self.done.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.changed.notify_all();
+    }
+
+    /// Wait until the start is over, `limit` at most: true when it is.
+    pub(super) fn wait(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        while !*done {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            done = match self.changed.wait_timeout(done, left) {
+                Ok((d, _)) => d,
+                Err(e) => e.into_inner().0,
+            };
+        }
+        true
+    }
+}
+
+/// Marks the start over when dropped, on every way out of it: a store that
+/// can't open, a thread that can't start, a return, a panic.
+pub(super) struct StartOver(pub(super) Arc<Started>);
+
+impl Drop for StartOver {
+    fn drop(&mut self) {
+        self.0.finish();
+    }
 }
 
 #[derive(Clone)]
@@ -53,15 +89,22 @@ struct StoreHandle {
 impl ShutdownHandle {
     #[doc(hidden)]
     pub fn noop_for_tests() -> Self {
+        let started = Started::default();
+        started.finish();
         Self {
             inner: Arc::new(Mutex::new(None)),
             stopped: Arc::new(AtomicBool::new(true)),
+            logged_out: Arc::new(AtomicBool::new(false)),
+            started: Arc::new(started),
         }
     }
 
     /// Flush an up-to-date open checkpoint to `$HOME` when the user quits the
     /// Sauron app (`Msg::Quit`) without logging out of their desktop session.
     /// Restarting Sauron in the same session resumes cleanly without a fake `LOGOUT`.
+    /// Turn off and an update's restart run it just before the window
+    /// closes; they tell the shutdown code they're quitting themselves
+    /// (`shutdown::quitting`), as this handle may not exist yet.
     pub fn flush_checkpoint(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -78,6 +121,8 @@ impl ShutdownHandle {
     /// Flush a graceful `LOGOUT` checkpoint to `$HOME` immediately (idempotent),
     /// called when systemd/OS tears down the desktop session (`SIGTERM`/`SIGHUP`).
     pub fn flush_graceful_logout(&self) {
+        // Before the stop flag: a watcher that sees the stop knows why.
+        self.logged_out.store(true, Ordering::SeqCst);
         self.stopped.store(true, Ordering::SeqCst);
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((sh, mut rec)) = guard.take() {
@@ -110,14 +155,32 @@ pub fn watch(
     own_user: String,
     send: impl Fn(Snapshot, ShutdownHandle) + Send + 'static,
 ) -> Result<Watcher, String> {
-    install_signal_hooks();
     let data_dir = paths.data_dir.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = Arc::clone(&stop);
+    let shared_slot: Arc<Mutex<Option<(StoreHandle, SessionRecord)>>> = Arc::new(Mutex::new(None));
+    let logged_out = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(Started::default());
+    let shutdown_handle = ShutdownHandle {
+        inner: Arc::clone(&shared_slot),
+        stopped: Arc::clone(&stop),
+        logged_out: Arc::clone(&logged_out),
+        started: Arc::clone(&started),
+    };
+    // Dropped (the start marked over) if the store or the thread fails.
+    let start_over = StartOver(started);
+    // Held by the thread only while it writes the session (never while it
+    // asks logind or GNOME, which can stall at logout), so the logout flush
+    // never lands in the middle of a write and never waits on a slow probe.
+    let busy = Arc::new(Mutex::new(()));
+    // Registered before the store opens: the encrypted folders are flushed
+    // at logout even when Log time can't keep its records. (`main` catches
+    // the stop signals that run it.)
+    flush_on_stop_signal(shutdown_handle.clone(), Arc::clone(&busy), paths);
+
     let store = Store::open(&data_dir).map_err(|e| format!("logtime storage: {e}"))?;
     let own_uid = unsafe { libc::getuid() };
     let start_epoch = current_unix_secs();
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_thread = Arc::clone(&stop);
 
     let inotify_fd = open_seat42_inotify();
     // SAFETY: the fd was just opened by us and nothing else holds it; the
@@ -126,73 +189,37 @@ pub fn watch(
         <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(inotify_fd)
     });
 
-    let shared_slot: Arc<Mutex<Option<(StoreHandle, SessionRecord)>>> = Arc::new(Mutex::new(None));
-    let shutdown_handle = ShutdownHandle {
-        inner: Arc::clone(&shared_slot),
-        stopped: Arc::clone(&stop),
-    };
-
     std::thread::Builder::new()
         .name("sauron-logtime".into())
         .spawn(move || {
             let _inotify_owner = inotify_owner;
-            let probe = poll_local_session(own_uid, &own_user, start_epoch);
-
-            // 1. Reconcile any unclosed sessions from previous runs or other posts.
-            let closed = store.reconcile_for_login(
-                &probe.host,
-                &probe.session,
-                probe.login_known.then_some(probe.login_at),
+            // Kept for the thread's life: its D-Bus connections and the
+            // session it follows carry over from one poll to the next.
+            let mut prober = Prober::default();
+            let mut probe = poll_local_session(&mut prober, own_uid, &own_user, start_epoch);
+            // logind too slow to say which session this is (a busy login):
+            // ask once more rather than record a made-up session. Not once
+            // the session is ending, as the logout flush waits on this start.
+            if prober.logind_late() && !stop_thread.load(Ordering::SeqCst) {
+                probe = poll_local_session(&mut prober, own_uid, &own_user, start_epoch);
+            }
+            let starting = lock_busy(&busy);
+            // Told to stop while asking? (`open_session` says what then.)
+            let told = Stop {
+                stopped: stop_thread.load(Ordering::SeqCst),
+                logged_out: logged_out.load(Ordering::SeqCst),
+            };
+            let opened = open_session(
+                &store,
+                &probe,
                 &own_user,
                 start_epoch,
+                told,
                 Path::new(WTMP_PATH),
             );
-
-            // 2. Resume if Sauron restarted inside the same session (whether still
-            //    open or prematurely closed by a manual SIGTERM), otherwise create new.
-            let mut current = if let Some(mut resumed) = store
-                .load_resumable(&probe.host, &probe.session)
-                .filter(|rec| !closed.iter().any(|old| old.id == rec.id))
-                .or_else(|| {
-                    store.reopen_if_same_session(&probe.host, &probe.session, probe.login_at)
-                }) {
-                resumed.last_seen_at = start_epoch.max(resumed.last_seen_at);
-                sync_locks(
-                    &store,
-                    &mut resumed,
-                    probe.source,
-                    probe.locked,
-                    &probe.intervals,
-                    start_epoch,
-                );
-                let _ = store.save_open(&resumed);
-                resumed
-            } else {
-                let mut rec = SessionRecord {
-                    id: format!("{}-{}-{}", probe.host, probe.session, probe.login_at),
-                    host: probe.host.clone(),
-                    session: probe.session.clone(),
-                    tty: probe.tty.clone(),
-                    source: probe.source,
-                    login_at: probe.login_at,
-                    last_seen_at: start_epoch.max(probe.login_at),
-                    logout_at: None,
-                    logout_kind: None,
-                    locks: Vec::new(),
-                };
-                let _ = store.log_login(&rec);
-                sync_locks(
-                    &store,
-                    &mut rec,
-                    probe.source,
-                    probe.locked,
-                    &probe.intervals,
-                    start_epoch,
-                );
-                let _ = store.save_open(&rec);
-                rec
+            let Some(mut current) = opened else {
+                return;
             };
-
             let mut archived = store.load_recent_archived(start_epoch);
             let mut last_heartbeat = start_epoch;
             let mut last_emitted_minute = start_epoch / 60;
@@ -209,6 +236,8 @@ pub fn watch(
                 ));
             };
             update_slot(&current);
+            drop(starting);
+            drop(start_over);
 
             // Initial snapshot right away so the UI renders real numbers on frame 1.
             let month = month_key(start_epoch);
@@ -221,26 +250,23 @@ pub fn watch(
             );
             send(snap, shutdown_handle.clone());
 
+            // A stop signal's flush (see `flush_on_stop_signal`) sets the
+            // stop flag, which ends this loop.
             while !stop_thread.load(Ordering::SeqCst) {
-                if TERM_RECEIVED.load(Ordering::SeqCst) {
-                    shutdown_handle.flush_graceful_logout();
-                    crate::vault::flush_on_logout(&paths);
-                    std::process::exit(0);
-                }
-
                 wait_inotify_or_timeout(inotify_fd, Duration::from_secs(2));
-
                 if stop_thread.load(Ordering::SeqCst) {
                     break;
                 }
-                if TERM_RECEIVED.load(Ordering::SeqCst) {
-                    shutdown_handle.flush_graceful_logout();
-                    crate::vault::flush_on_logout(&paths);
-                    std::process::exit(0);
-                }
 
+                let next_probe =
+                    poll_local_session(&mut prober, own_uid, &own_user, current.login_at);
+                // The probe may have taken long: a logout's flush that came
+                // meanwhile closed the session, which must stay closed.
+                let busy_now = lock_busy(&busy);
+                if stop_thread.load(Ordering::SeqCst) {
+                    break;
+                }
                 let now = current_unix_secs();
-                let next_probe = poll_local_session(own_uid, &own_user, current.login_at);
                 let locks_changed = sync_locks(
                     &store,
                     &mut current,
@@ -261,6 +287,7 @@ pub fn watch(
                         last_heartbeat = now;
                     }
                 }
+                drop(busy_now);
 
                 let now_minute = now / 60;
                 if locks_changed
@@ -289,6 +316,119 @@ pub fn watch(
         .map_err(|e| e.to_string())?;
 
     Ok(Watcher { stop })
+}
+
+fn lock_busy(busy: &Mutex<()>) -> MutexGuard<'_, ()> {
+    busy.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the watcher had been told when its first probe was done.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Stop {
+    /// Told to stop: a quit, the watcher dropped, or the session ending.
+    pub stopped: bool,
+    /// The session ended (a stop signal, the display going away).
+    pub logged_out: bool,
+}
+
+/// The watcher's start, once it knows which session this is: close what
+/// earlier runs left open, then resume this session or record a new one.
+/// None when there's nothing more to watch: stopped by a quit (nothing is
+/// written, so a restart in this session resumes cleanly), or by the
+/// session ending (still recorded, then closed as a graceful logout, as
+/// the logout flush would have done had the session been known by then).
+pub(super) fn open_session(
+    store: &Store,
+    probe: &LocalSession,
+    own_user: &str,
+    start_epoch: i64,
+    stop: Stop,
+    wtmp: &Path,
+) -> Option<SessionRecord> {
+    if stop.stopped && !stop.logged_out {
+        return None;
+    }
+    // 1. Reconcile any unclosed sessions from previous runs or other posts.
+    let closed = store.reconcile_for_login(
+        &probe.host,
+        &probe.session,
+        probe.login_known.then_some(probe.login_at),
+        own_user,
+        start_epoch,
+        wtmp,
+    );
+
+    // 2. Resume if Sauron restarted inside the same session (whether still
+    //    open or prematurely closed by a manual SIGTERM), otherwise create new.
+    let mut current = if let Some(mut resumed) = store
+        .load_resumable(&probe.host, &probe.session)
+        .filter(|rec| !closed.iter().any(|old| old.id == rec.id))
+        .or_else(|| store.reopen_if_same_session(&probe.host, &probe.session, probe.login_at))
+    {
+        resumed.last_seen_at = start_epoch.max(resumed.last_seen_at);
+        sync_locks(
+            store,
+            &mut resumed,
+            probe.source,
+            probe.locked,
+            &probe.intervals,
+            start_epoch,
+        );
+        let _ = store.save_open(&resumed);
+        resumed
+    } else {
+        let mut rec = SessionRecord {
+            id: format!("{}-{}-{}", probe.host, probe.session, probe.login_at),
+            host: probe.host.clone(),
+            session: probe.session.clone(),
+            tty: probe.tty.clone(),
+            source: probe.source,
+            login_at: probe.login_at,
+            last_seen_at: start_epoch.max(probe.login_at),
+            logout_at: None,
+            logout_kind: None,
+            locks: Vec::new(),
+        };
+        let _ = store.log_login(&rec);
+        sync_locks(
+            store,
+            &mut rec,
+            probe.source,
+            probe.locked,
+            &probe.intervals,
+            start_epoch,
+        );
+        let _ = store.save_open(&rec);
+        rec
+    };
+    if stop.logged_out {
+        let now = current_unix_secs().max(current.last_seen_at);
+        let _ = store.close_and_archive(&mut current, now, LogoutKind::Graceful);
+        return None;
+    }
+    Some(current)
+}
+
+/// When the session ends (`SIGTERM`/`SIGHUP`, `pkill`, the display going
+/// away): close the session as a graceful logout and flush the encrypted
+/// folders, before `$HOME` goes. The shutdown code runs this alongside the
+/// hooks for any exit (GNOME's banners), so neither waits on the other.
+fn flush_on_stop_signal(
+    handle: ShutdownHandle,
+    busy: Arc<Mutex<()>>,
+    paths: crate::config::AppPaths,
+) {
+    crate::shutdown::on_stop_signal("logtime", move || {
+        {
+            let _busy = lock_busy(&busy);
+            handle.flush_graceful_logout();
+        }
+        crate::vault::flush_on_logout(&paths);
+        // A watcher still asking which session this is records and closes
+        // it itself once it knows: give it the time, the folders already
+        // safe.
+        handle.started.wait(STARTUP_WAIT);
+    });
 }
 
 /// Synchronize `rec.locks` with the latest probe (`42-lock` exact intervals or

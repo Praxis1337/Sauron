@@ -50,10 +50,16 @@ impl App {
 
     /// Whether the island is on screen to stand in for a tool's own window
     /// (`on`: the tool's switch in Settings › Island).
+    /// It counts only while its loop still runs: one that stopped drawing
+    /// can't show anything.
     pub(in crate::app) fn island_shows(&self, on: bool) -> bool {
         on && self.c.desktop_clock.enabled
-            && self.desktop_clock.link.is_some()
             && self.desktop_clock.shown
+            && self
+                .desktop_clock
+                .link
+                .as_ref()
+                .is_some_and(|l| l.beat.fresh(Instant::now()))
     }
 
     /// Take an alert into the island, if it can show it: it asks there
@@ -222,12 +228,23 @@ impl App {
     /// Sauron's own windows while it can't be seen, or its tool's switch
     /// is off.
     pub(in crate::app) fn settle_island(&mut self) -> Task<Msg> {
+        // The note before an eye break: its own window, unless the screen
+        // is locked (the break then waits anyway).
+        let note = if self.desktop_clock.note.is_some()
+            && !self.island_shows(self.c.desktop_clock.tools.breaks)
+            && !self.logtime.snap.currently_locked
+        {
+            self.desktop_clock.note = None;
+            self.launch_eye_warning()
+        } else {
+            Task::none()
+        };
         if self.island_shows(self.c.desktop_clock.tools.alerts) {
-            return Task::none();
+            return note;
         }
         match self.desktop_clock.alert.take() {
-            Some((_, m)) => self.raise(m),
-            None => Task::none(),
+            Some((_, m)) => Task::batch([note, self.raise(m)]),
+            None => note,
         }
     }
 

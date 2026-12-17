@@ -202,7 +202,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let profile =
                 sauron::face::Profile::decode(&bytes).ok_or("Invalid test-profile.npy")?;
             let models = sauron::face::models::load(&dir.join("models"), profile.engine)?;
-            sauron::face::session::verify(&models, &profile)?;
+            let reference = sauron::face::Reference::enrolled(profile);
+            sauron::face::session::verify(&models, &reference).map_err(|e| e.message)?;
             println!("matched");
         }
         ["keyring", "store", vault] => {

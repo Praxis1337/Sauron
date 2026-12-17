@@ -185,16 +185,19 @@ impl App {
                 .height(Length::Fill)
                 .into();
         }
-        if e <= 0. {
-            // Waiting on the page's picture: nothing over it yet.
-            return mouse_area(scrim).on_press(Msg::PaletteClose).into();
-        }
+        // Waiting on the page's picture, the panel gets no height, so the
+        // picture doesn't catch it. It is still built, in the same place:
+        // Ctrl+P focuses its field at once, and that focus has to find the
+        // field now and keep it when the panel shows. (A fixed 0 height
+        // would make the stack leave it out.)
+        let max_height = if e <= 0. { 0. } else { f32::INFINITY };
         Stack::new()
             // A click anywhere else closes it.
             .push(mouse_area(scrim).on_press(Msg::PaletteClose))
             .push(
                 container(iced::widget::opaque(panel))
                     .width(Length::Fill)
+                    .max_height(max_height)
                     .align_x(alignment::Horizontal::Center)
                     .padding(top),
             )

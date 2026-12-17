@@ -384,6 +384,14 @@ pub struct Frame {
     pub test: Option<Instant>,
 }
 impl Frame {
+    /// What the island has before the app's first frame: notifications
+    /// off, so the bus isn't listened to until the app says they show.
+    pub fn first() -> Self {
+        let mut frame = Self::default();
+        frame.prefs.notifications = false;
+        frame
+    }
+
     pub fn attendo_goal_secs(&self) -> Option<u64> {
         self.attendo
             .report

@@ -1,7 +1,7 @@
 //! Settings: the protection switches and presets, port and ignore rules,
 //! theme and accent, and pinning Sauron to the dock.
 
-use super::super::{off_runtime_result, system_theme, types::section, App, Msg, Switch};
+use super::super::{off_runtime_result, types::section, App, Msg, Switch};
 use iced::Task;
 use sauron::{
     cli::Tab,
@@ -216,10 +216,8 @@ impl App {
                     .position(|x| *x == self.c.theme)
                     .unwrap_or(0);
                 self.segment_moved = Some(("theme", before, Instant::now()));
+                // System: GNOME's look, kept current in the background.
                 self.c.theme = mode;
-                if mode == ThemeMode::System {
-                    self.system_theme = system_theme();
-                }
                 self.save();
             }
             Msg::PinFavoriteAndStartup => {

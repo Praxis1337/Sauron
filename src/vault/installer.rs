@@ -2,9 +2,10 @@
 use super::*;
 
 /// Minimum gocryptfs version Sauron recommends (`-passfile /dev/stdin`,
-/// `-fsname`, `-passwd`, and modern crypto defaults). Older copies are offered
-/// the pinned release.
-pub const MIN_VERSION: (u32, u32, u32) = (1, 8, 0);
+/// `-fsname`, `-passwd`, `-kernel_cache` and modern crypto defaults).
+/// Older copies are replaced by the pinned release for anyone who uses the
+/// vault, and still work meanwhile, without the options they lack.
+pub const MIN_VERSION: (u32, u32, u32) = (2, 0, 0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GocryptfsVersion {
@@ -271,6 +272,32 @@ fn probe_version(program: &Path) -> Result<GocryptfsVersion> {
         .ok_or_else(|| "its version output wasn't recognised".to_string())
 }
 
+/// Whether `program` takes `-kernel_cache`, which gocryptfs 2.0 added: 1.8
+/// (Ubuntu 22.04's) stops with a usage error on it. An unknown version is
+/// treated as an old one, so unlocking never depends on the option.
+pub(in crate::vault) fn supports_kernel_cache(program: &Path) -> bool {
+    version_of(program).is_some_and(|v| v.major >= 2)
+}
+
+/// The version of `program`, asked once per executable: a new copy (another
+/// file, or the same one rewritten) is asked again.
+fn version_of(program: &Path) -> Option<GocryptfsVersion> {
+    type Key = (u64, u64, i64, i64);
+    static SEEN: std::sync::Mutex<Option<(Key, GocryptfsVersion)>> = std::sync::Mutex::new(None);
+    let m = fs::metadata(program).ok()?;
+    let key = (m.dev(), m.ino(), m.mtime(), m.mtime_nsec());
+    if let Some((seen, version)) = *SEEN.lock().ok()? {
+        if seen == key {
+            return Some(version);
+        }
+    }
+    let version = probe_version(program).ok()?;
+    if let Ok(mut seen) = SEEN.lock() {
+        *seen = Some((key, version));
+    }
+    Some(version)
+}
+
 /// The pinned release, when it is newer than `installed` and can be installed.
 fn offered(installed: Option<GocryptfsVersion>) -> Option<GocryptfsVersion> {
     (can_install() && installed.is_none_or(|v| v < PINNED)).then_some(PINNED)
@@ -387,9 +414,14 @@ mod tests {
             minor: 7,
             patch: 9,
         };
-        let min = GocryptfsVersion {
+        let ubuntu_22_04 = GocryptfsVersion {
             major: 1,
             minor: 8,
+            patch: 0,
+        };
+        let min = GocryptfsVersion {
+            major: 2,
+            minor: 0,
             patch: 0,
         };
         let newer = GocryptfsVersion {
@@ -398,6 +430,7 @@ mod tests {
             patch: 0,
         };
         assert!(!old.is_supported());
+        assert!(!ubuntu_22_04.is_supported());
         assert!(min.is_supported());
         assert!(newer.is_supported());
     }
@@ -495,6 +528,45 @@ mod tests {
             check_gocryptfs(&p),
             GocryptfsStatus::Refused { ref reason, .. } if reason.contains("Unsafe")
         ));
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn kernel_cache_is_used_only_by_gocryptfs_2() {
+        let home = std::env::temp_dir().join(format!(
+            "bc-gocryptfs-kcache-{}-{}",
+            std::process::id(),
+            unique()
+        ));
+        fs::create_dir_all(&home).unwrap();
+        // Each copy is a new file, as an install's rename makes it.
+        let copy = |name: &str, version: &str| {
+            let exe = home.join(name);
+            fs::write(&exe, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+            let dest = home.join("gocryptfs");
+            fs::rename(&exe, &dest).unwrap();
+            dest
+        };
+        let exe = copy(
+            "a",
+            "gocryptfs 1.8.0; go-fuse 2.0.3; 2024-11-18 go1.18.1 linux/amd64",
+        );
+        assert!(!supports_kernel_cache(&exe), "1.8.0 rejects -kernel_cache");
+        let exe = copy(
+            "b",
+            "gocryptfs v2.7.0 without_openssl; go-fuse v2.12.1; 2026-11-11",
+        );
+        assert!(
+            supports_kernel_cache(&exe),
+            "a newly installed copy is asked again"
+        );
+        let exe = copy("c", "not gocryptfs");
+        assert!(
+            !supports_kernel_cache(&exe),
+            "an unknown version gets no new options"
+        );
+        assert!(!supports_kernel_cache(&home.join("missing")));
         fs::remove_dir_all(&home).unwrap();
     }
 }

@@ -4,8 +4,71 @@
 use super::{off_runtime_result, App, Modal, Msg};
 use iced::Task;
 use sauron::{config::ThemeMode, net_watch::Watch, vault};
-use std::time::Instant;
+use std::{
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::{mpsc, Mutex},
+    time::Instant,
+};
 use zeroize::Zeroize;
+
+/// One job for a [`Worker`].
+type Job = Box<dyn FnOnce() + Send>;
+
+/// One long-lived thread for a small job that comes back every few seconds
+/// (reading the vault's state, looking for a protected browser). Like
+/// `off_runtime`, the work stays off Tokio's blocking pool, so quitting
+/// never waits for it; unlike it, no new thread is started each time. Its
+/// jobs run one after another, so it suits jobs that don't overlap anyway.
+pub(super) struct Worker {
+    jobs: Mutex<Option<mpsc::Sender<Job>>>,
+}
+
+impl Worker {
+    /// A worker whose thread starts with its first job.
+    pub(super) const fn new() -> Self {
+        Self {
+            jobs: Mutex::new(None),
+        }
+    }
+
+    /// Run `f` on the worker's thread.
+    pub(super) async fn run<T: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.send(Box::new(move || {
+            let _ = tx.send(f());
+        }))?;
+        rx.await.map_err(|e| e.to_string())
+    }
+
+    fn send(&self, job: Job) -> Result<(), String> {
+        let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        let job = match jobs.as_ref() {
+            Some(sender) => match sender.send(job) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::SendError(job)) => job,
+            },
+            None => job,
+        };
+        // The first job, or the thread is gone: start it.
+        let (sender, receiver) = mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name(sauron::THREAD_NAME.into())
+            .spawn(move || {
+                // A job that panics loses its answer (its caller hears an
+                // error), not the thread.
+                for job in receiver {
+                    let _ = catch_unwind(AssertUnwindSafe(job));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        sender.send(job).map_err(|e| e.to_string())?;
+        *jobs = Some(sender);
+        Ok(())
+    }
+}
 
 impl App {
     /// Reduce motion: the person's choice, or GNOME's when they made none.
@@ -88,6 +151,17 @@ impl App {
                 self.open(warning);
             }
         }
+        // A browser's question asked while another popup was open, if its
+        // lock still names another computer.
+        if self.modal.is_none() {
+            if let Some(ask) = self
+                .pending_lock_ask
+                .take()
+                .and_then(|ask| self.still_locked_elsewhere(ask))
+            {
+                self.open(ask);
+            }
+        }
         if self.modal.is_none()
             && std::mem::take(&mut self.update_prompt)
             && self.update_release.is_some()
@@ -109,12 +183,14 @@ impl App {
                 || self.c.device_alerts
                 || self.c.screenshot_alerts)
     }
-    /// Everything that waits to be written, written now: settings, Focus
-    /// tasks and notes, and the Log time checkpoint. Run before Sauron exits.
+    /// Everything that waits to be written, written now: settings, the
+    /// ignored connections' count, Focus tasks and notes, and the Log time
+    /// checkpoint. Run before Sauron exits.
     pub(super) fn flush_before_exit(&mut self) {
         if self.ui_dirty_at.take().is_some() {
             self.save();
         }
+        self.write_ignored();
         self.focus_flush_now();
         sauron::vault::flush_open_mounts(&self.p);
         if let Some(h) = &self.logtime.shutdown {

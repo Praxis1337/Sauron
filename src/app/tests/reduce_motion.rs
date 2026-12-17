@@ -130,3 +130,35 @@ fn reduce_motion_home_widgets_land_in_place_and_saved_still_shows() {
     assert!(!app.home_animating());
     std::fs::remove_dir_all(home).unwrap();
 }
+
+/// GNOME's animation setting reaches Reduce motion while the window is
+/// hidden (the island follows `calm`), and focusing the window doesn't
+/// read it again over what the background watch said.
+#[test]
+fn gnome_s_animation_setting_is_followed_while_the_window_is_hidden() {
+    use crate::app::system::DesktopLook;
+    use sauron::config::ThemeMode;
+    let (mut app, home) = home_app("calm-follows-gnome");
+    app.welcome = None;
+    assert_eq!(app.c.reduce_motion, None);
+    let _ = app.update(Msg::Background);
+    assert!(!app.focused);
+    assert!(!app.calm());
+    let look = |calm| {
+        Msg::DesktopLook(DesktopLook {
+            theme: ThemeMode::Dark,
+            calm,
+        })
+    };
+    let _ = app.update(look(true));
+    assert!(app.calm(), "followed while hidden");
+    assert!(crate::app::view::calm(), "motion helpers too");
+    let _ = app.update(Msg::WindowFocus(true));
+    assert!(app.calm(), "focus keeps what the watch said");
+    let _ = app.update(look(false));
+    assert!(!app.calm());
+    // The person's own choice wins over GNOME's.
+    app.c.reduce_motion = Some(true);
+    assert!(app.calm());
+    std::fs::remove_dir_all(home).unwrap();
+}

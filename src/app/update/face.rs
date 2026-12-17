@@ -85,6 +85,15 @@ impl App {
                     return self.secure_profile();
                 }
             }
+            Msg::CancelFaceDownload => {
+                if matches!(self.modal, Some(Modal::FaceSetup(Setup::Download))) {
+                    // The download stops within a moment; `busy` stays until
+                    // it has, so another can't start over the same file.
+                    vault::face::cancel_download();
+                    self.error.clear();
+                    self.next();
+                }
+            }
             Msg::ModelsReady(result) => {
                 self.busy = false;
                 if !matches!(self.modal, Some(Modal::FaceSetup(Setup::Download))) {

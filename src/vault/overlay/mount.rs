@@ -46,7 +46,8 @@ pub(in crate::vault) fn crypt(
     tag: &str,
     pass: &str,
 ) -> Result<()> {
-    let mut cmd = crate::tools::hardened(gocryptfs_path(p)?);
+    let program = gocryptfs_path(p)?;
+    let mut cmd = crate::tools::hardened(&program);
     cmd.args(["-q", "-passfile", "/dev/stdin"]);
     if let Some(view) = target {
         if fs::read_dir(view).map_err(err)?.next().is_some() {
@@ -54,8 +55,11 @@ pub(in crate::vault) fn crypt(
         }
         // The folder you use keeps what it read in memory (twice as fast
         // to open and read again); Sauron's own views for copying don't, as
-        // one may sit beside the folder on the same files.
-        if !view.starts_with(&p.vault_dir) {
+        // one may sit beside the folder on the same files. gocryptfs 1.8
+        // doesn't know the option, so it opens without it.
+        if !view.starts_with(&p.vault_dir)
+            && crate::vault::installer::supports_kernel_cache(&program)
+        {
             cmd.arg("-kernel_cache");
         }
         cmd.args(["-fsname", tag]).arg(cipher).arg(view);
@@ -118,6 +122,8 @@ pub(in crate::vault) fn gocryptfs_error(code: Option<i32>) -> String {
             "FUSE isn't available, so the folder can't be opened. Is fuse installed?".into()
         }
         Some(15) => "Unlocking was interrupted.".into(),
+        // A usage error: an option this copy of gocryptfs doesn't have.
+        Some(1) => "This gocryptfs is too old for Sauron. Update it in Settings → Encrypted directories, then try again.".into(),
         Some(code) => format!("gocryptfs couldn't open the folder (error {code})."),
         None => "gocryptfs stopped unexpectedly.".into(),
     }

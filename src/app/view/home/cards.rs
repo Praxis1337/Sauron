@@ -153,7 +153,7 @@ impl App {
             return self.logtime_tall(k, h, look);
         }
         let snap = &self.logtime.snap;
-        let hours = self.log_hours();
+        let hours = self.log_time_hours();
         let week = hours.week;
         let today = sauron::logtime::format_hm(hours.days[0], true);
         let week_total = sauron::logtime::format_hm(week.total_secs, true);

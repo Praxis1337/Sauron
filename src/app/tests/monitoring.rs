@@ -348,8 +348,7 @@ fn ignored_connections_log_silently_without_popups_notifications_or_badges() {
         previous: [false, false],
         peers: Vec::new(),
         closed: Vec::new(),
-        ignored: vec![(ignored_peer.clone(), "School SSH".into())],
-        ignored_closed: vec![(ignored_peer, "School SSH".into())],
+        ignored: vec![(ignored_peer, "School SSH".into())],
         vnc_events: Vec::new(),
     });
 
@@ -360,12 +359,26 @@ fn ignored_connections_log_silently_without_popups_notifications_or_badges() {
     assert!(app.modal.is_none());
     assert!(app.pending.is_empty());
 
-    // Both open and close were written to audit.log with full protocol/direction/state info.
+    // Counted, not written one by one: nothing in audit.log yet.
+    let audit_txt = std::fs::read_to_string(&paths.audit_log).unwrap_or_default();
+    assert!(!audit_txt.contains("ignored_connection"), "{audit_txt}");
+    // An hour on, the next tick writes one line for the hour.
+    app.ignored.backdate(super::update::SUMMARY_EVERY);
+    let _ = app.update(Msg::Tick);
     let audit_txt = std::fs::read_to_string(&paths.audit_log).unwrap();
-    assert!(audit_txt.contains("ignored_connection: [ignored: School SSH] SSH INBOUND (TCP)"));
-    assert!(audit_txt.contains("local=10.12.8.2:22 remote=10.23.1.3:41538 state=ESTAB"));
-    assert!(audit_txt
-        .contains("ignored_connection_closed: [ignored: School SSH] CLOSED SSH INBOUND (TCP)"));
+    let line = format!(
+        "{}: [ignored: School SSH] 1 connection in the last ",
+        super::update::SUMMARY_EVENT
+    );
+    assert_eq!(audit_txt.matches(&line).count(), 1, "{audit_txt}");
+    let _ = app.update(Msg::Tick);
+    let again = std::fs::read_to_string(&paths.audit_log).unwrap();
+    assert_eq!(again.matches(&line).count(), 1, "counting starts afresh");
+    // Like the lines it replaced, it stays out of bug reports.
+    let report = sauron::report::save(&paths, &[]).unwrap();
+    assert!(!std::fs::read_to_string(report)
+        .unwrap()
+        .contains("ignored_connections"));
 
     // Removing the rule updates Config cleanly.
     let _ = app.update(Msg::DropIgnoreRule("10.23.1.3".into()));
@@ -484,5 +497,37 @@ fn a_port_is_kept_as_typed_and_checked_when_saved() {
     let _ = app.update(Msg::RulePort("65535".into()));
     let _ = app.update(Msg::SaveRule);
     assert!(app.c.custom_ports.contains_key(&65535));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn ignored_connections_counted_so_far_are_written_before_exit() {
+    let (mut app, home) = home_app("ignored-exit");
+    let peer = sauron::net_watch::Peer {
+        protocol: "Tools",
+        ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 51, 1, 253)),
+        remote: 443,
+        local_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 12, 8, 2)),
+        local: 50000,
+        outbound: true,
+        state: "ESTAB",
+    };
+    let network = |n: usize| Msg::Network {
+        previous: [false, false],
+        peers: Vec::new(),
+        closed: Vec::new(),
+        ignored: vec![(peer.clone(), "42-CRC telemetry".into()); n],
+        vnc_events: Vec::new(),
+    };
+    let _ = app.update(network(2));
+    let _ = app.update(network(1));
+    app.flush_before_exit();
+    let audit_txt = std::fs::read_to_string(&app.p.audit_log).unwrap();
+    assert!(
+        audit_txt.contains(
+            "ignored_connections: [ignored: 42-CRC telemetry] 3 connections in the last 1 min"
+        ),
+        "{audit_txt}"
+    );
     std::fs::remove_dir_all(home).unwrap();
 }

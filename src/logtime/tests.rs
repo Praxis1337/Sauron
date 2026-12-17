@@ -1,9 +1,10 @@
 use super::{
     calc::{active_secs_in_window, compute_snapshot, session_totals},
     format_hm,
+    seat::{current_unix_secs, LocalSession},
     seat::{parse_seat42_json, seat42_matches_session, wtmp_latest_login},
     store::{decode_session, encode_session, Store},
-    watcher::sync_locks,
+    watcher::{open_session, sync_locks, StartOver, Started, Stop},
     DayStatus, LogoutKind, SegmentKind, SessionRecord, Source,
 };
 use chrono::{Local, NaiveDate, TimeZone};
@@ -692,4 +693,139 @@ fn today_needs_its_share_of_what_the_week_still_needs() {
     let friday = super::WeekView::from_days(4, 0, [(0, false); 7]);
     assert_eq!(friday.today_need(3600, true), Some(3600));
     assert_eq!(friday.today_need(3 * 3600, false), Some(3600));
+}
+
+#[test]
+fn the_logout_flush_is_registered_even_when_log_time_cannot_keep_records() {
+    // Log time's folder can't be made (a file stands in its way): the
+    // watcher doesn't start, but the encrypted folders must still be
+    // flushed when the session ends.
+    let home =
+        std::env::temp_dir().join(format!("sauron-logtime-unopenable-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let paths = crate::config::AppPaths::from_home(home.clone());
+    std::fs::create_dir_all(paths.data_dir.parent().unwrap()).unwrap();
+    std::fs::write(&paths.data_dir, "not a folder").unwrap();
+    crate::shutdown::forget("logtime");
+    assert!(super::watcher::watch(paths, "someone".into(), |_, _| ()).is_err());
+    let registered = crate::shutdown::registered("logtime");
+    // Never run it from a test: it would flush and unmount for real.
+    crate::shutdown::forget("logtime");
+    std::fs::remove_dir_all(&home).unwrap();
+    assert!(registered);
+}
+
+/// The session the watcher's first probe finds, an hour old.
+fn probed(now: i64) -> LocalSession {
+    LocalSession {
+        host: "c1r2p3".into(),
+        session: "c7".into(),
+        tty: "tty2".into(),
+        login_at: now - 3600,
+        login_known: true,
+        source: Source::LogindDbus,
+        locked: false,
+        intervals: Vec::new(),
+    }
+}
+
+#[test]
+fn a_logout_during_the_first_probe_still_records_the_session_closed_gracefully() {
+    let tmp = temp_dir("start-logout");
+    let store = Store::open(&tmp).unwrap();
+    let now = current_unix_secs();
+    let probe = probed(now);
+    let stop = Stop {
+        stopped: true,
+        logged_out: true,
+    };
+    let none = Path::new("/nonexistent");
+    assert_eq!(open_session(&store, &probe, "me", now, stop, none), None);
+    // Nothing left open; archived as a graceful logout, LOGIN and LOGOUT
+    // both in the events.
+    assert_eq!(store.load_resumable(&probe.host, &probe.session), None);
+    let archived = store.load_recent_archived(now);
+    assert_eq!(archived.len(), 1, "{archived:?}");
+    assert_eq!(archived[0].login_at, probe.login_at);
+    assert_eq!(archived[0].logout_kind, Some(LogoutKind::Graceful));
+    assert!(archived[0].logout_at.is_some_and(|t| t >= now));
+    let events = fs::read_to_string(&store.events_log).unwrap();
+    assert!(events.contains("LOGIN"), "{events}");
+    assert!(events.contains("LOGOUT"), "{events}");
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_logout_during_the_first_probe_after_a_restart_closes_the_resumed_session() {
+    let tmp = temp_dir("start-logout-resume");
+    let store = Store::open(&tmp).unwrap();
+    let now = current_unix_secs();
+    let probe = probed(now);
+    // The copy before an update's restart left its checkpoint open.
+    let before = open_session(
+        &store,
+        &probe,
+        "me",
+        now - 60,
+        Stop::default(),
+        Path::new("/x"),
+    )
+    .expect("watching");
+    let stop = Stop {
+        stopped: true,
+        logged_out: true,
+    };
+    assert_eq!(
+        open_session(&store, &probe, "me", now, stop, Path::new("/x")),
+        None
+    );
+    let archived = store.load_recent_archived(now);
+    assert_eq!(archived.len(), 1, "{archived:?}");
+    assert_eq!(archived[0].id, before.id);
+    assert_eq!(archived[0].logout_kind, Some(LogoutKind::Graceful));
+    let events = fs::read_to_string(&store.events_log).unwrap();
+    assert_eq!(events.matches("LOGIN").count(), 1, "{events}");
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_quit_during_the_first_probe_writes_nothing() {
+    let tmp = temp_dir("start-quit");
+    let store = Store::open(&tmp).unwrap();
+    let now = current_unix_secs();
+    let probe = probed(now);
+    let quit = Stop {
+        stopped: true,
+        logged_out: false,
+    };
+    assert_eq!(
+        open_session(&store, &probe, "me", now, quit, Path::new("/x")),
+        None
+    );
+    assert_eq!(store.load_resumable(&probe.host, &probe.session), None);
+    assert!(store.load_recent_archived(now).is_empty());
+    assert!(fs::read_to_string(&store.events_log)
+        .unwrap_or_default()
+        .is_empty());
+    // Not stopped: the session is recorded and stays open.
+    let rec = open_session(&store, &probe, "me", now, Stop::default(), Path::new("/x"));
+    let rec = rec.expect("watching");
+    assert_eq!(store.load_resumable(&probe.host, &probe.session), Some(rec));
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn the_logout_flush_waits_for_a_watcher_still_starting_but_not_forever() {
+    use std::{sync::Arc, time::Duration};
+    let started = Arc::new(Started::default());
+    assert!(!started.wait(Duration::from_millis(50)), "not started yet");
+    // However its start ends (here: the thread's end), the wait ends.
+    let over = StartOver(Arc::clone(&started));
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(over);
+    });
+    assert!(started.wait(Duration::from_secs(10)));
+    thread.join().unwrap();
+    assert!(started.wait(Duration::ZERO), "and stays over");
 }

@@ -336,7 +336,10 @@ impl Browser {
     /// away (the browser rebuilds it); anything else of that name is left
     /// alone.
     pub fn link_caches(&self, home: &Path) {
-        self.unlink_moved_before(home);
+        // Links left from before go first, so a cache that can't be moved
+        // now (no cache folder on this computer) isn't left pointing at
+        // nothing: the browser then keeps it inside.
+        self.unlink_caches(home);
         if self.chromium() && fs::symlink_metadata(home.join(".cache")).is_err() {
             let _ = fs::DirBuilder::new()
                 .mode(0o700)
@@ -388,21 +391,48 @@ impl Browser {
 
     fn unlink_if_ours(&self, home: &Path, inside: &Path) {
         let ours = fs::symlink_metadata(inside).is_ok_and(|m| m.file_type().is_symlink())
-            && fs::read_link(inside).is_ok_and(|to| self.points_outside(home, &to));
+            && fs::read_link(inside)
+                .is_ok_and(|to| self.points_outside(home, &to) || self.points_at_gone(&to));
         if ours {
             let _ = fs::remove_file(inside);
         }
     }
 
+    /// Whether a link points into a folder of moved caches that isn't
+    /// there: made on a computer whose `~/.cache` was elsewhere (a disk of
+    /// its own), and followed here with the home folder. Kept, it would
+    /// stop the browser from making that cache at all.
+    fn points_at_gone(&self, to: &Path) -> bool {
+        let Some(name) = self
+            .caches
+            .first()
+            .filter(|_| self.chromium())
+            .and_then(|cache| Path::new(cache).file_name())
+        else {
+            return false;
+        };
+        let parts: Vec<_> = to.components().map(|part| part.as_os_str()).collect();
+        parts
+            .windows(2)
+            .any(|pair| pair[0] == name && pair[1] == "sauron")
+            && fs::symlink_metadata(to).is_err()
+    }
+
     /// Who holds its Chromium lock, if there is one.
     fn lock_holder(&self, home: &Path) -> Option<Holder> {
+        self.lock_and_holder(home).map(|(_, holder)| holder)
+    }
+
+    /// Its Chromium lock (where the link points) and who holds it.
+    fn lock_and_holder(&self, home: &Path) -> Option<(PathBuf, Holder)> {
         if !self.chromium() {
             return None;
         }
         let target = fs::read_link(self.profile_dir(home).join(SINGLETON[0])).ok()?;
         let here = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
         let alive = |pid: u32| Path::new("/proc").join(pid.to_string()).exists();
-        Some(lock_holder(&target.to_string_lossy(), here.trim(), alive))
+        let holder = lock_holder(&target.to_string_lossy(), here.trim(), alive);
+        Some((target, holder))
     }
 
     /// Remove Chromium's lock when it was left on this computer by a
@@ -412,13 +442,13 @@ impl Browser {
     /// whether it was removed.
     pub fn clear_stale_lock(&self, home: &Path) -> bool {
         let profile = self.profile_dir(home);
-        if self.lock_holder(home) != Some(Holder::Here { alive: false })
-            || !users_of(Path::new("/proc"), &profile).is_empty()
-        {
+        let Some((stale, Holder::Here { alive: false })) = self.lock_and_holder(home) else {
+            return false;
+        };
+        if !users_of(Path::new("/proc"), &profile).is_empty() {
             return false;
         }
-        remove_lock(&profile);
-        true
+        remove_stale_lock(&profile, &stale)
     }
 
     /// The other computer named by its Chromium lock (its home folder
@@ -448,8 +478,27 @@ impl Browser {
     /// [`cache_root`]), and nothing below it.
     pub fn clear_caches(&self, home: &Path) -> u64 {
         self.unlink_caches(home);
-        // Closed: a lock of this computer's left now would only stop the
-        // next one. One naming another computer stays (it may be open there).
+        self.remove_lock_if_closed(home);
+        let mut targets = self.outside_cache_dirs(home);
+        let mut inside = Vec::new();
+        collect_named(&self.profile_dir(home), self.profile_caches, &mut inside, 0);
+        targets.extend(inside.into_iter().map(|dir| (home.to_owned(), dir)));
+        remove_cache_dirs(targets)
+    }
+
+    /// What [`Browser::clear_caches`] does when the session ends, but only
+    /// outside the encrypted profile: the caches inside are encrypted, and
+    /// deleting them through gocryptfs could take longer than the session
+    /// has left. They go at the next lock. Returns the bytes freed.
+    pub fn clear_caches_at_logout(&self, home: &Path) -> u64 {
+        self.unlink_caches(home);
+        self.remove_lock_if_closed(home);
+        remove_cache_dirs(self.outside_cache_dirs(home))
+    }
+
+    /// Closed: a lock of this computer's left now would only stop the next
+    /// one. One naming another computer stays (it may be open there).
+    fn remove_lock_if_closed(&self, home: &Path) {
         let profile = self.profile_dir(home);
         if self.chromium()
             && !matches!(self.lock_holder(home), Some(Holder::Elsewhere(_)))
@@ -457,30 +506,31 @@ impl Browser {
         {
             remove_lock(&profile);
         }
-        let mut freed = 0;
-        let mut targets = self.outside_cache_dirs(home);
-        let mut inside = Vec::new();
-        collect_named(&profile, self.profile_caches, &mut inside, 0);
-        targets.extend(inside.into_iter().map(|dir| (home.to_owned(), dir)));
-        for (top, target) in targets {
-            // Every folder on the way a real one (not a link to elsewhere).
-            let mut on_the_way = target.ancestors().skip(1).take_while(|a| *a != top);
-            if !target.starts_with(&top)
-                || on_the_way.any(|a| fs::symlink_metadata(a).map_or(true, |m| !m.is_dir()))
-            {
-                continue;
-            }
-            let Ok(meta) = fs::symlink_metadata(&target) else {
-                continue;
-            };
-            if !meta.is_dir() {
-                continue;
-            }
-            freed += size(&target);
-            let _ = fs::remove_dir_all(&target);
-        }
-        freed
     }
+}
+
+/// Delete cache folders, each `(top, folder)`, returning the bytes freed.
+/// Only a real folder below `top` goes: every folder on the way must be a
+/// real one too (not a link to elsewhere).
+fn remove_cache_dirs(targets: Vec<(PathBuf, PathBuf)>) -> u64 {
+    let mut freed = 0;
+    for (top, target) in targets {
+        let mut on_the_way = target.ancestors().skip(1).take_while(|a| *a != top);
+        if !target.starts_with(&top)
+            || on_the_way.any(|a| fs::symlink_metadata(a).map_or(true, |m| !m.is_dir()))
+        {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&target) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        freed += size(&target);
+        let _ = fs::remove_dir_all(&target);
+    }
+    freed
 }
 
 /// Who holds Chromium's lock (`<computer>-<pid>`).
@@ -599,6 +649,27 @@ fn remove_lock(profile: &Path) {
             let _ = fs::remove_file(path);
         }
     }
+}
+
+/// Delete Chromium's lock left by a gone browser, `stale` being where its
+/// link pointed when it was found to be. A browser starting meanwhile takes
+/// the lock over (its own name and process in the link) before it makes
+/// its socket and cookie: so the link is read again right before each
+/// removal, the lock itself last, and nothing more goes once it changed.
+/// Returns whether it was all removed.
+fn remove_stale_lock(profile: &Path, stale: &Path) -> bool {
+    let lock = profile.join(SINGLETON[0]);
+    let still_stale = || fs::read_link(&lock).is_ok_and(|to| to == stale);
+    for name in [SINGLETON[1], SINGLETON[2], SINGLETON[0]] {
+        if !still_stale() {
+            return false;
+        }
+        let path = profile.join(name);
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            let _ = fs::remove_file(path);
+        }
+    }
+    true
 }
 
 /// Folders under `dir` whose path relative to `dir` ends with one of

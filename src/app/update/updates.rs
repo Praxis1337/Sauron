@@ -114,9 +114,9 @@ impl App {
                 }
                 self.update_status = match result {
                     Ok(()) => {
-                        // The same saving as quitting: the new copy starts
-                        // from what's on disk.
-                        self.flush_before_exit();
+                        // The same closing as Turn off: the new copy starts
+                        // from what's on disk, and waits for this one.
+                        self.close_for_good();
                         return on_window(iced::window::close);
                     }
                     Err(error) => error,

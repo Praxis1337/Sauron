@@ -159,3 +159,69 @@ fn logtime_first_time_setup_wizard_steps_and_persists() {
 
     std::fs::remove_dir_all(home).unwrap();
 }
+
+/// Every text the window shows, in order.
+struct Texts(Vec<String>);
+
+impl iced::advanced::widget::Operation for Texts {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+
+    fn text(&mut self, _: Option<&iced::advanced::widget::Id>, _: iced::Rectangle, text: &str) {
+        self.0.push(text.to_owned());
+    }
+}
+
+/// The texts of the window as it is drawn now, laid out by iced's
+/// headless software renderer.
+fn window_texts(app: &App) -> Vec<String> {
+    use iced::advanced::{layout::Limits, renderer::Headless, widget::Tree, Layout};
+    let renderer = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(<iced::Renderer as Headless>::new(
+            iced::Font::default(),
+            iced::Pixels(16.),
+            Some("tiny-skia"),
+        ))
+        .unwrap();
+    let mut view = app.render();
+    let mut tree = Tree::new(&view);
+    let limits = Limits::new(iced::Size::ZERO, iced::Size::new(1000., 700.));
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    let mut texts = Texts(Vec::new());
+    view.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
+    texts.0
+}
+
+#[test]
+fn home_shows_the_same_week_total_as_the_log_time_page() {
+    use chrono::{Local, TimeZone};
+    let (mut app, home) = calm_app("logtime-home-total");
+    app.c.week_start = 0;
+    // Wednesday Dec 16; Attendo disconnected with Keep hours, which kept
+    // Tuesday's 3 counted hours. Log time counts them in the week.
+    app.logtime.snap.as_of = Local
+        .with_ymd_and_hms(2026, 12, 16, 12, 0, 0)
+        .unwrap()
+        .timestamp();
+    app.logtime.snap.today_weekday = 2;
+    let tuesday = chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+    let kept = app.attendo.days.entry(tuesday).or_default();
+    kept.seconds = Some(3 * 3600);
+    kept.counted = Some(true);
+    let week = app.log_time_hours().week.total_secs;
+    assert_eq!(week, 3 * 3600, "the Log time page");
+    let _ = app.update(Msg::Tab(Tab::Home));
+    let texts = window_texts(&app);
+    let totals: Vec<_> = texts.iter().filter(|t| t.ends_with(" this week")).collect();
+    assert!(!totals.is_empty(), "Home shows the week: {texts:?}");
+    let expected = format!("{} this week", sauron::logtime::format_hm(week, true));
+    for total in totals {
+        assert_eq!(*total, expected);
+    }
+    drop(app);
+    std::fs::remove_dir_all(home).unwrap();
+}

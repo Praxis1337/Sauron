@@ -424,6 +424,10 @@ pub struct FocusUi {
     /// Seconds since the last task checkpoint, indexed by task id.
     pub unsaved_time: HashMap<u64, u64>,
     pub tasks_dirty: Option<Instant>,
+    /// The conflict copy task edits went to while `Tasks.md` couldn't be
+    /// read: the pause notice names it, and it's told again once the file
+    /// loads (which replaces those edits on the board).
+    pub tasks_conflict_copy: Option<String>,
     pub next_id: u64,
     /// When each task last moved between sections, so it slides in.
     pub moved: HashMap<u64, Instant>,
@@ -553,6 +557,7 @@ impl Default for FocusUi {
             tasks_revision: Default::default(),
             unsaved_time: HashMap::new(),
             tasks_dirty: None,
+            tasks_conflict_copy: None,
             next_id: 0,
             moved: HashMap::new(),
             new_task: String::new(),

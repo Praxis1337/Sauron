@@ -4,11 +4,16 @@
 use super::{permanent, Result};
 use crate::app::desktop_clock::{
     behind::Behind,
+    dconf::{Changed, UNHEARD_LOOK},
     gsettings,
     island::{GROWN_H, GROWN_W},
     model::{FLOAT_H, PILL_W},
+    Ran,
 };
-use std::os::{fd::AsRawFd, unix::net::UnixStream};
+use std::{
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    time::{Duration, Instant},
+};
 use x11rb::protocol::screensaver::ConnectionExt as _;
 use x11rb::{
     connection::Connection,
@@ -242,20 +247,39 @@ pub(super) struct GnomeClock {
     seconds: bool,
     twelve: bool,
 }
-impl GnomeClock {
-    pub(super) fn read() -> Self {
-        let get = |key: &str| {
-            gsettings(&["get", "org.gnome.desktop.interface", key])
-                .ok()
-                .map(|o| o.trim().to_owned())
-        };
-        let on = |key: &str, default: bool| get(key).map_or(default, |v| v == "true");
+impl Default for GnomeClock {
+    /// GNOME's own defaults, for a desktop without its settings.
+    fn default() -> Self {
         Self {
-            date: on("clock-show-date", true),
-            weekday: on("clock-show-weekday", false),
-            seconds: on("clock-show-seconds", false),
-            twelve: get("clock-format").is_some_and(|v| v.contains("12h")),
+            date: true,
+            weekday: false,
+            seconds: false,
+            twelve: false,
         }
+    }
+}
+impl GnomeClock {
+    /// GNOME's clock settings; `None` when gsettings didn't answer, so a
+    /// stalled read is never taken for them. A setting that isn't there
+    /// (not GNOME) is GNOME's default.
+    fn read() -> Option<Self> {
+        Self::read_with(|key| gsettings(&["get", "org.gnome.desktop.interface", key]))
+    }
+    /// The same, with `get` running gsettings for one key. It stops at the
+    /// first that fails: each may take seconds.
+    fn read_with(get: impl Fn(&str) -> Ran) -> Option<Self> {
+        let get = |key: &str| match get(key) {
+            Ran::Done(v) => Some(Some(v.trim().to_owned())),
+            Ran::Missing | Ran::Refused => Some(None),
+            Ran::Stalled => None,
+        };
+        let on = |key: &str, default: bool| Some(get(key)?.map_or(default, |v| v == "true"));
+        Some(Self {
+            date: on("clock-show-date", true)?,
+            weekday: on("clock-show-weekday", false)?,
+            seconds: on("clock-show-seconds", false)?,
+            twelve: get("clock-format")?.is_some_and(|v| v.contains("12h")),
+        })
     }
     /// The clock's text, as GNOME writes it: "Mon Dec 14  02:05".
     pub(super) fn format(&self, at: chrono::DateTime<chrono::Local>) -> String {
@@ -275,6 +299,68 @@ impl GnomeClock {
         }
         f.push_str(&time);
         at.format(&f).to_string()
+    }
+}
+
+/// GNOME's clock settings as last read, and when to read them again: when
+/// dconf says a clock key changed, and every minute anyway (in case a
+/// change went unheard, or nothing listens to dconf). A read that fails
+/// keeps the last good settings and is tried again a few seconds later,
+/// then less and less often.
+pub(super) struct ClockLook {
+    clock: GnomeClock,
+    changes: Changed,
+    /// When to read them again without a change heard.
+    next: Instant,
+    /// After a failed read: how long before the next try.
+    retry: Option<Duration>,
+}
+impl ClockLook {
+    /// The first wait after a failed read; it doubles up to a minute.
+    const RETRY: Duration = Duration::from_secs(5);
+
+    /// Read them now (GNOME's defaults until that works); `changes` says
+    /// when they changed.
+    pub(super) fn new(changes: Changed, now: Instant) -> Self {
+        let mut look = Self {
+            clock: GnomeClock::default(),
+            changes,
+            next: now,
+            retry: None,
+        };
+        look.update_with(now, GnomeClock::read);
+        look
+    }
+
+    /// Read them again if it's time; called on every pass.
+    pub(super) fn update(&mut self, now: Instant) {
+        self.update_with(now, GnomeClock::read);
+    }
+
+    fn update_with(&mut self, now: Instant, read: impl FnOnce() -> Option<GnomeClock>) {
+        // While reads fail, a change heard waits for the retry, which reads
+        // them all anyway: a stalled gsettings isn't asked on every change.
+        let heard = self.changes.take() == Some(true) && self.retry.is_none();
+        if !heard && now < self.next {
+            return;
+        }
+        match read() {
+            Some(clock) => {
+                self.clock = clock;
+                self.next = now + UNHEARD_LOOK;
+                self.retry = None;
+            }
+            None => {
+                let wait = self.retry.unwrap_or(Self::RETRY);
+                self.next = now + wait;
+                self.retry = Some((wait * 2).min(UNHEARD_LOOK));
+            }
+        }
+    }
+
+    /// The clock's text, as GNOME writes it.
+    pub(super) fn format(&self, at: chrono::DateTime<chrono::Local>) -> String {
+        self.clock.format(at)
     }
 }
 
@@ -333,5 +419,86 @@ mod tests {
             twelve: true,
         };
         assert_eq!(c.format(at), "2:05 PM");
+    }
+
+    #[test]
+    fn a_stalled_read_is_never_taken_for_gnome_s_clock() {
+        let read = |keys: &[(&str, Ran)]| {
+            GnomeClock::read_with(|key| {
+                keys.iter()
+                    .find(|(k, _)| *k == key)
+                    .map_or(Ran::Refused, |(_, r)| r.clone())
+            })
+        };
+        let twelve = read(&[
+            ("clock-show-date", Ran::Done("false\n".into())),
+            ("clock-show-seconds", Ran::Done("true\n".into())),
+            ("clock-format", Ran::Done("'12h'\n".into())),
+        ])
+        .expect("read");
+        assert!(!twelve.date && !twelve.weekday && twelve.seconds && twelve.twelve);
+        // Not GNOME: no such settings, so GNOME's defaults.
+        let none = read(&[]).expect("settled");
+        assert!(none.date && !none.weekday && !none.seconds && !none.twelve);
+        // gsettings stopped at its limit: not known.
+        assert!(read(&[("clock-format", Ran::Stalled)]).is_none());
+    }
+
+    #[test]
+    fn a_failed_read_of_the_clock_keeps_the_last_and_tries_again() {
+        let now = Instant::now();
+        let secs = |s| now + Duration::from_secs(s);
+        let changes = Changed::listening();
+        let mut look = ClockLook {
+            clock: GnomeClock::default(),
+            changes: changes.clone(),
+            next: now,
+            retry: None,
+        };
+        let twelve = || {
+            Some(GnomeClock {
+                twelve: true,
+                ..GnomeClock::default()
+            })
+        };
+        look.update_with(now, twelve);
+        assert!(look.clock.twelve);
+        // A clock key changes, and the read right after it fails: the last
+        // settings stay.
+        changes.touch();
+        look.update_with(secs(1), || None);
+        assert!(look.clock.twelve, "kept");
+        // Tried again a few seconds later, not on every pass, nor on every
+        // change while it fails.
+        let mut reads = 0;
+        changes.touch();
+        for s in 2..6 {
+            look.update_with(secs(s), || {
+                reads += 1;
+                None
+            });
+        }
+        assert_eq!(reads, 0);
+        look.update_with(secs(6), || Some(GnomeClock::default()));
+        assert!(!look.clock.twelve, "read again once gsettings answers");
+        // Then once a minute, in case a change went unheard.
+        let mut reads = 0;
+        for s in 7..=66 {
+            look.update_with(secs(s), || {
+                reads += 1;
+                Some(GnomeClock::default())
+            });
+        }
+        assert_eq!(reads, 1);
+        // Failing on: less and less often, up to once a minute.
+        let mut tries = Vec::new();
+        for s in 67..400 {
+            look.update_with(secs(s), || {
+                tries.push(s);
+                None
+            });
+        }
+        let waits: Vec<_> = tries.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(waits[..5], [5, 10, 20, 40, 60]);
     }
 }

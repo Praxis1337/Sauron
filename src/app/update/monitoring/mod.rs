@@ -10,8 +10,12 @@ use std::{
 };
 
 mod filters;
+mod ignored;
 
 use filters::{bocal_label, ignored_remote_label, is_routine_bocal_ssh};
+pub(in crate::app) use ignored::IgnoredTally;
+#[cfg(test)]
+pub(in crate::app) use ignored::{SUMMARY_EVENT, SUMMARY_EVERY};
 
 /// How long a screenshot alert stands in for the sharing-program alert of
 /// the same program, and is kept to check that.
@@ -20,6 +24,12 @@ const SHOT_MEMORY: Duration = Duration::from_secs(60);
 const ALERT_TIME_FMT: &str = "%F  %T";
 /// The island's "since" times.
 const CLOCK_FMT: &str = "%H:%M";
+/// Clock ticks between readings of the vault's state while the window
+/// shows, and while it's hidden. Each reading looks at the mounts and the
+/// encrypted folders on disk; folders opened or locked by Sauron itself are
+/// read again at once either way.
+const VAULT_READ_TICKS: u32 = 2;
+const VAULT_READ_TICKS_HIDDEN: u32 = 10;
 
 impl App {
     pub(super) fn handle_monitoring(&mut self, msg: Msg) -> Task<Msg> {
@@ -191,20 +201,7 @@ impl App {
                 } else {
                     vault::face::expire_looks();
                 }
-                // Ask "Was this you?" once nothing else is open; close it
-                // once it can no longer be answered.
-                if matches!(self.modal, Some(Modal::LearnLook)) {
-                    if !self.busy && !vault::face::look_to_confirm() {
-                        self.next();
-                    }
-                } else if self.modal.is_none()
-                    && !self.busy
-                    && self.welcome.is_none()
-                    && self.palette.is_none()
-                    && vault::face::look_to_confirm()
-                {
-                    self.open(Modal::LearnLook);
-                }
+                self.tick_learn_look();
                 // A face check in progress may be waiting for a hidden camera.
                 self.camera_hidden = self.busy
                     && Self::uses_camera(self.modal.as_ref())
@@ -220,15 +217,21 @@ impl App {
                     }
                 }
                 let mut vault = Task::none();
-                if self.ticks.is_multiple_of(2) {
+                if self.ticks.is_multiple_of(self.vault_read_ticks()) {
                     vault = self.refresh_vault_in_background();
-                    // Notice the camera being switched on or off while a face
-                    // sheet is open (never while the camera is in use).
-                    if !self.busy && Self::uses_camera(self.modal.as_ref()) {
-                        self.camera_on = vault::face::camera_on();
-                    }
+                }
+                // Notice the camera being switched on or off while a face
+                // sheet is open (never while the camera is in use).
+                if self.ticks.is_multiple_of(2)
+                    && !self.busy
+                    && Self::uses_camera(self.modal.as_ref())
+                {
+                    self.camera_on = vault::face::camera_on();
                 }
                 self.expire_pass_grace();
+                if self.ignored.due() {
+                    self.write_ignored();
+                }
                 if self
                     .ui_dirty_at
                     .is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
@@ -247,7 +250,15 @@ impl App {
                     self.last_check = Some(Instant::now());
                 }
                 let focus_cmd = self.focus_tick();
-                return Task::batch([focus_cmd, self.tick_eye_break(), self.attendo_tick(), vault]);
+                // An island that stopped drawing: its asks go to windows.
+                let island = self.island_tick();
+                return Task::batch([
+                    focus_cmd,
+                    self.tick_eye_break(),
+                    self.attendo_tick(),
+                    vault,
+                    island,
+                ]);
             }
             Msg::VaultRead(read, state) => self.vault_read(read, state),
             Msg::Network {
@@ -255,7 +266,6 @@ impl App {
                 peers,
                 closed,
                 ignored,
-                ignored_closed,
                 vnc_events,
             } => {
                 if !self.c.monitoring || !self.tcp_enabled() {
@@ -275,17 +285,9 @@ impl App {
                     }
                 }
                 let mut windows = Vec::new();
-                for (peer, reason) in ignored {
-                    self.log(
-                        "ignored_connection",
-                        &format!("[ignored: {reason}] {}", peer.detail()),
-                    );
-                }
-                for (peer, reason) in ignored_closed {
-                    self.log(
-                        "ignored_connection_closed",
-                        &format!("[ignored: {reason}] {}", peer.closed_detail()),
-                    );
+                // Counted, and written once an hour (see `ignored`).
+                for (_, reason) in ignored {
+                    self.ignored.count(&reason, &self.audit);
                 }
                 for peer in closed {
                     self.log("connection_closed", &peer.closed_detail());
@@ -561,6 +563,24 @@ impl App {
             _ => unreachable!(),
         }
         Task::none()
+    }
+
+    /// How many clock ticks (seconds) apart the vault's state is read
+    /// again: often while the window shows it, less while it's hidden
+    /// (showing the window reads it at once).
+    pub(in crate::app) fn vault_read_ticks(&self) -> u32 {
+        if self.hidden {
+            VAULT_READ_TICKS_HIDDEN
+        } else {
+            VAULT_READ_TICKS
+        }
+    }
+
+    /// Write the ignored connections counted so far to the audit log.
+    pub(in crate::app) fn write_ignored(&mut self) {
+        if let Err(e) = self.ignored.write(&self.audit) {
+            self.notice = format!("Audit log: {e}");
+        }
     }
 
     /// A change in what the detectors can see: an activity line and an

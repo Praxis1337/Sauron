@@ -1,7 +1,7 @@
 //! The near-miss memory: a failed check that was probably the owner, kept
 //! in memory for a short while so the folder password can teach the look.
 use super::lock;
-use crate::face::Engine;
+use crate::face::{preview::Preview, Engine};
 use std::{
     sync::Mutex,
     time::{Duration, Instant},
@@ -18,6 +18,9 @@ pub struct Miss {
     pub engine: Engine,
     pub score: f32,
     pub fingerprint: Zeroizing<Vec<f32>>,
+    /// The camera's picture of that look, for "Was this you?". Only ever
+    /// in memory, and wiped when dropped.
+    pub picture: Option<Preview>,
 }
 
 /// More suspended time than this between a miss and now means the computer
@@ -33,7 +36,13 @@ impl Miss {
             engine,
             score,
             fingerprint,
+            picture: None,
         }
+    }
+
+    /// The same miss, with the picture the camera took of it.
+    pub fn with_picture(self, picture: Option<Preview>) -> Self {
+        Self { picture, ..self }
     }
 
     /// Happened within `within`, with no suspend since. [`Instant`] stops
@@ -113,6 +122,7 @@ mod tests {
             engine: Engine::ArcFace,
             score: 0.35,
             fingerprint: Zeroizing::new(vec![1.; 512]),
+            picture: None,
         };
         let within = Duration::from_secs(120);
         assert!(miss(Duration::ZERO, Duration::ZERO).fresh(within));

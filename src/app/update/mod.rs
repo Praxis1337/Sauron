@@ -17,10 +17,13 @@ pub(super) mod share;
 pub(super) mod sidebar;
 mod updates;
 mod vault;
+pub(super) use monitoring::IgnoredTally;
+#[cfg(test)]
+pub(super) use monitoring::{SUMMARY_EVENT, SUMMARY_EVERY};
 pub(in crate::app) use vault::lock_busy_who;
 
 use super::{
-    off_runtime_result, on_window, system_calm, system_theme,
+    off_runtime_result, on_window,
     types::{section, Backdrop},
     welcome, App, LogTimeStep, Modal, Msg,
 };
@@ -33,13 +36,63 @@ impl App {
         // Motion helpers read this; it may change while handling `msg`.
         super::view::set_calm(self.calm());
         let task = self.update_inner(msg);
+        // Before the popup's picture: a window shown again has its page back.
+        let shown = self.follow_window();
         super::view::set_calm(self.calm());
         let backdrop = self.sync_backdrop();
         self.sync_clock();
-        match backdrop {
-            Some(shot) => Task::batch([task, shot]),
-            None => task,
+        match (shown, backdrop) {
+            (None, None) => task,
+            (shown, backdrop) => Task::batch([task].into_iter().chain(shown).chain(backdrop)),
         }
+    }
+
+    /// Keep `hidden` in step with what this message asked of the window.
+    /// A hide waits for the window to be gone (`Msg::WindowHidden`); a show
+    /// brings the page back at once, before the window maps. Shown again,
+    /// the vault is read at once (hidden, it was read only now and then),
+    /// and a popup that opened meanwhile gets the blurred page behind it
+    /// now, fading in as if it had just opened.
+    fn follow_window(&mut self) -> Option<Task<Msg>> {
+        self.hiding = super::system::take_window_ask()?;
+        if self.hiding {
+            self.hides_pending += 1;
+            return None;
+        }
+        if !std::mem::replace(&mut self.hidden, false) {
+            return None;
+        }
+        if self.modal.is_some() && self.backdrop.seen != Some(self.opened) {
+            self.opened = Instant::now();
+        }
+        Some(self.refresh_vault_in_background())
+    }
+
+    /// A hide reached the window. The page sleeps only if no show was
+    /// asked since and no later hide is still on its way (that one's
+    /// window would still be on screen).
+    fn window_hidden(&mut self) {
+        self.hides_pending = self.hides_pending.saturating_sub(1);
+        if self.hiding && self.hides_pending == 0 {
+            self.hidden = true;
+        }
+    }
+
+    /// Sauron ends on its own, for Turn off or an update's restart: stop
+    /// what runs beside the window and save what waits, before it closes.
+    fn close_for_good(&mut self) {
+        // First, and from here rather than through Log time (which may not
+        // have started): the window's loop ending is then a quit, never a
+        // logout, even should the display go meanwhile.
+        sauron::shutdown::quitting();
+        sauron::vault::face::forget_look();
+        self.clear_pass_grace();
+        // The island stops, and GNOME's banners come back on a thread of
+        // their own while the rest closes: the exit's hooks find little
+        // left to do, so the copy an update started takes over sooner.
+        self.shutdown_clock();
+        self.eyes.overlay.shutdown();
+        self.flush_before_exit();
     }
 
     /// The first popup over a page asks for a blurred picture of it, to sit
@@ -57,6 +110,11 @@ impl App {
                 return None;
             }
         };
+        // A hidden window draws nothing, so its picture would be empty:
+        // taken once the window shows again (see `follow_window`).
+        if self.hidden {
+            return None;
+        }
         if self.backdrop.seen == Some(key) {
             return None;
         }
@@ -169,6 +227,9 @@ impl App {
             }
             Msg::WindowFocus(v) => {
                 self.focused = v;
+                // Focused, it's on screen (shown some other way than
+                // ShowWindow: a notification, an alert).
+                self.attendo.window_shown |= v;
                 // The button may come up outside the window, unseen: let go
                 // of anything being carried instead of leaving it stuck.
                 if !v {
@@ -180,12 +241,6 @@ impl App {
                     if self.home.drag.is_some() {
                         return self.update(Msg::HomeRelease);
                     }
-                }
-                if v && self.c.theme == ThemeMode::System {
-                    self.system_theme = system_theme();
-                }
-                if v && self.c.reduce_motion.is_none() && !cfg!(test) {
-                    self.system_calm = system_calm();
                 }
             }
             Msg::NotificationFailed(true) => {
@@ -201,12 +256,15 @@ impl App {
             }
             Msg::ShowWindow => {
                 self.focused = true;
+                self.attendo.window_shown = true;
                 return super::show_window();
             }
+            Msg::WindowHidden => self.window_hidden(),
             // Closing the window keeps Sauron running in the background;
             // only Settings → General → Turn off Sauron stops it.
             Msg::Background => {
                 self.focused = false;
+                self.attendo.window_shown = false;
                 if self.ui_dirty_at.take().is_some() {
                     self.save();
                 }
@@ -214,11 +272,7 @@ impl App {
             }
             Msg::Quit => {
                 if !self.update_busy && !self.busy {
-                    sauron::vault::face::forget_look();
-                    self.clear_pass_grace();
-                    self.shutdown_clock();
-                    self.eyes.overlay.shutdown();
-                    self.flush_before_exit();
+                    self.close_for_good();
                     self.log(
                         "monitor_stopped",
                         "Sauron stopped; monitoring ends until it starts again.",
@@ -610,6 +664,7 @@ impl App {
             | Msg::ProfileSecured(..)
             | Msg::ProfileRetry
             | Msg::ModelsReady(..)
+            | Msg::CancelFaceDownload
             | Msg::FaceUnlock
             | Msg::FaceEnroll
             | Msg::ForgetFacePrompt
@@ -679,18 +734,20 @@ impl App {
                 }
                 self.open(Modal::AttendoDisconnect);
             }
-            Msg::AttendoDisconnect(erase) => {
-                self.modal = None;
-                self.attendo.erase_days = erase;
-                return self.attendo_command(super::attendo::Command::Disconnect);
-            }
+            Msg::AttendoDisconnect(erase) => return self.attendo_disconnect(erase),
             Msg::AttendoResult(result) => self.attendo_result(result),
-            Msg::SystemThemeChanged(mode) => {
-                self.system_theme = match mode {
-                    iced::theme::Mode::Light => ThemeMode::Light,
-                    iced::theme::Mode::Dark => ThemeMode::Dark,
-                    iced::theme::Mode::None => system_theme(),
-                };
+            Msg::SystemThemeChanged(mode) => match mode {
+                iced::theme::Mode::Light => self.system_theme = ThemeMode::Light,
+                iced::theme::Mode::Dark => self.system_theme = ThemeMode::Dark,
+                // No preference: the GTK theme decides, and the look watch
+                // follows that.
+                iced::theme::Mode::None => (),
+            },
+            // Followed in the background, also while the window is hidden:
+            // GNOME's settings are never read while the window waits.
+            Msg::DesktopLook(look) => {
+                self.system_theme = look.theme;
+                self.system_calm = look.calm;
             }
             Msg::Clock(change) => {
                 return self.clock_event(super::desktop_clock::Event::Change(change))

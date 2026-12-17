@@ -121,18 +121,19 @@ jobs:
       - name: Build
         env:
           SAURON_BUILD: ${{ github.run_number }}
-        run: SAURON_UPDATE_KEY="$UPDATE_PUBLIC_KEY_HEX" cargo build --release --locked
+        # The dist profile: release with whole-program optimisation (see Cargo.toml).
+        run: SAURON_UPDATE_KEY="$UPDATE_PUBLIC_KEY_HEX" cargo build --profile dist --locked
       - name: Package
         run: |
           set -euo pipefail
           mkdir -p dist legacy-beaucold legacy-screenguard
-          tar -czf dist/sauron-linux-x86_64.tar.gz -C target/release sauron
+          tar -czf dist/sauron-linux-x86_64.tar.gz -C target/dist sauron
           if [[ "$SAURON_CHANNEL" == stable && "$BRIDGE_TO_R2" == true && "$LEGACY_UPDATES" == true ]]; then
             # Copies installed before the Sauron rename update from the old file names
             # and expect `beaucold` or `screenguard` inside: same program, old names.
-            cp target/release/sauron legacy-beaucold/beaucold
+            cp target/dist/sauron legacy-beaucold/beaucold
             tar -czf dist/beaucold-linux-x86_64.tar.gz -C legacy-beaucold beaucold
-            cp target/release/sauron legacy-screenguard/screenguard
+            cp target/dist/sauron legacy-screenguard/screenguard
             tar -czf dist/screenguard-linux-x86_64.tar.gz -C legacy-screenguard screenguard
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

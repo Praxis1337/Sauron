@@ -28,6 +28,9 @@ use sauron::{
     home_layout::{Shape, Widget},
 };
 
+/// Said on the card while `Tasks.md` can't be read.
+const PAUSED_LINE: &str = "Can't read Tasks.md. Open Focus for details.";
+
 /// A small round tick button.
 fn tick<'a>(k: Colors, done: bool, msg: Option<Msg>) -> El<'a> {
     let inner: El<'a> = if done {
@@ -57,23 +60,9 @@ fn tick<'a>(k: Colors, done: bool, msg: Option<Msg>) -> El<'a> {
 impl App {
     pub(super) fn focus_card(&self, k: Colors, shape: Shape, h: f32, look: TileLook) -> El<'_> {
         let fo = &self.focus;
-        if fo.tasks_revision == sauron::focus::Revision::Unreadable {
-            return card(
-                k,
-                false,
-                look,
-                [16, 18],
-                column![
-                    card_head(k, Widget::Focus, false, "", None, None),
-                    label(
-                        "Can't read Tasks.md. Open Focus for details.",
-                        13,
-                        k.secondary
-                    ),
-                ]
-                .spacing(8),
-            );
-        }
+        // Unreadable `Tasks.md`: the timer stays, with its play button; the
+        // tasks can't be changed, so their ticks rest and a line says why.
+        let paused = self.tasks_paused();
         let t = &fo.timer;
         let live = !look.editing;
         let color = match t.mode {
@@ -93,8 +82,13 @@ impl App {
         let title = task
             .map(|t| t.title.clone())
             .unwrap_or_else(|| "Nothing in Progress".into());
-        let desc_preview: Option<&str> =
-            task.and_then(|t| t.description.lines().map(str::trim).find(|l| !l.is_empty()));
+        let desc_preview: Option<&str> = if paused {
+            Some(PAUSED_LINE)
+        } else {
+            task.and_then(|t| t.description.lines().map(str::trim).find(|l| !l.is_empty()))
+        };
+        // Ticking a task or a step changes `Tasks.md`.
+        let edit = live && !paused;
         let progress = t.progress();
         // The header's tile is lit while the timer runs.
         let lit = t.running && !locked;
@@ -147,7 +141,7 @@ impl App {
                             tick(
                                 k,
                                 *done,
-                                live.then_some(Msg::Flow(FocusMsg::StepToggle(task.id, i)))
+                                edit.then_some(Msg::Flow(FocusMsg::StepToggle(task.id, i)))
                             ),
                             single_line(step, 12, if *done { k.tertiary } else { k.text }),
                         ]
@@ -179,11 +173,13 @@ impl App {
                 [14, 16],
                 column![
                     card_head(k, Widget::Focus, lit, mode_word, None, None),
-                    container(
+                    container(if paused {
+                        label(PAUSED_LINE, 13, k.secondary).width(Length::Fill)
+                    } else {
                         serif_line(&title, VALUE_PX, k.text)
                             .wrapping(text::Wrapping::WordOrGlyph)
-                            .width(Length::Fill),
-                    )
+                            .width(Length::Fill)
+                    })
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .clip(true),
@@ -207,7 +203,7 @@ impl App {
                         tick(
                             k,
                             false,
-                            live.then_some(Msg::Flow(FocusMsg::StepToggle(id, i)))
+                            edit.then_some(Msg::Flow(FocusMsg::StepToggle(id, i)))
                         ),
                         single_line(step, 12, k.secondary),
                     ]
@@ -303,7 +299,7 @@ impl App {
                     any = true;
                     others = others.push(
                         row![
-                            tick(k, false, live.then_some(Msg::Flow(FocusMsg::Tick(o.id)))),
+                            tick(k, false, edit.then_some(Msg::Flow(FocusMsg::Tick(o.id)))),
                             single_line(&o.title, 12, k.text),
                             button(text("Switch").size(11).color(k.accent))
                                 .padding([1, 4])
