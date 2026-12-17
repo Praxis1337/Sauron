@@ -1006,11 +1006,12 @@ impl App {
                         if let Some(e) = launch_error {
                             self.notice = e;
                         }
-                        self.next();
-                        // Its lock names another computer: ask first.
+                        // Its lock names another computer: ask first, once
+                        // nothing else waiting to show is on screen.
                         if let Some(ask) = lock_prompt {
-                            self.open(ask);
+                            self.pending_lock_ask = Some(ask);
                         }
+                        self.next();
                         // A browser asked for while something else was
                         // running, and still locked: ask for it now, scoped to
                         // that browser's folders alone.

@@ -9,8 +9,10 @@
 //! - `island`: the island's shape and timing; `paint`: its drawing;
 //!   `behind`: the frosted glass behind its cards.
 //! - `notify`: notifications; `media`: what's playing; `picture`: images.
-//! - `gsettings`: running `gsettings`, with a time limit.
+//! - `gsettings`: running `gsettings`, with a time limit; `dconf`: hearing
+//!   GNOME's settings change, so they're read again only then.
 mod behind;
+mod dconf;
 mod gsettings;
 mod island;
 mod media;
@@ -25,9 +27,18 @@ pub(super) use gsettings::{gsettings, Ran};
 use iced::{futures::channel::mpsc, Subscription, Task};
 pub use model::{Change, Tool};
 use model::{Frame, Sample};
-pub(super) use notify::restore_gnome_banners;
+pub(super) use notify::{restore_gnome_banners, restore_gnome_banners_before_exit};
 use sauron::{cli::Tab, config::ThemeMode};
-use std::{io::Write, os::unix::net::UnixStream, sync::Arc, time::Instant};
+use std::{
+    io::Write,
+    os::unix::net::UnixStream,
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
 use tokio::sync::watch;
 
 #[derive(Default)]
@@ -67,6 +78,45 @@ pub(super) struct State {
 pub struct Link {
     frames: watch::Sender<Frame>,
     wake: Arc<UnixStream>,
+    beat: Beat,
+}
+
+/// How long the island's loop may go without a pass before the app stops
+/// counting on it. A pass comes at least every second; a slow `gsettings`
+/// may hold one up for a few.
+const ISLAND_STALL: Duration = Duration::from_secs(6);
+
+/// The island's heartbeat: its loop marks each pass, so the app can tell an
+/// island that stopped drawing (stuck, or its thread gone) from one on
+/// screen, and send what it would ask to Sauron's own windows instead.
+#[derive(Clone)]
+pub struct Beat(Arc<(Instant, AtomicU64)>);
+
+impl Beat {
+    fn new() -> Self {
+        Self(Arc::new((Instant::now(), AtomicU64::new(0))))
+    }
+
+    /// A beat that stays fresh for an hour, for tests with no island
+    /// thread.
+    #[cfg(test)]
+    fn steady() -> Self {
+        let later = Instant::now() + Duration::from_secs(3600);
+        Self(Arc::new((later, AtomicU64::new(0))))
+    }
+
+    /// A pass of the island's loop.
+    pub(super) fn now(&self) {
+        let (start, last) = &*self.0;
+        last.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// Whether the island's loop made a pass lately, as of `now`.
+    fn fresh(&self, now: Instant) -> bool {
+        let (start, last) = &*self.0;
+        let at = *start + Duration::from_millis(last.load(Ordering::Relaxed));
+        now.saturating_duration_since(at) < ISLAND_STALL
+    }
 }
 
 #[derive(Clone)]
@@ -83,8 +133,23 @@ pub enum Event {
     /// The island came on screen, or went (a full-screen app, the screen
     /// locked): while it's away Sauron's own windows stand in for it.
     Shown(bool),
+    /// The Today card opened: Attendo's hours, if old, are brought up to
+    /// date.
+    TodayOpened,
     Test,
     Failed(String),
+}
+
+/// Why the island's thread ended, if not because the app stopped it. A
+/// crash on it counts as a failure too: the app hears, and its own windows
+/// stand in, rather than counting on an island that's gone. (The crash is
+/// written to the crash log.)
+fn failure(run: impl FnOnce() -> Result<(), Box<dyn std::error::Error>>) -> Option<String> {
+    match catch_unwind(AssertUnwindSafe(run)) {
+        Ok(Ok(())) => None,
+        Ok(Err(err)) => Some(err.to_string()),
+        Err(_) => Some("The island stopped on an internal error".to_owned()),
+    }
 }
 
 fn spawn(generation: &u64) -> mpsc::Receiver<Msg> {
@@ -104,17 +169,21 @@ fn spawn(generation: &u64) -> mpsc::Receiver<Msg> {
                 let (mut reader, writer) = UnixStream::pair()?;
                 reader.set_nonblocking(true)?;
                 writer.set_nonblocking(true)?;
-                let (frames, mut updates) = watch::channel(Frame::default());
+                let (frames, mut updates) = watch::channel(Frame::first());
+                let beat = Beat::new();
                 if !send(Event::Ready(Link {
                     frames,
                     wake: Arc::new(writer),
+                    beat: beat.clone(),
                 })) {
                     return Err("the app stopped listening to the clock".into());
                 }
-                x11::run(&mut reader, &mut updates, &mut send)
+                x11::run(&mut reader, &mut updates, &beat, &mut send)
             };
-            if let Err(err) = run() {
-                let _ = send(Event::Failed(err.to_string()));
+            let failed = failure(&mut run);
+            drop(run);
+            if let Some(why) = failed {
+                let _ = send(Event::Failed(why));
             }
         });
     if let Err(e) = result {
@@ -237,9 +306,20 @@ impl App {
             Event::Answer(id, button) => return self.island_answer(id, button),
             Event::Review => return self.bring_up(Tab::Monitor),
             Event::Shown(shown) => self.desktop_clock.shown = shown,
+            Event::TodayOpened => return self.attendo_card_opened(),
         }
         // Gone, or a tool's switch turned off: its own window again.
         self.settle_island()
+    }
+    /// Each second: an island that stopped drawing (stuck, or its
+    /// connection lost without a word) no longer counts as on screen, so
+    /// what it was asking goes to Sauron's own windows.
+    pub(super) fn island_tick(&mut self) -> Task<Msg> {
+        if self.desktop_clock.shown && self.desktop_clock.link.is_some() {
+            self.settle_island()
+        } else {
+            Task::none()
+        }
     }
     pub(super) fn clock_worker_event(&mut self, generation: u64, event: Event) -> Task<Msg> {
         if self.desktop_clock.generation == generation && self.c.desktop_clock.enabled {
@@ -305,6 +385,7 @@ mod tests {
             Event::Ready(Link {
                 frames,
                 wake: Arc::new(writer),
+                beat: Beat::steady(),
             }),
         ));
         rx
@@ -389,6 +470,61 @@ mod tests {
         assert!(rx.borrow().ask.is_none());
         assert!(app.alert.is_some(), "its window");
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// Make the island's loop look stuck: its last pass a minute ago.
+    /// False where the machine has been up for less than that.
+    fn stall(app: &mut App) -> bool {
+        let Some(then) = Instant::now().checked_sub(Duration::from_secs(60)) else {
+            return false;
+        };
+        app.desktop_clock.link.as_mut().unwrap().beat = Beat(Arc::new((then, AtomicU64::new(0))));
+        true
+    }
+
+    #[test]
+    fn an_island_that_stops_drawing_hands_its_alert_to_a_window() {
+        let (mut app, rx, home) = island_app("island-stuck");
+        let _ = app.update(Msg::Simulate);
+        assert!(rx.borrow().ask.is_some() && app.alert.is_none());
+        if stall(&mut app) {
+            // Within a second, the next tick: its own window.
+            let _ = app.update(Msg::Tick);
+            assert!(app.desktop_clock.alert.is_none());
+            assert!(app.alert.is_some(), "its window");
+            // And the next one too, never handed to the island.
+            assert!(!app.island_shows(true));
+            // Drawing again: the island is counted on again.
+            app.desktop_clock.link.as_ref().unwrap().beat.now();
+            assert!(app.island_shows(true));
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn an_island_that_stops_drawing_hands_the_eye_break_note_to_its_window() {
+        let (mut app, rx, home) = island_app("island-stuck-eyes");
+        app.c.eye_comfort.reminder_enabled = true;
+        app.logtime.snap.currently_locked = false;
+        let soon = Instant::now() - Duration::from_secs(35);
+        app.eyes.timer.postpone_mins(1, soon);
+        let _ = app.tick_eye_break();
+        let _ = app.update(Msg::Background);
+        assert!(rx.borrow().ask.is_some() && !app.eyes.popup_open);
+        if stall(&mut app) {
+            let _ = app.update(Msg::Tick);
+            assert!(app.desktop_clock.note.is_none());
+            assert!(app.eyes.popup_open, "the note's own window");
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_crash_on_the_island_s_thread_is_a_failure_the_app_hears() {
+        assert_eq!(failure(|| Ok(())), None, "stopped by the app");
+        assert_eq!(failure(|| Err("no X11".into())).as_deref(), Some("no X11"));
+        let crashed = failure(|| panic!("a bug in the island"));
+        assert!(crashed.is_some_and(|why| why.contains("internal error")));
     }
 
     #[test]

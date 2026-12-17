@@ -19,10 +19,12 @@ use std::{
 use zeroize::Zeroizing;
 
 mod installer;
+mod logout;
 pub use installer::{
     check_gocryptfs, executable as gocryptfs_path, install_gocryptfs, GocryptfsStatus,
     GocryptfsVersion, MIN_VERSION as MIN_GOCRYPTFS_VERSION,
 };
+pub use logout::flush_on_logout;
 mod backup;
 pub mod face;
 mod old_log;
@@ -31,11 +33,13 @@ mod overlay;
 pub mod phone;
 mod reset;
 mod space;
+mod stale_temps;
 pub use overlay::{
     change_password, clear_locked_folder, delete_backup, heal_missing, in_use, in_use_in,
     lock_folder, managed, occupied_entries, occupied_path, removal_paths, remove_encryption,
     retained_backup, unlocked_dirs, DamagedFiles, RemoveError, OCCUPIED, STILL_OPEN,
 };
+pub use stale_temps::remove_stale_data_temps;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -955,56 +959,6 @@ pub fn flush_open_mounts(p: &AppPaths) {
         return;
     }
     for dir in &open {
-        let _ = overlay::flush_filesystem(dir);
-    }
-    if p.vault_dir.is_dir() {
-        let _ = overlay::flush_filesystem(&p.vault_dir);
-    }
-}
-
-/// Best-effort clean flush and unmount of open Vault mounts when the desktop
-/// session is ending (`SIGTERM`/`SIGHUP`), preventing torn ciphertext blocks
-/// if systemd kills `gocryptfs` while browsers still have dirty buffers.
-pub fn flush_on_logout(p: &AppPaths) {
-    let Ok(open) = overlay::unlocked_dirs(p) else {
-        return;
-    };
-    if open.is_empty() {
-        return;
-    }
-    // 1. Flush FUSE page cache immediately and nudge processes using open mounts
-    //    with SIGTERM so browsers flush SQLite/LevelDB before SIGKILL arrives.
-    for dir in &open {
-        let _ = overlay::flush_filesystem(dir);
-        let pids = crate::browsers::users_of(Path::new("/proc"), dir);
-        if !pids.is_empty() {
-            crate::browsers::close(&pids);
-        }
-    }
-    // 2. Unmount each folder as soon as its users exit (bounded to ~1.5 s total).
-    let mut pending: Vec<PathBuf> = open.into_iter().collect();
-    for attempt in 0..16 {
-        pending.retain(|dir| {
-            if !crate::browsers::users_of(Path::new("/proc"), dir).is_empty() {
-                return true;
-            }
-            let _ = overlay::flush_filesystem(dir);
-            if overlay::unmount_once(dir, false).is_ok()
-                && !overlay::is_mounted(dir).unwrap_or(true)
-            {
-                let _ = overlay::seal_and_verify_empty(dir);
-                false
-            } else {
-                true
-            }
-        });
-        if pending.is_empty() || attempt == 15 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    // 3. Final flush on any remaining open mounts and the backing cipher disk.
-    for dir in &pending {
         let _ = overlay::flush_filesystem(dir);
     }
     if p.vault_dir.is_dir() {

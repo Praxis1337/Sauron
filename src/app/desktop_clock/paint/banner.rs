@@ -66,8 +66,9 @@ pub(super) fn peek_layout(c: &mut Canvas, n: &Notice, waiting: usize) -> Peek {
     }
 }
 
-pub(super) fn peek_content(c: &mut Canvas, k: &Colors, n: &Notice, p: &Peek, ox: f32) {
-    let cy = PEEK_H / 2.;
+/// The banner peeking, its top left at `(ox, oy)`.
+pub(super) fn peek_content(c: &mut Canvas, k: &Colors, n: &Notice, p: &Peek, (ox, oy): (f32, f32)) {
+    let cy = oy + PEEK_H / 2.;
     face(c, n, ox + 6., cy - 12., 24.);
     let mut x = ox + 39.;
     c.bold = true;
@@ -150,9 +151,16 @@ pub fn banner_hit(
     Some(BannerHit::Banner)
 }
 
-/// The opened banner's and the ask's words, from `ox`: the meta on the
-/// right (none when empty), the bold title, and two lines of the body.
-fn banner_text(c: &mut Canvas, k: &Colors, ox: f32, title: &str, meta: &str, body: &str) {
+/// The opened banner's and the ask's words, from `(ox, oy)`: the meta on
+/// the right (none when empty), the bold title, and two lines of the body.
+fn banner_text(
+    c: &mut Canvas,
+    k: &Colors,
+    (ox, oy): (f32, f32),
+    title: &str,
+    meta: &str,
+    body: &str,
+) {
     let (w, _) = NOTICE;
     let tx = ox + FULL_TEXT;
     let mw = if meta.is_empty() {
@@ -161,26 +169,39 @@ fn banner_text(c: &mut Canvas, k: &Colors, ox: f32, title: &str, meta: &str, bod
         c.width(meta, 12)
     };
     if mw > 0. {
-        c.text(meta, (ox + w - 14. - mw) as i32, 23, 12, k.secondary);
+        c.text(
+            meta,
+            (ox + w - 14. - mw) as i32,
+            (oy + 23.) as i32,
+            12,
+            k.secondary,
+        );
     }
     c.bold = true;
     let title = fit(c, title, 14, w - FULL_TEXT - 14. - mw - 8.);
-    c.text(&title, tx as i32, 23, 14, k.text);
+    c.text(&title, tx as i32, (oy + 23.) as i32, 14, k.text);
     c.bold = false;
     let ink = mix(k.secondary, k.text, 0.5);
     for (i, line) in wrap(c, body, 13, w - FULL_TEXT - 14., 2).iter().enumerate() {
-        c.text(line, tx as i32, (43. + 17. * i as f32) as i32, 13, ink);
+        c.text(line, tx as i32, (oy + 43. + 17. * i as f32) as i32, 13, ink);
     }
 }
 
 /// The banner opened under the pointer: the app's tile, the title with the
-/// app's name and how long ago, two lines of text, and its buttons.
-pub(super) fn full_content(c: &mut Canvas, k: &Colors, n: &Notice, notes: &Notes, ox: f32) {
-    face(c, n, ox + 12., 12., 38.);
+/// app's name and how long ago, two lines of text, and its buttons; its
+/// top left at `(ox, oy)`.
+pub(super) fn full_content(
+    c: &mut Canvas,
+    k: &Colors,
+    n: &Notice,
+    notes: &Notes,
+    (ox, oy): (f32, f32),
+) {
+    face(c, n, ox + 12., oy + 12., 38.);
     let meta = format!("{} · {}", n.app, ago(n.at, notes.list.wall));
     let meta = fit(c, &meta, 12, 140.);
     let title = if n.title.is_empty() { &n.app } else { &n.title };
-    banner_text(c, k, ox, title, &meta, &n.body);
+    banner_text(c, k, (ox, oy), title, &meta, &n.body);
     let (top, bh) = FULL_BUTTONS;
     for (hit, label, bx, bw) in full_buttons(c, n, notes.can_open) {
         let hot = notes.banner_hover == Some(hit);
@@ -196,7 +217,7 @@ pub(super) fn full_content(c: &mut Canvas, k: &Colors, n: &Notice, notes: &Notes
             (_, true) => faint(0.2),
             _ => faint(0.09),
         };
-        c.button(ox + bx, top, bw, bh, &label, fill, k.text);
+        c.button(ox + bx, oy + top, bw, bh, &label, fill, k.text);
     }
 }
 
@@ -218,21 +239,62 @@ fn ask_meta(ask: &Ask, now: Instant) -> String {
     }
 }
 
+/// A button's room round its label, as it likes it, and the least it
+/// gets when the line is tight; the gap between two.
+const ASK_PAD: (f32, f32) = (26., 16.);
+const ASK_GAP: f32 = 6.;
+
 /// The ask's buttons: which (by place), label, left edge (from the
-/// banner's left) and width. As many as fit on one line.
+/// banner's left) and width. Every one of them, on one line: none is ever
+/// dropped, as each answers differently ("Dismiss all", last, answers
+/// every alert waiting). When their labels are too wide, the buttons first
+/// take less room round their labels, then the widest labels are shortened
+/// to fit.
 fn ask_buttons(c: &mut Canvas, ask: &Ask) -> Vec<(usize, String, f32, f32)> {
+    let room = NOTICE.0 - 14. - FULL_TEXT;
+    let labels: Vec<String> = ask.buttons.iter().map(|l| fit(c, l, 12, 140.)).collect();
+    let widths: Vec<f32> = labels.iter().map(|l| c.width(l, 12)).collect();
+    let n = labels.len() as f32;
+    let gaps = ASK_GAP * (n - 1.).max(0.);
+    let words: f32 = widths.iter().sum();
+    let (most, least) = ASK_PAD;
+    let pad = ((room - gaps - words) / n.max(1.)).clamp(least, most);
+    let longest = level(&widths, room - gaps - pad * n);
     let mut x = FULL_TEXT;
-    let mut out = Vec::new();
-    for (i, label) in ask.buttons.iter().enumerate() {
-        let label = fit(c, label, 12, 140.);
-        let w = c.width(&label, 12) + 26.;
-        if x + w > NOTICE.0 - 14. {
-            break;
+    labels
+        .into_iter()
+        .zip(widths)
+        .enumerate()
+        .map(|(i, (label, w))| {
+            let (label, w) = if w > longest {
+                let short = fit(c, &label, 12, longest);
+                let w = c.width(&short, 12);
+                (short, w)
+            } else {
+                (label, w)
+            };
+            let at = x;
+            x += w + pad + ASK_GAP;
+            (i, label, at, w + pad)
+        })
+        .collect()
+}
+
+/// The widest any of `widths` may be for them all to add up to no more
+/// than `room`: the widest are cut down to the same width, the rest stay.
+/// Infinite when they already fit.
+fn level(widths: &[f32], room: f32) -> f32 {
+    let mut sorted = widths.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let mut left = room;
+    for (i, w) in sorted.iter().enumerate() {
+        let rest = (sorted.len() - i) as f32;
+        if w * rest > left {
+            return (left / rest).max(0.);
         }
-        out.push((i, label, x, w));
-        x += w + 6.;
+        left -= w;
     }
-    out
+    f32::INFINITY
 }
 
 /// Which of the ask's buttons is under `(x, y)` in the grown window.
@@ -251,17 +313,18 @@ pub fn ask_hit(fonts: &mut Fonts, capsule: Shape, ask: &Ask, x: f32, y: f32) -> 
 
 /// What the island asks: its icon in a round tile (an eye break's ring
 /// running down round it), the title with its countdown or how many more
-/// wait, two lines of text, and its buttons, the main one tinted.
+/// wait, two lines of text, and its buttons, the main one tinted; its top
+/// left at `(ox, oy)`.
 pub(super) fn ask_content(
     c: &mut Canvas,
     k: &Colors,
     ask: &Ask,
     hover: Option<usize>,
-    ox: f32,
+    (ox, oy): (f32, f32),
     now: Instant,
 ) {
     let tone = ask_tone(k, ask.kind);
-    let (cx, cy, r) = (ox + 12. + 19., 12. + 19., 19.);
+    let (cx, cy, r) = (ox + 12. + 19., oy + 12. + 19., 19.);
     c.circle(cx, cy, r, Color { a: 0.22, ..tone });
     let icon = match ask.kind {
         AskKind::Alert => Icon::Shield,
@@ -273,7 +336,7 @@ pub(super) fn ask_content(
         let left = until.saturating_duration_since(now).as_secs_f32() / total.as_secs_f32().max(1.);
         c.round_arc(cx, cy, r + 2.5, left.clamp(0., 1.), 2., tone);
     }
-    banner_text(c, k, ox, &ask.title, &ask_meta(ask, now), &ask.body);
+    banner_text(c, k, (ox, oy), &ask.title, &ask_meta(ask, now), &ask.body);
     let (top, bh) = FULL_BUTTONS;
     for (i, label, bx, bw) in ask_buttons(c, ask) {
         let hot = hover == Some(i);
@@ -283,7 +346,7 @@ pub(super) fn ask_content(
             (_, true) => faint(0.2),
             _ => faint(0.09),
         };
-        c.button(ox + bx, top, bw, bh, &label, fill, k.text);
+        c.button(ox + bx, oy + top, bw, bh, &label, fill, k.text);
     }
 }
 
@@ -392,5 +455,58 @@ mod tests {
             None,
             "the text takes no click"
         );
+    }
+
+    #[test]
+    fn an_ask_keeps_every_button_when_its_labels_are_too_wide() {
+        // Far too wide for one line in any font: before, the last ones
+        // were dropped, and with them "Dismiss all".
+        let ask = Ask {
+            id: 3,
+            kind: AskKind::Alert,
+            title: "The camera is on".into(),
+            body: "Something is using the camera.".into(),
+            buttons: vec![
+                "Leave it running for the rest of the day".into(),
+                "Show me everything it did".into(),
+                "Dismiss all".into(),
+            ],
+            meta: "1 of 3".into(),
+            until: None,
+        };
+        let capsule = Shape {
+            x: 0.,
+            w: 300.,
+            h: 28.,
+            r: 14.,
+        };
+        let mut fonts = Fonts::new();
+        let laid = ask_buttons(&mut Canvas::new(&mut fonts, 1, 1), &ask);
+        assert_eq!(laid.len(), 3, "every button stays");
+        assert_eq!(laid[2].1, "Dismiss all", "the short one is whole");
+        assert!(laid[0].1.ends_with('…') && laid[1].1.ends_with('…'));
+        let (_, _, x, w) = &laid[2];
+        assert!(x + w <= NOTICE.0 - 14. + 0.5, "all on the line ({})", x + w);
+        for pair in laid.windows(2) {
+            assert!(pair[0].2 + pair[0].3 < pair[1].2, "side by side");
+        }
+        let left = card_left(capsule, NOTICE.0);
+        let (top, h) = FULL_BUTTONS;
+        for (i, _, x, w) in &laid {
+            assert_eq!(
+                ask_hit(&mut fonts, capsule, &ask, left + x + w / 2., top + h / 2.),
+                Some(*i),
+                "each takes its clicks"
+            );
+        }
+    }
+
+    #[test]
+    fn the_widest_labels_are_cut_down_to_one_width() {
+        assert_eq!(level(&[50., 60.], 200.), f32::INFINITY, "they fit");
+        // 300 to share: 40 stays, the other two get 130 each.
+        assert_eq!(level(&[200., 40., 150.], 300.), 130.);
+        assert_eq!(level(&[], 10.), f32::INFINITY);
+        assert_eq!(level(&[80.], -5.), 0.);
     }
 }

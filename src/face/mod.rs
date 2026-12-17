@@ -9,6 +9,7 @@ pub mod clahe;
 pub mod compact;
 pub mod gnome_keyring;
 pub mod keyring;
+pub(crate) mod memory;
 pub mod models;
 pub mod npy;
 pub mod pose;
@@ -132,24 +133,16 @@ impl Engine {
         }
     }
 
-    /// Below the threshold but above this, a failed face check was probably
-    /// the owner looking different (new glasses, a beard, other light): if
-    /// the folder password is typed right after, that look is learned.
-    /// Strangers stayed under 0.22 on the campus camera. `None`: never learn.
-    pub fn learn_floor(self) -> Option<f32> {
-        match self {
-            Engine::SFace => None,
-            Engine::ArcFace => Some(0.30),
-        }
-    }
-
     /// How close a look must be to the faces you enrolled (never to looks
-    /// learned since) before it may be learned. Checked against enrolment
-    /// only, so learning can't drift step by step toward someone else.
+    /// learned since) before it may be learned, or still be used once
+    /// learned: the threshold itself, so a learned look never sits further
+    /// from your enrolled face than a normal match may. Checked against
+    /// enrolment only, so learning can't drift step by step toward someone
+    /// else. `None`: never learn.
     pub fn anchor_floor(self) -> Option<f32> {
         match self {
             Engine::SFace => None,
-            Engine::ArcFace => Some(0.38),
+            Engine::ArcFace => Some(Engine::ArcFace.threshold()),
         }
     }
 
@@ -315,6 +308,60 @@ impl Record {
     }
 }
 
+/// A saved profile as a face check uses it: the enrolled looks first, then
+/// the learned looks still close enough to them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reference {
+    pub profile: Profile,
+    /// How many of the profile's first rows were enrolled.
+    pub enrolled: usize,
+}
+
+impl Reference {
+    /// A profile with nothing learned.
+    pub fn enrolled(profile: Profile) -> Self {
+        let enrolled = profile.data.len() / profile.engine.width();
+        Self { profile, enrolled }
+    }
+
+    /// The record's profile, its last `learned` rows learned after near
+    /// misses. `None`: the count can't be trusted, so as many rows as could
+    /// have been learned are treated as learned, never the other way round.
+    /// A learned row below the engine's anchor floor from every enrolled row
+    /// is left out: looks learned by earlier versions, under looser rules,
+    /// stop counting. An engine that never learns keeps no learned rows.
+    pub fn from_record(record: &Record, learned: Option<usize>) -> Self {
+        let engine = record.profile.engine;
+        let width = engine.width();
+        let rows = record.profile.data.len() / width;
+        let learned = learned.unwrap_or(MAX_LEARNED).min(rows.saturating_sub(1));
+        let (enrolled, extra) = record.profile.data.split_at((rows - learned) * width);
+        let mut data = enrolled.to_vec();
+        if let Some(floor) = engine.anchor_floor() {
+            for look in extra.chunks_exact(width) {
+                if profile_similarity(enrolled, look) >= floor {
+                    data.extend_from_slice(look);
+                }
+            }
+        }
+        Self {
+            profile: Profile { engine, data },
+            enrolled: rows - learned,
+        }
+    }
+
+    /// The enrolled fingerprints, one after the other.
+    pub fn enrolled_rows(&self) -> &[f32] {
+        let end = self.enrolled * self.profile.engine.width();
+        &self.profile.data[..end.min(self.profile.data.len())]
+    }
+
+    /// The learned fingerprints still in use.
+    pub fn learned_rows(&self) -> &[f32] {
+        &self.profile.data[self.enrolled_rows().len()..]
+    }
+}
+
 /// Scale a fingerprint to unit length; `None` for an unusable one.
 pub fn normalize(v: &[f32]) -> Option<Vec<f32>> {
     let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
@@ -423,6 +470,72 @@ mod tests {
             data: unit(&[(0, 1.)])[..128].to_vec(),
         };
         assert!(!s.learn_anchored(&near[..128], 1));
+    }
+
+    #[test]
+    fn learned_looks_must_be_as_close_as_a_match() {
+        // The anchor floor is never below the threshold.
+        let arc = Engine::ArcFace;
+        assert!(arc.anchor_floor().unwrap() >= arc.threshold());
+        let at = |score: f32| {
+            let mut v = vec![0f32; 512];
+            v[0] = score;
+            v[1] = (1. - score * score).sqrt();
+            v
+        };
+        let mut enrolled = vec![0f32; 512];
+        enrolled[0] = 1.;
+        let mut p = Profile {
+            engine: arc,
+            data: enrolled.clone(),
+        };
+        // 0.38 from the enrolled face used to be learned; no longer.
+        assert!(!p.learn_anchored(&at(0.38), 1));
+        assert!(p.learn_anchored(&at(0.41), 1));
+    }
+
+    #[test]
+    fn looks_learned_under_the_old_rules_stop_counting() {
+        let at = |score: f32, side: usize| {
+            let mut v = vec![0f32; 512];
+            v[0] = score;
+            v[side] = (1. - score * score).sqrt();
+            v
+        };
+        let mut enrolled = vec![0f32; 512];
+        enrolled[0] = 1.;
+        // One enrolled row, then a look learned at 0.38 (the old floor) and
+        // one at 0.45.
+        let record = Record {
+            profile: Profile {
+                engine: Engine::ArcFace,
+                data: [enrolled.clone(), at(0.38, 1), at(0.45, 2)].concat(),
+            },
+            learned: Some(2),
+        };
+        let r = Reference::from_record(&record, Some(2));
+        assert_eq!(r.enrolled, 1);
+        assert_eq!(r.enrolled_rows(), &enrolled[..]);
+        assert_eq!(r.learned_rows(), &at(0.45, 2)[..]);
+        // Nothing learned: every row is enrolled and kept.
+        let r = Reference::from_record(&record, Some(0));
+        assert_eq!((r.enrolled, r.learned_rows().len()), (3, 0));
+        // A count that can't be trusted: as many rows as could have been
+        // learned are treated as learned (here all but the first).
+        let r = Reference::from_record(&record, None);
+        assert_eq!(r.enrolled, 1);
+        assert_eq!(r.profile.data.len(), 1024);
+        // An engine that never learns keeps no learned rows.
+        let sface = Record {
+            profile: Profile {
+                engine: Engine::SFace,
+                data: [enrolled[..128].to_vec(), at(0.9, 1)[..128].to_vec()].concat(),
+            },
+            learned: None,
+        };
+        let r = Reference::from_record(&sface, Some(1));
+        assert_eq!((r.enrolled, r.profile.data.len()), (1, 128));
+        assert_eq!(Reference::enrolled(sface.profile.clone()).enrolled, 2);
     }
 
     #[test]

@@ -7,7 +7,8 @@
 //! 1. **Campus `42-lock` (`/run/42-lock/seat0.json`)**: Primary source of lock
 //!    intervals on 42/1337 posts, matching the school lock supervisor's exact
 //!    timestamps even if Sauron started mid-session.
-//! 2. **Logind & D-Bus fallback**: Uses `loginctl` session metadata and
+//! 2. **Logind & D-Bus fallback**: Reads logind's session properties over
+//!    D-Bus (`loginctl` only when the bus can't be asked) and
 //!    `org.gnome.ScreenSaver` when `seat0.json` is absent.
 //! 3. **Multi-machine logout recovery**: Combines `SIGTERM`/`SIGHUP` graceful
 //!    shutdown hooks, same-host `/var/log/wtmp` lookup, instant `fsync` on lock
@@ -16,10 +17,13 @@
 //!    inflates active time.
 
 pub mod calc;
+pub mod logind;
 pub mod seat;
 pub mod store;
 pub mod watcher;
 
+#[cfg(test)]
+mod logind_tests;
 #[cfg(test)]
 mod tests;
 

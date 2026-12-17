@@ -16,6 +16,7 @@ The static browser registry `BROWSERS` in [`src/browsers/mod.rs`](../src/browser
 To keep encrypted profiles small and fast:
 - **Profile caches** (`profile_caches`, e.g. `cache2`, `startupCache`, `Code Cache`, `GPUCache`) are excluded during encryption and cleared when locking.
 - **External caches** (`caches`, e.g. `~/.cache/mozilla/firefox`) are cleared alongside locking so sensitive cached pages are not left unencrypted outside the profile.
+- **Moved caches** (Chromium-based only): while the profile is open, its busiest caches (`Code Cache`, `GPUCache`, the shader caches…) live in a private folder outside it, `~/.cache/<browser>/sauron/`, linked from inside the profile (`Browser::link_caches`); written through gocryptfs they would make the browser several times slower. Locking takes the links away and deletes that folder. So does the end of the desktop session ([`src/vault/logout.rs`](../src/vault/logout.rs)): once the browser has closed, its links and the caches outside go before its folder is unmounted, and if it hasn't closed in time, the caches outside go all the same. The caches inside the encrypted profile are left for the next lock then (deleting them through gocryptfs could take longer than the session has left). A link to a `sauron/` folder that isn't there (made on another computer whose `~/.cache` was on a disk of its own) is removed at unlock and at lock, so the browser keeps that cache inside instead.
 
 ---
 
@@ -30,13 +31,14 @@ When a browser is protected, [`src/browsers/launchers.rs`](../src/browsers/launc
   2. If locked and Sauron is running, forwards the request over the single-instance socket (`Msg::OpenBrowser`) so Sauron prompts to unlock **that browser only** ("Unlock <Browser>") and then starts it. Your other folders and browsers stay locked.
   3. If Sauron is not running, starts Sauron with `SAURON_OPEN_BROWSER` set so it unlocks and opens the browser right away.
   - A browser asked for while another unlock runs waits, and launches only once its own folders are open.
+- **Chromium's lock** (`SingletonLock`, a link to `<computer>-<pid>`): one left on this computer by a browser that's gone is removed at launch and when the browser list refreshes, unless a program here has the profile open. The link is read again right before each removal (the lock itself last), so a browser starting meanwhile keeps the lock it just took. A lock naming another computer is never removed on its own: Sauron asks whether to open the browser here anyway (it may still be open there). That question waits until the popup on screen, if any, closes, like Sauron's other prompts; when it's finally shown, the lock is read again, and the question is dropped if the lock no longer names another computer. A second click on the browser while the question is on screen asks it once, not twice.
 
 ---
 
 ## 3. Auto-Lock on Browser Close
 
 - While a protected browser's profile is unlocked, [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) runs `browser_watch` for that profile directory.
-- `browser_watch` checks `sauron::browsers::users_of("/proc", &profile)` every 2 seconds.
+- `browser_watch` checks `sauron::browsers::users_of("/proc", &profile)` every 2 seconds, on one long-lived thread shared by all watched profiles (no new thread per check).
 - When the browser transitions from running → no open file descriptors in its profile, `Msg::BrowserClosed` fires ([`src/app/update/browsers.rs`](../src/app/update/browsers.rs)) and automatically locks that browser's folder via `vault::lock_folder`. Sauron is busy while it locks, so reopening the browser at that moment waits for the lock (and its cache cleanup) to finish instead of racing it.
 
 ---
@@ -59,7 +61,8 @@ When folders are already encrypted, the guide adds the new profiles beside them 
 
 | File | Responsibility |
 | --- | --- |
-| [`src/browsers/mod.rs`](../src/browsers/mod.rs) | `Browser` struct, `BROWSERS` registry, profile/cache sizing & clearing, `users_of`, `close` |
+| [`src/browsers/mod.rs`](../src/browsers/mod.rs) | `Browser` struct, `BROWSERS` registry, profile/cache sizing & clearing, moved caches, Chromium's lock, `users_of`, `close` |
+| [`src/vault/logout.rs`](../src/vault/logout.rs) | Flushing and closing the open folders when the session ends, and clearing a browser's caches outside them |
 | [`src/browsers/launchers.rs`](../src/browsers/launchers.rs) | `.desktop` entry parsing, wrapping, unwrapping, `sync_launchers`, `Browser::launch` |
 | [`src/browsers/tests.rs`](../src/browsers/tests.rs) | Browser profile, cache, launcher wrapping, and `/proc` user detection tests |
 | [`src/main.rs`](../src/main.rs) | `--browser <id>` launcher entry point (`open_browser`) |

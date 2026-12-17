@@ -25,9 +25,9 @@ pub use camera_wait::{
 pub use enroll::{Enrollment, Progress, Sample, ANGLES, TICKS};
 pub use miss::{expire_miss, forget_miss, has_miss, remember_miss, since_boot, take_miss, Miss};
 pub use pipeline::{fingerprint, Detector, Pipeline, Recognizer};
-pub use verify::Verification;
+pub use verify::{Verification, NO_MATCH};
 
-use super::{camera, pose, preview, yunet, Gray, Profile};
+use super::{camera, pose, preview, yunet, Gray, Profile, Reference};
 use camera_wait::{open_when_shown, HiddenWhile, NEXT_PICTURE_MS};
 use std::{
     sync::{
@@ -315,15 +315,48 @@ pub fn enroll(models: &Models) -> Result<Profile, String> {
     }
 }
 
+/// Why a face check didn't pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// What to tell the person.
+    pub message: String,
+    /// Whether a face was compared with the profile first. Only then is it
+    /// a failed try: a busy camera or a missing model says nothing about
+    /// whose face it was.
+    pub compared: bool,
+}
+
+impl Refused {
+    /// A problem met before any face was compared.
+    pub fn before_looking(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            compared: false,
+        }
+    }
+}
+
 /// Look for [`VERIFY_SECONDS`] and require the enrolled face.
-pub fn verify(models: &Models, reference: &Profile) -> Result<(), String> {
-    if models.engine != reference.engine {
-        return Err("The face models don't match the saved face profile.".into());
+pub fn verify(models: &Models, reference: &Reference) -> Result<(), Refused> {
+    if models.engine != reference.profile.engine {
+        return Err(Refused::before_looking(
+            "The face models don't match the saved face profile.",
+        ));
     }
     forget_miss();
-    let mut verification = Verification::for_engine(&reference.data, reference.engine);
+    let mut verification = Verification::for_reference(reference);
+    let mut compared = false;
+    // The picture of the closest look, shown if "Was this you?" is asked.
+    let mut picture = None;
     let ended = run(models, VERIFY_SECONDS, |seen| match seen.fingerprint() {
-        Ok(Some(vector)) => verification.observe(&vector),
+        Ok(Some(vector)) => {
+            compared = true;
+            let step = verification.observe(&vector);
+            if verification.kept() {
+                picture = Some(preview::Framer::default().shot(seen.frame, seen.face.as_ref()));
+            }
+            step
+        }
         Ok(None) => Step::Continue,
         Err(e) => Step::Fail(e),
     });
@@ -332,10 +365,11 @@ pub fn verify(models: &Models, reference: &Profile) -> Result<(), String> {
         Ok(Ended::TimedOut { usable }) => Err(timed_out(usable)),
         Err(e) => Err(e),
     };
-    // A failed check that was probably the owner: kept briefly, in case
-    // the folder password comes next.
+    // A failed check that was probably the owner: kept briefly, with its
+    // picture, in case the folder password comes next.
     if let (Err(_), Some((score, fingerprint))) = (&result, verification.near_miss()) {
-        remember_miss(Miss::new(reference.engine, *score, fingerprint.clone()));
+        let miss = Miss::new(reference.profile.engine, *score, fingerprint.clone());
+        remember_miss(miss.with_picture(picture));
     }
-    result
+    result.map_err(|message| Refused { message, compared })
 }

@@ -40,6 +40,9 @@ HISTORY_DAYS = 14
 INTERACTIVE_SECONDS, REFRESH_SECONDS = 600, 30
 # When a sign-in still shows no profile, offer to go back to it.
 RETRY_OFFER_SECONDS = 12
+# The WebKitPolicyError code of a load page_rules refused (WebKit names it
+# only in its own sources: kWKErrorCodeFrameLoadBlockedByContentBlocker).
+CONTENT_BLOCKED = 104
 
 
 def date(value):
@@ -252,6 +255,92 @@ def navigation_allowed(uri, current, interactive, user_gesture):
     return trusted(uri, interactive)
 
 
+def page_rules(interactive):
+    """WebKit content rules that hold the page itself (the top frame) to
+    trusted()'s allow-list. WebKit applies them in the page's own process
+    before a request leaves, to every load of the page: a link, a script, a
+    form, a frame sending it to `_top`, a redirect. Unlike the navigation
+    policy, it tells the page from its frames, so frames stay free."""
+    hosts = [re.escape(ATTENDO_HOST)]
+    if interactive:
+        hosts += [r"auth\.42\.fr", r"intra\.42\.fr", r"[a-z0-9.-]+\.intra\.42\.fr"]
+    page = {"resource-type": ["document"], "load-context": ["top-frame"]}
+    # Block every page load, then let through the allowed hosts. WebKit has
+    # already removed the default port and lowered the host; any user info
+    # or other port doesn't match and stays blocked.
+    rules = [{"trigger": {"url-filter": ".*", **page}, "action": {"type": "block"}}]
+    rules += [{"trigger": {"url-filter": f"^https://{host}/", **page},
+               "action": {"type": "ignore-previous-rules"}} for host in hosts]
+    return json.dumps(rules)
+
+
+def frame_may_load(uri, page_held):
+    """What a navigation WebKit can't place may load. An empty frame sends
+    no request. Any other secure page only while page_rules hold the page
+    itself to the allow-list, so that only a frame (a captcha) gets there."""
+    if uri in ("about:blank", "about:srcdoc"):
+        return True
+    try:
+        url = urlsplit(uri or "")
+        port = url.port
+    except ValueError:
+        return False
+    return (page_held and url.scheme == "https" and bool(url.hostname) and not url.username
+            and not url.password and port in (None, 443))
+
+
+def navigation_decision(uri, current, interactive, user_gesture, page_held):
+    """What to do with a navigation, which WebKit asks about for the page
+    and for each frame in it alike, without saying which: "use" it,
+    "ignore" it, or "tell": ignore it and say so, as someone clicked it.
+    `page_held` says whether page_rules are installed. Without them, the
+    page and its frames alike are held to the allow-list here, before
+    anything is sent; a frame is never fatal."""
+    if navigation_allowed(uri, current, interactive, user_gesture) or frame_may_load(uri, page_held):
+        return "use"
+    return "tell" if interactive and user_gesture else "ignore"
+
+
+def hold_page(WebKit2, GLib, view, folder, interactive, then):
+    """Install page_rules on `view`, then call `then` with whether they hold
+    the page. A WebKit without content rules, or one refusing these, leaves
+    the stricter navigation policy alone in charge."""
+    store_type = getattr(WebKit2, "UserContentFilterStore", None)
+    if store_type is None:
+        return then(False)
+    # WebKit compiles the rules into this folder, part of its own cache.
+    store = store_type.new(os.path.join(folder, "cache", "rules"))
+
+    def saved(_, task):
+        try:
+            rules = store.save_finish(task)
+        except Exception:
+            # GLib.Error: WebKit couldn't compile or store the rules.
+            return then(False)
+        view.get_user_content_manager().add_filter(rules)
+        return then(True)
+
+    name = "sign-in-page" if interactive else "refresh-page"
+    store.save(name, GLib.Bytes.new(page_rules(interactive).encode()), None, saved)
+    return None
+
+
+def main_frame_allowed(uri, shown, interactive):
+    """Whether the page itself (not a frame) may be at `uri`; `shown` is
+    the last allowed page, for 42's blank document."""
+    return navigation_allowed(uri, shown, interactive, False)
+
+
+def blocked_result(uri, interactive):
+    """The result when the page itself was sent to `uri`, which it may not
+    load: None in the sign-in window (it says so and offers the way back)."""
+    if interactive:
+        return None
+    if trusted(uri, True):
+        return "login"
+    return "blocked:" + blocked_origin(uri)
+
+
 def landed_after_sign_in(uri):
     """An Attendo page that isn't the profile or a sign-in step."""
     try:
@@ -323,6 +412,10 @@ def login(folder, mode):
     context.set_sandbox_enabled(True)
     # WebKit owns this one site's session. Sauron never reads a cookie or a password.
     context.get_cookie_manager().set_persistent_storage(os.path.join(folder, "session.db"), WebKit2.CookiePersistentStorage.SQLITE)
+    # Nothing is ever downloaded. A link with the download attribute (or a
+    # script clicking one, in the page or in any frame) starts its download
+    # straight away, without a response decision to ignore: cancel it here.
+    context.connect("download-started", lambda _, download: download.cancel())
     view = WebKit2.WebView.new_with_context(context)
     window = Gtk.Window(title="Sauron · 1337 Attendo" if reviewing else "Sauron · Sign in to 1337 Attendo")
     window.set_position(Gtk.WindowPosition.CENTER)
@@ -373,28 +466,73 @@ def login(folder, mode):
             Gtk.main_quit()
         return False
 
+    def tell_blocked(uri):
+        offer_retry(f"Blocked navigation to {blocked_origin(uri)}. You can return to Attendo below.")
+
+    # The last allowed address of the page itself, whether it is being
+    # stopped right now (stopping it reports the stop back to us), and
+    # whether page_rules hold it (see hold_page).
+    shown = [PROFILE]
+    stopping = [False]
+    page_held = [False]
+
+    def main_frame_blocked(uri):
+        """The page itself went where it may not: stop it there."""
+        if stopping[0]:
+            return
+        stopping[0] = True
+        try:
+            if view.is_loading():
+                view.stop_loading()
+        finally:
+            stopping[0] = False
+        outcome = blocked_result(uri, interactive)
+        if outcome is None:
+            tell_blocked(uri)
+        else:
+            done(outcome)
+
+    def main_frame_checks(uri):
+        """True when the page itself may be at `uri` (signals that are
+        only about the page: its loads, its failures, its main response)."""
+        if not uri:
+            return True
+        if not main_frame_allowed(uri, shown[0], interactive):
+            main_frame_blocked(uri)
+            return False
+        if uri != "about:blank":
+            shown[0] = uri
+        return True
+
     def policy(_, decision, kind):
         if kind == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
             decision.ignore()
             return True
-        if kind == WebKit2.PolicyDecisionType.RESPONSE and decision.is_main_frame_main_resource():
-            if decision.get_response().get_content_length() > MAX_PAGE:
+        if kind == WebKit2.PolicyDecisionType.RESPONSE:
+            if decision.is_main_frame_main_resource():
+                response = decision.get_response()
+                # Where the page ended up, after any redirects.
+                if not main_frame_checks(response.get_uri()):
+                    decision.ignore()
+                    return True
+                if response.get_content_length() > MAX_PAGE:
+                    decision.ignore()
+                    done("format:size")
+                    return True
+            # A response the view can't show would become a download: refuse
+            # it here (link downloads are cancelled where they start).
+            if not decision.is_mime_type_supported():
                 decision.ignore()
-                done("format:size")
                 return True
         if kind == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
             action = decision.get_navigation_action()
             target = action.get_request().get_uri()
-            if not navigation_allowed(target, view.get_uri(),
-                                      interactive, action.is_user_gesture()):
+            verdict = navigation_decision(target, view.get_uri(), interactive,
+                                          action.is_user_gesture(), page_held[0])
+            if verdict != "use":
                 decision.ignore()
-                if interactive:
-                    where = blocked_origin(target)
-                    offer_retry(f"Blocked navigation to {where}. You can return to Attendo below.")
-                elif trusted(target, True):
-                    done("login")
-                else:
-                    done("blocked:" + blocked_origin(target))
+                if verdict == "tell":
+                    tell_blocked(target)
                 return True
         return False
 
@@ -424,10 +562,13 @@ def login(folder, mode):
         if event == WebKit2.LoadEvent.STARTED:
             load_failed = False
             feedback.set_text(prompt())
+        uri = view.get_uri() or ""
+        # These events are the page's own, never a frame's.
+        if not main_frame_checks(uri):
+            return
         # WebKit emits FINISHED even after a failed or cancelled navigation.
         if load_failed:
             return
-        uri = view.get_uri() or ""
         if not trusted(uri, interactive):
             return
         origin.set_text("https://" + urlsplit(uri).hostname)
@@ -461,6 +602,21 @@ def login(folder, mode):
 
     def failed(_, event, uri, error):
         nonlocal load_failed
+        # Only the page's own loads fail here: one sent where it may not go
+        # (a redirect ignored above, say) ends as blocked, not offline.
+        if not main_frame_checks(uri):
+            load_failed = True
+            return True
+        if error.matches(WebKit2.PolicyError.quark(), CONTENT_BLOCKED):
+            # page_rules refused where a redirect sent the page. This names
+            # the address it left; address_changed has already checked, and
+            # reported, the one it was sent to.
+            load_failed = True
+            if interactive:
+                offer_retry()
+            else:
+                done("blocked:unknown")
+            return True
         # WebKit can cancel an earlier load when following a redirect: that
         # isn't a failure, and mustn't stop the next page from being read.
         if interrupted(error, WebKit2):
@@ -479,7 +635,13 @@ def login(folder, mode):
             return done("renderer:memory")
         return done("renderer")
 
-    view.connect("notify::uri", lambda *_: GLib.timeout_add(500, check_route))
+    def address_changed(*_):
+        # A redirect changes the page's address before page_rules refuse
+        # the new one, and that refusal names only the address it left.
+        main_frame_checks(view.get_uri())
+        GLib.timeout_add(500, check_route)
+
+    view.connect("notify::uri", address_changed)
     view.connect("decide-policy", policy)
     view.connect("load-changed", loaded)
     view.connect("load-failed", failed)
@@ -493,7 +655,12 @@ def login(folder, mode):
     parent = os.getppid()
     GLib.timeout_add_seconds(1, lambda: os.getppid() == parent or done("cancel"))
     GLib.timeout_add_seconds(INTERACTIVE_SECONDS if interactive else REFRESH_SECONDS, lambda: done("timeout"))
-    view.load_uri(PROFILE)
+
+    def start(held):
+        page_held[0] = held
+        view.load_uri(PROFILE)
+
+    hold_page(WebKit2, GLib, view, folder, interactive, start)
     if not result:
         Gtk.main()
     return result[0] if result else "cancel"

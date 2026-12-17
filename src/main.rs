@@ -76,11 +76,21 @@ fn main() -> ExitCode {
 fn run_gui(initial_tab: Tab, foreground: bool) -> ExitCode {
     // One Sauron per account. After an update, the new copy starts
     // (with --settings) while the old one is still closing: wait for
-    // it. At login, leave a running copy alone; otherwise show it.
+    // it, as long as its slowest exit. At login, leave a running copy
+    // alone; otherwise show it.
     let restarting = std::env::var_os("SAURON_RESTART").is_some()
         || std::env::var_os("BEAUCOLD_RESTART").is_some();
+    // Only this start is a restart: what Sauron starts later (a browser,
+    // which may start Sauron again) must not wait for a copy that isn't
+    // closing. Still the only thread, so the environment can change.
+    std::env::remove_var("SAURON_RESTART");
+    std::env::remove_var("BEAUCOLD_RESTART");
     let login = sauron::cli::started_at_login();
-    let wait = Duration::from_secs(if restarting { 15 } else { 0 });
+    let wait = if restarting {
+        sauron::shutdown::RESTART_WAIT
+    } else {
+        Duration::ZERO
+    };
     let claim = if !login && initial_tab == Tab::Settings {
         sauron::instance::claim_settings(wait)
     } else {
@@ -108,6 +118,14 @@ fn run_gui(initial_tab: Tab, foreground: bool) -> ExitCode {
             Err(e) => eprintln!("Warning: couldn't move to the background ({e}); staying here"),
         }
     }
+    // However Sauron stops from here on (quitting, the session ending,
+    // `pkill`, the display going away), what it changed outside itself is
+    // put back. Armed after the fork above: it runs a thread that waits
+    // for the stop signals. Leaving this function, by a return or a panic
+    // in the window's loop (Quit, an update's restart, a crash, or the
+    // display going away at a logout), drops `_undo`: the undoing for any
+    // exit, and the logout's flushes too when the display is gone.
+    let _undo = app::arm_shutdown();
     let (paths, moved) = match AppPaths::from_env() {
         Ok(p) => p.migrate_legacy(),
         Err(e) => {
@@ -123,6 +141,8 @@ fn run_gui(initial_tab: Tab, foreground: bool) -> ExitCode {
             .name(sauron::THREAD_NAME.into())
             .spawn(move || sauron::desktop::show_icon_in_files(&home));
     }
+    // Copies an interrupted write left in Sauron's data folder.
+    sauron::vault::remove_stale_data_temps(&paths);
     for note in &moved {
         eprintln!("{note}");
         let _ = AuditLogger::new(paths.audit_log.clone()).log_event("FOLDER_MIGRATION", note);

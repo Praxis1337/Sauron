@@ -108,9 +108,87 @@ impl Mode {
     }
 }
 
-/// A rounded rectangle's size, from the island's top. `x`: how far its
-/// middle is from the window's middle (with the clock on it, the capsule
-/// leans right of the screen's centre).
+/// Where the grown window sits around the pill, on the monitor that holds
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    /// The window's top left corner, from the monitor's.
+    pub x: i32,
+    pub y: i32,
+    /// How far right of the window's middle the pill's middle is: by the
+    /// monitor's side the window stays on it, and the pill is off its
+    /// middle.
+    pub shift: f32,
+    /// Which way the shapes grow from the pill.
+    pub grow: Grow,
+}
+
+/// Which way the island's shapes grow from the pill, and from where in
+/// the grown window: down from the pill's top edge, or up from its bottom
+/// edge when the pill is low on the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grow {
+    pub up: bool,
+    /// The pill's edge they grow from, down from the window's top.
+    pub edge: f32,
+}
+
+impl Grow {
+    /// Down from the window's top, the pill's top there (as the window is
+    /// wherever there's room).
+    #[cfg(test)]
+    pub const DOWN: Grow = Grow {
+        up: false,
+        edge: 0.,
+    };
+    /// Up from the window's bottom, the pill's bottom there.
+    #[cfg(test)]
+    pub const UP: Grow = Grow {
+        up: true,
+        edge: GROWN_H as f32,
+    };
+
+    /// The top of a shape `h` tall in the window: on the pill's edge,
+    /// moved in only as far as it takes to stay in the window (and so on
+    /// the monitor), when the monitor is too small for it either way.
+    pub fn top(self, h: f32) -> f32 {
+        let top = if self.up { self.edge - h } else { self.edge };
+        top.min(GROWN_H as f32 - h).max(0.)
+    }
+}
+
+/// Where the grown window goes for the pill's window `(x, y, w, h)` on a
+/// monitor `w × h`: over the pill's middle and down from its top, kept on
+/// the monitor sideways; up from its bottom when there's no room below.
+/// When there's room neither way (a small display, the pill in its
+/// middle) it grows the way with more room, the window kept on the
+/// monitor.
+pub fn spot((x, y, w, h): (i32, i32, i32, i32), (mw, mh): (i32, i32)) -> Spot {
+    let middle = x + w / 2 - GROWN_W / 2;
+    let gx = middle.min(mw - GROWN_W).max(0);
+    let shift = (middle - gx) as f32;
+    let (below, above) = (mh - y, y + h);
+    let up = below < GROWN_H && (above >= GROWN_H || above > below);
+    let (gy, edge) = if up {
+        let gy = (y + h - GROWN_H).max(0).min(mh - GROWN_H);
+        (gy, y + h - gy)
+    } else {
+        let gy = y.min(mh - GROWN_H);
+        (gy, y - gy)
+    };
+    Spot {
+        x: gx,
+        y: gy,
+        shift,
+        grow: Grow {
+            up,
+            edge: edge as f32,
+        },
+    }
+}
+
+/// A rounded rectangle's size, from the island's top (or, grown up, from
+/// its bottom). `x`: how far its middle is from the window's middle.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Shape {
     pub x: f32,
@@ -299,8 +377,17 @@ impl Island {
     /// it's slid sideways. The new page comes in from the side it's on, the
     /// old one leaves the other way. Otherwise it's simply in place.
     pub fn slide(&self, card: Mode, now: Instant, motion: bool) -> (f32, f32) {
-        if !self.switching() || !motion {
+        if !self.switching() {
             return (1., 0.);
+        }
+        // Without motion the new page simply replaces the old one: the old
+        // one is gone at once, or both would stay drawn, one over the other.
+        if !motion {
+            return if card == self.mode {
+                (1., 0.)
+            } else {
+                (0., 0.)
+            };
         }
         let t = secs(now, self.since);
         let dir = self.direction();
@@ -659,6 +746,88 @@ mod tests {
         assert!(i.slide(Mode::Card, done, true).1 < 0.);
         assert_eq!(i.slide(Mode::Card, done, false), (1., 0.), "or it jumps");
         assert_eq!(i.glide(done, false), (Mode::Card, 1.));
+    }
+
+    #[test]
+    fn the_grown_window_stays_on_the_monitor_by_the_pill() {
+        let (pw, ph) = (460, 38);
+        let monitor = (1920, 1080);
+        // In the middle: over the pill's middle, down from its top, as ever.
+        let s = spot((730, 300, pw, ph), monitor);
+        assert_eq!((s.x, s.y, s.shift), (730 + 230 - 340, 300, 0.));
+        assert_eq!(s.grow, Grow::DOWN);
+        // By the right edge: the window stays on the monitor, and the pill
+        // is right of its middle by as much as it moved.
+        let s = spot((1920 - pw - 8, 300, pw, ph), monitor);
+        assert_eq!(s.x + GROWN_W, 1920);
+        assert_eq!(s.shift, (1920 - 8 - 230 - 1920 + 340) as f32);
+        // By the left edge, the other way.
+        let s = spot((8, 300, pw, ph), monitor);
+        assert_eq!((s.x, s.shift), (0, (8 + 230 - 340) as f32));
+        // Low on the screen: it grows up, its bottom on the pill's bottom.
+        let s = spot((730, 1080 - 48, pw, ph), monitor);
+        assert_eq!(s.grow, Grow::UP);
+        assert_eq!(s.y + GROWN_H, 1080 - 48 + ph, "the pill's bottom edge");
+        // Just room below: still down.
+        let s = spot((730, 1080 - GROWN_H, pw, ph), monitor);
+        assert_eq!((s.y, s.grow), (1080 - GROWN_H, Grow::DOWN));
+        // Room neither way, more above: up from the pill's bottom, the
+        // window kept on the monitor.
+        let s = spot((730, 300, pw, ph), (1920, 590));
+        assert_eq!((s.y, s.grow.up, s.grow.edge), (0, true, 338.));
+        // More below: down from the pill's top.
+        let s = spot((730, 200, pw, ph), (1920, 590));
+        assert_eq!((s.y, s.grow.up, s.grow.edge), (150, false, 50.));
+    }
+
+    #[test]
+    fn shapes_grow_from_the_pill_s_edge_and_stay_in_the_window() {
+        let h = GROWN_H as f32;
+        assert_eq!(Grow::DOWN.top(100.), 0.);
+        assert_eq!(Grow::UP.top(100.), h - 100.);
+        // On a small display, from the pill's edge in the window's middle,
+        // as far as the window has room.
+        let up = Grow {
+            up: true,
+            edge: 338.,
+        };
+        assert_eq!(up.top(38.), 300., "an alert on the pill");
+        assert_eq!(up.top(384.), 0., "a card too tall: kept in");
+        let down = Grow {
+            up: false,
+            edge: 50.,
+        };
+        assert_eq!(down.top(38.), 50.);
+        assert_eq!(down.top(h), 0., "kept in");
+    }
+
+    #[test]
+    fn without_motion_the_new_page_replaces_the_old_one_at_once() {
+        let now = Instant::now();
+        let mut i = Island::new(now);
+        let card = Shape {
+            x: 0.,
+            w: FOCUS.0,
+            h: FOCUS.1,
+            r: 24.,
+        };
+        i.set_mode(Mode::Focus, card, now);
+        // Focus to Media, as the Now card's tabs (or the pill's zones) do.
+        i.set_mode(Mode::Media, card, now);
+        assert!(i.switching());
+        for later in [Duration::ZERO, Duration::from_secs(10)] {
+            let at = now + later;
+            assert_eq!(i.slide(Mode::Media, at, false), (1., 0.));
+            // The old page would be drawn whole (its rows are), so it must
+            // not show at all.
+            assert_eq!(i.row(Mode::Focus, 0, at, false), 1.);
+            assert_eq!(
+                i.slide(Mode::Focus, at, false).0,
+                0.,
+                "the old page is gone"
+            );
+            assert_eq!(i.slide(Mode::Card, at, false).0, 0.);
+        }
     }
 
     #[test]

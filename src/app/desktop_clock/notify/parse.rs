@@ -2,11 +2,13 @@
 //! GTK app's AddNotification, turned into a `Notice`, with its light
 //! markup dropped.
 use super::{
-    cut, next_key, tone, Action, Gtk, Notice, BODY_MOST, BUS_NAME_MOST, ID_MOST, NAME_MOST,
-    TITLE_MOST,
+    apps::bus_name,
+    cut, next_key, tone,
+    wire::{self, Fields, Kind, SkippedStrings},
+    Action, Gtk, Notice, Urgency, BODY_MOST, BUS_NAME_MOST, ID_MOST, NAME_MOST, TITLE_MOST,
 };
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::zvariant::{OwnedValue, Signature, Type, Value};
 
 /// How many of a notification's buttons are kept, and how long a label may
 /// be.
@@ -14,17 +16,75 @@ const BUTTONS_MOST: usize = 3;
 const LABEL_MOST: usize = 40;
 
 /// A Notify call's arguments: app, replaces id, icon, summary, body,
-/// actions, hints, timeout.
+/// actions (only the server runs them), hints, timeout.
 pub(super) type Args = (
     String,
     u32,
     String,
     String,
     String,
-    Vec<String>,
-    HashMap<String, OwnedValue>,
+    SkippedStrings,
+    Hints,
     i32,
 );
+
+/// The image hints, by the names apps use, in the order GNOME reads them.
+const IMAGE_HINTS: [&str; 3] = ["image-data", "image_data", "icon_data"];
+
+/// A Notify call's hints, only those read: the rest are stepped over
+/// without being kept (see `wire`).
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Hints(pub Fields);
+
+fn hint_kind(key: &str) -> Kind {
+    match key {
+        _ if IMAGE_HINTS.contains(&key) => Kind::Image,
+        "desktop-entry" | "transient" | "urgency" | "image-path" | "image_path" => Kind::Value,
+        _ => Kind::Skip,
+    }
+}
+
+impl Type for Hints {
+    fn signature() -> Signature<'static> {
+        Signature::from_static_str_unchecked("a{sv}")
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Hints {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        wire::fields(d, hint_kind).map(Self)
+    }
+}
+
+/// A GTK app's AddNotification fields, only those read.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct GtkFields(pub Fields);
+
+fn gtk_field_kind(key: &str) -> Kind {
+    match key {
+        "title"
+        | "body"
+        | "default-action"
+        | "default-action-target"
+        | "buttons"
+        | "priority"
+        | "urgent" => Kind::Value,
+        "icon" => Kind::Icon,
+        _ => Kind::Skip,
+    }
+}
+
+impl Type for GtkFields {
+    fn signature() -> Signature<'static> {
+        Signature::from_static_str_unchecked("a{sv}")
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for GtkFields {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        wire::fields(d, gtk_field_kind).map(Self)
+    }
+}
 
 fn text(v: &Value) -> Option<String> {
     match v {
@@ -43,6 +103,43 @@ fn flag(v: &Value) -> bool {
         Value::U32(n) => *n != 0,
         Value::Value(v) => flag(v),
         _ => false,
+    }
+}
+
+/// A whole number, as apps send it: any size, signed or not.
+fn number(v: &Value) -> Option<i64> {
+    match v {
+        Value::U8(n) => Some(i64::from(*n)),
+        Value::I16(n) => Some(i64::from(*n)),
+        Value::U16(n) => Some(i64::from(*n)),
+        Value::I32(n) => Some(i64::from(*n)),
+        Value::U32(n) => Some(i64::from(*n)),
+        Value::I64(n) => Some(*n),
+        Value::U64(n) => i64::try_from(*n).ok(),
+        Value::Value(v) => number(v),
+        _ => None,
+    }
+}
+
+/// A Notify call's "urgency" hint, as GNOME reads it: 0 low, 2 critical,
+/// anything else normal.
+fn fdo_urgency(v: Option<&Value>) -> Urgency {
+    match v.and_then(number) {
+        Some(0) => Urgency::Low,
+        Some(2) => Urgency::Critical,
+        _ => Urgency::Normal,
+    }
+}
+
+/// A GTK app's "priority" ("low", "normal", "high", "urgent"), else its
+/// older "urgent" flag, as GNOME reads them: only "urgent" is critical.
+fn gtk_urgency(priority: Option<&Value>, urgent: Option<&Value>) -> Urgency {
+    match priority.and_then(text).as_deref() {
+        Some("low") => Urgency::Low,
+        Some("urgent") => Urgency::Critical,
+        Some(_) => Urgency::Normal,
+        None if urgent.is_some_and(flag) => Urgency::Critical,
+        None => Urgency::Normal,
     }
 }
 
@@ -69,10 +166,11 @@ fn name_from_id(id: &str) -> Option<String> {
 /// A Notify call as a notification, and the server's id of the one it
 /// replaces (0 for none).
 pub(super) fn notice(args: Args, at: SystemTime) -> Option<(Notice, u32)> {
-    let (app, replaces, icon, summary, body, _actions, hints, _timeout) = args;
+    let (app, replaces, icon, summary, body, _actions, Hints(hints), _timeout) = args;
     // Without a name, the app's desktop entry: "org.gnome.Nautilus" reads
     // "Nautilus".
     let entry = hints
+        .values
         .get("desktop-entry")
         .and_then(|v| text(v))
         .map(|e| {
@@ -99,8 +197,9 @@ pub(super) fn notice(args: Args, at: SystemTime) -> Option<(Notice, u32)> {
         at,
         key: next_key(),
         replaces: None,
-        transient: hints.get("transient").is_some_and(|v| flag(v)),
+        transient: hints.values.get("transient").is_some_and(|v| flag(v)),
         banner: true,
+        urgency: fdo_urgency(hints.values.get("urgency").map(|v| &**v)),
         entry,
         pids: Vec::new(),
         gtk: None,
@@ -111,17 +210,21 @@ pub(super) fn notice(args: Args, at: SystemTime) -> Option<(Notice, u32)> {
 
 /// A GTK app's AddNotification as a notification. `name_of` finds the
 /// app's name from its id (its desktop entry's), else the id's last part
-/// stands in.
+/// stands in. The id must be one a GTK app can have (a bus name, as
+/// "org.gnome.Software"): it names a desktop file, so "../../tmp/x" can't
+/// lead elsewhere.
 pub(super) fn gtk_notice(
     app_id: &str,
-    fields: &HashMap<String, OwnedValue>,
+    fields: &Fields,
     at: SystemTime,
     name_of: &mut dyn FnMut(&str) -> Option<String>,
 ) -> Option<Notice> {
     let app_id = app_id.trim().trim_end_matches(".desktop");
-    if app_id.is_empty() || app_id.len() > ID_MOST {
+    if !bus_name(app_id) {
         return None;
     }
+    let icon = fields.icons.get("icon");
+    let fields = &fields.values;
     let field = |k: &str| fields.get(k).and_then(|v| text(v)).unwrap_or_default();
     let title = words(&field("title"), TITLE_MOST);
     let body = words(&field("body"), BODY_MOST);
@@ -151,6 +254,10 @@ pub(super) fn gtk_notice(
         replaces: None,
         transient: false,
         banner: true,
+        urgency: gtk_urgency(
+            fields.get("priority").map(|v| &**v),
+            fields.get("urgent").map(|v| &**v),
+        ),
         entry: Some(app_id.to_owned()),
         pids: Vec::new(),
         gtk: Some(Gtk {
@@ -158,26 +265,23 @@ pub(super) fn gtk_notice(
             default,
             buttons,
         }),
-        picture: fields
-            .get("icon")
-            .and_then(|v| super::super::picture::from_gicon(v)),
+        picture: icon.and_then(super::super::picture::from_gicon),
     })
 }
 
 /// A Notify call's picture, as GNOME finds it: the pixels it sends, else
 /// the image file it names, else its icon when that's a file (an icon's
 /// name gives none: the app's tile stands in).
-fn notice_picture(
-    hints: &HashMap<String, OwnedValue>,
-    icon: &str,
-) -> Option<Arc<super::super::picture::Picture>> {
+fn notice_picture(hints: &Fields, icon: &str) -> Option<Arc<super::super::picture::Picture>> {
     use super::super::picture;
-    let hint = |names: &[&str]| names.iter().find_map(|n| hints.get(*n));
-    if let Some(p) =
-        hint(&["image-data", "image_data", "icon_data"]).and_then(|v| picture::from_image_data(v))
+    if let Some(p) = IMAGE_HINTS
+        .iter()
+        .find_map(|n| hints.images.get(*n))
+        .and_then(picture::from_image_data)
     {
         return Some(p);
     }
+    let hint = |names: &[&str]| names.iter().find_map(|n| hints.values.get(*n));
     if let Some(p) = hint(&["image-path", "image_path"])
         .and_then(|v| text(v))
         .and_then(|path| picture::from_file(&path))
@@ -304,7 +408,7 @@ fn plain(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{activate, fingerprint};
+    use super::super::{fingerprint, gtk_action};
     use super::*;
 
     fn args(app: &str, replaces: u32, summary: &str, body: &str) -> Args {
@@ -314,8 +418,8 @@ mod tests {
             String::new(),
             summary.into(),
             body.into(),
-            Vec::new(),
-            HashMap::new(),
+            SkippedStrings,
+            Hints::default(),
             -1,
         )
     }
@@ -340,7 +444,7 @@ mod tests {
         assert!(notice(args("Chat", 0, " ", ""), SystemTime::now()).is_none());
         // No app name: its desktop entry's last part.
         let mut a = args("", 0, "Done", "");
-        a.6.insert(
+        a.6 .0.values.insert(
             "desktop-entry".into(),
             OwnedValue::try_from(Value::from("org.gnome.Nautilus")).unwrap(),
         );
@@ -355,12 +459,71 @@ mod tests {
         assert_ne!(print, fingerprint(&Notice::example("Mail", "Hi", "again")));
         // A transient one, and the id of the one it updates.
         let mut a = args("Chat", 7, "Typing", "");
-        a.6.insert(
+        a.6 .0.values.insert(
             "transient".into(),
             OwnedValue::try_from(Value::from(true)).unwrap(),
         );
         let (n, replaces) = notice(a, SystemTime::now()).unwrap();
         assert_eq!((replaces, n.transient), (7, true));
+    }
+
+    #[test]
+    fn urgency_is_read_as_gnome_reads_it() {
+        let with = |hint: Option<Value<'static>>| {
+            let mut a = args("Power", 0, "Battery low", "");
+            if let Some(h) = hint {
+                a.6 .0
+                    .values
+                    .insert("urgency".into(), OwnedValue::try_from(h).unwrap());
+            }
+            notice(a, SystemTime::now()).unwrap().0.urgency
+        };
+        assert_eq!(with(None), Urgency::Normal);
+        assert_eq!(with(Some(Value::U8(0))), Urgency::Low);
+        assert_eq!(with(Some(Value::U8(1))), Urgency::Normal);
+        assert_eq!(with(Some(Value::U8(2))), Urgency::Critical);
+        assert_eq!(with(Some(Value::I32(2))), Urgency::Critical, "any number");
+        assert_eq!(with(Some(Value::from("2"))), Urgency::Normal);
+        // A GTK app's priority, else its older flag.
+        let v = |x: Value<'static>| OwnedValue::try_from(x).unwrap();
+        let gtk_with = |pairs: Vec<(&str, OwnedValue)>| {
+            let mut fields: HashMap<String, OwnedValue> =
+                [("title".to_owned(), v(Value::from("Hi")))].into();
+            fields.extend(pairs.into_iter().map(|(k, x)| (k.to_owned(), x)));
+            gtk_notice(
+                "org.example.Chat",
+                &gtk(&fields),
+                SystemTime::now(),
+                &mut |_| None,
+            )
+            .unwrap()
+            .urgency
+        };
+        assert_eq!(gtk_with(vec![]), Urgency::Normal);
+        assert_eq!(
+            gtk_with(vec![("priority", v(Value::from("low")))]),
+            Urgency::Low
+        );
+        assert_eq!(
+            gtk_with(vec![("priority", v(Value::from("high")))]),
+            Urgency::Normal
+        );
+        assert_eq!(
+            gtk_with(vec![("priority", v(Value::from("urgent")))]),
+            Urgency::Critical
+        );
+        assert_eq!(
+            gtk_with(vec![("urgent", v(Value::from(true)))]),
+            Urgency::Critical
+        );
+        assert_eq!(
+            gtk_with(vec![
+                ("priority", v(Value::from("normal"))),
+                ("urgent", v(Value::from(true)))
+            ]),
+            Urgency::Normal,
+            "the priority wins"
+        );
     }
 
     #[test]
@@ -407,6 +570,16 @@ mod tests {
         assert!(n.body.starts_with("w w") && n.body.chars().count() <= BODY_MOST);
     }
 
+    fn gtk(values: &HashMap<String, OwnedValue>) -> Fields {
+        Fields {
+            values: values
+                .iter()
+                .map(|(k, v)| (k.clone(), v.try_clone().unwrap()))
+                .collect(),
+            ..Fields::default()
+        }
+    }
+
     #[test]
     fn a_gtk_app_s_notification_says_what_a_click_runs() {
         let v = |x: Value| OwnedValue::try_from(x).unwrap();
@@ -438,7 +611,7 @@ mod tests {
         let mut asked = Vec::new();
         let n = gtk_notice(
             "org.gnome.Software.desktop",
-            &fields,
+            &gtk(&fields),
             SystemTime::now(),
             &mut |a| {
                 asked.push(a.to_owned());
@@ -462,13 +635,16 @@ mod tests {
             ["Install"],
             "only the app's own actions, with a label"
         );
-        assert!(activate(&n, None, 0) && activate(&n, Some(0), 0));
-        assert!(!activate(&n, Some(5), 0));
+        assert!(gtk_action(&n, None).is_some() && gtk_action(&n, Some(0)).is_some());
+        assert!(gtk_action(&n, Some(5)).is_none());
         // No name in its entry: the id's last part. No action: the app.
         fields.remove("default-action");
-        let n = gtk_notice("com.example.Chat", &fields, SystemTime::now(), &mut |_| {
-            None
-        })
+        let n = gtk_notice(
+            "com.example.Chat",
+            &gtk(&fields),
+            SystemTime::now(),
+            &mut |_| None,
+        )
         .unwrap();
         assert_eq!(n.app, "Chat");
         assert_eq!(
@@ -478,10 +654,18 @@ mod tests {
                 target: None
             }
         );
-        assert!(gtk_notice("", &fields, SystemTime::now(), &mut |_| None).is_none());
-        let empty = HashMap::new();
+        assert!(gtk_notice("", &gtk(&fields), SystemTime::now(), &mut |_| None).is_none());
+        let empty = Fields::default();
         assert!(gtk_notice("a.b", &empty, SystemTime::now(), &mut |_| None).is_none());
+        // An app id names a desktop file: it must be one a GTK app can
+        // have, never a path.
+        for id in ["../../../tmp/x", "/tmp/x", "chat", "org.example/x", "a..b"] {
+            assert!(
+                gtk_notice(id, &gtk(&fields), SystemTime::now(), &mut |_| None).is_none(),
+                "{id}"
+            );
+        }
         // Another app's notification has nothing for the island to run.
-        assert!(!activate(&Notice::example("Chat", "hi", ""), None, 0));
+        assert!(gtk_action(&Notice::example("Chat", "hi", ""), None).is_none());
     }
 }

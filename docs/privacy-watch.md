@@ -48,8 +48,10 @@ Three complementary watchers run together under `screenshot_watch`:
 ## 3. Alert Delivery & Popups
 
 When a detector fires:
-1. [`src/app/update/monitoring.rs`](../src/app/update/monitoring.rs) updates per-area statistics (`AreaStats`), logs to the audit log, and calls `App::raise`.
-2. [`src/app/helpers.rs`](../src/app/helpers.rs) spawns an always-on-top alert window (`sauron --alert ...` handled by [`src/popup.rs`](../src/popup.rs)) — one at a time, falling back to an in-app modal sheet if the popup fails — and optionally sends a desktop notification (`notify-send`).
+1. [`src/app/update/monitoring/`](../src/app/update/monitoring/) updates per-area statistics (`AreaStats`), logs to the audit log, and calls `App::raise`.
+2. [`src/app/alerts.rs`](../src/app/alerts.rs) shows the alert, one at a time:
+   - **In the island** while it can be seen ([`src/app/desktop_clock/tools.rs`](../src/app/desktop_clock/tools.rs)): the pill turns red and the alert offers **OK**, **Show activity**, and **Dismiss all** when more wait. Turn this off under **Settings → Island → Also in the island → Monitor alerts**. An island that stops drawing (stuck, its X connection lost, or crashed) hands the alert to its own window within a few seconds, and later ones go there too until it draws again.
+   - **Otherwise** in an always-on-top alert window (`sauron --alert ...` handled by [`src/popup.rs`](../src/popup.rs)), falling back to an in-app sheet if the window fails, and optionally a desktop notification (`notify-send`).
 
 ---
 
@@ -74,6 +76,6 @@ When a detector fires:
 | [`src/devices/tests.rs`](../src/devices/tests.rs) | Camera and microphone detector unit tests |
 | [`src/popup.rs`](../src/popup.rs) | Always-on-top alert popup window (`--alert`) |
 | [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) | Wires all detector threads into Iced subscriptions |
-| [`src/app/update/monitoring.rs`](../src/app/update/monitoring.rs) | Handles detector messages, deduplication, and alert raising |
-| [`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs) | Monitor dashboard tiles and area status sheet |
+| [`src/app/update/monitoring/`](../src/app/update/monitoring/) | Handles detector messages, deduplication, and alert raising |
+| [`src/app/view/monitor.rs`](../src/app/view/monitor.rs) | Monitor dashboard tiles and area status sheet |
 | [`tests/integration/m1_net_watch.rs`](../tests/integration/m1_net_watch.rs) | Network watcher integration tests |

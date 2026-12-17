@@ -23,32 +23,40 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
 
 - **Model & Bootstrap** — [`src/app/mod.rs`](../src/app/mod.rs) defines `App` state, `App::new`, `App::title`, `App::theme`, and `App::view`, plus `off_runtime` helpers that run blocking work on dedicated OS threads so quitting never stalls on Tokio's blocking pool.
 - **Types & Messages** — [`src/app/types.rs`](../src/app/types.rs) holds `Msg`, `Switch`, `Modal`, wizard state enums (`Setup`, `Guide`, `PhoneStep`), `BrowserInfo`, `VaultPick`, `UnlockHow`, `PhoneRun`, `AreaStats`, and `FeedItem`.
+- **App plumbing** — [`helpers.rs`](../src/app/helpers.rs) (settings save, audit log, opening sheets, theme), [`alerts.rs`](../src/app/alerts.rs) (activity feed and raising alerts), [`pass_grace.rs`](../src/app/pass_grace.rs) (the 3-minute password window), [`vault_state.rs`](../src/app/vault_state.rs), [`browser_guide.rs`](../src/app/browser_guide.rs), [`face_phone.rs`](../src/app/face_phone.rs), [`system.rs`](../src/app/system.rs) (GNOME's theme and motion settings, followed on a thread of their own with `gsettings monitor`, so they change while the window is hidden and the window never waits on them; showing and hiding the window: while it's hidden, the view is a sleeping [`Dormant`](../src/app/view/dormant.rs) widget that lays out and draws nothing and keeps the page's widget state for when it shows again; it goes to sleep only once the window is really gone, so GNOME's close animation plays on the page) and [`motion.rs`](../src/app/motion.rs) (asks for frames only while something moves; honours **Reduce motion**).
+- **The island** — [`src/app/desktop_clock/`](../src/app/desktop_clock/) runs the top-bar island on its own X11 thread. See [The island](log-time.md#the-island).
 - **Subscriptions** — [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) manages all reactive background streams: network polling, session/login/foreign-account watchers, process scanner, screenshot watcher, device watcher, open-browser watcher, phone passkey events, single-instance IPC requests, timers, and keyboard/window events.
 - **Update Router (`src/app/update/`)** — [`src/app/update/mod.rs`](../src/app/update/mod.rs) handles window/navigation messages and delegates domain logic to:
-  - [`monitoring.rs`](../src/app/update/monitoring.rs) — Detector events, alerts, activity feed, simulation
+  - [`monitoring/`](../src/app/update/monitoring/) — Detector events, alerts, simulation, the Bocal/MOTD filters (`filters.rs`), and the hourly counts of ignored connections (`ignored.rs`)
   - [`vault.rs`](../src/app/update/vault.rs) — Lock/unlock, folder management, backups, password change, reset/erase
   - [`browsers.rs`](../src/app/update/browsers.rs) — Browser protection guide, auto-lock on close, launcher syncing
   - [`face.rs`](../src/app/update/face.rs) — Face unlock setup, enrollment, verification, forget
   - [`phone.rs`](../src/app/update/phone.rs) — Phone passkey pairing, QR/BLE events, password autofill
   - [`logtime.rs`](../src/app/update/logtime.rs) — Active session time state, school Intra calibration reference, and log export
+  - [`focus/`](../src/app/update/focus/) — Focus timer (`timer.rs`), tasks (`tasks.rs`) and notes (`notes.rs`)
+  - [`palette.rs`](../src/app/update/palette.rs), [`sidebar.rs`](../src/app/update/sidebar.rs), [`home.rs`](../src/app/update/home.rs), [`eyes.rs`](../src/app/update/eyes.rs) — Ctrl+P palette, sidebar, Home layout, Eyes Comfort
   - [`share/`](../src/app/update/share/) — Cluster Share state, events, peer/transfer commands, and Vault destination link
   - [`logs.rs`](../src/app/update/logs.rs) — Audit log, bug reports, removal of the old detailed log
-  - [`updates_settings.rs`](../src/app/update/updates_settings.rs) — App updates, `gocryptfs` install/update, presets, toggles, custom port rules, theme/accent
+  - [`settings.rs`](../src/app/update/settings.rs) — Protection switches, presets, custom port rules, theme/accent, **Reduce motion**
+  - [`updates.rs`](../src/app/update/updates.rs) — App self-update and the update popup
+  - [`gocryptfs.rs`](../src/app/update/gocryptfs.rs) — `gocryptfs` install and update
 - **View Layer (`src/app/view/`)** — [`src/app/view/mod.rs`](../src/app/view/mod.rs) coordinates responsive layout and delegates rendering to:
   - [`chrome.rs`](../src/app/view/chrome.rs) — Title bar, macOS-style traffic lights, sidebar, status bar, working bar
-  - [`home/`](../src/app/view/home/) — Home/Monitor dashboard (`mod.rs`), interactive Share card (`share_card.rs`, `share_canvas.rs`), live Log time card, and status sheet
-  - [`logtime/`](../src/app/view/logtime/) — Log time tab (Today/Week/Month cards, weekly bar chart, striped Today timeline, session events & Intra calibration)
+  - [`home/`](../src/app/view/home/) — Home dashboard: widget cards that share one header (`cards.rs`, `cards_big.rs`, `focus_card.rs`, `share_card.rs`) and the grid (`grid.rs`)
+  - [`monitor.rs`](../src/app/view/monitor.rs) — Monitor page and its status sheets
+  - [`logtime/`](../src/app/view/logtime/) — Log time tab (`mod.rs`), charts (`drawings.rs`), day timeline (`session.rs`), first-run setup (`setup.rs`), Your week and Attendo history sheets (`sheets.rs`)
   - [`share/`](../src/app/view/share/) — Cluster Share tab (`mod.rs`), peer discovery grid (`peers.rs`), and active/recent transfers (`transfers.rs`)
   - [`vault.rs`](../src/app/view/vault.rs) — Vault split view and item inspector
   - [`settings.rs`](../src/app/view/settings.rs) — Settings navigation and sections
-  - [`modals.rs`](../src/app/view/modals.rs) — Sheet container, alert sheets, password/confirmation forms
+  - [`modals/`](../src/app/view/modals/) — Sheet container (`mod.rs`), password and confirmation forms (`forms.rs`), face settings, the Focus task popup and the Discord sheet. Every popup closes with **Done** or **Esc**
+  - [`palette.rs`](../src/app/view/palette.rs) — Ctrl+P command palette
   - [`browser_setup.rs`](../src/app/view/browser_setup.rs), [`face_setup.rs`](../src/app/view/face_setup.rs), [`phone_setup.rs`](../src/app/view/phone_setup.rs) — Guided setup wizards
   - [`updates.rs`](../src/app/view/updates.rs) — Update check and hero-banner release sheet
-  - [`welcome.rs`](../src/app/view/welcome.rs) — Post-update welcome screen
-  - [`widgets.rs`](../src/app/view/widgets.rs) — Shared buttons, toggles, segmented controls, glass cards, badges, glyphs
+  - [`welcome/`](../src/app/view/welcome/) — Post-update welcome screen
+  - [`widgets/`](../src/app/view/widgets/) — Shared buttons, toggles, segmented controls, glass cards, badges, glyphs, and `section_title` (serif section headings)
 
 ### Custom Visuals & Canvas Components
-- [`src/app/glass.rs`](../src/app/glass.rs) — Ambient backdrop and frosted glass surfaces (GPU `wgpu` with `tiny-skia` software fallback).
+- [`src/app/glass.rs`](../src/app/glass.rs) — Ambient backdrop and frosted glass surfaces (GPU `wgpu` with `tiny-skia` software fallback). Popups and the Ctrl+P palette use the same tint and hairline as the island.
 - [`src/app/halo.rs`](../src/app/halo.rs) — Animated Halo ring used during face enrollment/verification.
 - [`src/app/qr.rs`](../src/app/qr.rs) — In-app QR code canvas for phone passkey pairing/unlock.
 - [`src/app/story.rs`](../src/app/story.rs) — Animated illustrations for guided setup flows.
@@ -82,11 +90,12 @@ Configuration is persisted atomically in `~/.config/sauron/settings.ini` (migrat
 | [`src/config/storage.rs`](../src/config/storage.rs) | Symlink-safe directory/file checks and INI field parsers |
 | [`src/config/tests.rs`](../src/config/tests.rs) | Config unit tests |
 | [`src/instance.rs`](../src/instance.rs) | Single-instance lock and Unix socket IPC (`Show`, `Browser`) |
+| [`src/shutdown.rs`](../src/shutdown.rs) | Shutdown hooks: catches `SIGTERM`/`SIGHUP`, an `exit` (Xlib's, when the display goes away) and the end of the window's loop (a quit, an update's restart, a panic, or the display going away). A stop signal, or a display that no longer answers (asked within 3 s, [`src/shutdown/display.rs`](../src/shutdown/display.rs)), means the session is ending, unless Sauron was asked to quit (Turn off and an update's restart say so themselves, before anything closes). Undoing for any exit (GNOME's banners, within 10 s) runs alongside the flushes for the session ending (Log time's logout, encrypted folders, within 60 s), so neither waits on the other |
 | [`src/desktop.rs`](../src/desktop.rs) | Desktop entry and file-manager icon registration |
 | [`src/picker.rs`](../src/picker.rs) | Native folder chooser dialog wrapper |
 | [`src/tools.rs`](../src/tools.rs) | Sanitized `Command` builder and bounded HTTP downloader |
 | [`src/theme.rs`](../src/theme.rs) | Light/dark/accent color palettes and Iced widget paint styles |
 | [`src/icons.rs`](../src/icons.rs) | Embedded Tabler icon font subset (`assets/icons/tabler-icons.ttf`) |
 | [`src/layers.rs`](../src/layers.rs) | Custom Iced overlay/layering container |
-| [`src/app/tests.rs`](../src/app/tests.rs) | End-to-end GUI state-machine unit tests |
+| [`src/app/tests.rs`](../src/app/tests.rs), [`src/app/tests/`](../src/app/tests/) | End-to-end GUI state-machine tests, one file per feature, with shared fixtures in `support.rs` |
 | [`tests/integration/m1_config_audit_cli.rs`](../tests/integration/m1_config_audit_cli.rs) | Integration tests for config, audit log, and CLI |

@@ -4,6 +4,7 @@
 //! the infrared picture, brightened. Pictures only ever live in memory, for
 //! display.
 use super::{camera::Rgb, yunet::Face, Gray};
+use zeroize::Zeroizing;
 
 /// Width and height of a preview, in pixels.
 pub const SIZE: usize = 160;
@@ -13,6 +14,21 @@ pub const SIZE: usize = 160;
 pub struct Preview {
     pub size: u32,
     pub rgba: Vec<u8>,
+}
+
+/// A picture of a face: wiped from memory when dropped.
+impl Drop for Preview {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.rgba);
+    }
+}
+
+/// The pixels, so the picture itself can back an image handle (no copy
+/// that its drop wouldn't wipe).
+impl AsRef<[u8]> for Preview {
+    fn as_ref(&self) -> &[u8] {
+        &self.rgba
+    }
 }
 
 impl std::fmt::Debug for Preview {
@@ -66,10 +82,22 @@ impl Framer {
         sample: impl Fn(f32, f32) -> [f32; 3],
         stretch: bool,
     ) -> Preview {
+        // An empty picture has nothing to show: a blank, see-through mirror.
+        if width == 0 || height == 0 {
+            return Preview {
+                size: SIZE as u32,
+                rgba: vec![0; SIZE * SIZE * 4],
+            };
+        }
         let (fw, fh) = (width as f32, height as f32);
         let largest = fw.min(fh);
+        // At least 32 pixels around the face, unless the whole picture is
+        // smaller than that (`clamp` panics when its floor tops its ceiling).
+        let smallest = largest.min(32.);
         let target = match (face, self.crop) {
-            (Some([cx, cy, size]), _) => [cx * fw, cy * fh, (size * fh * 2.).clamp(32., largest)],
+            (Some([cx, cy, size]), _) => {
+                [cx * fw, cy * fh, (size * fh * 2.).clamp(smallest, largest)]
+            }
             (None, Some(crop)) => crop,
             (None, None) => [fw / 2., fh / 2., largest],
         };
@@ -85,14 +113,19 @@ impl Framer {
         let step = side / SIZE as f32;
         let (left, top) = (cx + side / 2., cy - side / 2.);
         // Mirrored: the preview's left comes from the picture's right.
-        let pixels: Vec<[f32; 3]> = (0..SIZE * SIZE)
-            .map(|i| {
-                let (ox, oy) = ((i % SIZE) as f32 + 0.5, (i / SIZE) as f32 + 0.5);
-                sample(left - ox * step, top + oy * step)
-            })
-            .collect();
+        // The working buffers are a face too, so they are wiped like the
+        // preview itself when they go.
+        let pixels: Zeroizing<Vec<[f32; 3]>> = Zeroizing::new(
+            (0..SIZE * SIZE)
+                .map(|i| {
+                    let (ox, oy) = ((i % SIZE) as f32 + 0.5, (i / SIZE) as f32 + 0.5);
+                    sample(left - ox * step, top + oy * step)
+                })
+                .collect(),
+        );
         let (low, high) = if stretch {
-            let mut sorted: Vec<f32> = pixels.iter().map(|p| p[0]).collect();
+            let mut sorted: Zeroizing<Vec<f32>> =
+                Zeroizing::new(pixels.iter().map(|p| p[0]).collect());
             sorted.sort_unstable_by(f32::total_cmp);
             let low = sorted[sorted.len() * 2 / 100];
             (low, sorted[sorted.len() * 98 / 100].max(low + 24.))
@@ -170,6 +203,28 @@ mod tests {
         let [cx, _, side] = framer.crop.unwrap();
         assert!(cx > 160. && cx < 270., "{cx}");
         assert!(side < 240.);
+    }
+
+    #[test]
+    fn tiny_or_empty_pictures_still_make_a_preview() {
+        let face = Face {
+            bbox: [2., 2., 10., 10.],
+            landmarks: [[0.; 2]; 5],
+            score: 0.9,
+        };
+        // Smaller than the 32-pixel least crop on its short side.
+        for (w, h) in [(24, 16), (40, 20), (1, 1)] {
+            let frame = Gray::new(w, h, vec![100; w * h]);
+            let shot = Framer::default().shot(&frame, Some(&face));
+            assert_eq!(shot.rgba.len(), SIZE * SIZE * 4, "{w}x{h}");
+        }
+        let image = Rgb {
+            width: 0,
+            height: 0,
+            data: Vec::new(),
+        };
+        let shot = Framer::default().shot_color(&image, Some([0.5, 0.5, 0.3]));
+        assert!(shot.rgba.iter().all(|&b| b == 0));
     }
 
     #[test]

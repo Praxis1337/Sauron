@@ -331,9 +331,26 @@ fn calendar_slot_dates(today: NaiveDate, week: &WeekView) -> ([NaiveDate; 7], [O
 }
 
 impl Hours {
+    /// The hours every page shows for `report`, following Attendo's week,
+    /// with the days saved from it (as the app saves each report's days).
     #[cfg(test)]
     fn resolve(snap: &Snapshot, today: NaiveDate, start: u8, report: Option<&Report>) -> Self {
-        Self::resolve_as(snap, today, start, report, true)
+        Self::resolve_saved(snap, today, start, report, true)
+    }
+
+    #[cfg(test)]
+    fn resolve_saved(
+        snap: &Snapshot,
+        today: NaiveDate,
+        start: u8,
+        report: Option<&Report>,
+        follow: bool,
+    ) -> Self {
+        let mut saved = SavedDays::new();
+        if let Some(r) = report {
+            super::days::merge(&mut saved, r);
+        }
+        Self::resolve_log(snap, today, start, report, &saved, follow)
     }
 
     /// Whether `week` represents an Attendo period spanning more than 7
@@ -461,72 +478,6 @@ impl Hours {
         Self::calendar(days, imported, uncounted, month, week, today, start)
     }
 
-    /// `follow`: the bars are Attendo's current period (see `period_week`),
-    /// which leaves out the days it didn't count.
-    fn resolve_as(
-        snap: &Snapshot,
-        today: NaiveDate,
-        start: u8,
-        report: Option<&Report>,
-        follow: bool,
-    ) -> Self {
-        let local_start = start % 7;
-        let mut days = std::array::from_fn(|i| snap.timelines[i].active_secs);
-        let mut week_days = snap.trailing_7_days;
-        days[0] = snap.today_secs.max(week_days[0].0);
-        let mut month = snap.month_secs;
-        let mut imported = [false; 31];
-        let mut uncounted = [false; 31];
-        let Some(report) = report.filter(|r| r.as_of <= today) else {
-            let week = snap.week_for(local_start);
-            return Self::calendar(days, imported, uncounted, month, week, today, local_start);
-        };
-
-        // A portal period may span more than one calendar week. Only dated
-        // readings can be placed on the chart. Never distribute a period total.
-        // A day Attendo didn't count still has its hours (they count toward
-        // the goal); unreported or unknown days keep local Log time.
-        for day in &report.history {
-            let ago = (today - day.date).num_days();
-            if !(1..=30).contains(&ago) {
-                continue;
-            }
-            let i = ago as usize;
-            let Some(secs) = day.seconds else {
-                continue;
-            };
-            if i < today.day() as usize {
-                month = month.saturating_sub(days[i]) + secs;
-            }
-            days[i] = secs;
-            imported[i] = true;
-            uncounted[i] = day.counted == Some(false);
-            if let Some(slot) = week_days.get_mut(i) {
-                *slot = (secs, true);
-            }
-        }
-
-        if let Some(total) = confirmed_today(snap, report, today).filter(|&t| t > days[0]) {
-            month += total - days[0];
-            days[0] = total;
-            imported[0] = true;
-        }
-        week_days[0].0 = days[0];
-
-        if follow && report.start <= today {
-            let attendo = |date| recorded(report, date);
-            let period = period_week(report, today, &days, week_days[0].1, attendo);
-            return Self::period(days, imported, uncounted, month, period, None);
-        }
-
-        let week = WeekView::from_days(
-            today.weekday().num_days_from_monday() as u8,
-            local_start,
-            week_days,
-        );
-        Self::calendar(days, imported, uncounted, month, week, today, local_start)
-    }
-
     /// Hours shown as the calendar week `week`, which starts on `start`.
     fn calendar(
         days: [u64; 31],
@@ -579,20 +530,8 @@ impl Hours {
 }
 
 impl App {
-    pub(in crate::app) fn log_hours(&self) -> Hours {
-        let account = &self.attendo.view;
-        let report = account.report.as_deref().filter(|_| account.linked);
-        Hours::resolve_as(
-            &self.logtime.snap,
-            self.logtime.calendar_date(),
-            self.c.week_start,
-            report,
-            self.c.desktop_clock.follow_attendo,
-        )
-    }
-
-    /// Hours for the Log time page and the desktop clock (Home keeps
-    /// `log_hours`).
+    /// Hours for every page that shows them: Home, the Log time page,
+    /// Settings and the island, so they all show the same totals.
     pub(in crate::app) fn log_time_hours(&self) -> Hours {
         let account = &self.attendo.view;
         Hours::resolve_log(
@@ -716,7 +655,7 @@ mod tests {
             3600
         );
         // Not following Attendo's week: local Monday-start calendar week.
-        let own = Hours::resolve_as(&snap, r.as_of, 0, Some(&r), false);
+        let own = Hours::resolve_saved(&snap, r.as_of, 0, Some(&r), false);
         assert_eq!(own.week_start, 0, "starts on Monday");
         assert_eq!(own.week.slots[0].weekday, 0, "starts on Monday");
         assert_eq!(own.week.total_secs, 18000 + 7200 + 1200 + 3000);

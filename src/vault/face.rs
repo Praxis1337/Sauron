@@ -5,7 +5,10 @@
 //! detection, SFace or ArcFace fingerprints (crate::face) and the Secret
 //! Service keyring.
 use super::*;
-use crate::face::{keyring, models, npy, session, valid_profile, Engine, Profile, Record};
+use crate::face::{
+    keyring, memory::GiveBack, models, npy, preview::Preview, session, valid_profile, Engine,
+    Profile, Record, Reference,
+};
 use std::{
     sync::{Mutex, MutexGuard},
     time::Duration,
@@ -17,7 +20,7 @@ pub struct Eyes {
     /// Look at the person and return a new profile.
     pub enroll: fn(&AppPaths) -> Result<Profile>,
     /// Look at the person and succeed only for the given profile.
-    pub verify: fn(&AppPaths, &Profile) -> Result<()>,
+    pub verify: fn(&AppPaths, &Reference) -> std::result::Result<(), session::Refused>,
 }
 
 /// The infrared camera.
@@ -30,14 +33,22 @@ fn models_dir(p: &AppPaths) -> PathBuf {
     p.face_dir.join("models")
 }
 
-/// New profiles use the newest models.
+/// New profiles use the newest models. Every job that loads models gives
+/// their memory back once they are dropped (see [`GiveBack`]): `_trim` is
+/// declared first so it is dropped last.
 fn camera_enroll(p: &AppPaths) -> Result<Profile> {
-    session::enroll(&models::load(&models_dir(p), Engine::NEWEST)?)
+    let _trim = GiveBack;
+    let models = models::load(&models_dir(p), Engine::NEWEST)?;
+    session::enroll(&models)
 }
 
-/// A profile is checked with the models that made it.
-fn camera_verify(p: &AppPaths, reference: &Profile) -> Result<()> {
-    session::verify(&models::load(&models_dir(p), reference.engine)?, reference)
+/// A profile is checked with the models that made it. This is the face
+/// check of unlocking, turning face unlock on and confirming it's you.
+fn camera_verify(p: &AppPaths, reference: &Reference) -> std::result::Result<(), session::Refused> {
+    let _trim = GiveBack;
+    let models = models::load(&models_dir(p), reference.profile.engine)
+        .map_err(session::Refused::before_looking)?;
+    session::verify(&models, reference)
 }
 
 /// Whether the infrared camera is there and switched on.
@@ -63,7 +74,16 @@ pub fn download_progress(p: &AppPaths) -> (u64, u64) {
 
 /// Download and check the face models now, so later steps start at once.
 pub fn prepare_models(p: &AppPaths) -> Result<()> {
-    models::load(&models_dir(p), Engine::NEWEST).map(|_| ())
+    // Checking means reading and hashing about 90 MB of model files.
+    let _trim = GiveBack;
+    models::load(&models_dir(p), Engine::NEWEST)?;
+    Ok(())
+}
+
+/// Stop a face model download running now; it says
+/// [`models::CANCELLED`]. What arrived is kept for the next try.
+pub fn cancel_download() {
+    models::cancel();
 }
 
 /// Megabytes of face models still to download (0 when ready).
@@ -159,17 +179,6 @@ fn set_failures(p: &AppPaths, n: u32) -> Result<()> {
 /// Your folder password was used: face unlock may be tried again.
 pub fn reset_failures(p: &AppPaths) {
     let _ = fs::remove_file(failures_file(p));
-}
-
-/// A camera that is off or hidden isn't a failed face check.
-fn camera_problem(e: &str) -> bool {
-    [
-        session::CAMERA_OFF,
-        session::CAMERA_SILENT,
-        session::CAMERA_HIDDEN,
-        session::CAMERA_STILL_HIDDEN,
-    ]
-    .contains(&e)
 }
 
 pub fn enrolled(p: &AppPaths) -> bool {
@@ -382,11 +391,14 @@ fn profile_bytes(p: &AppPaths) -> Result<Zeroizing<Vec<u8>>> {
     }
 }
 
-/// The saved profile, checked the way the Python version checked it.
-fn reference(p: &AppPaths) -> Result<Profile> {
-    Record::decode(&profile_bytes(p)?)
-        .map(|r| r.profile)
-        .ok_or_else(invalid)
+/// The saved profile, checked the way the Python version checked it, as a
+/// face check uses it: learned looks that no longer meet the anchor floor
+/// left out, and when the learned count can't be told, as many rows as
+/// could have been learned treated as learned (see [`Reference::from_record`]).
+fn reference(p: &AppPaths) -> Result<Reference> {
+    let record = Record::decode(&profile_bytes(p)?).ok_or_else(invalid)?;
+    let learned = learned_of(p, &record).ok();
+    Ok(Reference::from_record(&record, learned))
 }
 
 /// Save a new profile in the keyring, never replacing an enrolled one.
@@ -406,20 +418,29 @@ fn save_profile(p: &AppPaths, profile: &Profile) -> Result<()> {
         let _ = vault_key(p).map(keyring::forget_profile);
         return Err(e);
     }
-    drop_unused_models(p, profile.engine);
+    drop_unused_models(p);
     Ok(())
 }
 
-/// Remove the other engine's models once the saved profile doesn't need
-/// them (the old ones take 39 MB); they download again if ever needed.
-fn drop_unused_models(p: &AppPaths, used: Engine) {
-    for engine in [Engine::SFace, Engine::ArcFace] {
-        if engine == used {
-            continue;
-        }
-        for file in models::files(engine) {
-            let _ = fs::remove_file(models_dir(p).join(file));
-        }
+/// Remove the old YuNet and SFace models (39 MB) once the enrolled profile
+/// is an ArcFace one: nothing else uses them, and they download again if
+/// ever needed. Run after enrolling and at start, so a profile enrolled by
+/// an earlier version frees them too. Nothing goes while an old unencrypted
+/// profile file is still there (it is an SFace profile, still to be moved
+/// into the keyring), or when the marker can't be read. Downloads in
+/// progress (`.download-*-partial`) stay, so they carry on where they were.
+pub fn drop_unused_models(p: &AppPaths) {
+    if legacy_profile(p).exists() {
+        return;
+    }
+    let Ok(tag) = fs::read_to_string(marker(p)) else {
+        return;
+    };
+    if Engine::from_tag(&tag) != Some(Engine::ArcFace) {
+        return;
+    }
+    for file in models::files(Engine::SFace) {
+        let _ = fs::remove_file(models_dir(p).join(file));
     }
 }
 
@@ -639,7 +660,7 @@ pub fn enable_with(p: &AppPaths, pass: &str, eyes: &Eyes) -> Result<()> {
     }
     check_password(p, &dirs, pass)?;
     let bound = binding(p, &dirs)?;
-    (eyes.verify)(p, &reference(p)?)?;
+    (eyes.verify)(p, &reference(p)?).map_err(|refused| refused.message)?;
     if binding(p, &dirs)? != bound {
         return Err("The face profile or directories changed. Retry setup.".into());
     }
@@ -749,8 +770,8 @@ fn lesson(p: &AppPaths, miss: &session::Miss) -> Result<Option<Lesson>> {
 }
 
 /// The folder password just opened the folders. If a face check failed
-/// shortly before and was probably the owner looking different (see
-/// [`Engine::learn_floor`]), and the password is the one face unlock has
+/// shortly before and was probably the owner looking different (several
+/// pictures as close to the enrolled face as [`Engine::anchor_floor`]), and the password is the one face unlock has
 /// saved, keep that near miss to ask "Was this you?". Nothing is learned
 /// until the answer is yes ([`learn_look`]). Returns whether to ask.
 #[cfg(test)]
@@ -787,6 +808,15 @@ pub fn look_to_confirm() -> bool {
         .is_some_and(|a| a.miss.fresh(ANSWER_WITHIN))
 }
 
+/// The picture the camera took of the look "Was this you?" asks about, if
+/// that question is waiting. Only ever in memory.
+pub fn look_picture() -> Option<Preview> {
+    asking()
+        .as_ref()
+        .filter(|a| a.miss.fresh(ANSWER_WITHIN))
+        .and_then(|a| a.miss.picture.clone())
+}
+
 /// Forget the near miss and any question about it, wiping the face data:
 /// the answer was no, the screen locked, the unlock was cancelled, or
 /// Sauron is quitting.
@@ -815,6 +845,8 @@ pub fn expire_looks() {
 /// the profile and saved password are put back as they were. Returns
 /// whether a look was learned.
 pub fn learn_look(p: &AppPaths) -> Result<bool> {
+    // Loads no models, but ends a face job like the others do.
+    let _trim = GiveBack;
     let _lock = operation_lock(p)?;
     let Some(asked) = asking().take() else {
         return Ok(false);
@@ -890,13 +922,16 @@ pub(super) fn rebind_if_saved(p: &AppPaths, pass: &str) -> Result<bool> {
 
 /// Look for the enrolled face, counting failed checks: after
 /// [`MAX_FAILURES`] in a row, face checks pause until the folder password is
-/// used. A camera that is off or hidden doesn't count.
+/// used. Only a check that compared a face counts: a camera that is off,
+/// hidden or busy, or models that can't be downloaded or loaded, say what
+/// went wrong instead.
 fn check_face(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes) -> Result<()> {
     if failures(p) >= MAX_FAILURES {
         return Err(PAUSED.into());
     }
-    if let Err(e) = (eyes.verify)(p, &reference(p)?) {
-        if camera_problem(&e) {
+    if let Err(refused) = (eyes.verify)(p, &reference(p)?) {
+        let e = refused.message;
+        if !refused.compared {
             return Err(e);
         }
         let n = failures(p).saturating_add(1);
@@ -999,6 +1034,8 @@ pub fn unlock_with(
 mod tests {
     use super::*;
 
+    type Checked = std::result::Result<(), session::Refused>;
+
     fn paths(label: &str) -> AppPaths {
         let home = std::env::temp_dir().join(format!("bc-face-{label}-{}", unique()));
         fs::create_dir_all(&home).unwrap();
@@ -1018,14 +1055,17 @@ mod tests {
     fn a_face_check_confirms_the_owner_and_shares_the_failure_limit() {
         // Confirming forgets the near miss other tests remember.
         let _turn = one_at_a_time();
-        fn matches(_: &AppPaths, _: &Profile) -> Result<()> {
+        fn matches(_: &AppPaths, _: &Reference) -> Checked {
             Ok(())
         }
-        fn refuses(_: &AppPaths, _: &Profile) -> Result<()> {
-            Err("Face did not match across three usable exposures.".into())
+        fn refuses(_: &AppPaths, _: &Reference) -> Checked {
+            Err(session::Refused {
+                message: session::NO_MATCH.into(),
+                compared: true,
+            })
         }
-        fn hidden(_: &AppPaths, _: &Profile) -> Result<()> {
-            Err(session::CAMERA_HIDDEN.into())
+        fn hidden(_: &AppPaths, _: &Reference) -> Checked {
+            Err(session::Refused::before_looking(session::CAMERA_HIDDEN))
         }
         let seen = Eyes {
             enroll: |_| Ok(unit(1)),
@@ -1039,6 +1079,23 @@ mod tests {
             enroll: |_| Ok(unit(2)),
             verify: hidden,
         };
+        // Problems met before any face was compared: the camera busy in
+        // another app, or the models can't be downloaded or loaded.
+        fn busy(_: &AppPaths, _: &Reference) -> Checked {
+            Err(session::Refused::before_looking(session::CAMERA_SILENT))
+        }
+        fn offline(_: &AppPaths, _: &Reference) -> Checked {
+            Err(session::Refused::before_looking(
+                "Could not download w600k_r50.onnx: Could not resolve host",
+            ))
+        }
+        // Covered after faces were compared: that try counts.
+        fn covered_late(_: &AppPaths, _: &Reference) -> Checked {
+            Err(session::Refused {
+                message: session::CAMERA_STILL_HIDDEN.into(),
+                compared: true,
+            })
+        }
         let p = paths("confirm");
         // No face enrolled: nothing to confirm with.
         assert!(confirm_owner_with(&p, None, &seen).is_err());
@@ -1052,11 +1109,45 @@ mod tests {
         value.push_str("\nsecret");
         keyring::store(vault_key(&p).unwrap(), value.as_bytes()).unwrap();
         confirm_owner_with(&p, None, &seen).unwrap();
-        // A hidden camera isn't a failed try.
+        // A hidden or busy camera, or missing models, isn't a failed try,
+        // and says what went wrong.
         for _ in 0..MAX_FAILURES {
             assert!(confirm_owner_with(&p, None, &covered).is_err());
+            let e = confirm_owner_with(
+                &p,
+                None,
+                &Eyes {
+                    verify: busy,
+                    ..seen
+                },
+            )
+            .unwrap_err();
+            assert_eq!(e, session::CAMERA_SILENT);
+            let e = confirm_owner_with(
+                &p,
+                None,
+                &Eyes {
+                    verify: offline,
+                    ..seen
+                },
+            )
+            .unwrap_err();
+            assert!(e.starts_with("Could not download"), "{e}");
         }
+        assert_eq!(failures(&p), 0);
         confirm_owner_with(&p, None, &seen).unwrap();
+        // Hiding the camera once faces were compared still uses up a try.
+        assert!(confirm_owner_with(
+            &p,
+            None,
+            &Eyes {
+                verify: covered_late,
+                ..seen
+            }
+        )
+        .is_err());
+        assert_eq!(failures(&p), 1);
+        reset_failures(&p);
         // Strangers use up the same tries as face unlock; then even the
         // right face waits for the folder password.
         for _ in 0..MAX_FAILURES {
@@ -1075,7 +1166,7 @@ mod tests {
         // An SFace profile: older models than new enrollments use.
         assert!(enrolled_with_old_models(&p));
         assert!(enrolled(&p));
-        assert_eq!(reference(&p).unwrap(), unit(3));
+        assert_eq!(reference(&p).unwrap().profile, unit(3));
         // Only the empty, private marker is on disk; no face data.
         let files: Vec<_> = fs::read_dir(&p.face_dir)
             .unwrap()
@@ -1087,7 +1178,7 @@ mod tests {
         assert_eq!(fs::metadata(&p.face_dir).unwrap().mode() & 0o777, 0o700);
         let e = save_profile(&p, &unit(4)).unwrap_err();
         assert!(e.contains("already enrolled"), "{e}");
-        assert_eq!(reference(&p).unwrap(), unit(3));
+        assert_eq!(reference(&p).unwrap().profile, unit(3));
         forget_face(&p, "").unwrap(); // no encrypted folders: nothing to protect
         assert!(!enrolled(&p));
         assert!(reference(&p).is_err());
@@ -1112,7 +1203,7 @@ mod tests {
         assert!(marker(&p).is_file() && enrolled(&p));
         // The same bytes, so a password saved against the old file still binds.
         assert_eq!(*keyring::read_profile(vault_key(&p).unwrap()).unwrap(), old);
-        assert_eq!(reference(&p).unwrap(), unit(7));
+        assert_eq!(reference(&p).unwrap().profile, unit(7));
         assert!(!secure_legacy_profile(&p).unwrap(), "nothing left to move");
         fs::remove_dir_all(&p.home_dir).unwrap();
     }
@@ -1171,8 +1262,8 @@ mod tests {
                 data,
             })
         }
-        fn never(_: &AppPaths, _: &Profile) -> Result<()> {
-            Err("unused".into())
+        fn never(_: &AppPaths, _: &Reference) -> Checked {
+            Err(session::Refused::before_looking("unused"))
         }
         let eyes = Eyes {
             enroll: fixed,
@@ -1189,7 +1280,7 @@ mod tests {
         for file in models::files(Engine::SFace) {
             assert!(!models_dir(&p).join(file).exists(), "{file} kept");
         }
-        let saved = reference(&p).unwrap();
+        let saved = reference(&p).unwrap().profile;
         assert_eq!((saved.engine, saved.data.len()), (Engine::ArcFace, 1024));
         // The marker says which models made it; nothing else is on disk.
         assert_eq!(fs::read_to_string(marker(&p)).unwrap(), "arcface-r50");
@@ -1217,7 +1308,7 @@ mod tests {
         keyring::store(&old_vault, b"bound\nsecret-pass").unwrap();
 
         // Reading the profile & saved password seamlessly migrates from beaucold -> sauron.
-        assert_eq!(reference(&p).unwrap(), unit(3));
+        assert_eq!(reference(&p).unwrap().profile, unit(3));
         assert!(keyring::read_profile(vault_key(&p).unwrap()).is_ok());
         assert!(keyring::read_profile(&old_vault).is_err());
 
@@ -1267,10 +1358,11 @@ mod tests {
             engine: Engine::ArcFace,
             score: 0.35,
             fingerprint: Zeroizing::new(near()),
+            picture: None,
         }
     }
 
-    fn matches(_: &AppPaths, _: &Profile) -> Result<()> {
+    fn matches(_: &AppPaths, _: &Reference) -> Checked {
         Ok(())
     }
 
@@ -1303,7 +1395,7 @@ mod tests {
     }
 
     fn rows(p: &AppPaths) -> usize {
-        reference(p).unwrap().data.len() / 512
+        saved_record(p).profile.data.len() / 512
     }
 
     fn saved_record(p: &AppPaths) -> Record {
@@ -1337,16 +1429,25 @@ mod tests {
         assert!(!ask_after_password(&p, "secret").unwrap());
         assert!(!look_to_confirm());
 
-        // Right after a near miss, with the saved password: asked, but
-        // nothing learned before the answer.
-        miss_now(Engine::ArcFace, near());
+        // Right after a near miss, with the saved password: asked, showing
+        // the picture the camera took, but nothing learned before the answer.
+        let picture = Preview {
+            size: 1,
+            rgba: vec![9, 9, 9, 255],
+        };
+        session::remember_miss(
+            session::Miss::new(Engine::ArcFace, 0.6, Zeroizing::new(near()))
+                .with_picture(Some(picture.clone())),
+        );
         assert!(ask_after_password(&p, "secret").unwrap());
         assert!(look_to_confirm());
+        assert_eq!(look_picture(), Some(picture));
         assert!(!session::has_miss());
         assert_eq!(rows(&p), 1);
-        // No: forgotten, nothing learned.
+        // No: forgotten with its picture, nothing learned.
         forget_look();
         assert!(!look_to_confirm());
+        assert_eq!(look_picture(), None);
         assert!(!learn_look(&p).unwrap());
         assert_eq!(rows(&p), 1);
 
@@ -1420,6 +1521,48 @@ mod tests {
     }
 
     #[test]
+    fn the_old_models_go_once_the_profile_is_arcface() {
+        let p = paths("old-models");
+        let dir = models_dir(&p);
+        fs::create_dir_all(&dir).unwrap();
+        let old = models::files(Engine::SFace);
+        let new = models::files(Engine::ArcFace);
+        // A cut-off download of an old model: it carries on next time.
+        let partial = dir.join(format!(".download-{}-partial", old[1]));
+        for file in old.iter().chain(&new) {
+            fs::write(dir.join(file), b"model").unwrap();
+        }
+        fs::write(&partial, b"part").unwrap();
+        let old_kept = || old.iter().all(|f| dir.join(f).exists());
+        // Nothing enrolled, an SFace profile, or a marker this version
+        // can't read: nothing goes.
+        drop_unused_models(&p);
+        assert!(old_kept());
+        for tag in [&b""[..], b"other-engine"] {
+            fs::write(marker(&p), tag).unwrap();
+            drop_unused_models(&p);
+            assert!(old_kept());
+        }
+        // An ArcFace profile, but an old unencrypted SFace profile file is
+        // still waiting to move into the keyring: it needs them.
+        fs::write(marker(&p), b"arcface-r50\n").unwrap();
+        fs::write(legacy_profile(&p), b"old profile").unwrap();
+        drop_unused_models(&p);
+        assert!(old_kept());
+        // Once it's gone, so are the old models; the rest stays.
+        fs::remove_file(legacy_profile(&p)).unwrap();
+        drop_unused_models(&p);
+        for file in old {
+            assert!(!dir.join(file).exists(), "{file} kept");
+        }
+        for file in new {
+            assert!(dir.join(file).exists(), "{file} removed");
+        }
+        assert!(partial.exists());
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
     fn an_old_learned_count_is_honoured_then_moved_into_the_record() {
         let _turn = one_at_a_time();
         // Saved by an earlier version: a bare profile, one enrolled row and
@@ -1476,7 +1619,7 @@ mod tests {
         assert!(secure_legacy_profile(&p).unwrap());
         assert!(!legacy_profile(&p).exists());
         assert_eq!(*keyring::read_profile(vault_key(&p).unwrap()).unwrap(), old);
-        assert_eq!(reference(&p).unwrap(), unit(7));
+        assert_eq!(reference(&p).unwrap().profile, unit(7));
         fs::remove_dir_all(&p.home_dir).unwrap();
 
         // A different one: the file stays, and the keyring's profile is the
@@ -1486,7 +1629,7 @@ mod tests {
         fs::write(legacy_profile(&p), &old).unwrap();
         assert_eq!(secure_legacy_profile(&p).unwrap_err(), LEGACY_CONFLICT);
         assert_eq!(fs::read(legacy_profile(&p)).unwrap(), old);
-        assert_eq!(reference(&p).unwrap(), unit(8));
+        assert_eq!(reference(&p).unwrap().profile, unit(8));
         fs::remove_dir_all(&p.home_dir).unwrap();
 
         // A profile under a pre-rename key counts too.
@@ -1524,7 +1667,7 @@ mod tests {
     fn rebind_if_saved_updates_binding_and_forget_after_password_change_clears_secret() {
         // Confirming forgets the near miss other tests remember.
         let _turn = one_at_a_time();
-        fn matches(_: &AppPaths, _: &Profile) -> Result<()> {
+        fn matches(_: &AppPaths, _: &Reference) -> Checked {
             Ok(())
         }
         let seen = Eyes {
@@ -1648,7 +1791,7 @@ mod tests {
             }
         }
 
-        fn matches(_: &AppPaths, _: &Profile) -> Result<()> {
+        fn matches(_: &AppPaths, _: &Reference) -> Checked {
             Ok(())
         }
         let seen = Eyes {

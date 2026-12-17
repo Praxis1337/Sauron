@@ -657,6 +657,72 @@ fn hashtags_in_titles_stay_in_the_title_after_a_round_trip() {
     assert_eq!((t[1].title.as_str(), t[1].list.as_deref()), ("#exam", None));
 }
 
+fn listless(title: &str) -> Task {
+    Task {
+        id: 0,
+        title: title.into(),
+        description: String::new(),
+        section: Section::Next,
+        list: None,
+        date: String::new(),
+        spent: 0,
+        steps: Vec::new(),
+    }
+}
+
+#[test]
+fn a_title_ending_in_a_hashtag_with_no_list_keeps_it_after_a_round_trip() {
+    let titles = [
+        "Fix issue #bug",
+        "Fix issue \\#bug",
+        "Fix issue \\\\#bug",
+        "Fix issue \\word",
+        "Fix issue #123",
+        "#bug",
+        "\\#bug",
+    ];
+    let tasks: Vec<Task> = titles.iter().map(|t| listless(t)).collect();
+    let md = format_tasks(&tasks);
+    // Obsidian reads `\#bug` as text, not a tag.
+    assert!(md.contains("- [ ] Fix issue \\#bug\n"), "{md}");
+    let back = parse_tasks(&md);
+    assert_eq!(back.len(), titles.len(), "{md}");
+    for (title, t) in titles.iter().zip(&back) {
+        assert_eq!(
+            (t.title.as_str(), t.list.as_deref()),
+            (*title, None),
+            "{md}"
+        );
+    }
+    // In a list, the title is written as it is.
+    let mut listed = listless("Fix issue #bug");
+    listed.list = Some("exam".into());
+    let md = format_tasks(&[listed]);
+    assert!(md.contains("- [ ] Fix issue #bug #exam\n"), "{md}");
+    let back = parse_tasks(&md);
+    assert_eq!(
+        (back[0].title.as_str(), back[0].list.as_deref()),
+        ("Fix issue #bug", Some("exam"))
+    );
+}
+
+#[test]
+fn an_untitled_task_is_not_written_so_its_details_stay_its_own() {
+    let mut above = listless("Study");
+    above.section = Section::Now;
+    let mut untitled = listless("  ");
+    untitled.section = Section::Now;
+    untitled.list = Some("exam".into());
+    untitled.description = "Only mine".into();
+    untitled.steps = vec![("A step".into(), false)];
+    let md = format_tasks(&[above.clone(), untitled]);
+    assert!(!md.contains("Only mine") && !md.contains("A step"), "{md}");
+    let back = parse_tasks(&md);
+    assert_eq!(back.len(), 1, "{md}");
+    assert_eq!(back[0].title, "Study");
+    assert!(back[0].description.is_empty() && back[0].steps.is_empty());
+}
+
 #[test]
 fn a_time_too_big_to_count_is_dropped_not_wrapped() {
     assert_eq!(parse_time("1h 05m 10s"), Some(3910));
@@ -765,6 +831,66 @@ fn a_conflict_keeps_both_versions() {
         Saved::Written(Some(_))
     ));
     assert_eq!(read("School/Plans.md"), "merged");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_file_that_couldnt_be_read_is_never_written_over() {
+    let dir = scratch("unreadable-save");
+    let bad = b"- [ ] caf\xe9\n";
+    fs::write(dir.join(TASKS_FILE), bad).unwrap();
+    let mut rev = Revision::Unreadable;
+    // Still not text: the edits go beside it.
+    assert_eq!(
+        rev.save(&dir, TASKS_FILE, "- [ ] Mine\n").unwrap(),
+        Saved::Conflict {
+            copy: "Tasks (Sauron conflict).md".into()
+        }
+    );
+    assert_eq!(fs::read(dir.join(TASKS_FILE)).unwrap(), bad);
+    // Readable again but unknown to us: beside it too.
+    fs::write(dir.join(TASKS_FILE), "- [ ] Theirs\n").unwrap();
+    assert!(matches!(
+        rev.save(&dir, TASKS_FILE, "- [ ] Mine\n").unwrap(),
+        Saved::Conflict { .. }
+    ));
+    assert_eq!(
+        fs::read_to_string(dir.join(TASKS_FILE)).unwrap(),
+        "- [ ] Theirs\n"
+    );
+    // Already what we'd write: nothing to keep apart.
+    assert!(matches!(
+        rev.save(&dir, TASKS_FILE, "- [ ] Theirs\n").unwrap(),
+        Saved::Written(_)
+    ));
+    assert_eq!(rev, Revision::of("- [ ] Theirs\n"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_file_that_can_no_longer_be_read_is_never_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("eacces-save");
+    let path = dir.join(TASKS_FILE);
+    fs::write(&path, "- [ ] Study\n").unwrap();
+    let mut rev = Revision::of("- [ ] Study\n");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = fs::read(&path).is_ok();
+    let saved = rev.save(&dir, TASKS_FILE, "- [ ] Study hard\n");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    if !readable {
+        assert_eq!(
+            saved.unwrap(),
+            Saved::Conflict {
+                copy: "Tasks (Sauron conflict).md".into()
+            }
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "- [ ] Study\n");
+        assert_eq!(
+            fs::read_to_string(dir.join("Tasks (Sauron conflict).md")).unwrap(),
+            "- [ ] Study hard\n"
+        );
+    }
     fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -69,6 +69,34 @@ impl App {
         ))
     }
 
+    /// Ask the question of [`App::lock_prompt`] now, or once the popup on
+    /// screen closes: it never replaces one (an alert, an update prompt, a
+    /// phone unlock running in it). The same question already on screen is
+    /// simply asked again in its place, so a second launcher click never
+    /// queues a copy that comes back after it's answered.
+    pub(in crate::app) fn ask_about_lock(&mut self, ask: Modal) {
+        if matches!(self.modal, None | Some(Modal::BrowserLockedElsewhere(..))) {
+            // Asked now: a copy waiting for this browser is no longer needed.
+            if same_browser(self.pending_lock_ask.as_ref(), &ask) {
+                self.pending_lock_ask = None;
+            }
+            self.open(ask);
+        } else {
+            self.pending_lock_ask = Some(ask);
+        }
+    }
+
+    /// The waiting question, asked again from scratch: dropped when its lock
+    /// no longer names another computer (removed, or the browser closed
+    /// there), so a question never shows long after it stopped being true.
+    pub(in crate::app) fn still_locked_elsewhere(&self, ask: Modal) -> Option<Modal> {
+        let Modal::BrowserLockedElsewhere(id, args, _) = ask else {
+            return None;
+        };
+        let browser = sauron::browsers::BROWSERS.iter().find(|b| b.id == id)?;
+        self.lock_prompt(browser, &args)
+    }
+
     /// Nothing is encrypted yet, or folders on the list still wait to be:
     /// protecting them goes through the guided setup.
     pub(in crate::app) fn vault_setup_needed(&self) -> bool {
@@ -124,7 +152,7 @@ impl App {
                 };
                 if folders.iter().all(|f| self.open_dirs.contains(f)) {
                     if let Some(ask) = self.lock_prompt(browser, &args) {
-                        self.open(ask);
+                        self.ask_about_lock(ask);
                         self.focused = true;
                         return crate::app::show_window();
                     }
@@ -229,7 +257,9 @@ impl App {
             Msg::BrowserGuide(picked) => {
                 let measure = self.refresh_browsers();
                 self.open_guide(picked);
-                return measure;
+                // Setting up: bring gocryptfs up to date while they choose.
+                let helper = self.auto_update_gocryptfs();
+                return Task::batch([measure, helper]);
             }
             Msg::GuideChooseFolder => {
                 if self.choosing_folder || self.busy {
@@ -437,5 +467,15 @@ impl App {
             _ => unreachable!(),
         }
         Task::none()
+    }
+}
+
+/// Both are the lock question for the same browser.
+fn same_browser(waiting: Option<&Modal>, ask: &Modal) -> bool {
+    match (waiting, ask) {
+        (Some(Modal::BrowserLockedElsewhere(a, ..)), Modal::BrowserLockedElsewhere(b, ..)) => {
+            a == b
+        }
+        _ => false,
     }
 }

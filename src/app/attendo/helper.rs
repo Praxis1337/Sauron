@@ -22,6 +22,12 @@ use std::{
 pub(super) const WEBKIT_DIR: &str = "attendo-webkit";
 /// The saved summary's file name, inside `WEBKIT_DIR`.
 pub(super) const SUMMARY: &str = "summary-v1";
+/// Inside `WEBKIT_DIR` while a first sign-in runs: should Sauron stop
+/// before it finishes, the next start knows the sign-in data there belongs
+/// to no linked account, and removes it. Without it, the data is kept,
+/// even when the settings say Attendo isn't linked: they may only have
+/// failed to load.
+const FIRST_SIGN_IN: &str = "sauron-first-sign-in";
 /// WebKit's cache is cleared once it grows past this.
 const CACHE_BUDGET: u64 = 2 * 1024 * 1024;
 
@@ -112,6 +118,34 @@ pub(super) fn accept_summary(folder: &Path, text: &str, previous: Option<&Report
 }
 
 pub(super) fn fetch(root: &Path, command: Command, previous: Option<&Report>) -> Reply {
+    fetch_as(root, command, previous, false)
+}
+
+/// The first sign-in, with no account linked yet: marked as such until it
+/// succeeds (see [`FIRST_SIGN_IN`]).
+pub(super) fn first_sign_in(root: &Path) -> Reply {
+    fetch_as(root, Command::SignIn, None, true)
+}
+
+/// Whether a first sign-in was left unfinished in `root`: Sauron stopped
+/// during it, or couldn't remove what it left.
+pub(super) fn first_sign_in_left(root: &Path) -> bool {
+    fs::symlink_metadata(root.join(WEBKIT_DIR).join(FIRST_SIGN_IN)).is_ok()
+}
+
+/// Mark the sign-in data in `folder` as a first sign-in's.
+pub(super) fn mark_first_sign_in(folder: &Path) -> std::io::Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open(folder.join(FIRST_SIGN_IN))
+        .map(drop)
+}
+
+fn fetch_as(root: &Path, command: Command, previous: Option<&Report>, first: bool) -> Reply {
     let folder = root.join(WEBKIT_DIR);
     // Isolate the web view from every installed browser, including other WebKit apps.
     if command != Command::Disconnect {
@@ -138,7 +172,15 @@ pub(super) fn fetch(root: &Path, command: Command, previous: Option<&Report>) ->
         fs::remove_dir_all(folder).map_err(|_| Failure::new(Status::Storage))?;
         return Ok(None);
     }
+    if first {
+        mark_first_sign_in(&folder).map_err(|_| Failure::new(Status::Storage))?;
+    }
     let mut result = run_helper(&folder, command, previous);
+    // Signed in: the data is the linked account's now. Otherwise the mark
+    // stays until the sign-in data goes (see `attendo_result`).
+    if first && matches!(result, Ok(Some(_))) {
+        let _ = fs::remove_file(folder.join(FIRST_SIGN_IN));
+    }
     if let Ok(Some(report)) = &mut result {
         if days::store(root, report).is_err() {
             if let Some(report) = Arc::get_mut(report) {

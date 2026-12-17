@@ -1,10 +1,13 @@
 //! OS and campus session probes:
 //! - `/run/42-lock/seat0.json` (campus lock supervisor exact lock intervals)
-//! - `loginctl` local graphical session discovery & monotonic boot-relative start time
-//! - `org.gnome.ScreenSaver` D-Bus fallback lock check
+//! - logind's local graphical session & its boot-relative start time, and
+//!   `org.gnome.ScreenSaver`'s fallback lock check (both asked in [`super::logind`])
 //! - `/var/log/wtmp` same-host logout (`DEAD_PROCESS` / `BOOT_TIME`) lookup
 
-use super::Source;
+use super::{
+    logind::{Asks, LogindInfo},
+    Source,
+};
 use std::{
     fs::{self, File},
     io::Read,
@@ -56,7 +59,7 @@ pub fn read_hostname() -> String {
         .unwrap_or_else(|| "local".into())
 }
 
-fn sanitize_token(s: &str) -> String {
+pub(super) fn sanitize_token(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
         .take(64)
@@ -193,8 +196,8 @@ fn parse_epoch_num(s: &str) -> Option<i64> {
     Some(f.floor() as i64)
 }
 
-/// Convert a monotonic timestamp (microseconds since boot, from `loginctl`) to Unix epoch seconds.
-fn monotonic_usec_to_epoch(mono_usec: u64) -> Option<i64> {
+/// Convert a monotonic timestamp (microseconds since boot, from logind) to Unix epoch seconds.
+pub(super) fn monotonic_usec_to_epoch(mono_usec: u64) -> Option<i64> {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -219,155 +222,6 @@ fn monotonic_usec_to_epoch(mono_usec: u64) -> Option<i64> {
     Some(((login_usec + 500_000) / 1_000_000) as i64)
 }
 
-struct LogindInfo {
-    id: String,
-    tty: String,
-    login_at: Option<i64>,
-    locked_hint: bool,
-}
-
-fn query_logind_session(own_uid: u32, preferred_id: Option<&str>) -> Option<LogindInfo> {
-    let uid_str = own_uid.to_string();
-    let mut candidates = Vec::new();
-    if let Some(id) = preferred_id {
-        if !id.is_empty() {
-            candidates.push(id.to_string());
-        }
-    }
-    if let Ok(out) = crate::tools::command("loginctl")
-        .args(["list-sessions", "--no-legend"])
-        .output()
-    {
-        if out.status.success() {
-            if let Ok(text) = String::from_utf8(out.stdout) {
-                for line in text.lines() {
-                    let mut parts = line.split_whitespace();
-                    let Some(id) = parts.next() else { continue };
-                    let Some(uid) = parts.next() else { continue };
-                    if uid == uid_str && !candidates.iter().any(|c| c == id) {
-                        candidates.push(id.to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    let mut fallback: Option<LogindInfo> = None;
-    for id in candidates {
-        let Ok(out) = crate::tools::command("loginctl")
-            .args([
-                "show-session",
-                "-p",
-                "Id",
-                "-p",
-                "User",
-                "-p",
-                "Remote",
-                "-p",
-                "Class",
-                "-p",
-                "Type",
-                "-p",
-                "State",
-                "-p",
-                "Active",
-                "-p",
-                "TTY",
-                "-p",
-                "Display",
-                "-p",
-                "LockedHint",
-                "-p",
-                "TimestampMonotonic",
-                "--",
-                &id,
-            ])
-            .output()
-        else {
-            continue;
-        };
-        if !out.status.success() {
-            continue;
-        }
-        let Ok(props) = String::from_utf8(out.stdout) else {
-            continue;
-        };
-        let get = |k: &str| {
-            props
-                .lines()
-                .filter_map(|l| l.split_once('='))
-                .find(|(name, _)| *name == k)
-                .map(|(_, v)| v.trim())
-        };
-        if get("User") != Some(uid_str.as_str()) || get("Remote") == Some("yes") {
-            continue;
-        }
-        if get("State") == Some("closing") {
-            continue;
-        }
-        let class = get("Class").unwrap_or("");
-        if !class.starts_with("user") {
-            continue;
-        }
-        let kind = get("Type").unwrap_or("");
-        // Prefer graphical (x11 / wayland) sessions when present.
-        if preferred_id.is_none() && !matches!(kind, "x11" | "wayland") && !kind.is_empty() {
-            continue;
-        }
-        let tty = get("TTY")
-            .filter(|s| !s.is_empty())
-            .or_else(|| get("Display").filter(|s| !s.is_empty()))
-            .unwrap_or(":0")
-            .to_string();
-        let locked_hint = get("LockedHint") == Some("yes");
-        let login_at = get("TimestampMonotonic")
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|&v| v > 0)
-            .and_then(monotonic_usec_to_epoch);
-        let info = LogindInfo {
-            id: sanitize_token(&id),
-            tty: sanitize_token(&tty),
-            login_at,
-            locked_hint,
-        };
-        let is_active = get("Active") == Some("yes") || get("State") == Some("active");
-        if is_active {
-            return Some(info);
-        }
-        if fallback.is_none() {
-            fallback = Some(info);
-        }
-    }
-    fallback
-}
-
-fn gnome_screensaver_locked() -> Option<bool> {
-    let out = crate::tools::command("gdbus")
-        .args([
-            "call",
-            "--session",
-            "--dest",
-            "org.gnome.ScreenSaver",
-            "--object-path",
-            "/org/gnome/ScreenSaver",
-            "--method",
-            "org.gnome.ScreenSaver.GetActive",
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&out.stdout);
-    if s.contains("true") {
-        Some(true)
-    } else if s.contains("false") {
-        Some(false)
-    } else {
-        None
-    }
-}
-
 /// Returns `true` only when `seat` belongs to `own_uid` and, if `logind`
 /// reported an active session ID, matches that session ID. This rejects stale
 /// `/run/42-lock/seat0.json` files left behind by either a previous student or
@@ -387,22 +241,46 @@ pub fn seat42_matches_session(
 }
 
 /// Probe the current workstation's session state (42-lock primary, logind/GNOME fallback).
-pub fn poll_local_session(own_uid: u32, own_user: &str, fallback_login: i64) -> LocalSession {
+pub fn poll_local_session(
+    asks: &mut impl Asks,
+    own_uid: u32,
+    own_user: &str,
+    fallback_login: i64,
+) -> LocalSession {
+    probe_with(
+        asks,
+        read_seat42_with_retry,
+        Path::new(WTMP_PATH),
+        own_uid,
+        own_user,
+        fallback_login,
+    )
+}
+
+/// [`poll_local_session`] with its sources given: the questions to
+/// logind and GNOME, the campus seat file's reader, and `wtmp`.
+pub(super) fn probe_with(
+    asks: &mut impl Asks,
+    read_seat42: impl FnOnce() -> Option<Seat42State>,
+    wtmp: &Path,
+    own_uid: u32,
+    own_user: &str,
+    fallback_login: i64,
+) -> LocalSession {
     let now = current_unix_secs();
     let host = read_hostname();
 
-    // Query logind first without preferring seat0.json so we always get the
+    // Ask logind first, before reading seat0.json, so we always get the
     // real active session ID on this post (e.g. `c26`) rather than a stale one.
-    let logind = query_logind_session(own_uid, None);
+    let logind: Option<LogindInfo> = asks.logind(own_uid);
     let active_session_id = logind.as_ref().map(|l| l.id.as_str());
 
-    let seat42 =
-        read_seat42_with_retry().filter(|s| seat42_matches_session(s, own_uid, active_session_id));
+    let seat42 = read_seat42().filter(|s| seat42_matches_session(s, own_uid, active_session_id));
 
     let login_at = logind
         .as_ref()
         .and_then(|l| l.login_at)
-        .or_else(|| wtmp_latest_login(Path::new(WTMP_PATH), own_user, now));
+        .or_else(|| wtmp_latest_login(wtmp, own_user, now));
     let login_known = login_at.is_some();
     let login_at = login_at.unwrap_or(fallback_login);
 
@@ -429,7 +307,9 @@ pub fn poll_local_session(own_uid: u32, own_user: &str, fallback_login: i64) -> 
     }
 
     if let Some(li) = logind {
-        let locked = li.locked_hint || gnome_screensaver_locked().unwrap_or(false);
+        // logind's hint first: GNOME's screensaver is only asked when the
+        // hint says unlocked.
+        let locked = li.locked_hint || asks.screensaver_locked().unwrap_or(false);
         return LocalSession {
             host,
             session: li.id,
@@ -442,7 +322,7 @@ pub fn poll_local_session(own_uid: u32, own_user: &str, fallback_login: i64) -> 
         };
     }
 
-    let locked = gnome_screensaver_locked().unwrap_or(false);
+    let locked = asks.screensaver_locked().unwrap_or(false);
     LocalSession {
         host,
         session: format!("pid{}", std::process::id()),

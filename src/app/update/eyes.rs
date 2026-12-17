@@ -69,7 +69,7 @@ impl App {
 
     /// The small note 30 seconds before a break. The countdown waits on it:
     /// when it closes the break starts, or is snoozed.
-    fn launch_eye_warning(&mut self) -> Task<Msg> {
+    pub(in crate::app) fn launch_eye_warning(&mut self) -> Task<Msg> {
         if self.eyes.popup_open || self.desktop_clock.note.is_some() {
             return Task::none();
         }

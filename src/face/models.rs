@@ -13,6 +13,7 @@ use std::{
     fs::{self, OpenOptions},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::Path,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 const LIST: &str = include_str!("../../assets/face-models.tsv");
@@ -266,6 +267,50 @@ fn verified(spec: &Spec, bytes: &[u8]) -> bool {
 /// `out` already holds the start of the file (an earlier download that was
 /// cut off), only the rest is fetched and added to it.
 pub(crate) fn curl(url: &str, out: &Path, limit: u64) -> Result<(), String> {
+    curl_until(url, out, limit, &|| false)
+}
+
+/// curl's options for a download of at most `limit` bytes, `have` of them
+/// already there. A server that sends less than 1 KB a second for 30
+/// seconds has stalled: the download fails then, rather than wait out the
+/// 10-minute limit.
+fn curl_args(limit: u64, have: u64) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "--disable",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--connect-timeout",
+        "15",
+        "--speed-limit",
+        "1024",
+        "--speed-time",
+        "30",
+        "--max-time",
+        "600",
+        "--max-filesize",
+    ]
+    .map(String::from)
+    .into();
+    args.push(limit.to_string());
+    if have > 0 {
+        args.extend(["--continue-at".into(), have.to_string()]);
+    }
+    args
+}
+
+/// [`curl`], stopped as soon as `stop` says so.
+fn curl_until(
+    url: &str,
+    out: &Path,
+    limit: u64,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<(), String> {
     // Never through a link, and only a file of ours: the partial file's
     // name is fixed, so it mustn't be something placed there instead.
     let mut file = OpenOptions::new()
@@ -285,27 +330,20 @@ pub(crate) fn curl(url: &str, out: &Path, limit: u64) -> Result<(), String> {
         return Ok(());
     }
     let mut command = crate::tools::command("curl");
-    command.args([
-        "--disable",
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--connect-timeout",
-        "15",
-        "--max-time",
-        "600",
-        "--max-filesize",
-    ]);
-    command.arg(limit.to_string());
-    if have > 0 {
-        command.arg("--continue-at").arg(have.to_string());
-    }
-    crate::tools::download_capped(command.arg(url), &mut file, limit - have)
+    command.args(curl_args(limit, have));
+    crate::tools::download_capped_until(command.arg(url), &mut file, limit - have, stop)
+}
+
+/// Said when [`cancel`] stopped a download.
+pub const CANCELLED: &str = crate::tools::DOWNLOAD_STOPPED;
+
+/// Goes up each time [`cancel`] is called; a download started before stops.
+static CANCELS: AtomicU64 = AtomicU64::new(0);
+
+/// Stop the face model downloads running now. What has arrived is kept, so
+/// the next try carries on from there.
+pub fn cancel() {
+    CANCELS.fetch_add(1, Ordering::SeqCst);
 }
 
 /// What a fetch left in `temporary`; a wrong length reads as nothing, so it
@@ -341,6 +379,10 @@ pub(crate) fn obtain_with(
         let resuming = fs::metadata(&temporary).is_ok_and(|m| m.len() > 0);
         let mut fetched =
             fetch(&url, &temporary, spec.size).and_then(|_| read_download(&temporary, spec.size));
+        // Cancelled: no other source is tried, and what arrived stays.
+        if fetched.as_ref().is_err_and(|e| e == CANCELLED) {
+            return Err(CANCELLED.into());
+        }
         // What was there didn't fit, or this server can't carry on from it:
         // start over. Any other failure (say the mirror lacks the file)
         // keeps it for the next source.
@@ -391,13 +433,17 @@ pub(crate) fn obtain_with(
 }
 
 /// An engine's two models, verified, from `dir` (usually
-/// `<face folder>/models`), downloading what is missing.
+/// `<face folder>/models`), downloading what is missing. A download stops
+/// with [`CANCELLED`] once [`cancel`] is called.
 pub fn load(dir: &Path, engine: Engine) -> Result<Models, String> {
+    let started = CANCELS.load(Ordering::SeqCst);
+    let stop = move || CANCELS.load(Ordering::SeqCst) != started;
+    let fetch = |url: &str, out: &Path, limit: u64| curl_until(url, out, limit, &stop);
     let [detector, recognizer] = files(engine);
     Ok(Models {
         engine,
-        detector: obtain(dir, &spec(detector)?, compact_of(detector), curl)?,
-        recognizer: obtain(dir, &spec(recognizer)?, compact_of(recognizer), curl)?,
+        detector: obtain(dir, &spec(detector)?, compact_of(detector), fetch)?,
+        recognizer: obtain(dir, &spec(recognizer)?, compact_of(recognizer), fetch)?,
     })
 }
 
@@ -602,6 +648,54 @@ mod tests {
         };
         obtain_with(&dir, &hello(), fetch).unwrap();
         assert_eq!(*tried.borrow(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_download_tries_nothing_else_and_keeps_what_arrived() {
+        let dir = temp("cancel");
+        let tried = RefCell::new(0);
+        let fetch = |_: &str, out: &Path, _: u64| {
+            *tried.borrow_mut() += 1;
+            fs::write(out, b"hel").unwrap();
+            Err(CANCELLED.to_string())
+        };
+        assert_eq!(obtain_with(&dir, &hello(), fetch).unwrap_err(), CANCELLED);
+        assert_eq!(*tried.borrow(), 1, "the origin isn't tried after a cancel");
+        assert_eq!(
+            fs::read(dir.join(".download-m.onnx-partial")).unwrap(),
+            b"hel"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stalled_downloads_fail_after_half_a_minute() {
+        let args = curl_args(100, 0);
+        let after = |flag: &str| {
+            let at = args.iter().position(|a| a == flag).unwrap();
+            args[at + 1].clone()
+        };
+        assert_eq!(after("--speed-limit"), "1024");
+        assert_eq!(after("--speed-time"), "30");
+        assert_eq!(after("--max-filesize"), "100");
+        assert!(!args.iter().any(|a| a == "--continue-at"));
+        assert_eq!(curl_args(100, 40).last().unwrap(), "40");
+    }
+
+    #[test]
+    fn cancelling_stops_downloads_already_running() {
+        let started = CANCELS.load(Ordering::SeqCst);
+        let stop = || CANCELS.load(Ordering::SeqCst) != started;
+        assert!(!stop());
+        cancel();
+        assert!(stop());
+        // Already cancelled: curl isn't even started, and the file is ours.
+        let dir = temp("cancel-curl");
+        fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("partial");
+        let e = curl_until("https://example.invalid/m.onnx", &out, 5, &stop).unwrap_err();
+        assert_eq!(e, CANCELLED);
         fs::remove_dir_all(&dir).unwrap();
     }
 

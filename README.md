@@ -24,7 +24,7 @@
 
 ---
 
-**Sauron** is a native Linux desktop application built and maintained by the **PRAXIS community** for students sharing workstations at **1337 Rabat**. It brings session time tracking, local-network file sharing, real-time privacy alerts, encrypted folders and browser profiles, focus tools, and eye comfort into one lightweight Rust desktop app.
+**Sauron** is a native Linux desktop application built and maintained by the **PRAXIS community** for students sharing workstations at **1337 Rabat**. It brings session time tracking, local-network file sharing, real-time privacy alerts, encrypted folders and browser profiles, focus tools, and eye comfort into one lightweight Rust desktop app, with a top-bar island that keeps the essentials in view.
 
 <p align="center">
   <img src="assets/screenshots/home.png" alt="Sauron Home Dashboard" width="90%" />
@@ -74,14 +74,17 @@
 
 | Module | What it does | Guide |
 | :--- | :--- | :--- |
-| **Log Time** | Tracks active workstation time across today, this week, and this month, automatically excluding screen-lock breaks and supporting Intra calibration. | [Log time guide](docs/log-time.md) |
-| **Privacy Watch** | Real-time pop-ups and an activity feed for screenshots, screen sharing/recording, camera & mic use, foreign logins, and remote connections (SSH, VNC, RDP). | [Monitor guide](docs/privacy-watch.md) |
+| **Log Time** | Tracks active workstation time across today, this week, and this month, automatically excluding screen-lock breaks. Can follow 1337 Attendo's counted days and show its history. | [Log time guide](docs/log-time.md) |
+| **Island** | A pill in GNOME's top bar (X11) with the date, time and today's Log time. It shows one thing at a time: a Focus timer, music, a file transfer, an alert or an eye-break warning. Click it for the Today card: your notifications beside the month and this week's hours. Monitor alerts, eye-break warnings and Share offers can be answered right from it. | [The island](docs/log-time.md#the-island) |
+| **Privacy Watch** | Real-time alerts (in the island, or as pop-ups) and an activity feed for screenshots, screen sharing/recording, camera & mic use, foreign logins, and remote connections (SSH, VNC, RDP). | [Monitor guide](docs/privacy-watch.md) |
 | **Encrypted Vault** | In-place `gocryptfs` folder encryption and guided browser profile protection with automatic re-locking when a browser closes. | [Vault guide](docs/encrypted-vault.md) · [Browser setup](docs/browser-encryption.md) |
 | **Unlock Methods** | Unlock vaults using a **vault password**, a **phone passkey** (FIDO2/CTAP2 hybrid QR + Bluetooth), or **face unlock** on compatible IR cameras. | [Unlock methods](docs/unlock-methods.md) |
 | **Cluster Share** | Peer-to-peer LAN transfers for files, folders, and text between campus posts using a 6-digit PIN (SPAKE2 + AES-256-GCM) with zero cloud uploads. | [Cluster Share guide](docs/share.md) |
-| **Focus & Flow** | Flow, Sprint, and Pomodoro timers paired with plain-Markdown tasks (`Tasks.md`) and notes compatible with Obsidian vaults. | — |
-| **Eyes Comfort** | Non-gamma X11 click-through screen dimming, color tints (Warm, Candle, Cool blue, Soft sage, Rose), and lock-aware 20-20-20 break reminders. | [Eyes Comfort guide](docs/eyes-comfort.md) |
-| **Signed Updates** | Ed25519-signed self-updates with SHA-256 verification, encrypted audit logs, and sanitized bug report generation. | [Updates & Releases](docs/updates-and-releases.md) |
+| **Focus & Flow** | Flow, Sprint, and Pomodoro timers paired with plain-Markdown tasks (`Tasks.md`) and notes compatible with Obsidian vaults. The running timer shows in the island, with Pause, +5 min and Stop. | — |
+| **Eyes Comfort** | Non-gamma X11 click-through screen dimming, color tints (Warm, Candle, Cool blue, Soft sage, Rose), and lock-aware 20-20-20 break reminders, with a 30-second warning in the island. | [Eyes Comfort guide](docs/eyes-comfort.md) |
+| **Signed Updates** | Ed25519-signed self-updates with SHA-256 verification, a private (`0600`), rotated audit log, and sanitized bug report generation. | [Updates & Releases](docs/updates-and-releases.md) |
+
+**One look, calm by default.** Popups, the Ctrl+P palette and the island share the same frosted glass. Every popup closes with **Done** or **Esc**. **Settings → General → Reduce motion** stops sliding and fading across the app and the island, and follows GNOME's animation setting until you change it.
 
 ### Security & Privacy Notes
 
@@ -167,7 +170,7 @@ Full technical guides, security models, and codebase maps live in [`docs/`](docs
 
 - [Architecture & UI](docs/architecture.md) — Process modes, Iced MVU layout, configuration, and single-instance IPC
 - [Privacy Watch](docs/privacy-watch.md) — Network, session, device, and screenshot detectors
-- [Log Time](docs/log-time.md) — Active session tracking, lock detection, and Intra calibration
+- [Log Time](docs/log-time.md) — Active session tracking, lock detection, Attendo, and the top-bar island
 - [Encrypted Vault](docs/encrypted-vault.md) & [VAULT.md](VAULT.md) — `gocryptfs` encryption, backups, and recovery
 - [Browser Encryption](docs/browser-encryption.md) — Protected browser profile wrapping and auto-lock
 - [Unlock Methods](docs/unlock-methods.md) — Phone passkey (FIDO2/BLE) and local ONNX face unlock
@@ -180,7 +183,7 @@ Full technical guides, security models, and codebase maps live in [`docs/`](docs
 
 ## Support & Contributing
 
-- **Bug reports:** Join the [PRAXIS Club Discord](https://discord.gg/jwWfYKFNkX) and share your Sauron version, steps to reproduce, and what happened. To attach diagnostics, open **Settings → Logs for a bug report → Open…** (saved at `~/.local/share/sauron/bug-report.txt`) and review the file before sharing.
+- **Bug reports:** Join the [PRAXIS Club Discord](https://discord.gg/jwWfYKFNkX) and share your Sauron version, steps to reproduce, and what happened. To attach diagnostics, open **Settings → General → Help → Bug report → Open…** (saved at `~/.local/share/sauron/bug-report.txt`) and review the file before sharing.
 - **Feature requests:** Share concrete campus workflow ideas in the Discord server — Sauron's roadmap is driven by what 1337 Rabat students need on their posts.
 - **Pull requests:** Contributions of code, bug fixes, tests, and documentation are always welcome. Make sure `cargo fmt --check` and `cargo test -j 2` pass before opening a PR.
 

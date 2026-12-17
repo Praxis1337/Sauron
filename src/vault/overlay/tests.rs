@@ -22,6 +22,7 @@ fn gocryptfs_exit_codes_become_plain_words() {
     );
     assert_eq!(gocryptfs_error(Some(22)), "Enter your password.");
     assert!(gocryptfs_error(Some(99)).contains("error 99"));
+    assert!(gocryptfs_error(Some(1)).contains("Update it in Settings"));
     let error = occupied_error(Path::new("/home/me/.zen"));
     assert_eq!(occupied_path(&error), Some(PathBuf::from("/home/me/.zen")));
     assert_eq!(occupied_path("Wrong password."), None);
@@ -250,6 +251,7 @@ fn unlocking_one_item_refuses_a_folder_that_isnt_encrypted() {
         "That folder isn't encrypted."
     );
     assert!(!folder.exists(), "the encrypted folder was left alone");
+    fs::remove_dir_all(&p.home_dir).unwrap();
 }
 
 /// Adding a folder whose move to the local disk was cut short (it's empty,

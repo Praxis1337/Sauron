@@ -226,6 +226,272 @@ fn unreadable_tasks_are_preserved_and_recover_after_repair() {
     fs::remove_dir_all(home).unwrap();
 }
 
+/// Makes `Tasks.md` unreadable (not UTF-8) and lets the next check see it.
+fn break_tasks_file(app: &mut App) -> Vec<u8> {
+    let bad = b"- [ ] caf\xe9\n".to_vec();
+    fs::write(app.focus.dir.join("Tasks.md"), &bad).unwrap();
+    app.focus.tasks_seen = None;
+    app.ticks = 3;
+    let _ = app.focus_tick();
+    assert!(app.tasks_paused());
+    bad
+}
+
+/// Writes a readable `Tasks.md` without changing what the tick compares,
+/// as a permissions fix wouldn't either.
+fn repair_tasks_file(app: &mut App, text: &str) {
+    let path = app.focus.dir.join("Tasks.md");
+    fs::write(&path, text).unwrap();
+    app.focus.tasks_seen = fs::metadata(&path).unwrap().modified().ok();
+}
+
+#[test]
+fn a_task_popup_says_editing_is_paused_and_resumes_once_tasks_md_reads_again() {
+    use crate::app::update::focus::TASKS_PAUSED;
+    let (mut app, home) = home_app("paused-popup");
+    let path = app.focus.dir.join("Tasks.md");
+    fs::write(&path, "- [ ] Study\n").unwrap();
+    app.focus_load();
+    let id = app.focus.tasks[0].id;
+    flow(&mut app, F::EditTask(id));
+    app.modal = Some(Modal::FocusTask(id));
+    let bad = break_tasks_file(&mut app);
+    assert!(app.focus.error.contains("paused"));
+    // Typing in the open popup changes nothing that couldn't be saved.
+    flow(&mut app, F::TaskTitle("Study hard".into()));
+    flow(&mut app, F::TaskDelete);
+    flow(&mut app, F::TaskDelete);
+    assert_eq!(app.focus.tasks[0].title, "Study");
+    assert_eq!(app.focus.task_editor.as_ref().unwrap().title, "Study");
+    assert!(app.focus.tasks_dirty.is_none());
+    // Changes typed before the pause: Save stays open and says why.
+    app.focus.task_editor.as_mut().unwrap().popup_dirty = true;
+    flow(&mut app, F::SaveTaskPopup);
+    assert!(matches!(app.modal, Some(Modal::FocusTask(_))));
+    assert_eq!(app.focus.task_editor.as_ref().unwrap().error, TASKS_PAUSED);
+    app.focus_flush_now();
+    assert_eq!(fs::read(&path).unwrap(), bad);
+    // Fixed: the tasks load and the pause ends, without a restart.
+    repair_tasks_file(&mut app, "- [ ] Study\n- [ ] Read\n");
+    app.ticks = 3;
+    let _ = app.focus_tick();
+    assert!(!app.tasks_paused());
+    assert!(app.focus.error.is_empty());
+    assert_eq!(app.focus.tasks.len(), 2);
+    let draft = app.focus.task_editor.as_ref().unwrap();
+    assert_eq!(draft.id, id);
+    assert!(draft.error.is_empty());
+    // Editing works again.
+    flow(&mut app, F::TaskTitle("Study hard".into()));
+    flow(&mut app, F::SaveTaskPopup);
+    assert!(app.modal.is_none());
+    assert!(fs::read_to_string(&path).unwrap().contains("Study hard"));
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn edits_waiting_while_tasks_md_is_unreadable_go_to_a_copy_not_over_it() {
+    let (mut app, home) = home_app("paused-pending");
+    let dir = app.focus.dir.clone();
+    let path = dir.join("Tasks.md");
+    fs::write(&path, "- [ ] Study\n").unwrap();
+    app.focus_load();
+    let id = app.focus.tasks[0].id;
+    flow(&mut app, F::EditTask(id));
+    flow(&mut app, F::TaskTitle("Study hard".into()));
+    // Unreadable before the edit was saved: it waits, and the pause is shown.
+    let bad = b"- [ ] caf\xe9\n";
+    fs::write(&path, bad).unwrap();
+    app.focus_load();
+    assert!(app.tasks_paused());
+    app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
+    app.ticks = 3;
+    let _ = app.focus_tick();
+    assert!(app.tasks_paused());
+    assert!(app.focus.tasks_dirty.is_some());
+    assert_eq!(fs::read(&path).unwrap(), bad);
+    assert!(!dir.join("Tasks (Sauron conflict).md").exists());
+    // Readable again, changed meanwhile: that version stays, the edit is copied.
+    repair_tasks_file(&mut app, "- [ ] Theirs\n");
+    app.ticks = 3;
+    let _ = app.focus_tick();
+    assert!(!app.tasks_paused());
+    assert!(app.focus.tasks_dirty.is_none());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "- [ ] Theirs\n");
+    let copy = fs::read_to_string(dir.join("Tasks (Sauron conflict).md")).unwrap();
+    assert!(copy.contains("Study hard"));
+    assert!(app.focus.error.contains("Tasks (Sauron conflict).md"));
+    assert_eq!(app.focus.tasks[0].title, "Theirs");
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn quitting_while_tasks_are_paused_keeps_waiting_edits_in_a_copy() {
+    let (mut app, home) = home_app("paused-quit");
+    let dir = app.focus.dir.clone();
+    let path = dir.join("Tasks.md");
+    fs::write(&path, "- [ ] Study\n").unwrap();
+    app.focus_load();
+    let id = app.focus.tasks[0].id;
+    flow(&mut app, F::EditTask(id));
+    flow(&mut app, F::TaskTitle("Study hard".into()));
+    let bad = b"- [ ] caf\xe9\n";
+    fs::write(&path, bad).unwrap();
+    app.focus_load();
+    let _ = app.update(Msg::Quit);
+    assert_eq!(fs::read(&path).unwrap(), bad);
+    let copy = fs::read_to_string(dir.join("Tasks (Sauron conflict).md")).unwrap();
+    assert!(copy.contains("Study hard"));
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn quitting_while_tasks_are_paused_keeps_the_timer_s_seconds_in_a_copy() {
+    let (mut app, home) = home_app("paused-timer-quit");
+    let dir = app.focus.dir.clone();
+    let path = dir.join("Tasks.md");
+    fs::write(&path, "- [ ] Study\n").unwrap();
+    app.focus_load();
+    let id = app.focus.tasks[0].id;
+    flow(&mut app, F::Attach(id));
+    flow(&mut app, F::Toggle);
+    assert!(app.focus.timer.running);
+    let bad = break_tasks_file(&mut app);
+    // 90 s of timer while paused, 5 s a tick (what one tick takes at most),
+    // without the pause checks: the tick never marks them to be saved.
+    let _ = app.focus.timer.advance(0.);
+    for _ in 0..18 {
+        app.ticks = 1;
+        app.focus.last_tick = Some(Instant::now() - Duration::from_secs(5));
+        let _ = app.focus_tick();
+    }
+    assert!(app.tasks_paused());
+    assert!(app.focus.tasks_dirty.is_none());
+    let spent = app.focus.task(id).unwrap().spent;
+    assert!(spent >= 85, "{spent}");
+    let _ = app.update(Msg::Quit);
+    assert_eq!(fs::read(&path).unwrap(), bad, "never written over");
+    let copy = fs::read_to_string(dir.join("Tasks (Sauron conflict).md")).unwrap();
+    let saved = sauron::focus::parse_tasks_doc(&copy).tasks;
+    assert_eq!(saved.len(), 1, "{copy}");
+    assert_eq!(saved[0].spent, spent, "{copy}");
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn an_edit_made_after_tasks_md_lost_its_read_permission_goes_to_a_copy() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut app, home) = home_app("paused-eacces");
+    let dir = app.focus.dir.clone();
+    let path = dir.join("Tasks.md");
+    fs::write(&path, "- [ ] Study\n").unwrap();
+    app.focus_load();
+    let id = app.focus.tasks[0].id;
+    // No permission to read it any more (a change that needn't touch its
+    // modification time).
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = fs::read(&path).is_ok();
+    flow(&mut app, F::EditTask(id));
+    flow(&mut app, F::TaskTitle("Study hard".into()));
+    app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
+    for t in 1..=3 {
+        app.ticks = t;
+        let _ = app.focus_tick();
+    }
+    let paused = app.tasks_paused();
+    let error = app.focus.error.clone();
+    let _ = app.update(Msg::Quit);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let on_disk = fs::read_to_string(&path).unwrap();
+    let copy = fs::read_to_string(dir.join("Tasks (Sauron conflict).md"));
+    fs::remove_dir_all(home).unwrap();
+    if readable {
+        // Run as root: permissions don't keep it from being read.
+        return;
+    }
+    assert_eq!(on_disk, "- [ ] Study\n");
+    assert!(copy.unwrap().contains("Study hard"), "the edit is kept");
+    assert!(paused, "editing pauses");
+    assert!(error.contains("Tasks (Sauron conflict).md"), "{error}");
+}
+
+#[test]
+fn an_edit_sent_to_a_copy_as_tasks_md_breaks_is_still_named_once_it_reads_again() {
+    let (mut app, home) = home_app("paused-autosave");
+    let dir = app.focus.dir.clone();
+    let path = dir.join("Tasks.md");
+    fs::write(&path, "- [ ] Study\n").unwrap();
+    app.focus_load();
+    let id = app.focus.tasks[0].id;
+    flow(&mut app, F::EditTask(id));
+    app.modal = Some(Modal::FocusTask(id));
+    flow(&mut app, F::TaskTitle("Study hard".into()));
+    // Unreadable before the autosave: the edit goes to a copy, not over it.
+    let bad = b"- [ ] caf\xe9\n";
+    fs::write(&path, bad).unwrap();
+    app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
+    app.ticks = 1;
+    let _ = app.focus_tick();
+    assert!(app.tasks_paused());
+    assert_eq!(fs::read(&path).unwrap(), bad);
+    let copy = fs::read_to_string(dir.join("Tasks (Sauron conflict).md")).unwrap();
+    assert!(copy.contains("Study hard"));
+    // The pause checks keep saying where the edit went.
+    for _ in 0..3 {
+        app.ticks = 3;
+        let _ = app.focus_tick();
+        assert!(app.tasks_paused());
+        assert!(app.focus.error.contains("paused"));
+        assert!(app.focus.error.contains("Tasks (Sauron conflict).md"));
+    }
+    // Fixed: that version loads, and Focus still names the copy (the
+    // popup, its task gone, shows the same notice).
+    repair_tasks_file(&mut app, "- [ ] Study\n");
+    app.ticks = 3;
+    let _ = app.focus_tick();
+    assert!(!app.tasks_paused());
+    assert_eq!(app.focus.tasks[0].title, "Study");
+    assert!(app.focus.error.contains("Tasks (Sauron conflict).md"));
+    assert!(!app.focus.error.contains("paused"));
+    // Told once: later checks don't bring it back after it's gone.
+    app.focus.error.clear();
+    app.focus.tasks_seen = None;
+    app.ticks = 3;
+    let _ = app.focus_tick();
+    assert!(app.focus.error.is_empty());
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn an_open_popup_names_the_copy_its_edit_went_to_once_tasks_md_reads_again() {
+    let (mut app, home) = home_app("paused-autosave-popup");
+    let dir = app.focus.dir.clone();
+    let path = dir.join("Tasks.md");
+    fs::write(&path, "- [ ] Study\n").unwrap();
+    app.focus_load();
+    let id = app.focus.tasks[0].id;
+    flow(&mut app, F::EditTask(id));
+    app.modal = Some(Modal::FocusTask(id));
+    flow(&mut app, F::TaskDate("2026-12-31".into()));
+    fs::write(&path, b"- [ ] caf\xe9\n").unwrap();
+    app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
+    app.ticks = 1;
+    let _ = app.focus_tick();
+    assert!(app.tasks_paused());
+    assert!(fs::read_to_string(dir.join("Tasks (Sauron conflict).md"))
+        .unwrap()
+        .contains("2026-12-31"));
+    repair_tasks_file(&mut app, "- [ ] Study\n");
+    app.ticks = 3;
+    let _ = app.focus_tick();
+    // The same task stays open, without the date, and says where it went.
+    let draft = app.focus.task_editor.as_ref().unwrap();
+    assert_eq!(draft.id, id);
+    assert!(draft.date.is_empty());
+    assert!(draft.error.contains("Tasks (Sauron conflict).md"));
+    fs::remove_dir_all(home).unwrap();
+}
+
 #[test]
 fn hashtag_title_survives_save_and_reload_in_a_list() {
     let (mut app, home) = home_app("tag-title");
@@ -386,4 +652,81 @@ fn settings_request_raises_the_window_and_navigates() {
     assert_eq!(app.tab, Tab::Settings);
     assert!(app.focused);
     fs::remove_dir_all(home).unwrap();
+}
+
+/// The library's harness for stopping a copy of the test program.
+#[path = "../../shutdown/child.rs"]
+mod child;
+
+/// Not a test of its own: the body of a copy of this test program, armed
+/// as `main` arms Sauron, that the test below stops for real. (In a test
+/// build the banners' hook changes nothing: `restore_gnome_banners_before_exit` returns
+/// at once, so the copy never touches the desktop's settings.)
+#[test]
+fn child_armed_as_main_arms_sauron() {
+    let Some((mode, out)) = child::child_mode() else {
+        return;
+    };
+    let _undo = arm_shutdown();
+    // Added after the banners' hook, in the same group: it runs right after
+    // it, which by then is taken out to run.
+    let armed = sauron::shutdown::registered(GNOME_BANNERS_HOOK);
+    let ran = child::note(&out, "banners");
+    sauron::shutdown::on_exit("after-banners", move || {
+        if armed && !sauron::shutdown::registered(GNOME_BANNERS_HOOK) {
+            ran();
+        }
+    });
+    match mode.as_str() {
+        "armed-signal" => child::ready_then_wait(&out),
+        "armed-panic" => panic!("the window's loop broke"),
+        // Turn off Sauron, or an update's restart, before Log time handed
+        // back its handle (its first look at the session still running, or
+        // its records unreadable): its logout flush is armed all the same.
+        "armed-quit" | "armed-update" => {
+            let (mut app, home) = home_app(&mode);
+            app.logtime.shutdown = None;
+            sauron::shutdown::on_stop_signal("logtime", child::note(&out, "logout"));
+            let _ = app.update(if mode == "armed-quit" {
+                Msg::Quit
+            } else {
+                Msg::UpdateDownloaded(Ok(()))
+            });
+            drop(app);
+            fs::remove_dir_all(home).unwrap();
+        }
+        _ => (),
+    }
+}
+
+#[test]
+fn turning_off_or_restarting_is_never_taken_for_a_logout() {
+    // The window's loop then ends as the display goes (it reads as gone
+    // here): still a quit, so no logout is recorded and the encrypted
+    // folders stay as they are.
+    let test = "app::tests::regressions::child_armed_as_main_arms_sauron";
+    for mode in ["armed-quit", "armed-update"] {
+        assert_eq!(
+            child::stop_child(test, mode, |_| ()),
+            (Some(0), vec!["banners".to_owned()]),
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn gnome_s_banners_are_put_back_however_sauron_stops() {
+    // `main` arms this before the window opens (were it to stop, its
+    // `arm_shutdown` would go unused, which the lint check refuses): a stop
+    // signal (a logout, `pkill`) and the end of the window's loop, even by a
+    // panic, both run it.
+    let test = "app::tests::regressions::child_armed_as_main_arms_sauron";
+    let stop = child::send_when_ready("armed-signal", libc::SIGTERM);
+    assert_eq!(
+        child::stop_child(test, "armed-signal", stop),
+        (Some(0), vec!["banners".to_owned()])
+    );
+    let (code, ran) = child::stop_child(test, "armed-panic", |_| ());
+    assert_ne!(code, Some(0));
+    assert_eq!(ran, ["banners"]);
 }

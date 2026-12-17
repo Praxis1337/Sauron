@@ -1,6 +1,6 @@
 //! Small drawn signs: the music bars, an app's tile and a sender's face,
 //! the bell, the moon, the × and the chevron.
-use super::super::{media::Playing, notify::Notice};
+use super::super::{media::Playing, notify::Notice, picture::Picture};
 use super::{
     canvas::{eraser, paint, round_path, Canvas},
     rgb,
@@ -67,17 +67,42 @@ pub(super) fn tile(c: &mut Canvas, n: &Notice, x: f32, y: f32, size: f32) {
 /// A notification's picture (the sender's face in a chat) as a circle,
 /// with its app's tile small in the corner; without one, the app's tile.
 pub(super) fn face(c: &mut Canvas, n: &Notice, x: f32, y: f32, size: f32) {
-    let Some(picture) = n.picture.as_deref() else {
+    let Some(picture) = n.picture.as_ref() else {
         return tile(c, n, x, y, size);
     };
-    let Some(src) = tiny_skia::PixmapRef::from_bytes(&picture.rgba, picture.side, picture.side)
-    else {
+    // Cut round once, then the same cut-out each frame.
+    let cut = c
+        .fonts
+        .kept
+        .face(n, picture, size, || cut_round(picture, size));
+    let Some(layer) = cut else {
         return tile(c, n, x, y, size);
     };
+    c.img.draw_pixmap(
+        0,
+        0,
+        layer.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::from_translate(x, y),
+        None,
+    );
+    let (bx, by, badge) = badge_at(size);
+    tile(c, n, x + bx, y + by, badge);
+}
+
+/// Where the app's tile sits on a face `size` across: its top left and its
+/// size.
+fn badge_at(size: f32) -> (f32, f32, f32) {
+    let badge = (size * 0.4).round();
+    (size - badge + 2., size - badge + 2., badge)
+}
+
+/// A picture filling a circle `size` across, with room cut out of it for
+/// its app's tile. None when the picture can't be read.
+fn cut_round(picture: &Picture, size: f32) -> Option<Pixmap> {
+    let src = tiny_skia::PixmapRef::from_bytes(&picture.rgba, picture.side, picture.side)?;
     let side = size.ceil() as u32 + 2;
-    let Some(mut layer) = Pixmap::new(side, side) else {
-        return;
-    };
+    let mut layer = Pixmap::new(side, side)?;
     // The picture, filling a circle.
     let scale = size / picture.side as f32;
     let fill = Paint {
@@ -95,8 +120,7 @@ pub(super) fn face(c: &mut Canvas, n: &Notice, x: f32, y: f32, size: f32) {
         layer.fill_path(&p, &fill, FillRule::Winding, Transform::identity(), None);
     }
     // Room cut out of it for the app's tile.
-    let badge = (size * 0.4).round();
-    let (bx, by) = (size - badge + 2., size - badge + 2.);
+    let (bx, by, badge) = badge_at(size);
     let gap = 1.5;
     if let Some(p) = round_path(
         bx - gap,
@@ -113,15 +137,7 @@ pub(super) fn face(c: &mut Canvas, n: &Notice, x: f32, y: f32, size: f32) {
             None,
         );
     }
-    c.img.draw_pixmap(
-        0,
-        0,
-        layer.as_ref(),
-        &tiny_skia::PixmapPaint::default(),
-        Transform::from_translate(x, y),
-        None,
-    );
-    tile(c, n, x + bx, y + by, badge);
+    Some(layer)
 }
 
 /// A bell's outline round `(cx, cy)`, about 20 px tall: the empty

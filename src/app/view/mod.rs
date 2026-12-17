@@ -5,6 +5,7 @@
 
 mod browser_setup;
 mod chrome;
+mod dormant;
 mod eyes;
 mod face_setup;
 mod focus;
@@ -201,8 +202,15 @@ impl App {
             .into()
     }
 
+    /// The window's content: the page, or nothing at all while the window
+    /// is hidden (see [`dormant`]).
     pub(super) fn render(&self) -> El<'_> {
         set_calm(self.calm());
+        dormant::Dormant::new((!self.hidden).then(|| self.page())).into()
+    }
+
+    /// Everything in the window: sidebar, page, popups and the intro.
+    fn page(&self) -> El<'_> {
         let k = self.k();
         let slide = (1. - ease_out(since(self.tab_changed, 0.22))) * 8.;
         let body: El = match self.tab {

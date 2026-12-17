@@ -5,12 +5,17 @@
 #
 #   cargo build --example face_check
 #   dbus-run-session -- tests/manual/keyring_private_session.sh "$(mktemp -d)" "$PWD"
+#
+# Needs gnome-keyring-daemon, gdbus and python3-gi (to save an item the way
+# earlier versions did).
 set -u
 WORK="$1"; REPO="$2"
 case "${DBUS_SESSION_BUS_ADDRESS:-}" in
   "") echo "Run this through dbus-run-session." >&2; exit 2 ;;
 esac
 export HOME="$WORK/home" XDG_RUNTIME_DIR="$WORK/run"
+# Every keyring file lands in this throwaway home, whatever the caller set.
+export XDG_DATA_HOME="$HOME/.local/share" XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
 # No display: nothing in this session may pop up a prompt on the real screen.
 unset DISPLAY WAYLAND_DISPLAY GNOME_KEYRING_CONTROL SSH_AUTH_SOCK
@@ -23,6 +28,38 @@ check() {
   if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2] got [$3]"; failed=1; fi
 }
 check "nothing saved yet" 'Error: "Set up face unlock in Settings first."' "$("${RS[@]}" read "$V" 2>&1)"
+
+# A password an earlier version saved in the login keyring, as it did (one
+# D-Bus connection: a Secret Service session lives only on its own).
+python3 -I - "$V" <<'PY'
+import sys
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+def call(path, iface, method, args, reply):
+    return bus.call_sync("org.freedesktop.secrets", path, iface, method, args,
+                         GLib.VariantType(reply), 0, -1, None)
+_, session = call("/org/freedesktop/secrets", "org.freedesktop.Secret.Service", "OpenSession",
+                  GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))), "(vo)").unpack()
+attributes = {"application": "ScreenGuard", "purpose": "face-unlock", "vault": sys.argv[1]}
+properties = {"org.freedesktop.Secret.Item.Label": GLib.Variant("s", "Sauron directory password"),
+              "org.freedesktop.Secret.Item.Attributes": GLib.Variant("a{ss}", attributes)}
+secret = (session, b"", b"bind\nold-secret", "text/plain")
+call("/org/freedesktop/secrets/aliases/default", "org.freedesktop.Secret.Collection", "CreateItem",
+     GLib.Variant("(a{sv}(oayays)b)", (properties, secret, True)), "(oo)")
+PY
+secrets() { gdbus call --session -d org.freedesktop.secrets "$@"; }
+in_login() { secrets -o /org/freedesktop/secrets/aliases/default -m org.freedesktop.Secret.Collection.SearchItems "{'purpose': 'face-unlock', 'vault': '$V'}" | grep -o objectpath | wc -l; }
+# Sauron's own keyring can't be made (its folder is read-only): the read
+# still gets the password, which stays in the login keyring.
+chmod a-w "$HOME/.local/share/keyrings"
+check "a failed move still reads the old password" $'bind\nold-secret' "$("${RS[@]}" read "$V" 2>/dev/null)"
+chmod u+w "$HOME/.local/share/keyrings"
+check "a failed move leaves it in the login keyring" "1" "$(in_login)"
+# Once it can be made, the password moves and leaves the login keyring.
+check "it moves on the next read" $'bind\nold-secret' "$("${RS[@]}" read "$V")"
+check "the moved password left the login keyring" "0" "$(in_login)"
+check "and reads from Sauron's keyring" $'bind\nold-secret' "$("${RS[@]}" read "$V")"
+"${RS[@]}" forget "$V"
 printf 'bind\nfirst-secret' | "${RS[@]}" store "$V"
 check "store, then read" $'bind\nfirst-secret' "$("${RS[@]}" read "$V")"
 printf 'bind\nsecond-secret' | "${RS[@]}" store "$V"

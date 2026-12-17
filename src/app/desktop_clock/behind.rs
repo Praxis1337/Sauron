@@ -7,8 +7,8 @@
 //! window covers, the wallpaper shows, and the top bar (drawn by GNOME, not a
 //! window) is filled with its colour.
 use std::{
-    sync::{Arc, Mutex, Weak},
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use x11rb::{
     connection::Connection,
@@ -32,7 +32,8 @@ const PROPERTY_MOST: u32 = 64;
 /// wide.
 const BAR_SAMPLE_UP: i32 = 3;
 const BAR_SAMPLE_W: u16 = 240;
-/// How often the wallpaper settings are read again.
+/// How often the wallpaper settings are read again while the glass is in
+/// use.
 const WALLPAPER_RECHECK: Duration = Duration::from_secs(30);
 
 struct Atoms {
@@ -59,16 +60,20 @@ struct Layer {
 
 pub struct Behind {
     atoms: Atoms,
-    wallpaper: Arc<Mutex<Wallpaper>>,
+    wallpaper: Wallpaper,
+    /// The monitor's size, which the wallpaper is fitted to.
+    size: (u32, u32),
     /// The windows the glass shows, each watched for changes (Damage):
-    /// the glass is read again only when one of them changes.
+    /// the glass is read again only when one of them changes under the
+    /// card. Each change says where (its bounding box): a change elsewhere
+    /// in the window, out of the blur's reach, is let be.
     watched: Vec<(Window, damage::Damage)>,
     can_watch: bool,
 }
 
 impl Behind {
-    /// For the monitor at `(x, y)`, `w × h`.
-    pub fn new(c: &RustConnection, monitor: (i32, i32, i32, i32)) -> Option<Self> {
+    /// For a monitor `w × h`, showing `wallpaper` where no window covers.
+    pub fn new(c: &RustConnection, wallpaper: &Wallpaper, (w, h): (i32, i32)) -> Option<Self> {
         let atom = |n: &str| Some(c.intern_atom(false, n.as_bytes()).ok()?.reply().ok()?.atom);
         let atoms = Atoms {
             desktop: atom("_NET_WM_DESKTOP")?,
@@ -79,22 +84,14 @@ impl Behind {
             max_v: atom("_NET_WM_STATE_MAXIMIZED_VERT")?,
             fullscreen: atom("_NET_WM_STATE_FULLSCREEN")?,
         };
-        let wallpaper = Arc::new(Mutex::new(Wallpaper {
-            size: (monitor.2.max(1) as u32, monitor.3.max(1) as u32),
-            ..Default::default()
-        }));
-        let weak = Arc::downgrade(&wallpaper);
-        std::thread::Builder::new()
-            .name("wallpaper".into())
-            .spawn(move || watch_wallpaper(weak))
-            .ok()?;
         let can_watch = damage::query_version(c, 1, 1)
             .ok()
             .and_then(|v| v.reply().ok())
             .is_some();
         Some(Self {
             atoms,
-            wallpaper,
+            wallpaper: wallpaper.clone(),
+            size: (w.max(1) as u32, h.max(1) as u32),
             watched: Vec::new(),
             can_watch,
         })
@@ -118,17 +115,28 @@ impl Behind {
                 continue;
             }
             let Ok(id) = c.generate_id() else { return };
-            let made = damage::create(c, id, w, damage::ReportLevel::NON_EMPTY)
+            let made = damage::create(c, id, w, damage::ReportLevel::BOUNDING_BOX)
                 .ok()
                 .is_some_and(|k| k.check().is_ok());
             if made {
                 self.watched.push((w, id));
             }
         }
-        // What changed so far is seen: tell us about the next change.
+        // What changed so far is seen: tell us about the next change. A
+        // box that only grows can't hide one under the card: a change there
+        // grows it (and is told) unless the box already reached the card,
+        // and that was told before.
         for &(_, d) in &self.watched {
             let _ = damage::subtract(c, d, x11rb::NONE, x11rb::NONE).map(|k| k.check());
         }
+    }
+
+    /// Start reading the wallpaper if none is in for this monitor yet:
+    /// the pointer is on the island, and a card it opens wants the glass a
+    /// moment later. The read takes about a fifth of a second; started on
+    /// the way to a click, it is usually in before the card opens.
+    pub fn ready(&self) {
+        self.wallpaper.ready(self.size, Instant::now());
     }
 
     /// Stop watching: the glass is closed.
@@ -261,19 +269,60 @@ impl Behind {
         Some(false)
     }
 
-    /// The wallpaper under the region (monitor coordinates), if it's read.
-    fn wallpaper_into(&self, out: &mut [u8], (x, y, w, h): (i32, i32, i32, i32)) {
-        let Some(img) = self.wallpaper.lock().ok().and_then(|w| w.fitted.clone()) else {
-            return;
-        };
-        for row in 0..h {
-            for col in 0..w {
-                let (sx, sy) = ((x + col).max(0) as u32, (y + row).max(0) as u32);
-                if let Some(p) = img.get_pixel_checked(sx, sy) {
-                    let at = ((row * w + col) * 4) as usize;
-                    // Stored as the screen stores it: blue, green, red.
-                    out[at..at + 4].copy_from_slice(&[p[2], p[1], p[0], 255]);
+    /// The wallpaper under the region (monitor coordinates), once it's
+    /// read: the first time it's wanted starts its reading.
+    fn wallpaper_into(&self, out: &mut [u8], area: (i32, i32, i32, i32)) {
+        if let Some(fitted) = self.wallpaper.get(self.size, Instant::now()) {
+            lay_wallpaper(&fitted, out, area);
+        }
+    }
+}
+
+/// Lay the wallpaper under the region `(x, y)`, `w × h` (monitor
+/// coordinates), each pixel blended from the two by two small ones around
+/// it. Past the monitor's right and bottom edges nothing is laid.
+fn lay_wallpaper(f: &Fitted, out: &mut [u8], (x, y, w, h): (i32, i32, i32, i32)) {
+    let (mw, mh) = (f.size.0 as i32, f.size.1 as i32);
+    let [r, g, b] = f.colour;
+    let colour = [b, g, r, 255];
+    let along = |m: i32, o: i64, size: u32, start: f32, len: f32, small: u32| {
+        f.picture
+            .as_ref()
+            .and_then(|_| sample_at(i64::from(m), (o, size), (start, len), small))
+    };
+    let (pw, ph) = f.picture.as_ref().map_or((1, 1), |p| p.dimensions());
+    let (ox, oy, sw, sh) = f.placed;
+    let (left, top, kw, kh) = f.kept_at;
+    let cols: Vec<_> = (0..w)
+        .map(|c| (x + c).max(0))
+        .map(|m| (m < mw).then(|| along(m, ox, sw, left, kw, pw)))
+        .collect();
+    let stride = pw as usize * 4;
+    for row in 0..h {
+        let m = (y + row).max(0);
+        if m >= mh {
+            break;
+        }
+        let at_row = (row * w * 4) as usize;
+        let line = &mut out[at_row..at_row + w as usize * 4];
+        let rows = along(m, oy, sh, top, kh, ph).zip(f.picture.as_ref());
+        for (px, col) in line.as_chunks_mut::<4>().0.iter_mut().zip(&cols) {
+            match (col, rows) {
+                (None, _) => {}
+                (Some(Some((x0, x1, tx))), Some(((y0, y1, ty), pic))) => {
+                    let raw = pic.as_raw();
+                    let (r0, r1) = (&raw[y0 * stride..], &raw[y1 * stride..]);
+                    let mix = |line: &[u8], c: usize| {
+                        u32::from(line[x0 * 4 + c]) * (256 - tx) + u32::from(line[x1 * 4 + c]) * tx
+                    };
+                    for (c, o) in [2, 1, 0].into_iter().zip(px.iter_mut()) {
+                        let v = mix(r0, c) * (256 - ty) + mix(r1, c) * ty;
+                        *o = ((v + (1 << 15)) >> 16) as u8;
+                    }
+                    px[3] = 255;
                 }
+                // Outside the picture: the background colour.
+                (Some(_), _) => *px = colour,
             }
         }
     }
@@ -393,6 +442,17 @@ fn bar_colour(c: &RustConnection, root: Window, monitor: (i32, i32), bar: i32) -
     seen.into_iter().max_by_key(|(_, n)| *n).map(|(p, _)| p)
 }
 
+/// How far from a card a change behind it can still move the card's
+/// glass, in full-size pixels. The picture is shrunk to a third (each small
+/// pixel reads a little past its three), blurred (image's Gaussian keeps
+/// `(SIGMA - 0.8) / 0.3 + 1` small pixels each side, 15 at sigma 5), then
+/// stretched back (each pixel mixes two small ones): a change any farther
+/// leaves the card's pixels exactly as they were.
+pub fn reach() -> i32 {
+    let taps = (((SIGMA - 0.8) / 0.3 + 1.) * 2. + 1.).max(3.) as i32 | 1;
+    SHRINK as i32 * (taps / 2 + 3)
+}
+
 /// The picture (blue, green, red, opaque) shrunk, blurred and a little
 /// richer and brighter, as frosted glass shows what's behind it.
 fn frosted(bgra: &[u8], w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
@@ -422,88 +482,339 @@ fn frosted(bgra: &[u8], w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
     Some(out)
 }
 
-/// The desktop's wallpaper, fitted to the monitor as GNOME fits it. Read on
-/// its own thread, and again when the settings change.
+/// How much memory decoding the wallpaper may take: an 8K photo takes about
+/// 100 MiB. A larger one isn't read, and the glass shows the background
+/// colour in its place.
+const WALLPAPER_DECODE_MOST: u64 = 128 << 20;
+
+/// The desktop's wallpaper, fitted to the monitor as GNOME fits it, kept at
+/// a third of the monitor's size: the glass shrinks what's behind it to a
+/// third and blurs it anyway. Read on a thread of its own the first time
+/// the pointer comes onto the island (or the glass shows it), not before:
+/// started there, it's usually in by the time a card opens. Looked at
+/// again at most every
+/// [`WALLPAPER_RECHECK`] while the glass is in use: read again only when
+/// GNOME's settings for it, or the monitor's size, changed. One is kept for
+/// the island's whole run, across rebuilds of its windows.
+#[derive(Clone, Default)]
+pub struct Wallpaper(Arc<Mutex<Kept>>);
+
 #[derive(Default)]
-struct Wallpaper {
+struct Kept {
+    /// What it was read from.
+    from: Option<Source>,
+    fitted: Option<Arc<Fitted>>,
+    /// When the settings were last looked at, and whether a look is under
+    /// way.
+    looked: Option<Instant>,
+    looking: bool,
+    /// Counts the pictures read, so the island can tell a new one came.
+    version: u64,
+}
+
+/// What the wallpaper is read from: GNOME's picture, how it's fitted, the
+/// colour around it, and the monitor's size.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Source {
+    uri: String,
+    options: String,
+    colour: String,
     size: (u32, u32),
-    /// What it was read from: the picture, how it's fitted, the colour.
-    from: Option<(String, String, String)>,
-    fitted: Option<Arc<image::RgbaImage>>,
 }
 
-fn watch_wallpaper(shared: Weak<Mutex<Wallpaper>>) {
-    loop {
-        let Some(wall) = shared.upgrade() else { return };
-        let get = |key: &str| {
-            super::gsettings(&["get", "org.gnome.desktop.background", key])
-                .ok()
-                .map(|o| o.trim().trim_matches('\'').to_owned())
-                .unwrap_or_default()
-        };
-        let dark = super::gsettings(&["get", "org.gnome.desktop.interface", "color-scheme"])
-            .ok()
-            .is_some_and(|o| o.contains("dark"));
-        let mut uri = get(if dark {
-            "picture-uri-dark"
-        } else {
-            "picture-uri"
+impl Wallpaper {
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Counts the pictures read so far: when it moves on, the glass is read
+    /// again to show the new one.
+    pub fn version(&self) -> u64 {
+        self.kept().version
+    }
+
+    /// The wallpaper for a monitor `size` across, as last read: None until
+    /// one is in for that size. Asks for a look at the settings when the
+    /// last one is older than [`WALLPAPER_RECHECK`], or was for another
+    /// size.
+    fn get(&self, size: (u32, u32), now: Instant) -> Option<Arc<Fitted>> {
+        self.get_with(size, now, settings)
+    }
+
+    /// Start reading it for a monitor `size` across when none is in (or
+    /// being read) for that size; one already in isn't looked at again.
+    pub fn ready(&self, size: (u32, u32), now: Instant) {
+        self.ready_with(size, now, settings);
+    }
+
+    /// [`Wallpaper::ready`], reading the settings with `read`.
+    fn ready_with(&self, size: (u32, u32), now: Instant, read: fn((u32, u32)) -> Source) {
+        let sized = self.kept().from.as_ref().is_some_and(|f| f.size == size);
+        if !sized {
+            let _ = self.get_with(size, now, read);
+        }
+    }
+
+    /// [`Wallpaper::get`], reading the settings with `read`.
+    fn get_with(
+        &self,
+        size: (u32, u32),
+        now: Instant,
+        read: fn((u32, u32)) -> Source,
+    ) -> Option<Arc<Fitted>> {
+        let mut k = self.kept();
+        let sized = k.from.as_ref().is_some_and(|f| f.size == size);
+        let due = k
+            .looked
+            .is_none_or(|at| now.saturating_duration_since(at) >= WALLPAPER_RECHECK);
+        if (due || !sized) && !k.looking {
+            k.looking = true;
+            k.looked = Some(now);
+            let wall = self.clone();
+            let started = std::thread::Builder::new()
+                .name("wallpaper".into())
+                .spawn(move || wall.look(size, read))
+                .is_ok();
+            k.looking = started;
+        }
+        k.fitted.clone().filter(|_| sized)
+    }
+
+    /// Read the settings, and the wallpaper again if they changed.
+    fn look(&self, size: (u32, u32), read: fn((u32, u32)) -> Source) {
+        // Settings that crash their reading count as none (black), until
+        // the next look half a minute on.
+        let from = std::panic::catch_unwind(|| read(size)).unwrap_or_else(|_| Source {
+            size,
+            ..Source::default()
         });
-        if uri.is_empty() {
-            uri = get("picture-uri");
+        let stale = self.kept().from.as_ref() != Some(&from);
+        // A picture that crashes its reading shows the colour alone, kept
+        // as if read: tried again only once the settings change, not at
+        // each read of the glass (each would start a thread to crash).
+        let fitted = stale.then(|| {
+            std::panic::catch_unwind(|| {
+                fit_wallpaper(&from.uri, &from.options, &from.colour, from.size)
+            })
+            .unwrap_or_else(|_| Fitted::plain(&from.colour, from.size))
+        });
+        let mut k = self.kept();
+        k.looking = false;
+        if let Some(fitted) = fitted {
+            k.from = Some(from);
+            k.fitted = Some(Arc::new(fitted));
+            k.version = k.version.wrapping_add(1);
         }
-        let from = (uri, get("picture-options"), get("primary-color"));
-        let size = wall.lock().map(|w| w.size).unwrap_or((1, 1));
-        let stale = wall.lock().is_ok_and(|w| w.from.as_ref() != Some(&from));
-        if stale {
-            let fitted = fit_wallpaper(&from.0, &from.1, &from.2, size);
-            if let Ok(mut w) = wall.lock() {
-                w.from = Some(from);
-                w.fitted = Some(Arc::new(fitted));
-            }
-        }
-        drop(wall);
-        std::thread::sleep(WALLPAPER_RECHECK);
     }
 }
 
-/// `uri` read and fitted to `size` as GNOME's `options` say, over the
-/// background colour.
-fn fit_wallpaper(uri: &str, options: &str, colour: &str, (w, h): (u32, u32)) -> image::RgbaImage {
-    use image::imageops::{self, FilterType};
-    let base = parse_colour(colour).unwrap_or([0, 0, 0]);
-    let mut out = image::RgbaImage::from_pixel(w, h, image::Rgba([base[0], base[1], base[2], 255]));
-    if options == "none" {
-        return out;
-    }
-    let Some(img) = super::media::file_path(uri).and_then(|p| {
-        image::ImageReader::open(p)
-            .ok()?
-            .with_guessed_format()
-            .ok()?
-            .decode()
+/// GNOME's wallpaper settings, for a monitor `size` across.
+fn settings(size: (u32, u32)) -> Source {
+    let get = |key: &str| {
+        super::gsettings(&["get", "org.gnome.desktop.background", key])
             .ok()
-    }) else {
-        return out;
+            .map(|o| o.trim().trim_matches('\'').to_owned())
+            .unwrap_or_default()
     };
-    let img = img.to_rgba8();
-    let (iw, ih) = (img.width().max(1) as f32, img.height().max(1) as f32);
-    let scale = match options {
-        "stretched" => {
-            return imageops::resize(&img, w, h, FilterType::Triangle);
+    let dark = super::gsettings(&["get", "org.gnome.desktop.interface", "color-scheme"])
+        .ok()
+        .is_some_and(|o| o.contains("dark"));
+    let mut uri = get(if dark {
+        "picture-uri-dark"
+    } else {
+        "picture-uri"
+    });
+    if uri.is_empty() {
+        uri = get("picture-uri");
+    }
+    Source {
+        uri,
+        options: get("picture-options"),
+        colour: get("primary-color"),
+        size,
+    }
+}
+
+/// The wallpaper fitted to a monitor as GNOME fits it, kept small: the
+/// part of the picture that shows (and a little around it, for the filter)
+/// at a third of its size on the monitor, and where it lies. Each glass
+/// read samples it at the full-size pixels' own places, so the glass looks
+/// as it did when the whole monitor's picture was kept.
+pub struct Fitted {
+    /// The monitor's size.
+    size: (u32, u32),
+    /// The background colour, where the picture doesn't cover.
+    colour: [u8; 3],
+    /// None when only the colour shows.
+    picture: Option<image::RgbaImage>,
+    /// Where the whole picture lies on the monitor, in full-size pixels:
+    /// left, top, width, height.
+    placed: (i64, i64, u32, u32),
+    /// Where the part kept lies, in full-size pixels (fractions of one).
+    kept_at: (f32, f32, f32, f32),
+}
+
+impl Fitted {
+    /// The background colour alone, with no picture.
+    fn plain(colour: &str, size: (u32, u32)) -> Self {
+        Self {
+            size,
+            colour: parse_colour(colour).unwrap_or([0, 0, 0]),
+            picture: None,
+            placed: (0, 0, 0, 0),
+            kept_at: (0., 0., 1., 1.),
         }
-        "scaled" => (w as f32 / iw).min(h as f32 / ih),
-        "centered" | "wallpaper" => 1.,
-        _ => (w as f32 / iw).max(h as f32 / ih),
+    }
+}
+
+/// How many small pixels the filter reads on each side (Lanczos3's 3):
+/// the part kept reaches that far past what shows, so its edges are made
+/// small as they always were.
+const FILTER_REACH: f64 = 3.;
+
+/// `uri` read and fitted to a monitor `size` across as GNOME's `options`
+/// say, over the background colour; only the part that shows is kept, at
+/// a third of its size.
+fn fit_wallpaper(uri: &str, options: &str, colour: &str, size: (u32, u32)) -> Fitted {
+    let (w, h) = size;
+    let plain = Fitted::plain(colour, size);
+    if options == "none" {
+        return plain;
+    }
+    let Some(img) = super::media::file_path(uri).and_then(|p| decode_wallpaper(&p)) else {
+        return plain;
     };
-    let (sw, sh) = ((iw * scale).round() as u32, (ih * scale).round() as u32);
-    let scaled = imageops::resize(&img, sw.max(1), sh.max(1), FilterType::Triangle);
+    let (iw, ih) = (img.width().max(1), img.height().max(1));
+    // Sized and placed as GNOME places it (and as the glass always had it).
+    let (pw, ph) = (iw as f32, ih as f32);
+    let scale = match options {
+        "stretched" => None,
+        "scaled" => Some((w as f32 / pw).min(h as f32 / ph)),
+        "centered" | "wallpaper" => Some(1.),
+        _ => Some((w as f32 / pw).max(h as f32 / ph)),
+    };
+    let (sw, sh) = scale.map_or((w, h), |s| {
+        ((pw * s).round() as u32, (ph * s).round() as u32)
+    });
+    let (sw, sh) = (sw.max(1), sh.max(1));
     let (ox, oy) = (
         (i64::from(w) - i64::from(sw)) / 2,
         (i64::from(h) - i64::from(sh)) / 2,
     );
-    imageops::overlay(&mut out, &scaled, ox, oy);
-    out
+    let (x0, x1, left, kw) = shown_span(ox, sw, iw, w);
+    let (y0, y1, top, kh) = shown_span(oy, sh, ih, h);
+    let small = (
+        (f64::from(kw) / f64::from(SHRINK)).round().max(1.) as u32,
+        (f64::from(kh) / f64::from(SHRINK)).round().max(1.) as u32,
+    );
+    Fitted {
+        picture: Some(shrink_to(
+            img,
+            (x0, y0, x1 - x0, y1 - y0),
+            small,
+            plain.colour,
+        )),
+        placed: (ox, oy, sw, sh),
+        kept_at: (left, top, kw, kh),
+        ..plain
+    }
+}
+
+/// Along one side: the picture `size` full-size pixels long placed at `o`
+/// on a monitor `monitor` long, from `src` pixels of the file. The file's
+/// pixels kept (from, to), and where they lie on the monitor (start,
+/// length): those that show, and the filter's reach around them.
+fn shown_span(o: i64, size: u32, src: u32, monitor: u32) -> (u32, u32, f32, f32) {
+    let per = f64::from(size) / f64::from(src);
+    let shows = (
+        o.max(0) as f64,
+        (o + i64::from(size)).min(i64::from(monitor)) as f64,
+    );
+    let margin = (FILTER_REACH * f64::from(SHRINK) / per).ceil();
+    let (mut from, mut to) = (
+        ((shows.0 - o as f64) / per - margin).floor().max(0.) as u32,
+        ((shows.1 - o as f64) / per + margin)
+            .ceil()
+            .min(f64::from(src)) as u32,
+    );
+    if from >= to {
+        (from, to) = (0, src);
+    }
+    let start = o as f64 + f64::from(from) * per;
+    (from, to, start as f32, (f64::from(to - from) * per) as f32)
+}
+
+/// The picture at `path`, decoded within [`WALLPAPER_DECODE_MOST`].
+fn decode_wallpaper(path: &std::path::Path) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(WALLPAPER_DECODE_MOST);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
+/// The part `(x, y, w, h)` of `img` resized to `size`, taking the picture:
+/// a photo is resized as it was decoded (red, green, blue), so no
+/// full-size copy with alpha is made, and the full-size picture is let go
+/// as soon as it's resized. Lanczos keeps it closest to how the glass
+/// looked when the full-size picture was kept. A picture with see-through
+/// parts is laid over the background colour `under` first, as GNOME shows
+/// it (else they'd be black).
+fn shrink_to(
+    img: image::DynamicImage,
+    (x, y, w, h): (u32, u32, u32, u32),
+    (sw, sh): (u32, u32),
+    under: [u8; 3],
+) -> image::RgbaImage {
+    use image::imageops::{crop_imm, resize, FilterType::Lanczos3};
+    match img {
+        image::DynamicImage::ImageRgb8(rgb) => {
+            let part = crop_imm(&rgb, x, y, w, h);
+            image::DynamicImage::ImageRgb8(resize(&*part, sw, sh, Lanczos3)).into_rgba8()
+        }
+        other => {
+            let see_through = other.color().has_alpha();
+            let mut rgba = other.into_rgba8();
+            if see_through {
+                over_colour(&mut rgba, under);
+            }
+            resize(&*crop_imm(&rgba, x, y, w, h), sw, sh, Lanczos3)
+        }
+    }
+}
+
+/// Lay `img` over the colour `under`, in place: every pixel comes out
+/// opaque.
+fn over_colour(img: &mut image::RgbaImage, under: [u8; 3]) {
+    for p in img.pixels_mut() {
+        let a = u32::from(p.0[3]);
+        for (c, u) in p.0.iter_mut().zip(under) {
+            *c = ((u32::from(*c) * a + u32::from(u) * (255 - a) + 127) / 255) as u8;
+        }
+        p.0[3] = 255;
+    }
+}
+
+/// Where one full-size pixel, `m` along a side, falls on the kept part:
+/// the two small pixels around it and how far it is toward the second (of
+/// 256). None where the picture doesn't cover (the colour shows).
+fn sample_at(
+    m: i64,
+    (o, size): (i64, u32),
+    (start, len): (f32, f32),
+    small: u32,
+) -> Option<(usize, usize, u32)> {
+    if m < o || m >= o + i64::from(size) {
+        return None;
+    }
+    let last = small.saturating_sub(1);
+    let f = ((m as f32 + 0.5 - start) * small as f32 / len - 0.5).clamp(0., last as f32);
+    let a = f.floor() as u32;
+    let toward = ((f - a as f32) * 256.).round() as u32;
+    Some((a as usize, (a + 1).min(last) as usize, toward))
 }
 
 /// `#rrggbb` to its three parts.
@@ -551,11 +862,236 @@ mod tests {
     }
 
     #[test]
+    fn a_change_beyond_the_reach_leaves_the_glass_as_it_was() {
+        assert_eq!(reach(), 54);
+        // Two pictures alike up to column 200, different from there on.
+        let (w, h, from) = (270u32, 90u32, 200);
+        let noise = |i: u32, seed: u32| (i.wrapping_mul(2_654_435_761) ^ seed) as u8;
+        let picture = |seed| -> Vec<u8> {
+            (0..w * h)
+                .flat_map(|i| {
+                    let v = if i % w >= from { noise(i, seed) } else { 90 };
+                    [v, v / 2, 255 - v, 255]
+                })
+                .collect()
+        };
+        let (a, b) = (
+            frosted(&picture(0), w, h).unwrap(),
+            frosted(&picture(0x5a5a_5a5a), w, h).unwrap(),
+        );
+        // Stretched back, a pixel short of the reach reads small columns
+        // up to this one: they're the same in both.
+        let safe = (from as i32 - reach()) / SHRINK as i32 + 1;
+        let column = |p: &tiny_skia::Pixmap, x: i32| -> Vec<_> {
+            (0..p.height()).map(|y| p.pixel(x as u32, y)).collect()
+        };
+        for x in 0..=safe {
+            assert!(column(&a, x) == column(&b, x), "column {x}");
+        }
+        // And the change does reach past the columns it was in.
+        assert!((safe + 1..from as i32 / 3).any(|x| column(&a, x) != column(&b, x)));
+    }
+
+    /// The whole monitor as the wallpaper shows it: red, green, blue.
+    fn shown(f: &Fitted) -> impl Fn(u32, u32) -> [u8; 3] {
+        let (w, h) = f.size;
+        let mut out = vec![0; (w * h * 4) as usize];
+        lay_wallpaper(f, &mut out, (0, 0, w as i32, h as i32));
+        move |x, y| {
+            let at = ((y * w + x) * 4) as usize;
+            [out[at + 2], out[at + 1], out[at]]
+        }
+    }
+
+    #[test]
     fn wallpaper_fits_as_gnome_does() {
         assert_eq!(parse_colour("#023c88"), Some([2, 60, 136]));
         assert_eq!(parse_colour("023c88"), None);
         // No picture: the background colour.
-        let plain = fit_wallpaper("", "zoom", "#102030", (4, 3));
-        assert_eq!(plain.get_pixel(2, 1).0, [16, 32, 48, 255]);
+        let plain = fit_wallpaper("", "zoom", "#102030", (12, 8));
+        assert!(plain.picture.is_none());
+        assert_eq!(shown(&plain)(7, 5), [16, 32, 48]);
+        // A picture three times as wide as tall, red then blue, on a square
+        // monitor, over green.
+        let dir = std::env::temp_dir().join(format!("sauron-wallpaper-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("wall.png");
+        image::RgbImage::from_fn(60, 20, |x, _| {
+            if x < 30 {
+                image::Rgb([255, 0, 0])
+            } else {
+                image::Rgb([0, 0, 255])
+            }
+        })
+        .save(&file)
+        .unwrap();
+        let uri = format!("file://{}", file.display());
+        let (red, blue, green) = ([255, 0, 0], [0, 0, 255], [0, 255, 0]);
+        let fit = |options| fit_wallpaper(&uri, options, "#00ff00", (30, 30));
+        // Zoomed, it fills the monitor: its middle third shows. Only that
+        // (and the filter's reach) is kept, at a third of its size.
+        let zoom = fit("zoom");
+        let at = shown(&zoom);
+        assert_eq!((at(2, 15), at(27, 15), at(5, 0)), (red, blue, red));
+        assert_eq!(zoom.picture.as_ref().unwrap().dimensions(), (16, 10));
+        // Scaled, it fits whole: the colour above and below it.
+        let at = shown(&fit("scaled"));
+        assert_eq!(
+            (at(0, 0), at(2, 15), at(27, 15), at(0, 25)),
+            (green, red, blue, green)
+        );
+        // Stretched, it fills it all; with none, only the colour shows.
+        let at = shown(&fit("stretched"));
+        assert_eq!((at(2, 2), at(27, 27)), (red, blue));
+        assert_eq!(shown(&fit("none"))(2, 2), green);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_see_through_wallpaper_shows_the_colour_through_it() {
+        // Left half clear, right half half see-through red, over blue.
+        let dir = std::env::temp_dir().join(format!("sauron-clear-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("clear.png");
+        image::RgbaImage::from_fn(60, 60, |x, _| {
+            image::Rgba(if x < 30 { [0; 4] } else { [255, 0, 0, 128] })
+        })
+        .save(&file)
+        .unwrap();
+        let uri = format!("file://{}", file.display());
+        let fitted = fit_wallpaper(&uri, "zoom", "#0000ff", (60, 60));
+        std::fs::remove_dir_all(dir).unwrap();
+        let at = shown(&fitted);
+        assert_eq!(at(5, 30), [0, 0, 255], "the colour, not black");
+        assert_eq!(at(55, 30), [128, 0, 127], "half red, half blue");
+    }
+
+    #[test]
+    fn the_small_wallpaper_is_read_at_each_full_size_pixel() {
+        // Two small pixels standing for six full-size columns, three rows.
+        let fitted = |placed, kept_at| Fitted {
+            size: (6, 3),
+            colour: [0, 0, 99],
+            picture: Some(image::RgbaImage::from_fn(2, 1, |x, _| {
+                image::Rgba([if x == 0 { 10 } else { 250 }, 0, 0, 255])
+            })),
+            placed,
+            kept_at,
+        };
+        let f = fitted((0, 0, 6, 3), (0., 0., 6., 3.));
+        let at = shown(&f);
+        let reds: Vec<u8> = (0..6).map(|x| at(x, 1)[0]).collect();
+        // Each small pixel's middle is its own; between, they blend.
+        assert_eq!((reds[0], reds[1], reds[4], reds[5]), (10, 10, 250, 250));
+        assert!(
+            reds[1] < reds[2] && reds[2] < reds[3] && reds[3] < reds[4],
+            "{reds:?}"
+        );
+        // Where the picture doesn't cover, the colour; past the monitor's
+        // edge, nothing is laid.
+        let half = fitted((0, 0, 3, 3), (0., 0., 3., 3.));
+        assert_eq!(shown(&half)(4, 1), [0, 0, 99]);
+        let mut out = vec![7; 3 * 4];
+        lay_wallpaper(&f, &mut out, (5, 0, 3, 1));
+        assert_eq!(&out[..4], &[0, 0, 250, 255]);
+        assert_eq!(&out[4..], &[7; 8]);
+    }
+
+    #[test]
+    fn only_what_shows_of_the_picture_is_kept() {
+        // A picture placed from -30 to 60 on a monitor 30 long, from 60 of
+        // the file's pixels (1.5 a pixel): the file's 20 to 40 show, and
+        // 6 more each side for the filter, at their place.
+        assert_eq!(shown_span(-30, 90, 60, 30), (14, 46, -9., 48.));
+        // All of it shows: all of it is kept.
+        assert_eq!(shown_span(10, 10, 20, 30), (0, 20, 10., 10.));
+    }
+
+    /// Settings with no picture: the colour alone, read at once.
+    fn plain(size: (u32, u32)) -> Source {
+        Source {
+            options: "zoom".into(),
+            colour: "#102030".into(),
+            size,
+            ..Default::default()
+        }
+    }
+
+    /// Wait (a few seconds at most) for the wallpaper's look to end.
+    fn settled(wall: &Wallpaper) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while wall.kept().looking {
+            assert!(Instant::now() < until, "the look never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_wallpaper_is_read_when_first_wanted_and_kept() {
+        let wall = Wallpaper::default();
+        assert_eq!(wall.version(), 0, "nothing read before it's wanted");
+        let t = Instant::now();
+        // The first time it's wanted: read on its own thread.
+        assert!(wall.get_with((30, 30), t, plain).is_none());
+        settled(&wall);
+        assert_eq!(wall.version(), 1);
+        let fitted = wall.get_with((30, 30), t, plain).unwrap();
+        assert_eq!(fitted.size, (30, 30));
+        // Wanted again soon: not looked at again.
+        assert!(!wall.kept().looking);
+        // A copy (the island's windows rebuilt) shares it.
+        assert!(wall.clone().get_with((30, 30), t, plain).is_some());
+        // Another monitor size: none until it's read for that size.
+        assert!(wall.get_with((60, 30), t, plain).is_none());
+        settled(&wall);
+        assert_eq!(wall.version(), 2);
+        assert_eq!(wall.get_with((60, 30), t, plain).unwrap().size, (60, 30));
+        // Half a minute on, the settings are looked at again: unchanged,
+        // it isn't read again.
+        let later = t + WALLPAPER_RECHECK;
+        assert!(wall.get_with((60, 30), later, plain).is_some());
+        settled(&wall);
+        assert_eq!(wall.version(), 2);
+        assert_eq!(wall.kept().looked, Some(later));
+    }
+
+    #[test]
+    fn the_pointer_on_the_island_starts_the_read_once() {
+        let wall = Wallpaper::default();
+        let t = Instant::now();
+        // Nothing in: the read starts, ahead of the glass wanting it.
+        wall.ready_with((30, 30), t, plain);
+        assert_eq!(wall.kept().looked, Some(t));
+        settled(&wall);
+        assert_eq!(wall.version(), 1);
+        // In for this size: not looked at again, even once a look is due
+        // (only the glass in use looks again).
+        let later = t + WALLPAPER_RECHECK;
+        wall.ready_with((30, 30), later, plain);
+        assert_eq!(wall.kept().looked, Some(t));
+        // Another monitor size: read for it.
+        wall.ready_with((60, 30), later, plain);
+        settled(&wall);
+        assert_eq!(wall.version(), 2);
+        assert!(wall.get_with((60, 30), later, plain).is_some());
+    }
+
+    /// Settings whose reading crashes.
+    fn crashes(_: (u32, u32)) -> Source {
+        panic!("the settings can't be read")
+    }
+
+    #[test]
+    fn a_crashed_read_is_kept_and_not_tried_at_each_glass() {
+        let wall = Wallpaper::default();
+        let t = Instant::now();
+        assert!(wall.get_with((30, 30), t, crashes).is_none());
+        settled(&wall);
+        // Kept as read (no picture), so the next reads of the glass don't
+        // start one thread after another to crash again.
+        let fitted = wall.get_with((30, 30), t, crashes).unwrap();
+        assert!(fitted.picture.is_none());
+        assert!(!wall.kept().looking);
+        assert_eq!(wall.version(), 1);
     }
 }

@@ -13,6 +13,7 @@ impl App {
         Subscription::batch([
             self.clock_subscription(),
             iced::system::theme_changes().map(Msg::SystemThemeChanged),
+            super::system::desktop_look_watch(),
             // The keyring was locked when the old face profile was to move.
             if self.profile_deferred {
                 iced::time::every(Duration::from_secs(60)).map(|_| Msg::ProfileRetry)
@@ -471,46 +472,27 @@ fn network_watch(
                             let peers = watch.poll(&config);
                             let closed = std::mem::take(&mut watch.closed);
                             let ignored = std::mem::take(&mut watch.ignored);
-                            let ignored_closed = std::mem::take(&mut watch.ignored_closed);
                             let vnc_events = std::mem::take(&mut watch.vnc_events);
+                            // Ignored connections closing need no word to
+                            // the app: only their opening is counted.
                             (previous != watch.unavailable
                                 || !peers.is_empty()
                                 || !closed.is_empty()
                                 || !ignored.is_empty()
-                                || !ignored_closed.is_empty()
                                 || !vnc_events.is_empty())
-                            .then_some((
+                            .then_some(Msg::Network {
                                 previous,
                                 peers,
                                 closed,
                                 ignored,
-                                ignored_closed,
                                 vnc_events,
-                            ))
+                            })
                         })
                         .await
                         .ok()
                         .flatten();
-                        if let Some((
-                            previous,
-                            peers,
-                            closed,
-                            ignored,
-                            ignored_closed,
-                            vnc_events,
-                        )) = found
-                        {
-                            return Some((
-                                Msg::Network {
-                                    previous,
-                                    peers,
-                                    closed,
-                                    ignored,
-                                    ignored_closed,
-                                    vnc_events,
-                                },
-                                (),
-                            ));
+                        if let Some(news) = found {
+                            return Some((news, ()));
                         }
                         tokio::time::sleep(SCAN_EVERY).await;
                     }
@@ -631,6 +613,10 @@ pub(super) fn running_browsers(
         .collect()
 }
 
+/// The thread that looks, every two seconds, whether protected browsers
+/// still run. Each look only reads `/proc`, so the profiles share it.
+static BROWSER_LOOKS: super::helpers::Worker = super::helpers::Worker::new();
+
 /// Keep each profile's last observation while other profiles lock or unlock.
 pub(super) fn browser_watch(profile: PathBuf) -> Subscription<Msg> {
     Subscription::run_with(("open browser", profile), |(_, profile)| {
@@ -640,11 +626,12 @@ pub(super) fn browser_watch(profile: PathBuf) -> Subscription<Msg> {
             async move {
                 loop {
                     let checked = profile.clone();
-                    if let Ok(running) = off_runtime("browser watch", move || {
-                        !sauron::browsers::users_of(std::path::Path::new("/proc"), &checked)
-                            .is_empty()
-                    })
-                    .await
+                    if let Ok(running) = BROWSER_LOOKS
+                        .run(move || {
+                            !sauron::browsers::users_of(std::path::Path::new("/proc"), &checked)
+                                .is_empty()
+                        })
+                        .await
                     {
                         if was_running && !running {
                             return Some((Msg::BrowserClosed(profile), false));

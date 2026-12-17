@@ -473,34 +473,31 @@ impl App {
         self.with_form_error(k, body)
     }
 
-    /// Disconnecting Attendo: keep or erase the hours.
+    /// Disconnecting Attendo: keep or erase the hours. While a sync runs,
+    /// the choice waits for it: a Disconnect can't start until it's done.
     fn attendo_disconnect_form(&self, k: Colors) -> El<'_> {
+        let syncing = self.attendo.view.busy();
+        let choose = |erase| (!syncing).then_some(Msg::AttendoDisconnect(erase));
         let mut body = Column::new().spacing(12);
         body = body
             .push(sheet_title(k, "Disconnect Attendo?"))
             .push(para(k, "Sauron signs out of 42 on this computer. The hours it imported from Attendo can stay, so Log time keeps your past days when you connect again."))
-            .push(para(k, "Erase them if another 42 account will use Attendo on this computer."))
-            .push(
-                row![
-                    fill_w(),
-                    btn(k, Btn::Plain, None, "Cancel", Some(Msg::Close)),
-                    btn(
-                        k,
-                        Btn::Destructive,
-                        None,
-                        "Erase hours",
-                        Some(Msg::AttendoDisconnect(true))
-                    ),
-                    btn(
-                        k,
-                        Btn::Push,
-                        None,
-                        "Keep hours",
-                        Some(Msg::AttendoDisconnect(false))
-                    ),
-                ]
-                .spacing(8),
-            );
+            .push(para(k, "Erase them if another 42 account will use Attendo on this computer."));
+        if syncing {
+            body = body.push(para(
+                k,
+                "Syncing with Attendo… You can choose once it's done.",
+            ));
+        }
+        body = body.push(
+            row![
+                fill_w(),
+                btn(k, Btn::Plain, None, "Cancel", Some(Msg::Close)),
+                btn(k, Btn::Destructive, None, "Erase hours", choose(true)),
+                btn(k, Btn::Push, None, "Keep hours", choose(false)),
+            ]
+            .spacing(8),
+        );
         self.with_form_error(k, body)
     }
 
@@ -557,15 +554,26 @@ impl App {
         .into()
     }
 
-    /// "Was this you?" after a near face match.
+    /// "Was this you?" after a face check that nearly passed, with the
+    /// picture the camera took.
     fn learn_look_form(&self, k: Colors) -> El<'_> {
-        let body = Column::new().spacing(12);
+        let mut body = Column::new().spacing(12).push(icon_title(
+            k,
+            Icon::FaceId,
+            22,
+            k.accent,
+            "Was this you?",
+        ));
+        if let Some(picture) = self.look_picture.clone() {
+            body = body.push(
+                container(iced::widget::image(picture).width(120).height(120))
+                    .width(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Center),
+            );
+        }
         body
-            .push(
-                icon_title(k, Icon::FaceId, 22, k.accent, "Was this you?"),
-            )
-            .push(para(k, "Face unlock almost recognised someone just now. Was it you? Learning this look helps face unlock recognise you."))
-            .push(para(k, "If it wasn't you, or you aren't sure, choose No: nothing is learned and what the camera saw is forgotten."))
+            .push(para(k, "Face unlock couldn't confirm it was you just now, though several pictures looked like your face. This is the one the infrared camera took. Was it you? Learning this look helps face unlock recognise you."))
+            .push(para(k, "If it wasn't you, or you aren't sure, choose No: nothing is learned and what the camera saw is forgotten. The picture is never saved."))
             .push(self.buttons(
                 k,
                 ("No", Msg::LearnLook(false)),

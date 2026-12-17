@@ -467,6 +467,9 @@ impl App {
                     moved_at: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
                     closing_rows: Vec::new(),
                 });
+                // The field is in the window from now on, even while the
+                // panel waits for the page's picture (see palette_panel), so
+                // this finds it rather than only unfocusing what had focus.
                 return iced::widget::operation::focus(PALETTE_FIELD);
             }
             Msg::PaletteQuery(q) => {

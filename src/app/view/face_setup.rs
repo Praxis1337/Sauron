@@ -166,7 +166,22 @@ impl App {
                 if !self.busy && !self.error.is_empty() {
                     body = body.push(label(&self.error, 12, k.danger));
                 }
-                body = body.push(actions(next("Try again", !self.error.is_empty())));
+                // Cancel stays available while downloading: it stops the
+                // download (what arrived is kept for next time).
+                let stop = btn(
+                    k,
+                    Btn::Push,
+                    None,
+                    "Cancel",
+                    Some(if self.busy {
+                        Msg::CancelFaceDownload
+                    } else {
+                        Msg::Close
+                    }),
+                );
+                body = body.push(
+                    row![fill_w(), stop, next("Try again", !self.error.is_empty())].spacing(8),
+                );
             }
             Setup::Enroll => {
                 let matched = matches!(self.halo, Some((halo::Kind::Matched, ..)));

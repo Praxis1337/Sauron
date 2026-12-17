@@ -2,7 +2,7 @@
 //! frosted glass, its content laid in.
 use super::super::{
     island::{
-        Alert, Island, Mode, Shape, ALERT_H, FOCUS, GROWN_H, GROWN_W, MEDIA, NOTICE, PEEK_H,
+        Alert, Grow, Island, Mode, Shape, ALERT_H, FOCUS, GROWN_H, GROWN_W, MEDIA, NOTICE, PEEK_H,
         PEEK_MOST,
     },
     media::{Player, Playing},
@@ -14,7 +14,7 @@ use super::{
     calendar::{cal_left, cal_rows, day_left, day_size, Calendar, Here},
     canvas::{rounded_mask, Canvas, Fonts},
     card_left,
-    compose::{frost, lay, lay_slide, lay_soft, sheen},
+    compose::{frost, lay, lay_slide, lay_soft, layered, sheen, Drawn},
     focus_card::{focus_rows, FocusHit},
     glass, island_palette,
     list::{Laid, List, LIST_SHIFT},
@@ -72,6 +72,7 @@ pub fn grown(
     cal: Calendar,
     backdrop: Option<&Pixmap>,
     capsule: Shape,
+    grow: Grow,
     now: Instant,
 ) -> (Pixmap, GrownRect, (f32, f32, f32, f32)) {
     let (ew, eh) = (GROWN_W, GROWN_H);
@@ -88,14 +89,15 @@ pub fn grown(
     let card = |page: Mode, w: f32, h: f32| Shape {
         x: capsule.x,
         w,
-        h: h - page_shift(page, playing, focusing),
+        h: now_card_h(page, h, grow.up, playing, focusing),
         r: 24.,
     };
-    let target = match island.mode {
+    let target_of = |mode: Mode| match mode {
         Mode::Compact => capsule,
         Mode::Media => card(Mode::Media, MEDIA.0, MEDIA.1),
+        // Under the capsule's middle.
         Mode::Alert(_) => Shape {
-            x: 0.,
+            x: capsule.x,
             w: l.alert_w,
             h: ALERT_H,
             r: ALERT_H / 2.,
@@ -125,6 +127,7 @@ pub fn grown(
             r: 26.,
         },
     };
+    let target = target_of(island.mode);
     let s = island.shape(target, now, motion);
     let place = |s: Shape| {
         let (w, h) = (s.w.clamp(8., ew as f32 - 2.), s.h.clamp(8., eh as f32));
@@ -134,12 +137,18 @@ pub fn grown(
             h,
         )
     };
+    // A shape's top: on the capsule's top, as it grows down from it; or,
+    // grown up, where its bottom is on the capsule's bottom.
+    let top = |h: f32| grow.top(h);
     let (x, sw, sh) = place(s);
     let settled = {
         let (x, w, h) = place(target);
-        (x, 0., w, h)
+        (x, top(h), w, h)
     };
-    let y = 0.;
+    let y = top(sh);
+    // Where `mode`'s content starts: the top its shape has once there, so
+    // it stays still as the shape springs round it.
+    let content_top = |mode: Mode| top(place(target_of(mode)).2);
     let r = s.r.min(sh / 2.);
     let mask = rounded_mask(ew, eh, x, y, sw, sh, r);
 
@@ -195,39 +204,73 @@ pub fn grown(
         banner * 0.6,
     );
 
-    let mut out = match backdrop {
-        Some(b) => frost(b, ew, eh, mask.as_ref(), 1.),
-        None => Pixmap::new(ew as u32, eh as u32).unwrap(),
+    let mut g = Canvas::new(fonts, 1, 1);
+    // The glass: the screen behind frosted and stretched over the shape,
+    // tinted, edged and lit. Kept, as it stays the same while the shape
+    // and its colours do and the screen behind doesn't change.
+    let c4 = |c: Color| [c.r, c.g, c.b, c.a].map(f32::to_bits);
+    let look = [
+        [ew as u32, eh as u32, x.to_bits(), y.to_bits()],
+        [sw.to_bits(), sh.to_bits(), r.to_bits(), compact.to_bits()],
+        c4(glass_color),
+        c4(edge),
+    ]
+    .concat()
+    .try_into()
+    .unwrap();
+    let mut out = match g.fonts.kept.glass(backdrop, &look) {
+        Some(out) => out,
+        None => {
+            let mut out = match backdrop {
+                Some(b) => frost(b, ew, eh, mask.as_ref(), 1.),
+                None => Pixmap::new(ew as u32, eh as u32).unwrap(),
+            };
+            layered(
+                &mut out,
+                g.fonts,
+                |c| {
+                    c.rect(x, y, sw, sh, r, glass_color);
+                    c.ring(x, y, sw, sh, r, 1., edge);
+                    if backdrop.is_some() {
+                        // Lit like glass as a card: a bright top edge and a
+                        // soft sheen fading down it.
+                        sheen(&mut c.img, x, y, sw, sh, r, 1. - compact);
+                    }
+                },
+                |out, layer| lay(out, layer, 1., None),
+            );
+            g.fonts.kept.keep_glass(backdrop, look, &out);
+            out
+        }
     };
-    let mut g = Canvas::new(fonts, ew, eh);
-    g.rect(x, y, sw, sh, r, glass_color);
-    g.ring(x, y, sw, sh, r, 1., edge);
-    if backdrop.is_some() {
-        // Lit like glass as a card: a bright top edge and a soft sheen
-        // fading down it.
-        sheen(&mut g.img, x, y, sw, sh, r, 1. - compact);
-    }
-    lay(&mut out, &g.img, 1., None);
 
     let centre = (x + sw / 2., y + sh / 2.);
     let beat = now
         .saturating_duration_since(island.content_at)
         .as_secs_f32();
     if compact > 0. {
-        let mut c = Canvas::new(&mut *g.fonts, ew, eh);
         let playing = media.map(|md| NowPlaying {
             md,
             out: 1.,
             t: beat,
             motion,
         });
-        compact_content(&mut c, &k, l, x, sw, centre.1, None, playing, None);
-        lay_soft(&mut out, &c.img, compact, centre, 0., true, mask.as_ref());
+        layered(
+            &mut out,
+            g.fonts,
+            |c| {
+                compact_content(c, &k, l, x, sw, centre.1, None, playing, None);
+            },
+            |out, layer| lay_soft(out, layer, compact, centre, 0., true, mask.as_ref()),
+        );
     }
     if let Some((_, a)) = alert.filter(|(_, a)| *a > 0.) {
-        let mut c = Canvas::new(&mut *g.fonts, ew, eh);
-        alert_content(&mut c, &k, l, centre.0, centre.1);
-        lay_soft(&mut out, &c.img, a, centre, 0., true, mask.as_ref());
+        layered(
+            &mut out,
+            g.fonts,
+            |c| alert_content(c, &k, l, centre.0, centre.1),
+            |out, layer| lay_soft(out, layer, a, centre, 0., true, mask.as_ref()),
+        );
     }
     if let Some(n) = notes.banner {
         for mode in [Mode::Notice, Mode::NoticeFull] {
@@ -235,26 +278,40 @@ pub fn grown(
             if a <= 0. {
                 continue;
             }
-            let mut c = Canvas::new(&mut *g.fonts, ew, eh);
-            match (mode, &peek) {
-                (Mode::Notice, Some(p)) => peek_content(&mut c, &k, n, p, card_left(capsule, p.w)),
-                _ => full_content(&mut c, &k, n, notes, card_left(capsule, NOTICE.0)),
-            }
-            // Banners come in from above, and leave up.
-            lay_soft(&mut out, &c.img, a, centre, -10., false, mask.as_ref());
+            layered(
+                &mut out,
+                g.fonts,
+                |c| match (mode, &peek) {
+                    (Mode::Notice, Some(p)) => {
+                        let at = (card_left(capsule, p.w), content_top(mode));
+                        peek_content(c, &k, n, p, at)
+                    }
+                    _ => {
+                        let at = (card_left(capsule, NOTICE.0), content_top(mode));
+                        full_content(c, &k, n, notes, at)
+                    }
+                },
+                // Banners come in from above, and leave up.
+                |out, layer| lay_soft(out, layer, a, centre, -10., false, mask.as_ref()),
+            );
         }
     }
     if let Some(ask) = cards.ask.filter(|_| asking > 0.) {
-        let mut c = Canvas::new(&mut *g.fonts, ew, eh);
-        ask_content(
-            &mut c,
-            &k,
-            ask,
-            cards.ask_hover,
-            card_left(capsule, NOTICE.0),
-            now,
+        layered(
+            &mut out,
+            g.fonts,
+            |c| {
+                ask_content(
+                    c,
+                    &k,
+                    ask,
+                    cards.ask_hover,
+                    (card_left(capsule, NOTICE.0), content_top(Mode::Ask)),
+                    now,
+                )
+            },
+            |out, layer| lay_soft(out, layer, asking, centre, -10., false, mask.as_ref()),
         );
-        lay_soft(&mut out, &c.img, asking, centre, -10., false, mask.as_ref());
     }
     // The cards, each a page. While the tabs switch, the old page slides
     // away and the new one in, each drawn whole on its own first.
@@ -278,7 +335,8 @@ pub fn grown(
             t: beat,
             motion,
         };
-        let mut apart = (a < 1. || dx != 0.).then(|| Pixmap::new(ew as u32, eh as u32).unwrap());
+        let mut apart = (a < 1. || dx != 0.).then(|| g.fonts.kept.layer(ew as u32, eh as u32));
+        let page_y = content_top(page);
         {
             let (dest, clip) = match apart.as_mut() {
                 Some(p) => (p, None),
@@ -295,7 +353,7 @@ pub fn grown(
                         island,
                         cal,
                         list: with_list,
-                        at: (cal_left(capsule, with_list), 0.),
+                        at: (cal_left(capsule, with_list), page_y),
                         now,
                     };
                     cal_rows(dest, &mut g, &here, clip);
@@ -308,7 +366,7 @@ pub fn grown(
                             notes.laid,
                             motion,
                             island,
-                            (day_left(capsule, true), -LIST_SHIFT),
+                            (day_left(capsule, true), page_y - LIST_SHIFT),
                             now,
                             clip,
                         );
@@ -326,7 +384,7 @@ pub fn grown(
                             island,
                             (
                                 card_left(capsule, FOCUS.0),
-                                page_top(Mode::Focus, playing, focusing),
+                                page_y + page_top(Mode::Focus, playing, focusing),
                             ),
                             now,
                             clip,
@@ -345,7 +403,7 @@ pub fn grown(
                             island,
                             (
                                 card_left(capsule, MEDIA.0),
-                                page_top(Mode::Media, playing, focusing),
+                                page_y + page_top(Mode::Media, playing, focusing),
                             ),
                             now,
                             clip,
@@ -355,10 +413,28 @@ pub fn grown(
             }
         }
         if let Some(p) = apart {
-            lay_slide(&mut out, &p, a, dx, mask.as_ref());
+            let page = Drawn::of(&p);
+            lay_slide(&mut out, page, a, dx, mask.as_ref());
+            let part = page.part;
+            g.fonts.kept.give_back(p, part);
         }
     }
     (out, (x, y, sw, sh, r), settled)
+}
+
+/// A card's height, `h` with its page moved up into the room tabs would
+/// take when it has none. Grown up from a low pill, the Now card's two
+/// pages (Focus and Media, both on) are one height, the taller's: the card
+/// sits on the pill, so a shorter page would move the tabs down from
+/// under the pointer that just switched them (grown down they stay put
+/// anyway, at the card's top).
+fn now_card_h(page: Mode, h: f32, up: bool, playing: bool, focusing: bool) -> f32 {
+    let tabbed = playing && focusing && matches!(page, Mode::Focus | Mode::Media);
+    if up && tabbed {
+        FOCUS.1.max(MEDIA.1)
+    } else {
+        h - page_shift(page, playing, focusing)
+    }
 }
 
 /// What the notification banner and list show.

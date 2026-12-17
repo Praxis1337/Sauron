@@ -12,10 +12,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How long a group takes to slide off the list, and the beat between
-/// groups when they all go.
-const LEAVE: Duration = Duration::from_millis(320);
-pub(super) const CASCADE: Duration = Duration::from_millis(60);
 /// How long a notification takes to slide off the list, one just come
 /// stays lit, a group takes to fold or unfold, one swiped not far enough
 /// takes to spring back, and the Do not disturb line to come or go.
@@ -51,7 +47,6 @@ pub(super) struct Press {
 /// What on the list card is moving, and how far along it is.
 #[derive(Default)]
 pub(super) struct ListMotion {
-    leaving: Vec<(String, f32)>,
     going: Vec<(u64, f32)>,
     coming: Vec<(u64, f32)>,
     unfold: Vec<(String, f32)>,
@@ -62,8 +57,6 @@ pub(super) struct ListMotion {
 /// The list card's moving parts, from when each started.
 #[derive(Default)]
 pub(super) struct ListMoves {
-    /// Groups sliding off the list: which app, since when.
-    pub(super) leaving: Vec<(String, Instant)>,
     /// Notifications sliding off, and just come: by key, since when.
     pub(super) going: Vec<(u64, Instant)>,
     pub(super) coming: Vec<(u64, Instant)>,
@@ -87,11 +80,6 @@ impl ListMoves {
         };
         let line = self.dnd.1.map_or(1., |at| progress(now, at, DND_LINE));
         ListMotion {
-            leaving: self
-                .leaving
-                .iter()
-                .map(|(app, at)| (app.clone(), progress(now, *at, LEAVE)))
-                .collect(),
             going: self
                 .going
                 .iter()
@@ -116,20 +104,11 @@ impl ListMoves {
     }
 
     pub(super) fn moving(&self) -> bool {
-        !self.leaving.is_empty()
-            || !self.going.is_empty()
+        !self.going.is_empty()
             || !self.coming.is_empty()
             || !self.unfolding.is_empty()
             || self.snap.is_some()
             || self.dnd.1.is_some()
-    }
-
-    /// Send `app`'s group sliding off the list from `at`, unless it's
-    /// already going.
-    pub(super) fn leave(&mut self, app: &str, at: Instant) {
-        if !self.leaving.iter().any(|(a, _)| a == app) {
-            self.leaving.push((app.to_owned(), at));
-        }
     }
 
     /// Send the one with this key off the list: sliding, or at once.
@@ -141,16 +120,18 @@ impl ListMoves {
         }
     }
 
+    /// Clear: these go (every one on the list, or a group's), all at once,
+    /// sliding or at once. Only these: one that comes while they slide off
+    /// stays.
+    pub(super) fn go_all(&mut self, tray: &mut Tray, keys: &[u64], now: Instant, motion: bool) {
+        for &key in keys {
+            self.go(tray, key, now, motion);
+        }
+    }
+
     /// Let go of what's done moving; the notifications and groups done
     /// sliding off go from the list.
     pub(super) fn settle(&mut self, tray: &mut Tray, now: Instant) {
-        self.leaving.retain(|(app, at)| {
-            let gone = now.saturating_duration_since(*at) >= LEAVE;
-            if gone {
-                tray.dismiss_app(app);
-            }
-            !gone
-        });
         self.going.retain(|(key, at)| {
             let gone = now.saturating_duration_since(*at) >= GO;
             if gone {
@@ -192,7 +173,7 @@ pub(super) fn list_of<'a>(
         groups,
         open: &tray.open,
         unfold: &mv.unfold,
-        leaving: &mv.leaving,
+        leaving: &[],
         going: &mv.going,
         coming: &mv.coming,
         full: &tray.full,
@@ -232,4 +213,30 @@ pub(super) fn laid_list(
         paint::list_layout(fonts, &list)
     };
     (groups, laid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_all_takes_only_what_was_there_when_clicked() {
+        let now = Instant::now();
+        let (mut tray, mut moves) = (Tray::default(), ListMoves::default());
+        tray.add(Notice::example("Mail", "One", ""), now, true);
+        tray.add(Notice::example("Chat", "Two", ""), now, true);
+        let keys: Vec<u64> = tray.list.iter().map(|n| n.key()).collect();
+        moves.go_all(&mut tray, &keys, now, true);
+        // One comes while they slide off: it stays.
+        let late = Notice::example("Chat", "Three", "");
+        let late_key = late.key();
+        tray.add(late, now + Duration::from_millis(100), true);
+        moves.settle(&mut tray, now + GO);
+        let left: Vec<u64> = tray.list.iter().map(|n| n.key()).collect();
+        assert_eq!(left, [late_key]);
+        assert!(!moves.moving());
+        // Without motion they go at once.
+        moves.go_all(&mut tray, &left, now, false);
+        assert!(tray.list.is_empty());
+    }
 }

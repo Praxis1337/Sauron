@@ -324,6 +324,74 @@ fn gocryptfs_status_tracks_missing_outdated_and_available_updates() {
 }
 
 #[test]
+fn gocryptfs_updates_itself_only_for_people_who_use_the_vault() {
+    let home = std::env::temp_dir().join(format!(
+        "sg-gcfs-auto-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Settings));
+    let ubuntu = vault::GocryptfsVersion {
+        major: 1,
+        minor: 8,
+        patch: 0,
+    };
+    let pinned = vault::GocryptfsVersion {
+        major: 2,
+        minor: 7,
+        patch: 0,
+    };
+    let outdated = || vault::GocryptfsStatus::Outdated {
+        path: PathBuf::from("/usr/bin/gocryptfs"),
+        version: ubuntu,
+        update_available: Some(pinned),
+    };
+    // No encrypted folders and not setting any up: nothing is downloaded.
+    app.count = Ok(0);
+    let _ = app.update(Msg::GocryptfsChecked(app.helper_check, outdated()));
+    assert!(!app.installing_helper && !app.helper_auto_tried);
+    // Setting up starts it while they choose, without reopening the setup after.
+    app.modal = Some(Modal::BrowserSetup(Guide::Choose));
+    let _ = app.auto_update_gocryptfs();
+    assert!(app.installing_helper && app.helper_updating && app.helper_auto_tried);
+    // Once a run: a failed download (offline) isn't retried on its own.
+    let _ = app.update(Msg::GocryptfsInstalled(Err("offline".into())));
+    assert!(!app.installing_helper && app.helper_status.contains("offline"));
+    let _ = app.update(Msg::GocryptfsChecked(app.helper_check, outdated()));
+    assert!(!app.installing_helper);
+    // Someone with encrypted folders gets it at the startup check.
+    app.modal = None;
+    app.helper_auto_tried = false;
+    app.count = Ok(1);
+    let _ = app.update(Msg::GocryptfsChecked(app.helper_check, outdated()));
+    assert!(app.installing_helper && app.helper_status.contains("Updating"));
+    let _ = app.update(Msg::GocryptfsInstalled(Ok("Installed".into())));
+    assert!(app.modal.is_none(), "an update never opens the setup");
+    // A copy refused as unsafe is left to the person, as is an up-to-date one.
+    app.helper_auto_tried = false;
+    let _ = app.update(Msg::GocryptfsChecked(
+        app.helper_check,
+        vault::GocryptfsStatus::Refused {
+            reason: "Unsafe vault executable: /x/gocryptfs".into(),
+            can_install: true,
+        },
+    ));
+    assert!(!app.installing_helper);
+    let _ = app.update(Msg::GocryptfsChecked(
+        app.helper_check,
+        vault::GocryptfsStatus::Ready {
+            path: PathBuf::from("/x/gocryptfs"),
+            version: Some(pinned),
+            update_available: None,
+        },
+    ));
+    assert!(!app.installing_helper);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords() {
     use aes_gcm::aead::{Aead, KeyInit, Payload};
     use aes_gcm::{Aes256Gcm, Nonce};
@@ -1425,6 +1493,117 @@ fn a_browser_locked_on_another_computer_opens_only_if_the_person_says_so() {
     let _ = app.update(Msg::Close);
     assert!(app.modal.is_none());
     assert!(std::fs::symlink_metadata(&lock).is_ok());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn the_browser_lock_question_waits_for_the_popup_on_screen() {
+    use std::os::unix::fs::symlink;
+    let home = std::env::temp_dir().join(format!("sg-lock-waits-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let paths = AppPaths::from_home(home.clone());
+    let chrome = sauron::browsers::BROWSERS
+        .iter()
+        .find(|b| b.id == "chrome")
+        .unwrap();
+    let profile = chrome.profile_dir(&home);
+    std::fs::create_dir_all(&profile).unwrap();
+    let here = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    symlink(
+        format!("not-{}.example-4242", here.trim()),
+        profile.join("SingletonLock"),
+    )
+    .unwrap();
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    app.open(Modal::RemoveAll);
+
+    let _ = app.update(Msg::OpenBrowser("chrome".into(), Vec::new()));
+    assert!(
+        matches!(app.modal, Some(Modal::RemoveAll)),
+        "the popup on screen stays"
+    );
+    // Asked once it closes.
+    let _ = app.update(Msg::Close);
+    assert!(matches!(
+        app.modal,
+        Some(Modal::BrowserLockedElsewhere(ref id, _, _)) if id == "chrome"
+    ));
+    // And only once.
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// A Chrome profile in a fresh home whose lock names another computer.
+fn chrome_locked_elsewhere(name: &str) -> (std::path::PathBuf, std::path::PathBuf, App) {
+    use std::os::unix::fs::symlink;
+    let home = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let paths = AppPaths::from_home(home.clone());
+    let chrome = sauron::browsers::BROWSERS
+        .iter()
+        .find(|b| b.id == "chrome")
+        .unwrap();
+    let profile = chrome.profile_dir(&home);
+    std::fs::create_dir_all(&profile).unwrap();
+    let here = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let lock = profile.join("SingletonLock");
+    symlink(format!("not-{}.example-4242", here.trim()), &lock).unwrap();
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    app.modal = None;
+    (home, lock, app)
+}
+
+#[test]
+fn a_second_launcher_click_never_queues_the_lock_question_twice() {
+    let (home, lock, mut app) = chrome_locked_elsewhere("sg-lock-twice");
+    // Clicked twice, because the window was behind another.
+    let _ = app.update(Msg::OpenBrowser("chrome".into(), Vec::new()));
+    let _ = app.update(Msg::OpenBrowser("chrome".into(), Vec::new()));
+    assert!(matches!(
+        app.modal,
+        Some(Modal::BrowserLockedElsewhere(ref id, _, _)) if id == "chrome"
+    ));
+    // Cancel: the same question doesn't come back.
+    let _ = app.update(Msg::Close);
+    assert!(
+        app.modal.is_none(),
+        "the same question was asked a second time"
+    );
+    assert!(std::fs::symlink_metadata(&lock).is_ok());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_waiting_lock_question_is_dropped_once_it_stops_being_true() {
+    let (home, lock, mut app) = chrome_locked_elsewhere("sg-lock-stale");
+    app.open(Modal::RemoveAll);
+    let _ = app.update(Msg::OpenBrowser("chrome".into(), Vec::new()));
+    assert!(app.pending_lock_ask.is_some());
+    // The browser closed on the other computer meanwhile.
+    std::fs::remove_file(&lock).unwrap();
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none(), "asked about a lock that is gone");
+    assert!(app.pending_lock_ask.is_none());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn asking_the_lock_question_directly_drops_a_waiting_copy() {
+    let (home, _lock, mut app) = chrome_locked_elsewhere("sg-lock-direct");
+    app.open(Modal::RemoveAll);
+    let _ = app.update(Msg::OpenBrowser("chrome".into(), Vec::new()));
+    assert!(app.pending_lock_ask.is_some());
+    // That popup closed some way that doesn't show what waits.
+    app.modal = None;
+    let _ = app.update(Msg::OpenBrowser("chrome".into(), Vec::new()));
+    assert!(matches!(
+        app.modal,
+        Some(Modal::BrowserLockedElsewhere(ref id, _, _)) if id == "chrome"
+    ));
+    assert!(app.pending_lock_ask.is_none());
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
     std::fs::remove_dir_all(home).unwrap();
 }
 

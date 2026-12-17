@@ -7,7 +7,7 @@ use super::super::{
 };
 use super::{
     canvas::{rounded_mask, Canvas, Fonts},
-    compose::lay,
+    compose::{lay, Drawn},
     faint, glass,
     glyphs::{bars, crescent},
     island_palette,
@@ -268,7 +268,7 @@ pub(super) fn compact_content(
             let mut b = Canvas::new(&mut *g.fonts, g.img.width() as i32, g.img.height() as i32);
             let cx = x + BARS_W / 2.;
             bars(&mut b, cx, cy, 22., n.md, n.t, n.motion);
-            lay(&mut g.img, &b.img, n.out.clamp(0., 1.), None);
+            lay(&mut g.img, Drawn::whole(&b.img), n.out.clamp(0., 1.), None);
         }
     }
     // Status: one mark, the most important: the camera's dot (green), the
@@ -433,6 +433,6 @@ pub fn pill(
     });
     let zones = compact_content(&mut layer, &k, l, x0, iw, h / 2., phase, playing, hover);
     let mask = rounded_mask(PILL_W, height, x0, 0., iw, h, r);
-    lay(&mut g.img, &layer.img, 1., mask.as_ref());
+    lay(&mut g.img, Drawn::whole(&layer.img), 1., mask.as_ref());
     (g.img, shape, Some(zones))
 }

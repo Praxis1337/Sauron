@@ -52,8 +52,9 @@ pub struct Group {
 
 impl Tray {
     /// A new notification. `quiet`: the island can't show a banner now
-    /// (a card or the panel is open), so it only goes on the list. Do Not
-    /// Disturb only holds the banners back: it's kept whole.
+    /// (a card is open, the island is off screen, or GNOME shows its own),
+    /// so it only goes on the list. Do Not Disturb only holds the banners
+    /// back: it's kept whole.
     pub fn add(&mut self, n: Notice, now: Instant, quiet: bool) {
         self.version += 1;
         let n = Arc::new(n);
@@ -121,6 +122,40 @@ impl Tray {
             }
         }
         self.banner.as_ref().map(|(n, ..)| n.clone())
+    }
+
+    /// The island shows something else for now (an alert, an eye break, a
+    /// Share offer): the banners keep their turn. The one due shows in
+    /// full once it's done, and none waiting goes stale meanwhile, however
+    /// long it takes.
+    pub fn hold_back(&mut self, now: Instant) {
+        if let Some((_, until, span)) = &mut self.banner {
+            *until = (*until).max(now + *span);
+        }
+        for (_, since) in &mut self.queue {
+            *since = now;
+        }
+    }
+
+    /// The banner to show on this pass: none while the island is `quiet`
+    /// (they only count), none while it asks something (they keep their
+    /// turn for after), else the one due; under the pointer (`held`) it
+    /// stays.
+    pub fn banner_now(
+        &mut self,
+        now: Instant,
+        quiet: bool,
+        asking: bool,
+        held: bool,
+    ) -> Option<Arc<Notice>> {
+        if quiet {
+            None
+        } else if asking {
+            self.hold_back(now);
+            None
+        } else {
+            self.banner(now, held)
+        }
     }
 
     /// How many banners wait behind the one on show.
@@ -369,6 +404,45 @@ mod tests {
         n.replaces = Some(9_999_999);
         t.add(n, now, true);
         assert_eq!(t.list.len(), 3);
+    }
+
+    #[test]
+    fn banners_wait_behind_an_alert_and_show_after_it() {
+        let now = Instant::now();
+        let mut t = Tray::default();
+        // An alert is on the island all afternoon; messages come.
+        t.add(Notice::example("Chat", "One", ""), now, false);
+        t.add(Notice::example("Chat", "Two", ""), now, false);
+        let mut at = now;
+        while at < now + STALE * 3 {
+            assert_eq!(t.banner_now(at, false, true, false), None);
+            at += Duration::from_secs(1);
+        }
+        // The last pass with the alert on.
+        assert_eq!(t.banner_now(at, false, true, false), None);
+        // Answered: the first shows in full, the next after it.
+        assert_eq!(t.banner_now(at, false, false, false).unwrap().title, "One");
+        assert_eq!(t.countdown(at), Some(1.));
+        let next = at + HOLD;
+        assert_eq!(t.banner(next, false).unwrap().title, "Two");
+        assert_eq!(t.banner(next + NEXT_HOLD, false), None);
+        assert_eq!(t.unseen, 2, "still unseen on the list");
+    }
+
+    #[test]
+    fn a_quiet_island_shows_no_banner_and_keeps_none_back() {
+        let now = Instant::now();
+        let mut t = Tray::default();
+        // Come while the island was quiet: it only counts.
+        t.add(Notice::example("Chat", "Quiet", ""), now, true);
+        assert_eq!(t.banner_now(now, true, false, false), None);
+        assert_eq!(t.banner_now(now, false, false, false), None);
+        // Come while it can show one, then quiet again (a card opened).
+        t.add(Notice::example("Chat", "Loud", ""), now, false);
+        assert_eq!(t.banner_now(now, true, false, false), None);
+        let shown = t.banner_now(now, false, false, false).unwrap();
+        assert_eq!(shown.title, "Loud");
+        assert_eq!(t.unseen, 2);
     }
 
     #[test]

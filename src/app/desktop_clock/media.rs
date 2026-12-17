@@ -1,6 +1,10 @@
 //! What's playing, from any player on the session bus (MPRIS: Spotify,
 //! Firefox, Chrome, VLC and the rest), and its buttons. A small thread asks
 //! the players once a second, and again right after a button is pressed.
+use super::notify::{
+    files::read_plain,
+    wire::{self, Kind, SmallValue},
+};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -8,7 +12,7 @@ use std::{
 };
 use tiny_skia::Pixmap;
 use tokio::sync::mpsc;
-use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+use zbus::zvariant::{ObjectPath, OwnedValue, Signature, Type, Value};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
@@ -32,6 +36,10 @@ const ART_ALLOC_MOST: u64 = 64 << 20;
 const DEFAULT_TONE: [u8; 3] = [240, 153, 123];
 /// How long a player may take to answer.
 const CALL_WAIT: Duration = Duration::from_millis(800);
+/// The largest answer read from a player, in bytes. A track's details are
+/// a few KB; a cover sent inline (a `data:` address) a few MB. Larger is
+/// no answer a player means: it isn't read.
+const REPLY_MOST: usize = 8 << 20;
 /// How often the players are asked, when nothing else wakes the thread.
 const POLL: Duration = Duration::from_secs(1);
 /// How far the position may stray from where it should be before it counts
@@ -372,11 +380,8 @@ pub(super) fn file_path(url: &str) -> Option<std::path::PathBuf> {
 /// The cover's bytes: a local file, or over https (a few MB at most).
 fn art_bytes(url: &str) -> Option<Vec<u8>> {
     if let Some(path) = file_path(url) {
-        let meta = std::fs::metadata(&path).ok()?;
-        if !meta.is_file() || meta.len() > ART_BYTES_MOST {
-            return None;
-        }
-        return std::fs::read(path).ok();
+        // Only a plain file, never waited on: a player may name a FIFO.
+        return read_plain(&path, ART_BYTES_MOST);
     }
     if !url.starts_with("https://") {
         return None;
@@ -508,6 +513,8 @@ enum Woke {
     Time,
 }
 
+/// Ask a player, and its answer if it came in time and isn't too large to
+/// read.
 async fn call<B>(
     bus: &zbus::Connection,
     to: &str,
@@ -526,6 +533,33 @@ where
     .await
     .ok()?
     .ok()
+    .filter(|m| m.body().len() <= REPLY_MOST)
+}
+
+/// A player's properties, only those read: the rest (and any large byte
+/// list a player puts in its track's details) are stepped over without
+/// being kept (see `notify::wire`).
+struct Props(HashMap<String, OwnedValue>);
+
+/// The properties `read` looks at.
+fn prop_kind(key: &str) -> Kind {
+    match key {
+        "PlaybackStatus" | "Position" | "CanGoPrevious" | "CanGoNext" | "CanSeek" | "Volume"
+        | "Metadata" => Kind::Value,
+        _ => Kind::Skip,
+    }
+}
+
+impl Type for Props {
+    fn signature() -> Signature<'static> {
+        Signature::from_static_str_unchecked("a{sv}")
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Props {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        wire::fields(d, prop_kind).map(|f| Self(f.values))
+    }
 }
 
 async fn players(bus: &zbus::Connection) -> Vec<String> {
@@ -562,7 +596,7 @@ async fn properties(bus: &zbus::Connection, name: &str) -> Option<HashMap<String
         &(PLAYER,),
     )
     .await?;
-    m.body().deserialize().ok()
+    m.body().deserialize::<Props>().ok().map(|p| p.0)
 }
 
 async fn identity(bus: &zbus::Connection, name: &str) -> String {
@@ -587,8 +621,9 @@ async fn identity(bus: &zbus::Connection, name: &str) -> String {
         return fallback();
     };
     m.body()
-        .deserialize::<OwnedValue>()
+        .deserialize::<SmallValue>()
         .ok()
+        .and_then(|v| v.0)
         .and_then(|v| text(&v))
         .map(|s| short(&s, NAME_MOST))
         .filter(|s| !s.is_empty())
@@ -976,6 +1011,71 @@ mod tests {
             .unwrap();
         assert!(cover(&png).is_none());
         assert!(cover(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn a_player_s_answer_is_read_without_its_bulk() {
+        // As a player answers GetAll: the track's details, with a byte list
+        // in them and beside them that's never read.
+        let mut meta: HashMap<&str, Value> = HashMap::new();
+        meta.insert("xesam:title", Value::from("Night static"));
+        meta.insert("mpris:artUrl", Value::from("file:///tmp/cover.png"));
+        meta.insert("x:art-bytes", Value::from(vec![1u8; 64 << 10]));
+        let mut all: HashMap<&str, Value> = HashMap::new();
+        all.insert("PlaybackStatus", Value::from("Playing"));
+        all.insert("CanGoNext", Value::from(true));
+        all.insert("Metadata", Value::from(meta));
+        all.insert("x:blob", Value::from(vec![2u8; 64 << 10]));
+        let msg = zbus::Message::method("/a", "B")
+            .unwrap()
+            .build(&(all,))
+            .unwrap();
+        let Props(props) = msg.body().deserialize::<Props>().unwrap();
+        assert!(!props.contains_key("x:blob"));
+        let r = read(&props);
+        assert!(r.playing && r.can_next);
+        assert_eq!(r.title, "Night static");
+        assert_eq!(r.art.as_deref(), Some("file:///tmp/cover.png"));
+    }
+
+    #[test]
+    fn a_cover_is_read_from_its_file_or_a_link_to_it() {
+        let dir = std::env::temp_dir().join(format!("sauron-art-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cover one.png");
+        std::fs::write(&file, b"cover bytes").unwrap();
+        let link = dir.join("link.png");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let url =
+            |p: &std::path::Path| format!("file://{}", p.to_str().unwrap().replace(' ', "%20"));
+        assert_eq!(art_bytes(&url(&file)).as_deref(), Some(&b"cover bytes"[..]));
+        // Players' covers are often links (a Flatpak's, a cache's).
+        assert_eq!(art_bytes(&url(&link)).as_deref(), Some(&b"cover bytes"[..]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_cover_named_as_a_fifo_is_never_waited_on() {
+        let dir = std::env::temp_dir().join(format!("sauron-art-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("cover.png");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let url = format!("file://{}", fifo.to_str().unwrap());
+        // Read on a thread of its own: were it to wait, the test fails
+        // instead of hanging.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(art_bytes(&url));
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("never waits"),
+            None
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

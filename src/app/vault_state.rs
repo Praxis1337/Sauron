@@ -1,7 +1,7 @@
 //! Vault state as the app sees it: reading it from disk, the item and
 //! folder labels, scoped unlocks, the "in use" checks and the banner.
 
-use super::{off_runtime, App, Modal, Msg, VaultPick, VaultState};
+use super::{helpers::Worker, App, Modal, Msg, VaultPick, VaultState};
 use iced::Task;
 use sauron::{
     cli::Tab,
@@ -14,6 +14,10 @@ use std::{
 
 /// How often the "in use" sheet looks again at what keeps an item open.
 pub(super) const LOCK_BUSY_RECHECK: Duration = Duration::from_millis(700);
+
+/// The thread that reads the vault's state in the background, every few
+/// seconds. One reading at a time (`App::vault_reading`), so one thread.
+static VAULT_READER: Worker = Worker::new();
 
 /// A browser's name as Sauron shows it.
 pub(super) fn browser_title(b: &sauron::browsers::Browser) -> &'static str {
@@ -40,7 +44,7 @@ impl App {
         let state = read_vault(&self.p, &self.c.encrypt_dirs, !self.busy);
         self.apply_vault(state);
     }
-    /// The same, every two seconds, away from the window: a slow home
+    /// The same, every few seconds, away from the window: a slow home
     /// folder or a stuck mount never freezes Sauron.
     pub(super) fn refresh_vault_in_background(&mut self) -> Task<Msg> {
         if self.vault_reading {
@@ -50,7 +54,7 @@ impl App {
         let (paths, dirs, heal) = (self.p.clone(), self.c.encrypt_dirs.clone(), !self.busy);
         let read = self.vault_reads;
         Task::perform(
-            off_runtime("vault state", move || read_vault(&paths, &dirs, heal)),
+            VAULT_READER.run(move || read_vault(&paths, &dirs, heal)),
             move |state| Msg::VaultRead(read, state.ok().map(Box::new)),
         )
     }

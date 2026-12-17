@@ -16,12 +16,19 @@ use iced::{
 impl App {
     /// The task `id`, open for editing.
     pub(super) fn focus_task_form(&self, k: Colors, id: u64) -> El<'_> {
-        use crate::app::update::focus::{FocusMsg, TASK_SUBTASK_FIELD};
+        use crate::app::update::focus::{
+            edits_saved_in, FocusMsg, TASKS_PAUSED, TASK_SUBTASK_FIELD,
+        };
         use iced::widget::{text, text_editor, text_input};
         use sauron::focus::{list_name, short_time};
         let mut body = Column::new().spacing(12);
         let Some(task) = self.focus.task(id) else {
-            body = body.push(sheet_title(k, "Task not found")).push(row![
+            body = body.push(sheet_title(k, "Task not found"));
+            // Gone in a reload: the notice says why (and where edits went).
+            if !self.focus.error.is_empty() {
+                body = body.push(text(&self.focus.error).size(12).color(k.warning));
+            }
+            body = body.push(row![
                 fill_w(),
                 btn(k, Btn::Primary, None, "Done", Some(Msg::Close))
             ]);
@@ -75,6 +82,15 @@ impl App {
                 .font(crate::theme::serif_font())
                 .style(inline_input_style),
         );
+        // Paused, typing here changes nothing: say why at once.
+        let paused = self.tasks_paused();
+        if paused {
+            body = body.push(text(TASKS_PAUSED).size(12).color(k.warning));
+            // Edits sent to a copy aren't waiting here: say where they are.
+            if let Some(copy) = &self.focus.tasks_conflict_copy {
+                body = body.push(text(edits_saved_in(copy)).size(12).color(k.warning));
+            }
+        }
 
         // Subtle read-only metadata strip (no status buttons — users drag cards).
         let mut meta = Row::new().spacing(8).align_y(Alignment::Center);
@@ -182,7 +198,8 @@ impl App {
         );
         body = body.push(strong(sub_hdr, 12, k.secondary)).push(sub_list);
 
-        if !draft.error.is_empty() {
+        // The pause notice shows once, under the title.
+        if !draft.error.is_empty() && !(paused && draft.error == TASKS_PAUSED) {
             body = body.push(text(&draft.error).size(12).color(k.warning));
         }
         // The footer is pinned under the scrolling body by sheet().

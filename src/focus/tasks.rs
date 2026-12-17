@@ -163,6 +163,32 @@ fn split_markers(rest: &str) -> (&str, &str, &str) {
     )
 }
 
+/// Whether `word` would read back as a list: a `#tag` behind any number of
+/// `\` escapes.
+fn tag_like(word: &str) -> bool {
+    word.trim_start_matches('\\')
+        .strip_prefix('#')
+        .and_then(normalize_tag)
+        .is_some()
+}
+
+/// A task with no list whose title ends in `#tag` ("Fix issue #bug"): the
+/// tag is written as `\#bug`, as Obsidian escapes a tag, so it isn't read
+/// back as the list. One more `\` on a word already escaped keeps that
+/// title as typed too.
+fn escape_tag(word: &str) -> String {
+    if tag_like(word) {
+        format!("\\{word}")
+    } else {
+        word.to_string()
+    }
+}
+
+/// The title's last word as typed, from what `escape_tag` wrote.
+fn unescape_tag(word: &str) -> Option<&str> {
+    word.strip_prefix('\\').filter(|w| tag_like(w))
+}
+
 /// Reads `Tasks.md`, including any saved empty lists comment and `## Archive`
 /// lines. Lines it doesn't understand outside `## Archive` are skipped.
 pub fn parse_tasks_doc(text: &str) -> TasksDoc {
@@ -252,7 +278,14 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
         if list.is_some() {
             words.pop();
         }
-        let title = words.join(" ");
+        let title = match words.as_slice() {
+            [_, .., last] if list.is_none() => {
+                let n = words.len() - 1;
+                let last = unescape_tag(last).unwrap_or(last);
+                format!("{} {last}", words[..n].join(" "))
+            }
+            _ => words.join(" "),
+        };
         if title.is_empty() {
             continue;
         }
@@ -288,11 +321,20 @@ pub fn format_task_lines(t: &Task, done: bool) -> Vec<String> {
     let mut lines = Vec::with_capacity(1 + t.steps.len());
     // The markers would split the title on the next read.
     let title = t.title.replace(['\r', '\n', '📅', '⏱'], " ");
-    let mut line = format!("- [{}] {}", if done { "x" } else { " " }, title.trim());
-    if let Some(l) = &t.list {
-        if let Some(tag) = normalize_tag(l) {
-            line.push_str(&format!(" #{tag}"));
+    let mut words: Vec<String> = title.split_whitespace().map(str::to_string).collect();
+    // Nothing to read it back as: written, it would attach to the task above.
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let tag = t.list.as_deref().and_then(normalize_tag);
+    if tag.is_none() && words.len() > 1 {
+        if let Some(last) = words.last_mut() {
+            *last = escape_tag(last);
         }
+    }
+    let mut line = format!("- [{}] {}", if done { "x" } else { " " }, words.join(" "));
+    if let Some(tag) = tag {
+        line.push_str(&format!(" #{tag}"));
     }
     let date = t.date.replace(['\r', '\n', '⏱', '📅'], " ");
     let date = date.trim();

@@ -38,7 +38,8 @@
 
 Every **20 minutes** (configurable to **20**, **30**, or **40 min**), look away from the screen for **20 seconds** at an object roughly **20 feet (~6+ meters) away** to relax your eye focusing muscles and restore blinking.
 
-- **A note 30 seconds before** (`sauron --eye-break dark|light warn` in [`src/eye_popup.rs`](../src/eye_popup.rs)): a small card in the top-right corner says "Eye break in 30 s", with **Snooze 10 min** and **Start now**. It is an override-redirect window, drawn over everything without the window manager, so it never takes the keyboard from what you're typing. The countdown waits on it; when the 30 s are up (or on **Start now**) the break window opens.
+- **A note 30 seconds before, in the island** ([`src/app/desktop_clock/tools.rs`](../src/app/desktop_clock/tools.rs)): while the [island](log-time.md#the-island) can be seen, the warning counts down in its pill, with **Start now** and **Snooze 10 min**. Turn this off under **Settings → Island → Also in the island → Eye breaks**. The break itself always keeps its own window, so it still pulls your eyes off the work.
+- **Otherwise, a note in its own window** (`sauron --eye-break dark|light warn` in [`src/eye_popup.rs`](../src/eye_popup.rs)), used when the island is off, hidden by a full-screen app, or has stopped drawing (a note already in the island then moves here): a small card in the top-right corner says "Eye break in 30 s", with **Snooze 10 min** and **Start now**. It is an override-redirect window, drawn over everything without the window manager, so it never takes the keyboard from what you're typing. The countdown waits on it; when the 30 s are up (or on **Start now**) the break window opens.
 - **Always-on-top break popup** (`sauron --eye-break dark|light` in [`src/eye_popup.rs`](../src/eye_popup.rs)):
   - Runs as a separate lightweight centered window so reminders reach you even when Sauron is minimized or in the background.
   - Displays a live **20-second countdown** and progress bar that auto-closes when finished and resets the next cycle.
@@ -71,6 +72,7 @@ All Eyes Comfort preferences are saved atomically in `~/.config/sauron/settings.
 | [`src/eye_comfort/idle.rs`](../src/eye_comfort/idle.rs) | Time since the last keyboard or mouse input (`IdleClock`) |
 | [`src/eye_popup.rs`](../src/eye_popup.rs) | Standalone `--eye-break` always-on-top 20-second break countdown window, and the `warn` note 30 seconds before |
 | [`src/app/update/eyes.rs`](../src/app/update/eyes.rs) | `EyesState`, dimming/tint/timer message handlers, and break popup lifecycle |
+| [`src/app/desktop_clock/tools.rs`](../src/app/desktop_clock/tools.rs) | The 30-second warning in the island, when the island can be seen |
 | [`src/app/view/eyes.rs`](../src/app/view/eyes.rs) | `Eyes` tab UI, progress bar, tint swatches, and `Modal::EyeRuleInfo` ("How it works" sheet) |
 | [`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs) | Home dashboard quick Eyes Comfort strip with live dimming slider and toggle |
 | [`src/config/mod.rs`](../src/config/mod.rs) | INI parsing, clamping, and serialization for `eye_*` settings |

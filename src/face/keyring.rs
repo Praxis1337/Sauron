@@ -10,6 +10,7 @@
 use super::gnome_keyring;
 use secret_service::{Collection, EncryptionType, Error, SecretService};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
 
 // Unit tests use the in-memory keyring below instead of the real one.
@@ -267,7 +268,10 @@ async fn open_own<'a>(
                 }
             }
             match own {
-                Presence::Absent if e == gnome_keyring::UNSUPPORTED => Ok(None),
+                Presence::Absent if e == gnome_keyring::UNSUPPORTED => {
+                    NO_MOVE.store(true, Ordering::Relaxed);
+                    Ok(None)
+                }
                 Presence::Absent => Err(format!("Sauron's keyring couldn't be created ({e}).")),
                 Presence::Present => Err(format!(
                     "Sauron's keyring was made but didn't answer ({e}). Try again."
@@ -278,6 +282,25 @@ async fn open_own<'a>(
             }
         }
     }
+}
+
+/// Set once moving a secret into Sauron's own keyring failed in this run,
+/// or the keyring service turned down making that keyring (KWallet's or
+/// KeePassXC's, not GNOME Keyring). Reads then leave the secret in the login
+/// keyring instead of trying again, which would add and delete the keyring
+/// password item there on every unlock.
+#[cfg_attr(test, allow(dead_code))]
+static NO_MOVE: AtomicBool = AtomicBool::new(false);
+
+/// The move into Sauron's keyring failed: the secret stays readable in the
+/// login keyring, and this run stops trying.
+#[cfg_attr(test, allow(dead_code))]
+fn give_up_moving(kind: Kind, e: &str) {
+    NO_MOVE.store(true, Ordering::Relaxed);
+    eprintln!(
+        "Warning: the {} stays in the login keyring; it couldn't move into Sauron's keyring ({e}).",
+        kind.noun()
+    );
 }
 
 /// Whether something is in the keyring, as far as its reply can tell.
@@ -380,7 +403,8 @@ async fn items_in<'a>(
 }
 
 /// Do `action` in `keyring`; with `old` (the login keyring once Sauron has
-/// its own), move a secret found only there across, and clear it from there.
+/// its own), a read moves a secret found only there across when it can
+/// ([`move_across`]), and saving or forgetting clears it from there.
 #[cfg_attr(test, allow(dead_code))]
 async fn act_in(
     keyring: &Collection<'_>,
@@ -422,8 +446,12 @@ async fn act_in(
             let Some(secret) = one_of(copies)? else {
                 return Err(kind.missing().into());
             };
-            store_checked(keyring, vault, kind, &secret).await?;
-            clear_old().await?;
+            // The move is a bonus: the secret was read either way.
+            if !NO_MOVE.load(Ordering::Relaxed) {
+                if let Err(e) = move_across(keyring, old, vault, kind, &secret).await {
+                    give_up_moving(kind, &e);
+                }
+            }
             Ok(Some(secret))
         }
         Action::Exists => {
@@ -454,6 +482,81 @@ async fn act_in(
     }
 }
 
+/// Move `secret`, read from `old` (the login keyring), into `keyring`
+/// (Sauron's own, which has none for it yet). The copy in `old` goes only
+/// once the new one reads back the same; a copy that didn't is taken back,
+/// so the one in `old` stays the only one ever read.
+#[cfg_attr(test, allow(dead_code))]
+async fn move_across(
+    keyring: &Collection<'_>,
+    old: &Collection<'_>,
+    vault: &str,
+    kind: Kind,
+    secret: &[u8],
+) -> Result<(), String> {
+    if let Err(e) = store_checked(keyring, vault, kind, secret).await {
+        if let Ok(items) = items_in(keyring, vault, kind).await {
+            for item in items {
+                let _ = item.delete().await;
+            }
+        }
+        return Err(e);
+    }
+    for item in items_in(old, vault, kind).await? {
+        item.delete().await.map_err(unavailable)?;
+    }
+    Ok(())
+}
+
+/// Do `action` in Sauron's own keyring (moving a secret only in the login
+/// keyring across), then lock it again whatever happened, so its secrets
+/// are readable only for this moment.
+#[cfg_attr(test, allow(dead_code))]
+async fn act_in_own(
+    own: &Collection<'_>,
+    login: &Collection<'_>,
+    vault: &str,
+    kind: Kind,
+    action: Action<'_>,
+) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+    let result = act_in(own, Some(login), vault, kind, action).await;
+    let locked = own.lock().await.map_err(unavailable);
+    match (result, locked) {
+        (Ok(_), Err(e)) => Err(format!("Sauron's keyring couldn't be locked again: {e}")),
+        (result, _) => result,
+    }
+}
+
+/// A read on the person's behalf of a secret an earlier version left in the
+/// login keyring (always open), while Sauron has no keyring of its own yet:
+/// make that keyring and move the secret into it. Whatever goes wrong with
+/// that, the secret is still read from the login keyring, where it stays.
+#[cfg_attr(test, allow(dead_code))]
+async fn read_moving(
+    service: &SecretService<'_>,
+    login: &Collection<'_>,
+    vault: &str,
+    kind: Kind,
+) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+    let moved = match open_own(service, login, true).await {
+        Ok(Some(own)) => act_in_own(&own, login, vault, kind, Action::Read).await,
+        // The service can't hold Sauron's keyring: nothing to move into.
+        Ok(None) => return act_in(login, None, vault, kind, Action::Read).await,
+        Err(e) => Err(e),
+    };
+    match moved {
+        Ok(secret) => Ok(secret),
+        Err(e) => {
+            give_up_moving(kind, &e);
+            // Still there unless the move got as far as removing it: then
+            // the first error says more than "missing".
+            act_in(login, None, vault, kind, Action::Read)
+                .await
+                .or(Err(e))
+        }
+    }
+}
+
 #[cfg_attr(test, allow(dead_code))]
 async fn act(
     access: Access,
@@ -472,15 +575,13 @@ async fn act(
         };
     };
     match open_own(&service, &login, creating).await? {
-        Some(own) => {
-            let result = act_in(&own, Some(&login), vault, kind, action).await;
-            // Locked again whatever happened, so its secrets are readable
-            // only for this moment.
-            let locked = own.lock().await.map_err(unavailable);
-            match (result, locked) {
-                (Ok(_), Err(e)) => Err(format!("Sauron's keyring couldn't be locked again: {e}")),
-                (result, _) => result,
-            }
+        Some(own) => act_in_own(&own, &login, vault, kind, action).await,
+        // A secret an earlier version left in the login keyring moves into
+        // Sauron's own, locked one the first time it's read on purpose.
+        None if moves_on_read(&action, access, NO_MOVE.load(Ordering::Relaxed))
+            && !items_in(&login, vault, kind).await?.is_empty() =>
+        {
+            read_moving(&service, &login, vault, kind).await
         }
         // Not GNOME Keyring, or Sauron's keyring isn't there yet (nothing
         // is in it): the secrets are in the login keyring, if anywhere.
@@ -492,6 +593,15 @@ async fn act(
 /// nothing in one that isn't there.
 fn creates(action: &Action<'_>) -> bool {
     matches!(action, Action::Store(_))
+}
+
+/// Reading on the person's behalf moves a secret found only in the login
+/// keyring into Sauron's own (made for it then). Never from the
+/// background, which may not set up keyrings, and never again in this run
+/// once a move failed or the service said it can't hold Sauron's keyring
+/// (`gave_up`).
+fn moves_on_read(action: &Action<'_>, access: Access, gave_up: bool) -> bool {
+    matches!(action, Action::Read) && access == Access::Interactive && !gave_up
 }
 
 /// Lock Sauron's keyring; used when an action was cut short.
@@ -818,6 +928,27 @@ mod tests {
         assert!(!creates(&Action::Read));
         assert!(!creates(&Action::Exists));
         assert!(!creates(&Action::Forget));
+    }
+
+    #[test]
+    fn only_a_read_on_the_persons_behalf_moves_an_old_secret() {
+        assert!(moves_on_read(&Action::Read, Access::Interactive, false));
+        assert!(!moves_on_read(&Action::Read, Access::Background, false));
+        assert!(!moves_on_read(&Action::Exists, Access::Interactive, false));
+        assert!(!moves_on_read(&Action::Forget, Access::Interactive, false));
+        assert!(!moves_on_read(
+            &Action::Store(b"s"),
+            Access::Interactive,
+            false
+        ));
+    }
+
+    #[test]
+    fn a_keyring_that_cant_hold_sauron_s_own_isnt_asked_on_every_read() {
+        // KWallet or KeePassXC said no once, or a move failed once: reads
+        // leave the secret where it is for the rest of the run instead of
+        // making and deleting an item each time.
+        assert!(!moves_on_read(&Action::Read, Access::Interactive, true));
     }
 
     #[test]

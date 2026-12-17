@@ -2,7 +2,13 @@
 //! the session bus as a monitor: it only reads, it never answers, so GNOME
 //! still receives every notification and keeps it in its own list. Only
 //! GNOME's banners are switched off while the island shows them instead,
-//! and back on when it stops.
+//! and back on when it stops; where they can't be (another desktop), the
+//! island only keeps the list.
+//!
+//! A monitor sees every call, wherever it goes: only those the server took
+//! count (it answered them, or they went to its name and object), and the
+//! server closing one (its app, or the person in GNOME's list) takes it off
+//! the island too.
 //!
 //! Apps send them two ways: the freedesktop `Notify` call, and GTK apps
 //! (and sandboxed ones, through the portal) GNOME's own
@@ -13,15 +19,19 @@
 //! This file holds a notification itself (`Notice`) and what tells one from
 //! another. `parse` reads the calls, `listen` is the thread on the bus,
 //! `apps` finds and runs the app one came from, `tray` is what the island
-//! keeps, and `banners` switches GNOME's own banners off and on.
+//! keeps, and `banners` switches GNOME's own banners off and on. `wire`
+//! reads what comes over the bus without letting its size run away, and
+//! `files` reads a file a notification names without ever waiting on it.
 mod apps;
 mod banners;
+pub(super) mod files;
 mod listen;
 mod parse;
 mod tray;
+pub(super) mod wire;
 
-pub use apps::{activate, launch};
-pub use banners::{restore_gnome_banners, GnomeBanners};
+pub use apps::{entry_for, gtk_action, run_gtk, start_entry};
+pub use banners::{restore_gnome_banners, restore_gnome_banners_before_exit, GnomeBanners};
 pub use listen::Notices;
 pub use tray::{Group, Tray};
 
@@ -31,7 +41,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc,
     },
-    time::SystemTime,
+    time::{Instant, SystemTime},
 };
 use zbus::zvariant::OwnedValue;
 
@@ -93,6 +103,9 @@ pub struct Notice {
     /// Its app may show banners (GNOME's setting for it): else it only
     /// goes on the list.
     banner: bool,
+    /// How pressing it is: a low one only goes on the list, a critical one
+    /// GNOME shows itself.
+    urgency: Urgency,
     /// The app's desktop entry, when it names one ("org.gnome.Nautilus").
     pub entry: Option<String>,
     /// The process that sent it, then its parents: the app's window is
@@ -105,12 +118,89 @@ pub struct Notice {
     pub picture: Option<Arc<super::picture::Picture>>,
 }
 
-/// What the listener heard: a notification, or the one with this key taken
-/// back by its app.
+/// How pressing a notification says it is, as GNOME reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Urgency {
+    /// GNOME only puts it on its list, never in a banner.
+    Low,
+    #[default]
+    Normal,
+    /// GNOME shows its banner even with banners off (Do Not Disturb, or
+    /// while the island hides them).
+    Critical,
+}
+
+/// Whether the island shows a banner for a notification: as GNOME would
+/// (never a low one, and only for an app GNOME lets show banners), and
+/// never a critical one, whose banner GNOME shows itself even while the
+/// island hides GNOME's: it would show twice.
+fn island_banner(urgency: Urgency, app_banners: bool) -> bool {
+    urgency == Urgency::Normal && app_banners
+}
+
+/// What the listener heard: a notification, the one with this key taken
+/// back (by its app, or closed in GNOME's list), or GNOME's banners setting
+/// changed by someone.
 #[derive(Debug)]
 pub enum Heard {
     New(Box<Notice>),
     Gone(u64),
+    BannersSetting,
+}
+
+/// Whether new notifications only count on the island, with no banner of
+/// its own: while it's off screen, under an open card, and whenever the
+/// desktop's own banners show (not GNOME, or GNOME's not hidden yet), so
+/// one never shows twice.
+pub fn island_quiet(on_screen: bool, card_open: bool, gnome_hidden: bool) -> bool {
+    !on_screen || card_open || !gnome_hidden
+}
+
+/// One pass of the island over GNOME's banners: they're kept in step with
+/// it (hidden while `island_shows`), and the answer is whether the
+/// notifications it takes in now are quiet ([`island_quiet`]). Those were
+/// heard since the last pass, and GNOME showed its own banner for each
+/// unless its banners were hidden already then. So in the pass that hides
+/// them (the island took over, or the notification server was learned
+/// late), they're only counted: none shows twice.
+pub fn banners_pass(
+    banners: &mut GnomeBanners,
+    island_shows: bool,
+    tray: &mut Tray,
+    now: Instant,
+    (on_screen, card_open): (bool, bool),
+) -> bool {
+    let hidden_before = banners.hidden();
+    banners.sync(island_shows, tray, now);
+    island_quiet(on_screen, card_open, hidden_before && banners.hidden())
+}
+
+/// Takes in what the listener heard: a new one goes on the tray (its key
+/// comes back, for the list's drop-in), one taken back leaves it, and
+/// GNOME's banners setting written by someone is read again (its Do Not
+/// Disturb switch).
+pub fn take_in(
+    heard: Heard,
+    tray: &mut Tray,
+    banners: &mut GnomeBanners,
+    now: Instant,
+    quiet: bool,
+) -> Option<u64> {
+    match heard {
+        Heard::New(n) => {
+            let key = n.key();
+            tray.add(*n, now, quiet);
+            Some(key)
+        }
+        Heard::Gone(key) => {
+            tray.remove(key, now);
+            None
+        }
+        Heard::BannersSetting => {
+            banners.changed();
+            None
+        }
+    }
 }
 
 impl Notice {
@@ -149,6 +239,7 @@ impl Notice {
             replaces: None,
             transient: false,
             banner: true,
+            urgency: Urgency::Normal,
             entry: None,
             pids: Vec::new(),
             gtk: None,

@@ -12,7 +12,7 @@ mod report;
 mod status;
 use super::{off_runtime, App, Msg};
 pub(super) use days::SavedDays;
-use helper::{fetch, load_summary, WEBKIT_DIR};
+use helper::{fetch, first_sign_in, first_sign_in_left, load_summary, WEBKIT_DIR};
 pub(super) use hours::Hours;
 use iced::Task;
 pub use report::{Report, TodayRow};
@@ -23,8 +23,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How often the hours are refreshed in the background.
+/// How often the hours are refreshed while Log time or Home shows them,
+/// and how old they may be when the island's Today card opens.
 const REFRESH_EVERY: Duration = Duration::from_secs(600);
+/// How often they're refreshed while only the island may show them: each
+/// refresh starts Python and a hidden web view, and opening the Today card
+/// brings them up to date anyway.
+const REFRESH_ISLAND: Duration = Duration::from_secs(1800);
 
 #[derive(Default)]
 pub struct State {
@@ -37,6 +42,9 @@ pub struct State {
     pub days: SavedDays,
     /// The Disconnect running was asked to erase `days` too.
     pub erase_days: bool,
+    /// Sauron's window is on screen: shown, and not closed to the
+    /// background since. Started at login, it starts hidden.
+    pub window_shown: bool,
 }
 
 pub type Reply = Result<Option<Arc<Report>>, Failure>;
@@ -53,9 +61,11 @@ impl State {
         } else {
             Status::Off
         };
-        if !linked {
-            // A first sign-in that never finished (Sauron quit or crashed
-            // during it) leaves a 42 session no Disconnect button can reach.
+        // A first sign-in that never finished (Sauron quit or crashed
+        // during it) leaves a 42 session no Disconnect button can reach.
+        // Only that: settings that failed to load also say "not linked",
+        // and must not sign you out.
+        if !linked && first_sign_in_left(root) {
             let _ = fetch(root, Command::Disconnect, None);
         }
         let mut saved = days::load(root).unwrap_or_default();
@@ -77,29 +87,64 @@ impl State {
             pending: None,
             days: saved,
             erase_days: false,
+            window_shown: !sauron::cli::started_at_login(),
         }
     }
 }
 
 impl App {
     pub(super) fn attendo_tick(&mut self) -> Task<Msg> {
-        if !cfg!(test)
-            && self.c.desktop_clock.attendo_linked
-            && !self.logtime.snap.currently_locked
-            && self.welcome.is_none()
-            && self.attendo.view.status != Status::Login
-            // Each sync starts Python and a hidden web view: only when the
-            // hours show somewhere (Log time, Home, or the desktop clock).
-            && (self.c.desktop_clock.enabled
-                || matches!(self.tab, sauron::cli::Tab::LogTime | sauron::cli::Tab::Home))
-            && self
-                .attendo
-                .last_attempt
-                .is_none_or(|at| at.elapsed() >= REFRESH_EVERY)
-        {
+        if !cfg!(test) && self.attendo_due(Instant::now()) {
             return self.attendo_command(Command::Refresh);
         }
         Task::none()
+    }
+    /// The island's Today card opened: hours older than [`REFRESH_EVERY`]
+    /// are brought up to date.
+    pub(in crate::app) fn attendo_card_opened(&mut self) -> Task<Msg> {
+        if !cfg!(test) && self.attendo_due_on_card(Instant::now()) {
+            return self.attendo_command(Command::Refresh);
+        }
+        Task::none()
+    }
+    /// How often the hours are refreshed in the background now. Each sync
+    /// starts Python and a hidden web view: often only while Log time or
+    /// Home shows them on screen, seldom while only the island may, never
+    /// while nothing does.
+    fn attendo_every(&self) -> Option<Duration> {
+        let page = matches!(self.tab, sauron::cli::Tab::LogTime | sauron::cli::Tab::Home);
+        if self.attendo.window_shown && page {
+            Some(REFRESH_EVERY)
+        } else if self.c.desktop_clock.enabled {
+            Some(REFRESH_ISLAND)
+        } else {
+            None
+        }
+    }
+    /// Whether a refresh may start at all: linked, unlocked, past the
+    /// welcome, and not waiting for a sign-in.
+    fn attendo_can_refresh(&self) -> bool {
+        self.c.desktop_clock.attendo_linked
+            && !self.logtime.snap.currently_locked
+            && self.welcome.is_none()
+            && self.attendo.view.status != Status::Login
+    }
+    /// Whether the last try was at least `every` before `now`.
+    fn attendo_older_than(&self, every: Duration, now: Instant) -> bool {
+        self.attendo
+            .last_attempt
+            .is_none_or(|at| now.saturating_duration_since(at) >= every)
+    }
+    /// Whether the background refresh is due at `now`.
+    fn attendo_due(&self, now: Instant) -> bool {
+        self.attendo_can_refresh()
+            && self
+                .attendo_every()
+                .is_some_and(|every| self.attendo_older_than(every, now))
+    }
+    /// Whether the Today card opening at `now` refreshes the hours.
+    fn attendo_due_on_card(&self, now: Instant) -> bool {
+        self.attendo_can_refresh() && self.attendo_older_than(REFRESH_EVERY, now)
     }
     pub(super) fn attendo_command(&mut self, command: Command) -> Task<Msg> {
         if self.attendo.view.busy()
@@ -126,16 +171,35 @@ impl App {
             _ => None,
         };
         self.attendo.pending = Some(command);
+        let first = command == Command::SignIn && !self.attendo.view.linked;
         Task::perform(
             async move {
                 off_runtime("Attendo", move || {
-                    fetch(&root, command, previous.as_deref())
+                    if first {
+                        first_sign_in(&root)
+                    } else {
+                        fetch(&root, command, previous.as_deref())
+                    }
                 })
                 .await
                 .unwrap_or_else(|_| Err(Failure::new(Status::Unavailable)))
             },
             Msg::AttendoResult,
         )
+    }
+    /// Erase hours or Keep hours on the Disconnect sheet. While a sync
+    /// runs the sheet stays open (its buttons wait, see the form): a
+    /// Disconnect can't start then, and the choice would be lost.
+    pub(super) fn attendo_disconnect(&mut self, erase: bool) -> Task<Msg> {
+        if self.attendo.view.busy() {
+            return Task::none();
+        }
+        self.modal = None;
+        let task = self.attendo_command(Command::Disconnect);
+        // Only a Disconnect that started erases, once it's done: a stale
+        // choice must never erase on a later one.
+        self.attendo.erase_days = erase && self.attendo.pending == Some(Command::Disconnect);
+        task
     }
     pub(super) fn attendo_result(&mut self, result: Reply) {
         let pending = self.attendo.pending.take();
@@ -228,8 +292,9 @@ mod tests {
         save_summary(&folder, SAMPLE).unwrap();
         let path = folder.join(SUMMARY);
         assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
-        // Not linked at start: a sign-in that never finished, whose session
-        // goes.
+        // Not linked at start, and marked as a first sign-in: one that
+        // never finished, whose session goes.
+        super::helper::mark_first_sign_in(&folder).unwrap();
         assert!(State::new(&root, false).view.report.is_none());
         assert!(!folder.exists());
         fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
@@ -301,17 +366,19 @@ mod tests {
         assert!(app.c.desktop_clock.attendo_linked);
         // Active period total (71100) + confirmed today (7200), and Attendo's
         // target (72000) automatically overrides the manual 108000 weekly goal.
-        assert_eq!(app.log_hours().week.total_secs, 78300);
+        assert_eq!(app.log_time_hours().week.total_secs, 78300);
         assert_eq!(app.weekly_goal_secs(), 72000);
         let refreshed = accept_summary(&folder, &data, app.attendo.view.report.as_deref());
         app.attendo_result(refreshed);
         app.attendo_result(Err(Failure::new(Status::Offline)));
-        assert_eq!(app.log_hours().week.total_secs, 78300);
+        assert_eq!(app.log_time_hours().week.total_secs, 78300);
         let saved = State::new(&app.p.data_dir, true);
         assert_eq!(saved.view.report.unwrap().today_at, now - 100);
         app.attendo_result(fetch(&app.p.data_dir, Command::Disconnect, None));
         assert!(!app.c.desktop_clock.attendo_linked);
-        assert_eq!(app.log_hours().week.total_secs, 0);
+        // Disconnected, keeping the hours: yesterday's 3 counted hours stay
+        // in the week (today's reading went with the report).
+        assert_eq!(app.log_time_hours().week.total_secs, 10800);
         assert_eq!(
             app.weekly_goal_secs(),
             app.c.desktop_clock.weekly_goal_secs()
@@ -352,6 +419,133 @@ mod tests {
         assert!(app.attendo.view.message().contains("Showing saved hours"));
         assert_eq!(app.attendo.view.command(), Command::SignIn);
         assert!(State::new(&app.p.data_dir, true).view.report.is_some());
+        drop(app);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn hours_refresh_often_only_while_a_page_shows_them() {
+        use sauron::{
+            cli::Tab,
+            config::{AppPaths, Config},
+        };
+        let home = std::env::temp_dir().join(format!("sauron-pace-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let (mut app, _) = App::new((
+            AppPaths::from_home(home.clone()),
+            Config {
+                logtime_setup_seen: true,
+                ..Default::default()
+            },
+            Tab::LogTime,
+        ));
+        app.c.desktop_clock.attendo_linked = true;
+        app.c.desktop_clock.enabled = true;
+        app.attendo.view.status = Status::Ready;
+        app.attendo.window_shown = true;
+        let at = Instant::now();
+        app.attendo.last_attempt = Some(at);
+        let after = |mins: u64| at + Duration::from_secs(mins * 60);
+        // Log time on screen: every 10 minutes.
+        assert!(!app.attendo_due(after(9)));
+        assert!(app.attendo_due(after(10)));
+        // Closed to the background, or another page: every 30 minutes,
+        // for the island.
+        app.attendo.window_shown = false;
+        assert!(!app.attendo_due(after(29)));
+        assert!(app.attendo_due(after(30)));
+        app.attendo.window_shown = true;
+        app.tab = Tab::Settings;
+        assert!(!app.attendo_due(after(29)));
+        app.tab = Tab::Home;
+        assert!(app.attendo_due(after(10)));
+        // No island and no page: never in the background.
+        app.tab = Tab::Settings;
+        app.c.desktop_clock.enabled = false;
+        assert!(!app.attendo_due(after(600)));
+        // The Today card opening: when the hours are 10 minutes old.
+        assert!(!app.attendo_due_on_card(after(9)));
+        assert!(app.attendo_due_on_card(after(10)));
+        // Never while signed out, or locked.
+        app.attendo.view.status = Status::Login;
+        assert!(!app.attendo_due_on_card(after(60)));
+        app.attendo.view.status = Status::Ready;
+        app.logtime.snap.currently_locked = true;
+        assert!(!app.attendo_due_on_card(after(60)));
+        drop(app);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn settings_that_fail_to_load_never_sign_you_out() {
+        use sauron::{
+            cli::Tab,
+            config::{AppPaths, Config},
+        };
+        let home = std::env::temp_dir().join(format!("sauron-unread-{}", std::process::id()));
+        let paths = AppPaths::from_home(home.clone());
+        let folder = paths.data_dir.join(WEBKIT_DIR);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .unwrap();
+        fs::write(folder.join("session.db"), b"cookies").unwrap();
+        save_summary(&folder, SAMPLE).unwrap();
+        // An unreadable settings.ini: Sauron starts with the defaults, which
+        // say Attendo isn't linked. The sign-in stays for the next start.
+        let (app, _) = App::new((paths.clone(), Config::default(), Tab::Home));
+        assert!(!app.attendo.view.linked);
+        drop(app);
+        assert_eq!(fs::read(folder.join("session.db")).unwrap(), b"cookies");
+        assert!(State::new(&paths.data_dir, true).view.report.is_some());
+        // A first sign-in Sauron stopped during: its session goes.
+        super::helper::mark_first_sign_in(&folder).unwrap();
+        assert!(State::new(&paths.data_dir, true).view.report.is_some());
+        assert!(folder.exists(), "linked: kept");
+        let _ = State::new(&paths.data_dir, false);
+        assert!(!folder.exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_disconnect_sheet_waits_for_a_sync_to_finish() {
+        use crate::app::Modal;
+        use sauron::{
+            cli::Tab,
+            config::{AppPaths, Config},
+        };
+        let home = std::env::temp_dir().join(format!("sauron-disc-sync-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let (mut app, _) = App::new((
+            AppPaths::from_home(home.clone()),
+            Config {
+                logtime_setup_seen: true,
+                ..Default::default()
+            },
+            Tab::LogTime,
+        ));
+        app.welcome = None;
+        app.c.desktop_clock.attendo_linked = true;
+        app.attendo.view.linked = true;
+        app.attendo.view.status = Status::Ready;
+        app.modal = Some(Modal::AttendoDisconnect);
+        // A background refresh starts while the sheet is open.
+        let _ = app.attendo_command(Command::Refresh);
+        assert_eq!(app.attendo.view.status, Status::Refreshing);
+        let _ = app.view();
+        // Erase hours meanwhile: nothing starts, nothing is remembered, and
+        // the sheet stays to be answered.
+        let _ = app.update(Msg::AttendoDisconnect(true));
+        assert!(matches!(app.modal, Some(Modal::AttendoDisconnect)));
+        assert!(!app.attendo.erase_days);
+        assert_eq!(app.attendo.view.status, Status::Refreshing);
+        // The sync ends: the same choice now disconnects and erases.
+        app.attendo_result(Err(Failure::new(Status::Offline)));
+        let _ = app.update(Msg::AttendoDisconnect(true));
+        assert!(app.modal.is_none());
+        assert_eq!(app.attendo.view.status, Status::Disconnecting);
+        assert!(app.attendo.erase_days);
         drop(app);
         fs::remove_dir_all(home).unwrap();
     }

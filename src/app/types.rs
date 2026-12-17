@@ -144,6 +144,8 @@ pub enum Msg {
     Background,
     /// Another launch of Sauron asked this copy to show its window.
     ShowWindow,
+    /// The window asked to hide is now gone from the screen.
+    WindowHidden,
     ShowSettings,
     WindowFocus(bool),
     NotificationFailed(bool),
@@ -299,10 +301,9 @@ pub enum Msg {
         peers: Vec<Peer>,
         /// Connections that ended since the last check.
         closed: Vec<Peer>,
-        /// Ignored connections (`(peer, reason)`), logged silently with no alerts.
+        /// Ignored connections (`(peer, reason)`): counted silently, with no
+        /// alerts, for the audit log's hourly line.
         ignored: Vec<(Peer, String)>,
-        /// Ignored connections that ended since the last check, logged silently.
-        ignored_closed: Vec<(Peer, String)>,
         /// x11vnc log lines about viewers and passwords.
         vnc_events: Vec<String>,
     },
@@ -320,6 +321,8 @@ pub enum Msg {
     FinishFaceSetup,
     /// The face models finished downloading, or failed to.
     ModelsReady(Result<(), String>),
+    /// Stop downloading the face models and leave the setup.
+    CancelFaceDownload,
     /// An unencrypted face profile from an earlier version was moved into
     /// the keyring (true), there was none (false), or moving it failed.
     ProfileSecured(Result<bool, String>),
@@ -424,6 +427,8 @@ pub enum Msg {
     AttendoDisconnect(bool),
     AttendoResult(super::attendo::Reply),
     SystemThemeChanged(iced::theme::Mode),
+    /// GNOME's look, now or after it changed (see `desktop_look_watch`).
+    DesktopLook(super::system::DesktopLook),
     Clock(super::desktop_clock::Change),
     ClockTest,
     ClockEvent(u64, super::desktop_clock::Event),

@@ -25,6 +25,9 @@ pub(super) struct Surface {
     pub(super) h: i32,
     pub(super) visible: bool,
     pub(super) at: (i32, i32),
+    /// The frame last sent (blue, green, red, alpha): `back` holds it, so
+    /// only what changes from it is sent again.
+    last: Option<Vec<u8>>,
 }
 impl Surface {
     pub(super) fn new(d: &Desktop, name: &str, w: i32, h: i32, interactive: bool) -> Result<Self> {
@@ -96,6 +99,7 @@ impl Surface {
             h,
             visible: false,
             at: (-1, -1),
+            last: None,
         })
     }
     // GNOME draws override-redirect windows over its bar, but the XComposite
@@ -266,25 +270,19 @@ impl Surface {
     ) -> Result<()> {
         let c = &d.c;
         debug_assert_eq!((self.w, self.h), (img.width() as i32, img.height() as i32));
-        // X11 little-endian ARGB expects BGRA bytes. Upload in strips, then present once.
+        // X11 little-endian ARGB expects BGRA bytes.
         for p in img.data_mut().as_chunks_mut::<4>().0 {
             p.swap(0, 2)
         }
-        let stride = self.w as usize * 4;
-        let rows = (60000 / stride).max(1);
-        for (i, bytes) in img.data().chunks(rows * stride).enumerate() {
-            c.put_image(
-                ImageFormat::Z_PIXMAP,
-                self.back,
-                d.gc,
-                self.w as u16,
-                (bytes.len() / stride) as u16,
-                0,
-                (i * rows) as i16,
-                0,
-                32,
-                bytes,
-            )?;
+        // Only what changed since the last frame is sent: `back` keeps the
+        // rest. A frame like the last one sends nothing at all.
+        let (w, h) = (self.w as usize, self.h as usize);
+        let bands = match &self.last {
+            Some(old) => changed_bands(old, img.data(), w),
+            None => vec![Band::whole(w, h)],
+        };
+        for band in &bands {
+            self.upload(d, img.data(), band)?;
         }
         if self.at != (x, y) {
             let at = ConfigureWindowAux::new().x(x + d.x).y(y + d.y);
@@ -297,7 +295,8 @@ impl Surface {
             }
             self.at = (x, y)
         }
-        if !self.visible {
+        let mapping = !self.visible;
+        if mapping {
             c.map_window(self.id)?;
             c.configure_window(
                 self.id,
@@ -314,7 +313,62 @@ impl Surface {
             }
             self.visible = true
         }
-        self.present(d)
+        self.last = Some(img.take());
+        // Just shown, the whole of it; else only what changed.
+        if mapping {
+            return self.present(d);
+        }
+        for b in &bands {
+            c.copy_area(
+                self.back,
+                self.id,
+                d.gc,
+                b.left as i16,
+                b.top as i16,
+                b.left as i16,
+                b.top as i16,
+                b.cols as u16,
+                b.rows as u16,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Send `band` of the frame `bgra` to `back`, in strips that keep each
+    /// request well under the X server's limit.
+    fn upload(&self, d: &Desktop, bgra: &[u8], band: &Band) -> Result<()> {
+        let stride = self.w as usize * 4;
+        let row_bytes = band.cols * 4;
+        let rows = (60000 / row_bytes).max(1);
+        let mut strip = Vec::new();
+        for top in (band.top..band.top + band.rows).step_by(rows) {
+            let n = rows.min(band.top + band.rows - top);
+            // The full width is already one piece; a narrower band's rows
+            // are gathered first.
+            let bytes = if band.cols == self.w as usize {
+                &bgra[top * stride..(top + n) * stride]
+            } else {
+                strip.clear();
+                for y in top..top + n {
+                    let at = y * stride + band.left * 4;
+                    strip.extend_from_slice(&bgra[at..at + row_bytes]);
+                }
+                &strip[..]
+            };
+            d.c.put_image(
+                ImageFormat::Z_PIXMAP,
+                self.back,
+                d.gc,
+                band.cols as u16,
+                n as u16,
+                band.left as i16,
+                top as i16,
+                0,
+                32,
+                bytes,
+            )?;
+        }
+        Ok(())
     }
     pub(super) fn present(&self, d: &Desktop) -> Result<()> {
         d.c.copy_area(
@@ -330,6 +384,85 @@ impl Surface {
         )?;
         Ok(())
     }
+}
+
+/// A part of a frame that changed: columns `left..left + cols` of rows
+/// `top..top + rows`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Band {
+    left: usize,
+    top: usize,
+    cols: usize,
+    rows: usize,
+}
+
+impl Band {
+    fn whole(w: usize, h: usize) -> Self {
+        Band {
+            left: 0,
+            top: 0,
+            cols: w,
+            rows: h,
+        }
+    }
+}
+
+/// Changed rows this close are sent as one band: another request costs
+/// more than a few rows sent again.
+const BAND_GAP: usize = 16;
+/// At most this many bands; more are sent as one.
+const MOST_BANDS: usize = 6;
+
+/// Where frame `new` differs from `old`, both `w` pixels of 4 bytes wide:
+/// bands of changed rows, each only as wide as its changed columns. None
+/// when they're alike; the whole frame when their sizes differ.
+fn changed_bands(old: &[u8], new: &[u8], w: usize) -> Vec<Band> {
+    let stride = w * 4;
+    if stride == 0 || old.len() != new.len() {
+        return vec![Band::whole(w, new.len() / stride.max(1))];
+    }
+    let mut bands: Vec<Band> = Vec::new();
+    for (y, (a, b)) in old
+        .chunks_exact(stride)
+        .zip(new.chunks_exact(stride))
+        .enumerate()
+    {
+        if a == b {
+            continue;
+        }
+        let (a, b) = (a.as_chunks::<4>().0, b.as_chunks::<4>().0);
+        let first = a.iter().zip(b).position(|(p, q)| p != q).unwrap_or(0);
+        let last = a.iter().zip(b).rposition(|(p, q)| p != q).unwrap_or(w - 1);
+        match bands.last_mut() {
+            Some(band) if y - (band.top + band.rows) < BAND_GAP => {
+                let right = (band.left + band.cols).max(last + 1);
+                band.left = band.left.min(first);
+                band.cols = right - band.left;
+                band.rows = y + 1 - band.top;
+            }
+            _ => bands.push(Band {
+                left: first,
+                top: y,
+                cols: last + 1 - first,
+                rows: 1,
+            }),
+        }
+    }
+    if bands.len() > MOST_BANDS {
+        let left = bands.iter().map(|b| b.left).min().unwrap_or(0);
+        let right = bands.iter().map(|b| b.left + b.cols).max().unwrap_or(w);
+        let (top, end) = (
+            bands[0].top,
+            bands[bands.len() - 1].top + bands[bands.len() - 1].rows,
+        );
+        bands = vec![Band {
+            left,
+            top,
+            cols: right - left,
+            rows: end - top,
+        }];
+    }
+    bands
 }
 
 /// A rounded rectangle as rows one pixel high, for an input shape. The
@@ -394,4 +527,126 @@ pub(super) fn draw_edge(
         pix.fill_rect(r, &p, tiny_skia::Transform::identity(), None)
     }
     s.show(d, x, y, pix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame `w` × `h`, every pixel `v`.
+    fn frame(w: usize, h: usize, v: u8) -> Vec<u8> {
+        vec![v; w * h * 4]
+    }
+
+    fn set(f: &mut [u8], w: usize, (x, y): (usize, usize), v: u8) {
+        f[(y * w + x) * 4 + 1] = v;
+    }
+
+    #[test]
+    fn a_frame_like_the_last_sends_nothing() {
+        let f = frame(460, 38, 0);
+        assert_eq!(changed_bands(&f, &f.clone(), 460), vec![]);
+    }
+
+    #[test]
+    fn only_the_changed_rows_and_columns_are_sent() {
+        let (w, h) = (680, 440);
+        let old = frame(w, h, 7);
+        let mut new = old.clone();
+        // A button lit: rows 20 to 43, columns 300 to 323.
+        for y in 20..44 {
+            for x in 300..324 {
+                set(&mut new, w, (x, y), 99);
+            }
+        }
+        assert_eq!(
+            changed_bands(&old, &new, w),
+            vec![Band {
+                left: 300,
+                top: 20,
+                cols: 24,
+                rows: 24
+            }]
+        );
+        // A bar far below it: a second band, each as wide as its own change.
+        set(&mut new, w, (40, 400), 1);
+        set(&mut new, w, (90, 402), 1);
+        let bands = changed_bands(&old, &new, w);
+        assert_eq!(bands.len(), 2);
+        assert_eq!(
+            bands[1],
+            Band {
+                left: 40,
+                top: 400,
+                cols: 51,
+                rows: 3
+            }
+        );
+    }
+
+    #[test]
+    fn close_changes_share_a_band_and_many_become_one() {
+        let w = 100;
+        let old = frame(w, 300, 0);
+        let mut new = old.clone();
+        // Rows 10 and 20: closer than the gap, one band of 11 rows.
+        set(&mut new, w, (5, 10), 1);
+        set(&mut new, w, (60, 20), 1);
+        assert_eq!(
+            changed_bands(&old, &new, w),
+            vec![Band {
+                left: 5,
+                top: 10,
+                cols: 56,
+                rows: 11
+            }]
+        );
+        // A change every 40 rows: too many bands, sent as one.
+        let mut many = old.clone();
+        for y in (0..300).step_by(40) {
+            set(&mut many, w, (50, y), 1);
+        }
+        assert_eq!(
+            changed_bands(&old, &many, w),
+            vec![Band {
+                left: 50,
+                top: 0,
+                cols: 1,
+                rows: 281
+            }]
+        );
+    }
+
+    #[test]
+    fn the_bands_sent_over_the_last_frame_make_the_new_one() {
+        // Changes scattered as a frame's would be: a lit button, a moving
+        // bar, a few lone pixels. What `back` holds after the bands are
+        // sent is the new frame, byte for byte.
+        let (w, h) = (120, 90);
+        let old: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let mut new = old.clone();
+        for (i, at) in [(3, 2), (4, 2), (60, 30), (61, 31), (119, 89), (0, 50)]
+            .into_iter()
+            .enumerate()
+        {
+            set(&mut new, w, at, i as u8 + 1);
+        }
+        for x in 10..50 {
+            set(&mut new, w, (x, 70), 200);
+        }
+        let mut back = old.clone();
+        for b in changed_bands(&old, &new, w) {
+            for y in b.top..b.top + b.rows {
+                let at = (y * w + b.left) * 4;
+                back[at..at + b.cols * 4].copy_from_slice(&new[at..at + b.cols * 4]);
+            }
+        }
+        assert!(back == new);
+    }
+
+    #[test]
+    fn a_frame_of_another_size_is_sent_whole() {
+        let bands = changed_bands(&frame(10, 4, 0), &frame(10, 5, 0), 10);
+        assert_eq!(bands, vec![Band::whole(10, 5)]);
+    }
 }

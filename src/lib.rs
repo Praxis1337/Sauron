@@ -23,6 +23,7 @@ pub mod procs;
 pub mod report;
 pub mod screenshots;
 pub mod share;
+pub mod shutdown;
 pub mod sidebar;
 pub mod tools;
 pub mod updates;

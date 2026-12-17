@@ -26,29 +26,25 @@ impl Revision {
     /// Check the original contents before replacing a Markdown file. Comparing
     /// bytes also catches two edits within one filesystem timestamp. A file
     /// changed elsewhere is left as it is and `text` goes to a conflict copy
-    /// beside it; the caller then loads the file again.
+    /// beside it; the caller then loads the file again. A file that couldn't
+    /// be read when loaded is never written over: what it holds now is
+    /// unknown, so `text` always goes to a conflict copy.
     pub fn save(&mut self, dir: &Path, file: &str, text: &str) -> io::Result<Saved> {
         let path = inside(dir, file)?;
         let on_disk = match read_text(&path) {
             Ok(s) => Self::of(&s),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Self::Missing,
-            // No longer text (or no longer a plain file): someone else's now.
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput
-                ) =>
-            {
-                Self::Unreadable
-            }
-            Err(e) => return Err(e),
+            // No longer text, no longer a plain file, or no longer readable
+            // (say, no permission): what it holds is unknown, so the copy
+            // keeps the text, and the reload that follows pauses.
+            Err(_) => Self::Unreadable,
         };
         let next = Self::of(text);
         if on_disk == next {
             *self = next;
             return Ok(Saved::Written(modified(dir, file)));
         }
-        if on_disk != *self {
+        if on_disk != *self || *self == Self::Unreadable {
             let copy = save_conflict_copy(dir, file, text)?;
             return Ok(Saved::Conflict { copy });
         }
