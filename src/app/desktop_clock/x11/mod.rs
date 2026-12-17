@@ -5,6 +5,8 @@
 //!
 //! - `desktop`: the connection and the monitor, GNOME's clock, the glass.
 //! - `surface`: the windows, their input shapes, the warning edges.
+//! - `pace`: how often an open card's glass is read, and what shows
+//!   through it.
 //! - `pointer`: dragging the pill, the pointer holding the island.
 //! - `list`: the notification list card's motion.
 //! - `apps`: bringing up the app a notification came from.
@@ -14,14 +16,17 @@
 mod apps;
 mod desktop;
 mod list;
+mod pace;
 mod pointer;
 mod serve;
 mod surface;
+use super::dconf::Watch;
 use super::{
+    behind::Wallpaper,
     media::Media,
     model::Frame,
     notify::{GnomeBanners, Notices, Tray},
-    paint, Event as Output,
+    paint, Beat, Event as Output,
 };
 use desktop::Desktop;
 use serve::serve;
@@ -34,6 +39,15 @@ use std::{
 use tokio::sync::watch;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+/// GNOME's settings the island follows (dconf paths): whether it shows its
+/// banners (its Do Not Disturb), and how it shows its clock.
+const WATCHED: [&str; 2] = [
+    "/org/gnome/desktop/notifications/show-banners",
+    "/org/gnome/desktop/interface/clock-",
+];
+const BANNERS: usize = 0;
+const CLOCK: usize = 1;
 
 /// A reason the clock can't run here at all (Wayland, no display, one too
 /// small): trying again won't help. Anything else (the shell restarting, a
@@ -58,20 +72,30 @@ fn permanent(why: impl Into<String>) -> Box<dyn Error> {
 /// changing) sets it up again, at once after a rebuild, else after a short
 /// wait, for up to a minute of failing. A permanent reason, or failing
 /// that long, ends it with the error.
+///
+/// `beat` is marked on every pass, so the app can tell when the island
+/// stops drawing.
 pub fn run(
     wake: &mut UnixStream,
     updates: &mut watch::Receiver<Frame>,
+    beat: &Beat,
     mut send: impl FnMut(Output) -> bool,
 ) -> Result<()> {
     let mut fonts = paint::Fonts::new();
     // What's playing, for its bars in the island.
     let media = Media::start();
+    // The wallpaper for the cards' glass: read the first time it shows,
+    // and kept across rebuilds of the windows.
+    let wallpaper = Wallpaper::default();
     // Every app's notifications: their banner, and the Status zone's list
-    // that keeps them. Kept across rebuilds of the windows.
-    let notices = Notices::start();
+    // that keeps them. Kept across rebuilds of the windows. Listened for
+    // only while Settings shows them in the island.
+    let mut notices = Notices::default();
     let mut tray = Tray::default();
+    // GNOME's settings the island follows, read again when they change.
+    let settings = Watch::start(&WATCHED);
     // Dropped when the clock stops: GNOME's banners come back with it.
-    let mut banners = GnomeBanners::new(&mut tray, Instant::now());
+    let mut banners = GnomeBanners::new(&mut tray, Instant::now(), settings.changed(BANNERS));
     let mut retry = Reconnect::default();
     loop {
         let started = Instant::now();
@@ -81,8 +105,8 @@ pub fn run(
                 wake,
                 updates,
                 &mut fonts,
-                &media,
-                (&notices, &mut tray, &mut banners),
+                (&media, &wallpaper, beat, &settings.changed(CLOCK)),
+                (&mut notices, &mut tray, &mut banners),
                 &mut send,
             )
         });
@@ -97,6 +121,9 @@ pub fn run(
             // set up again in a moment, for a while, while GNOME's banners
             // stand in for the island.
             Err(e) => {
+                // Off screen until it's back: the app's own windows stand
+                // in for it meanwhile, rather than waiting on it.
+                send(Output::Shown(false));
                 let Some(wait) = retry.failed(started, now) else {
                     return Err(e);
                 };

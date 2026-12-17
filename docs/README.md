@@ -12,7 +12,7 @@ Each guide below explains how a feature works, its security and privacy model, a
 | --- | --- | --- | --- |
 | **Architecture & UI** | [architecture.md](architecture.md) | Entry points, CLI, Iced MVU app structure, theming, configuration, single-instance lock, desktop integration | [`src/main.rs`](../src/main.rs), [`src/lib.rs`](../src/lib.rs), [`src/app/`](../src/app/), [`src/config/`](../src/config/) |
 | **Privacy Watch** | [privacy-watch.md](privacy-watch.md) | Real-time detection of remote connections (VNC/SSH/RDP/custom), sessions & logins, foreign accounts, screen-sharing apps, screenshots, camera & microphone, and alert popups | [`src/net_watch/`](../src/net_watch/), [`src/screenshots/`](../src/screenshots/), [`src/devices/`](../src/devices/), [`src/procs.rs`](../src/procs.rs), [`src/sessions.rs`](../src/sessions.rs), [`src/logins.rs`](../src/logins.rs), [`src/foreign.rs`](../src/foreign.rs), [`src/popup.rs`](../src/popup.rs) |
-| **Log Time** | [log-time.md](log-time.md) | Active session duration tracking (excluding locked screen time), multi-post iSCSI `$HOME` logout recovery, segmented timeline, and school Intra calibration log | [`src/logtime/`](../src/logtime/), [`src/app/update/logtime.rs`](../src/app/update/logtime.rs), [`src/app/view/logtime/`](../src/app/view/logtime/) |
+| **Log Time & the island** | [log-time.md](log-time.md) | Active session duration tracking (excluding locked screen time), multi-post iSCSI `$HOME` logout recovery, segmented timeline, Attendo, and the top-bar island (Today card with notifications, Focus timer, music, alerts) | [`src/logtime/`](../src/logtime/), [`src/app/update/logtime.rs`](../src/app/update/logtime.rs), [`src/app/view/logtime/`](../src/app/view/logtime/), [`src/app/desktop_clock/`](../src/app/desktop_clock/) |
 | **Encrypted Vault** | [encrypted-vault.md](encrypted-vault.md) | In-place `gocryptfs` folder encryption, verified import/sync, backup strategy, space estimation, password rotation, reset/erase, and pinned `gocryptfs` installer | [`src/vault.rs`](../src/vault.rs), [`src/vault/overlay/`](../src/vault/overlay/), [`src/vault/backup.rs`](../src/vault/backup.rs), [`src/vault/space.rs`](../src/vault/space.rs), [`src/vault/installer.rs`](../src/vault/installer.rs), [`src/vault/reset.rs`](../src/vault/reset.rs) |
 | **Browser Encryption** | [browser-encryption.md](browser-encryption.md) | Guided profile encryption for 11 Linux browsers, cache exclusion/cleanup, `.desktop` launcher wrapping, and automatic re-locking when a browser closes | [`src/browsers/`](../src/browsers/), [`src/app/update/browsers.rs`](../src/app/update/browsers.rs), [`src/app/view/browser_setup.rs`](../src/app/view/browser_setup.rs) |
 | **Unlock Methods** | [unlock-methods.md](unlock-methods.md) | Phone passkey unlock (FIDO2/CTAP2 hybrid QR + Bluetooth + PRF + AES-256-GCM) and legacy Face unlock (IR camera, YuNet/SFace ONNX, Secret Service keyring) | [`src/phone.rs`](../src/phone.rs), [`src/vault/phone.rs`](../src/vault/phone.rs), [`src/face/`](../src/face/), [`src/vault/face.rs`](../src/vault/face.rs) |
@@ -41,7 +41,9 @@ src/
 ├── app/                     # Iced GUI application (MVU: state, subscriptions, update/, view/)
 │   ├── mod.rs               # App struct, initialization (App::new), title, theme, view dispatch
 │   ├── types.rs             # Msg, Switch, Modal, setup wizard enums, BrowserInfo, AreaStats
-│   ├── helpers.rs           # Shared App helper methods (logging, alerts, modals, guide, vault helpers)
+│   ├── helpers.rs           # Core App plumbing (settings save, audit log, opening sheets, theme)
+│   ├── alerts.rs, pass_grace.rs, vault_state.rs, browser_guide.rs, face_phone.rs, system.rs, motion.rs
+│   ├── desktop_clock/       # The top-bar island: X11 loop (x11/), drawing (paint/), notifications (notify/), music
 │   ├── subscriptions.rs     # Background event streams (network, sessions, logins, devices, screenshots, phone)
 │   ├── banner.rs            # Release banner decoding/rounding & update/gocryptfs background checks
 │   ├── update/              # Domain-separated App::update message handlers
@@ -56,7 +58,10 @@ src/
 ├── vault/                   # gocryptfs overlay, backups, space estimation, installer, reset, phone/face keys
 ├── share/                   # LAN peer discovery, SPAKE2 + AES-256-GCM transport, resumable file/folder/text transfer
 ├── eye_comfort/             # Non-gamma X11 click-through dimming/tint overlay & 20-20-20 break timer state machine
-├── face/                    # Pure-Rust ONNX face pipeline (camera, CLAHE, YuNet, SFace, keyring)
-└── audit.rs, cli.rs, desktop.rs, eye_popup.rs, foreign.rs, icons.rs, instance.rs, layers.rs, logins.rs,
-    phone.rs, picker.rs, popup.rs, procs.rs, report.rs, sessions.rs, theme.rs, tools.rs, updates.rs
+├── face/                    # Pure-Rust ONNX face pipeline (camera, CLAHE, YuNet, SFace, keyring; one camera session in session/)
+├── focus/                   # Tasks.md and notes files: tasks, notes, links, trash
+├── shutdown.rs, shutdown/   # Exit hooks run however Sauron stops (quit, signals, the display going away, a panic)
+└── audit.rs, cli.rs, desktop.rs, eye_popup.rs, foreign.rs, home_layout.rs, icons.rs, instance.rs, layers.rs,
+    logins.rs, phone.rs, picker.rs, popup.rs, procs.rs, report.rs, sessions.rs, sidebar.rs, theme.rs, tools.rs,
+    updates.rs
 ```

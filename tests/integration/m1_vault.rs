@@ -658,11 +658,15 @@ fn face_unlock_keyring_roundtrip() {
     fn enroll(_: &AppPaths) -> Result<sauron::face::Profile, String> {
         Ok(profile())
     }
-    fn matches(_: &AppPaths, _: &sauron::face::Profile) -> Result<(), String> {
+    use sauron::face::{session::Refused, Reference};
+    fn matches(_: &AppPaths, _: &Reference) -> Result<(), Refused> {
         Ok(())
     }
-    fn refuses(_: &AppPaths, _: &sauron::face::Profile) -> Result<(), String> {
-        Err("Face did not match across three usable exposures.".into())
+    fn refuses(_: &AppPaths, _: &Reference) -> Result<(), Refused> {
+        Err(Refused {
+            message: sauron::face::session::NO_MATCH.into(),
+            compared: true,
+        })
     }
     let seen = vault::face::Eyes {
         enroll,

@@ -13,6 +13,7 @@ mod support;
 use support::*;
 
 mod eyes;
+mod face;
 mod focus_notes;
 mod home_grid;
 mod logtime;
@@ -22,5 +23,6 @@ mod reduce_motion;
 mod regressions;
 mod share;
 mod shell;
+mod tasks_md;
 mod updates;
 mod vault_flows;

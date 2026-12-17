@@ -70,6 +70,30 @@ pub(super) const PASS_GRACE: std::time::Duration = std::time::Duration::from_sec
 /// on disk (its path then no longer leads to it).
 const SELF_EXE: &str = "/proc/self/exe";
 
+/// What Sauron changed outside itself, undone however it stops: quitting,
+/// an update's restart, the session ending, `pkill`, the display going
+/// away, a panic in the window's loop. GNOME's banners, which the island
+/// hides, come back; after `kill -9` or a hard crash they come back at the
+/// next start instead (`App::new`).
+fn register_shutdown_hooks() {
+    sauron::shutdown::on_exit(
+        GNOME_BANNERS_HOOK,
+        desktop_clock::restore_gnome_banners_before_exit,
+    );
+}
+const GNOME_BANNERS_HOOK: &str = "gnome-banners";
+
+/// Arm all of that, once per process and only in the copy of Sauron that
+/// runs, after any `fork` (it starts the thread that waits for the stop
+/// signals). Keep what it returns alive across the window's loop: leaving
+/// it, by a return or a panic (Quit, an update's restart, a crash), runs
+/// the undoing for any exit.
+pub fn arm_shutdown() -> sauron::shutdown::RunOnDrop {
+    register_shutdown_hooks();
+    sauron::shutdown::watch_signals();
+    sauron::shutdown::RunOnDrop
+}
+
 pub struct App {
     p: AppPaths,
     c: Config,
@@ -99,6 +123,14 @@ pub struct App {
     /// GNOME's animations are off; read at start and on window focus.
     system_calm: bool,
     focused: bool,
+    /// The window is hidden (in the background): nothing is drawn, and the
+    /// vault is read less often. Set only once the window is really gone
+    /// (see `Msg::WindowHidden`), so it closes on its page, not a blank one.
+    hidden: bool,
+    /// The last ask was to hide the window, and how many hides have not
+    /// come back as `Msg::WindowHidden` yet.
+    hiding: bool,
+    hides_pending: u32,
     rule_port: String,
     rule_label: String,
     ignore_host: String,
@@ -130,6 +162,9 @@ pub struct App {
     helper_refused: Option<String>,
     /// The latest gocryptfs check; answers from older checks are ignored.
     helper_check: u64,
+    /// gocryptfs was already brought up to date on its own this run (once,
+    /// so an offline machine isn't retried over and over).
+    helper_auto_tried: bool,
     update_status: String,
     /// Installing an update: everything else waits.
     update_busy: bool,
@@ -183,6 +218,9 @@ pub struct App {
     halo: Option<(halo::Kind, Instant, FaceCheck)>,
     /// The guided enrollment's live preview and ring, while it runs.
     scan: Option<halo::Scan>,
+    /// The camera's picture "Was this you?" asks about, while it is open.
+    /// Only ever in memory.
+    look_picture: Option<iced::widget::image::Handle>,
     /// The folder chooser is open.
     choosing_folder: bool,
     current_password: Zeroizing<String>,
@@ -193,6 +231,8 @@ pub struct App {
     error: String,
     count: Result<usize, String>,
     audit: AuditLogger,
+    /// Connections of ignored hosts, counted for the audit log's hourly line.
+    ignored: update::IgnoredTally,
     /// Epoch for all looping animations.
     clock: Instant,
     /// Alerts not yet seen; the status orb stays red while this is above zero.
@@ -288,6 +328,9 @@ pub struct App {
     lock_busy_gen: u64,
     /// A browser to open once its profile is unlocked.
     pending_browser: Option<(String, Vec<String>)>,
+    /// "Open it here anyway?" for a browser whose lock names another
+    /// computer, asked once the popup that was open then closes.
+    pending_lock_ask: Option<Modal>,
     /// Browser setup: the chosen browsers, what encrypting them would do
     /// with the originals, and what to tell the person at the end.
     guide_picked: BTreeSet<&'static str>,
@@ -382,6 +425,7 @@ impl App {
             helper_can_install: false,
             helper_refused: None,
             helper_check: 0,
+            helper_auto_tried: false,
             setup_pending: false,
             face_enrolled,
             #[cfg(test)]
@@ -400,6 +444,7 @@ impl App {
             recent_shots: HashMap::new(),
             halo: None,
             scan: None,
+            look_picture: None,
             current_password: Zeroizing::default(),
             installing_helper: false,
             p,
@@ -408,6 +453,7 @@ impl App {
             modal,
             count,
             audit,
+            ignored: Default::default(),
             watch: Default::default(),
             sessions: BTreeSet::new(),
             session_generation: 0,
@@ -425,6 +471,9 @@ impl App {
             // Tests must not depend on the machine's GNOME settings.
             system_calm: if cfg!(test) { false } else { system_calm() },
             focused: true,
+            hidden: false,
+            hiding: false,
+            hides_pending: 0,
             rule_port: String::new(),
             rule_label: String::new(),
             ignore_host: String::new(),
@@ -500,6 +549,7 @@ impl App {
             lock_busy_closing: None,
             lock_busy_gen: 0,
             pending_browser: None,
+            pending_lock_ask: None,
             guide_picked: BTreeSet::new(),
             guide_plan: None,
             guide_open: Vec::new(),
@@ -530,6 +580,10 @@ impl App {
         } else {
             Task::none()
         };
+        // Not shown yet, so there is no page to close on: empty at once.
+        app.hidden = system::take_window_ask().unwrap_or(false);
+        app.hiding = app.hidden;
+        app.hides_pending = u32::from(app.hidden);
         let check = Task::perform(async {}, |_| Msg::AutoCheckUpdates);
         let remind = Task::perform(async {}, |_| Msg::BackupReminder);
         app.sync_launchers();

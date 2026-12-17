@@ -1,7 +1,7 @@
 //! The gocryptfs helper the vault runs on: installing, updating and
 //! checking which version is there.
 
-use super::super::{App, Msg};
+use super::super::{App, Modal, Msg};
 use iced::Task;
 use sauron::vault;
 
@@ -52,9 +52,14 @@ impl App {
                         return self.check_gocryptfs();
                     }
                     Err(e) => {
+                        let verb = if updating && self.helper_ready {
+                            "Update"
+                        } else {
+                            "Installation"
+                        };
                         self.helper_ready = vault::gocryptfs_path(&self.p).is_ok();
-                        let verb = if updating { "Update" } else { "Installation" };
                         self.helper_status = format!("{verb} failed: {e}");
+                        self.log("gocryptfs_install_failed", &format!("{verb} failed: {e}"));
                     }
                 }
             }
@@ -148,10 +153,41 @@ impl App {
                         self.helper_status = reason;
                     }
                 }
+                return self.auto_update_gocryptfs();
             }
             _ => unreachable!(),
         }
         Task::none()
+    }
+
+    /// Anyone who has encrypted folders, or is setting them up, gets the
+    /// gocryptfs Sauron pins without being asked: a missing copy, or one
+    /// older than the pinned release (a system 1.8.0, say), is replaced by it.
+    /// A refused copy is left for the person to decide. Tried once a run;
+    /// Settings keeps its button for another try.
+    pub(in crate::app) fn auto_update_gocryptfs(&mut self) -> Task<Msg> {
+        let setting_up = matches!(self.modal, Some(Modal::BrowserSetup(_)));
+        let needed = self.helper_update.is_some()
+            || (!self.helper_ready && self.helper_can_install && self.helper_refused.is_none());
+        if !needed
+            || self.helper_auto_tried
+            || self.installing_helper
+            || self.update_busy
+            || !(setting_up || self.has_encrypted_folders())
+        {
+            return Task::none();
+        }
+        self.helper_auto_tried = true;
+        self.installing_helper = true;
+        // Never opens the setup on its own when done, unlike Install.
+        self.helper_updating = true;
+        self.helper_check += 1;
+        self.helper_status = if self.helper_ready {
+            "Updating gocryptfs…".into()
+        } else {
+            "Downloading and checking gocryptfs…".into()
+        };
+        self.install_gocryptfs_task()
     }
 
     /// Download and install gocryptfs off the UI thread.

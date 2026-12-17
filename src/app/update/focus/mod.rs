@@ -214,6 +214,10 @@ impl App {
     pub(in crate::app) fn focus_load(&mut self) {
         let dir = self.focus_dir();
         let f = &mut self.focus;
+        if f.dir != dir {
+            // A copy in the old folder isn't news about this one.
+            f.tasks_conflict_copy = None;
+        }
         f.dir = dir.clone();
         f.loaded = true;
         // The folder is a vault of its own: it opens in Obsidian as it is.
@@ -246,11 +250,18 @@ impl App {
             }
             Err(e) => {
                 f.tasks_revision = files::Revision::Unreadable;
-                f.error = format!("Couldn't read Tasks.md: {e}. Task editing is paused.");
+                f.error = format!("{TASKS_READ_ERROR} {e}. Task editing is paused.");
+                // Edits already sent to a copy aren't waiting: say where.
+                if let Some(copy) = &f.tasks_conflict_copy {
+                    f.error = format!("{} {}", f.error, edits_saved_in(copy));
+                }
                 return;
             }
         };
-        if f.error.starts_with("Couldn't read Tasks.md:") {
+        if let Some(copy) = f.tasks_conflict_copy.take() {
+            // The edits on the board give way to this version now.
+            f.error = conflict_notice(files::TASKS_FILE, &copy);
+        } else if f.error.starts_with(TASKS_READ_ERROR) {
             f.error.clear();
         }
         let doc = files::parse_tasks_doc(&text);
@@ -286,14 +297,26 @@ impl App {
         f.open_note(f.note);
     }
 
+    /// Whether task editing is paused because `Tasks.md` couldn't be read.
+    pub(in crate::app) fn tasks_paused(&self) -> bool {
+        self.focus.tasks_revision == files::Revision::Unreadable
+    }
+
     /// Writes `Tasks.md`. Changed elsewhere meanwhile: these tasks go to a
     /// conflict copy and the other version is loaded. `Err` (also shown in
-    /// Focus) only when nothing could be saved.
+    /// Focus) when nothing could be saved, and while task editing is paused:
+    /// edits then stay waiting until `Tasks.md` can be read again.
     fn focus_save_tasks(&mut self) -> Result<(), String> {
-        let f = &mut self.focus;
-        if f.tasks_revision == files::Revision::Unreadable {
-            return Ok(());
+        if self.tasks_paused() {
+            return Err(TASKS_PAUSED.into());
         }
+        self.write_tasks()
+    }
+
+    /// Saves the tasks as `focus_save_tasks` does, even while paused: from
+    /// a paused `Tasks.md` they always go to a conflict copy, never over it.
+    fn write_tasks(&mut self) -> Result<(), String> {
+        let f = &mut self.focus;
         let doc = TasksDoc {
             tasks: f.tasks.clone(),
             lists: f.custom_lists.clone(),
@@ -312,9 +335,11 @@ impl App {
             }
             Ok(files::Saved::Conflict { copy }) => {
                 f.tasks_dirty = None;
+                // The reload says where the edits went, now or, if that
+                // version can't be read, again once it can.
+                f.tasks_conflict_copy = Some(copy);
                 // Timer seconds not yet saved are added to the other version.
                 self.reload_tasks_preserving_selection();
-                self.focus.error = conflict_notice(files::TASKS_FILE, &copy);
                 Ok(())
             }
             Err(e) => {
@@ -428,7 +453,15 @@ impl App {
             return;
         }
         self.flush_pending_subtask();
-        if self.focus.tasks_dirty.is_some() || !self.focus.unsaved_time.is_empty() {
+        let waiting = self.focus.tasks_dirty.is_some() || !self.focus.unsaved_time.is_empty();
+        if self.tasks_paused() {
+            // Edits still waiting go to a conflict copy rather than be lost,
+            // and so do the timer's seconds: while paused, the tick never
+            // marks them as edits, yet they exist nowhere else on disk.
+            if waiting {
+                let _ = self.write_tasks();
+            }
+        } else if waiting {
             let _ = self.focus_save_tasks();
         }
         if self.focus.notes_dirty.is_some() {
@@ -438,6 +471,10 @@ impl App {
 
     /// Commit any typed-but-not-yet-entered subtask in `draft.new_step`.
     fn flush_pending_subtask(&mut self) {
+        // Paused: the step already shows on the card; nothing new to save.
+        if self.tasks_paused() {
+            return;
+        }
         let f = &mut self.focus;
         if let Some(draft) = f.task_editor.as_mut() {
             let text = draft.new_step.trim().to_string();
@@ -520,10 +557,11 @@ impl App {
             && f.renaming_folder.is_none()
             && f.note_drag.is_none()
         {
-            // Fixing file permissions need not change the modification time.
+            // Paused: tried each time, edits waiting or not, as fixing file
+            // permissions need not change the modification time.
+            let paused = f.tasks_revision == files::Revision::Unreadable;
             let tasks_changed = f.tasks_dirty.is_none()
-                && (f.tasks_revision == files::Revision::Unreadable
-                    || files::modified(&f.dir, files::TASKS_FILE) != f.tasks_seen);
+                && files::modified(&f.dir, files::TASKS_FILE) != f.tasks_seen;
             // `count_md` counts `Tasks.md` only when it's a plain file.
             let tasks_file =
                 std::fs::symlink_metadata(f.dir.join(files::TASKS_FILE)).is_ok_and(|m| m.is_file());
@@ -533,7 +571,9 @@ impl App {
                 }) || files::count_md(&f.dir)
                     != f.notes.iter().filter(|n| n.modified.is_some()).count()
                         + usize::from(tasks_file);
-            if tasks_changed {
+            if paused {
+                self.resume_tasks();
+            } else if tasks_changed {
                 self.reload_tasks_preserving_selection();
             }
             if notes_changed {
@@ -554,6 +594,22 @@ impl App {
         alert_cmd
     }
 
+    /// Task editing paused: once `Tasks.md` reads again, it loads and editing
+    /// resumes (the pause notice goes). Edits still waiting go to a conflict
+    /// copy first, as the file may have changed meanwhile.
+    fn resume_tasks(&mut self) {
+        if self.focus.tasks_dirty.is_some() {
+            if !tasks_readable(&self.focus.dir) {
+                return;
+            }
+            if self.write_tasks().is_err() {
+                return;
+            }
+        }
+        // Still unreadable, `load_tasks` keeps the pause.
+        self.reload_tasks_preserving_selection();
+    }
+
     /// Markdown rows have no permanent ids. Match each old row once, including
     /// the list, and restore the timer and editor by id instead of by title.
     fn reload_tasks_preserving_selection(&mut self) {
@@ -562,6 +618,7 @@ impl App {
         let mut next = f.next_id;
         let attached = f.attached;
         let editing = f.task_editor.as_ref().map(|d| d.id);
+        let conflict = f.tasks_conflict_copy.is_some();
         self.load_tasks();
         let f = &mut self.focus;
         if f.tasks_revision == files::Revision::Unreadable {
@@ -587,6 +644,10 @@ impl App {
         f.next_id = next;
         f.attached = attached.filter(|&id| f.task(id).is_some_and(|t| t.section != Section::Done));
         f.task_editor = editing.and_then(|id| f.task(id).map(TaskDraft::from_task));
+        // An open popup loses its edits here: it says where they went.
+        if let Some(draft) = f.task_editor.as_mut().filter(|_| conflict) {
+            draft.error = f.error.clone();
+        }
     }
 
     /// Whether Focus moves on screen (a slide, or the timer running while
@@ -645,18 +706,12 @@ impl App {
 
     pub(in crate::app) fn handle_focus(&mut self, msg: FocusMsg) -> Cmd<Msg> {
         self.ensure_focus_loaded();
+        // Paused, nothing changes the tasks: it couldn't be saved. The
+        // palette, Home and an open task popup can still send these.
+        if self.tasks_paused() && changes_tasks(&msg) {
+            return Cmd::none();
+        }
         match msg {
-            // The palette and Home can send these even when the board is hidden.
-            FocusMsg::AddTask
-            | FocusMsg::CreateTask(_)
-            | FocusMsg::Tick(_)
-            | FocusMsg::StepToggle(..)
-            | FocusMsg::AddList
-            | FocusMsg::RemoveList(_)
-                if self.focus.tasks_revision == files::Revision::Unreadable =>
-            {
-                return Cmd::none();
-            }
             FocusMsg::Part(p) => {
                 let f = &mut self.focus;
                 slide_part(f, p);
@@ -743,6 +798,52 @@ impl App {
     }
 }
 
+/// The start of the notice shown while `Tasks.md` can't be read.
+const TASKS_READ_ERROR: &str = "Couldn't read Tasks.md:";
+
+/// What the task popup says while task editing is paused.
+pub(in crate::app) const TASKS_PAUSED: &str =
+    "Task editing is paused: Tasks.md can't be read. Make it a readable UTF-8 file again to resume.";
+
+/// Whether `Tasks.md` can be read now (a missing one can be made).
+fn tasks_readable(dir: &std::path::Path) -> bool {
+    match files::read_text(&dir.join(files::TASKS_FILE)) {
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether `msg` changes the tasks, so it waits while editing is paused.
+/// Picking, dragging (until the drop), drafts and the timer don't.
+fn changes_tasks(msg: &FocusMsg) -> bool {
+    match msg {
+        FocusMsg::TaskDescAction(action) => action.is_edit(),
+        FocusMsg::AddList
+        | FocusMsg::RemoveList(_)
+        | FocusMsg::Tick(_)
+        | FocusMsg::Move(..)
+        | FocusMsg::StepDone(_)
+        | FocusMsg::StepToggle(..)
+        | FocusMsg::ClearDone
+        | FocusMsg::AddTask
+        | FocusMsg::CreateTask(_)
+        | FocusMsg::FinishInlineTitle
+        | FocusMsg::TaskTitle(_)
+        | FocusMsg::TaskDescription(_)
+        | FocusMsg::TaskList(_)
+        | FocusMsg::TaskApplyNewList
+        | FocusMsg::TaskDate(_)
+        | FocusMsg::TaskStepToggle(_)
+        | FocusMsg::TaskStepText(..)
+        | FocusMsg::TaskStepMove(..)
+        | FocusMsg::TaskStepRemove(_)
+        | FocusMsg::TaskNewStep(_)
+        | FocusMsg::TaskAddStep
+        | FocusMsg::TaskDelete => true,
+        _ => false,
+    }
+}
+
 fn read_only_note_error(n: &Note) -> String {
     format!(
         "{} is read-only because it could not be read as UTF-8 text (or is over 4 MiB).",
@@ -769,7 +870,15 @@ fn note_unsaved(n: &Note) -> bool {
 
 /// Where edits went when `file` changed in another app meanwhile.
 fn conflict_notice(file: &str, copy: &str) -> String {
-    format!("{file} was changed in another app, so Sauron loaded that version. Your edits are saved in {copy}.")
+    format!(
+        "{file} was changed in another app, so Sauron loaded that version. {}",
+        edits_saved_in(copy)
+    )
+}
+
+/// Names the conflict copy that holds the edits.
+pub(in crate::app) fn edits_saved_in(copy: &str) -> String {
+    format!("Your edits are saved in {copy}.")
 }
 
 /// Records `folder` and every parent folder above it as present on disk so

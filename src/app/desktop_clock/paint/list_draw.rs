@@ -6,7 +6,7 @@ use super::super::{
 use super::{
     ago,
     canvas::{fit, Canvas},
-    compose::{lay_slide, put},
+    compose::{lay_slide, layered, put},
     faint,
     glyphs::{bell, chevron, crescent, cross, face, tile},
     list::{
@@ -422,21 +422,21 @@ pub(super) fn notice_rows(
             let Some(n) = l.items.get(ln.idx) else {
                 continue;
             };
-            let mut c = Canvas::new(&mut *g.fonts, ew, eh);
             let ny = y + ln.y - lg.y + ln.rise;
-            draw_note(&mut c, k, l, n, ln, lg.i, (x, ny));
-            lay_slide(
+            layered(
                 out,
-                &c.img,
-                (a * ln.alpha * lg.alpha).min(1.),
-                ln.dx + lg.dx,
-                clip,
+                g.fonts,
+                |c| draw_note(c, k, l, n, ln, lg.i, (x, ny)),
+                |out, layer| {
+                    let a = (a * ln.alpha * lg.alpha).min(1.);
+                    lay_slide(out, layer, a, ln.dx + lg.dx, clip)
+                },
             );
         }
     }
-    let foot_a = row(2 + r);
-    put(out, g, (foot_a, 0.), centre, mask, &mut |c| {
-        if laid.below > 0 {
+    // The chip saying how many more wait below, when some do.
+    if laid.below > 0 {
+        put(out, g, (row(2 + r), 0.), centre, mask, &mut |c| {
             let (bx, by, bw, bh) = below_chip(laid);
             let lit = l.hover == Some(NoteHit::Below);
             let fill = if lit {
@@ -446,8 +446,8 @@ pub(super) fn notice_rows(
             };
             let label = format!("↓ {} more", laid.below);
             c.button(ox + bx, oy + by, bw, bh, &label, fill, k.text);
-        }
-    });
+        });
+    }
 }
 
 /// The camera's or the screen's line on the list, its top left at

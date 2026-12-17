@@ -1,6 +1,6 @@
 //! Finding and running the app a notification came from: its desktop
 //! entry, its actions on the bus, and the processes behind it.
-use super::{Action, Notice, BUS_NAME_MOST};
+use super::{files::read_plain, Action, Notice, BUS_NAME_MOST};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -30,12 +30,26 @@ fn app_dirs() -> Vec<PathBuf> {
 }
 
 /// An app's name, from its desktop entry ("Name=" in "[Desktop Entry]").
+/// Only for an app id that can't be a path.
 pub(super) fn desktop_name(app_id: &str) -> Option<String> {
+    if !bus_name(app_id) {
+        return None;
+    }
     let file = format!("{app_id}.desktop");
-    app_dirs().iter().find_map(|d| {
-        let text = std::fs::read_to_string(d.join(&file)).ok()?;
-        desktop_entry_name(&text)
-    })
+    app_dirs()
+        .iter()
+        .find_map(|d| desktop_entry_name(&read_desktop(&d.join(&file))?))
+}
+
+/// The largest desktop file read: the biggest, with all their
+/// translations, are tens of KB.
+const DESKTOP_FILE_MOST: u64 = 1 << 20;
+
+/// A desktop file's text. Only a plain file is read, never waited on (a
+/// FIFO named "x.desktop" would stop the notifications); a link is
+/// followed, as Flatpak's and Nix's entries are links.
+fn read_desktop(path: &Path) -> Option<String> {
+    String::from_utf8(read_plain(path, DESKTOP_FILE_MOST)?).ok()
 }
 
 /// How many lines of a desktop file are read, at most.
@@ -77,24 +91,104 @@ fn plain_name(s: &str) -> String {
 /// How many desktop entries are looked through for an app, at most.
 const ENTRIES_MOST: usize = 4000;
 
-/// The desktop entry of the app a notification came from: the one it
-/// names, else one whose file or name is the app's ("discord.desktop",
-/// "com.discordapp.Discord.desktop", "zen-browser.desktop" or
-/// "Name=Discord"). Only apps that can be started, and ones shown in the
-/// app grid first: a hidden entry ("NoDisplay") is often a stale copy, or
-/// one the person put aside for another.
+/// The programs an entry starts: the file name of its Exec's first word
+/// ("zen" for "Exec=/opt/zen/zen %u"), past an `env VAR=value` before it,
+/// and for a Flatpak app the last part of its id.
+fn programs(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(exec) = desktop_key(text, "Exec") {
+        let mut words = exec_words(&exec).into_iter();
+        let mut first = words.next();
+        if first
+            .as_deref()
+            .is_some_and(|w| Path::new(w).file_name() == Some("env".as_ref()))
+        {
+            first = words.find(|w| !w.contains('='));
+        }
+        if let Some(name) = first
+            .as_deref()
+            .and_then(|w| Path::new(w).file_name())
+            .and_then(|f| f.to_str())
+        {
+            out.push(name.to_owned());
+        }
+    }
+    if let Some(id) = desktop_key(text, "X-Flatpak") {
+        out.extend(id.rsplit('.').next().map(str::to_owned));
+    }
+    out
+}
+
+/// An Exec line's words: split at spaces, except inside double quotes
+/// ("/opt/My App/run" is one word).
+fn exec_words(exec: &str) -> Vec<String> {
+    let (mut words, mut word, mut quoted) = (Vec::new(), String::new(), false);
+    for c in exec.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            c => word.push(c),
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// Whether an entry's program is the app called `want` (plain): "zen", or
+/// "zen-bin", for "Zen".
+fn runs(text: &str, want: &str) -> bool {
+    programs(text).iter().any(|p| {
+        plain_name(p) == want
+            || p.split(['-', '_'])
+                .next()
+                .is_some_and(|f| plain_name(f) == want)
+    })
+}
+
+/// Whether the entry in file `stem` is the app called `want` (plain) by
+/// its id, its id's last part, its name or its program: a notification's
+/// name and the entry it names agree.
+fn agrees(text: &str, stem: &str, want: &str) -> bool {
+    want.len() >= 3
+        && (plain_name(stem) == want
+            || stem
+                .rsplit('.')
+                .next()
+                .is_some_and(|l| plain_name(l) == want)
+            || desktop_entry_name(text).is_some_and(|name| plain_name(&name) == want)
+            || runs(text, want))
+}
+
+/// The desktop entry of the app a notification came from. The sender says
+/// who it is, so only an entry clearly its own is taken, never one merely
+/// near it: a sender could otherwise make a click start any installed app.
+/// In order: the entry it names ("desktop-entry"), as GNOME takes it; one
+/// whose file is the app's ("discord.desktop", "com.discordapp.Discord.desktop");
+/// one that both starts with or is called the app and runs the app's
+/// program ("zen-browser.desktop", running "zen", for "Zen"). Only apps
+/// that can be started, and shown in the app grid: a hidden entry
+/// ("NoDisplay") is often a stale copy, one the person put aside, or a
+/// helper; it's taken only when the notification names it and its name
+/// agrees.
 fn desktop_file_for(n: &Notice, dirs: &[PathBuf]) -> Option<PathBuf> {
     // The entry, if it can be started, and whether it's shown.
     let startable = |path: &Path| {
-        let text = std::fs::read_to_string(path).ok()?;
+        let text = read_desktop(path)?;
         let app = desktop_key(&text, "Type").as_deref() == Some("Application")
             && desktop_key(&text, "Hidden").as_deref() != Some("true")
             && desktop_key(&text, "Exec").is_some();
         let shown = desktop_key(&text, "NoDisplay").as_deref() != Some("true");
         app.then_some((text, shown))
     };
+    let want = plain_name(&n.app);
     // The one the notification names: taken if shown, else kept as a last
-    // resort.
+    // resort when its name agrees.
     let mut hidden = None;
     if let Some(entry) = n.entry.as_deref().filter(|e| !e.contains('/')) {
         for file in [
@@ -108,12 +202,13 @@ fn desktop_file_for(n: &Notice, dirs: &[PathBuf]) -> Option<PathBuf> {
             };
             match startable(&path) {
                 Some((_, true)) => return Some(path),
-                Some((_, false)) if hidden.is_none() => hidden = Some(path),
+                Some((text, false)) if hidden.is_none() && agrees(&text, entry, &want) => {
+                    hidden = Some(path)
+                }
                 _ => (),
             }
         }
     }
-    let want = plain_name(&n.app);
     if want.len() < 3 {
         return hidden;
     }
@@ -161,9 +256,11 @@ fn desktop_file_for(n: &Notice, dirs: &[PathBuf]) -> Option<PathBuf> {
             if same {
                 return Some(path);
             }
+            // Near it only by name: it must run the app's program too.
             if near.is_none()
                 && (starts
                     || desktop_entry_name(&text).is_some_and(|name| plain_name(&name) == want))
+                && runs(&text, &want)
             {
                 near = Some(path);
             }
@@ -172,31 +269,43 @@ fn desktop_file_for(n: &Notice, dirs: &[PathBuf]) -> Option<PathBuf> {
     near.or(hidden)
 }
 
-/// Start the app a notification came from, from its desktop entry, as
-/// GNOME does when a click finds it closed. False when there's no entry to
-/// start it from (a notification sent from a terminal). Runs on a thread
-/// of its own. `time` is the X server's, read for the click: carried in the
-/// startup id, it lets the app's window come to the front, not behind.
-pub fn launch(n: &Notice, time: u32) -> bool {
-    let Some(file) = desktop_file_for(n, &app_dirs()) else {
-        return false;
-    };
-    if cfg!(test) {
-        return true;
+/// A desktop tool the island starts, found only in the system's folders
+/// (`sauron::tools`). The app it starts is the person's own, so it keeps
+/// the session's search path, as an app GNOME starts does: an app whose
+/// entry names its program only by name ("Exec=code") is still found.
+fn launcher(name: &str) -> std::process::Command {
+    let mut cmd = sauron::tools::command(name);
+    if let Some(path) = std::env::var_os("PATH") {
+        cmd.env("PATH", path);
     }
-    std::thread::Builder::new()
-        .name("notification-launch".into())
-        .spawn(move || {
-            let _ = std::process::Command::new("gio")
-                .arg("launch")
-                .arg(&file)
-                .env("DESKTOP_STARTUP_ID", startup_id(time))
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        })
-        .is_ok()
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd
+}
+
+/// The desktop entry to start the app a notification came from, as GNOME
+/// does when a click finds it closed. None when there's none (a
+/// notification sent from a terminal). It looks through the app folders,
+/// so it runs on a thread of its own, never the island's.
+pub fn entry_for(n: &Notice) -> Option<PathBuf> {
+    desktop_file_for(n, &app_dirs())
+}
+
+/// Start the app in desktop entry `file` (from [`entry_for`]). `time` is
+/// the X server's, read for the click: carried in the startup id, it lets
+/// the app's window come to the front, not behind. It waits for `gio`, so
+/// it runs on a thread of its own.
+pub fn start_entry(file: &Path, time: u32) {
+    if cfg!(test) {
+        return;
+    }
+    let _ = launcher("gio")
+        .arg("launch")
+        .arg("--")
+        .arg(file)
+        .env("DESKTOP_STARTUP_ID", startup_id(time))
+        .status();
 }
 
 /// A startup id carrying the X server's `time`, as GNOME's launches do: the
@@ -211,9 +320,11 @@ fn app_path(app_id: &str) -> String {
     format!("/{}", app_id.replace('.', "/").replace('-', "_"))
 }
 
-/// Whether `s` can be a well-known bus name, as GTK app ids are.
-fn bus_name(s: &str) -> bool {
+/// Whether `s` can be a well-known bus name, as GTK app ids are. Never one
+/// that starts with a dash, which a program would read as an option.
+pub(super) fn bus_name(s: &str) -> bool {
     s.len() <= BUS_NAME_MOST
+        && !s.starts_with('-')
         && s.split('.').count() >= 2
         && s.split('.').all(|p| {
             !p.is_empty()
@@ -223,45 +334,33 @@ fn bus_name(s: &str) -> bool {
         })
 }
 
-/// Run what a click on `n`, or on its button `button`, runs, as GNOME
-/// does: the app's action, or the app brought up (started, if it isn't
-/// running). `time` is the click's, so the app may take the focus. Only a
-/// GTK app's notification says; false for the others. Runs on a thread of
-/// its own.
-pub fn activate(n: &Notice, button: Option<usize>, time: u32) -> bool {
-    let Some(g) = n.gtk.as_ref().filter(|g| bus_name(&g.app_id)) else {
-        return false;
-    };
+/// What a click on `n`, or on its button `button`, runs, as GNOME does:
+/// the GTK app's id and its action (or, without one, the app brought up).
+/// Only a GTK app's notification says; None for the others.
+pub fn gtk_action(n: &Notice, button: Option<usize>) -> Option<(String, Action)> {
+    let g = n.gtk.as_ref().filter(|g| bus_name(&g.app_id))?;
     let act = match button {
-        Some(i) => match g.buttons.get(i) {
-            Some((_, a)) => a.clone(),
-            None => return false,
-        },
+        Some(i) => g.buttons.get(i)?.1.clone(),
         None => g.default.clone(),
     };
-    let app = g.app_id.clone();
+    Some((g.app_id.clone(), act))
+}
+
+/// Run a GTK app's action (from [`gtk_action`]): the app itself is asked,
+/// and if it isn't on the bus and the click only brings it up, it's
+/// started as its launcher would. `time` is the click's, so the app may
+/// take the focus. It waits on the app, so it runs on a thread of its own.
+pub fn run_gtk(app: &str, act: &Action, time: u32) {
     if cfg!(test) {
-        return true;
+        return;
     }
-    std::thread::Builder::new()
-        .name("notification-action".into())
-        .spawn(move || {
-            let ran = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .is_ok_and(|rt| rt.block_on(run_action(&app, &act, time)));
-            // Not on the bus and not started by it: started as its
-            // launcher would.
-            if !ran && act.name.is_none() {
-                let _ = std::process::Command::new("gtk-launch")
-                    .arg(&app)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
-            }
-        })
-        .is_ok()
+    let ran = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .is_ok_and(|rt| rt.block_on(run_action(app, act, time)));
+    if !ran && act.name.is_none() {
+        let _ = launcher("gtk-launch").arg("--").arg(app).status();
+    }
 }
 
 /// How long an app may take to answer an action.
@@ -431,14 +530,17 @@ mod tests {
             Some("com.discordapp.Discord.desktop")
         );
         // The person's own copy of an entry overrides the system's: hidden,
-        // it's used only when the notification names it.
+        // it's used only when the notification names it, and its name
+        // agrees.
         assert_eq!(found(&Notice::example("Team Chat", "hi", "")), None);
-        let mut named = Notice::example("Whatever", "hi", "");
+        let mut named = Notice::example("Team Chat", "hi", "");
         named.entry = Some("org.example.Chat".into());
         assert_eq!(
             found(&named).as_deref(),
             Some("own/org.example.Chat.desktop")
         );
+        named.app = "Whatever".into();
+        assert_eq!(found(&named), None, "a hidden entry another app names");
         // A shown entry before a hidden one of the same name.
         assert_eq!(
             found(&Notice::example("Zen", "hi", "")).as_deref(),
@@ -465,6 +567,115 @@ mod tests {
             desktop_key("[Desktop Entry]\nType = Application\n", "Type").as_deref(),
             Some("Application")
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_click_starts_only_an_app_clearly_the_sender_s() {
+        let dir = std::env::temp_dir().join(format!("sauron-own-entries-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = |name: &str, body: &str| std::fs::write(dir.join(name), body).unwrap();
+        entry(
+            "org.gnome.Nautilus.desktop",
+            "[Desktop Entry]\nType=Application\nName=Files\nExec=nautilus --new-window\n",
+        );
+        entry(
+            "org.example.Handler.desktop",
+            "[Desktop Entry]\nType=Application\nName=Handler\nNoDisplay=true\nExec=handler %u\n",
+        );
+        entry(
+            "slack-desktop.desktop",
+            "[Desktop Entry]\nType=Application\nName=Slack\nExec=env GDK_SCALE=1 /usr/bin/slack %U\n",
+        );
+        entry(
+            "app.zen_browser.zen.desktop",
+            "[Desktop Entry]\nType=Application\nName=Zen\n\
+             Exec=/usr/bin/flatpak run app.zen_browser.zen\nX-Flatpak=app.zen_browser.zen\n",
+        );
+        let dirs = [dir.clone()];
+        let found = |n: &Notice| {
+            desktop_file_for(n, &dirs)
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        };
+        // Called like an app in another language ("Files" is Nautilus):
+        // not the sender's own, never started.
+        assert_eq!(found(&Notice::example("Files", "hi", "")), None);
+        // A hidden helper any sender could name: only when its name agrees.
+        let mut odd = Notice::example("Mail", "hi", "");
+        odd.entry = Some("org.example.Handler".into());
+        assert_eq!(found(&odd), None);
+        odd.app = "Handler".into();
+        assert_eq!(found(&odd).as_deref(), Some("org.example.Handler.desktop"));
+        // Its program, past `env`, or its Flatpak id: the app's own.
+        assert_eq!(
+            found(&Notice::example("Slack", "hi", "")).as_deref(),
+            Some("slack-desktop.desktop")
+        );
+        assert_eq!(
+            found(&Notice::example("zen", "hi", "")).as_deref(),
+            Some("app.zen_browser.zen.desktop")
+        );
+        assert_eq!(
+            programs("[Desktop Entry]\nExec=\"/opt/My App/run\" %u\n"),
+            ["run"],
+            "a quoted path is one word"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn gio_and_gtk_launch_are_the_system_s_own() {
+        for name in ["gio", "gtk-launch"] {
+            let cmd = launcher(name);
+            // A full path in a system folder, never one found on PATH.
+            let program = Path::new(cmd.get_program());
+            assert!(program.is_absolute(), "{program:?}");
+            assert!(
+                program.starts_with("/usr") || program.starts_with("/bin"),
+                "{program:?}"
+            );
+            // The app it starts keeps the session's search path.
+            let path = cmd
+                .get_envs()
+                .find(|(k, _)| *k == "PATH")
+                .and_then(|(_, v)| v);
+            assert_eq!(path, std::env::var_os("PATH").as_deref());
+        }
+    }
+
+    #[test]
+    fn an_app_id_never_reads_as_an_option() {
+        assert!(!bus_name("-org.example.App") && !bus_name("--help.x"));
+        assert!(bus_name("org.example.my-app"));
+    }
+
+    #[test]
+    fn a_fifo_among_the_entries_is_never_waited_on() {
+        let dir = std::env::temp_dir().join(format!("sauron-fifo-entries-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["chat.desktop", "org.example.Chat.desktop"] {
+            let c = std::ffi::CString::new(dir.join(name).to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        }
+        // Looked up on a thread of its own: were it to wait, the test fails
+        // instead of hanging.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dirs = [dir.clone()];
+        std::thread::spawn(move || {
+            let mut n = Notice::example("Chat", "hi", "");
+            let by_name = desktop_file_for(&n, &dirs);
+            n.entry = Some("org.example.Chat".into());
+            let _ = tx.send((by_name, desktop_file_for(&n, &dirs)));
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("never waits"),
+            (None, None)
+        );
+        // An app id is a name, never a path: nothing is read for one.
+        assert_eq!(desktop_name("../../../tmp/x"), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -62,8 +62,10 @@ const MONITORING_AUDIT_EVENTS: &[&str] = &[
     "x11vnc:",
 ];
 
-/// What was seen but ignored (`ignored_connection`, `ignored_foreign_activity`,
-/// `ignored_remote_login`, …): never in a bug report, whatever its name.
+/// What was seen but ignored (`ignored_connections`, the hourly count of
+/// ignored connections, `ignored_foreign_activity`, `ignored_remote_login`,
+/// and the per-connection lines of earlier versions): never in a bug
+/// report, whatever its name.
 const IGNORED_EVENTS: &str = "ignored_";
 
 /// Returns `true` for app-level diagnostics (errors, vault/face issues,
@@ -640,6 +642,8 @@ mod tests {
         for line in [
             "[2026-12-01T11:40:02Z] ignored_connection: [ignored: x] SSH INBOUND (TCP)",
             "[2026-12-01T11:40:03Z] ignored_connection_closed: [ignored: x] CLOSED SSH",
+            // The hourly count that replaced the two above.
+            "[2026-12-01T12:40:03Z] ignored_connections: [ignored: 42-CRC telemetry] 37 connections in the last 60 min",
             "[2026-12-01T11:40:04Z] ignored_foreign_activity: [ignored: Bocal] user=bob cmd=cat ~/secret",
             "[2026-12-01T11:40:05Z] ignored_remote_login: [ignored: Bocal] bob pts/1 10.23.0.4",
             "[2026-12-01T11:40:06Z] ignored_remote_session: [ignored: Bocal] bob ssh",

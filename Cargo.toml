@@ -80,3 +80,11 @@ tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "
 # (about 59 MB to 43 MB; 17.6 MB to 15.7 MB compressed).
 [profile.release]
 strip = "symbols"
+
+# Published builds (.github/workflows/publish.yml): release, optimised as one
+# whole program across every crate, for a smaller and faster download. Too
+# slow for everyday local builds, which keep the release profile above.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

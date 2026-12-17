@@ -4,6 +4,8 @@
 //! the colours and small helpers they share, and re-exports what the X11
 //! worker uses.
 mod banner;
+#[cfg(test)]
+mod bench;
 mod calendar;
 mod canvas;
 mod compose;
@@ -11,6 +13,7 @@ mod focus_card;
 mod glyphs;
 mod grown;
 mod idle;
+mod kept;
 mod list;
 mod list_draw;
 mod look;
@@ -108,9 +111,10 @@ fn rgb([r, g, b]: [u8; 3]) -> Color {
 }
 
 /// A card `w` wide in the grown window: under the capsule's middle, kept
-/// inside the window.
+/// inside the window a pixel from its sides, as the shape round it is (by
+/// a monitor's side the capsule is far off the window's middle).
 fn card_left(capsule: Shape, w: f32) -> f32 {
-    (GROWN_W as f32 / 2. + capsule.x - w / 2.).clamp(0., GROWN_W as f32 - w)
+    (GROWN_W as f32 / 2. + capsule.x - w / 2.).clamp(1., GROWN_W as f32 - 1. - w)
 }
 
 /// How long ago, shortly: "now", "5m", "2h", "3d".

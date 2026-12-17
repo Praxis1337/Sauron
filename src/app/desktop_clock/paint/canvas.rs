@@ -1,5 +1,6 @@
 //! The text and shape canvas every window is drawn on: the fonts, the
 //! paths, and fitting and wrapping words.
+use super::kept::Kept;
 use crate::{
     icons::{self, Icon},
     theme,
@@ -17,7 +18,16 @@ pub struct Fonts {
     /// Each notification's words in lines, by its key: its first lines,
     /// and all of them.
     pub(super) wraps: std::collections::HashMap<u64, (Vec<String>, Vec<String>)>,
+    /// What the drawing keeps between frames.
+    pub(super) kept: Kept,
+    /// Words already shaped, by their text, size and weight: the same words
+    /// shape the same every frame.
+    shaped: std::collections::HashMap<(String, u8, bool), (Buffer, f32)>,
 }
+
+/// How many shaped words are kept at most: the cards' labels many times
+/// over. Past it they're all let go, and shaped again as they come.
+const SHAPED: usize = 512;
 impl Fonts {
     pub fn new() -> Self {
         let mut system = FontSystem::new();
@@ -32,6 +42,8 @@ impl Fonts {
             ui: theme::choose_fonts(),
             serif,
             wraps: std::collections::HashMap::new(),
+            kept: Kept::default(),
+            shaped: std::collections::HashMap::new(),
         }
     }
 }
@@ -51,6 +63,16 @@ impl<'a> Canvas<'a> {
     pub(super) fn new(fonts: &'a mut Fonts, w: i32, h: i32) -> Self {
         Self {
             img: Pixmap::new(w as u32, h as u32).unwrap(),
+            fonts,
+            bold: false,
+        }
+    }
+    /// A canvas on a clear layer kept from before, when there is one: for
+    /// a part drawn on its own and laid in, then given back with
+    /// `Kept::give_back`.
+    pub(super) fn layer(fonts: &'a mut Fonts, w: i32, h: i32) -> Self {
+        Self {
+            img: fonts.kept.layer(w as u32, h as u32),
             fonts,
             bold: false,
         }
@@ -162,11 +184,23 @@ impl<'a> Canvas<'a> {
     }
     /// How wide a label is, in pixels.
     pub(super) fn width(&mut self, s: &str, px: u8) -> f32 {
-        let (mut buf, _) = self.shape(s, px);
-        let b = buf.borrow_with(&mut self.fonts.system);
-        b.layout_runs().next().map_or(0., |run| run.line_w)
+        let key = self.shaped(s, px);
+        let (buf, _) = &self.fonts.shaped[&key];
+        buf.layout_runs().next().map_or(0., |run| run.line_w)
     }
-    pub(super) fn shape(&mut self, s: &str, px: u8) -> (Buffer, f32) {
+    /// `s` at `px` shaped and kept, if it wasn't already: its key.
+    fn shaped(&mut self, s: &str, px: u8) -> (String, u8, bool) {
+        let key = (s.to_owned(), px, self.bold);
+        if !self.fonts.shaped.contains_key(&key) {
+            let made = self.shape(s, px);
+            if self.fonts.shaped.len() >= SHAPED {
+                self.fonts.shaped.clear();
+            }
+            self.fonts.shaped.insert(key.clone(), made);
+        }
+        key
+    }
+    fn shape(&mut self, s: &str, px: u8) -> (Buffer, f32) {
         let size = px as f32;
         let family = if s.starts_with(|ch: char| ('\u{e000}'..='\u{f8ff}').contains(&ch)) {
             "tabler-icons"
@@ -194,15 +228,21 @@ impl<'a> Canvas<'a> {
     }
     /// All text is vertically centered. The two display sizes use Sauron's serif face.
     pub(super) fn label(&mut self, s: &str, x: i32, y: i32, px: u8, c: Color, center: bool) {
-        let (mut buf, height) = self.shape(s, px);
-        let mut b = buf.borrow_with(&mut self.fonts.system);
-        let width = b.layout_runs().next().map_or(0., |run| run.line_w);
+        let key = self.shaped(s, px);
+        let Fonts {
+            system,
+            cache,
+            shaped,
+            ..
+        } = &mut *self.fonts;
+        let (buf, height) = &shaped[&key];
+        let width = buf.layout_runs().next().map_or(0., |run| run.line_w);
         let left = if center {
             x - (width / 2.).round() as i32
         } else {
             x
         };
-        let top = y - height as i32 / 2;
+        let top = y - *height as i32 / 2;
         let w = self.img.width() as i32;
         let h = self.img.height() as i32;
         let data = self.img.data_mut();
@@ -211,7 +251,7 @@ impl<'a> Canvas<'a> {
             (255. * c.g).round() as u8,
             (255. * c.b).round() as u8,
         );
-        b.draw(&mut self.fonts.cache, color, |dx, dy, _, _, ink| {
+        buf.draw(system, cache, color, |dx, dy, _, _, ink| {
             let (x, y) = (left + dx, top + dy);
             if x < 0 || y < 0 || x >= w || y >= h {
                 return;

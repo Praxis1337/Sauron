@@ -586,16 +586,18 @@ impl App {
                 None,
             ));
         }
-        if fo.tasks_revision == sauron::focus::Revision::Unreadable {
-            return main
-                .push(label(
-                    "Restore a readable UTF-8 Tasks.md to resume editing tasks.",
-                    14,
-                    k.text,
-                ))
-                .into();
-        }
-        main = main.push(self.focus_tasks(k));
+        // Unreadable, only the board gives way to the notice: the timer
+        // beside it keeps running and stays in reach.
+        let paused = self.tasks_paused();
+        main = if paused {
+            main.push(label(
+                "Restore a readable UTF-8 Tasks.md to resume editing tasks.",
+                14,
+                k.text,
+            ))
+        } else {
+            main.push(self.focus_tasks(k))
+        };
         // The page heading, as on every page; the one primary button beside it.
         let open = fo
             .tasks
@@ -616,7 +618,7 @@ impl App {
                 Btn::Primary,
                 Some(Icon::Plus),
                 "New task",
-                Some(f(FocusMsg::CreateTask(None)))
+                (!paused).then(|| f(FocusMsg::CreateTask(None)))
             )
             .padding([6, 14]),
         ]

@@ -1,9 +1,13 @@
 """Offline Attendo fixtures. Run with python3 -I tests/attendo_profile.py."""
-from datetime import date
+from datetime import date, timedelta
 import json
+import os
 from pathlib import Path
+import re
 import runpy
+import sys
 import unittest
+from unittest import mock
 
 helper = runpy.run_path(str(Path(__file__).resolve().parents[1] / "src/app/attendo/profile.py"))
 summary, trusted = helper["summary"], helper["trusted"]
@@ -16,6 +20,122 @@ def page(periods, **extra):
     scripts = ("<script>self.__next_f.push(" + json.dumps([1, chunk]) + ");</script>"
                for chunk in (data[:98], data[98:]))
     return "".join(scripts) + "<p>Attendance target <b>30h</b> per counted-day period</p>"
+
+
+class FakeView:
+    """WebKit's web view, as the helper uses it: the test plays its signals."""
+
+    def __init__(self):
+        self.uri, self.loading, self.stopped, self.loads, self.handlers = None, False, 0, [], {}
+
+    def connect(self, name, handler):
+        self.handlers[name] = handler
+
+    def emit(self, name, *args):
+        return self.handlers[name](self, *args)
+
+    def load_uri(self, uri):
+        self.loads.append(uri)
+
+    def get_uri(self):
+        return self.uri
+
+    def is_loading(self):
+        return self.loading
+
+    def stop_loading(self):
+        self.stopped += 1
+        self.loading = False
+
+    def get_main_resource(self):
+        return getattr(self, "resource", None)
+
+    def get_user_content_manager(self):
+        if not hasattr(self, "content"):
+            self.content = mock.MagicMock()
+        return self.content
+
+
+def decision(kind_name, uri, main=True, gesture=False):
+    """A policy decision WebKit would send for `uri`."""
+    d = mock.MagicMock()
+    d.get_navigation_action.return_value.get_request.return_value.get_uri.return_value = uri
+    d.get_navigation_action.return_value.is_user_gesture.return_value = gesture
+    d.is_main_frame_main_resource.return_value = main
+    d.is_mime_type_supported.return_value = True
+    d.get_response.return_value.get_uri.return_value = uri
+    d.get_response.return_value.get_content_length.return_value = 1000
+    return d
+
+
+def run_helper(mode, play, rules=True):
+    """Run the helper's `login` on fake GTK and WebKit; `play(view, kinds,
+    events)` sends the signals. Returns its result and the view. `rules`
+    says whether WebKit accepts page_rules (view.rules is what it got)."""
+    gi = mock.MagicMock()
+    Gtk, GLib, WebKit2 = gi.repository.Gtk, gi.repository.GLib, gi.repository.WebKit2
+    Gtk.init_check.return_value = (True, None)
+    view = FakeView()
+    store = WebKit2.UserContentFilterStore.new.return_value
+    store.save.side_effect = lambda name, data, cancel, saved: saved(store, None)
+    if not rules:
+        store.save_finish.side_effect = Exception("rules refused")
+    view.rules = store.save_finish.return_value
+    WebKit2.WebView.new_with_context.return_value = view
+    view.context = WebKit2.WebContext.new_with_website_data_manager.return_value
+    Gtk.main.side_effect = lambda: play(view, WebKit2.PolicyDecisionType, WebKit2.LoadEvent)
+    modules = {"gi": gi, "gi.repository": gi.repository}
+    umask = os.umask(0o022)
+    try:
+        with mock.patch.dict(sys.modules, modules):
+            return helper["login"]("/nonexistent", mode), view
+    finally:
+        os.umask(umask)
+
+
+def content_blocked():
+    """The error WebKit gives a page load page_rules refused."""
+    error = mock.MagicMock()
+    error.matches.side_effect = lambda domain, code: code == helper["CONTENT_BLOCKED"]
+    return error
+
+
+def rules_let_page(rules, uri, context="top-frame"):
+    """Whether WebKit's content rules let a document load at `uri`: rules
+    apply in order, and ignore-previous-rules undoes the blocks before it.
+    (url-filter is matched case-insensitively from the start of the URL.)"""
+    blocked = False
+    for rule in rules:
+        trigger = rule["trigger"]
+        if ("document" in trigger["resource-type"] and context in trigger["load-context"]
+                and re.match(trigger["url-filter"], uri, re.I)):
+            blocked = rule["action"]["type"] == "block"
+    return not blocked
+
+
+def page_request_leaves(verdict, rules, uri):
+    """Whether the page's own navigation to `uri` sends a request: the
+    navigation policy lets it through, then page_rules (when held) do."""
+    if verdict != "use" or uri.startswith("about:"):
+        return False
+    return rules is None or rules_let_page(rules, uri)
+
+
+def finish_profile(view, events):
+    """The profile finishes loading, and its page is read."""
+    view.loading = False
+    view.resource = mock.MagicMock()
+    view.resource.get_uri.return_value = helper["PROFILE"]
+    view.resource.get_data.side_effect = lambda _, read: read(view.resource, None)
+    view.resource.get_data_finish.return_value = today_page().encode()
+    view.emit("load-changed", events.FINISHED)
+
+
+def today_page():
+    today = date.today()
+    current = {"weekStart": str(today - timedelta(days=1)), "weekEnd": str(today + timedelta(days=5)),
+               "total": 2, "daily": [{"date": str(today - timedelta(days=1)), "hours": 2, "counted": True}]}
+    return page([current])
 
 
 class ProfileTests(unittest.TestCase):
@@ -143,6 +263,247 @@ class ProfileTests(unittest.TestCase):
             self.assertFalse(allowed("about:blank", current, True, False), current)
         for uri in ("about:blank#test", "about:config", "file:///tmp/", "https://unrelated.invalid"):
             self.assertFalse(allowed(uri, auth, True, False), uri)
+
+    def test_frames_on_an_allowed_page_never_end_the_sign_in_or_a_refresh(self):
+        decide = helper["navigation_decision"]
+        profile, auth = helper["PROFILE"], "https://auth.42.fr/login"
+        # WebKit asks about frames as it asks about the page, without saying
+        # which: while page_rules hold the page, a captcha frame loads, in
+        # either mode. Empty frames send nothing and always load.
+        for frame in ("https://hcaptcha.com/checkbox", "https://challenges.cloudflare.com/x"):
+            for current in (profile, auth):
+                for interactive in (True, False):
+                    self.assertEqual(decide(frame, current, interactive, False, True), "use", frame)
+                    # Without them, nothing off the list may load.
+                    self.assertEqual(decide(frame, current, interactive, False, False), "ignore", frame)
+        for frame in ("about:blank", "about:srcdoc"):
+            for held in (True, False):
+                self.assertEqual(decide(frame, profile, False, False, held), "use", frame)
+        # What no frame may load is ignored, and only said when clicked.
+        for uri in ("http://ads.example/", "file:///etc/passwd", "https://u:p@evil.example/",
+                    "https://evil.example:8443/", "javascript:alert(1)", "data:text/html,x"):
+            for held in (True, False):
+                self.assertEqual(decide(uri, auth, True, False, held), "ignore", uri)
+                self.assertEqual(decide(uri, profile, False, False, held), "ignore", uri)
+                self.assertEqual(decide(uri, auth, True, True, held), "tell", uri)
+        self.assertEqual(decide(helper["PROFILE"], profile, False, False, False), "use")
+
+    def test_the_page_never_requests_a_host_off_the_list(self):
+        """WebKit asks the navigation policy (decide-policy NAVIGATION_ACTION)
+        the same question for a link, a script, a form POST, a frame sending
+        the page to _top, and a redirect (is_redirect, before following
+        it). page_rules then decide, in the page's process and before any
+        request, whether the page itself may load it; frames are not held."""
+        decide = helper["navigation_decision"]
+        profile, auth = helper["PROFILE"], "https://auth.42.fr/login"
+        off_list = ("https://evil.example/collect?code=abc", "https://hcaptcha.com/x",
+                    "https://attendo.1337.ma.evil.example/", "https://evil.example/https://attendo.1337.ma/",
+                    "https://attendo.1337.ma@evil.example/", "https://user@attendo.1337.ma/",
+                    "https://attendo.1337.ma:8443/", "https://intra.42.fr.evil.example/",
+                    "https://evilintra.42.fr/", "https://shop.1337.ma/",
+                    # Downgrades, of the page or by a redirect.
+                    "http://attendo.1337.ma/students/profile", "http://evil.example/collect",
+                    "http://auth.42.fr/login")
+        for held in (True, False):
+            rules = json.loads(helper["page_rules"](False)) if held else None
+            sign_in = json.loads(helper["page_rules"](True)) if held else None
+            for current in (profile, auth):
+                for gesture in (True, False):
+                    for uri in off_list:
+                        for interactive, page in ((True, sign_in), (False, rules)):
+                            sent = page_request_leaves(decide(uri, current, interactive, gesture, held),
+                                                       page, uri)
+                            self.assertFalse(sent, (uri, current, interactive, gesture, held))
+                    # The sign-in's own hosts load, and a refresh's only.
+                    for uri, interactive in ((profile, False), (profile, True), (auth, True),
+                                             ("https://api.intra.42.fr/oauth", True),
+                                             ("https://intra.42.fr/", True)):
+                        page = sign_in if interactive else rules
+                        sent = page_request_leaves(decide(uri, current, interactive, gesture, held),
+                                                   page, uri)
+                        self.assertTrue(sent, (uri, interactive, held))
+                    for uri in (auth, "https://api.intra.42.fr/oauth"):
+                        sent = page_request_leaves(decide(uri, current, False, gesture, held), rules, uri)
+                        self.assertFalse(sent, (uri, held))
+
+    def test_page_rules_follow_the_allow_list_and_never_hold_frames(self):
+        corpus = ("https://attendo.1337.ma/", "https://attendo.1337.ma/students/profile?x=1",
+                  "https://auth.42.fr/login", "https://intra.42.fr/", "https://api.intra.42.fr/oauth",
+                  "https://a.b.intra.42.fr/", "https://evil.example/", "https://attendo.1337.ma.evil.example/",
+                  "https://evil.example/?https://attendo.1337.ma/", "https://attendo.1337.ma@evil.example/",
+                  "https://user@attendo.1337.ma/", "https://attendo.1337.ma:8443/", "https://intra.42.fr.evil/",
+                  "https://evilintra.42.fr/", "https://42.fr/", "http://attendo.1337.ma/", "ftp://attendo.1337.ma/")
+        for interactive in (True, False):
+            rules = json.loads(helper["page_rules"](interactive))
+            for uri in corpus:
+                self.assertEqual(rules_let_page(rules, uri), trusted(uri, interactive), (uri, interactive))
+                # Frames load whatever the navigation policy lets through.
+                self.assertTrue(rules_let_page(rules, uri, context="child-frame"), uri)
+            for rule in rules:
+                # Only the syntax WebKit's rule compiler takes: no alternation,
+                # counted repeats or character classes like \d.
+                pattern = rule["trigger"]["url-filter"]
+                self.assertIsNone(re.search(r"[|{}]|\\[dDwWsSbB]", pattern), pattern)
+                self.assertEqual(rule["trigger"]["load-context"], ["top-frame"])
+
+    def test_without_page_rules_frames_are_held_like_the_page(self):
+        profile = helper["PROFILE"]
+
+        def play(view, kinds, events):
+            view.uri, view.loading = profile, True
+            view.emit("load-changed", events.STARTED)
+            refused = decision("nav", "https://hcaptcha.com/checkbox")
+            self.assertTrue(view.emit("decide-policy", refused, kinds.NAVIGATION_ACTION))
+            refused.ignore.assert_called_once_with()
+            self.assertFalse(view.emit("decide-policy", decision("nav", "about:blank"), kinds.NAVIGATION_ACTION))
+            finish_profile(view, events)
+
+        result, view = run_helper("refresh", play, rules=False)
+        self.assertEqual(result.split()[2], "7200", result)
+        self.assertEqual(view.loads, [profile])
+        self.assertFalse(hasattr(view, "content"))
+
+    def test_page_rules_are_installed_before_the_profile_loads(self):
+        def play(view, kinds, events):
+            view.content.add_filter.assert_called_once_with(view.rules)
+            self.assertEqual(view.loads, [helper["PROFILE"]])
+            used = decision("nav", "https://hcaptcha.com/checkbox")
+            self.assertFalse(view.emit("decide-policy", used, kinds.NAVIGATION_ACTION))
+
+        for mode in ("sign-in", "refresh"):
+            run_helper(mode, play)
+
+    def test_a_refresh_redirected_off_the_list_names_where_it_was_sent(self):
+        # page_rules refuse a redirect with an error naming the address the
+        # page left; its new address came first, as the page's own.
+        for target, expected in (("https://auth.42.fr/auth/realms/students-42/login", "login"),
+                                 ("https://evil.example/cb?code=1", "blocked:evil.example")):
+            def play(view, kinds, events):
+                view.uri, view.loading = helper["PROFILE"], True
+                view.emit("load-changed", events.STARTED)
+                view.uri = target
+                view.emit("notify::uri", None)
+                view.uri = ""
+                view.emit("load-failed", events.STARTED, helper["PROFILE"], content_blocked())
+
+            result, view = run_helper("refresh", play)
+            self.assertEqual(result, expected)
+            self.assertEqual(view.stopped, 1)
+
+    def test_a_refused_page_load_never_reads_as_offline(self):
+        def play(view, kinds, events):
+            view.uri, view.loading = helper["PROFILE"], True
+            view.emit("load-changed", events.STARTED)
+            view.emit("load-failed", events.STARTED, helper["PROFILE"], content_blocked())
+
+        result, _ = run_helper("refresh", play)
+        self.assertEqual(result, "blocked:unknown")
+
+    def test_only_the_page_itself_is_held_to_the_allow_list(self):
+        allowed, result = helper["main_frame_allowed"], helper["blocked_result"]
+        profile, auth = helper["PROFILE"], "https://auth.42.fr/login"
+        self.assertTrue(allowed(profile, profile, False))
+        self.assertTrue(allowed(auth, profile, True))
+        self.assertTrue(allowed("about:blank", auth, True))
+        for uri in ("https://hcaptcha.com/checkbox", "about:blank", "http://attendo.1337.ma/"):
+            self.assertFalse(allowed(uri, profile, False), uri)
+            self.assertFalse(allowed(uri, profile, True), uri)
+        # A refresh the page left: an expired session, or somewhere else.
+        self.assertFalse(allowed(auth, profile, False))
+        self.assertEqual(result(auth, False), "login")
+        self.assertEqual(result("https://intra.42.fr/", False), "login")
+        self.assertEqual(result("https://evil.example/cb?code=1", False), "blocked:evil.example")
+        self.assertEqual(result("about:blank", False), "blocked:about")
+        # The sign-in window says so and offers the way back instead.
+        self.assertIsNone(result("https://evil.example/", True))
+
+    def test_a_refresh_reads_the_profile_whatever_frames_it_has(self):
+        profile = helper["PROFILE"]
+
+        def play(view, kinds, events):
+            view.uri, view.loading = profile, True
+            view.emit("load-changed", events.STARTED)
+            for frame in ("https://hcaptcha.com/checkbox", "about:blank", "http://ads.example/"):
+                view.emit("decide-policy", decision("nav", frame), kinds.NAVIGATION_ACTION)
+                view.emit("decide-policy", decision("resp", frame, main=False), kinds.RESPONSE)
+            self.assertFalse(view.emit("decide-policy", decision("resp", profile), kinds.RESPONSE))
+            view.emit("load-changed", events.COMMITTED)
+            view.loading = False
+            view.resource = mock.MagicMock()
+            view.resource.get_uri.return_value = profile
+            view.resource.get_data.side_effect = lambda _, read: read(view.resource, None)
+            view.resource.get_data_finish.return_value = today_page().encode()
+            view.emit("load-changed", events.FINISHED)
+
+        result, view = run_helper("refresh", play)
+        self.assertEqual(result.split()[2], "7200", result)
+        self.assertEqual(view.stopped, 0)
+
+    def test_a_refresh_sent_to_sign_in_ends_as_signed_out_at_once(self):
+        def play(view, kinds, events):
+            view.uri, view.loading = helper["PROFILE"], True
+            view.emit("load-changed", events.STARTED)
+            auth = "https://auth.42.fr/auth/realms/students-42/login"
+            # WebKit can't say this is the page, not a frame: the policy lets
+            # it on (page_rules refuse it before a request, for the page)...
+            self.assertFalse(view.emit("decide-policy", decision("nav", auth), kinds.NAVIGATION_ACTION))
+            # ...and the page's own redirect stops it.
+            view.uri = auth
+            view.emit("load-changed", events.REDIRECTED)
+
+        result, view = run_helper("refresh", play)
+        self.assertEqual(result, "login")
+        self.assertEqual(view.stopped, 1)
+
+    def test_a_refresh_whose_page_lands_elsewhere_is_blocked(self):
+        def play(view, kinds, events):
+            view.uri, view.loading = helper["PROFILE"], True
+            view.emit("load-changed", events.STARTED)
+            self.assertTrue(view.emit("decide-policy", decision("resp", "https://portal.example/x"),
+                                      kinds.RESPONSE))
+
+        result, view = run_helper("refresh", play)
+        self.assertEqual(result, "blocked:portal.example")
+
+    def test_the_sign_in_window_keeps_going_past_a_blocked_page(self):
+        def play(view, kinds, events):
+            view.uri, view.loading = "https://auth.42.fr/login", True
+            view.emit("load-changed", events.STARTED)
+            view.emit("load-changed", events.FINISHED)
+            view.loading = False
+            # A captcha frame loads; a link out of the sign-in is clicked.
+            self.assertFalse(view.emit("decide-policy", decision("nav", "https://hcaptcha.com/x"),
+                                       kinds.NAVIGATION_ACTION))
+            view.uri, view.loading = "https://elsewhere.example/", True
+            view.emit("load-changed", events.STARTED)
+            self.assertEqual(view.stopped, 1)
+            # A download is never saved.
+            download = decision("resp", "https://auth.42.fr/file.zip")
+            download.is_mime_type_supported.return_value = False
+            self.assertTrue(view.emit("decide-policy", download, kinds.RESPONSE))
+            download.ignore.assert_called_once()
+
+        result, _ = run_helper("sign-in", play)
+        # Still open (then closed by the person): not ended by the block.
+        self.assertEqual(result, "cancel")
+
+    def test_link_downloads_are_cancelled_where_they_start(self):
+        # A link with the download attribute, in the page or any frame, never
+        # reaches the response decision: WebKit only reports the download.
+        for mode in ("sign-in", "refresh"):
+            started = []
+
+            def play(view, kinds, events):
+                handlers = [c.args[1] for c in view.context.connect.call_args_list
+                            if c.args and c.args[0] == "download-started"]
+                self.assertEqual(len(handlers), 1, mode)
+                download = mock.MagicMock()
+                handlers[0](view.context, download)
+                started.append(download)
+
+            run_helper(mode, play)
+            self.assertEqual(len(started), 1, mode)
+            started[0].cancel.assert_called_once_with()
 
     def test_redirect_cancellations_are_distinct_from_network_errors(self):
         try:

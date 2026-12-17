@@ -12,7 +12,7 @@ use std::{
 const GSETTINGS_LIMIT: Duration = Duration::from_secs(2);
 
 /// What running a program gave.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) enum Ran {
     /// It succeeded and printed this.
     Done(String),

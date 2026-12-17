@@ -94,7 +94,7 @@ impl App {
     /// Log time Tall: today's time, then each day of the week with a bar.
     pub(super) fn logtime_tall(&self, k: Colors, h: f32, look: TileLook) -> El<'_> {
         let snap = &self.logtime.snap;
-        let hours = self.log_hours();
+        let hours = self.log_time_hours();
         let week = hours.week;
         let locked = snap.currently_locked;
         let most = week

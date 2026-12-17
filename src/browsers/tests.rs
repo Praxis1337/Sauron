@@ -516,3 +516,77 @@ fn caches_moved_outside_go_into_private_empty_folders_only() {
         .all(|(inside, _)| !inside.ends_with("Crashpad")));
     fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn links_to_moved_caches_another_computer_kept_elsewhere_go() {
+    use std::os::unix::fs::symlink;
+    let base = std::env::temp_dir().join(format!("caches-gone-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let base = fs::canonicalize(base).unwrap();
+    let home = base.join("home");
+    // `~/.cache` points at a disk this computer doesn't have.
+    fs::create_dir_all(&home).unwrap();
+    symlink(base.join("other-disk/.cache"), home.join(".cache")).unwrap();
+    let brave = BROWSERS.iter().find(|b| b.id == "brave").unwrap();
+    let profile = brave.profile_dir(&home);
+    fs::create_dir_all(profile.join("Default")).unwrap();
+    fs::write(profile.join("Default/Preferences"), "{}").unwrap();
+    let gone = base.join("other-disk/.cache/BraveSoftware/sauron");
+    let place = |profile: &Path| {
+        symlink(
+            gone.join("Default/Code Cache"),
+            profile.join("Default/Code Cache"),
+        )
+        .unwrap();
+        symlink(gone.join("GrShaderCache"), profile.join("GrShaderCache")).unwrap();
+    };
+    // A link of someone's own to a missing folder stays.
+    symlink(base.join("missing/notes"), profile.join("Default/Notes")).unwrap();
+    let is_link = |path: &Path| fs::symlink_metadata(path).is_ok();
+
+    // Unlocked here: no cache folder to move them to, so the browser keeps
+    // them inside.
+    place(&profile);
+    brave.link_caches(&home);
+    assert!(!is_link(&profile.join("Default/Code Cache")));
+    assert!(!is_link(&profile.join("GrShaderCache")));
+    // Locked: likewise.
+    place(&profile);
+    brave.clear_caches(&home);
+    assert!(!is_link(&profile.join("Default/Code Cache")));
+    assert!(!is_link(&profile.join("GrShaderCache")));
+    assert!(is_link(&profile.join("Default/Notes")));
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn a_lock_taken_over_by_a_starting_browser_is_never_removed() {
+    use std::os::unix::fs::symlink;
+    let home = std::env::temp_dir().join(format!("lock-race-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let profile = home.join("profile");
+    fs::create_dir_all(&profile).unwrap();
+    let stale = PathBuf::from(format!("{}-{GONE}", hostname()));
+    let started = PathBuf::from(format!("{}-{}", hostname(), std::process::id()));
+    let is_link = |name: &str| fs::symlink_metadata(profile.join(name)).is_ok();
+    // Found stale, then a browser started and took it over before the
+    // removal: its lock, socket and cookie all stay.
+    symlink(&started, profile.join("SingletonLock")).unwrap();
+    symlink(
+        "/tmp/.org.chromium.new/SingletonSocket",
+        profile.join("SingletonSocket"),
+    )
+    .unwrap();
+    symlink("new-cookie", profile.join("SingletonCookie")).unwrap();
+    assert!(!remove_stale_lock(&profile, &stale));
+    assert!(is_link("SingletonLock") && is_link("SingletonSocket") && is_link("SingletonCookie"));
+    // Still the stale one: all of it goes.
+    fs::remove_file(profile.join("SingletonLock")).unwrap();
+    symlink(&stale, profile.join("SingletonLock")).unwrap();
+    assert!(remove_stale_lock(&profile, &stale));
+    assert!(
+        !is_link("SingletonLock") && !is_link("SingletonSocket") && !is_link("SingletonCookie")
+    );
+    fs::remove_dir_all(home).unwrap();
+}
