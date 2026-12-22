@@ -445,6 +445,9 @@ impl App {
             {
                 return self.update(Msg::FaceSettings);
             }
+            Msg::Close if matches!(self.modal, Some(Modal::ResetKeyring(..))) && !self.busy => {
+                return self.update(Msg::ResetKeyringBack);
+            }
             Msg::Close if matches!(self.modal, Some(Modal::WarnAddFolder(..))) && !self.busy => {
                 return self.update(Msg::SkipAddFolder);
             }
@@ -674,6 +677,10 @@ impl App {
             | Msg::FaceEnroll
             | Msg::ForgetFacePrompt
             | Msg::ResetFacePrompt
+            | Msg::ResetKeyringPrompt
+            | Msg::ResetKeyringBack
+            | Msg::UnlockKeyringInstead
+            | Msg::KeyringReset(..)
             | Msg::FaceProfileChanged(..)
             | Msg::FaceForget
             | Msg::LearnLook(..)

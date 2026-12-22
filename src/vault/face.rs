@@ -525,6 +525,78 @@ pub fn forget_face(p: &AppPaths, pass: &str) -> Result<()> {
     forget_face_unchecked(p)
 }
 
+/// Set the locked login keyring aside, for someone who no longer knows its
+/// password, and start face unlock over ([`reset_face`]), whose secrets it
+/// guarded. GNOME makes a new one at the next login, with the login password.
+/// The old one is only renamed, never deleted or changed: other programs'
+/// saved passwords are in it, and its old password still opens it. Returns
+/// where it is. Needs the folder password when encrypted folders exist.
+pub fn reset_login_keyring(p: &AppPaths, pass: &str) -> Result<PathBuf> {
+    {
+        let _lock = operation_lock(p)?;
+        authorize(p, pass)?;
+    }
+    if !keyring::login_locked() {
+        return Err("Your login keyring isn't locked, so it doesn't need a reset.".into());
+    }
+    let aside = set_login_keyring_aside(p, keyring::login_locked)?;
+    reset_face(p, pass).map_err(|e| {
+        format!("Your login keyring was reset (the old one is {}), but face unlock wasn't: {e} Log out and back in, then choose Reset face unlock in the face unlock settings.", aside.display())
+    })?;
+    Ok(aside)
+}
+
+/// Rename the login keyring's file, and check with `locked` that the keyring
+/// service noticed. If it didn't, that file isn't the locked keyring: it goes
+/// back.
+fn set_login_keyring_aside(p: &AppPaths, locked: impl Fn() -> bool) -> Result<PathBuf> {
+    let dir = p.home_dir.join(".local/share/keyrings");
+    let file = dir.join("login.keyring");
+    if !fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+        return Err(format!(
+            "Couldn't find your login keyring at {}. Nothing was changed.",
+            file.display()
+        ));
+    }
+    // Not ending in ".keyring", or GNOME would list it as one more keyring.
+    let aside = dir.join(format!("login.keyring.sauron-backup-{}", local_time()));
+    move_new(&file, &aside)
+        .map_err(|e| format!("Couldn't set your login keyring aside: {e}. Nothing was changed."))?;
+    for wait in [0, 100, 300, 600, 1000] {
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        if !locked() {
+            return Ok(aside);
+        }
+    }
+    move_new(&aside, &file).map_err(|e| {
+        format!(
+            "The keyring didn't reset, and its file couldn't be put back ({e}). It's at {}.",
+            aside.display()
+        )
+    })?;
+    Err("Your desktop still uses the old keyring, so it was left as it is.".into())
+}
+
+/// Now, as `20261222-201530` in local time, for a file name.
+fn local_time() -> String {
+    // SAFETY: plain calls filling a zeroed struct this function owns.
+    let t = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut t: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut t);
+        t
+    };
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        t.tm_year + 1900,
+        t.tm_mon + 1,
+        t.tm_mday,
+        t.tm_hour,
+        t.tm_min,
+        t.tm_sec
+    )
+}
+
 /// Start face unlock over without opening the keyring, for when it can't be
 /// opened: after the login keyring was reset, [`forget_face`] fails and
 /// enrolling again is refused. Deletes Sauron's own keyring and what says a
@@ -1418,6 +1490,34 @@ mod tests {
         assert!(enroll_with(&p, &eyes)
             .unwrap_err()
             .contains("already enrolled"));
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    /// The login keyring's file is only renamed, and goes back when the
+    /// keyring service doesn't let go of it.
+    #[test]
+    fn the_login_keyring_is_set_aside_never_deleted() {
+        let p = paths("keyring-aside");
+        let dir = p.home_dir.join(".local/share/keyrings");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("login.keyring");
+        let e = set_login_keyring_aside(&p, || false).unwrap_err();
+        assert!(e.contains("Nothing was changed"), "{e}");
+        fs::write(&file, b"old").unwrap();
+        // Still locked after the rename: put back.
+        assert!(set_login_keyring_aside(&p, || true).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let aside = set_login_keyring_aside(&p, || file.exists()).unwrap();
+        assert_eq!(fs::read(&aside).unwrap(), b"old");
+        assert!(!file.exists());
+        assert_ne!(aside.extension().unwrap(), "keyring");
+        // An open keyring is never touched.
+        fs::write(&file, b"open").unwrap();
+        assert!(reset_login_keyring(&p, "")
+            .unwrap_err()
+            .contains("isn't locked"));
+        assert_eq!(fs::read(&file).unwrap(), b"open");
         fs::remove_dir_all(&p.home_dir).unwrap();
     }
 

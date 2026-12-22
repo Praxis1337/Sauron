@@ -199,6 +199,14 @@ pub enum Msg {
     FaceEnroll,
     ForgetFacePrompt,
     ResetFacePrompt,
+    /// Set the locked login keyring aside: ask first.
+    ResetKeyringPrompt,
+    /// Back to the unlock sheet from there.
+    ResetKeyringBack,
+    /// They know its password after all: the desktop's own dialog.
+    UnlockKeyringInstead,
+    /// The login keyring was set aside (where it is now), or why not.
+    KeyringReset(Result<PathBuf, String>),
     /// The answer to "Was this you?": yes learns that look, no forgets it.
     LearnLook(bool),
     /// Learning the look finished: whether one was learned, or why not.
@@ -641,6 +649,11 @@ pub(super) enum Modal {
     ForgetFace,
     /// Start face unlock over when its keyring can't be opened any more.
     ResetFace,
+    /// Set the locked login keyring aside? Keeps the unlock it came from:
+    /// how, and the only item to open.
+    ResetKeyring(Mode, Option<(String, Vec<PathBuf>)>),
+    /// It was, and is now at this path: log out and back in.
+    KeyringReset(PathBuf, Mode, Option<(String, Vec<PathBuf>)>),
     /// After the folder password opened the folders: was the face check
     /// that just failed, close to the enrolled face, really you?
     LearnLook,
