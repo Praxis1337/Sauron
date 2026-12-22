@@ -73,4 +73,22 @@ check "other vault untouched" "other" "$("${RS[@]}" read "$W")"
 check "forgetting nothing is fine" "0" "$?"
 printf '\0binary\xff' | "${RS[@]}" store "$V"
 check "arbitrary bytes round-trip" "$(printf '\0binary\xff' | od -An -tx1)" "$("${RS[@]}" read "$V" | od -An -tx1)"
+# The login keyring locked, as after a login password change: Sauron sees it
+# without asking for the desktop's dialog, and it stays locked.
+check "an open login keyring isn't locked" "false" "$("${RS[@]}" locked)"
+secrets -o /org/freedesktop/secrets -m org.freedesktop.Secret.Service.Lock \
+  "['/org/freedesktop/secrets/collection/login']" >/dev/null
+dbus-monitor --session "interface='org.freedesktop.Secret.Service',member='Unlock'" \
+  "interface='org.freedesktop.Secret.Prompt'" >"$WORK/asked" 2>/dev/null &
+MONITOR=$!
+sleep 1
+check "a locked login keyring is seen" "true" "$("${RS[@]}" locked)"
+sleep 1
+check "and nothing asked to unlock it" "0" "$(grep -c 'member=\(Unlock\|Prompt\)' "$WORK/asked")"
+# The same watch does see a request to unlock.
+secrets -o /org/freedesktop/secrets -m org.freedesktop.Secret.Service.Unlock \
+  "['/org/freedesktop/secrets/collection/login']" >/dev/null
+sleep 1
+check "an unlock request would have been seen" "1" "$(grep -c 'member=Unlock' "$WORK/asked")"
+kill "$MONITOR"
 exit $failed

@@ -119,6 +119,9 @@ enum Action<'a> {
     /// Whether exactly one secret is saved, without reading it.
     Exists,
     Forget,
+    /// Whether the login keyring is open (asking to open it only when
+    /// [`Access::Interactive`]); looks at no secret.
+    Open,
 }
 
 /// Only a direct user action may ask the desktop to unlock or create a keyring.
@@ -158,6 +161,21 @@ async fn login_keyring<'a>(
         })?;
     }
     Ok(Some(collection))
+}
+
+/// [`LOCKED`] when there is a login keyring and it's locked. Never asks to
+/// open or make one: having none isn't "locked".
+#[cfg_attr(test, allow(dead_code))]
+async fn login_is_open(service: &SecretService<'_>) -> Result<(), String> {
+    let login = match service.get_default_collection().await {
+        Ok(c) => c,
+        Err(Error::NoResult) => return Ok(()),
+        Err(e) => return Err(unavailable(e)),
+    };
+    if login.is_locked().await.map_err(unavailable)? {
+        return Err(LOCKED.into());
+    }
+    Ok(())
 }
 
 /// Where the Sauron keyring's password is kept: the login keyring, so
@@ -479,6 +497,8 @@ async fn act_in(
             clear_old().await?;
             Ok(None)
         }
+        // Settled in [`act`], before any secret is looked for.
+        Action::Open => Ok(None),
     }
 }
 
@@ -567,6 +587,9 @@ async fn act(
     let service = SecretService::connect(EncryptionType::Dh)
         .await
         .map_err(unavailable)?;
+    if matches!(action, Action::Open) && access == Access::Background {
+        return login_is_open(&service).await.map(|_| None);
+    }
     let creating = creates(&action);
     let Some(login) = login_keyring(&service, creating, access).await? else {
         return match action {
@@ -574,6 +597,9 @@ async fn act(
             _ => Ok(None),
         };
     };
+    if matches!(action, Action::Open) {
+        return Ok(None);
+    }
     match open_own(&service, &login, creating).await? {
         Some(own) => act_in_own(&own, &login, vault, kind, action).await,
         // A secret an earlier version left in the login keyring moves into
@@ -663,6 +689,19 @@ fn run(
                 Err("Desktop keyring unavailable. Use your directory password.".into())
             })
     })
+}
+
+/// Whether the login keyring is locked, so that anything face unlock needs
+/// would open the desktop's own password dialog. Never opens it itself. A
+/// keyring that can't say isn't "locked": using it gives the real error.
+pub fn login_locked() -> bool {
+    run(Access::Background, "", Kind::Password, Action::Open).is_err_and(|e| e == LOCKED)
+}
+
+/// Ask the person to unlock the login keyring, in the desktop's own dialog.
+/// [`LOCKED`] when they cancel. An open one asks nothing.
+pub fn unlock_login() -> Result<(), String> {
+    run(Access::Interactive, "", Kind::Password, Action::Open).map(|_| ())
 }
 
 /// Save (or replace) the folder password for this vault.
@@ -878,6 +917,7 @@ pub(crate) mod fake {
                 items.remove(&key);
                 Ok(None)
             }
+            Action::Open => Ok(None),
         }
     }
 }
@@ -928,6 +968,7 @@ mod tests {
         assert!(!creates(&Action::Read));
         assert!(!creates(&Action::Exists));
         assert!(!creates(&Action::Forget));
+        assert!(!creates(&Action::Open));
     }
 
     #[test]
@@ -973,6 +1014,22 @@ mod tests {
         assert_eq!(*read(fresh).unwrap(), b"pass".to_vec());
         forget(fresh).unwrap();
         forget_profile(vault).unwrap();
+    }
+
+    #[test]
+    fn checking_the_login_keyring_never_opens_it() {
+        assert!(!login_locked());
+        unlock_login().unwrap();
+        fake::LOCKED.set(true);
+        assert!(login_locked());
+        assert!(fake::LOCKED.get(), "the check asked to unlock it");
+        // Asked for on purpose, and cancelled: still locked.
+        fake::CANCEL.set(true);
+        assert_eq!(unlock_login().unwrap_err(), LOCKED);
+        assert!(login_locked());
+        fake::CANCEL.set(false);
+        unlock_login().unwrap();
+        assert!(!login_locked());
     }
 
     #[test]

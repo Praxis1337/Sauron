@@ -22,6 +22,46 @@ fn setup_prompts_after_install_and_skips_an_existing_install() {
 }
 
 #[test]
+fn a_locked_keyring_keeps_the_password_sheet_and_offers_to_open_it() {
+    let home = std::env::temp_dir().join(format!("sg-keyring-locked-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let (mut app, _) = App::new((paths, Config::default(), Tab::Vault));
+    app.face_enrolled = true;
+    app.open(Modal::Pass(Mode::Decrypt));
+    // A face unlock that met a locked login keyring.
+    app.busy = true;
+    app.set_halo(halo::Kind::Looking, FaceCheck::Unlock);
+    let locked = vault::face::KEYRING_LOCKED;
+    let _ = app.update(Msg::Done(Err(locked.into())));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    assert!(!app.busy && app.error == locked);
+    assert!(app.halo.is_none(), "no face was checked: no failed ring");
+    let _ = app.view();
+    // Typing the folder password keeps the reason on screen.
+    let _ = app.update(Msg::Pass("folder".into()));
+    assert_eq!(app.error, locked);
+    // The system dialog opens only from the button, once.
+    let _ = app.update(Msg::UnlockKeyring);
+    assert!(app.busy && app.error == locked);
+    let _ = app.view();
+    // Cancelled there: back to the same sheet.
+    let _ = app.update(Msg::KeyringUnlocked(Err(locked.into())));
+    assert!(!app.busy && app.error == locked);
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    // Opened: the face check goes ahead (or says the camera is off).
+    let _ = app.update(Msg::KeyringUnlocked(Ok(())));
+    assert_ne!(app.error, locked);
+    assert_eq!(app.busy, app.camera_on);
+    // An answer after the sheet has gone starts nothing.
+    app.busy = false;
+    app.modal = None;
+    let _ = app.update(Msg::KeyringUnlocked(Ok(())));
+    assert!(!app.busy && app.modal.is_none());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn face_setup_walks_through_its_steps() {
     let home = std::env::temp_dir().join(format!("sg-face-setup-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();

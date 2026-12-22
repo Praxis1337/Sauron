@@ -76,8 +76,12 @@ impl App {
             self.halo = Some((kind, Instant::now(), purpose));
         }
     }
-    /// The running face check ended badly: the ring turns red.
+    /// The running face check ended badly: the ring turns red. With the login
+    /// keyring locked there was no check, so the ring goes.
     pub(super) fn halo_failed(&mut self) {
+        if self.error == vault::face::KEYRING_LOCKED {
+            self.halo = None;
+        }
         if let Some((_, _, purpose)) = self.halo {
             self.set_halo(halo::Kind::Failed, purpose);
         }

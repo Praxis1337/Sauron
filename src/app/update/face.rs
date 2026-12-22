@@ -138,6 +138,36 @@ impl App {
                     Msg::Done,
                 );
             }
+            Msg::UnlockKeyring => {
+                if self.busy
+                    || self.update_busy
+                    || !matches!(self.modal, Some(Modal::Pass(mode)) if mode.decrypting())
+                {
+                    return Task::none();
+                }
+                self.busy = true;
+                return Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(vault::face::unlock_keyring)
+                            .await
+                            .map_err(|e| e.to_string())?
+                    },
+                    Msg::KeyringUnlocked,
+                );
+            }
+            Msg::KeyringUnlocked(result) => {
+                self.busy = false;
+                if !matches!(self.modal, Some(Modal::Pass(mode)) if mode.decrypting()) {
+                    return Task::none();
+                }
+                match result {
+                    Ok(()) => {
+                        self.error.clear();
+                        return self.update(Msg::FaceUnlock);
+                    }
+                    Err(e) => self.error = e,
+                }
+            }
             Msg::FaceEnroll => {
                 if self.busy
                     || !matches!(
