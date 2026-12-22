@@ -213,6 +213,13 @@ impl App {
             self.notice = "Your encrypted directories are already set up.".into();
         }
     }
+    /// The folders among `dirs` whose encrypted data was deleted by hand.
+    pub(super) fn orphans(&self, dirs: &[PathBuf]) -> Vec<PathBuf> {
+        dirs.iter()
+            .filter(|d| vault::orphaned(&self.p, d))
+            .cloned()
+            .collect()
+    }
     /// Unmanaged folders in `encrypt_dirs` that should be enrolled via
     /// `vault::add_folders` when the vault already has encrypted folders
     /// (so existing open folders are never relocked).

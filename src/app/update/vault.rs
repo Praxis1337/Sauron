@@ -184,6 +184,7 @@ impl App {
                 if self.busy || self.update_busy || folders.is_empty() {
                     return Task::none();
                 }
+                let orphans = self.orphans(&folders);
                 let mut managed = Vec::new();
                 for folder in folders {
                     if vault::managed(&self.p, &folder) && !managed.contains(&folder) {
@@ -192,7 +193,27 @@ impl App {
                 }
                 if !managed.is_empty() {
                     self.open(Modal::RemoveEncryption(name, managed));
+                } else if !orphans.is_empty() {
+                    self.open(Modal::StartFresh(name, orphans));
                 }
+            }
+            Msg::StartedFresh(name, folders, result) => {
+                self.busy = false;
+                match result {
+                    Ok(()) => {
+                        self.c.encrypt_dirs.retain(|dir| !folders.contains(dir));
+                        self.save();
+                        self.next();
+                        self.notice = format!(
+                            "{name} starts fresh and isn't encrypted any more. Protect it again when you're ready."
+                        );
+                        self.log("folder_started_fresh", &self.notice.clone());
+                    }
+                    Err(e) => self.error = e,
+                }
+                self.refresh_vault();
+                self.sync_launchers();
+                return self.refresh_browsers();
             }
             Msg::RemoveSelectPrompt => {
                 if !self.busy && !self.update_busy {
@@ -315,6 +336,10 @@ impl App {
                     if vault::managed(&self.p, &path) {
                         let name = self.folder_display_name(&path);
                         self.open(Modal::RemoveEncryption(name, vec![path]));
+                    } else if vault::orphaned(&self.p, &path) {
+                        // Off the list, nothing would open it again.
+                        let name = self.folder_display_name(&path);
+                        self.open(Modal::StartFresh(name, vec![path]));
                     } else if !self.legacy_vault {
                         self.c.encrypt_dirs.remove(i);
                         self.save();
@@ -832,6 +857,28 @@ impl App {
                             .map_err(|e| e.to_string())?
                         },
                         Msg::BackupDeleted,
+                    );
+                }
+                if let Some(Modal::StartFresh(name, folders)) = &self.modal {
+                    if self.busy {
+                        return Task::none();
+                    }
+                    let (name, folders) = (name.clone(), folders.clone());
+                    let paths = self.p.clone();
+                    self.busy = true;
+                    self.error.clear();
+                    return Task::perform(
+                        async move {
+                            let dirs = folders.clone();
+                            let result = tokio::task::spawn_blocking(move || {
+                                vault::start_fresh(&paths, &dirs)
+                            })
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|r| r);
+                            (name, folders, result)
+                        },
+                        |(name, folders, result)| Msg::StartedFresh(name, folders, result),
                     );
                 }
                 if matches!(self.modal, Some(Modal::RemoveEncryption(..))) {
