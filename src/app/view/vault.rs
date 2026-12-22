@@ -217,7 +217,10 @@ impl App {
                     && b_folders.iter().all(|f| self.open_dirs.contains(f));
                 let icon_box = self.browser_badge(k, browser, 40., 20., 12.);
 
-                let sub = if !protected {
+                let missing = !self.orphans(b_folders).is_empty();
+                let sub = if missing {
+                    "Its encrypted files were deleted".to_string()
+                } else if !protected {
                     match size {
                         Some(bytes) => {
                             format!("Not protected · {:.0} MB", *bytes as f64 / 1_048_576.0)
@@ -234,6 +237,7 @@ impl App {
 
                 let locking = b_folders.iter().any(|f| self.locking.contains(f));
                 let (pill_state, pill_text) = match op {
+                    _ if missing => (BadgeState::Neutral, "Data missing"),
                     _ if locking => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Encrypt) if *protected => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Decrypt | Mode::Startup) if *protected && unlocking(b_folders) => {
@@ -304,6 +308,7 @@ impl App {
 
                 let locking = self.locking.contains(dir);
                 let (pill_state, pill_text) = match op {
+                    _ if vault::orphaned(&self.p, dir) => (BadgeState::Neutral, "Data missing"),
                     _ if locking => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Encrypt) => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Decrypt | Mode::Startup)
@@ -686,6 +691,30 @@ impl App {
             .into()
         };
 
+        // Nothing left to unlock: the only way on is to start fresh.
+        let orphan_actions = |what: String, name: String, orphans: Vec<PathBuf>| -> El<'a> {
+            column![
+                row![
+                    icon(Icon::AlertCircle, 13).color(k.warning),
+                    label(
+                        format!("{name}'s encrypted files were deleted, so it can't be unlocked."),
+                        12,
+                        k.secondary
+                    )
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+                primary_pill(
+                    None,
+                    what,
+                    (!self.busy).then_some(Msg::UnprotectItem(name, orphans)),
+                ),
+            ]
+            .spacing(10)
+            .into()
+        };
+
         match active {
             Some(VaultPick::Browser(id)) => {
                 let Some((browser, b_folders, whole, protected, size)) =
@@ -708,8 +737,11 @@ impl App {
                 .spacing(14)
                 .align_y(Alignment::Center);
 
+                let orphans = self.orphans(&b_folders);
                 let status_val = if !protected {
                     "Unprotected".to_string()
+                } else if !orphans.is_empty() {
+                    "Data missing".into()
                 } else if !whole {
                     if open {
                         "Partly open".into()
@@ -745,7 +777,13 @@ impl App {
                 ]
                 .spacing(12);
 
-                let bottom: El = if !protected {
+                let bottom: El = if !orphans.is_empty() {
+                    orphan_actions(
+                        "Reset browser…".into(),
+                        browser_title(browser).to_owned(),
+                        orphans,
+                    )
+                } else if !protected {
                     column![
                         primary_pill(
                             Some(icon(Icon::ShieldLock, 16).color(Color::WHITE).into()),
@@ -817,7 +855,10 @@ impl App {
                     || tilde_path(&self.p.home_dir, &dir),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                let sub_str = if !is_managed {
+                let orphaned = vault::orphaned(&self.p, &dir);
+                let sub_str = if orphaned {
+                    "Encrypted files deleted"
+                } else if !is_managed {
                     "Added · encrypt to protect its files"
                 } else if missing {
                     "Folder deleted while locked · files safe"
@@ -842,7 +883,9 @@ impl App {
                 .spacing(14)
                 .align_y(Alignment::Center);
 
-                let status_val = if !is_managed {
+                let status_val = if orphaned {
+                    "Data missing".to_string()
+                } else if !is_managed {
                     "Not encrypted".to_string()
                 } else if open {
                     "Unlocked".into()
@@ -873,7 +916,9 @@ impl App {
                 ]
                 .spacing(12);
 
-                let bottom: El = if !is_managed {
+                let bottom: El = if orphaned {
+                    orphan_actions("Reset folder…".into(), title_str, vec![dir])
+                } else if !is_managed {
                     column![
                         primary_pill(
                             Some(icon(Icon::Lock, 16).color(Color::WHITE).into()),

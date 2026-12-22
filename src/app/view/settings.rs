@@ -706,7 +706,10 @@ impl App {
                     Btn::Destructive,
                     Some(Icon::Trash),
                     "Erase…",
-                    ((any_managed || self.count != Ok(0)) && !self.busy)
+                    ((any_managed
+                        || self.count != Ok(0)
+                        || !self.orphans(&self.c.encrypt_dirs).is_empty())
+                        && !self.busy)
                         .then_some(Msg::ErasePrompt),
                 )
                 .into(),
