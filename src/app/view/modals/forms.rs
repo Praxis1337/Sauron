@@ -36,6 +36,7 @@ impl App {
             Modal::AttendoDisconnect => self.attendo_disconnect_form(k),
             Modal::DeleteBackup(path) => self.delete_backup_form(k, path),
             Modal::ForgetFace => self.forget_face_form(k),
+            Modal::ResetFace => self.reset_face_form(k),
             Modal::LearnLook => self.learn_look_form(k),
             Modal::FaceSettings => self.face_settings_form(k),
             Modal::ChangePassword => self.change_password_form(k),
@@ -554,6 +555,32 @@ impl App {
         .into()
     }
 
+    /// Starting face unlock over when its keyring can't be opened.
+    fn reset_face_form(&self, k: Colors) -> El<'_> {
+        let mut body = Column::new()
+            .spacing(12)
+            .push(sheet_title(k, "Reset face unlock?"))
+            .push(para(k, "Use this when face unlock can't open its keyring and Forget face doesn't work either, for example after your login keyring was reset."))
+            .push(para(k, "This deletes Sauron's own keyring with your face profile and the saved folder password. Your encrypted folders, their password and other apps' saved passwords stay as they are. You can then set up face unlock again."));
+        if self.has_encrypted_folders() {
+            body = body
+                .push(para(k, "Enter your folder password to confirm it's you."))
+                .push(self.secret(k, "Folder password", &self.pass, Msg::Pass));
+        }
+        body = self.push_error(k, body);
+        let confirm = if self.busy {
+            "Resetting…"
+        } else {
+            "Reset face unlock"
+        };
+        body.push(self.buttons(
+            k,
+            ("Cancel", Msg::FaceSettings),
+            (confirm, Btn::Destructive, Msg::Confirm),
+        ))
+        .into()
+    }
+
     /// "Was this you?" after a face check that nearly passed, with the
     /// picture the camera took.
     fn learn_look_form(&self, k: Colors) -> El<'_> {
@@ -631,6 +658,18 @@ impl App {
             .push(self.secret(k, "Current folder password", &self.pass, Msg::Pass));
         if !self.error.is_empty() && self.halo.is_none() {
             body = body.push(label(&self.error, 12, k.danger));
+        }
+        if self.face_enrolled {
+            body = body.push(
+                btn(
+                    k,
+                    Btn::Plain,
+                    None,
+                    "Not working? Reset face unlock…",
+                    (!self.busy).then_some(Msg::ResetFacePrompt),
+                )
+                .padding([0, 0]),
+            );
         }
         body.push(self.buttons(
             k,

@@ -198,6 +198,7 @@ pub enum Msg {
     PhoneForgotten(Result<(), String>),
     FaceEnroll,
     ForgetFacePrompt,
+    ResetFacePrompt,
     /// The answer to "Was this you?": yes learns that look, no forgets it.
     LearnLook(bool),
     /// Learning the look finished: whether one was learned, or why not.
@@ -638,6 +639,8 @@ pub(super) struct Backdrop {
 pub(super) enum Modal {
     FaceSettings,
     ForgetFace,
+    /// Start face unlock over when its keyring can't be opened any more.
+    ResetFace,
     /// After the folder password opened the folders: was the face check
     /// that just failed, close to the enrolled face, really you?
     LearnLook,
