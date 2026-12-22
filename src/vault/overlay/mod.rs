@@ -38,6 +38,28 @@ pub(super) fn store(p: &AppPaths, path: &Path) -> PathBuf {
 pub fn managed(p: &AppPaths, path: &Path) -> bool {
     store(p, path).exists()
 }
+/// A locked folder whose encrypted data is gone: closed (mode 000) as every
+/// locked folder is, but with nothing in the vault to open it with, because
+/// someone deleted that by hand. Only when the data surely isn't there; an
+/// interrupted import, whose files are in its backup, isn't this.
+pub fn orphaned(p: &AppPaths, path: &Path) -> bool {
+    let gone = |place: PathBuf| {
+        fs::symlink_metadata(place).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    };
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o777 == 0)
+        && gone(store(p, path))
+        && gone(move_journal(p, path))
+}
+/// Open an [`orphaned`] folder again (0700), so programs can use it as a new
+/// one. Deletes nothing. Returns whether it was one.
+pub(super) fn reopen_orphan(p: &AppPaths, path: &Path) -> Result<bool> {
+    if !orphaned(p, path) {
+        return Ok(false);
+    }
+    guard(path, false)?;
+    Ok(true)
+}
 fn backup(path: &Path) -> PathBuf {
     path.parent()
         .unwrap()

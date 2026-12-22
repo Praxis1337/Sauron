@@ -150,6 +150,21 @@ impl App {
                         return Task::none();
                     }
                 };
+                // Its encrypted data was deleted: it can't start on the closed
+                // folder that's left, so offer to start fresh.
+                let orphans = self.orphans(&vault::browser_folders_in(
+                    &self.c.encrypt_dirs,
+                    &self.p.home_dir,
+                    browser,
+                ));
+                if !orphans.is_empty() && !self.busy {
+                    self.open(Modal::StartFresh(
+                        browser_title(browser).to_string(),
+                        orphans,
+                    ));
+                    self.focused = true;
+                    return crate::app::show_window();
+                }
                 if folders.iter().all(|f| self.open_dirs.contains(f)) {
                     if let Some(ask) = self.lock_prompt(browser, &args) {
                         self.ask_about_lock(ask);
