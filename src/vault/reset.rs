@@ -35,6 +35,11 @@ fn parse_mounts(table: &str, uid: u32) -> Vec<(PathBuf, String)> {
 
 fn forget_folders(p: &AppPaths) -> Result<()> {
     let mut config = crate::config::Config::load(p).map_err(err)?;
+    // Closed folders whose encrypted data was already deleted by hand: open
+    // them again, or nothing would once they're off the list.
+    for dir in &config.encrypt_dirs {
+        overlay::reopen_orphan(p, dir)?;
+    }
     config.encrypt_dirs.clear();
     config.save_atomic(p).map_err(err)
 }
@@ -222,8 +227,16 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .starts_with(".vault-erased")));
-        // Erasing again, with nothing left, only clears the folder list.
+        // Erasing again, with nothing left, only clears the folder list, and
+        // opens a listed folder left closed without its encrypted data.
+        config.save_atomic(&p).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
         erase_with(&p, || Ok(Vec::new())).unwrap();
+        assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
+        assert!(crate::config::Config::load(&p)
+            .unwrap()
+            .encrypt_dirs
+            .is_empty());
         fs::remove_dir_all(&p.home_dir).unwrap();
     }
 
