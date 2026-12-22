@@ -32,6 +32,7 @@ impl App {
             Modal::BrowserLockedElsewhere(id, args, host) => {
                 self.browser_locked_elsewhere_form(k, id, args, host)
             }
+            Modal::StartFresh(name, folders) => self.start_fresh_form(k, name, folders),
             Modal::ClearFolder(path, count) => self.clear_folder_form(k, path, *count),
             Modal::AttendoDisconnect => self.attendo_disconnect_form(k),
             Modal::DeleteBackup(path) => self.delete_backup_form(k, path),
@@ -434,6 +435,33 @@ impl App {
                     Msg::OpenBrowserAnyway(id.to_string(), args.to_vec()),
                 ),
             ));
+        self.with_form_error(k, body)
+    }
+
+    /// An item whose encrypted data was deleted by hand.
+    fn start_fresh_form(&self, k: Colors, name: &str, folders: &[PathBuf]) -> El<'_> {
+        let mut body = Column::new().spacing(12);
+        body = body.push(sheet_title(
+            k,
+            format!("{name}'s encrypted data is missing"),
+        ));
+        for folder in folders {
+            body = body.push(mono(tilde_path(&self.p.home_dir, folder), k.text));
+        }
+        body = body
+            .push(para(k, &format!("Its encrypted files were deleted from {}, so there is nothing left to unlock. If they're still in your Trash, choose Cancel and restore them from there first.", tilde_path(&self.p.home_dir, &self.p.vault_dir))))
+            .push(para(k, &format!("Otherwise, start fresh: {name} opens as new and empty, and isn't encrypted until you protect it again. Your other items aren't affected.")));
+        body = self.push_error(k, body);
+        let confirm = if self.busy {
+            "Resetting…"
+        } else {
+            "Start fresh"
+        };
+        body = body.push(self.buttons(
+            k,
+            ("Cancel", Msg::Close),
+            (confirm, Btn::Primary, Msg::Confirm),
+        ));
         self.with_form_error(k, body)
     }
 

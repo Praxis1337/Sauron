@@ -71,6 +71,8 @@ pub enum Msg {
     UnlockItem(String, Vec<PathBuf>, UnlockHow),
     /// Remove encryption from only this item's folder(s) (locked or unlocked).
     UnprotectItem(String, Vec<PathBuf>),
+    /// Folders whose encrypted data was deleted were opened again.
+    StartedFresh(String, Vec<PathBuf>, Result<(), String>),
     /// Open the picker to choose specific browsers or folders to unprotect.
     RemoveSelectPrompt,
     /// Toggle an item inside the selective encryption-removal picker.
@@ -646,6 +648,8 @@ pub(super) enum Modal {
     RemoveSelect,
     /// Confirm removing encryption from a specific item (or selected items).
     RemoveEncryption(String, Vec<PathBuf>),
+    /// An item's encrypted data was deleted by hand: use it as a new one?
+    StartFresh(String, Vec<PathBuf>),
     /// An item couldn't be locked because programs use it: who, and an
     /// offer to close them and lock.
     LockBusy(String, Vec<PathBuf>),
