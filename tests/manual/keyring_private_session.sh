@@ -109,4 +109,30 @@ secrets -o /org/freedesktop/secrets -m org.freedesktop.Secret.Service.Unlock \
 sleep 1
 check "an unlock request would have been seen" "1" "$(grep -c 'member=Unlock' "$WORK/asked")"
 kill "$MONITOR"
+# Signing in again: a new keyring service, given the login password.
+sign_in() {
+  kill "$(gdbus call --session -d org.freedesktop.DBus -o / -m org.freedesktop.DBus.GetConnectionUnixProcessID org.freedesktop.secrets | grep -oE '[0-9]+' | tail -1)"
+  sleep 1
+  printf '%s' "$1" | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1
+  sleep 1
+}
+K="$HOME/.local/share/keyrings"
+# An open login keyring is never set aside.
+sign_in throwaway-keyring-pass
+"${RS[@]}" reset-login </dev/null >/dev/null 2>&1
+check "an open login keyring isn't reset" "1 login.keyring" "$? $(ls "$K" | grep '^login')"
+printf 'bind\nbefore' | "${RS[@]}" store "$V"
+# The login password changed, and the previous one is forgotten.
+sign_in new-login-pass
+check "after a password change it's locked" "true" "$("${RS[@]}" locked)"
+before="$(sha256sum <"$K/login.keyring")"
+aside="$("${RS[@]}" reset-login </dev/null)"
+check "it can be reset" "0" "$?"
+check "the old one is kept as it was" "$before" "$(sha256sum <"$aside")"
+check "and Sauron's own keyring is gone" "0" "$(ls "$K" | grep -c Sauron)"
+sign_in new-login-pass
+check "the next sign-in makes an open one" "false" "$("${RS[@]}" locked)"
+printf 'bind\nafter' | "${RS[@]}" store "$V"
+check "face unlock can be set up again" $'bind\nafter' "$("${RS[@]}" read "$V")"
+check "the backup isn't listed as a keyring" "0" "$(secrets -o /org/freedesktop/secrets -m org.freedesktop.DBus.Properties.Get org.freedesktop.Secret.Service Collections | grep -c backup)"
 exit $failed

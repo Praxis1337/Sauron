@@ -8,6 +8,7 @@
 //!   cargo run --example face_check -- clahe <in.pgm> <out.pgm>
 //!   cargo run --example face_check -- embed <yunet.onnx> <sface.onnx> <aligned-dir> <frame.pgm>...
 //!   cargo run --example face_check -- keyring store|read|forget|reset <vault>   (secret on stdin/stdout)
+//!   cargo run --example face_check -- keyring reset-login   (sets a locked login keyring aside; folder password on stdin)
 //!   cargo run --example face_check -- keyring locked   (whether the login keyring is; never asks)
 //!   cargo run --example face_check -- enroll|verify <dir>   (live camera, models in <dir>/models,
 //!                                       profile saved as <dir>/test-profile.npy)
@@ -215,6 +216,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ["keyring", "read", vault] => std::io::stdout().write_all(&keyring::read(vault)?)?,
         ["keyring", "forget", vault] => keyring::forget(vault)?,
         ["keyring", "reset", vault] => keyring::reset(vault)?,
+        ["keyring", "reset-login"] => {
+            // The folder password on stdin, when folders are set up here.
+            let mut pass = String::new();
+            std::io::stdin().read_line(&mut pass)?;
+            let p = sauron::config::AppPaths::from_env()?;
+            let aside = sauron::vault::face::reset_login_keyring(&p, pass.trim_end())?;
+            println!("{}", aside.display());
+        }
         ["keyring", "locked"] => println!("{}", keyring::login_locked()),
         _ => return Err("usage: discover | capture | clahe | embed (see source)".into()),
     }

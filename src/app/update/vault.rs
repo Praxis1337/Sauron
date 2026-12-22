@@ -697,6 +697,28 @@ impl App {
                         Msg::PhoneForgotten,
                     );
                 }
+                if matches!(self.modal, Some(Modal::KeyringReset(..))) {
+                    return self.update(Msg::ResetKeyringBack);
+                }
+                if matches!(self.modal, Some(Modal::ResetKeyring(..))) {
+                    if self.busy {
+                        return Task::none();
+                    }
+                    if self.has_encrypted_folders() && self.pass.is_empty() {
+                        self.error = "Enter your folder password to reset the keyring.".into();
+                        return Task::none();
+                    }
+                    self.busy = true;
+                    self.error.clear();
+                    let pass = std::mem::take(&mut self.pass);
+                    let paths = self.p.clone();
+                    return Task::perform(
+                        off_runtime_result("keyring reset", move || {
+                            vault::face::reset_login_keyring(&paths, &pass)
+                        }),
+                        Msg::KeyringReset,
+                    );
+                }
                 if matches!(self.modal, Some(Modal::ForgetFace | Modal::ResetFace)) && !self.busy {
                     let reset = matches!(self.modal, Some(Modal::ResetFace));
                     if self.has_encrypted_folders() && self.pass.is_empty() {
