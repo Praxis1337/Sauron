@@ -612,6 +612,7 @@ impl App {
             | Msg::DismissBanner
             | Msg::UnlockItem(..)
             | Msg::UnprotectItem(..)
+            | Msg::StartedFresh(..)
             | Msg::RemoveSelectPrompt
             | Msg::RemoveSelectToggle(..)
             | Msg::RemoveSelectConfirm

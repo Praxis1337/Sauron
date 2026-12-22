@@ -504,6 +504,8 @@ pub(in crate::vault) fn lock_all(
     let mut warnings = Vec::new();
     if !new_dirs.is_empty() {
         for path in &new_dirs {
+            // Closed since its encrypted data was deleted: it's new again.
+            reopen_orphan(p, path)?;
             removable_tree(path)?;
         }
         // Where the originals go decides how much room is needed where.
@@ -606,6 +608,8 @@ pub(in crate::vault) fn enroll_and_unlock(
         face::check_password(p, &all, pass)?;
     }
 
+    // Closed since its encrypted data was deleted: it's new again.
+    reopen_orphan(p, &path)?;
     // An empty folder whose move to the local disk was interrupted isn't
     // new: its files are in that backup, and `import` picks the move up.
     let empty =

@@ -254,6 +254,70 @@ fn unlocking_one_item_refuses_a_folder_that_isnt_encrypted() {
     fs::remove_dir_all(&p.home_dir).unwrap();
 }
 
+/// A locked folder whose encrypted data was deleted by hand can be encrypted
+/// again, as the first folder or beside others, instead of failing with
+/// "Permission denied" on the closed folder left behind.
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_folder_whose_encrypted_data_was_deleted_encrypts_again() {
+    let home = std::env::temp_dir().join(format!("bc-orphan-{}", unique()));
+    fs::create_dir_all(&home).unwrap();
+    let mut p = AppPaths::from_home(home.clone());
+    p.local_disk = home.join("goinfre");
+    fs::create_dir(&p.local_disk).unwrap();
+    let source = std::env::var_os("SAURON_TEST_GOCRYPTFS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap())
+                .join(".local/share/sauron/bin/gocryptfs")
+        });
+    let bin = p.data_dir.join("bin");
+    for dir in [
+        home.join(".local"),
+        home.join(".local/share"),
+        p.data_dir.clone(),
+        bin.clone(),
+    ] {
+        let _ = fs::create_dir(&dir);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::copy(&source, bin.join("gocryptfs")).unwrap();
+    fs::set_permissions(bin.join("gocryptfs"), fs::Permissions::from_mode(0o700)).unwrap();
+    private_tree(&p).unwrap();
+    let pw = || Zeroizing::new("test".to_string());
+
+    let (chrome, docs) = (home.join(".config/google-chrome"), home.join("Docs"));
+    for dir in [&chrome, &docs] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("old"), b"old").unwrap();
+    }
+    let both = [chrome.clone(), docs.clone()];
+    crate::vault::execute(&p, Mode::Encrypt, &both, pw(), None).unwrap();
+    let closed = |dir: &Path| fs::symlink_metadata(dir).unwrap().mode() & 0o777 == 0;
+    assert!(closed(&chrome) && closed(&docs));
+
+    // One deleted: added again beside the other.
+    fs::remove_dir_all(store(&p, &chrome)).unwrap();
+    assert!(orphaned(&p, &chrome) && !orphaned(&p, &docs));
+    crate::vault::add_folders(&p, std::slice::from_ref(&chrome), pw(), None, false).unwrap();
+    fs::write(chrome.join("new"), b"new").unwrap();
+    crate::vault::execute(&p, Mode::Encrypt, &[], Zeroizing::default(), None).unwrap();
+    assert!(closed(&chrome) && managed(&p, &chrome));
+
+    // Every one deleted: encrypted again from the start.
+    for dir in &both {
+        fs::remove_dir_all(store(&p, dir)).unwrap();
+        assert!(orphaned(&p, dir));
+    }
+    crate::vault::execute(&p, Mode::Encrypt, &both, pw(), None).unwrap();
+    for dir in &both {
+        assert!(closed(dir) && managed(&p, dir));
+        crate::vault::remove_encryption(&p, dir, "test").unwrap();
+        fs::write(dir.join("works"), b"").unwrap();
+    }
+    let _ = fs::remove_dir_all(&home);
+}
+
 /// Adding a folder whose move to the local disk was cut short (it's empty,
 /// its files are in the backup) finishes that move: it never becomes a new,
 /// empty encrypted folder with the files left behind.

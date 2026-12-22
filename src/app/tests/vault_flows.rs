@@ -1572,6 +1572,63 @@ fn remove_all_modal_handles_damaged_files_and_skip_recovery() {
 }
 
 #[test]
+fn a_browser_whose_encrypted_data_was_deleted_can_be_reset() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut app, home) = home_app("orphaned-browser");
+    let chrome = home.join(".config/google-chrome");
+    let docs = home.join("Docs");
+    for dir in [&chrome, &docs] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    app.c.encrypt_dirs = vec![chrome.clone(), docs.clone()];
+    let offered = |app: &App, dir: &std::path::PathBuf| matches!(&app.modal, Some(Modal::StartFresh(_, dirs)) if dirs == std::slice::from_ref(dir));
+    app.tab = Tab::Vault;
+    for pick in [
+        VaultPick::Browser("chrome"),
+        VaultPick::Folder(docs.clone()),
+    ] {
+        app.vault_selected = Some(pick);
+        let _ = app.view();
+    }
+    // Its button, opening it, and taking the folder off the list all offer it.
+    let _ = app.update(Msg::UnprotectItem("Chrome".into(), vec![chrome.clone()]));
+    assert!(offered(&app, &chrome));
+    let _ = app.view();
+    let _ = app.update(Msg::Close);
+    let _ = app.update(Msg::OpenBrowser("chrome".into(), Vec::new()));
+    assert!(offered(&app, &chrome));
+    let _ = app.update(Msg::Close);
+    let _ = app.update(Msg::Remove(1));
+    assert!(offered(&app, &docs));
+    assert_eq!(
+        app.c.encrypt_dirs.len(),
+        2,
+        "not dropped while still closed"
+    );
+    let _ = app.update(Msg::Close);
+    // Confirmed for the browser alone.
+    let _ = app.update(Msg::UnprotectItem("Chrome".into(), vec![chrome.clone()]));
+    let _ = app.update(Msg::Confirm);
+    assert!(app.busy);
+    let result = vault::start_fresh(&app.p, std::slice::from_ref(&chrome));
+    let _ = app.update(Msg::StartedFresh(
+        "Chrome".into(),
+        vec![chrome.clone()],
+        result,
+    ));
+    assert!(!app.busy && app.modal.is_none());
+    std::fs::write(chrome.join("Local State"), "{}").unwrap();
+    assert_eq!(app.c.encrypt_dirs, vec![docs.clone()]);
+    assert_eq!(
+        Config::load(&app.p).unwrap().encrypt_dirs,
+        vec![docs.clone()]
+    );
+    std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn a_browser_locked_on_another_computer_opens_only_if_the_person_says_so() {
     use std::os::unix::fs::symlink;
     let home = std::env::temp_dir().join(format!("sg-lock-elsewhere-{}", std::process::id()));

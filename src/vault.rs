@@ -36,8 +36,9 @@ mod space;
 mod stale_temps;
 pub use overlay::{
     change_password, clear_locked_folder, delete_backup, heal_missing, in_use, in_use_in,
-    lock_folder, managed, occupied_entries, occupied_path, removal_paths, remove_encryption,
-    retained_backup, unlocked_dirs, DamagedFiles, RemoveError, OCCUPIED, STILL_OPEN,
+    lock_folder, managed, occupied_entries, occupied_path, orphaned, removal_paths,
+    remove_encryption, retained_backup, unlocked_dirs, DamagedFiles, RemoveError, OCCUPIED,
+    STILL_OPEN,
 };
 pub use stale_temps::remove_stale_data_temps;
 
@@ -1045,6 +1046,24 @@ fn operation_lock(p: &AppPaths) -> Result<File> {
 
 pub use backup::{reminder as backup_reminder, Plan as SpacePlan, NO_BACKUP, NO_SPACE};
 
+/// Open folders again whose encrypted data was deleted ([`orphaned`]), so
+/// they work as new ones. Nothing is deleted and nothing can be recovered:
+/// the data was the only copy. Taking them off the list is the caller's.
+pub fn start_fresh(p: &AppPaths, dirs: &[PathBuf]) -> Result<()> {
+    let _lock = operation_lock(p)?;
+    for dir in dirs {
+        let path = validate(p, dir, false)?;
+        if managed(p, &path) {
+            return Err(format!(
+                "{} has its encrypted files after all: unlock it instead.",
+                path.display()
+            ));
+        }
+        overlay::reopen_orphan(p, &path)?;
+    }
+    Ok(())
+}
+
 /// The encrypted folders holding `browser`'s data: its whole profile, or
 /// parts of it that someone encrypted by hand.
 pub fn browser_folders(p: &AppPaths, browser: &crate::browsers::Browser) -> Result<Vec<PathBuf>> {
@@ -1365,6 +1384,42 @@ fn execute_inner(
 #[cfg(test)]
 mod safety_tests {
     use super::*;
+
+    #[test]
+    fn a_folder_whose_encrypted_data_was_deleted_can_be_used_again() {
+        let p = temp_paths("orphan");
+        private_tree(&p).unwrap();
+        let profile = p.home_dir.join(".config/google-chrome");
+        fs::create_dir_all(&profile).unwrap();
+        let mode = || fs::symlink_metadata(&profile).unwrap().mode() & 0o777;
+        let store = overlay::store(&p, &profile);
+        fs::create_dir_all(store.join("cipher")).unwrap();
+        fs::write(store.join("path"), profile.to_str().unwrap()).unwrap();
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o000)).unwrap();
+        let dirs = std::slice::from_ref(&profile);
+        // Locked, its data in place: never touched.
+        assert!(!orphaned(&p, &profile));
+        assert!(start_fresh(&p, dirs).is_err());
+        assert_eq!(mode(), 0);
+        // Deleted by hand.
+        fs::remove_dir_all(&store).unwrap();
+        assert!(orphaned(&p, &profile));
+        start_fresh(&p, dirs).unwrap();
+        assert_eq!(mode(), 0o700);
+        assert!(!orphaned(&p, &profile));
+        fs::write(profile.join("Local State"), "{}").unwrap();
+        // An ordinary folder is left as it is.
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o750)).unwrap();
+        start_fresh(&p, dirs).unwrap();
+        assert_eq!(mode(), 0o750);
+        // The whole vault deleted, not just this folder's part.
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::remove_dir_all(&p.vault_dir).unwrap();
+        assert!(orphaned(&p, &profile));
+        start_fresh(&p, dirs).unwrap();
+        assert!(profile.join("Local State").is_file(), "nothing is deleted");
+        let _ = fs::remove_dir_all(&p.home_dir);
+    }
 
     fn temp_paths(tag: &str) -> AppPaths {
         let home = std::env::temp_dir().join(format!(
