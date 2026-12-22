@@ -8,6 +8,7 @@
 //!   cargo run --example face_check -- clahe <in.pgm> <out.pgm>
 //!   cargo run --example face_check -- embed <yunet.onnx> <sface.onnx> <aligned-dir> <frame.pgm>...
 //!   cargo run --example face_check -- keyring store|read|forget <vault>   (secret on stdin/stdout)
+//!   cargo run --example face_check -- keyring locked   (whether the login keyring is; never asks)
 //!   cargo run --example face_check -- enroll|verify <dir>   (live camera, models in <dir>/models,
 //!                                       profile saved as <dir>/test-profile.npy)
 //!   cargo run --example face_check -- models <dir>   (download and verify the models only)
@@ -213,6 +214,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         ["keyring", "read", vault] => std::io::stdout().write_all(&keyring::read(vault)?)?,
         ["keyring", "forget", vault] => keyring::forget(vault)?,
+        ["keyring", "locked"] => println!("{}", keyring::login_locked()),
         _ => return Err("usage: discover | capture | clahe | embed (see source)".into()),
     }
     Ok(())

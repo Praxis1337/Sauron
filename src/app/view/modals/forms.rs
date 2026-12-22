@@ -692,6 +692,9 @@ impl App {
         body = body
             .push(icon_title(k, glyph, 22, k.accent, heading))
             .push(para(k, explanation));
+        // Said beside its button, above the password field.
+        let keyring_locked =
+            mode.decrypting() && self.face_enrolled && self.error == vault::face::KEYRING_LOCKED;
         if mode.decrypting() && self.face_enrolled {
             if let Some(ring) = self.halo_block(k) {
                 body = body.push(ring);
@@ -708,6 +711,19 @@ impl App {
                     "Finish setup",
                     (!self.busy).then_some(Msg::FinishFaceSetup),
                 ));
+            } else if keyring_locked {
+                // Retrying can't help until the keyring is open, and only
+                // the person may open the desktop's dialog for that.
+                body = body
+                    .push(label(&self.error, 12, k.danger))
+                    .push(btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::LockOpen),
+                        "Unlock keyring…",
+                        (!self.busy).then_some(Msg::UnlockKeyring),
+                    ))
+                    .push(para(k, "To use face unlock now, unlock the keyring in the system dialog. After an intra password change, it usually wants your previous one."));
             } else if !self.busy || self.halo.is_none() {
                 let again = matches!(self.halo, Some((halo::Kind::Failed, ..)));
                 body = body.push(btn(
@@ -746,7 +762,9 @@ impl App {
         if self.busy {
             body = body.push(self.working_row(
                 k,
-                if mode.decrypting() {
+                if keyring_locked {
+                    "Waiting for the system dialog…"
+                } else if mode.decrypting() {
                     if one.is_some() {
                         "Opening folder…"
                     } else {
@@ -757,7 +775,9 @@ impl App {
                 },
             ));
         }
-        body = self.push_error(k, body);
+        if !keyring_locked {
+            body = self.push_error(k, body);
+        }
         // A locked folder with files in it can't be unlocked: offer
         // to clear it (after a warning, and only if it's locked).
         if let Some(path) = vault::occupied_path(&self.error) {
