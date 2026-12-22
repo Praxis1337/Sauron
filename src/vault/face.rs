@@ -583,6 +583,23 @@ pub(super) fn vault_key(p: &AppPaths) -> Result<&str> {
 /// password was saved, so there is nothing for face unlock to hand over.
 pub const PASSWORD_NOT_SAVED: &str = "Your face is enrolled, but face unlock isn't on yet: your folder password hasn't been saved. Choose Finish setup and enter it once.";
 
+/// Shown when the login keyring is locked: face unlock needs it, and using it
+/// would open the desktop's own password dialog. Typically the login password
+/// changed and the keyring still has the old one.
+pub const KEYRING_LOCKED: &str = "Face unlock isn't available because your login keyring is locked. This can happen after an intra password change. Enter your folder password instead.";
+
+/// Open the login keyring for face unlock, in the desktop's own dialog. Only
+/// when the person asked for that. [`KEYRING_LOCKED`] when they cancel.
+pub fn unlock_keyring() -> Result<()> {
+    keyring::unlock_login().map_err(|e| {
+        if e == keyring::LOCKED {
+            KEYRING_LOCKED.into()
+        } else {
+            e
+        }
+    })
+}
+
 /// Keyring keys used before the Sauron rename (newest first: BeauCold, then
 /// ScreenGuard), skipping any that match the current `p.vault_dir`.
 fn legacy_vault_keys(p: &AppPaths) -> Vec<String> {
@@ -1003,6 +1020,11 @@ pub fn unlock_with(
     if failures(p) >= MAX_FAILURES {
         return Err(PAUSED.into());
     }
+    // Everything below reads the keyring. Locked, that would open the
+    // desktop's password dialog, which doesn't take the folder password.
+    if keyring::login_locked() {
+        return Err(KEYRING_LOCKED.into());
+    }
     let dirs = directories(p)?;
     let bound = binding(p, &dirs)?;
     // Check a password is saved before asking anyone to look at the camera,
@@ -1156,6 +1178,38 @@ mod tests {
         assert_eq!(confirm_owner_with(&p, None, &seen).unwrap_err(), PAUSED);
         reset_failures(&p);
         confirm_owner_with(&p, None, &seen).unwrap();
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
+    fn a_locked_login_keyring_stops_face_unlock_before_any_dialog_or_camera() {
+        fn never(_: &AppPaths, _: &Reference) -> Checked {
+            panic!("the camera was used")
+        }
+        let eyes = Eyes {
+            enroll: |_| Ok(unit(1)),
+            verify: never,
+        };
+        let p = paths("keyring-locked");
+        save_profile(&p, &unit(1)).unwrap();
+        keyring::store(vault_key(&p).unwrap(), b"bound\nsecret").unwrap();
+        keyring::fake::LOCKED.set(true);
+        let e = unlock_with(&p, None, &eyes, None).unwrap_err();
+        assert_eq!(e, KEYRING_LOCKED);
+        // An unlock dialog would have opened the test keyring.
+        assert!(
+            keyring::fake::LOCKED.get(),
+            "it asked to unlock the keyring"
+        );
+        assert_eq!(failures(&p), 0, "not a failed face check");
+        // Asked for on purpose: cancelled, it stays locked and says so.
+        keyring::fake::CANCEL.set(true);
+        assert_eq!(unlock_keyring().unwrap_err(), KEYRING_LOCKED);
+        keyring::fake::CANCEL.set(false);
+        unlock_keyring().unwrap();
+        // Open: face unlock gets past the check (no folder is set up here).
+        let e = unlock_with(&p, None, &eyes, None).unwrap_err();
+        assert!(e.contains("Set up gocryptfs"), "{e}");
         fs::remove_dir_all(&p.home_dir).unwrap();
     }
 

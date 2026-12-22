@@ -666,6 +666,8 @@ impl App {
             | Msg::ModelsReady(..)
             | Msg::CancelFaceDownload
             | Msg::FaceUnlock
+            | Msg::UnlockKeyring
+            | Msg::KeyringUnlocked(..)
             | Msg::FaceEnroll
             | Msg::ForgetFacePrompt
             | Msg::FaceProfileChanged(..)

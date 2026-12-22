@@ -179,6 +179,9 @@ pub enum Msg {
     GocryptfsChecked(u64, vault::GocryptfsStatus),
     FaceSettings,
     FaceUnlock,
+    /// Open the login keyring in the desktop's own dialog, then try the face.
+    UnlockKeyring,
+    KeyringUnlocked(Result<(), String>),
     FaceForget,
     /// Phone unlock: guided setup, navigation, remove, use for a prompt, cancel.
     PhoneSetup,
