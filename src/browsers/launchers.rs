@@ -322,7 +322,7 @@ impl Browser {
             ),
         };
         // A lock left here by a browser that's gone would stop it opening.
-        // One naming another computer stays: the app asks about it first
+        // One naming a computer off the cluster stays: the app asks first
         // (see `Browser::locked_elsewhere`).
         self.clear_stale_lock(home);
         let mut cmd = std::process::Command::new(program);

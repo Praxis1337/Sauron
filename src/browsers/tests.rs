@@ -48,9 +48,28 @@ fn tells_a_lock_of_this_computer_from_another_ones() {
         Holder::Elsewhere("c3r6p5.1337.ma".into())
     );
     assert_eq!(
-        lock_holder("c3r6p5.1337.ma-42", "c2r4p12.1337.ma", alive),
+        lock_holder("c3r6p5.1337.ma-42", "laptop.home", alive),
         Holder::Elsewhere("c3r6p5.1337.ma".into())
     );
+    // Both on the cluster: nobody is logged in on two, so it's stale, even
+    // when a program here happens to have the same number.
+    for pid in [42, 7] {
+        assert_eq!(
+            lock_holder(&format!("C3R6P5.1337.ma-{pid}"), "c2r4p12.1337.MA", alive),
+            Holder::LeftOnCluster
+        );
+    }
+    for other in [
+        "c3r6p5.not1337.ma",
+        "c3r6p5.1337.ma.example",
+        "laptop",
+        ".1337.ma",
+    ] {
+        assert_eq!(
+            lock_holder(&format!("{other}-42"), "c2r4p12.1337.ma", alive),
+            Holder::Elsewhere(other.into())
+        );
+    }
     // This computer, short or full name alike.
     assert_eq!(
         lock_holder("c2r4p12.1337.ma-42", "c2r4p12", alive),
@@ -107,6 +126,42 @@ fn a_lock_naming_another_computer_is_only_removed_when_asked() {
     assert!(fs::symlink_metadata(profile.join("SingletonLock")).is_err());
     assert!(fs::symlink_metadata(profile.join("SingletonCookie")).is_err());
     assert_eq!(chrome.locked_elsewhere(&home), None);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_lock_left_on_another_cluster_computer_is_removed_without_asking() {
+    use std::os::unix::fs::symlink;
+    let home = std::env::temp_dir().join(format!("lock-cluster-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let brave = BROWSERS.iter().find(|b| b.id == "brave").unwrap();
+    let profile = brave.profile_dir(&home);
+    fs::create_dir_all(&profile).unwrap();
+    fs::write(profile.join("Preferences"), "{}").unwrap();
+    let lock = profile.join("SingletonLock");
+    let lock_from = |host: &str| {
+        for (name, to) in [
+            ("SingletonLock", format!("{host}-42")),
+            ("SingletonCookie", "1".into()),
+        ] {
+            let _ = fs::remove_file(profile.join(name));
+            symlink(to, profile.join(name)).unwrap();
+        }
+    };
+    let clear = |here: &str| brave.clear_if_stale(&home, brave.lock_and_holder_on(&home, here));
+    // Away from the cluster, on either side: kept, for the person to decide.
+    lock_from("c3r6p5.1337.ma");
+    assert!(!clear("laptop"));
+    lock_from("laptop");
+    assert!(!clear("c2r4p12.1337.ma"));
+    assert!(fs::symlink_metadata(&lock).is_ok());
+    // Between two cluster computers: gone, and only the lock.
+    lock_from("c3r6p5.1337.ma");
+    assert!(clear("c2r4p12.1337.ma"));
+    for name in ["SingletonLock", "SingletonCookie"] {
+        assert!(fs::symlink_metadata(profile.join(name)).is_err(), "{name}");
+    }
+    assert!(profile.join("Preferences").is_file());
     fs::remove_dir_all(home).unwrap();
 }
 

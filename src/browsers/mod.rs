@@ -428,32 +428,50 @@ impl Browser {
         if !self.chromium() {
             return None;
         }
-        let target = fs::read_link(self.profile_dir(home).join(SINGLETON[0])).ok()?;
         let here = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+        self.lock_and_holder_on(home, here.trim())
+    }
+
+    /// [`Browser::lock_and_holder`] on the computer named `here`.
+    fn lock_and_holder_on(&self, home: &Path, here: &str) -> Option<(PathBuf, Holder)> {
+        let target = fs::read_link(self.profile_dir(home).join(SINGLETON[0])).ok()?;
         let alive = |pid: u32| Path::new("/proc").join(pid.to_string()).exists();
-        let holder = lock_holder(&target.to_string_lossy(), here.trim(), alive);
+        let holder = lock_holder(&target.to_string_lossy(), here, alive);
         Some((target, holder))
     }
 
     /// Remove Chromium's lock when it was left on this computer by a
-    /// process that's gone, and no program here has the profile open. A
-    /// lock naming another computer is never removed here: the browser may
-    /// still be open there (see [`Browser::locked_elsewhere`]). Returns
-    /// whether it was removed.
+    /// process that's gone, and no program here has the profile open; or when
+    /// it was left on another cluster computer, where the person is no
+    /// longer logged in. A lock naming any other computer is never removed
+    /// here: the browser may still be open there (see
+    /// [`Browser::locked_elsewhere`]). Returns whether it was removed.
     pub fn clear_stale_lock(&self, home: &Path) -> bool {
+        self.clear_if_stale(home, self.lock_and_holder(home))
+    }
+
+    /// [`Browser::clear_stale_lock`] for the lock and holder just read.
+    fn clear_if_stale(&self, home: &Path, lock: Option<(PathBuf, Holder)>) -> bool {
         let profile = self.profile_dir(home);
-        let Some((stale, Holder::Here { alive: false })) = self.lock_and_holder(home) else {
-            return false;
+        let stale = match lock {
+            // Whatever has the profile open here, it isn't the lock's
+            // browser: one running here put this computer's name in it.
+            Some((stale, Holder::LeftOnCluster)) => stale,
+            Some((stale, Holder::Here { alive: false }))
+                if users_of(Path::new("/proc"), &profile).is_empty() =>
+            {
+                stale
+            }
+            _ => return false,
         };
-        if !users_of(Path::new("/proc"), &profile).is_empty() {
-            return false;
-        }
         remove_stale_lock(&profile, &stale)
     }
 
     /// The other computer named by its Chromium lock (its home folder
     /// followed the person here): the browser may still be open there, so
-    /// Sauron asks before opening it here.
+    /// Sauron asks before opening it here. Never one of the 1337 clusters'
+    /// from another: that lock is stale, and [`Browser::clear_stale_lock`]
+    /// removes it.
     pub fn locked_elsewhere(&self, home: &Path) -> Option<String> {
         match self.lock_holder(home)? {
             Holder::Elsewhere(host) => Some(host),
@@ -541,8 +559,20 @@ enum Holder {
     /// Another computer, by its name: whether the browser is still open
     /// there can't be told from here.
     Elsewhere(String),
+    /// Another computer of the same 1337 cluster. Nobody can be logged in on
+    /// two of them at once, so the browser there is gone: it was killed at
+    /// logout before it could remove its lock.
+    LeftOnCluster,
     /// Unreadable, or this computer's name unknown: never guessed at.
     Unknown,
+}
+
+/// Whether a computer, by its full name, is one of the 1337 clusters'
+/// (`c2r9p4.1337.ma`). A short name alone never is.
+fn on_cluster(host: &str) -> bool {
+    host.to_ascii_lowercase()
+        .strip_suffix(".1337.ma")
+        .is_some_and(|name| !name.is_empty())
 }
 
 /// Who holds Chromium's lock, `target` being what its link points at and
@@ -561,6 +591,9 @@ fn lock_holder(target: &str, here: &str, alive: impl Fn(u32) -> bool) -> Holder 
             .to_ascii_lowercase()
     };
     if short(host) != short(here) {
+        if on_cluster(host) && on_cluster(here) {
+            return Holder::LeftOnCluster;
+        }
         return Holder::Elsewhere(host.to_owned());
     }
     match pid.parse() {
