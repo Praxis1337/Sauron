@@ -439,7 +439,10 @@ impl App {
                 return self.update(Msg::Flow(focus::FocusMsg::CloseTaskEditor));
             }
             // Esc does what these popups' Cancel does: go back a step.
-            Msg::Close if matches!(self.modal, Some(Modal::ForgetFace)) && !self.busy => {
+            Msg::Close
+                if matches!(self.modal, Some(Modal::ForgetFace | Modal::ResetFace))
+                    && !self.busy =>
+            {
                 return self.update(Msg::FaceSettings);
             }
             Msg::Close if matches!(self.modal, Some(Modal::WarnAddFolder(..))) && !self.busy => {
@@ -670,6 +673,7 @@ impl App {
             | Msg::KeyringUnlocked(..)
             | Msg::FaceEnroll
             | Msg::ForgetFacePrompt
+            | Msg::ResetFacePrompt
             | Msg::FaceProfileChanged(..)
             | Msg::FaceForget
             | Msg::LearnLook(..)

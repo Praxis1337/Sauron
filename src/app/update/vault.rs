@@ -697,9 +697,15 @@ impl App {
                         Msg::PhoneForgotten,
                     );
                 }
-                if matches!(self.modal, Some(Modal::ForgetFace)) && !self.busy {
+                if matches!(self.modal, Some(Modal::ForgetFace | Modal::ResetFace)) && !self.busy {
+                    let reset = matches!(self.modal, Some(Modal::ResetFace));
                     if self.has_encrypted_folders() && self.pass.is_empty() {
-                        self.error = "Enter your folder password to forget your face.".into();
+                        self.error = if reset {
+                            "Enter your folder password to reset face unlock."
+                        } else {
+                            "Enter your folder password to forget your face."
+                        }
+                        .into();
                         return Task::none();
                     }
                     self.busy = true;
@@ -709,7 +715,11 @@ impl App {
                     return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
-                                vault::face::forget_face(&paths, &pass)
+                                if reset {
+                                    vault::face::reset_face(&paths, &pass)
+                                } else {
+                                    vault::face::forget_face(&paths, &pass)
+                                }
                             })
                             .await
                             .map_err(|e| e.to_string())?

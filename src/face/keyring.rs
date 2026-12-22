@@ -122,6 +122,9 @@ enum Action<'a> {
     /// Whether the login keyring is open (asking to open it only when
     /// [`Access::Interactive`]); looks at no secret.
     Open,
+    /// Delete Sauron's own keyring without opening it, and what can be
+    /// reached of its secrets in the login keyring ([`reset`]).
+    Reset,
 }
 
 /// Only a direct user action may ask the desktop to unlock or create a keyring.
@@ -223,7 +226,7 @@ async fn open_own<'a>(
             // Identical copies are the one password; different ones can't
             // be told apart.
             let Some(password) = one_of(copies)? else {
-                return Err("Sauron's keyring can't be opened: its password is missing from your login keyring. Choose Forget face, then set up face unlock again.".into());
+                return Err("Sauron's keyring can't be opened: its password is missing from your login keyring. Choose Reset face unlock in the face unlock settings, then set it up again.".into());
             };
             let password = std::str::from_utf8(&password)
                 .map_err(|_| "Sauron's keyring password is damaged.".to_string())?;
@@ -319,6 +322,46 @@ fn give_up_moving(kind: Kind, e: &str) {
         "Warning: the {} stays in the login keyring; it couldn't move into Sauron's keyring ({e}).",
         kind.noun()
     );
+}
+
+/// See [`reset`].
+#[cfg_attr(test, allow(dead_code))]
+async fn reset_in(service: &SecretService<'_>, vault: &str) -> Result<(), String> {
+    let login = match service.get_default_collection().await {
+        Ok(c) => Some(c),
+        Err(Error::NoResult) => None,
+        Err(e) => return Err(unavailable(e)),
+    };
+    for own in service.get_all_collections().await.map_err(unavailable)? {
+        let label = own.get_label().await.map_err(unavailable)?;
+        let ours = label == gnome_keyring::LABEL || label == gnome_keyring::LEGACY_LABEL;
+        // Never the login keyring, whatever it's called.
+        let is_login = login
+            .as_ref()
+            .is_some_and(|l| l.collection_path == own.collection_path);
+        if ours && !is_login {
+            gnome_keyring::delete(&own.collection_path).await?;
+        }
+    }
+    // Sauron's keyring is gone, so its password is of no use any more. In a
+    // locked login keyring, reaching it would ask the person: it stays, and
+    // saving a new one replaces it.
+    let Some(login) = login else {
+        return Ok(());
+    };
+    if login.is_locked().await.map_err(unavailable)? {
+        return Ok(());
+    }
+    for attributes in [
+        password_attributes(),
+        attributes(vault, Kind::Password),
+        attributes(vault, Kind::Profile),
+    ] {
+        for item in login.search_items(attributes).await.map_err(unavailable)? {
+            item.delete().await.map_err(unavailable)?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether something is in the keyring, as far as its reply can tell.
@@ -498,7 +541,7 @@ async fn act_in(
             Ok(None)
         }
         // Settled in [`act`], before any secret is looked for.
-        Action::Open => Ok(None),
+        Action::Open | Action::Reset => Ok(None),
     }
 }
 
@@ -589,6 +632,9 @@ async fn act(
         .map_err(unavailable)?;
     if matches!(action, Action::Open) && access == Access::Background {
         return login_is_open(&service).await.map(|_| None);
+    }
+    if matches!(action, Action::Reset) {
+        return reset_in(&service, vault).await.map(|_| None);
     }
     let creating = creates(&action);
     let Some(login) = login_keyring(&service, creating, access).await? else {
@@ -702,6 +748,14 @@ pub fn login_locked() -> bool {
 /// [`LOCKED`] when they cancel. An open one asks nothing.
 pub fn unlock_login() -> Result<(), String> {
     run(Access::Interactive, "", Kind::Password, Action::Open).map(|_| ())
+}
+
+/// Start over: delete Sauron's own keyring, without needing its password or
+/// asking the person anything, and this vault's secrets in the login keyring
+/// when that is open. For when Sauron's keyring can't be opened any more,
+/// because the login keyring that held its password was reset.
+pub fn reset(vault: &str) -> Result<(), String> {
+    run(Access::Background, vault, Kind::Password, Action::Reset).map(|_| ())
 }
 
 /// Save (or replace) the folder password for this vault.
@@ -854,6 +908,8 @@ pub(crate) mod fake {
 
     thread_local! {
         pub static LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Sauron's own keyring lost its password: only a reset gets past it.
+        pub static ORPHANED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// The unlock prompt is cancelled: an interactive request stays locked.
         pub static CANCEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Writes to let through before one fails (once); `None`: none fail.
@@ -884,11 +940,22 @@ pub(crate) mod fake {
         kind: Kind,
         action: Action<'_>,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        // Works while locked, as the real one does.
+        if matches!(action, Action::Reset) {
+            ORPHANED.set(false);
+            if let Some(items) = ITEMS.lock().unwrap().as_mut() {
+                items.retain(|(v, _), _| v != vault);
+            }
+            return Ok(None);
+        }
         if LOCKED.get() {
             if access == Access::Background || CANCEL.get() {
                 return Err(super::LOCKED.into());
             }
             LOCKED.set(false);
+        }
+        if ORPHANED.get() && !matches!(action, Action::Open) {
+            return Err("Sauron's keyring can't be opened (test).".into());
         }
         let mut items = ITEMS.lock().unwrap();
         let items = items.get_or_insert_with(HashMap::new);
@@ -917,7 +984,7 @@ pub(crate) mod fake {
                 items.remove(&key);
                 Ok(None)
             }
-            Action::Open => Ok(None),
+            Action::Open | Action::Reset => Ok(None),
         }
     }
 }
@@ -969,6 +1036,7 @@ mod tests {
         assert!(!creates(&Action::Exists));
         assert!(!creates(&Action::Forget));
         assert!(!creates(&Action::Open));
+        assert!(!creates(&Action::Reset));
     }
 
     #[test]

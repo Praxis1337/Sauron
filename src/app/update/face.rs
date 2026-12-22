@@ -203,6 +203,12 @@ impl App {
                     self.open(Modal::ForgetFace);
                 }
             }
+            Msg::ResetFacePrompt => {
+                if !self.busy && matches!(self.modal, Some(Modal::FaceSettings)) {
+                    self.refresh_vault();
+                    self.open(Modal::ResetFace);
+                }
+            }
             Msg::FaceProfileChanged(result) => {
                 self.busy = false;
                 self.scan = None;
@@ -219,7 +225,7 @@ impl App {
                     }
                     return Task::none();
                 }
-                if matches!(self.modal, Some(Modal::ForgetFace)) {
+                if matches!(self.modal, Some(Modal::ForgetFace | Modal::ResetFace)) {
                     if let Err(error) = result {
                         self.error = error;
                         return Task::none();
