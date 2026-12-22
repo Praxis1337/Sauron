@@ -209,6 +209,58 @@ impl App {
                     self.open(Modal::ResetFace);
                 }
             }
+            Msg::ResetKeyringPrompt => {
+                let mode = match self.modal {
+                    Some(Modal::Pass(mode)) if mode.decrypting() && !self.busy => mode,
+                    _ => return Task::none(),
+                };
+                let only = self.unlock_only.clone();
+                self.refresh_vault();
+                self.open(Modal::ResetKeyring(mode, only));
+            }
+            Msg::ResetKeyringBack => {
+                if self.busy {
+                    return Task::none();
+                }
+                let (mode, only, error) = match &self.modal {
+                    Some(Modal::ResetKeyring(mode, only)) => {
+                        (*mode, only.clone(), vault::face::KEYRING_LOCKED)
+                    }
+                    Some(Modal::KeyringReset(_, mode, only)) => (*mode, only.clone(), ""),
+                    _ => return Task::none(),
+                };
+                self.open(Modal::Pass(mode));
+                self.unlock_only = only;
+                self.error = error.into();
+            }
+            Msg::UnlockKeyringInstead => {
+                if self.busy || !matches!(self.modal, Some(Modal::ResetKeyring(..))) {
+                    return Task::none();
+                }
+                let back = self.update(Msg::ResetKeyringBack);
+                return Task::batch([back, self.update(Msg::UnlockKeyring)]);
+            }
+            Msg::KeyringReset(result) => {
+                self.busy = false;
+                self.face_enrolled = vault::face::enrolled(&self.p);
+                let (mode, only) = match &self.modal {
+                    Some(Modal::ResetKeyring(mode, only)) => (*mode, only.clone()),
+                    _ => return Task::none(),
+                };
+                match result {
+                    Ok(aside) => {
+                        self.log(
+                            "login_keyring_reset",
+                            &format!(
+                                "The locked login keyring was set aside: {}",
+                                aside.display()
+                            ),
+                        );
+                        self.open(Modal::KeyringReset(aside, mode, only));
+                    }
+                    Err(e) => self.error = e,
+                }
+            }
             Msg::FaceProfileChanged(result) => {
                 self.busy = false;
                 self.scan = None;

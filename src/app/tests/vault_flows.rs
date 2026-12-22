@@ -62,6 +62,53 @@ fn a_locked_keyring_keeps_the_password_sheet_and_offers_to_open_it() {
 }
 
 #[test]
+fn a_locked_keyring_can_be_reset_from_the_unlock_sheet() {
+    let (mut app, home) = home_app("reset-keyring-ui");
+    let docs = vec![home.join("Docs")];
+    let locked = vault::face::KEYRING_LOCKED;
+    let at_unlock = |app: &App| {
+        matches!(app.modal, Some(Modal::Pass(Mode::Decrypt)))
+            && app
+                .unlock_only
+                .as_ref()
+                .is_some_and(|(name, dirs)| name == "Docs" && *dirs == docs)
+    };
+    app.open(Modal::Pass(Mode::Decrypt));
+    app.unlock_only = Some(("Docs".into(), docs.clone()));
+    app.face_enrolled = true;
+    app.error = locked.into();
+    let _ = app.view();
+    let _ = app.update(Msg::ResetKeyringPrompt);
+    assert!(matches!(app.modal, Some(Modal::ResetKeyring(..))));
+    let _ = app.view();
+    // Esc and Cancel go back to the same unlock, still saying why.
+    let _ = app.update(Msg::Close);
+    assert!(at_unlock(&app) && app.error == locked);
+    // The old password is known after all: the desktop's own dialog.
+    let _ = app.update(Msg::ResetKeyringPrompt);
+    let _ = app.update(Msg::UnlockKeyringInstead);
+    assert!(at_unlock(&app) && app.busy && app.error == locked);
+    let _ = app.update(Msg::KeyringUnlocked(Err(locked.into())));
+    // Never without the folder password.
+    let _ = app.update(Msg::ResetKeyringPrompt);
+    app.count = Ok(1);
+    app.open_dirs.insert(home.join("Private"));
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy && app.error.contains("folder password"));
+    // A failure stays on the sheet; done, it says to log in again.
+    app.busy = true;
+    let _ = app.update(Msg::KeyringReset(Err("Wrong password".into())));
+    assert!(matches!(app.modal, Some(Modal::ResetKeyring(..))) && app.error == "Wrong password");
+    app.busy = true;
+    let _ = app.update(Msg::KeyringReset(Ok(home.join("aside"))));
+    assert!(matches!(app.modal, Some(Modal::KeyringReset(..))) && !app.busy);
+    let _ = app.view();
+    let _ = app.update(Msg::Confirm);
+    assert!(at_unlock(&app) && app.error.is_empty());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn face_unlock_can_be_reset_from_its_settings() {
     let (mut app, home) = home_app("reset-face-ui");
     app.count = Ok(0);

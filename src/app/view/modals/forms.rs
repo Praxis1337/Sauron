@@ -37,6 +37,8 @@ impl App {
             Modal::DeleteBackup(path) => self.delete_backup_form(k, path),
             Modal::ForgetFace => self.forget_face_form(k),
             Modal::ResetFace => self.reset_face_form(k),
+            Modal::ResetKeyring(..) => self.reset_keyring_form(k),
+            Modal::KeyringReset(aside, ..) => self.keyring_reset_form(k, aside),
             Modal::LearnLook => self.learn_look_form(k),
             Modal::FaceSettings => self.face_settings_form(k),
             Modal::ChangePassword => self.change_password_form(k),
@@ -581,6 +583,140 @@ impl App {
         .into()
     }
 
+    /// Setting the locked login keyring aside. Unlocking it loses nothing, so
+    /// that comes first; then what a reset costs, keeps and needs next.
+    fn reset_keyring_form(&self, k: Colors) -> El<'_> {
+        let unlock = container(
+            row![
+                icon(Icon::LockOpen, 18).color(k.secondary),
+                column![
+                    strong("Know your previous intra password?", 13, k.text),
+                    para(k, "Unlock the keyring and lose nothing."),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                btn(
+                    k,
+                    Btn::Push,
+                    None,
+                    "Unlock…",
+                    (!self.busy).then_some(Msg::UnlockKeyringInstead),
+                ),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .padding([11, 13])
+        .width(Length::Fill)
+        .style(boxed(k.card_inset, k.card_edge, 1., 12.));
+        let points = column![
+            sheet_point(
+                k,
+                icon(Icon::AlertTriangle, 18).color(k.danger),
+                strong("You may lose passwords saved in browsers", 13, k.danger),
+                "Chrome, Brave and other apps can sign you out.",
+            ),
+            sheet_point(
+                k,
+                icon(Icon::Check, 18).color(k.success),
+                strong("Your encrypted folders stay safe", 13, k.text),
+                "The old keyring is also kept as a backup.",
+            ),
+            sheet_point(
+                k,
+                icon(Icon::FaceId, 18).color(k.secondary),
+                strong(
+                    "Then log out, log back in and set up face unlock",
+                    13,
+                    k.text
+                ),
+                "Your new keyring uses your current intra password.",
+            ),
+        ]
+        .spacing(16);
+        let mut body = Column::new()
+            .spacing(16)
+            .push(icon_title(
+                k,
+                Icon::Key,
+                20,
+                k.accent,
+                "Reset your login keyring?",
+            ))
+            .push(unlock)
+            .push(points);
+        if self.has_encrypted_folders() {
+            body = body.push(
+                column![
+                    strong("Confirm it's you", 13, k.text),
+                    self.secret(k, "Folder password", &self.pass, Msg::Pass),
+                ]
+                .spacing(7),
+            );
+        }
+        body = self.push_error(k, body);
+        let confirm = if self.busy {
+            "Resetting…"
+        } else {
+            "Reset keyring"
+        };
+        body.push(self.buttons(
+            k,
+            ("Cancel", Msg::ResetKeyringBack),
+            (confirm, Btn::Destructive, Msg::Confirm),
+        ))
+        .into()
+    }
+
+    /// The login keyring was set aside: what to do next.
+    fn keyring_reset_form(&self, k: Colors, aside: &Path) -> El<'_> {
+        let number = |n: &'static str| {
+            container(strong(n, 12, k.text))
+                .center_x(22)
+                .center_y(22)
+                .style(fill(k.chip, 11.))
+        };
+        let steps = column![
+            sheet_point(
+                k,
+                number("1"),
+                strong("Log out and back in", 13, k.text),
+                "This creates your new keyring.",
+            ),
+            sheet_point(
+                k,
+                number("2"),
+                strong("Set up face unlock again", 13, k.text),
+                "In Settings. Until then, use your folder password.",
+            ),
+        ]
+        .spacing(16);
+        let backup = container(
+            mono(tilde_path(&self.p.home_dir, aside), k.secondary)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        )
+        .padding([10, 11])
+        .width(Length::Fill)
+        .style(boxed(k.field, k.field_edge, 1., 8.));
+        Column::new()
+            .spacing(16)
+            .push(icon_title(
+                k,
+                Icon::Check,
+                20,
+                k.success,
+                "Keyring reset. Two steps left",
+            ))
+            .push(steps)
+            .push(column![strong("Backup of the old keyring", 13, k.text), backup].spacing(7))
+            .push(self.buttons(
+                k,
+                ("Done", Msg::Close),
+                ("Unlock folders", Btn::Primary, Msg::ResetKeyringBack),
+            ))
+            .into()
+    }
+
     /// "Was this you?" after a face check that nearly passed, with the
     /// picture the camera took.
     fn learn_look_form(&self, k: Colors) -> El<'_> {
@@ -751,18 +887,15 @@ impl App {
                     (!self.busy).then_some(Msg::FinishFaceSetup),
                 ));
             } else if keyring_locked {
-                // Retrying can't help until the keyring is open, and only
-                // the person may open the desktop's dialog for that.
-                body = body
-                    .push(label(&self.error, 12, k.danger))
-                    .push(btn(
-                        k,
-                        Btn::Push,
-                        Some(Icon::LockOpen),
-                        "Unlock keyring…",
-                        (!self.busy).then_some(Msg::UnlockKeyring),
-                    ))
-                    .push(para(k, "To use face unlock now, unlock the keyring in the system dialog. After an intra password change, it usually wants your previous one."));
+                // Retrying can't help until the keyring is open or replaced,
+                // and only the person may do either.
+                body = body.push(label(&self.error, 12, k.danger)).push(btn(
+                    k,
+                    Btn::Push,
+                    None,
+                    "Reset keyring…",
+                    (!self.busy).then_some(Msg::ResetKeyringPrompt),
+                ));
             } else if !self.busy || self.halo.is_none() {
                 let again = matches!(self.halo, Some((halo::Kind::Failed, ..)));
                 body = body.push(btn(
@@ -1048,6 +1181,23 @@ fn icon_title<'a>(k: Colors, glyph: Icon, size: u16, color: Color, title: &str) 
         .spacing(8)
         .align_y(Alignment::Center)
         .into()
+}
+
+/// One point of a form: its mark, a short title and a line under it.
+fn sheet_point<'a>(
+    k: Colors,
+    mark: impl Into<El<'a>>,
+    title: iced::widget::Text<'a>,
+    detail: &str,
+) -> El<'a> {
+    row![
+        container(mark).center_x(22),
+        column![title, para(k, detail)]
+            .spacing(2)
+            .width(Length::Fill),
+    ]
+    .spacing(10)
+    .into()
 }
 
 /// A paragraph of a form's explanation.
