@@ -525,6 +525,32 @@ pub fn forget_face(p: &AppPaths, pass: &str) -> Result<()> {
     forget_face_unchecked(p)
 }
 
+/// Start face unlock over without opening the keyring, for when it can't be
+/// opened: after the login keyring was reset, [`forget_face`] fails and
+/// enrolling again is refused. Deletes Sauron's own keyring and what says a
+/// face is enrolled. Needs the folder password when encrypted folders exist.
+pub fn reset_face(p: &AppPaths, pass: &str) -> Result<()> {
+    let _lock = operation_lock(p)?;
+    authorize(p, pass)?;
+    // The keyring first: if that fails, face unlock still says it's set up
+    // and this can be tried again.
+    keyring::reset(vault_key(p)?)?;
+    for old in legacy_vault_keys(p) {
+        keyring::reset(&old)?;
+    }
+    wipe(&legacy_profile(p)).map_err(|e| format!("Could not remove the face profile: {e}"))?;
+    let _ = fs::remove_file(learned_file(p));
+    match fs::remove_file(marker(p)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Err(format!("Could not remove the face profile: {e}"))
+        }
+        _ => {
+            forget_look();
+            Ok(())
+        }
+    }
+}
+
 fn forget_face_unchecked(p: &AppPaths) -> Result<()> {
     wipe(&legacy_profile(p)).map_err(|e| format!("Could not remove the face profile: {e}"))?;
     keyring::forget_profile(vault_key(p)?)
@@ -1210,6 +1236,56 @@ mod tests {
         // Open: face unlock gets past the check (no folder is set up here).
         let e = unlock_with(&p, None, &eyes, None).unwrap_err();
         assert!(e.contains("Set up gocryptfs"), "{e}");
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
+    fn a_keyring_that_lost_its_password_is_a_dead_end_only_a_reset_clears() {
+        let _turn = one_at_a_time();
+        let p = paths("orphaned");
+        let eyes = Eyes {
+            enroll: |_| Ok(unit(2)),
+            verify: |_, _| Ok(()),
+        };
+        save_profile(&p, &unit(1)).unwrap();
+        keyring::fake::ORPHANED.set(true);
+        // The dead end: neither forgetting nor enrolling again works.
+        assert!(forget_face(&p, "").is_err());
+        assert_eq!(enroll_with(&p, &eyes).unwrap_err(), ALREADY_ENROLLED);
+        assert!(enrolled(&p));
+        // The way out, without opening anything.
+        keyring::fake::LOCKED.set(true);
+        reset_face(&p, "").unwrap();
+        assert!(
+            keyring::fake::LOCKED.get(),
+            "it asked to unlock the keyring"
+        );
+        assert!(!enrolled(&p));
+        keyring::fake::LOCKED.set(false);
+        assert!(keyring::read_profile(vault_key(&p).unwrap()).is_err());
+        enroll_with(&p, &eyes).unwrap();
+        assert_eq!(reference(&p).unwrap().profile, unit(2));
+        // Nothing to reset is fine.
+        reset_face(&p, "").unwrap();
+        reset_face(&p, "").unwrap();
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
+    fn resetting_face_unlock_needs_the_folder_password() {
+        let p = paths("reset-password");
+        save_profile(&p, &unit(1)).unwrap();
+        // An encrypted folder, whose password can't be checked here.
+        let folder = p.home_dir.join("Private");
+        fs::create_dir(&folder).unwrap();
+        let store = overlay::store(&p, &folder);
+        fs::create_dir_all(store.join("cipher")).unwrap();
+        fs::write(store.join("path"), folder.to_str().unwrap()).unwrap();
+        for wrong in ["", "wrong"] {
+            assert!(reset_face(&p, wrong).is_err());
+            assert!(enrolled(&p), "still set up");
+            assert!(keyring::read_profile(vault_key(&p).unwrap()).is_ok());
+        }
         fs::remove_dir_all(&p.home_dir).unwrap();
     }
 

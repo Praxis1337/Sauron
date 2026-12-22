@@ -214,6 +214,40 @@ pub async fn unlock(collection: &OwnedObjectPath, password: &str) -> Result<(), 
         })
 }
 
+/// Delete a keyring with everything in it. GNOME Keyring does this without
+/// asking, even while it's locked; a service that wants to ask the person
+/// is told no, and the keyring stays.
+pub async fn delete(collection: &OwnedObjectPath) -> Result<(), String> {
+    let connection = zbus::Connection::session()
+        .await
+        .map_err(|e| e.to_string())?;
+    let service = Some("org.freedesktop.secrets");
+    let reply = connection
+        .call_method(
+            service,
+            collection,
+            Some("org.freedesktop.Secret.Collection"),
+            "Delete",
+            &(),
+        )
+        .await
+        .map_err(|e| format!("Sauron's keyring couldn't be deleted ({e})."))?;
+    let prompt: OwnedObjectPath = reply.body().deserialize().map_err(|e| e.to_string())?;
+    if prompt.as_str() == "/" {
+        return Ok(());
+    }
+    let _ = connection
+        .call_method(
+            service,
+            &prompt,
+            Some("org.freedesktop.Secret.Prompt"),
+            "Dismiss",
+            &(),
+        )
+        .await;
+    Err("Sauron's keyring couldn't be deleted: the keyring service wants to ask first.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

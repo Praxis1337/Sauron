@@ -62,6 +62,36 @@ fn a_locked_keyring_keeps_the_password_sheet_and_offers_to_open_it() {
 }
 
 #[test]
+fn face_unlock_can_be_reset_from_its_settings() {
+    let (mut app, home) = home_app("reset-face-ui");
+    app.count = Ok(0);
+    app.open_dirs.insert(home.join("Private"));
+    app.open(Modal::FaceSettings);
+    app.face_enrolled = true;
+    let _ = app.view();
+    let _ = app.update(Msg::ResetFacePrompt);
+    // Re-read when the sheet opened: put the unlocked folder back.
+    app.open_dirs.insert(home.join("Private"));
+    assert!(matches!(app.modal, Some(Modal::ResetFace)));
+    let _ = app.view();
+    // Not without the folder password.
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy && app.error.contains("folder password"));
+    // A wrong one keeps the sheet; success goes back to the settings.
+    app.busy = true;
+    let _ = app.update(Msg::FaceProfileChanged(Err("Wrong password".into())));
+    assert!(matches!(app.modal, Some(Modal::ResetFace)) && app.error == "Wrong password");
+    app.busy = true;
+    let _ = app.update(Msg::FaceProfileChanged(Ok(())));
+    assert!(matches!(app.modal, Some(Modal::FaceSettings)) && !app.face_enrolled);
+    // Esc goes back a step.
+    app.open(Modal::ResetFace);
+    let _ = app.update(Msg::Close);
+    assert!(matches!(app.modal, Some(Modal::FaceSettings)));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn face_setup_walks_through_its_steps() {
     let home = std::env::temp_dir().join(format!("sg-face-setup-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();

@@ -73,6 +73,21 @@ check "other vault untouched" "other" "$("${RS[@]}" read "$W")"
 check "forgetting nothing is fine" "0" "$?"
 printf '\0binary\xff' | "${RS[@]}" store "$V"
 check "arbitrary bytes round-trip" "$(printf '\0binary\xff' | od -An -tx1)" "$("${RS[@]}" read "$V" | od -An -tx1)"
+# The login keyring was reset, so the password of Sauron's own keyring is lost:
+# nothing opens it, not even forgetting. A reset starts over, asking nothing.
+secrets -o /org/freedesktop/secrets -m org.freedesktop.Secret.Service.Lock \
+  "['/org/freedesktop/secrets/collection/Sauron']" >/dev/null
+item="$(secrets -o /org/freedesktop/secrets/aliases/default -m org.freedesktop.Secret.Collection.SearchItems "{'purpose': 'keyring-password'}" | grep -o "/org[^']*")"
+secrets -o "$item" -m org.freedesktop.Secret.Item.Delete >/dev/null
+lost() { "${RS[@]}" "$@" 2>&1 | grep -c "its password is missing"; }
+check "without its password the keyring can't be read" "1" "$(lost read "$V")"
+check "nor forgotten" "1" "$(lost forget "$V")"
+check "nor written" "1" "$(printf x | lost store "$V")"
+"${RS[@]}" reset "$V"
+check "a reset works" "0" "$?"
+check "and deletes the keyring" "0" "$(ls "$HOME/.local/share/keyrings" | grep -c Sauron)"
+printf 'bind\nfresh' | "${RS[@]}" store "$V"
+check "then it can be set up again" $'bind\nfresh' "$("${RS[@]}" read "$V")"
 # The login keyring locked, as after a login password change: Sauron sees it
 # without asking for the desktop's dialog, and it stays locked.
 check "an open login keyring isn't locked" "false" "$("${RS[@]}" locked)"
@@ -83,6 +98,9 @@ dbus-monitor --session "interface='org.freedesktop.Secret.Service',member='Unloc
 MONITOR=$!
 sleep 1
 check "a locked login keyring is seen" "true" "$("${RS[@]}" locked)"
+sleep 1
+"${RS[@]}" reset "$V"
+check "a reset works with it locked" "0 0" "$? $(ls "$HOME/.local/share/keyrings" | grep -c Sauron)"
 sleep 1
 check "and nothing asked to unlock it" "0" "$(grep -c 'member=\(Unlock\|Prompt\)' "$WORK/asked")"
 # The same watch does see a request to unlock.
