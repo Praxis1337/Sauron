@@ -217,7 +217,10 @@ impl App {
                     && b_folders.iter().all(|f| self.open_dirs.contains(f));
                 let icon_box = self.browser_badge(k, browser, 40., 20., 12.);
 
-                let sub = if !protected {
+                let missing = !self.orphans(b_folders).is_empty();
+                let sub = if missing {
+                    "Its encrypted files were deleted".to_string()
+                } else if !protected {
                     match size {
                         Some(bytes) => {
                             format!("Not protected · {:.0} MB", *bytes as f64 / 1_048_576.0)
@@ -234,6 +237,7 @@ impl App {
 
                 let locking = b_folders.iter().any(|f| self.locking.contains(f));
                 let (pill_state, pill_text) = match op {
+                    _ if missing => (BadgeState::Neutral, "Data missing"),
                     _ if locking => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Encrypt) if *protected => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Decrypt | Mode::Startup) if *protected && unlocking(b_folders) => {
@@ -304,6 +308,7 @@ impl App {
 
                 let locking = self.locking.contains(dir);
                 let (pill_state, pill_text) = match op {
+                    _ if vault::orphaned(&self.p, dir) => (BadgeState::Neutral, "Data missing"),
                     _ if locking => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Encrypt) => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Decrypt | Mode::Startup)
