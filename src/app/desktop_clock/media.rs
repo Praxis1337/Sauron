@@ -16,6 +16,7 @@ use zbus::zvariant::{ObjectPath, OwnedValue, Signature, Type, Value};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
+const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 /// The cover is kept this many pixels square.
 const ART: u32 = 96;
@@ -78,6 +79,10 @@ pub struct Playing {
     pub volume: Option<f64>,
     /// Its name on the bus, to tell it among the players.
     pub player: String,
+    /// Its desktop entry ("zen"), when it names one: its window's class.
+    pub entry: Option<String>,
+    /// It brings its own window up when asked.
+    pub can_raise: bool,
     position: Duration,
     at: Instant,
 }
@@ -123,6 +128,8 @@ impl Playing {
             tone: DEFAULT_TONE,
             volume: Some(0.7),
             player: format!("{PREFIX}spotify"),
+            entry: Some("spotify".into()),
+            can_raise: true,
             position: Duration::from_secs(72),
             at,
         }
@@ -141,6 +148,8 @@ pub enum Command {
     Pick(String),
     /// Set the player's volume, from 0 to 1.
     Volume(f64),
+    /// Ask this player (by its name on the bus) to bring its window up.
+    Raise(String),
 }
 
 #[derive(Default)]
@@ -635,6 +644,42 @@ async fn properties(bus: &zbus::Connection, name: &str) -> Option<HashMap<String
     m.body().deserialize::<Props>().ok().map(|p| p.0)
 }
 
+/// What a player says of itself: read once.
+#[derive(Clone, Debug, Default)]
+struct About {
+    app: String,
+    entry: Option<String>,
+    can_raise: bool,
+}
+
+/// One of the player's own properties, not of what it plays.
+async fn own_property(bus: &zbus::Connection, name: &str, property: &str) -> Option<OwnedValue> {
+    let m = call(
+        bus,
+        name,
+        PATH,
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        &(ROOT, property),
+    )
+    .await?;
+    m.body().deserialize::<SmallValue>().ok()?.0
+}
+
+async fn about(bus: &zbus::Connection, name: &str) -> About {
+    let app = identity(bus, name).await;
+    let entry = own_property(bus, name, "DesktopEntry").await;
+    let can_raise = own_property(bus, name, "CanRaise").await;
+    About {
+        app,
+        entry: entry
+            .and_then(|v| text(&v))
+            .map(|s| short(&s, NAME_MOST))
+            .filter(|s| !s.is_empty()),
+        can_raise: can_raise.is_some_and(|v| matches!(&*v, Value::Bool(true))),
+    }
+}
+
 async fn identity(bus: &zbus::Connection, name: &str) -> String {
     let fallback = || {
         let short = name.trim_start_matches(PREFIX);
@@ -644,22 +689,8 @@ async fn identity(bus: &zbus::Connection, name: &str) -> String {
             .map(|f| f.to_uppercase().chain(c).collect())
             .unwrap_or_default()
     };
-    let Some(m) = call(
-        bus,
-        name,
-        PATH,
-        "org.freedesktop.DBus.Properties",
-        "Get",
-        &("org.mpris.MediaPlayer2", "Identity"),
-    )
-    .await
-    else {
-        return fallback();
-    };
-    m.body()
-        .deserialize::<SmallValue>()
-        .ok()
-        .and_then(|v| v.0)
+    own_property(bus, name, "Identity")
+        .await
         .and_then(|v| text(&v))
         .map(|s| short(&s, NAME_MOST))
         .filter(|s| !s.is_empty())
@@ -733,6 +764,9 @@ async fn act(bus: &zbus::Connection, name: &str, r: &Read, command: Command) {
             )
             .await;
         }
+        Command::Raise(player) => {
+            call(bus, &player, PATH, ROOT, "Raise", &()).await;
+        }
         // Picking a player is the watcher's own business.
         Command::Pick(_) => {}
     }
@@ -764,7 +798,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
     let mut shown: Option<String> = None;
     // The player picked by its chip, kept while it's there.
     let mut picked: Option<String> = None;
-    let mut names: HashMap<String, String> = HashMap::new();
+    let mut names: HashMap<String, About> = HashMap::new();
     // The cover's address, and the cover read from it (once it is, if it
     // can be). Each cover asked for is a new job: a result from an older
     // one (the track changed meanwhile) is dropped.
@@ -807,12 +841,12 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                 continue;
             }
             if !names.contains_key(name) {
-                let id = identity(&bus, name).await;
+                let id = about(&bus, name).await;
                 names.insert(name.clone(), id);
             }
             list.push(Player {
                 name: name.clone(),
-                app: names.get(name).cloned().unwrap_or_default(),
+                app: names.get(name).map(|a| a.app.clone()).unwrap_or_default(),
                 playing: r.playing,
                 tone: chip_tone(name),
             });
@@ -828,7 +862,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             Some(i) => {
                 let (name, r) = &found[i];
                 if !names.contains_key(name) {
-                    let id = identity(&bus, name).await;
+                    let id = about(&bus, name).await;
                     names.insert(name.clone(), id);
                 }
                 if art.as_ref().map(|(u, _)| u) != r.art.as_ref() {
@@ -877,10 +911,11 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                     Some((p, t)) => (Some(p.clone()), *t),
                     None => (None, DEFAULT_TONE),
                 };
+                let about = names.get(name).cloned().unwrap_or_default();
                 Arc::new(Playing {
                     title: r.title.clone(),
                     artist: r.artist.clone(),
-                    app: names.get(name).cloned().unwrap_or_default(),
+                    app: about.app,
                     playing: r.playing,
                     length: r.length,
                     can_prev: r.can_prev,
@@ -890,6 +925,8 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                     tone,
                     volume: r.volume,
                     player: name.clone(),
+                    entry: about.entry,
+                    can_raise: about.can_raise,
                     position: r.position,
                     at: now,
                 })
@@ -937,7 +974,8 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                         seeked = Some(Instant::now());
                     }
                     // A new volume needs no pause: it's read back at once.
-                    settle |= !matches!(command, Command::Volume(_));
+                    // Coming up changes nothing of what plays.
+                    settle |= !matches!(command, Command::Volume(_) | Command::Raise(_));
                     act(&bus, name, &r, command).await;
                 }
                 if settle {

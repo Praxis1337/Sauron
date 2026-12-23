@@ -3,7 +3,7 @@
 //! what's playing, the asks and the notifications, draws what changed, and
 //! waits for the next.
 use super::{
-    apps::{app_window, open_notice, press_button, started, Opening},
+    apps::{app_window, open_notice, open_player, press_button, started, Opening},
     desktop::{glass, ClockLook, Desktop},
     list::{laid_list, list_of, note_at, ListMoves, Press, SWIPE_AWAY, SWIPE_START, WHEEL},
     media_ctl::{folding_click, now_is_music, pill_card, MediaCtl, Pressed},
@@ -17,7 +17,7 @@ use crate::app::desktop_clock::{
     behind::{reach, Behind, Wallpaper},
     dconf::Changed,
     island::{spot, Island, Mode, Shape, GROWN_H, GROWN_W, REMINDER},
-    media::{Media, Playing},
+    media::{Command, Media, Playing},
     model::{reminder, Ask, Change, Clock, FocusCmd, Frame, FLOAT_H, PILL_W, TEST_ALERT},
     notify::{self, GnomeBanners, Notice, Notices, Tray},
 };
@@ -513,15 +513,21 @@ pub(super) fn serve(
                             // A button, a player, the bars (held until
                             // let go), the speaker; on the strip, the
                             // title opens the card.
-                            let pressed = match md {
+                            let pressed = match &md {
                                 Some(md) if island.mode == Mode::Media => {
-                                    let hit =
-                                        paint::media_hit(fonts, capsule_shape, &players, ex, py);
-                                    ctl.card_press(hit, &md, &players, now)
+                                    let hit = paint::media_hit(
+                                        fonts,
+                                        capsule_shape,
+                                        md,
+                                        &players,
+                                        ex,
+                                        py,
+                                    );
+                                    ctl.card_press(hit, md, &players, now)
                                 }
                                 Some(md) => {
                                     let hit = paint::strip_hit(capsule_shape, ex, ey);
-                                    ctl.strip_press(hit, &md)
+                                    ctl.strip_press(hit, md)
                                 }
                                 None => Pressed::default(),
                             };
@@ -536,6 +542,16 @@ pub(super) fn serve(
                             }
                             if pressed.close {
                                 open_card = None;
+                            }
+                            // The player's app: the card makes way for it,
+                            // and stays when nothing came up.
+                            if let Some(md) = md.filter(|_| pressed.app) {
+                                if open_player(&d, &md, e.time) {
+                                    if md.can_raise {
+                                        media.send(Command::Raise(md.player.clone()));
+                                    }
+                                    open_card = None;
+                                }
                             }
                         } else if e.detail == 1 && island.mode == Mode::Focus {
                             // The Focus card's buttons go to the app's timer.
@@ -873,7 +889,9 @@ pub(super) fn serve(
             }
             // The seek bar shows its knob, a button or chip lights up.
             if island.mode == Mode::Media {
-                let hover = paint::media_hit(fonts, capsule_shape, &players, ex, ly);
+                let hover = last_playing
+                    .as_deref()
+                    .and_then(|md| paint::media_hit(fonts, capsule_shape, md, &players, ex, ly));
                 if hover != media_hover {
                     media_hover = hover;
                     dirty = true;

@@ -101,6 +101,8 @@ pub(super) struct Pressed {
     pub(super) send: Option<Command>,
     pub(super) close: bool,
     pub(super) open: bool,
+    /// The player's app comes up.
+    pub(super) app: bool,
     pub(super) swap: Option<f32>,
 }
 
@@ -197,6 +199,18 @@ impl MediaCtl {
                 send: self.mute(md, now),
                 ..Pressed::default()
             },
+            // The name under the title, or the chip of the player shown:
+            // its app. Another's chip shows that one first.
+            Some(MediaHit::App) => Pressed {
+                app: true,
+                ..Pressed::default()
+            },
+            Some(MediaHit::Player(i)) if players.get(i).is_some_and(|p| p.name == md.player) => {
+                Pressed {
+                    app: true,
+                    ..Pressed::default()
+                }
+            }
             Some(MediaHit::Player(i)) => Pressed {
                 send: players.get(i).map(|p| Command::Pick(p.name.clone())),
                 ..Pressed::default()
@@ -810,6 +824,13 @@ mod tests {
         assert_eq!((p.send, p.swap), (Some(Command::Next), Some(1.)));
         let p = c.card_press(Some(MediaHit::Player(0)), &md, &players, t0);
         assert_eq!(p.send, Some(Command::Pick(players[0].name.clone())));
+        assert!(!p.app, "another player's chip only shows it");
+        // The chip of the one shown, and the name under the title: its app.
+        md.player = players[0].name.clone();
+        for hit in [MediaHit::Player(0), MediaHit::App] {
+            let p = c.card_press(Some(hit), &md, &players, t0);
+            assert!(p.app && p.send.is_none() && !p.close, "{hit:?}");
+        }
         assert!(c.card_press(Some(MediaHit::Close), &md, &players, t0).close);
         // The seek bar: held, nothing sent yet.
         let p = c.card_press(Some(MediaHit::Seek(0.4)), &md, &players, t0);
