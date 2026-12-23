@@ -38,7 +38,7 @@ Last updated: 2026-12-17 · 2 open bugs (P0: 0, P1: 0, P2: 0, P3: 2)
   - GNOME Shell's own notifications (Screenshot captured, "X is ready") don't show while the island hides GNOME's banners. Accepted; noted as a known limit in `docs/log-time.md`.
   - Island notifications stay on by default, upgraders from `main` included, with no first-run question. The release's "what's new" showcase introduces them. With the switch off, the notification monitor stops (fixed).
 - **Release prep:** a "what's new" showcase (animation) for people updating, introducing island notifications among the rest, and asking people with face unlock to enroll again.
-- **Model licence:** the InsightFace face models (det_500m, w600k_r50) are shared for non-commercial use and are mirrored by Sauron's release storage; `docs/unlock-methods.md` now credits InsightFace; the README credits still don't. Confirm redistribution is fine.
+- **Model licence:** the InsightFace face models (det_500m, w600k_r50) are shared for non-commercial use and are mirrored by Sauron's release storage; `docs/unlock-methods.md` and the README credit InsightFace. Confirm redistribution is fine.
 - **Missing tests:**
   - the notification listening loop itself (the bus monitor, end to end);
   - Attendo `run_helper`: timeout and kill, output over 4 KiB, a process holding the pipe open;

@@ -10,10 +10,11 @@ Sauron updates itself safely from Cloudflare R2 using **Ed25519 cryptographic si
 
 1. **Baked-in public key**: Official CI builds bake `BEAUCOLD_UPDATE_PUBLIC_KEY` (a 32-byte Ed25519 public key) into the binary at compile time.
 2. **Signed release records**:
-   - `latest.txt` points to the latest build number, commit SHA, and version.
-   - `RELEASE.v2` (and `RELEASE.v2.sig`) signs the build number, commit SHA, version, archive filename (`sauron-linux-x86_64.tar.gz`), and its SHA-256 hash.
-   - `META.v1` (and `META.v1.sig`) separately signs optional release notes (`notes.txt`) and hero banner (`banner.{png,jpg,webp}`) so older updaters continue verifying `RELEASE.v2` cleanly.
-3. **Anti-downgrade protection**: Because the Ed25519 signature covers the build number (`SCREENGUARD_BUILD` / `github.run_number`), an attacker cannot replay an older signed release.
+   - `channels/stable.txt` (built from `main`) or `channels/dev.txt` (built from `dev`) names the channel's newest build: its number, commit SHA, and version. **Settings → General → Update channel** picks which one Sauron follows; Beta (`stable`) is the default.
+   - `RELEASE.v4` (and `RELEASE.v4.sig`), in `builds/<commit>/`, signs the channel, build number, commit SHA, version, archive filename (`sauron-linux-x86_64.tar.gz`), and its SHA-256 hash.
+   - `META.v1` (and `META.v1.sig`) separately signs optional release notes (`notes.txt`) and hero banner (`banner.{png,jpg,webp}`), so what the popup shows can change without touching the release record.
+   - Copies from before channels read `latest.txt` and older records instead; see [the bridge](../MAINTAINERS.md#the-bridge-since-067-beta).
+3. **Anti-downgrade protection**: Because the Ed25519 signature covers the build number (`SAURON_BUILD`, from `github.run_number`), an attacker cannot replay an older signed release.
 4. **Atomic replacement & rollback**:
    - Downloads the archive with a strict size limit, verifies its SHA-256 against the signed record, extracts the new binary, and probes it (`--version`) before swapping.
    - Replaces the running executable atomically and launches the new copy with `SAURON_RESTART=1`. If the probe or launch fails, the previous binary stays intact.
@@ -23,20 +24,22 @@ Sauron updates itself safely from Cloudflare R2 using **Ed25519 cryptographic si
 
 ## 2. In-App Update Popup & Hero Banner (`src/app/banner.rs`, `src/app/view/updates.rs`)
 
-- **Background checks**: Automatically checks for updates every 30 minutes (`Msg::AutoCheckUpdates`) and on demand from **Settings → Updates…** without ever blocking locking or quitting.
-- **Release notes**: Displays curated bullets from `release/notes.txt` (falling back to commit subjects since the previous `build-*` tag when empty).
-- **Hero banner decoding** ([`src/app/banner.rs`](../src/app/banner.rs)): Decodes verified PNG/JPEG/WebP banners (rejecting oversized dimensions `> 4096px`), center-crops to `880×252` (2x HiDPI for the 440 px sheet), and anti-aliases rounded top corners (`24 px` radius).
+- **Background checks**: Automatically checks for updates every 30 minutes (`Msg::AutoCheckUpdates`) and on demand from **Settings → General → Updates…** without ever blocking locking or quitting.
+- **Release notes**: Displays curated bullets from `release/notes.txt` (falling back to commit subjects since the previous `build-*` tag when empty). Dev builds always list their commit subjects since the last dev build.
+- **Hero banner decoding** ([`src/app/banner.rs`](../src/app/banner.rs)): Decodes verified PNG/JPEG/WebP banners (rejecting oversized dimensions `> 4096px`), center-crops to `880×252` (about 2x HiDPI for the 460 px sheet), and anti-aliases rounded top corners (`24 px` radius).
 
 ---
 
 ## 3. Split-Privilege CI/CD Pipeline (`.github/workflows/publish.yml`)
 
-Pushes to `main` and `dev` run a four-stage GitHub Actions pipeline designed so signing keys are never exposed to build scripts or third-party crates:
+Pushes to `main` and `dev` run a GitHub Actions pipeline designed so signing keys are never exposed to build scripts or third-party crates:
 
 1. **`fmt`** — Runs `cargo fmt --check` (gates the release).
-2. **`clippy`** — Runs `cargo clippy --locked --all-targets` alongside the build.
-3. **`build`** *(no secrets)* — Compiles `cargo build --profile dist --locked` with `BEAUCOLD_UPDATE_PUBLIC_KEY`, packages `target/dist/sauron` as `sauron-linux-x86_64.tar.gz` (plus legacy `beaucold-linux-x86_64.tar.gz` and `screenguard-linux-x86_64.tar.gz`), and uploads artifacts. The `dist` profile in `Cargo.toml` is the release profile optimised as one whole program (`lto = "fat"`, `codegen-units = 1`); local `--release` builds skip that and stay quicker. A separate `test` job runs `cargo test --locked` at the same time.
-4. **`publish`** *(no compilation, no cache)* — Downloads the built packages, verifies `BEAUCOLD_UPDATE_SIGNING_KEY` matches the public key, signs `RELEASE.v3`, `RELEASE.v2`, `RELEASE`, and `META.v1`, uploads to Cloudflare R2, mirrors pinned face models and `gocryptfs` tarballs by SHA-256, and creates a GitHub Release tagged `build-<run_number>`.
+2. **`clippy`** — Runs `cargo clippy --locked --all-targets` alongside the build; it reports, and doesn't block a release.
+3. **`build`** *(no secrets)* — Compiles `cargo build --profile dist --locked` with `BEAUCOLD_UPDATE_PUBLIC_KEY`, packages `target/dist/sauron` as `sauron-linux-x86_64.tar.gz` (plus, for stable builds while `LEGACY_UPDATES` is on, the old `beaucold-` and `screenguard-` names), and uploads artifacts. The `dist` profile in `Cargo.toml` is the release profile optimised as one whole program (`lto = "fat"`, `codegen-units = 1`); local `--release` builds skip that and stay quicker.
+4. **`test`** *(no secrets)* — Runs `cargo test --locked` with Rust 1.90 at the same time (gates the release).
+5. **`publish`** *(no compilation, no cache)* — Downloads the built packages, verifies `BEAUCOLD_UPDATE_SIGNING_KEY` matches the public key, signs `RELEASE.v4` and `META.v1` (and the older records while `LEGACY_UPDATES` is on), creates a GitHub Release tagged `build-<run_number>`, updates the rolling `channel-stable` or `channel-dev` release, uploads to Cloudflare R2, and mirrors pinned face models and the `gocryptfs` tarball by SHA-256.
+6. **`prune-caches`** — Deletes build caches the branch no longer uses.
 
 Pushes to `main` publish Beta builds, and pushes to `dev` publish Dev builds: the `publish` job runs only on those two branches. Other branches run only when started by hand (**Run workflow**), and are built and tested, never published.
 
@@ -46,7 +49,7 @@ Pushes to `main` publish Beta builds, and pushes to `dev` publish Dev builds: th
 
 | File | Responsibility |
 | --- | --- |
-| [`src/updates.rs`](../src/updates.rs) | R2 update check, Ed25519 signature & SHA-256 verification, `RELEASE.v2`/`META.v1` parsing, atomic self-replacement & rollback |
+| [`src/updates.rs`](../src/updates.rs) | R2 update check, Ed25519 signature & SHA-256 verification, `RELEASE.v4`/`META.v1` parsing, atomic self-replacement & rollback |
 | [`src/app/banner.rs`](../src/app/banner.rs) | Banner decoding, HiDPI center-cropping, rounded top-corner alpha masking, `check_updates`, `check_gocryptfs` |
 | [`src/app/update/updates.rs`](../src/app/update/updates.rs) | GUI handlers for manual/auto update checks, downloading, and installing updates |
 | [`src/app/view/updates.rs`](../src/app/view/updates.rs) | Update-check sheet and hero-banner "What's new" release sheet |

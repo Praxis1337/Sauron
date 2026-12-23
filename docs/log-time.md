@@ -1,4 +1,4 @@
-# Log Time (Active Session Tracking & School Calibration)
+# Log Time & the Island
 
 > Back to [Documentation Index](README.md)
 
@@ -79,19 +79,16 @@ On 42/1337 clusters, `$HOME` is an iSCSI XFS disk mounted on one workstation at 
 | **Walked away locked on Post A → Force-login on Post B** | `switch_while_locked` | Instant `fsync` on `LOCK` already recorded `[lock_start, None]` in `$HOME`; Post B closes Post A at `min(now, lock_start + 42m)`. Active time stopped at `lock_start` (exact to the second). |
 | **Power loss / Force-login on Post B while Post A was unlocked** | `switch_while_active` | Closed at Post A's last 20-second `fsync`'d `last_seen_at` checkpoint (bounded by `now`, within ≤ 20s). |
 
-> **Plan B Fallback Note:** If campus supervisor files ever change or cause discrepancies during testing, Sauron can also run in pure **Plan B (always-on 1-minute heartbeat mode)** using the exact same `open/<host>-<session>.tsv` checkpoint and interval union engine, completely independent of school scripts.
-
 ---
 
-## 3. Interval Math & School Calibration (`src/logtime/calc.rs`)
+## 3. Interval Math (`src/logtime/calc.rs`)
 
 All storage in `~/.local/share/sauron/logtime/` (`0700`, symlink-safe) preserves **raw session and lock intervals** (`sessions/YYYY-MM.tsv` + `open/<host>-<session>.tsv` + human-readable `events.log`):
 
 - **Midnight splitting**: Overnight sessions split cleanly across local `00:00:00` boundaries.
 - **Overlap union**: Active intervals from multiple posts are merged (`union`) so overlapping seconds during a post switch are never double-counted.
-- **Configurable week start & untracked past days**: Because weekly logtime windows vary per student (`Sun`–`Sat`, `Mon`–`Sun`, etc.), `Config::week_start` (`settings.ini` `week_start=mon..sun`) lets the user pick any weekday as the start of their week right from the `THIS WEEK` card. Past days in the current week where Sauron had no recorded session (because the app wasn't active yet) are highlighted in a distinct amber outline (`DayStatus::Untracked`) rather than looking like future days, and are excluded from the daily average denominator.
-- **School Intra calibration**:
-  - `~/.local/share/sauron/logtime/events.log` records every `LOGIN`, `LOCK`, `UNLOCK`, and `LOGOUT` on disk with ISO-8601 local timestamps, workstation hostname (`c2r9p5`), `LogoutKind`, and `active` / `locked` / `gross` durations, keeping the UI clean while preserving full auditability.
+- **Configurable week start & untracked past days**: Because weekly logtime windows vary per student (`Sun`–`Sat`, `Mon`–`Sun`, etc.), `Config::week_start` (`settings.ini` `week_start=mon..sun`) lets the user pick any weekday as the start of their week in the **Your week** sheet. Past days in the current week where Sauron had no recorded session (because the app wasn't active yet) get an outline of their own on Home (`DayStatus::Untracked`) rather than looking like future days, and are excluded from the daily average denominator.
+- **Readable history**: `~/.local/share/sauron/logtime/events.log` records every `LOGIN`, `LOCK`, `UNLOCK`, and `LOGOUT` on disk with ISO-8601 local timestamps, workstation hostname (`c2r9p5`), `LogoutKind`, and `active` / `locked` / `gross` durations, keeping the UI clean while preserving full auditability.
 
 ---
 

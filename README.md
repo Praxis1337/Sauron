@@ -4,7 +4,7 @@
   <p><strong>Security, privacy, and daily workflow companion for Linux workstations — built for 1337 Rabat.</strong></p>
 
   <p>
-    <a href="https://github.com/Praxis-13/Sauron/releases"><img src="https://img.shields.io/github/v/release/Praxis-13/Sauron?include_prereleases&style=flat-square&label=Release" alt="GitHub Release" /></a>
+    <a href="https://github.com/Praxis1337/Sauron/releases"><img src="https://img.shields.io/github/v/release/Praxis1337/Sauron?include_prereleases&style=flat-square&label=Release" alt="GitHub Release" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/Platform-Linux%20x86__64-informational?style=flat-square" alt="Linux x86_64" />
     <img src="https://img.shields.io/badge/Rust-1.90%2B-orange.svg?style=flat-square" alt="Rust 1.90+" />
@@ -12,7 +12,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/Praxis-13/Sauron/releases">Download for Linux</a> ·
+    <a href="https://github.com/Praxis1337/Sauron/releases">Download for Linux</a> ·
     <a href="#screenshots">Screenshots</a> ·
     <a href="#features">Features</a> ·
     <a href="#quick-start">Quick Start</a> ·
@@ -75,12 +75,13 @@
 | Module | What it does | Guide |
 | :--- | :--- | :--- |
 | **Log Time** | Tracks active workstation time across today, this week, and this month, automatically excluding screen-lock breaks. Can follow 1337 Attendo's counted days and show its history. | [Log time guide](docs/log-time.md) |
-| **Island** | A pill in GNOME's top bar (X11) with the date, time and today's Log time. It shows one thing at a time: a Focus timer, music, a file transfer, an alert or an eye-break warning. Click it for the Today card: your notifications beside the month and this week's hours. Monitor alerts, eye-break warnings and Share offers can be answered right from it. | [The island](docs/log-time.md#the-island) |
+| **Island** | A pill in GNOME's top bar (X11) with the date, time and today's Log time. It shows one thing at a time: a Focus timer, music, a file transfer, an alert or an eye-break warning. Click it for the Today card: your notifications beside the month and this week's hours. Monitor alerts, eye-break warnings and Share offers can be answered right from it. Music gets previous, play and next, a seek bar and volume; it pauses during calls, or when you start something else, and resumes after (both can be turned off). | [The island](docs/log-time.md#the-island) |
 | **Privacy Watch** | Real-time alerts (in the island, or as pop-ups) and an activity feed for screenshots, screen sharing/recording, camera & mic use, foreign logins, and remote connections (SSH, VNC, RDP). | [Monitor guide](docs/privacy-watch.md) |
 | **Encrypted Vault** | In-place `gocryptfs` folder encryption and guided browser profile protection with automatic re-locking when a browser closes. | [Vault guide](docs/encrypted-vault.md) · [Browser setup](docs/browser-encryption.md) |
 | **Unlock Methods** | Unlock vaults using a **vault password**, a **phone passkey** (FIDO2/CTAP2 hybrid QR + Bluetooth), or **face unlock** on compatible IR cameras. | [Unlock methods](docs/unlock-methods.md) |
 | **Cluster Share** | Peer-to-peer LAN transfers for files, folders, and text between campus posts using a 6-digit PIN (SPAKE2 + AES-256-GCM) with zero cloud uploads. | [Cluster Share guide](docs/share.md) |
-| **Focus & Flow** | Flow, Sprint, and Pomodoro timers paired with plain-Markdown tasks (`Tasks.md`) and notes compatible with Obsidian vaults. The running timer shows in the island, with Pause, +5 min and Stop. | — |
+| **Focus & Flow** | Flow, Sprint, and Pomodoro timers paired with plain-Markdown tasks (`Tasks.md`). The running timer shows in the island, with Pause, +5 min and Stop. | — |
+| **Notes** | Plain-Markdown notes in folders, with `[[links]]`, a graph and a trash to restore from. They live in `~/.local/share/sauron/focus`, which opens in Obsidian as it is. | — |
 | **Eyes Comfort** | Non-gamma X11 click-through screen dimming, color tints (Warm, Candle, Cool blue, Soft sage, Rose), and lock-aware 20-20-20 break reminders, with a 30-second warning in the island. | [Eyes Comfort guide](docs/eyes-comfort.md) |
 | **Signed Updates** | Ed25519-signed self-updates with SHA-256 verification, a private (`0600`), rotated audit log, and sanitized bug report generation. | [Updates & Releases](docs/updates-and-releases.md) |
 
@@ -99,7 +100,7 @@
 
 ### Download Prebuilt Binary (Linux x86_64)
 
-1. Download `sauron-linux-x86_64.tar.gz` from the [GitHub Releases](https://github.com/Praxis-13/Sauron/releases) page.
+1. Download `sauron-linux-x86_64.tar.gz` from the [GitHub Releases](https://github.com/Praxis1337/Sauron/releases) page.
 2. Copy the SHA-256 checksum from the release notes into `<checksum>` below to verify, extract, and launch Sauron as your user:
 
 ```bash
@@ -116,11 +117,11 @@ When started from a terminal, Sauron automatically detaches into the background 
 Usage: sauron [OPTIONS]
 
 Options:
-  --gui           Launch GUI on Home
-  --settings      Launch GUI directly on the Settings tab
-  --foreground    Stay attached to the terminal (view stdout/stderr)
+  --gui           Open Home (default)
+  --settings      Open Settings
+  --foreground    Stay attached to the terminal
   --version, -V   Print version information and exit
-  --help, -h      Print help information
+  --help, -h      Print this help information
 ```
 
 ---
@@ -135,12 +136,12 @@ Options:
   sudo apt-get update
   sudo apt-get install -y build-essential pkg-config libdbus-1-dev libudev-dev
   ```
-- **Runtime dependencies for Vault encryption:** `rsync`, `/dev/fuse` with `fusermount3` (or `fusermount`), and `gocryptfs` (can be installed per-user directly from **Settings → Encrypted directories**).
+- **Runtime dependencies for Vault encryption:** `rsync`, `/dev/fuse` with `fusermount3` (or `fusermount`), and `gocryptfs` (can be installed per-user directly from **Settings → Encryption**).
 
 ### Build & Install
 
 ```bash
-git clone https://github.com/Praxis-13/Sauron.git
+git clone https://github.com/Praxis1337/Sauron.git
 cd Sauron
 
 # Build the release binary
@@ -195,3 +196,4 @@ Maintained by the **PRAXIS community** for **1337 Rabat**. Thanks to **SolarianS
 
 - Released under the [MIT License](LICENSE).
 - Interface icons from [Tabler Icons](assets/icons/LICENSE).
+- Face unlock models from [InsightFace](https://github.com/deepinsight/insightface) (shared for non-commercial use) and the [OpenCV Model Zoo](https://github.com/opencv/opencv_zoo). Only face unlock uses and downloads them.

@@ -1,6 +1,6 @@
 # Sauron Documentation
 
-Welcome to the technical and feature documentation for **Sauron** (*Background Environment Audit Utility — Cold-State Edition*).
+Welcome to the technical and feature documentation for **Sauron**.
 
 Each guide below explains how a feature works, its security and privacy model, and maps every part of the feature to the exact source files and tests in the codebase.
 
@@ -12,10 +12,10 @@ Each guide below explains how a feature works, its security and privacy model, a
 | --- | --- | --- | --- |
 | **Architecture & UI** | [architecture.md](architecture.md) | Entry points, CLI, Iced MVU app structure, theming, configuration, single-instance lock, desktop integration | [`src/main.rs`](../src/main.rs), [`src/lib.rs`](../src/lib.rs), [`src/app/`](../src/app/), [`src/config/`](../src/config/) |
 | **Privacy Watch** | [privacy-watch.md](privacy-watch.md) | Real-time detection of remote connections (VNC/SSH/RDP/custom), sessions & logins, foreign accounts, screen-sharing apps, screenshots, camera & microphone, and alert popups | [`src/net_watch/`](../src/net_watch/), [`src/screenshots/`](../src/screenshots/), [`src/devices/`](../src/devices/), [`src/procs.rs`](../src/procs.rs), [`src/sessions.rs`](../src/sessions.rs), [`src/logins.rs`](../src/logins.rs), [`src/foreign.rs`](../src/foreign.rs), [`src/popup.rs`](../src/popup.rs) |
-| **Log Time & the island** | [log-time.md](log-time.md) | Active session duration tracking (excluding locked screen time), multi-post iSCSI `$HOME` logout recovery, segmented timeline, Attendo, and the top-bar island (Today card with notifications, Focus timer, music, alerts) | [`src/logtime/`](../src/logtime/), [`src/app/update/logtime.rs`](../src/app/update/logtime.rs), [`src/app/view/logtime/`](../src/app/view/logtime/), [`src/app/desktop_clock/`](../src/app/desktop_clock/) |
+| **Log Time & the island** | [log-time.md](log-time.md) | Active session duration tracking (excluding locked screen time), multi-post iSCSI `$HOME` logout recovery, segmented timeline, Attendo, and the top-bar island (Today card with notifications, Focus timer, music that pauses for calls, alerts) | [`src/logtime/`](../src/logtime/), [`src/app/update/logtime.rs`](../src/app/update/logtime.rs), [`src/app/view/logtime/`](../src/app/view/logtime/), [`src/app/desktop_clock/`](../src/app/desktop_clock/) |
 | **Encrypted Vault** | [encrypted-vault.md](encrypted-vault.md) | In-place `gocryptfs` folder encryption, verified import/sync, backup strategy, space estimation, password rotation, reset/erase, and pinned `gocryptfs` installer | [`src/vault.rs`](../src/vault.rs), [`src/vault/overlay/`](../src/vault/overlay/), [`src/vault/backup.rs`](../src/vault/backup.rs), [`src/vault/space.rs`](../src/vault/space.rs), [`src/vault/installer.rs`](../src/vault/installer.rs), [`src/vault/reset.rs`](../src/vault/reset.rs) |
 | **Browser Encryption** | [browser-encryption.md](browser-encryption.md) | Guided profile encryption for 11 Linux browsers, cache exclusion/cleanup, `.desktop` launcher wrapping, and automatic re-locking when a browser closes | [`src/browsers/`](../src/browsers/), [`src/app/update/browsers.rs`](../src/app/update/browsers.rs), [`src/app/view/browser_setup.rs`](../src/app/view/browser_setup.rs) |
-| **Unlock Methods** | [unlock-methods.md](unlock-methods.md) | Phone passkey unlock (FIDO2/CTAP2 hybrid QR + Bluetooth + PRF + AES-256-GCM) and legacy Face unlock (IR camera, YuNet/SFace ONNX, Secret Service keyring) | [`src/phone.rs`](../src/phone.rs), [`src/vault/phone.rs`](../src/vault/phone.rs), [`src/face/`](../src/face/), [`src/vault/face.rs`](../src/vault/face.rs) |
+| **Unlock Methods** | [unlock-methods.md](unlock-methods.md) | Phone passkey unlock (FIDO2/CTAP2 hybrid QR + Bluetooth + PRF + AES-256-GCM) and legacy Face unlock (IR camera, SCRFD/ArcFace ONNX, Secret Service keyring) | [`src/phone.rs`](../src/phone.rs), [`src/vault/phone.rs`](../src/vault/phone.rs), [`src/face/`](../src/face/), [`src/vault/face.rs`](../src/vault/face.rs) |
 | **Cluster Share** | [share.md](share.md) | Peer-to-peer LAN file, folder, and text transfer across cluster posts using SPAKE2 6-digit PIN auth, AES-256-GCM streaming, resume, and optional Vault destination | [`src/share/`](../src/share/), [`src/app/update/share/`](../src/app/update/share/), [`src/app/view/share/`](../src/app/view/share/), [`src/app/view/home/`](../src/app/view/home/) |
 | **Eyes Comfort** | [eyes-comfort.md](eyes-comfort.md) | Non-gamma X11 click-through screen dimming & color tints (capped at 78% opacity), Home quick slider, and lock-aware 20-20-20 eye-break reminder popup | [`src/eye_comfort/`](../src/eye_comfort/), [`src/eye_popup.rs`](../src/eye_popup.rs), [`src/app/update/eyes.rs`](../src/app/update/eyes.rs), [`src/app/view/eyes.rs`](../src/app/view/eyes.rs) |
 | **Logging & Auditing** | [logging-and-auditing.md](logging-and-auditing.md) | Plaintext hardened audit log and sanitized bug report generation | [`src/audit.rs`](../src/audit.rs), [`src/report.rs`](../src/report.rs) |
@@ -25,7 +25,7 @@ Each guide below explains how a feature works, its security and privacy model, a
 
 ## Other Repository Docs
 
-- [Project README](../README.md) — User-facing overview, installation, and community roadmap.
+- [Project README](../README.md) — User-facing overview, installation, and how to contribute.
 - [VAULT.md](../VAULT.md) — Operational reference for encrypted directories, recovery, and live FUSE testing.
 - [MAINTAINERS.md](../MAINTAINERS.md) — Release checklist, `release/notes.txt` format, and update banner guidelines.
 - [Face Test Fixtures](../tests/fixtures/face/README.md) — Reference inputs/outputs for CLAHE, SFace alignment, and NumPy vector tests.
@@ -44,21 +44,23 @@ src/
 │   ├── helpers.rs           # Core App plumbing (settings save, audit log, opening sheets, theme)
 │   ├── alerts.rs, pass_grace.rs, vault_state.rs, browser_guide.rs, face_phone.rs, system.rs, motion.rs
 │   ├── desktop_clock/       # The top-bar island: X11 loop (x11/), drawing (paint/), notifications (notify/), music
+│   ├── attendo/             # 1337 Attendo sync: sign-in helper (profile.py), report, saved days
+│   ├── focus.rs, focus_graph.rs  # On-screen state of Focus and Notes; the notes graph's layout
 │   ├── subscriptions.rs     # Background event streams (network, sessions, logins, devices, screenshots, phone)
 │   ├── banner.rs            # Release banner decoding/rounding & update/gocryptfs background checks
 │   ├── update/              # Domain-separated App::update message handlers
 │   ├── view/                # Domain-separated UI views, sheets, setup wizards, reusable widgets
-│   └── glass.rs, halo.rs, qr.rs, story.rs, welcome.rs, appicon.rs
+│   └── home.rs, glass.rs, halo.rs, qr.rs, story.rs, welcome.rs, appicon.rs
 ├── config/                  # Paths, legacy migration, typed config, atomic INI persistence
 ├── net_watch/               # /proc/net/tcp* + x11vnc log monitoring & GitHub SSH CIDR/DNS cache
 ├── screenshots/             # X11 RECORD/SHM/XRes, D-Bus portal/Shell, and saved capture file watchers
-├── devices/                 # Camera (sysfs/inotify) and microphone (PulseAudio/PipeWire/ALSA) watchers
+├── devices/                 # Camera (sysfs/inotify) and microphone (PulseAudio/PipeWire/ALSA) watchers; calls, for the music
 ├── logtime/                 # Active session & screen-lock tracker, fsync store, and Intra calibration math
 ├── browsers/                # Browser registry, profile/cache sizing, .desktop launcher wrapping
 ├── vault/                   # gocryptfs overlay, backups, space estimation, installer, reset, phone/face keys
 ├── share/                   # LAN peer discovery, SPAKE2 + AES-256-GCM transport, resumable file/folder/text transfer
 ├── eye_comfort/             # Non-gamma X11 click-through dimming/tint overlay & 20-20-20 break timer state machine
-├── face/                    # Pure-Rust ONNX face pipeline (camera, CLAHE, YuNet, SFace, keyring; one camera session in session/)
+├── face/                    # Pure-Rust ONNX face pipeline (camera, SCRFD, ArcFace, keyring; YuNet and SFace for older profiles; one camera session in session/)
 ├── focus/                   # Tasks.md and notes files: tasks, notes, links, trash
 ├── shutdown.rs, shutdown/   # Exit hooks run however Sauron stops (quit, signals, the display going away, a panic)
 └── audit.rs, cli.rs, desktop.rs, eye_popup.rs, foreign.rs, home_layout.rs, icons.rs, instance.rs, layers.rs,
