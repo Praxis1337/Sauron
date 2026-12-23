@@ -1,8 +1,8 @@
 //! The sidebar's pages: which section each belongs to, what search finds it
 //! by, and how pins and collapsed sections are saved.
 //!
-//! Home and Settings sit outside the sections (Home first, Settings in the
-//! footer). Every other page lives in one section, or in Pinned when the
+//! Pinned comes first, above everything. Home and Settings sit outside the
+//! sections (Home right after the pins, Settings in the footer). Every other page lives in one section, or in Pinned when the
 //! person pinned it. A new feature is one more row in [`PAGES`].
 
 use crate::cli::Tab;
@@ -197,16 +197,15 @@ pub fn search(query: &str) -> Vec<Tab> {
 }
 
 /// The pages the sidebar lists, top to bottom, as Ctrl+1 to Ctrl+9 count
-/// them: Home and Today's pages, the pins, then each section's pages, leaving out folded
-/// sections' pages (but never the page you're on).
+/// them: the pins, Home and Today's pages, then each section's pages, leaving
+/// out folded sections' pages (but never the page you're on).
 pub fn listed(pins: &[Tab], folded: &[Section], current: Tab) -> Vec<Tab> {
-    let mut out = vec![Tab::Home];
-    // Sections without a heading come right under Home, before the pins;
-    // they never fold.
+    let mut out = pins.to_vec();
+    out.push(Tab::Home);
+    // Sections without a heading come right under Home; they never fold.
     for section in Section::ALL.into_iter().filter(|s| !s.headed()) {
         out.extend(section_pages(section, pins));
     }
-    out.extend(pins.iter().copied());
     for section in Section::ALL.into_iter().filter(|s| s.headed()) {
         let tabs = section_pages(section, pins);
         if !folded.contains(&section) {
@@ -367,10 +366,10 @@ mod tests {
         assert_eq!(
             listed(&pins, &[Section::Tools], Tab::Home),
             vec![
+                Tab::Focus,
                 Tab::Home,
                 Tab::LogTime,
                 Tab::Notes,
-                Tab::Focus,
                 Tab::Monitor,
                 Tab::Vault
             ]
@@ -393,10 +392,10 @@ mod tests {
         assert_eq!(
             listed(&pins, &[Section::Tools], Tab::Eyes),
             vec![
+                Tab::Focus,
                 Tab::Home,
                 Tab::LogTime,
                 Tab::Notes,
-                Tab::Focus,
                 Tab::Monitor,
                 Tab::Vault,
                 Tab::Eyes

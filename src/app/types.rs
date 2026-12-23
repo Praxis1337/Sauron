@@ -272,7 +272,7 @@ pub enum Msg {
     /// The mouse's Back or Forward button (or Alt+Left/Right).
     SideBack,
     SideForward,
-    /// A press on a pinned page: a click, or the start of a drag.
+    /// A press on a pinned page: it opens, and may be the start of a drag.
     SideDragStart(Tab),
     /// The pointer moved while a pin is held (window y).
     SideDragMove(f32),
