@@ -30,6 +30,7 @@ mod parse;
 mod tray;
 pub(super) mod wire;
 
+pub(super) use apps::lineage;
 pub use apps::{entry_for, gtk_action, run_gtk, start_entry};
 pub use banners::{restore_gnome_banners, restore_gnome_banners_before_exit, GnomeBanners};
 pub use listen::Notices;
