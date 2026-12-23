@@ -921,3 +921,25 @@ fn background_vault_reads_come_back_from_one_thread() {
         .is_err());
     assert_eq!(runtime.block_on(worker.run(|| 7)).unwrap(), 7);
 }
+
+/// A pinned page opens on the press, like the others; held and moved, it
+/// still changes place.
+#[test]
+fn a_pinned_page_opens_on_the_press_and_can_still_be_dragged() {
+    let (mut app, home) = calm_app("pin-press");
+    app.c.ui.sidebar_pins = Some(vec![Tab::Eyes, Tab::Share]);
+    let _ = app.update(Msg::SideDragStart(Tab::Eyes));
+    assert_eq!(app.tab, Tab::Eyes);
+    let _ = app.update(Msg::SideDragEnd);
+    assert_eq!(app.c.ui.pins(), [Tab::Eyes, Tab::Share], "only a click");
+    let _ = app.update(Msg::SideDragStart(Tab::Eyes));
+    let _ = app.update(Msg::SideDragMove(100.));
+    let _ = app.update(Msg::SideDragMove(140.));
+    let _ = app.update(Msg::SideDragEnd);
+    assert_eq!(app.c.ui.pins(), [Tab::Share, Tab::Eyes]);
+    assert_eq!(app.tab, Tab::Eyes);
+    // The first pin is the list's first page.
+    let _ = app.update(Msg::SideJump(1));
+    assert_eq!(app.tab, Tab::Share);
+    std::fs::remove_dir_all(home).unwrap();
+}

@@ -22,8 +22,12 @@ pub(in crate::app) const STAGGER: f32 = 0.03;
 pub(in crate::app) const HOVER: f32 = 0.14;
 /// A pinned or unpinned page moving.
 pub(in crate::app) const MOVE: f32 = 0.26;
-/// A section folding or opening, and the selection changing page.
+/// A section folding or opening.
 pub(in crate::app) const FOLD: f32 = 0.22;
+/// The selection settling on the page clicked. It shows at half strength
+/// at once, so a click never looks missed.
+pub(in crate::app) const SELECT: f32 = 0.12;
+pub(in crate::app) const SELECT_FROM: f32 = 0.5;
 /// A count popping in.
 pub(in crate::app) const POP: f32 = 0.16;
 /// Ctrl held this long shows the page numbers.
@@ -66,7 +70,8 @@ pub enum Hit {
     Action(SideAction),
 }
 
-/// A pinned page held by the mouse: where the pointer started and how far
+/// A pinned page held by the mouse (it opened on the press): where the
+/// pointer started and how far
 /// it has gone up or down.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::app) struct PinDrag {
@@ -427,6 +432,8 @@ impl App {
                     origin: None,
                     dy: 0.,
                 });
+                // It opens on the press, like every other page.
+                return self.update(Msg::Tab(tab));
             }
             Msg::SideDragMove(y) => {
                 if let Some(d) = &mut self.side.drag {
@@ -439,7 +446,7 @@ impl App {
                     return Task::none();
                 };
                 if !drag.lifted() {
-                    return self.update(Msg::Tab(drag.tab));
+                    return Task::none();
                 }
                 let pins = self.c.ui.pins();
                 let moved = dragged_pins(&pins, &drag);
