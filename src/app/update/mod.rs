@@ -24,7 +24,7 @@ pub(in crate::app) use vault::lock_busy_who;
 
 use super::{
     off_runtime_result, on_window,
-    types::{section, Backdrop},
+    types::{section, Backdrop, FramesDue},
     welcome, App, LogTimeStep, Modal, Msg,
 };
 use iced::Task;
@@ -35,16 +35,21 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         // Motion helpers read this; it may change while handling `msg`.
         super::view::set_calm(self.calm());
+        // A handler may send messages of its own, through here again.
+        self.update_depth += 1;
         let task = self.update_inner(msg);
+        self.update_depth -= 1;
         // Before the popup's picture: a window shown again has its page back.
         let shown = self.follow_window();
         super::view::set_calm(self.calm());
         let backdrop = self.sync_backdrop();
+        let desk = self.sync_on_screen();
         self.sync_clock();
-        match (shown, backdrop) {
-            (None, None) => task,
-            (shown, backdrop) => Task::batch([task].into_iter().chain(shown).chain(backdrop)),
+        let more = [shown, backdrop, desk];
+        if more.iter().all(Option::is_none) {
+            return task;
         }
+        Task::batch([task].into_iter().chain(more.into_iter().flatten()))
     }
 
     /// Keep `hidden` in step with what this message asked of the window.
@@ -62,6 +67,8 @@ impl App {
         if !std::mem::replace(&mut self.hidden, false) {
             return None;
         }
+        // Frames of the page must be drawn before its picture is taken.
+        self.page_due = Some(FramesDue::new());
         if self.modal.is_some() && self.backdrop.seen != Some(self.opened) {
             self.opened = Instant::now();
         }
@@ -95,6 +102,83 @@ impl App {
         self.flush_before_exit();
     }
 
+    /// Whether a window shown again hasn't drawn its page yet: its picture
+    /// would be the empty frame drawn while hidden.
+    pub(super) fn page_still_due(&self) -> bool {
+        self.page_due.is_some_and(|d| d.waiting())
+    }
+
+    /// Settings › Island's preview shows the island over the wallpaper,
+    /// in GNOME's top bar: both looked at off the window's thread each
+    /// time that section comes on screen (see [`super::types::IslandDesk`]).
+    /// The first time, the island's painter reads its fonts there too.
+    /// (Tests don't run `gsettings`.)
+    fn sync_island_desk(&mut self) -> Option<Task<Msg>> {
+        use super::desktop_clock::{self as island, Desk, GnomeClock};
+        if cfg!(test) {
+            return None;
+        }
+        let on_screen =
+            self.tab == Tab::Settings && self.settings_section == section::ISLAND && !self.hidden;
+        let had = self.island_desk.due(on_screen, Instant::now())?;
+        let look = Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let clock = GnomeClock::read();
+                    (island::wallpaper_small(ISLAND_DESK, had.as_ref()), clock)
+                })
+                .await
+                .unwrap_or((Desk::Failed, None))
+            },
+            |(desk, clock)| Msg::IslandDesk(desk, clock),
+        );
+        if !island::preview_needs_warming() {
+            return Some(look);
+        }
+        // On its own, so the island shows without waiting for the wallpaper.
+        let warm = Task::perform(tokio::task::spawn_blocking(island::warm_preview), |_| {
+            Msg::Nothing
+        });
+        Some(Task::batch([warm, look]))
+    }
+
+    /// What follows the page on screen, once the whole message is handled:
+    /// a handler's own messages (`Msg::IslandSettings` sends `Msg::Tab`,
+    /// then `Msg::SettingsSection`) pass through pages nobody sees, which
+    /// must not count as shown.
+    fn sync_on_screen(&mut self) -> Option<Task<Msg>> {
+        if self.update_depth > 0 {
+            return None;
+        }
+        self.sync_new_marks();
+        self.sync_island_desk()
+    }
+
+    /// The Settings section on screen has its "New" marks seen, once it's
+    /// on screen: saved at once (so a quit or a logout keeps it), and still
+    /// shown for the rest of that visit. The visit ends when Settings is
+    /// left, however it's left, or its window hidden: shown again, marks
+    /// seen before are gone. Nothing is seen under the intro or a popup;
+    /// it waits for them to close.
+    fn sync_new_marks(&mut self) {
+        if self.tab != Tab::Settings || self.hidden {
+            self.marks_seen_now = 0;
+            return;
+        }
+        if self.welcome.is_some() || self.modal.is_some() {
+            return;
+        }
+        let s = self.settings_section;
+        if self.new_marks_in(s) && self.c.see_new_marks(s) {
+            self.marks_seen_now |= sauron::config::new_marks_bit(s).unwrap_or(0);
+            // Quietly: nobody asked to save, so no "Settings saved" over
+            // whatever the page says now. A write that fails shows.
+            if let Err(e) = self.c.save_atomic(&self.p) {
+                self.notice = e.to_string();
+            }
+        }
+    }
+
     /// The first popup over a page asks for a blurred picture of it, to sit
     /// behind every popup until the last one closes. One popup leading to
     /// another keeps it: a new picture would have the old popup in it.
@@ -112,7 +196,7 @@ impl App {
         };
         // A hidden window draws nothing, so its picture would be empty:
         // taken once the window shows again (see `follow_window`).
-        if self.hidden {
+        if self.hidden || self.page_still_due() {
             return None;
         }
         if self.backdrop.seen == Some(key) {
@@ -124,21 +208,7 @@ impl App {
         }
         let at = Instant::now();
         self.backdrop.since = Some(at);
-        Some(on_window(move |id| {
-            iced::window::screenshot(id).then(move |shot| {
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            welcome::blurred(&shot).map(|(_, soft)| soft)
-                        })
-                        .await
-                        .ok()
-                        .flatten()
-                    },
-                    move |image| Msg::Backdrop(at, image),
-                )
-            })
-        }))
+        Some(blurred_page(at))
     }
 
     fn update_inner(&mut self, msg: Msg) -> Task<Msg> {
@@ -150,7 +220,11 @@ impl App {
             }
             Msg::Focus(true) => return iced::widget::operation::focus_previous(),
             Msg::Focus(false) => return iced::widget::operation::focus_next(),
+            Msg::Nothing => (),
             Msg::Frame => {
+                if let Some(due) = &mut self.page_due {
+                    due.tick();
+                }
                 self.drop_left_welcome();
                 self.home_frame();
                 self.focus_open_held_folder();
@@ -189,6 +263,11 @@ impl App {
                     || self.c.beta_intro_revision < revision
                     || !self.c.notice_accepted
                 {
+                    // A new account has nothing to compare with: no "New"
+                    // marks in Settings.
+                    if !self.c.welcome_seen {
+                        self.c.see_all_new_marks();
+                    }
                     self.c.welcome_seen = true;
                     self.c.beta_intro_revision = self.c.beta_intro_revision.max(revision);
                     self.c.notice_accepted = true;
@@ -301,6 +380,8 @@ impl App {
                 if self.settings_section != i {
                     self.confirm_dev_builds = false;
                     self.section_changed = Instant::now();
+                    // The island's preview starts from the island itself.
+                    self.island_preview = (super::types::IslandRow::Show, Instant::now());
                 }
                 self.settings_section = i;
                 self.refresh_settings_trash();
@@ -313,6 +394,10 @@ impl App {
                     self.confirm_dev_builds = false;
                     self.tab_changed = Instant::now();
                     self.side_visit(self.tab, t);
+                    // The island's preview starts from the island itself.
+                    if t == Tab::Settings {
+                        self.island_preview = (super::types::IslandRow::Show, Instant::now());
+                    }
                 }
                 self.tab = t;
                 self.notice.clear();
@@ -764,8 +849,18 @@ impl App {
                 self.system_calm = look.calm;
             }
             Msg::Clock(change) => {
-                return self.clock_event(super::desktop_clock::Event::Change(change))
+                // The preview in Settings shows what was just changed.
+                if let Some(row) = super::types::IslandRow::of(change) {
+                    self.island_preview = (row, Instant::now());
+                }
+                return self.clock_event(super::desktop_clock::Event::Change(change));
             }
+            Msg::IslandPreview(row) => {
+                if self.island_preview.0 != row {
+                    self.island_preview = (row, Instant::now());
+                }
+            }
+            Msg::IslandDesk(desk, clock) => self.island_desk.looked(desk, clock, Instant::now()),
             Msg::ClockTest => return self.clock_event(super::desktop_clock::Event::Test),
             Msg::ClockEvent(generation, event) => {
                 return self.clock_worker_event(generation, event)
@@ -792,5 +887,72 @@ impl App {
         if self.settings_section == section::FOCUS_NOTES && self.focus.loaded {
             self.focus.trash = sauron::focus::list_trash(&self.focus.dir);
         }
+    }
+}
+
+/// The size the wallpaper is made for Settings › Island's preview: about
+/// twice the preview's own, so it stays sharp on a dense display.
+const ISLAND_DESK: (u32, u32) = (1600, 320);
+
+/// A window's picture with less than this of its pixels' opacity (of 255,
+/// on average) is an empty frame: a page's background is opaque, so even
+/// one with see-through rounded corners is far above it.
+const CLEAR_BELOW: u32 = 32;
+
+/// Whether a window's picture is (nearly) all see-through: the empty frame
+/// of a hidden window, never a page. Every 97th pixel is enough to tell.
+fn mostly_clear(rgba: &[u8]) -> bool {
+    let alphas: Vec<u8> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .step_by(97)
+        .map(|p| p[3])
+        .collect();
+    if alphas.is_empty() {
+        return true;
+    }
+    let mean = alphas.iter().map(|&a| u32::from(a)).sum::<u32>() / alphas.len() as u32;
+    mean < CLEAR_BELOW
+}
+
+/// The window's picture, made small and blurred off the window's thread,
+/// for the popups begun at `at`. None for an empty frame (a hidden
+/// window's): blurred, it's no page.
+fn blurred_page(at: Instant) -> Task<Msg> {
+    on_window(move |id| {
+        iced::window::screenshot(id).then(move |shot| {
+            Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        if mostly_clear(&shot.rgba) {
+                            return None;
+                        }
+                        welcome::blurred_soft(&shot)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                move |image| Msg::Backdrop(at, image),
+            )
+        })
+    })
+}
+
+#[cfg(test)]
+mod backdrop_tests {
+    use super::mostly_clear;
+
+    #[test]
+    fn an_empty_frame_is_no_page_but_any_drawn_page_is() {
+        assert!(mostly_clear(&[0; 4 * 1000]));
+        assert!(mostly_clear(&[]));
+        let page: Vec<u8> = [38, 38, 36, 255].repeat(1000);
+        assert!(!mostly_clear(&page));
+        // A page with see-through corners is still a page.
+        let mut cornered = page.clone();
+        cornered[..4 * 100].fill(0);
+        assert!(!mostly_clear(&cornered));
     }
 }

@@ -10,6 +10,7 @@ mod eyes;
 mod face_setup;
 mod focus;
 mod home;
+mod island_preview;
 mod logtime;
 mod modals;
 mod monitor;
@@ -96,7 +97,7 @@ impl Detector {
 
     pub fn for_protocol(protocol: &str) -> Self {
         match protocol {
-            "VNC" | "Reverse VNC" => Detector::Vnc,
+            "VNC" | "Reverse VNC" | sauron::net_watch::POSSIBLE_VNC => Detector::Vnc,
             "SSH" => Detector::Ssh,
             "Custom TCP" => Detector::Custom,
             _ => Detector::Tools,
@@ -324,19 +325,25 @@ impl App {
         row![left, right].spacing(18).height(Length::Fill).into()
     }
 
-    /// A page on its own card, scrolling inside it.
-    pub(super) fn sheet_panel<'a>(&'a self, k: Colors, page: El<'a>) -> El<'a> {
-        container(glass::panel(
-            k,
-            16.,
-            None,
-            scrollable(container(page).width(Length::Fill).padding(22))
-                .height(Length::Fill)
-                .style(rail(k)),
-        ))
-        .padding(pad(0., 0., 8., 0.))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    /// A page on its own card, scrolling inside it, under `top` (which
+    /// stays in view while the page scrolls).
+    pub(super) fn sheet_panel<'a>(
+        &'a self,
+        k: Colors,
+        top: Option<El<'a>>,
+        page: El<'a>,
+    ) -> El<'a> {
+        let rows = scrollable(container(page).width(Length::Fill).padding(22))
+            .height(Length::Fill)
+            .style(rail(k));
+        let inside = match top {
+            Some(top) => column![container(top).padding(pad(22., 22., 0., 22.)), rows].into(),
+            None => El::from(rows),
+        };
+        container(glass::panel(k, 16., None, inside))
+            .padding(pad(0., 0., 8., 0.))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 }

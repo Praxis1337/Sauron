@@ -485,7 +485,8 @@ impl App {
             let mut glyph = row![icon(tab_icon(tab), 17).color(fg)]
                 .spacing(3)
                 .align_y(Alignment::Start);
-            if count > 0 || news {
+            // Something new in Settings too, until each such section is seen.
+            if count > 0 || news || (tab == Tab::Settings && self.new_marks_anywhere()) {
                 glyph = glyph.push(dot(k.accent, 6.));
             }
             let tip = match self.side_state(tab) {
@@ -558,6 +559,9 @@ impl App {
                 .push(Space::new().width(4. * (1. - hp)));
         } else if count > 0 {
             inner = inner.push(badge(k, count, self.side_pop(tab)));
+        } else if tab == Tab::Settings && self.new_marks_anywhere() {
+            // Something new in Settings, until each such section is seen.
+            inner = inner.push(dot(k.accent, super::settings::NEW_DOT));
         }
         // The selected page is its nav-selected fill alone, as the design
         // system draws it: no bar beside it.
@@ -908,7 +912,9 @@ impl App {
                     row![icon(glyph, 17).color(if on { k.text } else { k.secondary })]
                         .spacing(3)
                         .align_y(Alignment::Start);
-                if tab == Tab::Share && self.share.pending_offers() > 0 {
+                if (tab == Tab::Share && self.share.pending_offers() > 0)
+                    || (tab == Tab::Settings && self.new_marks_anywhere())
+                {
                     glyph_row = glyph_row.push(dot(k.accent, 6.));
                 }
                 nav = nav.push(
@@ -934,6 +940,9 @@ impl App {
             ]
             .spacing(10)
             .align_y(Alignment::Center);
+            if tab == Tab::Settings && self.new_marks_anywhere() {
+                item = item.push(dot(k.accent, super::settings::NEW_DOT));
+            }
             if tab == Tab::Share && self.share.pending_offers() > 0 {
                 item = item.push(
                     container(strong(

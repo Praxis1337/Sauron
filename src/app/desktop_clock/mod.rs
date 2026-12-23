@@ -8,6 +8,7 @@
 //! - `x11`: the worker: the island's windows and their event loop.
 //! - `island`: the island's shape and timing; `paint`: its drawing;
 //!   `behind`: the frosted glass behind its cards.
+//! - `preview`: the island drawn for Settings › Island's preview.
 //! - `notify`: notifications; `media`: what's playing; `picture`: images.
 //! - `gsettings`: running `gsettings`, with a time limit; `dconf`: hearing
 //!   GNOME's settings change, so they're read again only then.
@@ -20,14 +21,21 @@ mod model;
 mod notify;
 mod paint;
 mod picture;
+mod preview;
 mod tools;
 mod x11;
 use super::{App, Msg};
+pub(super) use behind::{wallpaper_small, Desk, DeskFrom};
 pub(super) use gsettings::{gsettings, Ran};
 use iced::{futures::channel::mpsc, Subscription, Task};
+pub(super) use model::AskKind;
 pub use model::{Change, Tool};
 use model::{Frame, Sample};
 pub(super) use notify::{restore_gnome_banners, restore_gnome_banners_before_exit};
+pub(super) use preview::{
+    docked_height, needs_warming as preview_needs_warming, picture as island_picture,
+    warm_up as warm_preview, Doing, Scene, GROWS_FOR,
+};
 use sauron::{cli::Tab, config::ThemeMode};
 use std::{
     io::Write,
@@ -40,6 +48,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
+pub(super) use x11::GnomeClock;
 
 #[derive(Default)]
 pub(super) struct State {

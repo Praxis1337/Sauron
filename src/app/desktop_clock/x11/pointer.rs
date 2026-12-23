@@ -89,6 +89,15 @@ impl Hold {
     pub(super) fn reset(&mut self) {
         *self = Self::default();
     }
+
+    /// The pointer holds the island as of now, wherever it is (a drag on
+    /// it just let go, off it): it lets go only once it moves off.
+    pub(super) fn keep(&mut self) {
+        *self = Self {
+            on: true,
+            ..Self::default()
+        };
+    }
 }
 
 #[cfg(test)]
@@ -152,5 +161,11 @@ mod tests {
         assert!(h.holds((10, 50), false, ms(3300)));
         h.reset();
         assert!(!h.holds((10, 50), false, ms(3316)));
+        // A drag let go off it: still held, until the pointer moves off.
+        h.keep();
+        assert!(h.holds((10, 50), false, ms(4000)));
+        assert!(h.holds((10, 50), false, ms(5000)));
+        assert!(h.holds((10, 60), false, ms(5016)));
+        assert!(!h.holds((10, 60), false, ms(5300)));
     }
 }

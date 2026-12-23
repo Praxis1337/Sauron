@@ -80,18 +80,29 @@ pub const LEAVE: f32 = 1.1;
 pub fn blurred(shot: &iced::window::Screenshot) -> Option<(Handle, Handle)> {
     let (w, h) = (shot.size.width, shot.size.height);
     let full = image::RgbaImage::from_raw(w, h, shot.rgba.to_vec())?;
+    let soft = soften(&full);
+    Some((Handle::from_rgba(w, h, full.into_raw()), soft))
+}
+
+/// Only the softly blurred copy: what sits behind popups.
+pub fn blurred_soft(shot: &iced::window::Screenshot) -> Option<Handle> {
+    let (w, h) = (shot.size.width, shot.size.height);
+    image::RgbaImage::from_raw(w, h, shot.rgba.to_vec()).map(|full| soften(&full))
+}
+
+/// `picture` made small and blurred; the GPU smooths it as it scales it
+/// back up.
+fn soften(picture: &image::RgbaImage) -> Handle {
+    let (w, h) = picture.dimensions();
     let small = image::imageops::resize(
-        &full,
+        picture,
         (w / 4).max(1),
         (h / 4).max(1),
         image::imageops::FilterType::Triangle,
     );
     let soft = image::imageops::blur(&small, 7.);
     let (sw, sh) = soft.dimensions();
-    Some((
-        Handle::from_rgba(w, h, full.into_raw()),
-        Handle::from_rgba(sw, sh, soft.into_raw()),
-    ))
+    Handle::from_rgba(sw, sh, soft.into_raw())
 }
 
 /// The washes are computed small and smoothly scaled up.

@@ -31,6 +31,24 @@ impl App {
     /// Keep the order of the terms: `focus_animating` refreshes the graph
     /// cache, so it must not run earlier or more often than it does now.
     pub(super) fn animating(&self) -> bool {
+        // A window shown again counts its first frames (`App::page_due`).
+        if !self.hidden && self.page_still_due() {
+            return true;
+        }
+        // In Settings, the new marks glint for a while; a hidden window
+        // draws none of it.
+        if self.tab == Tab::Settings && !self.hidden {
+            if self.new_marks_glinting() {
+                return true;
+            }
+            // The island in Settings' preview grows into what it shows.
+            if self.settings_section == super::types::section::ISLAND
+                && !self.calm()
+                && self.island_preview.1.elapsed() < super::desktop_clock::GROWS_FOR
+            {
+                return true;
+            }
+        }
         if !self.focused {
             return false;
         }
@@ -47,6 +65,15 @@ impl App {
             || self.work_showing(calm)
             || self.feedback_showing(calm)
     }
+    /// When the popup on screen began to show: when it opened, or later,
+    /// when the page's picture was asked for (a window shown again draws
+    /// its page first). Its fade counts from the same moment
+    /// (`App::backdrop_fade`), so frames last as long as the fade does.
+    fn popup_began(&self) -> std::time::Instant {
+        self.backdrop
+            .since
+            .map_or(self.opened, |since| since.max(self.opened))
+    }
     /// The palette or a popup has just opened, or the sidebar is moving.
     fn overlay_settling(&self, calm: bool) -> bool {
         self.palette
@@ -54,7 +81,7 @@ impl App {
             .is_some_and(|p| p.at.elapsed() < TRANSITION)
             // The palette and popups wait a moment for the page's picture,
             // then need a frame to show.
-            || (self.modal.is_some() && self.opened.elapsed() < POPUP_HOLD)
+            || (self.modal.is_some() && self.popup_began().elapsed() < POPUP_HOLD)
             || if calm {
                 self.side.waiting()
             } else {

@@ -610,15 +610,28 @@ impl Wallpaper {
 
 /// GNOME's wallpaper settings, for a monitor `size` across.
 fn settings(size: (u32, u32)) -> Source {
+    settings_with(size, super::gsettings).0
+}
+
+/// [`settings`], running gsettings with `run`; and whether every setting
+/// answered. One that stalled reads as empty: the rest is no settings to
+/// keep.
+fn settings_with(size: (u32, u32), run: impl Fn(&[&str]) -> super::Ran) -> (Source, bool) {
+    let answered = std::cell::Cell::new(true);
+    let ask = |schema: &str, key: &str| {
+        let ran = run(&["get", schema, key]);
+        if ran == super::Ran::Stalled {
+            answered.set(false);
+        }
+        ran.ok()
+    };
     let get = |key: &str| {
-        super::gsettings(&["get", "org.gnome.desktop.background", key])
-            .ok()
+        ask("org.gnome.desktop.background", key)
             .map(|o| o.trim().trim_matches('\'').to_owned())
             .unwrap_or_default()
     };
-    let dark = super::gsettings(&["get", "org.gnome.desktop.interface", "color-scheme"])
-        .ok()
-        .is_some_and(|o| o.contains("dark"));
+    let dark =
+        ask("org.gnome.desktop.interface", "color-scheme").is_some_and(|o| o.contains("dark"));
     let mut uri = get(if dark {
         "picture-uri-dark"
     } else {
@@ -627,12 +640,13 @@ fn settings(size: (u32, u32)) -> Source {
     if uri.is_empty() {
         uri = get("picture-uri");
     }
-    Source {
+    let source = Source {
         uri,
         options: get("picture-options"),
         colour: get("primary-color"),
         size,
-    }
+    };
+    (source, answered.get())
 }
 
 /// The wallpaper fitted to a monitor as GNOME fits it, kept small: the
@@ -744,6 +758,88 @@ fn shown_span(o: i64, size: u32, src: u32, monitor: u32) -> (u32, u32, f32, f32)
     (from, to, start as f32, (f64::from(to - from) * per) as f32)
 }
 
+/// What the wallpaper under the island in Settings' preview was read
+/// from, to tell when it changed: GNOME's settings for it, and the
+/// picture's file as it was (when changed, its size).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeskFrom {
+    source: Source,
+    file: Option<(std::time::SystemTime, u64)>,
+}
+
+/// What a look at the wallpaper for Settings' preview gave.
+#[derive(Clone, Debug)]
+pub enum Desk {
+    /// Nothing changed since the read it was compared with: no picture
+    /// was decoded.
+    Same,
+    /// Read anew: what from, and the picture cut and made small. None
+    /// when there's no picture to show (a plain colour, another desktop).
+    Read(DeskFrom, Option<image::RgbaImage>),
+    /// GNOME's settings didn't answer, or the picture couldn't be read:
+    /// worth another try later.
+    Failed,
+}
+
+/// GNOME's wallpaper, cut and made small to fill `size`: the desk under the
+/// island in Settings' preview. The settings are read each time (cheap);
+/// the picture only when they, or its file, differ from `had`. Runs
+/// `gsettings` and decodes a picture: not for the window's thread.
+pub fn wallpaper_small(size: (u32, u32), had: Option<&DeskFrom>) -> Desk {
+    desk_with(size, had, super::gsettings, decode_wallpaper)
+}
+
+/// [`wallpaper_small`], running gsettings with `run` and decoding the
+/// picture with `decode`.
+fn desk_with(
+    size: (u32, u32),
+    had: Option<&DeskFrom>,
+    run: impl Fn(&[&str]) -> super::Ran,
+    decode: impl FnOnce(&std::path::Path) -> Option<image::DynamicImage>,
+) -> Desk {
+    let (source, answered) = settings_with(size, run);
+    if !answered {
+        return Desk::Failed;
+    }
+    let path = (source.options != "none")
+        .then(|| super::media::file_path(&source.uri))
+        .flatten();
+    let file = path
+        .as_ref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .and_then(|m| Some((m.modified().ok()?, m.len())));
+    let under = parse_colour(&source.colour).unwrap_or([0, 0, 0]);
+    let from = DeskFrom { source, file };
+    if had == Some(&from) {
+        return Desk::Same;
+    }
+    let Some(path) = path else {
+        return Desk::Read(from, None);
+    };
+    let Some(img) = decode(&path) else {
+        return Desk::Failed;
+    };
+    let band = centred_band((img.width(), img.height()), size);
+    // Only the band is made small: no full-size copy of the picture.
+    Desk::Read(from, Some(shrink_to(img, band, size, under)))
+}
+
+/// The widest part of a picture `full` across with the shape of `size`,
+/// in its middle: what filling `size` keeps of it. Left, top, width,
+/// height.
+fn centred_band(full: (u32, u32), size: (u32, u32)) -> (u32, u32, u32, u32) {
+    let (fw, fh) = (u64::from(full.0.max(1)), u64::from(full.1.max(1)));
+    let (sw, sh) = (u64::from(size.0.max(1)), u64::from(size.1.max(1)));
+    let (w, h) = if fw * sh > fh * sw {
+        (fh * sw / sh, fh)
+    } else {
+        (fw, fw * sh / sw)
+    };
+    let (w, h) = (w.clamp(1, fw), h.clamp(1, fh));
+    let at = |whole: u64, part: u64| ((whole - part) / 2) as u32;
+    (at(fw, w), at(fh, h), w as u32, h as u32)
+}
+
 /// The picture at `path`, decoded within [`WALLPAPER_DECODE_MOST`].
 fn decode_wallpaper(path: &std::path::Path) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::open(path)
@@ -830,6 +926,77 @@ fn parse_colour(s: &str) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_s_wallpaper_is_read_again_only_when_it_changed() {
+        use crate::app::desktop_clock::Ran;
+        let dir = std::env::temp_dir().join(format!("sauron-desk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("wall.png");
+        std::fs::write(&file, b"a picture").unwrap();
+        let uri = format!("'file://{}'\n", file.display());
+        let answers = |uri: &str, options: &str| {
+            let (uri, options) = (uri.to_owned(), options.to_owned());
+            move |args: &[&str]| match args[2] {
+                "picture-uri" | "picture-uri-dark" => Ran::Done(uri.clone()),
+                "picture-options" => Ran::Done(options.clone()),
+                "primary-color" => Ran::Done("'#102030'\n".into()),
+                _ => Ran::Done("'default'\n".into()),
+            }
+        };
+        let decoded = std::cell::Cell::new(0);
+        let decode = |_: &std::path::Path| {
+            decoded.set(decoded.get() + 1);
+            Some(image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 36)))
+        };
+        let size = (16, 4);
+        // The first read decodes it, cut to the preview's shape.
+        let Desk::Read(from, Some(small)) = desk_with(size, None, answers(&uri, "'zoom'"), decode)
+        else {
+            panic!("not read");
+        };
+        assert_eq!((small.dimensions(), decoded.get()), (size, 1));
+        // Looked at again with nothing changed: the settings alone.
+        let again = desk_with(size, Some(&from), answers(&uri, "'zoom'"), decode);
+        assert!(matches!(again, Desk::Same), "{again:?}");
+        assert_eq!(decoded.get(), 1, "decoded again for nothing");
+        // Another picture under the same name is read.
+        std::fs::write(&file, b"another picture, longer").unwrap();
+        let changed = desk_with(size, Some(&from), answers(&uri, "'zoom'"), decode);
+        assert!(matches!(changed, Desk::Read(_, Some(_))), "{changed:?}");
+        assert_eq!(decoded.get(), 2);
+        // No picture set: read, with nothing to show, and nothing decoded.
+        let plain = desk_with(size, Some(&from), answers(&uri, "'none'"), decode);
+        assert!(matches!(plain, Desk::Read(_, None)), "{plain:?}");
+        assert_eq!(decoded.get(), 2);
+        // Settings that stall, or a picture that can't be read, are worth
+        // another try: never taken for "no wallpaper".
+        let stalled = desk_with(size, Some(&from), |_: &[&str]| Ran::Stalled, decode);
+        assert!(matches!(stalled, Desk::Failed), "{stalled:?}");
+        let unreadable = desk_with(size, None, answers(&uri, "'zoom'"), |_| None);
+        assert!(matches!(unreadable, Desk::Failed), "{unreadable:?}");
+        // Not GNOME (no such settings): nothing to show, and that's final.
+        let elsewhere = desk_with(size, None, |_: &[&str]| Ran::Refused, decode);
+        assert!(matches!(elsewhere, Desk::Read(_, None)), "{elsewhere:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_preview_keeps_only_the_middle_band_of_the_wallpaper() {
+        // A 16:9 picture for a 5:1 preview: its full width, a band in the
+        // middle, before anything is made small.
+        assert_eq!(centred_band((3840, 2160), (1600, 320)), (0, 696, 3840, 768));
+        // Narrower than the preview's shape: its full height, centred.
+        assert_eq!(centred_band((1000, 100), (1600, 320)), (250, 0, 500, 100));
+        assert_eq!(centred_band((1, 1), (1600, 320)), (0, 0, 1, 1));
+        // The band made small is the preview's size.
+        let photo = image::DynamicImage::ImageRgb8(image::RgbImage::new(384, 216));
+        let band = centred_band((384, 216), (160, 32));
+        assert_eq!(
+            shrink_to(photo, band, (160, 32), [0; 3]).dimensions(),
+            (160, 32)
+        );
+    }
 
     #[test]
     fn windows_lay_over_each_other() {

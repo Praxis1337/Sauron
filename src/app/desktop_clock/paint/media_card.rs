@@ -1,5 +1,6 @@
-//! The media card: what's playing, the seek bar, the buttons, the players
-//! and the volume, and their hits.
+//! The media card: what's playing with a button to close it, the seek bar,
+//! then one row with the players on the left, the buttons in the middle
+//! and the volume on the right; and their hits.
 use super::super::{
     island::{ease, Island, Mode, Shape, MEDIA},
     media::{clock_time, Player, Playing},
@@ -9,27 +10,42 @@ use super::{
     card_left,
     compose::put,
     faint,
-    glyphs::bars,
+    glyphs::{bars, cross},
     grown::Cards,
+    media_strip::StripHit,
     rgb,
     tabs::{draw_tabs, tabs_at, Tabs},
 };
 use crate::theme::{mix, Colors};
 use iced::Color;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tiny_skia::{Mask, Pixmap, Transform};
 
-// The media card's layout, from its top left.
+// The media card's layout, from its page's top left (the Now card's tabs
+// take its first 38 pixels when they're there; without them the page
+// moves up into their room).
 /// The cover's size and top.
-const COVER: (f32, f32) = (64., 50.);
+const COVER: (f32, f32) = (68., 58.);
+/// The close button's middle.
+const CLOSE: (f32, f32) = (MEDIA.0 - 18. - 14., COVER.1 + 14.);
 /// The seek bar's ends and line.
-const SEEK: (f32, f32, f32) = (58., MEDIA.0 - 18. - 44., 136.);
-/// The buttons' line and spacing.
-const BUTTONS: (f32, f32) = (174., 62.);
-/// The players' line.
-const CHIPS_Y: f32 = 230.;
-/// The volume slider's left edge and width.
-const VOLUME: (f32, f32) = (MEDIA.0 - 18. - 70., 70.);
+const SEEK: (f32, f32, f32) = (60., MEDIA.0 - 62., 166.);
+/// How far above and below a bar's line it can be taken: 26 pixels tall.
+const GRAB: f32 = 13.;
+/// The row of players, buttons and volume: its line, and the buttons'
+/// spacing from the middle.
+const ROW_Y: f32 = 220.;
+const STEP: f32 = 47.;
+/// The play button's radius, and the others'.
+const BIG: f32 = 23.;
+const SMALL: f32 = 14.;
+/// The speaker's middle, and the volume slider's left edge and width.
+const SPEAKER: f32 = 284.;
+const VOLUME: (f32, f32) = (300., MEDIA.0 - 18. - 300.);
+/// The players' chips end before the buttons.
+const CHIPS_END: f32 = MEDIA.0 / 2. - STEP - SMALL - 8.;
+/// The volume's colour, warm.
+const WARM: [u8; 3] = [241, 211, 198];
 
 /// What a click on the media card lands on.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,34 +59,92 @@ pub enum MediaHit {
     Player(usize),
     /// A point along the volume, from 0 to 1.
     Volume(f32),
+    /// The speaker: mute, and back.
+    Mute,
+    Close,
 }
 
-/// Each player's chip: which, its label, left edge and width. They stop
-/// short of the volume.
+/// The card's two bars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bar {
+    Seek,
+    Volume,
+}
+
+/// What the pointer has done to the music, as the card and the strip show
+/// it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MediaUi {
+    /// Where the track is shown, when not where the player says: the
+    /// point a drag holds, or a seek just sent.
+    pub position: Option<Duration>,
+    /// The bar held.
+    pub grab: Option<Bar>,
+    /// The volume shown (the player's, or the one just set); none when
+    /// the player has none.
+    pub volume: Option<f32>,
+    /// The volume's level shows: the wheel just turned it.
+    pub level: bool,
+    /// What the pointer is over on the strip.
+    pub strip_hover: Option<StripHit>,
+}
+
+/// A bar's left end and length, on the card.
+fn bar_span(bar: Bar) -> (f32, f32) {
+    match bar {
+        Bar::Seek => (SEEK.0, SEEK.1 - SEEK.0),
+        Bar::Volume => VOLUME,
+    }
+}
+
+/// A bar's length, in pixels.
+pub fn bar_px(bar: Bar) -> f32 {
+    bar_span(bar).1
+}
+
+/// Where along `bar` (0 to 1) the grown window's `x` is, wherever the
+/// pointer is: a drag holds the bar even off it.
+pub fn bar_at(capsule: Shape, bar: Bar, x: f32) -> f32 {
+    let (a, len) = bar_span(bar);
+    ((x - card_left(capsule, MEDIA.0) - a) / len).clamp(0., 1.)
+}
+
+/// Each player's chip: which, its label, left edge and width. They share
+/// the room left of the buttons: too many to fit, the last are left out.
 fn chips(c: &mut Canvas, players: &[Player]) -> Vec<(usize, String, f32, f32)> {
-    let most = VOLUME.0 - 28.;
-    let mut x = 18.;
+    const LEFT: f32 = 18.;
+    const GAP: f32 = 6.;
+    const PAD: f32 = 18.;
+    let room = CHIPS_END - LEFT;
+    let gaps = |n: usize| GAP * n.saturating_sub(1) as f32;
+    let mut n = players.len();
+    while n > 1 && (room - gaps(n)) / (n as f32) < 44. {
+        n -= 1;
+    }
+    let natural: Vec<f32> = players[..n]
+        .iter()
+        .map(|p| c.width(&p.app, 11) + PAD)
+        .collect();
+    let share = (room - gaps(n)) / n.max(1) as f32;
+    let fits = natural.iter().sum::<f32>() + gaps(n) <= room;
+    let mut x = LEFT;
     let mut out = Vec::new();
-    for (i, p) in players.iter().enumerate() {
-        let room = (most - x - 30.).min(150.);
-        if room < 24. {
-            break;
-        }
-        let name = if p.playing {
+    for (i, p) in players[..n].iter().enumerate() {
+        let label = if fits {
             p.app.clone()
         } else {
-            format!("{} · paused", p.app)
+            fit(c, &p.app, 11, share - PAD)
         };
-        let label = fit(c, &name, 12, room);
-        let w = 4. + 16. + 6. + c.width(&label, 12) + 10.;
+        let w = c.width(&label, 11) + PAD;
         out.push((i, label, x, w));
-        x += w + 6.;
+        x += w + GAP;
     }
     out
 }
 
 /// What's under `(x, y)` in the grown window, on the open media card (but
-/// its tabs).
+/// its tabs). Every part takes more than it shows: the bars 26 pixels
+/// tall, the buttons a little round them.
 pub fn media_hit(
     fonts: &mut Fonts,
     capsule: Shape,
@@ -79,28 +153,36 @@ pub fn media_hit(
     y: f32,
 ) -> Option<MediaHit> {
     let (lx, ly) = (x - card_left(capsule, MEDIA.0), y);
+    let near = |(cx, cy): (f32, f32), r: f32| (lx - cx).abs() < r && (ly - cy).abs() < r;
+    if near(CLOSE, SMALL + 2.) {
+        return Some(MediaHit::Close);
+    }
     let mid = MEDIA.0 / 2.;
-    let (line, step) = BUTTONS;
-    if (ly - line).abs() < 22. {
-        if (lx - (mid - step)).abs() < 18. {
-            return Some(MediaHit::Previous);
-        }
-        if (lx - mid).abs() < 23. {
-            return Some(MediaHit::Toggle);
-        }
-        if (lx - (mid + step)).abs() < 18. {
-            return Some(MediaHit::Next);
-        }
+    if near((mid, ROW_Y), BIG + 2.) {
+        return Some(MediaHit::Toggle);
     }
-    let (a, b, line) = SEEK;
-    if (ly - line).abs() < 10. && (a - 4. ..=b + 4.).contains(&lx) {
-        return Some(MediaHit::Seek(((lx - a) / (b - a)).clamp(0., 1.)));
+    if near((mid - STEP, ROW_Y), SMALL + 2.) {
+        return Some(MediaHit::Previous);
     }
-    if (ly - CHIPS_Y).abs() < 13. {
-        let (vx, vw) = VOLUME;
-        if (vx - 6. ..=vx + vw + 6.).contains(&lx) {
-            return Some(MediaHit::Volume(((lx - vx) / vw).clamp(0., 1.)));
-        }
+    if near((mid + STEP, ROW_Y), SMALL + 2.) {
+        return Some(MediaHit::Next);
+    }
+    let along = |bar: Bar| {
+        let (a, len) = bar_span(bar);
+        let line = if bar == Bar::Seek { SEEK.2 } else { ROW_Y };
+        ((ly - line).abs() < GRAB && (a - 6. ..=a + len + 6.).contains(&lx))
+            .then(|| ((lx - a) / len).clamp(0., 1.))
+    };
+    if let Some(f) = along(Bar::Seek) {
+        return Some(MediaHit::Seek(f));
+    }
+    if (lx - SPEAKER).abs() < 11. && (ly - ROW_Y).abs() < SMALL {
+        return Some(MediaHit::Mute);
+    }
+    if let Some(f) = along(Bar::Volume) {
+        return Some(MediaHit::Volume(f));
+    }
+    if (ly - ROW_Y).abs() < 13. {
         let mut c = Canvas::new(fonts, 1, 1);
         for (i, _, cx, cw) in chips(&mut c, players) {
             if (cx..cx + cw).contains(&lx) {
@@ -111,10 +193,144 @@ pub fn media_hit(
     None
 }
 
+/// A small dark label over a bar, its bottom just above the bar's grab
+/// area, kept on the card.
+fn tip(c: &mut Canvas, x: f32, line: f32, (left, right): (f32, f32), text: &str) {
+    let w = c.width(text, 11) + 14.;
+    let x = x.clamp(left + w / 2., right - w / 2.);
+    let bottom = line - GRAB + 2.;
+    c.rect(
+        x - w / 2.,
+        bottom - 18.,
+        w,
+        18.,
+        7.,
+        Color {
+            a: 0.75,
+            ..Color::BLACK
+        },
+    );
+    c.center(text, x as i32, (bottom - 9.) as i32, 11, Color::WHITE);
+}
+
+/// The knob on a bar, with its shadow.
+fn knob(c: &mut Canvas, x: f32, y: f32, r: f32) {
+    c.circle(
+        x,
+        y + 1.5,
+        r + 1.,
+        Color {
+            a: 0.3,
+            ..Color::BLACK
+        },
+    );
+    c.circle(x, y, r, Color::WHITE);
+}
+
+/// A bar's line from `x`, `len` long, filled `frac` of the way: thicker
+/// while it's under the pointer or held.
+#[allow(clippy::too_many_arguments)]
+fn line(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    len: f32,
+    frac: f32,
+    thick: bool,
+    back: Color,
+    fill: Color,
+) {
+    let h = if thick { 7. } else { 5. };
+    c.rect(x, y - h / 2., len, h, h / 2., back);
+    if frac > 0. {
+        c.rect(x, y - h / 2., (len * frac).max(h), h, h / 2., fill);
+    }
+}
+
+/// Previous: a bar and a triangle pointing left, `s` times its size.
+pub(super) fn previous_glyph(c: &mut Canvas, x: f32, y: f32, s: f32, ink: Color) {
+    c.rect(x - 7. * s, y - 6. * s, 2.6 * s, 12. * s, 1.2 * s, ink);
+    c.poly_masked(
+        &[
+            (x + 7. * s, y - 6.5 * s),
+            (x + 7. * s, y + 6.5 * s),
+            (x - 4. * s, y),
+        ],
+        ink,
+        None,
+    );
+}
+
+/// Next: the same, pointing right.
+pub(super) fn next_glyph(c: &mut Canvas, x: f32, y: f32, s: f32, ink: Color) {
+    c.rect(x + 4.4 * s, y - 6. * s, 2.6 * s, 12. * s, 1.2 * s, ink);
+    c.poly_masked(
+        &[
+            (x - 7. * s, y - 6.5 * s),
+            (x - 7. * s, y + 6.5 * s),
+            (x + 4. * s, y),
+        ],
+        ink,
+        None,
+    );
+}
+
+/// Pause while playing, else play.
+pub(super) fn toggle_glyph(c: &mut Canvas, x: f32, y: f32, s: f32, playing: bool, ink: Color) {
+    if playing {
+        c.rect(x - 6. * s, y - 7.5 * s, 4.4 * s, 15. * s, 1.4 * s, ink);
+        c.rect(x + 1.6 * s, y - 7.5 * s, 4.4 * s, 15. * s, 1.4 * s, ink);
+    } else {
+        c.poly_masked(
+            &[
+                (x - 4.5 * s, y - 8. * s),
+                (x - 4.5 * s, y + 8. * s),
+                (x + 8.5 * s, y),
+            ],
+            ink,
+            None,
+        );
+    }
+}
+
+/// A speaker, its waves showing how loud: a × at 0, one wave below half,
+/// two above.
+pub(super) fn speaker(c: &mut Canvas, x: f32, y: f32, volume: f32, ink: Color) {
+    let x = x - 3.;
+    c.rect(x - 5., y - 2.6, 3.4, 5.2, 0.8, ink);
+    c.poly_masked(
+        &[
+            (x - 2.2, y - 2.6),
+            (x + 2.6, y - 6.2),
+            (x + 2.6, y + 6.2),
+            (x - 2.2, y + 2.6),
+        ],
+        ink,
+        None,
+    );
+    if volume <= 0. {
+        cross(c, x + 7.5, y, 2.6, ink);
+        return;
+    }
+    let wave = |c: &mut Canvas, r: f32| {
+        let pts: Vec<(f32, f32)> = (0..=8)
+            .map(|i| {
+                let a = -0.9 + 1.8 * i as f32 / 8.;
+                (x + 2. + r * a.cos(), y + r * a.sin())
+            })
+            .collect();
+        c.outline(&pts, 1.5, ink);
+    };
+    wave(c, 4.5);
+    if volume >= 0.5 {
+        wave(c, 8.);
+    }
+}
+
 /// The media card's rows: the tabs; the cover with the title and who's
-/// playing it (a new track slides in from the side); the seek bar; the
-/// buttons; and the players with the volume. Each rises in after the one
-/// before.
+/// playing it (a new track slides in from the side), and the close button;
+/// the seek bar; and the players, the buttons and the volume. Each rises in
+/// after the one before.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn media_rows(
     out: &mut Pixmap,
@@ -129,9 +345,12 @@ pub(super) fn media_rows(
     mask: Option<&Mask>,
 ) {
     let (motion, t) = (tabs.motion, tabs.t);
+    let ui = &cards.media;
     let centre = (ox + MEDIA.0 / 2., oy + MEDIA.1 / 2.);
     let tone = rgb(md.tone);
     let row = |i: usize| island.row(Mode::Media, i, now, motion);
+    let hover = cards.media_hover;
+    let dim = Color { a: 0.35, ..k.text };
     put(out, g, (row(0), 0.), centre, mask, &mut |c| {
         let (tx, ty) = tabs_at(Mode::Media);
         draw_tabs(c, k, tabs, Mode::Media, (ox + tx, oy + ty));
@@ -180,7 +399,7 @@ pub(super) fn media_rows(
             }
         }
         let text_x = ox + 18. + size + 14.;
-        let room = MEDIA.0 - (text_x - ox) - 18. - 34.;
+        let room = MEDIA.0 - (text_x - ox) - 18. - 2. * SMALL - 8.;
         let title = if md.title.is_empty() {
             md.app.as_str()
         } else {
@@ -188,141 +407,128 @@ pub(super) fn media_rows(
         };
         c.bold = true;
         let title = fit(c, title, 15, room);
-        c.text(&title, text_x as i32, (oy + top + 22.) as i32, 15, k.text);
+        c.text(&title, text_x as i32, (oy + top + 24.) as i32, 15, k.text);
         c.bold = false;
         let by: Vec<&str> = [md.artist.as_str(), md.app.as_str()]
             .into_iter()
             .filter(|s| !s.is_empty() && *s != title)
             .collect();
         let by = fit(c, &by.join(" · "), 12, room);
-        c.text(&by, text_x as i32, (oy + top + 43.) as i32, 12, k.secondary);
-        bars(c, ox + MEDIA.0 - 32., oy + top + 32., 30., md, t, motion);
+        c.text(&by, text_x as i32, (oy + top + 46.) as i32, 12, k.secondary);
+        let (x, y) = (ox + CLOSE.0, oy + CLOSE.1);
+        let lit = hover == Some(MediaHit::Close);
+        if lit {
+            c.circle(x, y, SMALL, faint(0.16));
+        }
+        cross(c, x, y, 4.5, if lit { k.text } else { k.secondary });
     });
-    let at = md.position(now);
+    let at = ui.position.unwrap_or_else(|| md.position(now));
     put(out, g, (row(2), 0.), centre, mask, &mut |c| {
-        let (a, b, line) = SEEK;
-        let y = oy + line;
-        c.text(
-            &clock_time(at),
-            (ox + 18.) as i32,
-            y as i32,
-            11,
-            k.secondary,
-        );
+        let (a, b, line_y) = SEEK;
+        let y = oy + line_y;
+        let held = ui.grab == Some(Bar::Seek);
+        let label = if held { k.text } else { k.secondary };
+        c.text(&clock_time(at), (ox + 18.) as i32, y as i32, 11, label);
+        let len = b - a;
         let Some(length) = md.length else {
+            // Nothing to measure: the bar, empty and faint.
+            c.rect(ox + a, y - 2.5, len, 5., 2.5, faint(0.06));
             return;
         };
         let left = format!("-{}", clock_time(length.saturating_sub(at)));
         let lw = c.width(&left, 11);
-        c.text(
-            &left,
-            (ox + MEDIA.0 - 18. - lw) as i32,
-            y as i32,
-            11,
-            k.secondary,
-        );
-        let len = b - a;
-        c.rect(ox + a, y - 2.5, len, 5., 2.5, faint(0.12));
+        c.text(&left, (ox + MEDIA.0 - 18. - lw) as i32, y as i32, 11, label);
         let frac = (at.as_secs_f32() / length.as_secs_f32().max(0.001)).clamp(0., 1.);
-        if frac > 0. {
-            c.rect(ox + a, y - 2.5, (len * frac).max(5.), 5., 2.5, k.text);
+        let can = md.can_seek;
+        let under = match hover {
+            Some(MediaHit::Seek(f)) if can && !held => Some(f),
+            _ => None,
+        };
+        let back = faint(if can { 0.12 } else { 0.07 });
+        let fill = if can { k.text } else { dim };
+        line(c, ox + a, y, len, frac, under.is_some() || held, back, fill);
+        let span = (ox + 4., ox + MEDIA.0 - 4.);
+        if let Some(f) = under {
+            // Where a click would go, and its time.
+            let gx = ox + a + len * f;
+            c.rect(gx - 1., y - 5.5, 2., 11., 1., faint(0.45));
+            knob(c, ox + a + len * frac, y, 7.);
+            tip(c, gx, y, span, &clock_time(length.mul_f32(f)));
         }
-        // Under the pointer, a knob at where it is.
-        if md.can_seek && matches!(cards.media_hover, Some(MediaHit::Seek(_))) {
-            c.circle(ox + a + len * frac, y, 6., Color::WHITE);
+        if held {
+            let kx = ox + a + len * frac;
+            knob(c, kx, y, 8.4);
+            tip(c, kx, y, span, &clock_time(at));
         }
     });
     put(out, g, (row(3), 0.), centre, mask, &mut |c| {
-        let (line, step) = BUTTONS;
-        let (mid, y) = (ox + MEDIA.0 / 2., oy + line);
-        let dim = Color { a: 0.35, ..k.text };
-        let prev = if md.can_prev { k.text } else { dim };
-        let next = if md.can_next { k.text } else { dim };
-        let lit = |h: MediaHit| cards.media_hover == Some(h);
-        if lit(MediaHit::Previous) && md.can_prev {
-            c.circle(mid - step, y, 17., faint(0.12));
-        }
-        if lit(MediaHit::Next) && md.can_next {
-            c.circle(mid + step, y, 17., faint(0.12));
-        }
-        c.circle(
-            mid,
-            y,
-            22.,
-            faint(if lit(MediaHit::Toggle) { 0.22 } else { 0.14 }),
-        );
-        // Previous: a bar and a triangle pointing left.
-        let x = mid - step;
-        c.rect(x - 7., y - 6., 2.6, 12., 1.2, prev);
-        c.poly_masked(
-            &[(x + 7., y - 6.5), (x + 7., y + 6.5), (x - 4., y)],
-            prev,
-            None,
-        );
-        // Next: the same, pointing right.
-        let x = mid + step;
-        c.rect(x + 4.4, y - 6., 2.6, 12., 1.2, next);
-        c.poly_masked(
-            &[(x - 7., y - 6.5), (x - 7., y + 6.5), (x + 4., y)],
-            next,
-            None,
-        );
-        // Play or pause, larger.
-        if md.playing {
-            c.rect(mid - 6., y - 7.5, 4.4, 15., 1.4, k.text);
-            c.rect(mid + 1.6, y - 7.5, 4.4, 15., 1.4, k.text);
-        } else {
-            c.poly_masked(
-                &[(mid - 4.5, y - 8.), (mid - 4.5, y + 8.), (mid + 8.5, y)],
-                k.text,
-                None,
-            );
-        }
-    });
-    put(out, g, (row(4), 0.), centre, mask, &mut |c| {
-        let y = oy + CHIPS_Y;
-        c.rect(ox + 18., y - 24., MEDIA.0 - 36., 1., 0., faint(0.07));
+        let (mid, y) = (ox + MEDIA.0 / 2., oy + ROW_Y);
+        let lit = |h: MediaHit| hover == Some(h);
+        // The players, on the left: the one shown lit.
         for (i, label, x, w) in chips(c, cards.players) {
-            let p = &cards.players[i];
-            let on = p.name == md.player;
-            let hot = cards.media_hover == Some(MediaHit::Player(i));
+            let on = cards.players[i].name == md.player;
+            let hot = lit(MediaHit::Player(i));
             let fill = faint(match (on, hot) {
                 (true, _) => 0.16,
                 (false, true) => 0.12,
                 _ => 0.07,
             });
-            c.rect(ox + x, y - 12., w, 24., 12., fill);
-            let square = if on { md.tone } else { p.tone };
-            c.rect(ox + x + 4., y - 8., 16., 16., 5., rgb(square));
-            let ink = if on {
-                k.text
-            } else {
-                mix(k.secondary, k.text, 0.4)
-            };
-            c.text(&label, (ox + x + 26.) as i32, y as i32, 12, ink);
+            c.rect(ox + x, y - 11., w, 22., 11., fill);
+            let ink = if on || hot { k.text } else { k.secondary };
+            c.center(&label, (ox + x + w / 2.) as i32, y as i32, 11, ink);
         }
-        // The volume: a little speaker and its slider.
-        let (vx, vw) = VOLUME;
-        let sx = ox + vx - 13.;
-        let ink = k.secondary;
-        c.rect(sx - 4., y - 2.5, 3., 5., 0.8, ink);
-        c.poly_masked(
-            &[
-                (sx - 1.5, y - 2.5),
-                (sx + 3., y - 6.),
-                (sx + 3., y + 6.),
-                (sx - 1.5, y + 2.5),
-            ],
-            ink,
-            None,
+        // The buttons, in the middle.
+        let prev = if md.can_prev { k.text } else { dim };
+        let next = if md.can_next { k.text } else { dim };
+        if lit(MediaHit::Previous) && md.can_prev {
+            c.circle(mid - STEP, y, SMALL, faint(0.16));
+        }
+        if lit(MediaHit::Next) && md.can_next {
+            c.circle(mid + STEP, y, SMALL, faint(0.16));
+        }
+        c.circle(
+            mid,
+            y,
+            BIG,
+            faint(if lit(MediaHit::Toggle) { 0.22 } else { 0.12 }),
         );
-        c.rect(ox + vx, y - 2., vw, 4., 2., faint(0.12));
-        if let Some(v) = md.volume.filter(|v| *v > 0.) {
-            let shown = mix(k.secondary, k.text, 0.5);
-            c.rect(ox + vx, y - 2., (vw * v as f32).max(4.), 4., 2., shown);
-            if matches!(cards.media_hover, Some(MediaHit::Volume(_))) {
-                c.circle(ox + vx + vw * v as f32, y, 5., Color::WHITE);
-            }
+        previous_glyph(c, mid - STEP, y, 1., prev);
+        next_glyph(c, mid + STEP, y, 1., next);
+        toggle_glyph(c, mid, y, 1.1, md.playing, k.text);
+        // The volume, on the right: the speaker (mute) and the slider.
+        let sx = ox + SPEAKER;
+        let (vx, vw) = (ox + VOLUME.0, VOLUME.1);
+        let Some(v) = ui.volume else {
+            // A player that keeps its volume to itself: greyed.
+            speaker(c, sx, y, 0.6, dim);
+            c.rect(vx, y - 2.5, vw, 5., 2.5, faint(0.06));
+            return;
+        };
+        if lit(MediaHit::Mute) {
+            c.circle(sx, y, 12., faint(0.16));
+        }
+        let ink = if lit(MediaHit::Mute) {
+            k.text
+        } else {
+            k.secondary
+        };
+        speaker(c, sx, y, v, ink);
+        let held = ui.grab == Some(Bar::Volume);
+        let under = match hover {
+            Some(MediaHit::Volume(f)) if !held => Some(f),
+            _ => None,
+        };
+        let warm = rgb(WARM);
+        line(c, vx, y, vw, v, under.is_some() || held, faint(0.12), warm);
+        let span = (ox + 4., ox + MEDIA.0 - 4.);
+        let percent = |f: f32| format!("{}%", (f * 100.).round() as u32);
+        if under.is_some() || held || ui.level {
+            knob(c, vx + vw * v, y, if held { 8.4 } else { 7. });
+        }
+        match under {
+            Some(f) if !ui.level => tip(c, vx + vw * f, y, span, &percent(f)),
+            _ if held || ui.level => tip(c, vx + vw * v, y, span, &percent(v)),
+            _ => {}
         }
     });
 }
@@ -331,16 +537,8 @@ pub(super) fn media_rows(
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_media_card_s_buttons_seek_bar_and_players_take_clicks() {
-        let capsule = Shape {
-            x: 0.,
-            w: 300.,
-            h: 28.,
-            r: 14.,
-        };
-        let mut fonts = Fonts::new();
-        let players = [
+    fn players() -> [Player; 2] {
+        [
             Player {
                 name: "a".into(),
                 app: "Spotify".into(),
@@ -353,32 +551,160 @@ mod tests {
                 playing: false,
                 tone: [1, 2, 3],
             },
-        ];
+        ]
+    }
+
+    #[test]
+    fn the_media_card_s_buttons_bars_and_players_take_clicks() {
+        let capsule = Shape {
+            x: 0.,
+            w: 300.,
+            h: 28.,
+            r: 14.,
+        };
+        let mut fonts = Fonts::new();
+        let players = players();
         let mut hit = |x, y| media_hit(&mut fonts, capsule, &players, x, y);
         let left = card_left(capsule, MEDIA.0);
         let mid = left + MEDIA.0 / 2.;
-        let (line, step) = BUTTONS;
-        assert_eq!(hit(mid, line), Some(MediaHit::Toggle));
-        assert_eq!(hit(mid - step, line + 5.), Some(MediaHit::Previous));
-        assert_eq!(hit(mid + step, line - 5.), Some(MediaHit::Next));
+        assert_eq!(hit(mid, ROW_Y), Some(MediaHit::Toggle));
+        assert_eq!(hit(mid - STEP, ROW_Y + 5.), Some(MediaHit::Previous));
+        assert_eq!(hit(mid + STEP, ROW_Y - 5.), Some(MediaHit::Next));
+        assert_eq!(hit(left + CLOSE.0, CLOSE.1), Some(MediaHit::Close));
+        // The seek bar, 26 pixels tall: its middle, its edges, its ends.
         let (a, b, y) = SEEK;
         assert_eq!(hit(left + (a + b) / 2., y), Some(MediaHit::Seek(0.5)));
+        assert_eq!(hit(left + a, y - 12.), Some(MediaHit::Seek(0.)));
+        assert_eq!(hit(left + b + 4., y + 12.), Some(MediaHit::Seek(1.)));
+        assert_eq!(hit(left + (a + b) / 2., y - 14.), None);
         assert_eq!(hit(left + a - 30., y), None, "the time isn't the bar");
-        assert_eq!(hit(mid, 70.), None, "the title takes no click");
+        assert_eq!(hit(mid, 92.), None, "the title takes no click");
+        // The volume, and its speaker.
         let (vx, vw) = VOLUME;
         assert_eq!(
-            hit(left + vx + vw / 2., CHIPS_Y),
+            hit(left + vx + vw / 2., ROW_Y + 12.),
             Some(MediaHit::Volume(0.5))
         );
+        assert_eq!(hit(left + vx + vw + 5., ROW_Y), Some(MediaHit::Volume(1.)));
+        assert_eq!(hit(left + SPEAKER, ROW_Y), Some(MediaHit::Mute));
+        // Nothing on the row overlaps: the next button, then the speaker.
+        assert_eq!(
+            hit(left + MEDIA.0 / 2. + STEP + SMALL + 1., ROW_Y),
+            Some(MediaHit::Next)
+        );
+        assert!(MEDIA.0 / 2. + STEP + SMALL + 2. <= SPEAKER - 11.);
+        assert!(SPEAKER + 11. <= vx - 4.);
+        assert!(vw >= 100., "a slider worth dragging ({vw})");
         let laid = chips(&mut Canvas::new(&mut Fonts::new(), 1, 1), &players);
         assert_eq!(laid.len(), 2);
-        assert!(laid[1].1.ends_with("paused"));
         let (_, _, x, w) = &laid[1];
         let mut fonts = Fonts::new();
         assert_eq!(
-            media_hit(&mut fonts, capsule, &players, left + x + w / 2., CHIPS_Y),
+            media_hit(&mut fonts, capsule, &players, left + x + w / 2., ROW_Y),
             Some(MediaHit::Player(1))
         );
-        assert!(x + w < vx, "the chips stop short of the volume");
+        assert!(x + w <= CHIPS_END, "chips stop short of the buttons");
+        // Many players: as many as fit, each still readable.
+        let many: Vec<Player> = (0..6)
+            .map(|i| Player {
+                name: format!("p{i}"),
+                app: "Some long player name".into(),
+                ..players[0].clone()
+            })
+            .collect();
+        let laid = chips(&mut Canvas::new(&mut Fonts::new(), 1, 1), &many);
+        assert!(!laid.is_empty() && laid.len() < 6);
+        let (_, _, x, w) = laid.last().unwrap();
+        assert!(x + w <= CHIPS_END + 0.5);
+    }
+
+    #[test]
+    fn a_held_bar_follows_the_pointer_anywhere() {
+        let capsule = Shape {
+            x: 40.,
+            w: 300.,
+            h: 28.,
+            r: 14.,
+        };
+        let left = card_left(capsule, MEDIA.0);
+        let (a, b, _) = SEEK;
+        assert_eq!(bar_at(capsule, Bar::Seek, left + (a + b) / 2.), 0.5);
+        assert_eq!(bar_at(capsule, Bar::Seek, -500.), 0., "off the card");
+        assert_eq!(bar_at(capsule, Bar::Seek, 5000.), 1.);
+        let (vx, vw) = VOLUME;
+        assert_eq!(bar_at(capsule, Bar::Volume, left + vx + vw / 4.), 0.25);
+        assert_eq!(bar_px(Bar::Seek), b - a);
+    }
+
+    #[test]
+    fn the_card_draws_held_hovered_and_greyed() {
+        // Drawn every way without a fault: held, hovered, a player without
+        // volume or seeking, nothing playing yet.
+        use super::super::tabs::Tabs;
+        let now = Instant::now();
+        let mut fonts = Fonts::new();
+        let k = Colors::new(sauron::config::ThemeMode::Dark);
+        let mut island = Island::new(now);
+        island.set_mode(Mode::Media, Shape::default(), now);
+        let players = players();
+        let mut md = Playing::example(now);
+        for (ui, hover) in [
+            (
+                MediaUi {
+                    grab: Some(Bar::Seek),
+                    position: Some(Duration::from_secs(10)),
+                    volume: Some(0.),
+                    ..MediaUi::default()
+                },
+                None,
+            ),
+            (
+                MediaUi {
+                    grab: Some(Bar::Volume),
+                    volume: Some(1.),
+                    level: true,
+                    ..MediaUi::default()
+                },
+                Some(MediaHit::Seek(0.3)),
+            ),
+            (MediaUi::default(), Some(MediaHit::Volume(0.3))),
+        ] {
+            let cards = Cards {
+                tab_hover: None,
+                players: &players,
+                media_hover: hover,
+                media: ui,
+                swap: None,
+                focus_hover: None,
+                ask: None,
+                ask_hover: None,
+            };
+            let tabs = Tabs {
+                media: Some(&md),
+                focus: false,
+                hover: None,
+                glide: (Mode::Media, 1.),
+                t: 0.,
+                motion: false,
+            };
+            let mut out = Pixmap::new(680, 440).unwrap();
+            let mut g = Canvas::new(&mut fonts, 1, 1);
+            media_rows(
+                &mut out,
+                &mut g,
+                &k,
+                &md,
+                &cards,
+                &tabs,
+                &island,
+                (100., 0.),
+                now,
+                None,
+            );
+            assert!(out.data().iter().any(|b| *b != 0));
+            md.length = None;
+            md.can_seek = false;
+            md.volume = None;
+        }
     }
 }

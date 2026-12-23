@@ -12,9 +12,10 @@ use super::{
     glyphs::{bars, crescent},
     island_palette,
     look::{
-        alert_span, day_span, status_w, Look, Mark, NowShow, BARS_W, GAP, GAUGE, MARK_W, NOW_ICON,
-        PAD, TIMER_X, ZONE_GAP,
+        alert_span, day_span, status_w, Look, Mark, NowShow, BARS_W, GAP, GAUGE, LEVEL_LINE,
+        MARK_W, NOW_ICON, PAD, TIMER_X, ZONE_GAP,
     },
+    media_card::speaker,
     rgb, CAMERA_TONE, SCREEN_TONE, SHARE_TONE,
 };
 use crate::{
@@ -76,7 +77,7 @@ impl Zone {
     pub fn of(mode: Mode) -> Option<Self> {
         match mode {
             Mode::Card => Some(Zone::Day),
-            Mode::Focus | Mode::Media => Some(Zone::Now),
+            Mode::Focus | Mode::Media | Mode::Strip => Some(Zone::Now),
             _ => None,
         }
     }
@@ -264,7 +265,29 @@ pub(super) fn compact_content(
             g.text(text, (x + NOW_ICON + 5.) as i32, cy as i32, 13, tone);
             x += NOW_ICON + 5. + g.width(text, 13) + 8.;
         }
-        if let Some(n) = now.filter(|n| n.out > 0. && l.marks.media) {
+        if let Some(level) = l.marks.level.filter(|_| l.marks.media) {
+            // The volume, a moment after the wheel turned it here.
+            let (tone, track) = if k.dark {
+                (Color::from_rgb8(241, 211, 198), faint(0.16))
+            } else {
+                (
+                    k.accent,
+                    Color {
+                        a: 0.12,
+                        ..Color::BLACK
+                    },
+                )
+            };
+            let v = f32::from(level.min(100)) / 100.;
+            speaker(g, x + 7., cy, v, tone);
+            let lx = x + 18.;
+            g.rect(lx, cy - 2., LEVEL_LINE, 4., 2., track);
+            if v > 0. {
+                g.rect(lx, cy - 2., (LEVEL_LINE * v).max(4.), 4., 2., tone);
+            }
+            let pc = format!("{level}%");
+            g.text(&pc, (lx + LEVEL_LINE + 6.) as i32, cy as i32, 11, tone);
+        } else if let Some(n) = now.filter(|n| n.out > 0. && l.marks.media) {
             let mut b = Canvas::new(&mut *g.fonts, g.img.width() as i32, g.img.height() as i32);
             let cx = x + BARS_W / 2.;
             bars(&mut b, cx, cy, 22., n.md, n.t, n.motion);

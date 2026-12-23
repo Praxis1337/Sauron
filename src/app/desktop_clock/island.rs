@@ -13,8 +13,12 @@ pub const ALERT_H: f32 = 38.;
 pub const CAL: (f32, f32) = (LIST_W + CAL_COL, 384.);
 /// The calendar's column, on the card's right.
 pub const CAL_COL: f32 = 284.;
-/// The card for what's playing, grown out of the capsule's Now zone.
-pub const MEDIA: (f32, f32) = (400., 254.);
+/// The card for what's playing, grown out of the capsule's Now zone (with
+/// room for the Now card's tabs at its top: without them it's 224 tall).
+pub const MEDIA: (f32, f32) = (420., 262.);
+/// The strip the Now zone grows into when the pointer rests on it while
+/// music plays: the cover, the title and the buttons.
+pub const STRIP: (f32, f32) = (420., 44.);
 /// The Focus timer's card: its ring, the task, and its buttons.
 pub const FOCUS: (f32, f32) = (400., 184.);
 /// A notification's banner, one line to peek: its height, and the widest
@@ -51,7 +55,7 @@ const _: () = assert!(BUBBLE_MOVES > BUBBLE_IN.0 + BUBBLE_IN.1 && BUBBLE_MOVES >
 const DOT_POP: f32 = 0.5;
 const RIPPLE: (f32, f32) = (0.2, 0.9);
 /// How long the grown shape takes to move to where it's going.
-const MORPH_FOR: f32 = 0.8;
+pub const MORPH_FOR: f32 = 0.8;
 /// Long enough ago that anything started then is done moving.
 const SETTLED: Duration = Duration::from_secs(5);
 
@@ -75,6 +79,9 @@ pub enum Mode {
     Card,
     /// Grown into what's playing, with its buttons.
     Media,
+    /// The pointer resting on the Now zone while music plays: a strip with
+    /// the cover, the title and the buttons. Not a card: it opens one.
+    Strip,
     /// Grown into the Focus timer, with its buttons.
     Focus,
     /// A notification's banner, one line, for a few seconds.
@@ -136,7 +143,6 @@ pub struct Grow {
 impl Grow {
     /// Down from the window's top, the pill's top there (as the window is
     /// wherever there's room).
-    #[cfg(test)]
     pub const DOWN: Grow = Grow {
         up: false,
         edge: 0.,

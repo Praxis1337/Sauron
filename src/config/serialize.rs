@@ -54,6 +54,8 @@ impl Config {
         let _ = writeln!(out, "welcome_seen={}", self.welcome_seen);
         let _ = writeln!(out, "beta_intro_seen={}", self.beta_intro_revision > 0);
         let _ = writeln!(out, "beta_intro_revision={}", self.beta_intro_revision);
+        let _ = writeln!(out, "new_marks_revision={}", self.new_marks_revision);
+        let _ = writeln!(out, "new_marks_seen={}", self.new_marks_seen);
         let _ = writeln!(out, "notice_accepted={}", self.notice_accepted);
         let _ = writeln!(out, "start_at_login={}", self.start_at_login);
         let _ = writeln!(out, "favorite_added={}", self.favorite_added);

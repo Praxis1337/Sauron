@@ -6,6 +6,7 @@ use super::{
     apps::{app_window, open_notice, press_button, started, Opening},
     desktop::{glass, ClockLook, Desktop},
     list::{laid_list, list_of, note_at, ListMoves, Press, SWIPE_AWAY, SWIPE_START, WHEEL},
+    media_ctl::{folding_click, now_is_music, pill_card, MediaCtl, Pressed},
     pace::{shows_through, GlassPace, GlassRead, RING},
     paint,
     pointer::{over_any, Drag, Hold, Rect},
@@ -16,7 +17,7 @@ use crate::app::desktop_clock::{
     behind::{reach, Behind, Wallpaper},
     dconf::Changed,
     island::{spot, Island, Mode, Shape, GROWN_H, GROWN_W, REMINDER},
-    media::{self, Media, Playing},
+    media::{Media, Playing},
     model::{reminder, Ask, Change, Clock, FocusCmd, Frame, FLOAT_H, PILL_W, TEST_ALERT},
     notify::{self, GnomeBanners, Notice, Notices, Tray},
 };
@@ -69,6 +70,9 @@ pub(super) fn serve(
     // The capsule's zones, where they take clicks, and the one under the
     // pointer.
     let mut zones: Option<paint::Zones> = None;
+    // The pill's zones as last drawn, kept while the island is grown: a
+    // click as the strip folds back over the pill goes by them.
+    let mut pill_zones: Option<paint::Zones> = None;
     let mut zone_hover: Option<paint::Zone> = None;
     // What the pointer is over on the cards: a tab, the list, the media
     // page, the Focus card's buttons.
@@ -76,6 +80,12 @@ pub(super) fn serve(
     let mut note_hover: Option<paint::NoteHit> = None;
     let mut media_hover: Option<paint::MediaHit> = None;
     let mut focus_hover: Option<paint::FocusHit> = None;
+    // The pointer on the music: the strip, the bars held, the volume set;
+    // the strip's button under the pointer, and how far its line was
+    // drawn.
+    let mut ctl = MediaCtl::default();
+    let mut strip_hover: Option<paint::StripHit> = None;
+    let mut strip_drawn: Option<i32> = None;
     // What the island asks: the last one shown (it fades out after it's
     // answered), the one just answered (so a second click can't answer it
     // again while the app catches up), and its button under the pointer.
@@ -304,6 +314,18 @@ pub(super) fn serve(
                                 moved: false,
                             })
                         }
+                        // The wheel on the music's bars: the volume, its
+                        // level shown there a moment; nothing opens.
+                        let on_now = zones.and_then(|z| z.at(i32::from(e.event_x)))
+                            == Some(paint::Zone::Now);
+                        let music = now_is_music(&clock.frame, last_playing.is_some());
+                        if matches!(e.detail, 4 | 5) && on_now && music {
+                            let up = e.detail == 4;
+                            let md = last_playing.as_deref();
+                            if let Some(c) = md.and_then(|md| ctl.wheel(up, md, true, now)) {
+                                media.send(c)
+                            }
+                        }
                     } else if grown.owns(e.event) {
                         // The grown island is the island. On a card a click
                         // works its tabs and buttons; on a banner, or a
@@ -333,8 +355,17 @@ pub(super) fn serve(
                             })
                             .flatten();
                         let motion = clock.frame.prefs.motion;
+                        let md = last_playing.clone();
                         if let Some(t) = tab {
                             open_card = Some(t);
+                        } else if matches!(e.detail, 4 | 5)
+                            && matches!(island.mode, Mode::Media | Mode::Strip)
+                        {
+                            // The wheel anywhere on the music: the volume.
+                            let up = e.detail == 4;
+                            if let Some(c) = md.and_then(|md| ctl.wheel(up, &md, false, now)) {
+                                media.send(c)
+                            }
                         } else if island.mode == Mode::Card
                             && matches!(e.detail, 4 | 5)
                             && paint::on_list(capsule_shape, clock.frame.prefs.notifications, ex)
@@ -477,33 +508,34 @@ pub(super) fn serve(
                                 }
                                 None => {}
                             }
-                        } else if e.detail == 1 && island.mode == Mode::Media {
-                            let hit = paint::media_hit(fonts, capsule_shape, &players, ex, py);
-                            use media::Command;
-                            use paint::MediaHit;
-                            let command = match (hit, &last_playing) {
-                                (Some(MediaHit::Toggle), _) => Some(Command::Toggle),
-                                (Some(MediaHit::Previous), Some(p)) if p.can_prev => {
-                                    swap_dir = -1.;
-                                    Some(Command::Previous)
+                        } else if e.detail == 1 && matches!(island.mode, Mode::Media | Mode::Strip)
+                        {
+                            // A button, a player, the bars (held until
+                            // let go), the speaker; on the strip, the
+                            // title opens the card.
+                            let pressed = match md {
+                                Some(md) if island.mode == Mode::Media => {
+                                    let hit =
+                                        paint::media_hit(fonts, capsule_shape, &players, ex, py);
+                                    ctl.card_press(hit, &md, &players, now)
                                 }
-                                (Some(MediaHit::Next), Some(p)) if p.can_next => {
-                                    swap_dir = 1.;
-                                    Some(Command::Next)
+                                Some(md) => {
+                                    let hit = paint::strip_hit(capsule_shape, ex, ey);
+                                    ctl.strip_press(hit, &md)
                                 }
-                                (Some(MediaHit::Seek(f)), Some(p)) if p.can_seek => {
-                                    p.length.map(|l| Command::Seek(l.mul_f32(f)))
-                                }
-                                (Some(MediaHit::Player(i)), _) => {
-                                    players.get(i).map(|p| Command::Pick(p.name.clone()))
-                                }
-                                (Some(MediaHit::Volume(v)), Some(p)) if p.volume.is_some() => {
-                                    Some(Command::Volume(f64::from(v)))
-                                }
-                                _ => None,
+                                None => Pressed::default(),
                             };
-                            if let Some(c) = command {
+                            if let Some(c) = pressed.send {
                                 media.send(c)
+                            }
+                            if let Some(dir) = pressed.swap {
+                                swap_dir = dir;
+                            }
+                            if pressed.open {
+                                open_card = Some(Mode::Media);
+                            }
+                            if pressed.close {
+                                open_card = None;
                             }
                         } else if e.detail == 1 && island.mode == Mode::Focus {
                             // The Focus card's buttons go to the app's timer.
@@ -540,6 +572,22 @@ pub(super) fn serve(
                                     send(Output::Answer(a.id, i));
                                 }
                             }
+                        } else if e.detail == 1
+                            && island.mode == Mode::Compact
+                            && island.was == Mode::Strip
+                            && last_playing.is_some()
+                        {
+                            // The strip folding away over the pill: a click
+                            // on one of the pill's zones is the pill's (its
+                            // clock opens Today); elsewhere it's on the music.
+                            let px = i32::from(e.root_x) - d.x - pill.at.0;
+                            let py = i32::from(e.root_y) - d.y - pill.at.1;
+                            let zone = pill_zones
+                                .filter(|_| (0..pill.h).contains(&py))
+                                .and_then(|z| z.at(px));
+                            let focus_shown =
+                                clock.frame.focus.is_some() && clock.frame.live.is_none();
+                            open_card = Some(folding_click(zone, focus_shown, true));
                         } else if e.detail == 1 {
                             open_card = Some(Mode::Card);
                         }
@@ -566,6 +614,19 @@ pub(super) fn serve(
                         zone_hover = hover;
                         dirty = true;
                     }
+                    // Resting on the music's bars brings out the strip.
+                    if on_pill {
+                        let music = now_is_music(&clock.frame, last_playing.is_some());
+                        ctl.on_now(music && hover == Some(paint::Zone::Now), now);
+                    }
+                    // A bar held follows the pointer, on the card or off it.
+                    if let Some(bar) = ctl.grabbing().filter(|_| grown.owns(e.event)) {
+                        let p = (i32::from(e.root_x) - d.x, i32::from(e.root_y) - d.y);
+                        let (ex, _) = on_grown(&grown, grown_top, p);
+                        if let Some(c) = ctl.drag(paint::bar_at(capsule_shape, bar, ex), now) {
+                            media.send(c)
+                        }
+                    }
                     // A notification follows the pointer to the right.
                     let on_grown = grown.owns(e.event);
                     if let Some(p) = moves.press.as_mut().filter(|_| on_grown) {
@@ -577,6 +638,22 @@ pub(super) fn serve(
                 }
                 Event::LeaveNotify(e) if pill.owns(e.event) && zone_hover.is_some() => {
                     zone_hover = None;
+                    ctl.on_now(false, now);
+                    dirty = true;
+                }
+                Event::ButtonRelease(e) if e.detail == 1 && ctl.grabbing().is_some() => {
+                    // A bar let go: the seek goes to the player, once; the
+                    // volume's last value. The card stays until the
+                    // pointer moves off it.
+                    if let Some(bar) = ctl.grabbing() {
+                        let p = (i32::from(e.root_x) - d.x, i32::from(e.root_y) - d.y);
+                        let (ex, _) = on_grown(&grown, grown_top, p);
+                        let at = paint::bar_at(capsule_shape, bar, ex);
+                        if let Some(c) = ctl.release(Some(at), now) {
+                            media.send(c)
+                        }
+                    }
+                    card_hold.keep();
                     dirty = true;
                 }
                 Event::ButtonRelease(e) if e.detail == 1 && moves.press.is_some() => {
@@ -619,18 +696,13 @@ pub(super) fn serve(
                             // notifications. The card grows over the
                             // capsule. A click away folds it back.
                             let x = i32::from(e.event_x);
-                            let want = match zones.and_then(|z| z.at(x)) {
-                                Some(paint::Zone::Status) => Mode::Card,
-                                // The Focus timer when it's what Now shows.
-                                Some(paint::Zone::Now)
-                                    if clock.frame.focus.is_some()
-                                        && clock.frame.live.is_none() =>
-                                {
-                                    Mode::Focus
-                                }
-                                Some(paint::Zone::Now) if last_playing.is_some() => Mode::Media,
-                                _ => Mode::Card,
-                            };
+                            let focus_shown =
+                                clock.frame.focus.is_some() && clock.frame.live.is_none();
+                            let want = pill_card(
+                                zones.and_then(|z| z.at(x)),
+                                focus_shown,
+                                last_playing.is_some(),
+                            );
                             open_card = match open_card {
                                 Some(current)
                                     if paint::Zone::of(current) == paint::Zone::of(want) =>
@@ -807,11 +879,18 @@ pub(super) fn serve(
                     dirty = true;
                 }
             }
+            // A bar held whose button was let go unseen: let go of it.
+            if ctl.grabbing().is_some() && mask & u16::from(KeyButMask::BUTTON1) == 0 {
+                if let Some(c) = ctl.release(None, now) {
+                    media.send(c)
+                }
+                card_hold.keep();
+            }
             let down = mask & u16::from(buttons) != 0 && !over;
             // The pointer leaving it, or a click anywhere else, folds it back;
-            // not while it swipes a notification away.
+            // not while it swipes a notification away, or holds a bar.
             let held = card_hold.holds((px, py), over, now);
-            let swiping = moves.press.is_some();
+            let swiping = moves.press.is_some() || ctl.grabbing().is_some();
             if !swiping && (!held || down && !down_outside_card) {
                 open_card = None;
                 dirty = true;
@@ -821,11 +900,48 @@ pub(super) fn serve(
             down_outside_card = false;
             card_hold.reset();
         }
+        // While the strip is out, follow the pointer: off it a moment, it
+        // folds back; its buttons light up.
+        if island.mode == Mode::Strip && grown.visible {
+            let (p, _) = d.pointer()?;
+            ctl.over_strip(over_any(p, &[grown_rect, grown_goal, capsule_rect], 2), now);
+            let (ex, ey) = on_grown(&grown, grown_top, p);
+            let hover = paint::strip_hit(capsule_shape, ex, ey);
+            if hover != strip_hover {
+                strip_hover = hover;
+                dirty = true;
+            }
+        } else {
+            strip_hover = None;
+        }
         // What's playing: its bars come out with it and tuck away after.
         let (version, playing) = media.latest();
         if version != media_version {
             media_version = version;
             dirty = true;
+        }
+        // The card closed under a bar held: let go of it, unsaid.
+        if open_card != Some(Mode::Media) {
+            ctl.cancel();
+        }
+        // The music's controls as time goes by: a volume waiting its turn
+        // is sent, the strip grows or folds, what was set gives way to the
+        // player's own; a drag is drawn once a frame at most.
+        let (send_now, ctl_changed) = ctl.tick(playing.as_deref(), now);
+        if let Some(c) = send_now {
+            media.send(c)
+        }
+        dirty |= ctl_changed || ctl.frame_due(now);
+        // The strip's line moves on with the track.
+        if island.mode == Mode::Strip && grown.visible {
+            let ui = ctl.ui(playing.as_deref(), now);
+            let line = playing
+                .as_deref()
+                .and_then(|md| paint::strip_progress(md, &ui, now));
+            if line != strip_drawn {
+                strip_drawn = line;
+                dirty = true;
+            }
         }
         island.set_bubble(playing.is_some(), now);
         let now_players = media.players();
@@ -1013,6 +1129,7 @@ pub(super) fn serve(
             moon: tray.dnd,
             count: tray.list.len(),
             media: playing.is_some(),
+            level: ctl.pill_level(playing.as_deref(), now),
             bell: prefs.notifications,
             camera: clock.frame.privacy.camera.is_some(),
             screen: clock.frame.privacy.screen.is_some(),
@@ -1209,9 +1326,18 @@ pub(super) fn serve(
                     } else {
                         Mode::Notice
                     }
+                } else if ctl.strip() && playing.is_some() {
+                    // The pointer resting on the music: the strip, below
+                    // everything else.
+                    Mode::Strip
                 } else {
                     Mode::Compact
                 };
+                // Something else took the island: the strip is done (but
+                // the pointer may still be resting on the bars for it).
+                if ctl.strip() && target != Mode::Strip {
+                    ctl.close_strip();
+                }
                 if target != island.mode {
                     if target == Mode::Card {
                         // The hours on it are brought up to date, if old.
@@ -1286,6 +1412,7 @@ pub(super) fn serve(
                 let shapes = vec![(left, 0, iw, ph, ph / 2)];
                 // Each zone takes its own clicks.
                 zones = at_zones.filter(|_| !grown_now);
+                pill_zones = zones.or(pill_zones);
                 if resized || input_at.as_ref() != Some(&shapes) {
                     pill.set_input(&d, &shapes)?;
                     input_at = Some(shapes);
@@ -1330,6 +1457,10 @@ pub(super) fn serve(
                                 tab_hover,
                                 players: &players,
                                 media_hover,
+                                media: paint::MediaUi {
+                                    strip_hover,
+                                    ..ctl.ui(shown_media.as_deref(), now)
+                                },
                                 focus_hover,
                                 ask: ask.as_ref().or(last_ask.as_ref()),
                                 ask_hover,
@@ -1458,6 +1589,11 @@ pub(super) fn serve(
             if motion && clock.frame.sample.is_some() && clock.warning.is_none() {
                 soonest = soonest.min(next_wave);
             }
+            // The strip grows, folds, a volume waits its turn, a drag's
+            // next frame.
+            if let Some(at) = ctl.next() {
+                soonest = soonest.min(at);
+            }
             if grown.visible && island.mode.is_card() {
                 // Changed glass comes at most every 200 ms; otherwise it's
                 // read once a second. The media card's bars dance.
@@ -1472,7 +1608,11 @@ pub(super) fn serve(
                 + 1;
             // Look at the pointer often enough to see a quick click, and
             // at a closed app being started.
-            if open_card.is_some() || island.mode.is_banner() || starting.is_some() {
+            if open_card.is_some()
+                || island.mode.is_banner()
+                || island.mode == Mode::Strip
+                || starting.is_some()
+            {
                 wait.min(25)
             } else {
                 wait

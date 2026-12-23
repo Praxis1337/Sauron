@@ -286,6 +286,7 @@ fn draw_settled(w: &mut World, s: &Shot) -> (Pixmap, Shape, (f32, f32, f32, f32)
         tab_hover: s.tab_hover,
         players: &[],
         media_hover: None,
+        media: Default::default(),
         swap: None,
         focus_hover: None,
         ask: s.ask.then_some(&w.ask),
@@ -909,6 +910,13 @@ fn off_the_window_s_middle_shapes_grow_under_the_capsule_and_stay_in() {
         );
         let left = ew / 2. + shape.x - shape.w / 2.;
         assert!(left + shape.w <= ew - 1., "{mode:?} in the window");
-        assert_eq!(left, super::card_left(w.capsule, width), "{mode:?}");
+        // Its content (the Now card's pages share the wider's width, each
+        // in its middle).
+        let content = super::card_left(w.capsule, width);
+        assert!(
+            content >= left && content + width <= left + shape.w + 0.01,
+            "{mode:?}: {content} in {left}+{}",
+            shape.w
+        );
     }
 }

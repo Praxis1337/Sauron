@@ -32,7 +32,12 @@ impl App {
     /// How far the blurred page behind popups and the palette has faded in.
     /// It waits a moment first, so the window's picture is taken without
     /// what floats over it.
-    pub(super) fn backdrop_fade(&self, from: std::time::Instant) -> f32 {
+    pub(in crate::app) fn backdrop_fade(&self, from: std::time::Instant) -> f32 {
+        // A window just shown again draws its page first, for the picture
+        // still to be taken (one already taken shows at once).
+        if self.page_still_due() && self.backdrop.since.is_none() {
+            return 0.;
+        }
         let first = self.backdrop.since.unwrap_or(from);
         // Reduce motion keeps the wait, so the picture still leaves the
         // popup out, then shows the page at once.

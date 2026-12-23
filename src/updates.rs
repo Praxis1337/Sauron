@@ -549,7 +549,12 @@ fn install_destination(target: &Path) -> PathBuf {
     target.to_path_buf()
 }
 
-fn replace_and_start(target: &Path, staged: &Path, running: &fs::Metadata) -> Result<()> {
+fn replace_and_start(
+    target: &Path,
+    staged: &Path,
+    running: &fs::Metadata,
+    sync_launchers: impl FnOnce(&Path),
+) -> Result<()> {
     use std::os::unix::io::AsRawFd;
     let parent = target.parent().ok_or("Missing installation directory")?;
     let lock = File::open(parent).map_err(|e| e.to_string())?;
@@ -610,13 +615,7 @@ fn replace_and_start(target: &Path, staged: &Path, running: &fs::Metadata) -> Re
     if migrating {
         // Point protected browser launchers at the renamed `sauron` binary
         // before removing the legacy binary so GNOME never hides them.
-        if let Ok(paths) = crate::config::AppPaths::from_env() {
-            if let Ok(registered) = crate::vault::registered_folders(&paths) {
-                crate::browsers::sync_launchers(&paths.home_dir, &destination, |b| {
-                    !crate::vault::browser_folders_in(&registered, &paths.home_dir, b).is_empty()
-                });
-            }
-        }
+        sync_launchers(&destination);
         let _ = fs::remove_file(target);
     }
     Ok(())
@@ -686,7 +685,15 @@ pub fn install_and_restart_with(
     let staged = temp.0.join("next");
     unpack(&archive, &staged)?;
     stage.store(RESTARTING, Relaxed);
-    replace_and_start(&target, &staged, &running)
+    replace_and_start(&target, &staged, &running, |destination| {
+        if let Ok(paths) = crate::config::AppPaths::from_env() {
+            if let Ok(registered) = crate::vault::registered_folders(&paths) {
+                crate::browsers::sync_launchers(&paths.home_dir, destination, |b| {
+                    !crate::vault::browser_folders_in(&registered, &paths.home_dir, b).is_empty()
+                });
+            }
+        }
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -709,10 +716,16 @@ mod tests {
         let original = fs::metadata(&target).unwrap();
         let next = temp.0.join("next");
         fs::copy("/bin/false", &next).unwrap();
-        assert!(replace_and_start(&target, &next, &original).is_err());
+        assert!(replace_and_start(&target, &next, &original, |_| panic!(
+            "unexpected migration"
+        ))
+        .is_err());
         assert_eq!(fs::metadata(&target).unwrap().ino(), original.ino());
         fs::write(&next, b"#!/bin/sh\ncase $1 in --version) echo sauron test;; --settings) touch \"$0.started\";; esac\n").unwrap();
-        replace_and_start(&target, &next, &original).unwrap();
+        replace_and_start(&target, &next, &original, |_| {
+            panic!("unexpected migration")
+        })
+        .unwrap();
         let marker = target.with_extension("started");
         for _ in 0..100 {
             if marker.exists() {
@@ -739,7 +752,15 @@ mod tests {
         );
         fs::write(&next, script).unwrap();
         fs::set_permissions(&next, fs::Permissions::from_mode(0o700)).unwrap();
-        replace_and_start(&target, &next, &original).unwrap();
+        // Never sync the real desktop to a disposable test executable.
+        let mut synced = false;
+        replace_and_start(&target, &next, &original, |destination| {
+            assert_eq!(destination, renamed);
+            assert!(destination.is_file() && target.exists());
+            synced = true;
+        })
+        .unwrap();
+        assert!(synced);
         let marker = renamed.with_extension("started");
         for _ in 0..100 {
             if marker.exists() {

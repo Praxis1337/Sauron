@@ -54,8 +54,8 @@ use std::{
 use subscriptions::running_browsers;
 pub(crate) use types::{AreaStats, FeedItem};
 use types::{
-    Backdrop, Banner, El, FaceCheck, Guide, LogTimeStep, Modal, PhoneRun, PhoneStep, Setup,
-    VaultState,
+    Backdrop, Banner, El, FaceCheck, FramesDue, Guide, LogTimeStep, Modal, PhoneRun, PhoneStep,
+    Setup, VaultState,
 };
 pub use types::{BrowserInfo, Msg, PhoneFill, Switch, TimelineView, UnlockHow, VaultPick};
 pub(crate) use view::Detector;
@@ -149,6 +149,20 @@ pub struct App {
     modal: Option<Modal>,
     opened: Instant,
     backdrop: Backdrop,
+    /// The window was just shown again: pictures of the page (behind a
+    /// popup or the palette) wait for frames of it.
+    page_due: Option<FramesDue>,
+    /// How many `update` calls are under way: above one, a handler sent a
+    /// message of its own.
+    update_depth: u8,
+    /// Sections whose "New" marks were saved as seen during this visit to
+    /// Settings (a bit each): they stay on screen until Settings is left
+    /// or its window hidden.
+    marks_seen_now: u32,
+    /// Settings › Island's preview: the row it shows and since when, and
+    /// the wallpaper under its island.
+    island_preview: (types::IslandRow, Instant),
+    island_desk: types::IslandDesk,
     pass: Zeroizing<String>,
     again: Zeroizing<String>,
     installing_helper: bool,
@@ -486,6 +500,11 @@ impl App {
             alert_sent: VecDeque::new(),
             opened: Instant::now(),
             backdrop: Backdrop::default(),
+            page_due: None,
+            update_depth: 0,
+            marks_seen_now: 0,
+            island_preview: (types::IslandRow::Show, Instant::now()),
+            island_desk: types::IslandDesk::default(),
             pass: Zeroizing::default(),
             again: Zeroizing::default(),
             busy: false,

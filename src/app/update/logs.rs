@@ -138,7 +138,7 @@ impl App {
                         off_runtime("show bug report", move || {
                             let _ = sauron::tools::command("xdg-open").arg(path).status();
                         }),
-                        |_| Msg::Frame,
+                        |_| Msg::Nothing,
                     );
                 }
                 Err(e) => self.notice = e,
