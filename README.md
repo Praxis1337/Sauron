@@ -84,7 +84,7 @@
 | **Eyes Comfort** | Non-gamma X11 click-through screen dimming, color tints (Warm, Candle, Cool blue, Soft sage, Rose), and lock-aware 20-20-20 break reminders, with a 30-second warning in the island. | [Eyes Comfort guide](docs/eyes-comfort.md) |
 | **Signed Updates** | Ed25519-signed self-updates with SHA-256 verification, a private (`0600`), rotated audit log, and sanitized bug report generation. | [Updates & Releases](docs/updates-and-releases.md) |
 
-**One look, calm by default.** Popups, the Ctrl+P palette and the island share the same frosted glass. Every popup closes with **Done** or **Esc**. **Settings → General → Reduce motion** stops sliding and fading across the app and the island, and follows GNOME's animation setting until you change it.
+**One look, calm by default.** Popups, the Ctrl+P palette and the island share the same frosted glass. What a version adds carries a **New** mark in Settings until you've seen that section once. Every popup closes with **Done** or **Esc**. **Settings → General → Reduce motion** stops sliding and fading across the app and the island, and follows GNOME's animation setting until you change it.
 
 ### Security & Privacy Notes
 

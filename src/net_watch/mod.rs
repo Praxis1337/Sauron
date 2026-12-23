@@ -1,8 +1,10 @@
 mod github;
 #[cfg(test)]
 mod tests;
+mod vnc_ports;
 
 pub use github::is_github_git_ip;
+pub use vnc_ports::POSSIBLE as POSSIBLE_VNC;
 
 use crate::config::Config;
 use std::{
@@ -161,6 +163,12 @@ fn service(c: &Config, port: u16) -> Option<&'static str> {
     })
 }
 
+/// Ports [`service`] and [`inbound`] name whatever is being watched: never
+/// guessed to be a VNC server's.
+fn other_service(port: u16) -> bool {
+    matches!(port, 22 | 4242 | 1337 | 7070 | 6568 | 21115..=21119 | 4000)
+}
+
 /// Lines of the x11vnc log worth an alert: viewers connecting or leaving,
 /// and wrong passwords.
 pub fn vnc_event(line: &str) -> bool {
@@ -194,6 +202,26 @@ fn outbound(c: &Config, remote: u16) -> Option<&'static str> {
         5500 if c.watch_vnc => "Reverse VNC",
         5938 if c.watch_tools => "TeamViewer",
         _ => return None,
+    })
+}
+
+/// A listening row of /proc/net/tcp{,6}, with its owner and inode when the
+/// table has those columns.
+fn listener(line: &str) -> Option<vnc_ports::Listener> {
+    let mut f = line.split_whitespace().skip(1);
+    let (ip, port) = f.next().and_then(endpoint)?;
+    f.next()?;
+    if f.next()? != "0A" {
+        return None;
+    }
+    // st tx:rx tr:when retrnsmt uid timeout inode
+    let uid = f.nth(3).and_then(|uid| uid.parse().ok());
+    let inode = f.nth(1).and_then(|inode| inode.parse().ok());
+    Some(vnc_ports::Listener {
+        ip,
+        port,
+        uid,
+        inode,
     })
 }
 
@@ -299,6 +327,8 @@ pub struct Watch {
     pub ignored_closed: Vec<(Peer, String)>,
     /// New x11vnc log lines about viewers and passwords since the last poll.
     pub vnc_events: Vec<String>,
+    /// Finds the port of a VNC server that isn't on the usual ones.
+    vnc: vnc_ports::Finder,
 }
 
 impl Watch {
@@ -308,6 +338,7 @@ impl Watch {
             Path::new("/proc/net/tcp"),
             Path::new("/proc/net/tcp6"),
             &c.vnc_log,
+            Some(Path::new("/proc")),
             Instant::now(),
         )
     }
@@ -320,7 +351,7 @@ impl Watch {
         log: &Path,
         now: Instant,
     ) -> Vec<Peer> {
-        self.poll_inner(c, tcp, tcp6, log, now)
+        self.poll_inner(c, tcp, tcp6, log, None, now)
     }
 
     fn poll_inner(
@@ -329,14 +360,81 @@ impl Watch {
         tcp: &Path,
         tcp6: &Path,
         log: &Path,
+        // The process list VNC servers are looked up in; `None` skips that.
+        proc: Option<&Path>,
         now: Instant,
     ) -> Vec<Peer> {
+        // Never block on a pipe or device given as the log: a plain file only,
+        // not reached through a link, written by us or by root. Anyone else's
+        // file could feed made-up viewer lines.
+        let own_uid = unsafe { libc::getuid() };
+        let mut opened = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(log)
+            .and_then(|file| {
+                let meta = file.metadata()?;
+                if meta.is_file() && (meta.uid() == own_uid || meta.uid() == 0) {
+                    Ok(file)
+                } else {
+                    Err(std::io::Error::other("not a regular file we own"))
+                }
+            });
+
+        let texts = [tcp, tcp6].map(|path| fs::read_to_string(path).ok());
+        // A VNC server moved off its usual ports is still found: by its
+        // command line, its log, its sockets, or failing all three its account.
+        let vnc = if c.watch_vnc {
+            if let Some(proc) = proc {
+                self.vnc.refresh(proc, now);
+            }
+            match &mut opened {
+                Ok(file) => {
+                    // Another file under the same name, or the same one cut
+                    // short: what the old one said went with it.
+                    let replaced = file.metadata().is_ok_and(|meta| {
+                        self.log.is_some_and(|(dev, ino, pos)| {
+                            dev != meta.dev() || ino != meta.ino() || pos > meta.len()
+                        })
+                    });
+                    if replaced {
+                        self.vnc.forget_log();
+                    }
+                    if !self.vnc.history_read {
+                        self.vnc.log_history(file);
+                    }
+                }
+                // The log is gone, and its word with it.
+                Err(_) => self.vnc.forget_log(),
+            }
+            let listeners: Vec<vnc_ports::Listener> = texts
+                .iter()
+                .flatten()
+                .flat_map(|data| data.lines().skip(1).filter_map(listener))
+                .collect();
+            self.vnc.ports(&listeners, now)
+        } else {
+            // Watched again later, everything is learned afresh.
+            self.vnc = Default::default();
+            vnc_ports::Ports::default()
+        };
+        // A connection keeps the name it was first reported under while it
+        // lasts: what is known about the server's port changes, and a new
+        // name would read as one connection closing and another opening.
+        let held: BTreeMap<(IpAddr, u16, IpAddr, u16), &'static str> = self
+            .seen
+            .iter()
+            .chain(self.ignored_seen.keys())
+            .filter(|p| c.watch_vnc && !p.outbound && matches!(p.protocol, "VNC" | POSSIBLE_VNC))
+            .map(|p| ((p.ip, p.remote, p.local_ip, p.local), p.protocol))
+            .collect();
+
         let mut current_sockets = BTreeSet::new();
         let mut current_ignored = BTreeMap::new();
-        for (index, path) in [tcp, tcp6].into_iter().enumerate() {
+        for (index, data) in texts.iter().enumerate() {
             let table = &mut self.tables[index];
             let ignored_table = &mut self.ignored_tables[index];
-            if let Ok(data) = fs::read_to_string(path) {
+            if let Some(data) = data {
                 self.unavailable[index] = false;
                 table.clear();
                 ignored_table.clear();
@@ -356,7 +454,20 @@ impl Watch {
                     }
                     let (protocol, outbound) = match (inbound(c, local), outbound(c, remote)) {
                         (Some(name), _) => (name, false),
+                        (None, _) if held.contains_key(&(ip, remote, local_ip, local)) => {
+                            (held[&(ip, remote, local_ip, local)], false)
+                        }
+                        (None, _) if vnc.found.contains(&local) => ("VNC", false),
                         (None, Some(name)) => (name, true),
+                        // A guess: not for this machine's own traffic, nor
+                        // for a port that has a name with its watching off.
+                        (None, None)
+                            if vnc.possible.contains(&local)
+                                && !ip.is_loopback()
+                                && !other_service(local) =>
+                        {
+                            (POSSIBLE_VNC, false)
+                        }
                         (None, None) => continue,
                     };
                     let peer = Peer {
@@ -414,22 +525,6 @@ impl Watch {
         self.vnc_events.clear();
         let mut log_ips = Vec::new();
 
-        // Never block on a pipe or device given as the log: a plain file only,
-        // not reached through a link, written by us or by root. Anyone else's
-        // file could feed made-up viewer lines.
-        let own_uid = unsafe { libc::getuid() };
-        let opened = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-            .open(log)
-            .and_then(|file| {
-                let meta = file.metadata()?;
-                if meta.is_file() && (meta.uid() == own_uid || meta.uid() == 0) {
-                    Ok(file)
-                } else {
-                    Err(std::io::Error::other("not a regular file we own"))
-                }
-            });
         match opened {
             Ok(mut file) => {
                 if let Ok(meta) = file.metadata() {
@@ -449,11 +544,17 @@ impl Watch {
                         let mut data = Vec::new();
                         if let Ok(n) = file.take(MAX_LOG_CHUNK).read_to_end(&mut data) {
                             self.log = Some((meta.dev(), meta.ino(), offset + n as u64));
+                            let fresh = offset + n as u64 > self.vnc.history_end;
                             self.partial.push_str(&String::from_utf8_lossy(&data));
                             while let Some(end) = self.partial.find('\n') {
                                 let line: String = self.partial.drain(..=end).collect();
                                 if !c.watch_vnc {
                                     continue;
+                                }
+                                // Lines the history read has seen are old
+                                // news: on their own they'd undo it.
+                                if fresh {
+                                    self.vnc.log_line(&line);
                                 }
                                 if vnc_event(&line) {
                                     let text: String = line
@@ -485,7 +586,10 @@ impl Watch {
 
         let mut events = Vec::new();
         for peer in new_sockets {
-            if peer.protocol == "VNC" {
+            // On a custom port that turned out to be the server's, too.
+            if matches!(peer.protocol, "VNC" | POSSIBLE_VNC)
+                || (!peer.outbound && vnc.found.contains(&peer.local))
+            {
                 if pop_valid(&mut self.unpaired_logs, peer.ip, now) {
                     continue;
                 }

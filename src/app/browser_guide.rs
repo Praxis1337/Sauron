@@ -185,7 +185,7 @@ impl App {
             // The encrypted folder list unreadable: keep what's shown.
             |found| match found {
                 Ok(Ok(list)) => Msg::BrowsersMeasured(list),
-                _ => Msg::Frame,
+                _ => Msg::Nothing,
             },
         )
     }

@@ -29,6 +29,47 @@ use storage::{
 };
 
 pub const BETA_INTRO_REVISION: u32 = 2;
+/// Raised whenever Settings gets new "New" marks: everyone sees them once
+/// more, section by section.
+pub const NEW_MARKS_REVISION: u32 = 1;
+
+/// The bit that stands for Settings section `section` in
+/// [`Config::new_marks_seen`]; None past the 32 a `u32` holds.
+pub fn new_marks_bit(section: usize) -> Option<u32> {
+    u32::try_from(section)
+        .ok()
+        .and_then(|s| 1u32.checked_shl(s))
+}
+
+impl Config {
+    /// Whether the "New" marks of Settings section `section` still show:
+    /// they do until that section has been seen once, at this revision.
+    pub fn new_marks_unseen(&self, section: usize) -> bool {
+        self.new_marks_revision < NEW_MARKS_REVISION
+            || new_marks_bit(section).is_some_and(|bit| self.new_marks_seen & bit == 0)
+    }
+
+    /// Settings section `section` was seen: its marks are gone from now on.
+    /// True when that changed something (and so needs saving).
+    pub fn see_new_marks(&mut self, section: usize) -> bool {
+        let Some(bit) = new_marks_bit(section) else {
+            return false;
+        };
+        if self.new_marks_revision < NEW_MARKS_REVISION {
+            self.new_marks_revision = NEW_MARKS_REVISION;
+            self.new_marks_seen = 0;
+        }
+        let changed = self.new_marks_seen & bit == 0;
+        self.new_marks_seen |= bit;
+        changed
+    }
+
+    /// A new account has nothing to compare with: no marks at all.
+    pub fn see_all_new_marks(&mut self) {
+        self.new_marks_revision = NEW_MARKS_REVISION;
+        self.new_marks_seen = u32::MAX;
+    }
+}
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -74,6 +115,12 @@ pub struct Config {
     pub welcome_seen: bool,
     /// Latest beta welcome completed on this account (zero for a new install).
     pub beta_intro_revision: u32,
+    /// The "New" marks in Settings this account has been shown: the
+    /// revision of marks ([`NEW_MARKS_REVISION`]) they belong to, and a bit
+    /// for each Settings section whose marks were seen (see
+    /// [`Config::new_marks_unseen`]).
+    pub new_marks_revision: u32,
+    pub new_marks_seen: u32,
     /// The person ticked the intro's notice: they use Sauron as it is, at
     /// their own responsibility (Vault passwords can't be recovered).
     pub notice_accepted: bool,
@@ -146,6 +193,8 @@ impl Default for Config {
             browser_intro_seen: false,
             welcome_seen: false,
             beta_intro_revision: 0,
+            new_marks_revision: 0,
+            new_marks_seen: 0,
             notice_accepted: false,
             start_at_login: true,
             favorite_added: false,

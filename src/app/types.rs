@@ -115,7 +115,11 @@ pub enum Msg {
     /// Another account on a terminal, or running a watching tool.
     Foreign(sauron::foreign::Activity),
     Processes(u64, Result<Scan, ()>),
+    /// A frame of the window was drawn (asked for only while something
+    /// moves): what follows the frames moves on.
     Frame,
+    /// A background job ended with nothing to say.
+    Nothing,
     Focus(bool),
     Toggle(Switch, bool),
     Preset(SecurityPreset),
@@ -469,6 +473,15 @@ pub enum Msg {
     },
     /// The page behind the popups, blurred, for the stack begun at this time.
     Backdrop(Instant, Option<iced::widget::image::Handle>),
+    /// The pointer came over this row of Settings › Island: the preview
+    /// above the rows shows it.
+    IslandPreview(IslandRow),
+    /// A look at the wallpaper for that preview came back, with how
+    /// GNOME shows its clock (None when its settings didn't answer).
+    IslandDesk(
+        crate::app::desktop_clock::Desk,
+        Option<crate::app::desktop_clock::GnomeClock>,
+    ),
     /// Open the Log time how-it-works / setup popup.
     LogTimeShowSetup,
     /// Advance to the next step in the Log time setup popup.
@@ -632,6 +645,188 @@ pub enum LogRange {
     Week,
     Previous,
     Month,
+}
+
+/// A row of Settings › Island, as the preview above the rows shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IslandRow {
+    Show,
+    Dock,
+    Timer,
+    Seconds,
+    Notifications,
+    Dnd,
+    Focus,
+    Breaks,
+    Privacy,
+    Alerts,
+    Share,
+}
+
+impl IslandRow {
+    /// The row a change made in Settings belongs to, if it has one.
+    pub fn of(change: crate::app::desktop_clock::Change) -> Option<Self> {
+        use crate::app::desktop_clock::{Change, Tool};
+        Some(match change {
+            Change::Enable(_) => Self::Show,
+            Change::Dock | Change::Reset => Self::Dock,
+            Change::Shows(_) => Self::Timer,
+            Change::Seconds => Self::Seconds,
+            Change::Notifications(_) => Self::Notifications,
+            Change::Dnd(_) => Self::Dnd,
+            Change::Tool(Tool::Focus, _) => Self::Focus,
+            Change::Tool(Tool::Breaks, _) => Self::Breaks,
+            Change::Tool(Tool::Privacy, _) => Self::Privacy,
+            Change::Tool(Tool::Alerts, _) => Self::Alerts,
+            Change::Tool(Tool::Share, _) => Self::Share,
+            _ => return None,
+        })
+    }
+}
+
+/// The desk Settings › Island's preview shows its island on: the
+/// wallpaper, and how GNOME's top bar shows its clock. And when to look at
+/// them: each time that section comes on screen (the wallpaper is read
+/// again only if it changed), and again after a pause when a look failed.
+#[derive(Default)]
+pub(super) struct IslandDesk {
+    /// None when there's none to show (or none read yet).
+    pub picture: Option<iced::widget::image::Handle>,
+    /// GNOME's own defaults until its settings are read.
+    pub clock: crate::app::desktop_clock::GnomeClock,
+    /// What `picture` was read from.
+    from: Option<crate::app::desktop_clock::DeskFrom>,
+    /// Looked at since the section came on screen.
+    asked: bool,
+    /// A look is under way.
+    looking: bool,
+    /// After a failed look: when to try again, and the pause before the
+    /// try after that.
+    retry: Option<(Instant, std::time::Duration)>,
+}
+
+impl IslandDesk {
+    /// The first pause after a failed look; it doubles, up to `RETRY_MOST`.
+    const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+    const RETRY_MOST: std::time::Duration = std::time::Duration::from_secs(120);
+
+    /// Whether to look now, with the section `on_screen` or not; when so,
+    /// with what the picture kept was read from, to compare.
+    pub fn due(
+        &mut self,
+        on_screen: bool,
+        now: Instant,
+    ) -> Option<Option<crate::app::desktop_clock::DeskFrom>> {
+        if !on_screen {
+            // The next time it's on screen is another visit.
+            self.asked = false;
+            return None;
+        }
+        let retry = self.retry.is_some_and(|(at, _)| now >= at);
+        if self.looking || (self.asked && !retry) {
+            return None;
+        }
+        self.asked = true;
+        self.looking = true;
+        Some(self.from.clone())
+    }
+
+    /// A look came back. What couldn't be read keeps what there is, and
+    /// is looked at again after a pause.
+    pub fn looked(
+        &mut self,
+        desk: crate::app::desktop_clock::Desk,
+        clock: Option<crate::app::desktop_clock::GnomeClock>,
+        now: Instant,
+    ) {
+        use crate::app::desktop_clock::Desk;
+        self.looking = false;
+        let failed = matches!(desk, Desk::Failed) || clock.is_none();
+        if let Some(clock) = clock {
+            self.clock = clock;
+        }
+        if let Desk::Read(from, picture) = desk {
+            self.from = Some(from);
+            self.picture = picture.map(|p| {
+                let (w, h) = p.dimensions();
+                iced::widget::image::Handle::from_rgba(w, h, p.into_raw())
+            });
+        }
+        self.retry = failed.then(|| {
+            let pause = self.retry.map_or(Self::RETRY, |(_, pause)| pause);
+            (now + pause, (pause * 2).min(Self::RETRY_MOST))
+        });
+    }
+}
+
+#[cfg(test)]
+mod island_desk_tests {
+    use super::IslandDesk;
+    use crate::app::desktop_clock::{Desk, GnomeClock};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_wallpaper_is_looked_at_on_each_visit_and_again_after_a_failed_look() {
+        let mut desk = IslandDesk::default();
+        let t0 = Instant::now();
+        let clock = Some(GnomeClock::default());
+        assert!(desk.due(false, t0).is_none(), "the section isn't on screen");
+        // On screen: one look, not one per message.
+        assert!(desk.due(true, t0).is_some());
+        assert!(desk.due(true, t0).is_none(), "asked twice at once");
+        desk.looked(Desk::Same, clock, t0);
+        assert!(desk.due(true, t0 + Duration::from_secs(600)).is_none());
+        // Left and opened again: looked at again (a changed wallpaper is
+        // then read).
+        assert!(desk.due(false, t0).is_none());
+        assert!(desk.due(true, t0).is_some());
+        // A failed look is tried again after a pause, then a longer one.
+        desk.looked(Desk::Failed, clock, t0);
+        assert!(desk.due(true, t0 + Duration::from_secs(4)).is_none());
+        let t1 = t0 + IslandDesk::RETRY;
+        assert!(desk.due(true, t1).is_some(), "never tried again");
+        assert!(desk.due(true, t1).is_none(), "tried twice at once");
+        // (GNOME's clock settings not answering is a failed look too.)
+        desk.looked(Desk::Same, None, t1);
+        assert!(desk.due(true, t1 + IslandDesk::RETRY).is_none());
+        assert!(desk.due(true, t1 + 2 * IslandDesk::RETRY).is_some());
+        // One that works ends the retries.
+        desk.looked(Desk::Same, clock, t1);
+        assert!(desk.due(true, t1 + Duration::from_secs(600)).is_none());
+    }
+}
+
+/// Frames of the bare page still to be drawn before its picture is taken,
+/// once a hidden window is shown again: a window's picture copies its last
+/// frame, which may be the empty one drawn while it was hidden. Counted
+/// down by `Msg::Frame`; the first may still be on its way when counted,
+/// so two. Should none come, it stops waiting after [`FramesDue::MOST`].
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FramesDue {
+    since: Instant,
+    left: u8,
+}
+
+impl FramesDue {
+    const FRAMES: u8 = 2;
+    const MOST: std::time::Duration = std::time::Duration::from_millis(250);
+
+    pub fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            left: Self::FRAMES,
+        }
+    }
+
+    /// A frame was drawn.
+    pub fn tick(&mut self) {
+        self.left = self.left.saturating_sub(1);
+    }
+
+    /// Whether the page's picture must still wait.
+    pub fn waiting(&self) -> bool {
+        self.left > 0 && self.since.elapsed() < Self::MOST
+    }
 }
 
 /// The page behind the popups: blurred once when the first one opens, and

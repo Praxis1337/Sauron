@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sauron Settings: four more ideas (interactive)</title>
+<style>
+:root{--window:#f7f5ee;--card:#fff;--edge:#e8e3d7;--sepc:#ece7dc;--text:#26241f;--sec:#6a6458;--ter:#8a8475;--sidebar:#efece3;--sideedge:#e3dfd3;--navsel:#e3dfd2;--track:#e6e1d5;
+--accent:#7a5cd6;--page:#dcd8cd;--glass:rgba(249,246,242,.72);--glass2:rgba(255,255,255,.6);--ghair:rgba(0,0,0,.09);--scrim:rgba(40,34,28,.2);
+--iglass:rgba(31,27,25,.64);--hair:rgba(255,255,255,.13);--f16:rgba(255,255,255,.16);--blur:blur(26px) saturate(1.5);
+--font:"SF Pro Text","Inter","Cantarell",system-ui,sans-serif;--serif:"Newsreader","Source Serif 4",Georgia,serif;
+--wall:url("file:///usr/share/backgrounds/Cherry_Tree_in_Lakones_by_elenastravoravdi.jpg")}
+body.dark{--window:#262624;--card:#30302e;--edge:#3a3936;--sepc:#3a3936;--text:#f5f4ef;--sec:#a6a39a;--ter:#7d7a72;--sidebar:#1f1e1d;--sideedge:#33322f;--navsel:#3a3936;--track:#3a3936;
+--accent:#9b82f0;--page:#161514;--glass:rgba(31,27,25,.7);--glass2:rgba(52,50,47,.6);--ghair:rgba(255,255,255,.12);--scrim:rgba(0,0,0,.38)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text);font:14px/1.45 var(--font);transition:background .3s}
+main{max-width:1140px;margin:0 auto;padding:22px 24px 60px}
+.top{display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap}
+.top h1{font:400 26px/1 var(--serif);margin:0 14px 0 0}
+.pillbtn{height:30px;padding:0 13px;border-radius:15px;border:1px solid var(--edge);background:var(--card);color:var(--sec);font:12.5px var(--font);cursor:pointer}
+.pillbtn.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.lead{color:var(--sec);margin:0 0 12px;max-width:820px}
+section{display:none}section.on{display:block}
+.hint{color:var(--sec);font-size:13px;margin:10px 2px 0}
+kbd{background:var(--card);border:1px solid var(--edge);border-radius:5px;padding:0 5px;font:12px var(--font)}
+.why{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
+.why div{background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:12px 14px;font-size:13px;color:var(--sec)}
+.why b{display:block;color:var(--text);margin-bottom:3px}
+
+/* the app window */
+.app{position:relative;display:grid;grid-template-columns:64px 1fr;height:640px;border-radius:14px;overflow:hidden;background:var(--window);box-shadow:0 24px 70px rgba(0,0,0,.28);transition:background .3s}
+.rail{position:relative;z-index:6;background:var(--sidebar);border-right:1px solid var(--sideedge);display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0}
+.rail button{width:38px;height:38px;border-radius:10px;border:0;background:none;display:grid;place-items:center;color:var(--sec);font-size:16px;cursor:pointer;position:relative}
+.rail button:hover{background:color-mix(in srgb,var(--navsel) 60%,transparent)}
+.rail button.on{background:var(--navsel);color:var(--accent)}
+.rail .gear{margin-top:auto}
+.rdot{position:absolute;right:5px;top:5px;width:7px;height:7px;border-radius:50%;background:var(--accent)}
+.body{position:relative;overflow:hidden}
+.pagebg{position:absolute;inset:0;padding:40px 34px;transition:filter .35s,transform .35s}
+.pagebg h2{font:400 40px/1 var(--serif);margin:0 0 18px}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.tile{height:150px;border-radius:16px;background:var(--card);border:1px solid var(--edge);padding:16px;color:var(--sec)}
+.tile b{display:block;font:400 30px var(--serif);color:var(--text);margin-top:4px}
+.tile i{display:block;height:8px;border-radius:4px;background:var(--accent);margin-top:16px;width:60%;opacity:.75}
+.tile:nth-child(2) i{background:#d97757;width:80%}.tile:nth-child(3) i{background:#4f9a62;width:40%}.tile:nth-child(5) i{background:#4f9a62;width:90%}
+.open .pagebg{filter:blur(14px) saturate(1.2);transform:scale(1.03)}
+.scrim{position:absolute;inset:0;background:var(--scrim);opacity:0;pointer-events:none;transition:opacity .3s}
+.open .scrim{opacity:1;pointer-events:auto}
+.glass{background:var(--glass);border:1px solid var(--ghair);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);box-shadow:0 18px 50px rgba(0,0,0,.24)}
+
+/* rows, switches, NEW */
+.gt{font:600 11px var(--font);letter-spacing:.1em;color:var(--ter);margin:14px 0 6px 4px}
+.box{background:var(--glass2);border:1px solid var(--ghair);border-radius:14px;overflow:hidden}
+.row{display:flex;align-items:center;gap:14px;padding:10px 14px;border-top:1px solid var(--sepc)}
+.row:first-child{border-top:0}
+.row .tx{flex:1;min-width:0}.row small{display:block;color:var(--sec);font-size:12px}
+.row .crumb{font:600 10px var(--font);letter-spacing:.08em;color:var(--ter);text-transform:uppercase}
+.row.link{cursor:pointer}.row.link:hover{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+.chev{color:var(--ter);font-size:16px}
+.sw{width:36px;height:21px;border-radius:11px;background:var(--track);position:relative;cursor:pointer;flex:none;transition:.2s}
+.sw:after{content:"";position:absolute;left:2px;top:2px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:.2s}
+.sw.on{background:var(--accent)}.sw.on:after{left:17px}
+.seg{display:inline-flex;background:var(--track);border-radius:9px;padding:2px;flex:none}
+.seg button{height:24px;padding:0 10px;border-radius:7px;border:0;background:none;color:var(--sec);font:12px var(--font);cursor:pointer}
+.seg button.on{background:var(--card);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.new{position:relative;display:inline-flex;align-items:center;gap:4px;margin-left:8px;padding:1px 9px 1px 7px;border-radius:10px;overflow:hidden;
+background:color-mix(in srgb,var(--accent) 16%,var(--glass));border:1px solid color-mix(in srgb,var(--accent) 38%,transparent);
+color:var(--accent);font:700 10px var(--font);letter-spacing:.07em;vertical-align:1px;box-shadow:0 2px 10px color-mix(in srgb,var(--accent) 22%,transparent)}
+.new:before{content:"✦";font-size:9px}
+.new:after{content:"";position:absolute;top:0;bottom:0;width:18px;left:-30px;background:linear-gradient(100deg,transparent,rgba(255,255,255,.75),transparent);animation:glint 3.2s ease-in-out infinite}
+@keyframes glint{0%,55%{left:-30px}85%,100%{left:110%}}
+
+/* idea 4: search first */
+.spot{position:absolute;left:50%;top:46px;width:600px;margin-left:-300px;max-height:540px;border-radius:20px;padding:14px;display:flex;flex-direction:column;
+transform:translateY(-14px) scale(.98);opacity:0;pointer-events:none;transition:transform .3s cubic-bezier(.3,1.15,.5,1),opacity .2s}
+.open .spot{transform:none;opacity:1;pointer-events:auto}
+.spot input{width:100%;height:44px;border-radius:13px;border:1px solid var(--ghair);background:var(--glass2);padding:0 14px 0 40px;font:16px var(--font);color:var(--text);outline:none}
+.spot input:focus{border-color:var(--accent)}
+.spot .mag{position:absolute;left:28px;top:25px;color:var(--ter);font-size:17px}
+.spot .res{overflow:auto;margin-top:4px;padding-right:2px}
+.spot .none{padding:26px;text-align:center;color:var(--sec)}
+.back{display:inline-flex;align-items:center;gap:6px;margin:12px 0 0 2px;height:26px;padding:0 11px;border-radius:13px;border:0;background:var(--glass2);color:var(--text);font:12.5px var(--font);cursor:pointer}
+
+/* idea 5: cards that grow */
+.hub{position:absolute;inset:34px 44px;display:grid;grid-template-columns:repeat(3,1fr);grid-auto-rows:150px;gap:16px;align-content:center;opacity:0;pointer-events:none;transform:scale(.97);transition:.3s}
+.open .hub{opacity:1;pointer-events:auto;transform:none}
+.hub.away{opacity:0;pointer-events:none;transform:scale(1.03)}
+.hc{border-radius:20px;padding:16px 18px;cursor:pointer;transition:transform .2s,box-shadow .2s;display:flex;flex-direction:column}
+.hc:hover{transform:translateY(-3px);box-shadow:0 22px 55px rgba(0,0,0,.3)}
+.hc .ic{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent);font-size:16px}
+.hc h3{font:400 23px/1.1 var(--serif);margin:auto 0 2px}
+.hc small{color:var(--sec);font-size:12px}
+.grow{position:absolute;border-radius:20px;overflow:hidden;opacity:0;pointer-events:none;transition:all .42s cubic-bezier(.3,1.15,.5,1),opacity .2s}
+.grow.on{opacity:1;pointer-events:auto}
+.grow .in{padding:18px 22px;height:100%;overflow:auto;opacity:0;transition:opacity .25s .15s}
+.grow.on .in{opacity:1}
+.grow h2{font:400 34px/1 var(--serif);margin:10px 0 4px}
+
+/* idea 6: settings where you are */
+.ptop{display:flex;align-items:flex-start;justify-content:space-between}
+.pchip{height:30px;padding:0 13px;border-radius:15px;border:1px solid var(--edge);background:var(--card);color:var(--text);font:12.5px var(--font);cursor:pointer;display:inline-flex;gap:7px;align-items:center;margin-top:6px;position:relative}
+.pchip.on{border-color:var(--accent);color:var(--accent)}
+.pop{position:absolute;right:34px;top:84px;width:360px;border-radius:18px;padding:6px 12px 12px;z-index:5;transform-origin:92% 0;transform:scale(.9) translateY(-8px);opacity:0;pointer-events:none;transition:transform .28s cubic-bezier(.3,1.25,.5,1),opacity .18s}
+.pop.on{transform:none;opacity:1;pointer-events:auto}
+.pop.low{right:auto;left:14px;top:auto;bottom:14px;transform-origin:0 100%}
+.pop .all{display:block;text-align:right;margin:10px 4px 0;color:var(--accent);font-size:12.5px;cursor:pointer}
+
+/* idea 7: settings from the island */
+.desk{position:relative;height:640px;border-radius:14px;overflow:hidden;background:#15191f var(--wall) center/cover;box-shadow:0 24px 70px rgba(0,0,0,.28)}
+.bar{height:30px;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:12.5px;color:#ddd}
+.win{position:absolute;border-radius:12px;box-shadow:0 20px 50px rgba(0,0,0,.45)}
+.win.a{left:6%;top:110px;width:44%;height:380px;background:#f4f1ea}
+.win.a i{display:block;height:9px;border-radius:5px;background:#d8d1c4;margin:16px 24px}.win.a i:nth-child(3n){width:55%;background:#d97757}
+.win.b{right:5%;top:170px;width:28%;height:300px;background:#1c2b3a}
+.isl{position:absolute;left:50%;top:3px;transform:translateX(-50%);width:250px;height:24px;border-radius:12px;overflow:hidden;cursor:pointer;color:#f5f4ef;
+background:var(--iglass);border:1px solid var(--hair);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);transition:all .42s cubic-bezier(.3,1.2,.5,1)}
+.isl.float{top:48px}
+.isl.card{width:400px;height:452px;border-radius:22px;cursor:default;box-shadow:0 22px 60px rgba(0,0,0,.45)}
+.isl.banner{width:330px;height:50px;border-radius:17px}
+.isl .head{height:22px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:12.5px;white-space:nowrap}
+.isl.card .head{height:44px;font-size:14px;border-bottom:1px solid var(--hair)}
+.isl .bn{display:none;align-items:center;gap:10px;height:48px;padding:0 12px;font-size:12.5px}
+.isl.banner .head{display:none}.isl.banner .bn{display:flex}
+.isl .rows{padding:6px 12px 0;opacity:0;transition:opacity .2s}
+.isl.card .rows{opacity:1;transition:opacity .25s .18s}
+.isl .row{border-top:1px solid var(--hair);padding:9px 6px}.isl .row:first-child{border-top:0}
+.isl .row small{color:rgba(245,244,239,.62)}
+.isl .sw{background:rgba(255,255,255,.2)}.isl .sw.on{background:#d97757}
+.isl .foot{display:flex;justify-content:space-between;align-items:center;padding:10px 6px 0;font-size:12.5px}
+.mini{height:24px;padding:0 11px;border-radius:12px;border:0;background:var(--f16);color:#fff;font:12px var(--font);cursor:pointer}
+.ring{width:12px;height:12px;border-radius:50%;background:conic-gradient(#d97757 68%,var(--f16) 0);-webkit-mask:radial-gradient(circle,transparent 3.5px,#000 4px);mask:radial-gradient(circle,transparent 3.5px,#000 4px);flex:none}
+.sep{width:1px;height:11px;background:var(--hair);flex:none}
+.av{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font:700 12px var(--font);color:#fff;flex:none;background:#5865f2}
+.inew{display:inline-block;margin-left:7px;padding:0 7px;border-radius:8px;background:rgba(217,119,87,.28);border:1px solid rgba(241,211,198,.4);color:#f1d3c6;font:700 9.5px var(--font);letter-spacing:.07em;vertical-align:1px}
+.deskhint{position:absolute;left:0;right:0;bottom:16px;text-align:center;font-size:13px;color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.8)}
+.deskhint b{background:rgba(0,0,0,.5);padding:5px 14px;border-radius:14px;font-weight:500}
+@media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<main>
+<div class="top"><h1>Settings: four more ideas</h1>
+  <button class="pillbtn on" data-s="s4">4 · Search first</button><button class="pillbtn" data-s="s5">5 · Cards that grow</button><button class="pillbtn" data-s="s6">6 · Settings where you are</button><button class="pillbtn" data-s="s7">7 · From the island itself</button>
+  <span style="flex:1"></span><button class="pillbtn" id="mode">Dark mode</button></div>
+<p class="lead">Ideas 1 to 3 changed how Settings looks. These four change how you get to a setting. All of them work with the app's kind of blur (a picture of the page, blurred once), except idea 7, which uses the island's real desktop glass.</p>
+
+<!-- 4 · SEARCH FIRST -->
+<section id="s4" class="on">
+<div class="app open" id="a4">
+  <div class="rail"><button class="on">⌂</button><button>◉</button><button>◷</button><button>▣</button><button>⇄</button><button class="gear" data-gear>⚙<span class="rdot"></span></button></div>
+  <div class="body">
+    <div class="pagebg"><h2>Home</h2><div class="tiles"><div class="tile">Log time<b>4h 12m</b><i></i></div><div class="tile">Focus<b>21:34</b><i></i></div><div class="tile">Vault<b>Unlocked</b><i></i></div><div class="tile">Share<b>2 posts</b><i></i></div><div class="tile">Monitor<b>Quiet</b><i></i></div><div class="tile">Eyes<b>12 min</b><i></i></div></div></div>
+    <div class="scrim" data-close></div>
+    <div class="spot glass"><span class="mag">⌕</span><input id="q4" placeholder="Search settings…  try “seconds”, “face”, “attendo”" autocomplete="off"><div class="res" id="res4"></div></div>
+  </div>
+</div>
+<p class="hint">Type to find any setting and change it right in the list. Empty, it shows what's new first, then the sections. <kbd>Esc</kbd> or a click outside closes; the gear opens it again.</p>
+<div class="why"><div><b>The idea</b>Settings is Ctrl+P grown up: one glass bar. You never need to know which section a setting lives in.</div><div><b>Why it fits</b>It reuses the palette's glass and search, puts what's new on top, and shows one short list at a time.</div><div><b>Cost</b>Medium. Each setting needs a name and keywords in one list. The sections stay, reached from the same bar.</div></div>
+</section>
+
+<!-- 5 · CARDS THAT GROW -->
+<section id="s5">
+<div class="app open" id="a5">
+  <div class="rail"><button class="on">⌂</button><button>◉</button><button>◷</button><button>▣</button><button>⇄</button><button class="gear" data-gear>⚙<span class="rdot"></span></button></div>
+  <div class="body">
+    <div class="pagebg"><h2>Home</h2><div class="tiles"><div class="tile">Log time<b>4h 12m</b><i></i></div><div class="tile">Focus<b>21:34</b><i></i></div><div class="tile">Vault<b>Unlocked</b><i></i></div><div class="tile">Share<b>2 posts</b><i></i></div><div class="tile">Monitor<b>Quiet</b><i></i></div><div class="tile">Eyes<b>12 min</b><i></i></div></div></div>
+    <div class="scrim" data-close></div>
+    <div class="hub" id="hub5"></div>
+    <div class="grow glass" id="grow5"><div class="in" id="in5"></div></div>
+  </div>
+</div>
+<p class="hint">Each section is a glass card that says how things stand. Click one: it grows into its settings, the way the island grows out of its pill. <kbd>Esc</kbd> or Back shrinks it again.</p>
+<div class="why"><div><b>The idea</b>A calm overview first (six cards, each with its state and a ✦ NEW mark), then one section at a time.</div><div><b>Why it fits</b>Same motion as the island, and the overview answers "is it on?" without opening anything.</div><div><b>Cost</b>Medium to high. One more click to reach a setting, and the grow animation is new work in the app's popups.</div></div>
+</section>
+
+<!-- 6 · SETTINGS WHERE YOU ARE -->
+<section id="s6">
+<div class="app" id="a6">
+  <div class="rail"><button data-tab="Home">⌂</button><button data-tab="Monitor">◉</button><button data-tab="Log time" class="on">◷</button><button data-tab="Vault">▣</button><button data-tab="Share">⇄</button><button class="gear" id="gear6">⚙</button></div>
+  <div class="body">
+    <div class="pagebg"><div class="ptop"><h2 id="t6">Log time</h2><button class="pchip" id="chip6">⚙ <span id="chipname6">Log time</span> settings<span class="rdot" id="chipdot6" style="right:-2px;top:-2px"></span></button></div>
+      <div class="tiles"><div class="tile">Today<b>4h 12m</b><i></i></div><div class="tile">This week<b>23h 40m</b><i></i></div><div class="tile">Goal<b>30 h</b><i></i></div><div class="tile">Attendo<b>Signed in</b><i></i></div><div class="tile">Locked<b>37 min</b><i></i></div><div class="tile">History<b>12 weeks</b><i></i></div></div></div>
+    <div class="pop glass" id="pop6"></div>
+  </div>
+</div>
+<p class="hint">No Settings page at all. Each page has a small chip that opens only its own settings, right there. Try the other pages on the left; the gear at the bottom keeps only General.</p>
+<div class="why"><div><b>The idea</b>A setting lives next to the thing it changes. Log time's settings are on Log time, the island's on Home.</div><div><b>Why it fits</b>The strongest "one thing at a time": a short popover, and you see the page react behind it.</div><div><b>Cost and risk</b>High. Every page gets a popover, and people who look for one Settings place won't find it. Search (idea 4) would be needed on top.</div></div>
+</section>
+
+<!-- 7 · FROM THE ISLAND -->
+<section id="s7">
+<div class="desk" id="d7">
+  <div class="bar"><span>Activities</span><span style="letter-spacing:4px">◔ ⚡ ⏻</span></div>
+  <div class="win a"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="win b"></div>
+  <div class="isl" id="isl7"><div class="head" id="head7"></div>
+    <div class="bn"><span class="av">M</span><span><b>Mouad</b> · are you at the cluster?</span></div>
+    <div class="rows" id="rows7"></div></div>
+  <div class="deskhint"><b id="hint7">Right-click the island (here: just click it)</b></div>
+</div>
+<p class="hint">The island's own settings open from the island, on your real desktop. There is no preview, because the real island changes as you flip a switch: try Show seconds, Sit in the top bar, and Send a test.</p>
+<div class="why"><div><b>The idea</b>Right-click the pill: it grows into a small settings card with the island's real glass over your desktop.</div><div><b>Why it's the nicest</b>It's the only idea with true live blur, and the thing you change is the thing you're looking at.</div><div><b>Cost and limits</b>High. Switches must be drawn by hand on the island's X11 side, and it only covers the Island section. The rest of Settings still needs one of the other ideas.</div></div>
+</section>
+</main>
+
+<script>
+// ---- the settings every idea shares ----
+const ST={ 'Reduce motion':false,'Start at login':true,'Show alert dialogs':true,'Camera and microphone alerts':true,'Screenshot alerts':true,'Face unlock':true,'Unlock with phone':false,
+ 'Follow Attendo':true,'Idle reminders':false,'Show the island':true,'Sit in the top bar':true,'Show seconds':false,'Show notifications in the island':true,'Do not disturb':false,
+ 'Focus timer':true,'Eye breaks':true,'Monitor alerts':true,'Share requests':true,'Appearance':'Light','Sprint length':'25','Weekly goal':'30 h'};
+const ALL=[
+ {sec:'General',name:'Appearance',sub:'Light, dark, or follow the system.',opts:['Light','Dark','System'],kw:'theme colour'},
+ {sec:'General',name:'Reduce motion',sub:'Pages, popups and the island change in place.',isNew:1,kw:'animation calm'},
+ {sec:'General',name:'Start at login',sub:'Start Sauron in the background.',kw:'autostart'},
+ {sec:'Monitor',name:'Show alert dialogs',sub:'A dialog for each new sign of being watched.',kw:'popup'},
+ {sec:'Monitor',name:'Camera and microphone alerts',sub:'Warn when the camera or microphone turns on.',kw:'webcam mic'},
+ {sec:'Monitor',name:'Screenshot alerts',sub:'Warn when a screenshot is taken.',kw:'screen capture'},
+ {sec:'Vault',name:'Face unlock',sub:'A new model and guided enrollment.',isNew:1,kw:'camera enroll'},
+ {sec:'Vault',name:'Unlock with phone',sub:'Use your phone as a passkey.',kw:'bluetooth passkey'},
+ {sec:'Log time',name:'Follow Attendo',sub:'Your week as Attendo counts it, with its history.',isNew:1,kw:'attendance 42 intra'},
+ {sec:'Log time',name:'Weekly goal',sub:'Active hours to reach each week.',opts:['25 h','30 h','35 h'],kw:'target hours'},
+ {sec:'Log time',name:'Idle reminders',sub:'A nudge when the post sits unused.',kw:'away'},
+ {sec:'Island',name:'Show the island',sub:'The pill with the time and your Log time.',kw:'top bar clock pill'},
+ {sec:'Island',name:'Sit in the top bar',sub:'Floats under it when the bar has no room.',kw:'dock float placement'},
+ {sec:'Island',name:'Show seconds',sub:'In the island\'s clock.',kw:'clock time'},
+ {sec:'Island',name:'Show notifications in the island',sub:'Banners come from the island instead of GNOME.',isNew:1,kw:'banner messages'},
+ {sec:'Island',name:'Do not disturb',sub:'Banners wait in the list.',isNew:1,kw:'dnd quiet moon'},
+ {sec:'Island',name:'Focus timer',sub:'The running timer, with Pause and Stop.',isNew:1,kw:'pomodoro'},
+ {sec:'Island',name:'Eye breaks',sub:'The note 30 seconds before a break.',isNew:1,kw:'20-20-20'},
+ {sec:'Island',name:'Monitor alerts',sub:'Answered in place, from the island.',isNew:1,kw:'security'},
+ {sec:'Island',name:'Share requests',sub:'Accept or decline a file from another post.',isNew:1,kw:'files transfer'},
+ {sec:'Focus and Notes',name:'Sprint length',sub:'Minutes of one sprint.',opts:['25','45','60'],kw:'timer pomodoro'},
+];
+const SECS=[['General','⚙'],['Monitor','◉'],['Vault','▣'],['Log time','◷'],['Island','◐'],['Focus and Notes','✎']];
+const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+// one row; `crumb` shows which section it comes from, `dark` is for the island card
+function row(s,crumb){
+  const ctl=s.opts?`<div class="seg">${s.opts.map(o=>`<button class="${ST[s.name]===o?'on':''}" data-set="${esc(s.name)}" data-val="${esc(o)}">${o}</button>`).join('')}</div>`
+                  :`<div class="sw ${ST[s.name]?'on':''}" data-set="${esc(s.name)}"></div>`;
+  return `<div class="row"><div class="tx">${crumb?`<div class="crumb">${s.sec}</div>`:''}${s.name}${s.isNew?'<span class="new">NEW</span>':''}<small>${s.sub}</small></div>${ctl}</div>`;
+}
+const box=rows=>`<div class="box">${rows.join('')}</div>`;
+const redraw=[];           // every idea adds its own redraw
+// one click handler for every switch and segment on the page
+document.addEventListener('click',e=>{
+  const t=e.target.closest('[data-set]'); if(!t) return;
+  const k=t.dataset.set; ST[k]=t.dataset.val!==undefined?t.dataset.val:!ST[k];
+  redraw.forEach(f=>f());
+});
+// tabs and dark mode
+document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-s]').forEach(x=>x.classList.toggle('on',x===b));document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===b.dataset.s))});
+mode.onclick=()=>{document.body.classList.toggle('dark');mode.textContent=document.body.classList.contains('dark')?'Light mode':'Dark mode'};
+const shown=id=>document.getElementById(id).classList.contains('on');
+
+// ---- idea 4: search first ----
+(()=>{const app=document.getElementById('a4'),q=document.getElementById('q4'),res=document.getElementById('res4');let only=null;
+  function draw(){const v=q.value.trim().toLowerCase();let h='';
+    if(only){h=`<button class="back" id="back4">‹ All settings</button><div class="gt">${only.toUpperCase()}</div>`+box(ALL.filter(s=>s.sec===only).map(s=>row(s)));}
+    else if(v){const hit=ALL.filter(s=>(s.name+' '+s.sub+' '+s.sec+' '+s.kw).toLowerCase().includes(v));
+      h=hit.length?`<div class="gt">${hit.length} SETTING${hit.length>1?'S':''}</div>`+box(hit.map(s=>row(s,true))):`<div class="none">Nothing called “${esc(q.value)}”. Try another word.</div>`;}
+    else{h=`<div class="gt">NEW IN 0.7.1</div>`+box(ALL.filter(s=>s.isNew).slice(0,4).map(s=>row(s,true)))+`<div class="gt">ALL SETTINGS</div>`+
+      box(SECS.map(([n,ic])=>{const c=ALL.filter(s=>s.sec===n),nw=c.filter(s=>s.isNew).length;return `<div class="row link" data-sec="${n}"><div class="tx">${ic}&nbsp; ${n}${nw?'<span class="new">'+nw+' NEW</span>':''}<small>${c.map(s=>s.name).slice(0,3).join(' · ')}${c.length>3?' …':''}</small></div><span class="chev">›</span></div>`}));}
+    res.innerHTML=h;}
+  res.addEventListener('click',e=>{const s=e.target.closest('[data-sec]');if(s){only=s.dataset.sec;q.value='';draw()}if(e.target.id==='back4'){only=null;draw()}});
+  q.oninput=()=>{only=null;draw()};
+  const set=o=>{app.classList.toggle('open',o);if(o)setTimeout(()=>q.focus(),50)};
+  app.querySelector('[data-gear]').onclick=()=>set(!app.classList.contains('open'));
+  app.querySelector('[data-close]').onclick=()=>set(false);
+  addEventListener('keydown',e=>{if(e.key==='Escape'&&shown('s4')){if(only||q.value){only=null;q.value='';draw()}else set(false)}});
+  redraw.push(draw);draw();})();
+
+// ---- idea 5: cards that grow ----
+(()=>{const app=document.getElementById('a5'),hub=document.getElementById('hub5'),grow=document.getElementById('grow5'),inn=document.getElementById('in5'),body=app.querySelector('.body');let cur=null;
+  const state=n=>({General:`${ST['Appearance']} look · motion ${ST['Reduce motion']?'reduced':'on'}`,Monitor:`${['Show alert dialogs','Camera and microphone alerts','Screenshot alerts'].filter(k=>ST[k]).length} of 3 alerts on`,
+    Vault:`Face ${ST['Face unlock']?'on':'off'} · phone ${ST['Unlock with phone']?'on':'off'}`,'Log time':`${ST['Follow Attendo']?'Follows Attendo':'On its own'} · goal ${ST['Weekly goal']}`,
+    Island:ST['Show the island']?`On · ${ST['Sit in the top bar']?'in the top bar':'floating'}${ST['Do not disturb']?' · do not disturb':''}`:'Off','Focus and Notes':`${ST['Sprint length']} min sprints`})[n];
+  function cards(){hub.innerHTML=SECS.map(([n,ic])=>{const nw=ALL.filter(s=>s.sec===n&&s.isNew).length;return `<div class="hc glass" data-card="${n}"><div style="display:flex;justify-content:space-between;align-items:center"><div class="ic">${ic}</div>${nw?'<span class="new">'+nw+' NEW</span>':''}</div><h3>${n}</h3><small>${state(n)}</small></div>`}).join('')}
+  function fill(){if(cur)inn.innerHTML=`<button class="back" id="back5" style="margin:0">‹ Settings</button><h2>${cur}</h2><div style="color:var(--sec);font-size:13px">${state(cur)}</div><div style="height:10px"></div>`+box(ALL.filter(s=>s.sec===cur).map(s=>row(s)))}
+  const rect=el=>{const a=el.getBoundingClientRect(),b=body.getBoundingClientRect();return {left:a.left-b.left+'px',top:a.top-b.top+'px',width:a.width+'px',height:a.height+'px'}};
+  function openCard(n){cur=n;const c=hub.querySelector(`[data-card="${n}"]`);Object.assign(grow.style,rect(c),{transition:'none'});fill();grow.offsetWidth;
+    grow.style.transition='';grow.classList.add('on');hub.classList.add('away');Object.assign(grow.style,{left:'44px',top:'30px',width:(body.clientWidth-88)+'px',height:(body.clientHeight-30)+'px'});grow.style.borderRadius='20px 20px 0 0'}
+  function closeCard(){if(!cur)return;cards();const c=hub.querySelector(`[data-card="${cur}"]`);hub.classList.remove('away');Object.assign(grow.style,rect(c));grow.style.borderRadius='20px';grow.classList.remove('on');cur=null}
+  hub.addEventListener('click',e=>{const c=e.target.closest('[data-card]');if(c)openCard(c.dataset.card)});
+  inn.addEventListener('click',e=>{if(e.target.id==='back5')closeCard()});
+  const set=o=>{if(!o)closeCard();app.classList.toggle('open',o)};
+  app.querySelector('[data-gear]').onclick=()=>set(!app.classList.contains('open'));
+  app.querySelector('[data-close]').onclick=()=>set(false);
+  addEventListener('keydown',e=>{if(e.key==='Escape'&&shown('s5')){cur?closeCard():set(false)}});
+  redraw.push(()=>{cards();fill()});cards();})();
+
+// ---- idea 6: settings where you are ----
+(()=>{const app=document.getElementById('a6'),pop=document.getElementById('pop6'),chip=document.getElementById('chip6');let tab='Log time',what=null;
+  const MAP={Home:'Island',Monitor:'Monitor','Log time':'Log time',Vault:'Vault',Share:null};
+  function draw(){const sec=what==='General'?'General':MAP[tab];
+    t6.textContent=tab;chipname6.textContent=MAP[tab]||tab;chip.style.display=MAP[tab]?'':'none';
+    chipdot6.style.display=ALL.some(s=>s.sec===MAP[tab]&&s.isNew)?'':'none';
+    app.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab));
+    chip.classList.toggle('on',what==='page');gear6.classList.toggle('on',what==='General');
+    pop.classList.toggle('on',!!what);pop.classList.toggle('low',what==='General');
+    if(what)pop.innerHTML=`<div class="gt">${sec.toUpperCase()}</div>`+box(ALL.filter(s=>s.sec===sec).slice(0,6).map(s=>row(s)))+(ALL.filter(s=>s.sec===sec).length>6?'<span class="all">3 more ›</span>':'');}
+  chip.onclick=e=>{e.stopPropagation();what=what==='page'?null:'page';draw()};
+  gear6.onclick=e=>{e.stopPropagation();what=what==='General'?null:'General';draw()};
+  app.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;what=null;draw()});
+  app.addEventListener('click',e=>{if(what&&!e.target.closest('#pop6')){what=null;draw()}});
+  addEventListener('keydown',e=>{if(e.key==='Escape'&&shown('s6')){what=null;draw()}});
+  redraw.push(draw);draw();})();
+
+// ---- idea 7: settings from the island itself ----
+(()=>{const isl=document.getElementById('isl7'),head=document.getElementById('head7'),rows=document.getElementById('rows7');let open=false,banner=null;
+  const KEYS=['Sit in the top bar','Show seconds','Show notifications in the island','Do not disturb','Focus timer','Monitor alerts'];
+  function draw(){
+    head.innerHTML=`<span>Thu 17 Dec 18:40${ST['Show seconds']?':25':''}</span><span class="sep"></span><span class="ring"></span><span>4h 12m</span>${ST['Do not disturb']?'<span>☾</span>':''}`;
+    rows.innerHTML=ALL.filter(s=>KEYS.includes(s.name)).map(s=>`<div class="row"><div class="tx">${s.name}${s.isNew?'<span class="inew">NEW</span>':''}<small>${s.sub}</small></div><div class="sw ${ST[s.name]?'on':''}" data-set="${esc(s.name)}"></div></div>`).join('')+
+      `<div class="foot"><button class="mini" id="test7">Send a test</button><span style="opacity:.7">All settings in Sauron ›</span><button class="mini" id="done7">Done</button></div>`;
+    isl.className='isl'+(ST['Sit in the top bar']?'':' float')+(open?' card':'')+(banner?' banner':'');
+    hint7.textContent=open?'The real island changes as you switch: no preview needed':(banner?'A test banner, straight from the island':'Right-click the island (here: just click it)');}
+  isl.addEventListener('click',e=>{
+    if(e.target.id==='done7'){open=false;draw();e.stopPropagation();return}
+    if(e.target.id==='test7'){open=false;e.stopPropagation();
+      if(ST['Show notifications in the island']&&!ST['Do not disturb']){banner=1;draw();clearTimeout(isl._t);isl._t=setTimeout(()=>{banner=null;draw()},2600)}
+      else{draw();hint7.textContent=ST['Do not disturb']?'Do not disturb is on: the banner waits in the list':'Notifications are off: GNOME shows its own banner'}
+      return}
+    if(!open&&!banner){open=true;draw()}});
+  document.getElementById('d7').addEventListener('click',e=>{if(open&&!e.target.closest('#isl7')){open=false;draw()}});
+  addEventListener('keydown',e=>{if(e.key==='Escape'&&shown('s7')){open=false;draw()}});
+  redraw.push(draw);draw();})();
+</script>
+</body>
+</html>

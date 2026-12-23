@@ -39,6 +39,14 @@ pub struct Look {
     pub alert_w: f32,
 }
 
+#[cfg(test)]
+impl Look {
+    /// What the Day zone says: the timer, its note, and the bar's clock.
+    pub fn said(&self) -> (String, &'static str, Option<String>) {
+        (self.timer.clone(), self.note, self.clock.clone())
+    }
+}
+
 /// What the capsule shows after Log time: the Now zone (one thing at a
 /// time) and the Status zone (one dot: the camera or the screen in use,
 /// unseen notifications, the moon in Do not disturb).
@@ -53,6 +61,9 @@ pub struct Marks {
     /// Something is playing: its bars, in the Now zone, when nothing else
     /// is there.
     pub media: bool,
+    /// The player's volume in percent, shown in place of the bars a
+    /// moment after the wheel turned it on them.
+    pub level: Option<u8>,
     /// The island shows notifications.
     pub bell: bool,
     /// The camera, or the screen, is in use: the dot is green, or orange.
@@ -99,16 +110,23 @@ impl Marks {
 
 /// The music bars' width.
 pub(super) const BARS_W: f32 = 14.;
+/// The volume's level in their place: a speaker, a short line and the
+/// percent (room for "100%", so it doesn't change width as it moves).
+pub(super) const LEVEL_LINE: f32 = 40.;
+fn level_w(g: &mut Canvas) -> f32 {
+    14. + 4. + LEVEL_LINE + 6. + g.width("100%", 11)
+}
 /// The Status mark's width.
 pub(super) const MARK_W: f32 = 12.;
 /// The room on each side of the line between two zones.
 pub(super) const ZONE_GAP: f32 = 10.;
 
 /// How wide the Now zone is, with the line before it: one thing, what's
-/// timed or else what's playing.
-fn now_w(g: &mut Canvas, live: Option<&NowShow>, media: bool) -> f32 {
+/// timed or else what's playing (its bars, or its volume's level).
+fn now_w(g: &mut Canvas, live: Option<&NowShow>, media: bool, level: bool) -> f32 {
     let w = match live {
         Some(l) => NOW_ICON + 5. + g.width(l.text(), 13),
+        None if media && level => level_w(g),
         None if media => BARS_W,
         None => 0.,
     };
@@ -306,7 +324,7 @@ pub fn look(
         media: marks.media && live.is_none(),
         ..marks
     };
-    let now_w = now_w(&mut g, live.as_ref(), marks.media);
+    let now_w = now_w(&mut g, live.as_ref(), marks.media, marks.level.is_some());
     let compact_w = PAD + day_w + now_w + status_w(marks) + PAD - 4.;
     let (.., alert_w) = alert_span(&mut g, &alert_text.1, &alert_text.2);
     let alert_w = alert_w + 36.;
@@ -339,9 +357,14 @@ mod tests {
         // The Now zone is there only while something plays; the count
         // widens the Status zone.
         let mut g = Canvas::new(&mut fonts, 1, 1);
-        assert_eq!(now_w(&mut g, None, false), 0.);
-        let music = now_w(&mut g, None, true);
+        assert_eq!(now_w(&mut g, None, false, false), 0.);
+        let music = now_w(&mut g, None, true, false);
         assert!(music > 0.);
+        // The volume's level, after a turn of the wheel: wider, but the
+        // same whatever it says.
+        let level = now_w(&mut g, None, true, true);
+        assert!(level > music);
+        assert_eq!(now_w(&mut g, None, false, true), 0.);
         let timer = FocusShow {
             time: "18:42".into(),
             progress: 0.3,
@@ -349,7 +372,7 @@ mod tests {
         };
         let timer = NowShow::Focus(timer);
         assert!(
-            now_w(&mut g, Some(&timer), true) > music,
+            now_w(&mut g, Some(&timer), true, false) > music,
             "the timer goes first"
         );
         // The Status zone: one dot, there only with something to say.

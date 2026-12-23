@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sauron · island media controls</title>
+<style>
+:root{--page:#1f1e1d;--win:#262624;--edge:#3a3936;--text:#f5f4ef;--sec:#a6a39a;--ter:#7d7a72;--accent:#d97757;--warm:#f1d3c6;--ok:#5fd38a;
+--glass:rgba(31,27,25,.72);--hair:rgba(255,255,255,.14);--f08:rgba(255,255,255,.08);--f12:rgba(255,255,255,.12);--f16:rgba(255,255,255,.16);--f22:rgba(255,255,255,.22);
+--blur:blur(28px) saturate(1.45);--font:"SF Pro Text","Inter","Cantarell",system-ui,sans-serif;--serif:"Newsreader","Source Serif 4",Georgia,serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text);font:14px/1.45 var(--font)}
+main{max-width:1120px;margin:0 auto;padding:26px 24px 70px}
+h1{font:400 32px/1.1 var(--serif);margin:0 0 6px}
+h2{font:400 24px/1.15 var(--serif);margin:30px 0 6px}
+p{color:var(--sec);margin:0 0 12px;max-width:800px}
+.top{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}
+.pillbtn{height:30px;padding:0 13px;border-radius:15px;border:1px solid var(--edge);background:var(--win);color:var(--sec);font:12.5px var(--font);cursor:pointer}
+.pillbtn.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.why{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
+.why div{background:var(--win);border:1px solid var(--edge);border-radius:14px;padding:12px 14px;font-size:13px;color:var(--sec)}
+.why b{display:block;color:var(--text);margin-bottom:3px}
+.cmp{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.cmp div{background:var(--win);border:1px solid var(--edge);border-radius:14px;padding:12px 14px;font-size:13px;color:var(--sec)}
+.cmp b{color:var(--text)}.bad{color:#ff9a8c}.good{color:var(--ok)}
+kbd{background:var(--win);border:1px solid var(--edge);border-radius:5px;padding:0 5px;font:12px var(--font);color:var(--text)}
+
+.desk{position:relative;height:500px;border-radius:16px;overflow:hidden;border:1px solid var(--edge);user-select:none;
+background:#15191f url("file:///usr/share/backgrounds/Cherry_Tree_in_Lakones_by_elenastravoravdi.jpg") center/cover}
+.bar{height:30px;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:12.5px;color:#ddd}
+.win{position:absolute;left:7%;top:110px;width:40%;height:330px;border-radius:12px;background:#f4f1ea;box-shadow:0 20px 50px rgba(0,0,0,.45)}
+.win i{display:block;height:9px;border-radius:5px;background:#d8d1c4;margin:16px 24px}.win i:nth-child(3n){width:55%;background:#d97757}
+.log{position:absolute;right:14px;bottom:12px;width:250px;font:11.5px ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.55);border-radius:10px;padding:8px 10px;line-height:1.5}
+.log b{color:var(--warm)}
+
+/* the island */
+.isl{position:absolute;left:50%;top:3px;transform:translateX(-50%);color:var(--text);background:var(--glass);border:1px solid var(--hair);
+backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);overflow:hidden;transition:width .36s cubic-bezier(.3,1.2,.5,1),height .36s cubic-bezier(.3,1.2,.5,1),border-radius .36s;
+width:300px;height:24px;border-radius:12px}
+.isl.peek{width:420px;height:44px;border-radius:16px}
+.isl.card.A{width:420px;height:262px;border-radius:24px;box-shadow:0 22px 60px rgba(0,0,0,.45)}
+.isl.card.B{width:560px;height:122px;border-radius:24px;box-shadow:0 22px 60px rgba(0,0,0,.45)}
+.pillrow{position:absolute;left:0;right:0;top:0;height:22px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:12.5px;white-space:nowrap;transition:opacity .2s}
+.isl.peek .pillrow,.isl.card .pillrow{opacity:0;pointer-events:none}
+.sep{width:1px;height:11px;background:var(--hair)}
+.now{display:inline-flex;align-items:center;gap:6px;padding:1px 8px;border-radius:10px;cursor:pointer}
+.now:hover{background:var(--f12)}
+.eq{display:inline-flex;gap:2px;align-items:flex-end;height:11px}
+.eq i{width:2.5px;background:var(--warm);border-radius:1px;animation:eq 1s ease-in-out infinite}
+.eq i:nth-child(2){animation-delay:.2s}.eq i:nth-child(3){animation-delay:.4s}
+.paused .eq i{animation-play-state:paused}
+@keyframes eq{0%,100%{height:3px}50%{height:11px}}
+.volhud{display:none;align-items:center;gap:6px;font-size:11.5px;color:var(--warm)}
+.volhud .t{width:54px;height:4px;border-radius:2px;background:var(--f16);overflow:hidden}.volhud .t i{display:block;height:100%;background:var(--warm)}
+.isl.wheel .volhud{display:inline-flex}.isl.wheel .now .ttl{display:none}
+
+/* peek: the mini strip */
+.peekrow{position:absolute;inset:0;display:flex;align-items:center;gap:10px;padding:0 12px;opacity:0;pointer-events:none;transition:opacity .2s .1s}
+.isl.peek .peekrow{opacity:1;pointer-events:auto}
+.peekrow .cv{width:28px;height:28px;border-radius:8px;flex:none}
+.peekrow .tx{flex:1;min-width:0;cursor:pointer}
+.peekrow .tx b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.peekrow .tx small{display:block;font-size:11px;color:var(--sec);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.peekline{position:absolute;left:12px;right:12px;bottom:4px;height:2px;border-radius:1px;background:var(--f12)}.peekline i{display:block;height:100%;background:var(--warm);border-radius:1px}
+.ib{width:28px;height:28px;border-radius:50%;border:0;background:none;color:var(--text);font-size:13px;cursor:pointer;display:grid;place-items:center;flex:none}
+.ib:hover{background:var(--f16)}.ib.big{width:46px;height:46px;font-size:18px;background:var(--f12)}.ib.big:hover{background:var(--f22)}
+
+/* the cards */
+.cardA,.cardB{position:absolute;inset:0;opacity:0;pointer-events:none;transition:opacity .2s .12s}
+.isl.card.A .cardA,.isl.card.B .cardB{opacity:1;pointer-events:auto}
+.cardA{padding:18px}
+.cover{border-radius:14px;flex:none;background:radial-gradient(90% 90% at 30% 25%,#f0a080,#b85a3c 55%,#4a2a20);box-shadow:0 6px 16px rgba(0,0,0,.35)}
+.head{display:flex;gap:14px;align-items:center}
+.head .cover{width:68px;height:68px}
+.head b{display:block;font-size:15.5px}.head small{color:var(--sec);font-size:12.5px}
+.close{margin-left:auto;align-self:flex-start}
+/* the seek bar: a tall area to grab, a thin line to see */
+.seek{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:11.5px;color:var(--sec);font-variant-numeric:tabular-nums}
+.track{position:relative;flex:1;height:26px;cursor:pointer;touch-action:none}
+.track .line{position:absolute;left:0;right:0;top:50%;height:5px;margin-top:-2.5px;border-radius:3px;background:var(--f12);transition:height .15s,margin .15s}
+.track .fill{position:absolute;left:0;top:50%;height:5px;margin-top:-2.5px;border-radius:3px;background:var(--text);transition:height .15s,margin .15s}
+.track .knob{position:absolute;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.4);transform:scale(0);transition:transform .15s}
+.track:hover .line,.track:hover .fill,.track.drag .line,.track.drag .fill{height:7px;margin-top:-3.5px}
+.track:hover .knob,.track.drag .knob{transform:scale(1)}
+.track.drag .knob{transform:scale(1.2)}
+.tip{position:absolute;bottom:24px;transform:translateX(-50%);padding:2px 7px;border-radius:7px;background:rgba(0,0,0,.75);color:#fff;font-size:11px;opacity:0;pointer-events:none;transition:opacity .12s;white-space:nowrap}
+.track:hover .tip,.track.drag .tip{opacity:1}
+.ghost{position:absolute;top:50%;width:2px;height:11px;margin-top:-5.5px;background:rgba(255,255,255,.45);border-radius:1px;opacity:0;pointer-events:none}
+.track:hover .ghost{opacity:1}.track.drag .ghost{opacity:0}
+.ctl{display:flex;align-items:center;margin-top:10px}
+.ctl .mid{display:flex;align-items:center;gap:14px;margin:0 auto}
+.vol{display:flex;align-items:center;gap:6px;width:150px}
+.vol .track{height:26px}.vol .fill{background:var(--warm)}
+.vol .pc{width:30px;font-size:11px;color:var(--sec);text-align:right;font-variant-numeric:tabular-nums}
+.side{width:150px;display:flex;gap:6px}
+.chip{height:22px;padding:0 9px;border-radius:11px;background:var(--f08);font-size:11.5px;display:inline-flex;align-items:center;gap:5px;color:var(--sec);cursor:pointer}
+.chip.on{background:var(--f16);color:var(--text)}
+/* B */
+.cardB{padding:14px 16px;display:grid;grid-template-columns:auto 1fr auto;grid-template-rows:auto auto;column-gap:14px;row-gap:6px;align-items:center}
+.cardB .cover{width:56px;height:56px;grid-row:1}
+.cardB .tx b{display:block;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cardB .tx small{color:var(--sec);font-size:12px}
+.cardB .right{display:flex;align-items:center;gap:6px}
+.cardB .seek{grid-column:1 / -1;margin-top:0}
+.cardB .vol{width:128px}
+
+/* today's card, as it is */
+.old{position:relative;width:400px;height:254px;border-radius:24px;background:var(--glass);border:1px solid var(--hair);padding:18px;margin:10px 0}
+.old .line{position:absolute;left:58px;right:62px;top:136px;height:5px;border-radius:3px;background:var(--f12)}.old .line i{display:block;width:30%;height:100%;border-radius:3px;background:var(--text)}
+.old .t1{position:absolute;left:18px;top:128px;font-size:11px;color:var(--sec)}.old .t2{position:absolute;right:18px;top:128px;font-size:11px;color:var(--sec)}
+.old .btns{position:absolute;left:0;right:0;top:152px;display:flex;justify-content:center;gap:22px}
+.old .v{position:absolute;right:18px;top:228px;width:70px;height:5px;border-radius:3px;background:var(--f12)}.old .v i{display:block;width:50%;height:100%;border-radius:3px;background:var(--text)}
+.old .ch{position:absolute;left:18px;top:219px}
+.note{position:absolute;font-size:11.5px;color:#ff9a8c;white-space:nowrap}
+.note:before{content:"";position:absolute;left:-8px;top:8px;width:6px;height:1px;background:#ff9a8c}
+.tworow{display:grid;grid-template-columns:420px 1fr;gap:20px;align-items:start}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>Island media controls</h1>
+<p>What I'd change, and why. The desk below is live: hover, click, drag and scroll on it. The box at its bottom right shows what Sauron would tell the music player, so you can see that a drag sends one seek, not hundreds.</p>
+
+<h2>Today</h2>
+<div class="tworow">
+  <div class="old">
+    <div class="head"><div class="cover" style="width:64px;height:64px"></div><div><b>Night Drive</b><small>Kavinsky · Spotify</small></div></div>
+    <span class="t1">1:12</span><div class="line"><i></i></div><span class="t2">-2:48</span>
+    <div class="btns"><span class="ib" data-i="prev"></span><span class="ib big" data-i="pause"></span><span class="ib" data-i="next"></span></div>
+    <span class="ch chip on">Spotify</span><div class="v"><i></i></div>
+    <span class="note" style="left:300px;top:112px">click only, 5 px tall</span>
+    <span class="note" style="left:296px;top:204px">70 px, click only</span>
+  </div>
+  <div class="cmp" style="grid-template-columns:1fr">
+    <div><b class="bad">Getting there:</b> the card opens only by clicking the small music part of the pill. No hover, no shortcut, and pause or next needs the card open first.</div>
+    <div><b class="bad">Progress bar:</b> a press sends one seek and that's all. Nothing follows the pointer, so it can't be dragged, and its grab area is 20 px tall around a 5 px line.</div>
+    <div><b class="bad">Volume:</b> a 70 px line in the bottom corner, click only, no wheel, no number, no mute. One pixel is 1.4% of the volume, so a click rarely lands where you meant.</div>
+  </div>
+</div>
+
+<h2>Proposed</h2>
+<div class="top"><button class="pillbtn on" data-l="A">Card A · Roomy</button><button class="pillbtn" data-l="B">Card B · Low and wide</button><span style="flex:1"></span>
+  <span style="color:var(--sec);font-size:13px">Try: hover the music part · scroll on it · click the title · drag the bars · <kbd>Esc</kbd></span></div>
+<div class="desk" id="desk">
+  <div class="bar"><span>Activities</span><span style="opacity:.8">Thu 18:40</span></div>
+  <div class="win"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="isl" id="isl">
+    <div class="pillrow"><span>Thu 17 Dec 18:40</span><span class="sep"></span><span>4h 12m</span><span class="sep"></span>
+      <span class="now" id="now"><span class="eq"><i></i><i></i><i></i></span><span class="ttl">Night Drive</span>
+        <span class="volhud"><span data-i="vol1" style="display:inline-flex"></span><span class="t"><i id="hudfill"></i></span><span id="hudpc"></span></span></span></div>
+    <div class="peekrow" id="peekrow">
+      <div class="cover cv"></div><div class="tx" id="peektx"><b>Night Drive</b><small>Kavinsky · Spotify</small></div>
+      <button class="ib" data-c="prev" data-i="prev"></button><button class="ib" data-c="toggle" data-play></button><button class="ib" data-c="next" data-i="next"></button>
+      <div class="peekline"><i data-fill></i></div>
+    </div>
+    <div class="cardA">
+      <div class="head"><div class="cover"></div><div><b>Night Drive</b><small>Kavinsky · Spotify</small></div><button class="ib close" data-c="close" data-i="close"></button></div>
+      <div class="seek"><span data-pos>1:12</span><div class="track" data-seek><div class="line"></div><div class="fill" data-fill></div><div class="ghost"></div><div class="knob"></div><div class="tip"></div></div><span data-left>-2:48</span></div>
+      <div class="ctl"><div class="side"><span class="chip on">Spotify</span><span class="chip">Zen</span></div>
+        <div class="mid"><button class="ib" data-c="prev" data-i="prev"></button><button class="ib big" data-c="toggle" data-play></button><button class="ib" data-c="next" data-i="next"></button></div>
+        <div class="vol"><button class="ib" data-c="mute" data-volicon></button><div class="track" data-vol><div class="line"></div><div class="fill" data-vfill></div><div class="knob"></div><div class="tip"></div></div></div></div>
+      <div style="text-align:center;font-size:11px;color:var(--ter);margin-top:8px">Scroll anywhere on the card to change the volume</div>
+    </div>
+    <div class="cardB">
+      <div class="cover"></div><div class="tx"><b>Night Drive</b><small>Kavinsky · Spotify</small></div>
+      <div class="right"><button class="ib" data-c="prev" data-i="prev"></button><button class="ib big" data-c="toggle" data-play style="width:40px;height:40px"></button><button class="ib" data-c="next" data-i="next"></button>
+        <span style="width:8px"></span><div class="vol"><button class="ib" data-c="mute" data-volicon></button><div class="track" data-vol><div class="line"></div><div class="fill" data-vfill></div><div class="knob"></div><div class="tip"></div></div></div>
+        <button class="ib" data-c="close" data-i="close"></button></div>
+      <div class="seek"><span data-pos>1:12</span><div class="track" data-seek><div class="line"></div><div class="fill" data-fill></div><div class="ghost"></div><div class="knob"></div><div class="tip"></div></div><span data-left>-2:48</span></div>
+    </div>
+  </div>
+  <div class="log" id="log"><b>To the player</b><br><span id="logt">nothing yet</span></div>
+</div>
+
+<div class="why">
+  <div><b>1 · Hover to reach it</b>Rest the pointer on the music part of the pill and it grows into a small strip: cover, title, previous, pause, next and a thin progress line. No click needed for the common things. Click the title for the full card. It folds back when the pointer leaves.</div>
+  <div><b>2 · A bar you can drag</b>Press anywhere on the bar and move: the knob and the time follow the pointer, even when the pointer drifts off the line. The player is told once, on release. Hovering shows the time under the pointer before you click. The area to grab is 26 px tall.</div>
+  <div><b>3 · Volume that behaves</b>A 110 px slider you can drag, with a percentage while you change it. The speaker button mutes and brings the old level back. The wheel changes it by 5% anywhere on the card, and on the pill's music part without opening anything.</div>
+</div>
+<div class="why">
+  <div><b>Card A · Roomy</b>Close to today's card: cover and title on top, the bar across, the buttons in the middle with the players on the left and the volume on the right. About the same size as now (420×262).</div>
+  <div><b>Card B · Low and wide</b>One row of cover, title, buttons and volume, with the bar across the bottom (560×122). Half the height, so it covers less of what you're doing; a long title has less room.</div>
+  <div><b>What stays</b>The island's glass, the colours, the players' chips, and the card growing out of the pill. Players that don't offer volume or seeking (some browsers) show those parts greyed, as today.</div>
+</div>
+</main>
+
+<script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const ICON={
+ prev:'<path d="M6 5v14M19 5l-10 7 10 7z"/>',next:'<path d="M18 5v14M5 5l10 7-10 7z"/>',
+ play:'<path d="M7 4l13 8-13 8z"/>',pause:'<path d="M7 4h4v16H7zM13 4h4v16h-4z"/>',
+ close:'<path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
+ vol0:'<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9l5 6M22 9l-5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+ vol1:'<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 9.5a3.5 3.5 0 010 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+ vol2:'<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 9.5a3.5 3.5 0 010 5M19 7a7 7 0 010 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'};
+const ico=(n,z)=>`<svg viewBox="0 0 24 24" width="${z||15}" height="${z||15}" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round">${ICON[n]}</svg>`;
+document.querySelectorAll('[data-i]').forEach(e=>e.innerHTML=ico(e.dataset.i,e.classList.contains('big')?19:14));
+
+const isl=$('#isl'),desk=$('#desk');
+const M={len:240,pos:72,vol:.5,muted:false,was:.5,playing:true,layout:'A',mode:'pill'};
+const fmt=s=>{s=Math.max(0,Math.round(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+let logs=[];const log=t=>{logs.unshift(t);logs=logs.slice(0,5);$('#logt').innerHTML=logs.join('<br>')};
+function paint(){
+  const f=M.pos/M.len*100, v=(M.muted?0:M.vol)*100;
+  $$('[data-fill]').forEach(e=>{if(!e.closest('.track.drag'))e.style.width=f+'%'});
+  $$('[data-seek]').forEach(t=>{if(!t.classList.contains('drag'))t.querySelector('.knob').style.left=f+'%'});
+  $$('[data-pos]').forEach(e=>{if(!e.dataset.hold)e.textContent=fmt(M.pos)});
+  $$('[data-left]').forEach(e=>{if(!e.dataset.hold)e.textContent='-'+fmt(M.len-M.pos)});
+  $$('[data-vfill]').forEach(e=>e.style.width=v+'%');
+  $$('[data-vol] .knob').forEach(e=>e.style.left=v+'%');
+  $$('[data-volicon]').forEach(e=>e.innerHTML=ico(M.muted||M.vol===0?'vol0':M.vol<.5?'vol1':'vol2',15));
+  $$('[data-play]').forEach(e=>e.innerHTML=ico(M.playing?'pause':'play',e.classList.contains('big')?19:14));
+  isl.classList.toggle('paused',!M.playing);
+  $('#hudfill').style.width=v+'%';$('#hudpc').textContent=Math.round(v)+'%';
+}
+function mode(m){M.mode=m;isl.className='isl'+(m==='peek'?' peek':m==='card'?' card '+M.layout:'')+(M.playing?'':' paused')}
+setInterval(()=>{if(M.playing&&!dragging){M.pos=M.pos>=M.len?0:M.pos+.25;paint()}},250);
+// ---- reaching it: hover to peek, click the title for the card
+let peekT=null,leaveT=null;
+$('#now').addEventListener('mouseenter',()=>{clearTimeout(leaveT);peekT=setTimeout(()=>{if(M.mode==='pill')mode('peek')},220)});
+$('#now').addEventListener('mouseleave',()=>clearTimeout(peekT));
+$('#now').addEventListener('click',()=>mode('card'));
+isl.addEventListener('mouseenter',()=>clearTimeout(leaveT));
+isl.addEventListener('mouseleave',()=>{if(dragging)return;leaveT=setTimeout(()=>{if(M.mode==='peek')mode('pill')},350)});
+$('#peektx').addEventListener('click',()=>mode('card'));
+desk.addEventListener('mousedown',e=>{if(M.mode==='card'&&!e.target.closest('#isl'))mode('pill')});
+addEventListener('keydown',e=>{if(e.key==='Escape')mode('pill')});
+// ---- buttons
+isl.addEventListener('click',e=>{const b=e.target.closest('[data-c]');if(!b)return;e.stopPropagation();const c=b.dataset.c;
+  if(c==='toggle'){M.playing=!M.playing;log('PlayPause')}
+  if(c==='prev'){M.pos=0;log('Previous')}
+  if(c==='next'){M.pos=0;log('Next')}
+  if(c==='mute'){if(M.muted||M.vol===0){M.muted=false;M.vol=M.vol||M.was||.5}else{M.was=M.vol;M.muted=true}log('Volume = '+(M.muted?'0.00':M.vol.toFixed(2)))}
+  if(c==='close')mode('pill');
+  paint()});
+// ---- dragging the seek bar and the volume: follow the pointer, tell the player once
+let dragging=null;
+const frac=(t,e)=>{const r=t.getBoundingClientRect();return Math.min(1,Math.max(0,(e.clientX-r.left)/r.width))};
+function hoverTip(t,e){const f=frac(t,e),tip=t.querySelector('.tip'),g=t.querySelector('.ghost');tip.style.left=f*100+'%';
+  tip.textContent=t.dataset.seek!==undefined?fmt(f*M.len):Math.round(f*100)+'%';if(g)g.style.left=f*100+'%'}
+$$('.track').forEach(t=>{
+  t.addEventListener('pointermove',e=>{if(!dragging)hoverTip(t,e)});
+  t.addEventListener('pointerdown',e=>{e.preventDefault();dragging=t;t.classList.add('drag');t.setPointerCapture(e.pointerId);drag(e)});
+  t.addEventListener('pointermove',e=>{if(dragging===t)drag(e)});
+  const end=e=>{if(dragging!==t)return;const f=frac(t,e);t.classList.remove('drag');dragging=null;
+    if(t.dataset.seek!==undefined){M.pos=f*M.len;log('SetPosition '+fmt(M.pos)+'  <span style="opacity:.6">(once, on release)</span>');$$('[data-pos],[data-left]').forEach(x=>delete x.dataset.hold)}
+    else{log('Volume = '+M.vol.toFixed(2)+'  <span style="opacity:.6">(on release)</span>')}
+    paint()};
+  t.addEventListener('pointerup',end);t.addEventListener('pointercancel',end);
+});
+function drag(e){const t=dragging,f=frac(t,e);hoverTip(t,e);
+  if(t.dataset.seek!==undefined){t.querySelector('.knob').style.left=f*100+'%';t.querySelector('.fill').style.width=f*100+'%';
+    const card=t.closest('.cardA,.cardB');card.querySelector('[data-pos]').dataset.hold=1;card.querySelector('[data-left]').dataset.hold=1;
+    card.querySelector('[data-pos]').textContent=fmt(f*M.len);card.querySelector('[data-left]').textContent='-'+fmt(M.len-f*M.len)}
+  else{M.vol=f;M.muted=false;paint()}}
+// ---- the wheel: volume, on the card and on the pill's music part
+let wheelT=null;
+function wheel(e){e.preventDefault();M.muted=false;M.vol=Math.min(1,Math.max(0,Math.round((M.vol+(e.deltaY<0?.05:-.05))*20)/20));paint();
+  log('Volume = '+M.vol.toFixed(2));
+  if(M.mode!=='card'){isl.classList.add('wheel');clearTimeout(wheelT);wheelT=setTimeout(()=>isl.classList.remove('wheel'),1100)}}
+$('#now').addEventListener('wheel',wheel,{passive:false});
+$$('.cardA,.cardB,#peekrow').forEach(c=>c.addEventListener('wheel',wheel,{passive:false}));
+// ---- layouts
+$$('[data-l]').forEach(b=>b.onclick=()=>{M.layout=b.dataset.l;$$('[data-l]').forEach(x=>x.classList.toggle('on',x===b));mode('card')});
+paint();mode('pill');
+</script>
+</body>
+</html>

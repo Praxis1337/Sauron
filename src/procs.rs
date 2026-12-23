@@ -41,6 +41,10 @@ const KNOWN: &[(&str, &str)] = &[
     ("x11vnc", "x11vnc VNC server"),
     ("Xvnc", "VNC server"),
     ("Xtigervnc", "VNC server"),
+    ("Xtightvnc", "VNC server"),
+    ("Xvnc-core", "RealVNC server"),
+    ("vncserver-x11-core", "RealVNC server"),
+    ("vncserver-x11-c", "RealVNC server"), // the kernel's 15-byte command name
     ("x0vncserver", "VNC server"),
     ("x0tigervncserver", "VNC server"),
     ("vncserver", "VNC server"),
@@ -110,7 +114,7 @@ fn known(name: &str) -> Option<&'static str> {
 
 /// The names a process is identified by: its program, a script run by an
 /// interpreter, and the kernel's (15-byte) command name.
-fn identify(cmdline: &[u8], comm: &str) -> Option<(String, &'static str)> {
+pub(crate) fn identify(cmdline: &[u8], comm: &str) -> Option<(String, &'static str)> {
     let all: Vec<&[u8]> = cmdline
         .split(|&b| b == 0)
         .filter(|a| !a.is_empty())
@@ -135,7 +139,7 @@ fn identify(cmdline: &[u8], comm: &str) -> Option<(String, &'static str)> {
 }
 
 /// True when the /proc mount hides other users' processes.
-fn hides_pids(mountinfo: &str) -> bool {
+pub(crate) fn hides_pids(mountinfo: &str) -> bool {
     mountinfo.lines().any(|line| {
         let mount_point = line.split_ascii_whitespace().nth(4);
         let Some((_, tail)) = line.split_once(" - ") else {
@@ -350,7 +354,7 @@ fn captures(
 }
 
 /// The process numbers in a /proc tree.
-fn pids(root: &Path) -> Result<Vec<u32>, ()> {
+pub(crate) fn pids(root: &Path) -> Result<Vec<u32>, ()> {
     Ok(fs::read_dir(root)
         .map_err(|_| ())?
         .flatten()

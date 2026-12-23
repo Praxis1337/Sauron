@@ -35,90 +35,174 @@ const SECTIONS: [(Icon, &str, &str); 8] = [
     (Icon::Keyboard, "Keyboard", "Keys"),
 ];
 
+/// The Settings sections with something this version added: their new rows
+/// carry a "New" mark until the section has been seen once.
+const NEW_IN: [usize; 4] = {
+    use crate::app::types::section::{ENCRYPTION, GENERAL, ISLAND, LOG_TIME};
+    [GENERAL, ENCRYPTION, LOG_TIME, ISLAND]
+};
+/// The dot on a section (and on Settings in the sidebar) with new marks.
+pub(super) const NEW_DOT: f32 = 7.;
+
 impl App {
+    /// Whether Settings section `section` still has "New" marks to show:
+    /// not seen yet, or seen during this visit. Island's are on rows shown
+    /// only while the island is on.
+    pub(in crate::app) fn new_marks_in(&self, section: usize) -> bool {
+        use crate::app::types::section::ISLAND;
+        let now = sauron::config::new_marks_bit(section)
+            .is_some_and(|bit| self.marks_seen_now & bit != 0);
+        NEW_IN.contains(&section)
+            && (section != ISLAND || self.c.desktop_clock.enabled)
+            && (now || self.c.new_marks_unseen(section))
+    }
+
+    /// Whether any section still has: the dot on Settings in the sidebar.
+    pub(in crate::app) fn new_marks_anywhere(&self) -> bool {
+        NEW_IN.into_iter().any(|s| self.new_marks_in(s))
+    }
+
+    /// How long the section on screen has been open (seconds), while its
+    /// marks still glint: for a little while after it opens, and never
+    /// with Reduce motion. The glint keeps time from there, so it starts
+    /// as the section opens and ends at rest.
+    fn new_marks_glint(&self) -> Option<f32> {
+        let open_for = self.tab_changed.max(self.section_changed).elapsed();
+        (!self.calm() && self.new_marks_in(self.settings_section) && open_for < GLINT_FOR)
+            .then_some(open_for.as_secs_f32())
+    }
+
+    /// Whether the marks on screen are still glinting.
+    pub(in crate::app) fn new_marks_glinting(&self) -> bool {
+        self.new_marks_glint().is_some()
+    }
+
+    /// The "New" mark for a row of `section`, while that section's marks
+    /// haven't been seen.
+    fn new_mark(&self, k: Colors, section: usize) -> Option<El<'_>> {
+        self.new_marks_in(section)
+            .then(|| new_chip(k, self.new_marks_glint()))
+    }
+
     /// Settings › Island: the pill over the top bar, its timer, and the
     /// notifications it shows.
-    fn island_settings(&self, k: Colors) -> Vec<(&'static str, Vec<El<'_>>)> {
+    fn island_settings<'a>(&'a self, k: Colors) -> Vec<(&'static str, Vec<El<'a>>)> {
         use crate::app::desktop_clock::Change;
+        use crate::app::types::IslandRow;
         use sauron::config::TimerShows;
         let p = self.c.desktop_clock;
         let on = |v: bool, change: fn(bool) -> Change| {
             switch(k, v, 18, 1., move |v| Msg::Clock(change(v)))
         };
-        let mut bar = vec![setting(
-            k,
-            "Show the island",
-            Some(self.clock_status()),
-            on(p.enabled, Change::Enable),
+        // Each row tells the preview above when the pointer comes over it.
+        let shows = |row: IslandRow, el: El<'a>| -> El<'a> {
+            iced::widget::mouse_area(el)
+                .on_enter(Msg::IslandPreview(row))
+                .into()
+        };
+        let mut bar = vec![shows(
+            IslandRow::Show,
+            setting(
+                k,
+                "Show the island",
+                Some(self.clock_status()),
+                on(p.enabled, Change::Enable),
+            ),
         )];
         if !p.enabled {
             return vec![("In the top bar", bar)];
         }
-        bar.push(setting(
-            k,
-            "Sit in the top bar",
-            Some("Floats under it when the bar has no room.".into()),
-            switch(k, p.docked, 18, 1., |_| Msg::Clock(Change::Dock)),
+        bar.push(shows(
+            IslandRow::Dock,
+            setting(
+                k,
+                "Sit in the top bar",
+                Some("Floats under it when the bar has no room.".into()),
+                switch(k, p.docked, 18, 1., |_| Msg::Clock(Change::Dock)),
+            ),
         ));
-        bar.push(setting(
-            k,
-            "Placement",
-            Some("Drag the island to move it.".into()),
-            btn(k, Btn::Push, None, "Reset", Some(Msg::Clock(Change::Reset))).into(),
+        bar.push(shows(
+            IslandRow::Dock,
+            setting(
+                k,
+                "Placement",
+                Some("Drag the island to move it.".into()),
+                btn(k, Btn::Push, None, "Reset", Some(Msg::Clock(Change::Reset))).into(),
+            ),
         ));
-        let shows = TimerShows::ALL
+        let choices = TimerShows::ALL
             .into_iter()
             .map(|v| (v.label(), Msg::Clock(Change::Shows(v)), p.shows == v))
             .collect();
         let timer = vec![
-            setting_wide(
-                k,
-                "Timer shows",
-                Some(
-                    match p.shows {
-                        TimerShows::Today => "Today's time so far.",
-                        TimerShows::ToGo => "What's left of today's target.",
-                        TimerShows::Week => "The week's total so far.",
-                    }
-                    .into(),
+            shows(
+                IslandRow::Timer,
+                setting_wide(
+                    k,
+                    "Timer shows",
+                    Some(
+                        match p.shows {
+                            TimerShows::Today => "Today's time so far.",
+                            TimerShows::ToGo => "What's left of today's target.",
+                            TimerShows::Week => "The week's total so far.",
+                        }
+                        .into(),
+                    ),
+                    segmented(k, choices, None, None),
+                    self.stack(segmented_width(&["Today", "To go", "Week"])),
                 ),
-                segmented(k, shows, None, None),
-                self.stack(segmented_width(&["Today", "To go", "Week"])),
             ),
-            setting(
-                k,
-                "Show seconds",
-                None,
-                switch(k, p.seconds, 18, 1., |_| Msg::Clock(Change::Seconds)),
+            shows(
+                IslandRow::Seconds,
+                setting(
+                    k,
+                    "Show seconds",
+                    None,
+                    switch(k, p.seconds, 18, 1., |_| Msg::Clock(Change::Seconds)),
+                ),
             ),
         ];
-        let mut notes = vec![setting(
-            k,
-            "Show notifications in the island",
-            Some(
-                "Banners come from the island instead of GNOME, and wait in its list. Apps muted in GNOME stay muted."
-                    .into(),
-            ),
-            on(p.notifications, Change::Notifications),
-        )];
-        if p.notifications {
-            notes.push(setting(
+        let mark = || self.new_mark(k, crate::app::types::section::ISLAND);
+        let mut notes = vec![shows(
+            IslandRow::Notifications,
+            setting_marked(
                 k,
-                "Do not disturb",
+                "Show notifications in the island",
+                mark(),
                 Some(
-                    "Banners wait in the list. The same switch as the moon in the island's list."
+                    "Banners come from the island instead of GNOME, and wait in its list. Apps muted in GNOME stay muted."
                         .into(),
                 ),
-                on(p.dnd, Change::Dnd),
+                on(p.notifications, Change::Notifications),
+            ),
+        )];
+        if p.notifications {
+            notes.push(shows(
+                IslandRow::Dnd,
+                setting_marked(
+                    k,
+                    "Do not disturb",
+                    mark(),
+                    Some(
+                        "Banners wait in the list. The same switch as the moon in the island's list."
+                            .into(),
+                    ),
+                    on(p.dnd, Change::Dnd),
+                ),
             ));
         }
         use crate::app::desktop_clock::Tool;
         let tool = |name: &'static str, about: &'static str, t: Tool, v: bool| {
-            setting(
-                k,
-                name,
-                Some(about.into()),
-                switch(k, v, 18, 1., move |v| Msg::Clock(Change::Tool(t, v))),
+            let row = IslandRow::of(Change::Tool(t, v)).unwrap_or(IslandRow::Show);
+            shows(
+                row,
+                setting_marked(
+                    k,
+                    name,
+                    mark(),
+                    Some(about.into()),
+                    switch(k, v, 18, 1., move |v| Msg::Clock(Change::Tool(t, v))),
+                ),
             )
         };
         let tools = p.tools;
@@ -223,9 +307,10 @@ impl App {
                 (!account.busy()).then_some(Msg::AttendoAskDisconnect),
             ));
         }
-        let attendo = vec![setting_wide(
+        let attendo = vec![setting_wide_marked(
             k,
             "1337 Attendo",
+            self.new_mark(k, crate::app::types::section::LOG_TIME),
             Some(description),
             actions.into(),
             self.stack(210.),
@@ -391,9 +476,23 @@ impl App {
     /// A setting row with an on/off switch for `key`. The switch slides
     /// when flipped (its flip key is the `Switch`'s name).
     fn toggle_row(&self, k: Colors, title: &str, sub: String, on: bool, key: Switch) -> El<'_> {
-        setting(
+        self.toggle_row_marked(k, title, None, sub, on, key)
+    }
+
+    /// [`App::toggle_row`] with a mark beside its name.
+    fn toggle_row_marked<'a>(
+        &self,
+        k: Colors,
+        title: &str,
+        mark: Option<El<'a>>,
+        sub: String,
+        on: bool,
+        key: Switch,
+    ) -> El<'a> {
+        setting_marked(
             k,
             title,
+            mark,
             Some(sub),
             switch(k, on, 18, self.flip(&format!("{key:?}")), move |v| {
                 Msg::Toggle(key, v)
@@ -597,9 +696,10 @@ impl App {
         };
         let encryption: Vec<El> = vec![
             setting(k, "gocryptfs", Some(helper_sub), helper_controls),
-            setting(
+            setting_marked(
                 k,
                 "Face unlock",
+                self.new_mark(k, crate::app::types::section::ENCRYPTION),
                 Some(if self.face_enrolled {
                     "Face enrolled".into()
                 } else {
@@ -1008,7 +1108,14 @@ impl App {
                     self.accent_swatches(k),
                     self.stack(6. * 18. + 5. * 8.),
                 ),
-                self.toggle_row(k, "Reduce motion", "Pages, popups and the island change in place, without sliding or fading.".into(), self.calm(), Switch::ReduceMotion),
+                self.toggle_row_marked(
+                    k,
+                    "Reduce motion",
+                    self.new_mark(k, crate::app::types::section::GENERAL),
+                    "Pages, popups and the island change in place, without sliding or fading.".into(),
+                    self.calm(),
+                    Switch::ReduceMotion,
+                ),
                 version_row,
                 channel_row,
                 setting(
@@ -1515,12 +1622,13 @@ impl App {
                 button(
                     row![
                         icon(glyph, 16).color(glyph_fg),
-                        text(name).size(13).color(fg).font(ui_font(if on {
-                            Weight::Semibold
-                        } else {
-                            Weight::Medium
-                        })),
+                        text(name)
+                            .size(13)
+                            .color(fg)
+                            .font(ui_font(if on { Weight::Semibold } else { Weight::Medium }))
+                            .width(Length::Fill),
                     ]
+                    .push(self.new_marks_in(i).then(|| dot(k.accent, NEW_DOT)))
                     .spacing(11)
                     .align_y(Alignment::Center),
                 )
@@ -1532,24 +1640,39 @@ impl App {
         }
         // The chosen section slides in, like a page does.
         let slide = (1. - ease_out(since(self.section_changed, 0.22))) * 8.;
+        // The island's preview sits on top of its rows, in view while they
+        // scroll.
+        let preview = (self.settings_section == crate::app::types::section::ISLAND)
+            .then(|| self.island_preview(k));
+        let panel = container(self.sheet_panel(k, preview, self.settings(k)))
+            .padding(pad(slide, 0., 0., 0.));
         if self.settings_tabs() {
             // Narrow: the sections become tabs across the top.
             let mut tabs = Row::new().spacing(2);
             for (i, (_, _, name)) in SECTIONS.into_iter().enumerate() {
                 let on = self.settings_section == i;
-                tabs = tabs.push(
-                    button(
-                        text(name)
-                            .size(12)
-                            .color(if on { k.text } else { k.secondary })
-                            .font(ui_font(if on { Weight::Semibold } else { Weight::Medium }))
-                            .width(Length::Fill)
-                            .align_x(alignment::Horizontal::Center),
-                    )
+                let name = text(name)
+                    .size(12)
+                    .color(if on { k.text } else { k.secondary })
+                    .font(ui_font(if on { Weight::Semibold } else { Weight::Medium }))
                     .width(Length::Fill)
-                    .padding([7, 4])
-                    .on_press(Msg::SettingsSection(i))
-                    .style(button_paint(k, Btn::Nav(on))),
+                    .align_x(alignment::Horizontal::Center);
+                // Its new marks' dot sits in the tab's corner, as a long
+                // name fills the tab.
+                let tab = iced::widget::Stack::new()
+                    .push(container(name).padding([7, 4]))
+                    .push(self.new_marks_in(i).then(|| {
+                        container(dot(k.accent, NEW_DOT - 2.))
+                            .width(Length::Fill)
+                            .align_x(alignment::Horizontal::Right)
+                            .padding([4, 4])
+                    }));
+                tabs = tabs.push(
+                    button(tab)
+                        .width(Length::Fill)
+                        .padding(0)
+                        .on_press(Msg::SettingsSection(i))
+                        .style(button_paint(k, Btn::Nav(on))),
                 );
             }
             return column![
@@ -1560,7 +1683,7 @@ impl App {
                         .style(fill(alpha(k.track, 0.7), 10.))
                 )
                 .padding(pad(14., 0., 12., 0.)),
-                container(self.sheet_panel(k, self.settings(k))).padding(pad(slide, 0., 0., 0.)),
+                panel,
             ]
             .height(Length::Fill)
             .into();
@@ -1582,8 +1705,6 @@ impl App {
         ]
         .width(SETTINGS_NAV)
         .height(Length::Fill);
-        let panel =
-            container(self.sheet_panel(k, self.settings(k))).padding(pad(slide, 0., 0., 0.));
         row![left, panel].spacing(18).height(Length::Fill).into()
     }
 }

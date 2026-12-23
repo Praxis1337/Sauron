@@ -1,0 +1,557 @@
+//! The island as Settings › Island's preview shows it: drawn by the
+//! island's own painter (`paint`), from the person's settings and a
+//! made-up day. What the preview shows is then what the island would
+//! show: where the seconds go, what a floating pill holds, the moon in Do
+//! not disturb, how a banner grows.
+use super::{
+    island::{Grow, Island, Mode, GROWN_W, MORPH_FOR},
+    model::{Ask, Clock, FocusNow, Frame, Live, Privacy, Sample, Totals, FLOAT_H, PILL_W},
+    notify::Notice,
+    paint::{self, Calendar, Cards, Fonts, List, Marks, Notes},
+    x11::GnomeClock,
+};
+use chrono::{DateTime, Local, Timelike};
+use sauron::{
+    config::{Accent, ClockPrefs},
+    logtime::Snapshot,
+};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant, SystemTime},
+};
+use tiny_skia::Pixmap;
+
+/// The pill's height in a top bar `bar` tall, as `Desktop::place` makes it.
+pub const fn docked_height(bar: i32) -> i32 {
+    let h = bar - 4;
+    if h < 30 {
+        h
+    } else {
+        30
+    }
+}
+
+/// How long the island takes to grow into a banner or what it asks: the
+/// preview needs frames for as long.
+pub const GROWS_FOR: Duration = Duration::from_millis((MORPH_FOR * 1000.) as u64 + 50);
+
+/// Long enough after a change that nothing moves any more.
+const SETTLED: Duration = Duration::from_secs(5);
+
+/// What the island is busy with in the picture, beyond the time.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Doing {
+    Nothing,
+    /// The camera is in use: the green dot.
+    Camera,
+    /// The Focus timer runs.
+    Focus,
+    /// A notification's banner peeks out.
+    Banner,
+    /// It asks something (an alert, an eye break, a Share offer), with
+    /// the timed thing its pill shows meanwhile.
+    Asks(Ask, Option<Live>),
+}
+
+impl Doing {
+    /// Whether the island grows out of its pill for it.
+    pub fn grows(&self) -> bool {
+        matches!(self, Self::Banner | Self::Asks(..))
+    }
+}
+
+/// The picture asked for: the person's settings for the island, Sauron's
+/// look, GNOME's clock as its top bar shows it, the bar's height, and
+/// what the island is doing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scene {
+    pub prefs: ClockPrefs,
+    pub light: bool,
+    pub accent: Accent,
+    pub clock: GnomeClock,
+    pub bar: i32,
+    pub doing: Doing,
+}
+
+/// The island's picture, at the size it's drawn on screen.
+pub type Picture = iced::widget::image::Handle;
+
+/// What of the passing time shows in a picture: the bar's clock, and the
+/// timer's seconds when it counts them.
+#[derive(PartialEq)]
+struct Stamp {
+    clock: Option<String>,
+    second: u32,
+}
+
+/// The island's fonts and what its drawing keeps, and the last picture
+/// drawn: the view asks for the same one on every pass.
+struct Painter {
+    fonts: Fonts,
+    /// Where every scene begins, on the painter's own clock: a picture
+    /// depends only on how far into its scene it is.
+    epoch: Instant,
+    last: Option<(Scene, Stamp, Picture)>,
+}
+
+/// One painter for the window: its fonts are read once.
+static PAINTER: Mutex<Option<Painter>> = Mutex::new(None);
+/// The painter's fonts are being read, off the window's thread.
+static WARMING: AtomicBool = AtomicBool::new(false);
+
+fn painter() -> std::sync::MutexGuard<'static, Option<Painter>> {
+    PAINTER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the painter's fonts are still to be read: reading them can take
+/// a moment the first time, so [`warm_up`] does it off the window's thread
+/// (pictures wait for it, see [`picture`]).
+pub fn needs_warming() -> bool {
+    let cold = painter().is_none();
+    if cold {
+        WARMING.store(true, Ordering::Relaxed);
+    }
+    cold
+}
+
+/// Read the painter's fonts. Not for the window's thread.
+pub fn warm_up() {
+    painter().get_or_insert_with(Painter::new);
+    WARMING.store(false, Ordering::Relaxed);
+}
+
+/// The island in `scene` at the time `wall`, `moved` into its scene
+/// (None once it's still, or with Reduce motion). None while the painter
+/// is being warmed up: the picture comes a moment later.
+pub fn picture(scene: &Scene, wall: DateTime<Local>, moved: Option<Duration>) -> Option<Picture> {
+    use std::sync::TryLockError::{Poisoned, WouldBlock};
+    if WARMING.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut guard = match PAINTER.try_lock() {
+        Ok(guard) => guard,
+        Err(Poisoned(e)) => e.into_inner(),
+        Err(WouldBlock) => return None,
+    };
+    guard
+        .get_or_insert_with(Painter::new)
+        .picture(scene, wall, moved)
+}
+
+impl Painter {
+    fn new() -> Self {
+        Self {
+            fonts: Fonts::new(),
+            epoch: Instant::now(),
+            last: None,
+        }
+    }
+
+    /// The picture, drawn again only when what it shows changed. One still
+    /// moving is drawn each time.
+    fn picture(
+        &mut self,
+        scene: &Scene,
+        wall: DateTime<Local>,
+        moved: Option<Duration>,
+    ) -> Option<Picture> {
+        let moved = moved.filter(|m| scene.doing.grows() && *m < GROWS_FOR);
+        if moved.is_some() {
+            return self.draw(scene, wall, moved);
+        }
+        let stamp = Stamp {
+            clock: scene.prefs.docked.then(|| scene.clock.format(wall)),
+            second: if scene.prefs.seconds {
+                wall.second()
+            } else {
+                0
+            },
+        };
+        if let Some((_, _, picture)) = self
+            .last
+            .as_ref()
+            .filter(|(s, at, _)| s == scene && *at == stamp)
+        {
+            return Some(picture.clone());
+        }
+        let picture = self.draw(scene, wall, None)?;
+        self.last = Some((scene.clone(), stamp, picture.clone()));
+        Some(picture)
+    }
+
+    /// Draw `scene` as the island's worker would: its look worked out,
+    /// then the pill, or the shape it has grown into.
+    fn draw(
+        &mut self,
+        scene: &Scene,
+        wall: DateTime<Local>,
+        moved: Option<Duration>,
+    ) -> Option<Picture> {
+        let p = scene.prefs;
+        let began = self.epoch;
+        let now = began + moved.unwrap_or(SETTLED);
+        let (asks, live) = match &scene.doing {
+            Doing::Asks(ask, live) => (
+                Some(still(ask, began)),
+                live.clone().map(|l| still_live(l, began)),
+            ),
+            _ => (None, None),
+        };
+        let (sample, t) = example_day(wall, now, p)?;
+        let mut clock = Clock::new();
+        clock.frame = Frame {
+            sample: Some(sample),
+            focus: (scene.doing == Doing::Focus).then(example_focus),
+            live,
+            privacy: Privacy::default(),
+            // Only what grows moves: the pill's gauge stays still.
+            prefs: ClockPrefs {
+                motion: moved.is_some(),
+                ..p
+            },
+            light: scene.light,
+            accent: scene.accent,
+            ..Frame::default()
+        };
+        let marks = Marks {
+            moon: p.dnd,
+            bell: p.notifications,
+            camera: scene.doing == Doing::Camera,
+            ..Marks::default()
+        };
+        let height = if p.docked {
+            docked_height(scene.bar)
+        } else {
+            FLOAT_H
+        };
+        let bar_clock = p.docked.then(|| scene.clock.format(wall));
+        let mut island = Island::new(began);
+        let fonts = &mut self.fonts;
+        let look = paint::look(
+            &clock,
+            fonts,
+            &t,
+            &mut island,
+            p.docked,
+            bar_clock,
+            marks,
+            now,
+        );
+        let grows = scene.doing.grows();
+        let (img, capsule, _) = paint::pill(
+            &clock,
+            fonts,
+            &look,
+            height,
+            &mut island,
+            None,
+            !grows,
+            None,
+            now,
+        );
+        if !grows {
+            let middle = PILL_W as f32 / 2. + capsule.x;
+            return Some(cut(&img, middle, capsule.w, capsule.h));
+        }
+        let banner = (scene.doing == Doing::Banner).then(example_banner);
+        let mode = if banner.is_some() {
+            Mode::Notice
+        } else {
+            Mode::Ask
+        };
+        island.set_mode(mode, capsule, began);
+        let nothing = Privacy::default();
+        let list = empty_list(&nothing);
+        let laid = paint::list_layout(fonts, &list);
+        let notes = Notes {
+            banner: banner.as_ref(),
+            waiting: 0,
+            can_open: true,
+            banner_hover: None,
+            list,
+            laid: &laid,
+        };
+        let cards = Cards {
+            tab_hover: None,
+            players: &[],
+            media_hover: None,
+            media: Default::default(),
+            swap: None,
+            focus_hover: None,
+            ask: asks.as_ref(),
+            ask_hover: None,
+        };
+        let cal = Calendar::today(sample.date);
+        let (img, _, (_, _, w, h)) = paint::grown(
+            &clock,
+            fonts,
+            &look,
+            &t,
+            &sample,
+            &island,
+            None,
+            &notes,
+            &cards,
+            cal,
+            None,
+            capsule,
+            Grow::DOWN,
+            now,
+        );
+        // Room for the whole of it, and for springing a little past: the
+        // picture keeps one size while it grows.
+        let (w, h) = (w.max(capsule.w) * SPRINGS, h.max(capsule.h) * SPRINGS);
+        Some(cut(&img, GROWN_W as f32 / 2. + capsule.x, w, h))
+    }
+}
+
+/// How far past its size a growing shape springs (`island::spring`: about
+/// 4%), with a little to spare.
+const SPRINGS: f32 = 1.06;
+
+/// A made-up day for the timer to count: a Saturday with 4h 12m so far
+/// and 22h 10m in the week, which leaves 1h 49m of today's share of a 30h
+/// goal. Its seconds are the clock's, so they tick when they show. (Never
+/// None: the day is made up to be whole.)
+fn example_day(wall: DateTime<Local>, now: Instant, p: ClockPrefs) -> Option<(Sample, Totals)> {
+    const H: u64 = 3600;
+    const M: u64 = 60;
+    let today = 4 * H + 12 * M + u64::from(wall.second());
+    let snap = Snapshot {
+        as_of: wall.timestamp(),
+        current_session: "preview".into(),
+        today_weekday: 5,
+        today_secs: today,
+        trailing_7_days: [
+            (today, true),
+            (3 * H + 40 * M, true),
+            (3 * H + 31 * M, true),
+            (3 * H + 45 * M, true),
+            (3 * H + 20 * M, true),
+            (3 * H + 42 * M, true),
+            (0, false),
+        ],
+        ..Snapshot::default()
+    };
+    let sample = Sample::new(&snap, snap.week_for(0), now, wall.timestamp())?;
+    Some((sample, sample.project(now, wall, p.weekly_goal_secs())?))
+}
+
+/// A Sprint with 21:34 to go, running (still: it has no tick to count on
+/// from).
+fn example_focus() -> FocusNow {
+    FocusNow {
+        elapsed_ms: (25 * 60 - (21 * 60 + 34)) * 1000,
+        length_secs: Some(25 * 60),
+        running: true,
+        at: None,
+        label: "Sprint".into(),
+        task: None,
+    }
+}
+
+/// A chat message, as it arrives.
+fn example_banner() -> Notice {
+    Notice::example("Discord", "Mouad", "are you at the cluster?")
+}
+
+/// `ask` with its countdown always as far from its end: the picture stays
+/// the same however long it's looked at.
+fn still(ask: &Ask, began: Instant) -> Ask {
+    Ask {
+        until: ask.until.map(|(_, total)| (began + left_of(total), total)),
+        ..ask.clone()
+    }
+}
+
+/// The same for the timed thing in the pill.
+fn still_live(live: Live, began: Instant) -> Live {
+    match live {
+        Live::Break(_) => {
+            let total = Duration::from_secs(sauron::eye_comfort::WARNING_SECS as u64);
+            Live::Break(began + left_of(total))
+        }
+        other => other,
+    }
+}
+
+/// What's left of a countdown `total` long in the preview: most of it.
+/// With [`SETTLED`] past, as a still picture is drawn.
+fn left_of(total: Duration) -> Duration {
+    SETTLED + total.mul_f32(0.8)
+}
+
+/// The notification list with nothing on it (its card isn't shown).
+fn empty_list(privacy: &Privacy) -> List<'_> {
+    List {
+        items: &[],
+        groups: &[],
+        open: &[],
+        unfold: &[],
+        leaving: &[],
+        going: &[],
+        coming: &[],
+        full: &[],
+        swipe: None,
+        scroll: 0.,
+        dnd_line: 0.,
+        hover: None,
+        wall: SystemTime::now(),
+        privacy,
+    }
+}
+
+/// The part of `img` `w` wide round `middle` and `h` tall from its top,
+/// with a pixel to spare, as a picture for the window (tiny-skia keeps
+/// its colours multiplied by their opacity; the window wants them plain).
+fn cut(img: &Pixmap, middle: f32, w: f32, h: f32) -> Picture {
+    let (iw, ih) = (img.width() as i32, img.height() as i32);
+    let left = ((middle - w / 2.).floor() as i32 - 1).clamp(0, iw - 1);
+    let right = ((middle + w / 2.).ceil() as i32 + 1).clamp(left + 1, iw);
+    let bottom = (h.ceil() as i32 + 1).clamp(1, ih);
+    let pixels = img.pixels();
+    let mut rgba = Vec::with_capacity(((right - left) * bottom * 4) as usize);
+    for y in 0..bottom {
+        let row = (y * iw) as usize;
+        for p in &pixels[row + left as usize..row + right as usize] {
+            let c = p.demultiply();
+            rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+        }
+    }
+    Picture::from_rgba((right - left) as u32, bottom as u32, rgba)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sauron::config::TimerShows;
+
+    fn scene(doing: Doing) -> Scene {
+        Scene {
+            prefs: ClockPrefs::default(),
+            light: false,
+            accent: Accent::default(),
+            clock: GnomeClock::default(),
+            bar: 26,
+            doing,
+        }
+    }
+
+    /// A picture's width and height.
+    fn size(picture: &Picture) -> (u32, u32) {
+        match picture {
+            Picture::Rgba { width, height, .. } => (*width, *height),
+            _ => panic!("not drawn here"),
+        }
+    }
+
+    fn at(second: u32) -> DateTime<Local> {
+        use chrono::TimeZone;
+        Local
+            .with_ymd_and_hms(2026, 12, 17, 23, 35, second)
+            .unwrap()
+    }
+
+    /// The pill's look for `scene`, as the picture is drawn from.
+    fn look_of(scene: &Scene, wall: DateTime<Local>) -> (String, &'static str, Option<String>) {
+        let now = Instant::now();
+        let (sample, t) = example_day(wall, now, scene.prefs).unwrap();
+        let mut clock = Clock::new();
+        clock.frame.sample = Some(sample);
+        clock.frame.prefs = scene.prefs;
+        let docked = scene.prefs.docked;
+        let look = paint::look(
+            &clock,
+            &mut Fonts::new(),
+            &t,
+            &mut Island::new(now),
+            docked,
+            docked.then(|| scene.clock.format(wall)),
+            Marks::default(),
+            now,
+        );
+        look.said()
+    }
+
+    #[test]
+    fn seconds_go_on_the_timer_and_the_clock_is_gnome_s() {
+        let mut s = scene(Doing::Nothing);
+        let (timer, note, clock) = look_of(&s, at(7));
+        assert_eq!((timer.as_str(), note), ("04:12:07", ""));
+        // GNOME's clock has no seconds unless GNOME's own setting says so.
+        assert_eq!(clock.as_deref(), Some("Dec 17\u{2002}23:35"));
+        s.prefs.seconds = false;
+        let (timer, _, clock) = look_of(&s, at(7));
+        assert_eq!(timer, "04:12");
+        assert_eq!(clock.as_deref(), Some("Dec 17\u{2002}23:35"));
+        // What's left of today's share, and the week.
+        s.prefs.shows = TimerShows::ToGo;
+        assert_eq!(look_of(&s, at(0)), ("01:49".into(), "to go", clock.clone()));
+        s.prefs.shows = TimerShows::Week;
+        assert_eq!(look_of(&s, at(0)), ("22:10".into(), "week", clock));
+        // Floating, the island has no clock at all.
+        s.prefs.docked = false;
+        assert_eq!(look_of(&s, at(0)).2, None);
+    }
+
+    #[test]
+    fn the_picture_is_the_island_s_size_and_kept_until_it_changes() {
+        let mut painter = Painter::new();
+        let mut draw =
+            |scene: &Scene, second: u32| painter.picture(scene, at(second), None).unwrap();
+        let docked = scene(Doing::Nothing);
+        let a = draw(&docked, 7);
+        assert_eq!(size(&a).1, 22, "the pill fills a 26 px bar but 4");
+        // The same picture is handed out again, not drawn again.
+        assert_eq!(a.id(), draw(&docked, 7).id());
+        // The seconds tick, so the next second is another picture.
+        assert_ne!(a.id(), draw(&docked, 8).id());
+        // Floating it's taller, and narrower without the clock.
+        let mut floating = docked.clone();
+        floating.prefs.docked = false;
+        let f = draw(&floating, 7);
+        assert_eq!(size(&f).1, FLOAT_H as u32);
+        assert!(size(&f).0 < size(&a).0, "{:?} {:?}", size(&f), size(&a));
+        // The moon, the camera's dot and the Focus timer each widen it.
+        let plain = size(&a).0;
+        let mut quiet = docked.clone();
+        quiet.prefs.dnd = true;
+        assert!(size(&draw(&quiet, 7)).0 > plain);
+        for doing in [Doing::Camera, Doing::Focus] {
+            let wider = draw(&scene(doing.clone()), 7);
+            assert!(size(&wider).0 > plain, "{doing:?}");
+        }
+    }
+
+    #[test]
+    fn a_banner_grows_out_of_the_pill_in_a_picture_of_one_size() {
+        let mut painter = Painter::new();
+        let banner = scene(Doing::Banner);
+        let sizes: Vec<_> = [0, 100, 300, 600]
+            .map(|ms| {
+                let moved = Some(Duration::from_millis(ms));
+                size(&painter.picture(&banner, at(7), moved).unwrap())
+            })
+            .into();
+        let settled = size(&painter.picture(&banner, at(7), None).unwrap());
+        assert!(sizes.iter().all(|s| *s == settled), "{sizes:?}");
+        // Taller than the pill it grew from.
+        assert!(settled.1 > 30, "{settled:?}");
+        // What it asks is a card.
+        let ask = Ask {
+            id: 1,
+            kind: crate::app::desktop_clock::model::AskKind::Share,
+            title: "c2r3p4 wants to send you a file".into(),
+            body: "report.pdf".into(),
+            buttons: vec!["Accept".into(), "Decline".into()],
+            meta: String::new(),
+            until: None,
+        };
+        let asks = scene(Doing::Asks(ask, None));
+        let card = size(&painter.picture(&asks, at(7), None).unwrap());
+        assert!(card.1 > 100 && card.0 > 400, "{card:?}");
+    }
+}
