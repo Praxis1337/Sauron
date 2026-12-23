@@ -399,6 +399,31 @@ fn unit_ui_prefs_window_size_clamps_and_roundtrips() {
 }
 
 #[test]
+fn new_marks_show_until_their_section_is_seen_and_again_at_a_new_revision() {
+    // An account from an older version: every section's marks show.
+    let old = b"[Settings]\nwelcome_seen=true\n";
+    let mut cfg = Config::parse_ini_bytes(old).unwrap();
+    assert!(cfg.new_marks_unseen(0) && cfg.new_marks_unseen(5));
+    // Seeing one section takes only its marks away, and is saved.
+    assert!(cfg.see_new_marks(5));
+    assert!(!cfg.see_new_marks(5), "seen once is enough");
+    assert!(!cfg.new_marks_unseen(5) && cfg.new_marks_unseen(0));
+    let mut next = Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap()).unwrap();
+    assert_eq!(next.new_marks_revision, NEW_MARKS_REVISION);
+    assert!(!next.new_marks_unseen(5) && next.new_marks_unseen(0));
+    // Marks of an older revision count as unseen everywhere.
+    next.new_marks_revision = 0;
+    assert!(next.new_marks_unseen(5));
+    assert!(next.see_new_marks(0));
+    assert!(next.new_marks_unseen(5), "a new revision starts over");
+    // A new account sees none; a section that doesn't exist has none.
+    let mut fresh = Config::default();
+    fresh.see_all_new_marks();
+    assert!(!fresh.new_marks_unseen(0) && !fresh.new_marks_unseen(7));
+    assert!(!cfg.see_new_marks(99) && !cfg.new_marks_unseen(99));
+}
+
+#[test]
 fn old_beta_completion_replays_until_current_revision_is_saved() {
     let legacy = b"[Settings]\nwelcome_seen=true\nbeta_intro_seen=true\nnotice_accepted=true\n";
     let mut cfg = Config::parse_ini_bytes(legacy).unwrap();

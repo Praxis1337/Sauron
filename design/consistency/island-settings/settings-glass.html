@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings with glass: three ideas</title>
+<style>
+:root{--window:#f7f5ee;--card:#fff;--edge:#e8e3d7;--sepc:#ece7dc;--text:#26241f;--sec:#6a6458;--ter:#8a8475;--sidebar:#efece3;--sideedge:#e3dfd3;--navsel:#e3dfd2;--track:#e6e1d5;
+--accent:#7a5cd6;--page:#dcd8cd;--glass:rgba(249,246,242,.66);--glass2:rgba(255,255,255,.55);--ghair:rgba(0,0,0,.09);--scrim:rgba(40,34,28,.18);
+--iglass:rgba(31,27,25,.62);--hair:rgba(255,255,255,.13);--blur:blur(30px) saturate(1.5);
+--font:"SF Pro Text","Inter","Cantarell",system-ui,sans-serif;--serif:"Newsreader","Source Serif 4",Georgia,serif;
+--wall:url("file:///usr/share/backgrounds/Cherry_Tree_in_Lakones_by_elenastravoravdi.jpg")}
+body.dark{--window:#262624;--card:#30302e;--edge:#3a3936;--sepc:#3a3936;--text:#f5f4ef;--sec:#a6a39a;--ter:#7d7a72;--sidebar:#1f1e1d;--sideedge:#33322f;--navsel:#3a3936;--track:#3a3936;
+--accent:#9b82f0;--page:#161514;--glass:rgba(31,27,25,.62);--glass2:rgba(48,46,44,.55);--ghair:rgba(255,255,255,.12);--scrim:rgba(0,0,0,.35)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text);font:14px/1.45 var(--font);transition:background .3s}
+main{max-width:1120px;margin:0 auto;padding:30px 24px 70px}
+h1{font:400 34px/1.1 var(--serif);margin:0 0 6px}
+p{color:var(--sec);margin:0 0 12px;max-width:760px}
+.tabs{display:flex;gap:6px;margin:16px 0;align-items:center}
+.tabs button,.btn{height:32px;padding:0 14px;border-radius:16px;border:1px solid var(--edge);background:var(--card);color:var(--sec);font:13px var(--font);cursor:pointer}
+.tabs button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+section{display:none}section.on{display:block}
+.why{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}
+.why div{background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:12px 14px;font-size:13px;color:var(--sec)}
+.why b{display:block;color:var(--text);margin-bottom:3px}
+.tag{display:inline-block;font:700 10.5px var(--font);letter-spacing:.06em;padding:2px 9px;border-radius:9px;margin-left:8px;vertical-align:3px}
+.tag.rec{background:rgba(79,154,98,.18);color:#4f9a62}.tag.cost{background:rgba(168,93,0,.15);color:#a85d00}
+
+.app{position:relative;display:grid;grid-template-columns:64px 1fr;height:640px;border-radius:14px;overflow:hidden;background:var(--window);box-shadow:0 24px 70px rgba(0,0,0,.28)}
+.rail{background:var(--sidebar);border-right:1px solid var(--sideedge);display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0;z-index:2}
+.rail i{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;color:var(--sec);font-style:normal}
+.rail i.on{background:var(--navsel);color:var(--accent)}
+.body{position:relative;overflow:hidden}
+.set{display:grid;grid-template-columns:170px 1fr;height:100%}
+.nav{padding:44px 10px 0;font-size:13px}
+.nav a{display:block;padding:9px 12px;border-radius:9px;font-weight:500}
+.nav a.on{background:var(--navsel);font-weight:600}
+.pg{padding:38px 26px 20px 12px;overflow:hidden}
+.pg h2{font:400 38px/1 var(--serif);margin:0 0 12px}
+.gt{font:600 11px var(--font);letter-spacing:.1em;color:var(--ter);margin:14px 0 6px 4px}
+.box{background:var(--card);border:1px solid var(--edge);border-radius:14px;overflow:hidden}
+.row{display:flex;align-items:center;gap:14px;padding:11px 14px;border-top:1px solid var(--sepc)}
+.row:first-child{border-top:0}.row .tx{flex:1}.row small{display:block;color:var(--sec);font-size:12px}
+.sw{width:36px;height:21px;border-radius:11px;background:var(--accent);position:relative;flex:none}
+.sw:after{content:"";position:absolute;left:17px;top:2px;width:17px;height:17px;border-radius:50%;background:#fff}
+.sw.off{background:var(--track)}.sw.off:after{left:2px}
+.prev{height:120px;border-radius:14px;overflow:hidden;position:relative;background:#15191f var(--wall) center 30%/cover;border:1px solid var(--ghair)}
+.prev .bar{height:24px;background:rgba(0,0,0,.6)}
+.prev .isl{position:absolute;left:50%;top:2px;transform:translateX(-50%);height:20px;border-radius:10px;padding:0 10px;display:flex;align-items:center;gap:7px;font-size:11.5px;color:#f5f4ef;background:var(--iglass);border:1px solid var(--hair);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);white-space:nowrap}
+.new{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:9px;background:color-mix(in srgb,var(--accent) 16%,transparent);border:1px solid color-mix(in srgb,var(--accent) 38%,transparent);color:var(--accent);font:700 10px var(--font);letter-spacing:.07em}
+
+/* idea 1: settings is a glass sheet over the page you came from */
+.home{position:absolute;inset:0;padding:38px 30px;filter:blur(14px) saturate(1.2);transform:scale(1.04)}
+.home h2{font:400 38px/1 var(--serif);margin:0 0 16px}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.tile{height:150px;border-radius:16px;background:var(--card);border:1px solid var(--edge);padding:16px}
+.tile b{display:block;font:400 28px var(--serif)}
+.tile i{display:block;height:8px;border-radius:4px;background:var(--accent);margin-top:14px;width:60%;opacity:.7}
+.tile:nth-child(2) i{background:#d97757;width:80%}.tile:nth-child(3) i{background:#4f9a62;width:40%}
+.scrim{position:absolute;inset:0;background:var(--scrim)}
+.sheet{position:absolute;left:36px;right:36px;top:26px;bottom:0;border-radius:20px 20px 0 0;background:var(--glass);border:1px solid var(--ghair);border-bottom:0;box-shadow:0 -10px 50px rgba(0,0,0,.22);overflow:hidden}
+.sheet .box{background:var(--glass2)}
+.sheet .nav{padding-top:22px}.sheet .pg{padding-top:18px}
+.done{position:absolute;right:18px;top:14px;height:28px;padding:0 14px;border-radius:14px;border:0;background:var(--accent);color:#fff;font:600 12.5px var(--font)}
+
+/* idea 2: the window itself is frosted wallpaper */
+.frost{position:absolute;inset:0;background:var(--wall) center/cover;filter:blur(38px) saturate(1.3) brightness(1.05);transform:scale(1.25)}
+body.dark .frost{filter:blur(38px) saturate(1.2) brightness(.5)}
+.veil{position:absolute;inset:0;background:color-mix(in srgb,var(--window) 62%,transparent)}
+.i2 .rail{background:color-mix(in srgb,var(--sidebar) 55%,transparent)}
+.i2 .box{background:var(--glass2);border-color:var(--ghair)}
+.i2 .nav a.on{background:var(--glass2)}
+
+/* idea 3: quiet page, glass only on what floats */
+.float{position:absolute;right:26px;bottom:22px;width:300px;border-radius:18px;padding:14px 16px;background:var(--glass);border:1px solid var(--ghair);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);box-shadow:0 14px 40px rgba(0,0,0,.25)}
+.float b{font:400 19px var(--serif);display:block;margin:4px 0 2px}.float small{color:var(--sec)}
+</style>
+</head>
+<body>
+<main>
+<h1>Settings with glass: three ideas</h1>
+<p>Blur needs something behind it. The app can blur a still picture (as popups do), not live content, so each idea says what the glass sits on. The Island page with its preview on top and the NEW marks is the same in all three.</p>
+<div class="tabs" id="tabs"><button class="on" data-s="s1">1 · Settings as a glass sheet</button><button data-s="s2">2 · Frosted wallpaper window</button><button data-s="s3">3 · Quiet page, glass accents</button><span style="flex:1"></span><button id="mode">Dark mode</button></div>
+
+<section id="s1" class="on">
+<div class="app"><div class="rail"><i>⌂</i><i>◉</i><i>◷</i><i>▣</i><i>⇄</i><i class="on" style="margin-top:auto">⚙</i></div>
+<div class="body">
+  <div class="home"><h2>Home</h2><div class="tiles"><div class="tile">Log time<b>4h 12m</b><i></i></div><div class="tile">Focus<b>21:34</b><i></i></div><div class="tile">Vault<b>Unlocked</b><i></i></div><div class="tile">Share<b>2 posts</b><i></i></div><div class="tile">Monitor<b>Quiet</b><i></i></div><div class="tile">Eyes<b>12 min</b><i></i></div></div></div>
+  <div class="scrim"></div>
+  <div class="sheet"><button class="done">Done</button>
+    <div class="set"><div class="nav"><a>General</a><a>Monitor</a><a>Vault</a><a>Share</a><a>Log time</a><a class="on">Island</a><a>Focus and Notes</a></div>
+    <div class="pg"><h2>Island</h2><div class="prev"><div class="bar"></div><div class="isl">Thu 17 Dec 18:40 · 4h 12m</div></div>
+      <div class="gt">IN THE TOP BAR</div><div class="box"><div class="row"><div class="tx">Show the island<small>The pill with the time and your Log time.</small></div><div class="sw"></div></div><div class="row"><div class="tx">Sit in the top bar<small>Floats under it when the bar has no room.</small></div><div class="sw"></div></div></div>
+      <div class="gt">NOTIFICATIONS</div><div class="box"><div class="row"><div class="tx">Show notifications in the island<span class="new">✦ NEW</span><small>Banners come from the island instead of GNOME.</small></div><div class="sw"></div></div><div class="row"><div class="tx">Do not disturb<span class="new">✦ NEW</span></div><div class="sw off"></div></div></div>
+    </div></div>
+  </div>
+</div></div>
+<h3 style="margin:16px 0 0;font:600 16px var(--font)">Settings opens as a glass sheet over the page you were on <span class="tag rec">MY PICK</span></h3>
+<div class="why"><div><b>What the glass sits on</b>A picture of the page you came from, blurred once. The same trick popups and Ctrl+P already use.</div><div><b>Why it fits</b>Settings stops being a place you travel to. Done or Esc drops you back exactly where you were, like every other popup.</div><div><b>Cost</b>Medium. Settings moves from a page into the popup frame; the gear in the rail opens it. No new drawing tricks.</div></div>
+</section>
+
+<section id="s2">
+<div class="app i2"><div class="frost"></div><div class="veil"></div><div class="rail"><i>⌂</i><i>◉</i><i>◷</i><i>▣</i><i>⇄</i><i class="on" style="margin-top:auto">⚙</i></div>
+<div class="body"><div class="set"><div class="nav"><a>General</a><a>Monitor</a><a>Vault</a><a>Share</a><a>Log time</a><a class="on">Island</a><a>Focus and Notes</a></div>
+  <div class="pg"><h2>Island</h2><div class="prev"><div class="bar"></div><div class="isl">Thu 17 Dec 18:40 · 4h 12m</div></div>
+    <div class="gt">IN THE TOP BAR</div><div class="box"><div class="row"><div class="tx">Show the island<small>The pill with the time and your Log time.</small></div><div class="sw"></div></div><div class="row"><div class="tx">Sit in the top bar<small>Floats under it when the bar has no room.</small></div><div class="sw"></div></div></div>
+    <div class="gt">NOTIFICATIONS</div><div class="box"><div class="row"><div class="tx">Show notifications in the island<span class="new">✦ NEW</span><small>Banners come from the island instead of GNOME.</small></div><div class="sw"></div></div><div class="row"><div class="tx">Do not disturb<span class="new">✦ NEW</span></div><div class="sw off"></div></div></div>
+    <div class="gt">ALSO IN THE ISLAND</div><div class="box"><div class="row"><div class="tx">Focus timer<span class="new">✦ NEW</span></div><div class="sw"></div></div><div class="row"><div class="tx">Eye breaks<span class="new">✦ NEW</span></div><div class="sw"></div></div></div>
+  </div></div></div></div>
+<h3 style="margin:16px 0 0;font:600 16px var(--font)">The whole window is your wallpaper, frosted <span class="tag cost">BIGGEST CHANGE</span></h3>
+<div class="why"><div><b>What the glass sits on</b>Your wallpaper, blurred heavily once and tinted warm. The island already reads the wallpaper, so the picture exists.</div><div><b>Why it's tempting</b>Sauron and the island finally look like one thing, on every page, not only Settings.</div><div><b>Cost and risk</b>High. Every page's cards and text must stay readable on any wallpaper, light or dark. It's an app-wide restyle, not a Settings change.</div></div>
+</section>
+
+<section id="s3">
+<div class="app"><div class="rail"><i>⌂</i><i>◉</i><i>◷</i><i>▣</i><i>⇄</i><i class="on" style="margin-top:auto">⚙</i></div>
+<div class="body"><div class="set"><div class="nav"><a>General</a><a>Monitor</a><a>Vault</a><a>Share</a><a>Log time</a><a class="on">Island</a><a>Focus and Notes</a></div>
+  <div class="pg"><h2>Island</h2><div class="prev" style="height:190px"><div class="bar"></div><div class="isl">Thu 17 Dec 18:40 · 4h 12m</div>
+      <div class="float" style="right:12px;bottom:12px;width:250px"><span class="new" style="margin:0">✦ NEW</span><b>Notifications in the island</b><small>A banner grows out of the island.</small></div></div>
+    <div class="gt">IN THE TOP BAR</div><div class="box"><div class="row"><div class="tx">Show the island<small>The pill with the time and your Log time.</small></div><div class="sw"></div></div><div class="row"><div class="tx">Sit in the top bar<small>Floats under it when the bar has no room.</small></div><div class="sw"></div></div></div>
+    <div class="gt">NOTIFICATIONS</div><div class="box"><div class="row"><div class="tx">Show notifications in the island<span class="new">✦ NEW</span><small>Banners come from the island instead of GNOME.</small></div><div class="sw"></div></div><div class="row"><div class="tx">Do not disturb<span class="new">✦ NEW</span></div><div class="sw off"></div></div></div>
+  </div></div></div></div>
+<h3 style="margin:16px 0 0;font:600 16px var(--font)">Settings stays as it is; glass only inside the preview <span class="tag rec">SMALLEST</span></h3>
+<div class="why"><div><b>What the glass sits on</b>The preview's own picture: the island and a small caption card are glass over it. Everything else stays solid cards.</div><div><b>Why it's safe</b>Text is always on solid cards, so it reads well on any theme. It's exactly what I'm building now for the Island page.</div><div><b>Cost</b>Low. Nothing else in Settings changes. Ideas 1 or 2 can still come later on top of it.</div></div>
+</section>
+</main>
+<script>
+document.querySelectorAll('#tabs button[data-s]').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tabs button[data-s]').forEach(x=>x.classList.toggle('on',x===b));document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===b.dataset.s))});
+mode.onclick=()=>{document.body.classList.toggle('dark');mode.textContent=document.body.classList.contains('dark')?'Light mode':'Dark mode'};
+</script>
+</body>
+</html>

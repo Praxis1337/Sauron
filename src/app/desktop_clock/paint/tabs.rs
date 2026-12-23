@@ -39,7 +39,9 @@ fn tabs_w(media: bool, focus: bool) -> f32 {
 /// Where a page's tabs sit, from its top left.
 pub(super) fn tabs_at(page: Mode) -> (f32, f32) {
     match page {
-        Mode::Media => (18., 12.),
+        // The Media page is wider than Focus's, both in the card's middle:
+        // its tabs are as far from the card's side as Focus's.
+        Mode::Media => (18. + (MEDIA.0 - FOCUS.0) / 2., 12.),
         _ => (18., 14.),
     }
 }

@@ -40,6 +40,7 @@ impl Config {
         let mut parsed_welcome_seen: Option<bool> = None;
         let mut legacy_beta_intro_seen = false;
         let mut beta_intro_revision = None;
+        let mut new_marks: (Option<u32>, Option<u32>) = (None, None);
         let mut parsed_notice_accepted: Option<bool> = None;
         let mut parsed_start_at_login: Option<bool> = None;
         let mut parsed_favorite_added: Option<bool> = None;
@@ -259,6 +260,17 @@ impl Config {
                 },
                 "beta_intro_revision" => {
                     beta_intro_revision = std::str::from_utf8(val_bytes)
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u32>().ok());
+                }
+                // Unreadable, the marks simply show once more.
+                "new_marks_revision" => {
+                    new_marks.0 = std::str::from_utf8(val_bytes)
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u32>().ok());
+                }
+                "new_marks_seen" => {
+                    new_marks.1 = std::str::from_utf8(val_bytes)
                         .ok()
                         .and_then(|s| s.trim().parse::<u32>().ok());
                 }
@@ -636,6 +648,8 @@ impl Config {
             cfg.welcome_seen = v;
         }
         cfg.beta_intro_revision = beta_intro_revision.unwrap_or(u32::from(legacy_beta_intro_seen));
+        cfg.new_marks_revision = new_marks.0.unwrap_or(0);
+        cfg.new_marks_seen = new_marks.1.unwrap_or(0);
         if let Some(v) = parsed_notice_accepted {
             cfg.notice_accepted = v;
         }

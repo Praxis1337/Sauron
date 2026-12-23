@@ -58,7 +58,7 @@ pub(super) fn play_soft_chime() -> Cmd<Msg> {
                     }
                 }
             }),
-            |_| Msg::Frame,
+            |_| Msg::Nothing,
         )
     }
 }

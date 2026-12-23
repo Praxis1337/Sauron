@@ -157,7 +157,18 @@ mod tests {
                 .spawn()
                 .unwrap(),
         );
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // Asked to close before the shell ignores TERM, it would close:
+        // wait until it has become `sleep`, which keeps ignoring it. A
+        // fixed pause was too short on a busy machine.
+        let cmdline = format!("/proc/{}/cmdline", browser.0.id());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !fs::read(&cmdline).is_ok_and(|c| c.starts_with(b"sleep\0")) {
+            assert!(
+                std::time::Instant::now() < until,
+                "the browser never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         close_at_logout(&p, [profile.clone()].into(), |_| {
             panic!("never closed under a running browser")
         });

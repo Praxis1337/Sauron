@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sauron · update popup and NEW marks</title>
+<style>
+:root{--window:#f7f5ee;--card:#fff;--edge:#e8e3d7;--sepc:#ece7dc;--text:#26241f;--sec:#6a6458;--ter:#8a8475;--sidebar:#efece3;--navsel:#e3dfd2;--track:#e6e1d5;
+--accent:#c8643f;--accent2:#e8967a;--ok:#4f9a62;--danger:#b42318;--page:#d9d5ca;
+--glass:rgba(249,246,242,.8);--ghair:rgba(0,0,0,.1);--scrim:rgba(40,34,28,.22);
+--font:"SF Pro Text","Inter","Cantarell",system-ui,sans-serif;--serif:"Newsreader","Source Serif 4",Georgia,serif;--mono:ui-monospace,"JetBrains Mono",monospace}
+body.dark{--window:#262624;--card:#30302e;--edge:#3a3936;--sepc:#3a3936;--text:#f5f4ef;--sec:#a6a39a;--ter:#7d7a72;--sidebar:#1f1e1d;--navsel:#3a3936;--track:#3a3936;
+--accent:#d97757;--ok:#6fbf7f;--danger:#ff7a6b;--page:#161514;--glass:rgba(31,27,25,.78);--ghair:rgba(255,255,255,.13);--scrim:rgba(0,0,0,.4)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text);font:14px/1.45 var(--font);transition:background .3s}
+main{max-width:1120px;margin:0 auto;padding:26px 24px 70px}
+h1{font:400 32px/1.1 var(--serif);margin:0 0 6px}
+h2{font:400 26px/1.15 var(--serif);margin:34px 0 6px}
+p{color:var(--sec);margin:0 0 12px;max-width:780px}
+.top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pill{height:30px;padding:0 13px;border-radius:15px;border:1px solid var(--edge);background:var(--card);color:var(--sec);font:12.5px var(--font);cursor:pointer}
+.pill.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.why{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
+.why div{background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:12px 14px;font-size:13px;color:var(--sec)}
+.why b{display:block;color:var(--text);margin-bottom:3px}
+
+/* ---------- NEW marks ---------- */
+.marks{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:10px}
+.mk{background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:12px 14px;cursor:pointer;transition:border-color .2s,box-shadow .2s}
+.mk.on{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 20%,transparent)}
+.mk .t{font:600 11px var(--font);letter-spacing:.1em;color:var(--ter);margin-bottom:10px}
+.mk .row{display:flex;align-items:center;gap:8px;font-size:13px;padding:6px 0}
+.mk .big{transform:scale(2);transform-origin:left center;margin:14px 0 18px;display:inline-flex}
+.mk small{display:block;color:var(--sec);font-size:12px;margin-top:6px}
+/* A · text pill, accent outline */
+.nA{display:inline-flex;align-items:center;height:17px;padding:0 7px;border-radius:9px;font:600 10.5px/1 var(--font);letter-spacing:.02em;color:var(--accent);
+background:color-mix(in srgb,var(--accent) 12%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 30%,transparent)}
+/* B · solid accent pill */
+.nB{display:inline-flex;align-items:center;height:16px;padding:0 6px;border-radius:5px;font:700 9.5px/1 var(--font);letter-spacing:.06em;color:#fff;background:var(--accent)}
+/* C · dot + word */
+.nC{display:inline-flex;align-items:center;gap:5px;font:600 11px/1 var(--font);color:var(--accent)}
+.nC:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent);animation:pulse 2.4s ease-in-out infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 22%,transparent)}50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 0%,transparent)}}
+/* D · the current one, for comparison */
+.nD{display:inline-flex;align-items:center;gap:3px;height:17px;padding:0 7px;border-radius:9px;font:700 9px/1 var(--font);letter-spacing:.06em;color:var(--accent);
+background:color-mix(in srgb,var(--accent) 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 40%,transparent);filter:blur(.35px);transform:translateY(1px)}
+.nD:before{content:"✦";font-size:8px}
+/* a soft shine that crosses once when the section opens */
+.shine{position:relative;overflow:hidden}
+.shine:after{content:"";position:absolute;top:0;bottom:0;width:40%;left:-60%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.65),transparent);animation:shine 3.2s ease-in-out infinite}
+.nB.shine:after{background:linear-gradient(100deg,transparent,rgba(255,255,255,.45),transparent)}
+@keyframes shine{0%,55%{left:-60%}85%,100%{left:120%}}
+
+/* ---------- the window + popup ---------- */
+.app{position:relative;height:640px;border-radius:14px;overflow:hidden;background:var(--window);box-shadow:0 24px 70px rgba(0,0,0,.28);margin-top:12px}
+.under{position:absolute;inset:0;display:grid;grid-template-columns:200px 1fr;filter:blur(12px) saturate(1.15);transform:scale(1.03)}
+.under .side{background:var(--sidebar)}
+.under .pg{padding:40px 34px}
+.under .pg b{display:block;font:400 40px var(--serif);margin-bottom:20px}
+.under .pg i{display:block;height:120px;border-radius:16px;background:var(--card);border:1px solid var(--edge);margin-bottom:14px}
+.scrim{position:absolute;inset:0;background:var(--scrim)}
+.pop{position:absolute;left:50%;top:50%;width:470px;transform:translate(-50%,-50%);border-radius:22px;overflow:hidden;background:var(--glass);border:1px solid var(--ghair);
+backdrop-filter:blur(30px) saturate(1.4);-webkit-backdrop-filter:blur(30px) saturate(1.4);box-shadow:0 24px 70px rgba(0,0,0,.35);transition:height .4s cubic-bezier(.3,1.1,.5,1)}
+.pop.enter{animation:popin .42s cubic-bezier(.3,1.25,.5,1)}
+@keyframes popin{from{opacity:0;transform:translate(-50%,-46%) scale(.96)}to{opacity:1;transform:translate(-50%,-50%)}}
+.state{animation:fade .3s ease}
+@keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.btn{height:34px;padding:0 16px;border-radius:17px;border:1px solid var(--edge);background:var(--card);color:var(--text);font:500 13px var(--font);cursor:pointer;transition:transform .12s}
+.btn:active{transform:scale(.97)}
+.btn.main{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--sec)}
+.foot{display:flex;gap:8px;justify-content:flex-end;align-items:center;padding:14px 20px 18px}
+.foot .left{margin-right:auto;font-size:12px;color:var(--ter)}
+.mono{font:12px var(--mono)}
+
+/* layout 1 · hero */
+.hero{position:relative;height:168px;overflow:hidden;color:#fff;
+background:radial-gradient(60% 90% at 20% 30%,rgba(232,150,122,.75),transparent 70%),radial-gradient(55% 80% at 85% 80%,rgba(150,90,60,.7),transparent 70%),radial-gradient(40% 60% at 70% 20%,rgba(110,96,72,.7),transparent 70%),#2a2520}
+.hero .wash{position:absolute;inset:-40%;background:radial-gradient(30% 30% at 30% 40%,rgba(255,190,150,.35),transparent 70%),radial-gradient(25% 25% at 70% 60%,rgba(120,150,110,.25),transparent 70%);animation:drift 9s ease-in-out infinite alternate}
+@keyframes drift{to{transform:translate(8%,-6%) rotate(6deg)}}
+.hero .words{position:absolute;left:24px;bottom:18px;right:24px}
+.hero .k{font:600 11px var(--font);letter-spacing:.14em;color:#f0d9c4;opacity:.95}
+.hero .ttl{font:400 34px/1.05 var(--serif);margin-top:4px}
+.hero .ver{position:absolute;right:18px;top:16px;font:600 11px var(--mono);padding:3px 9px;border-radius:10px;background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.25)}
+.body{padding:16px 22px 0}
+.vers{display:flex;align-items:center;gap:8px;font-size:12px}
+.vers .c{padding:3px 9px;border-radius:8px;border:1px solid var(--edge);background:var(--card)}
+.vers .c.n{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,transparent);background:color-mix(in srgb,var(--accent) 10%,var(--card))}
+.vers .sig{margin-left:auto;color:var(--ok);display:flex;gap:5px;align-items:center}
+.feats{display:grid;gap:8px;margin-top:14px}
+.feat{display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border-radius:14px;background:color-mix(in srgb,var(--card) 70%,transparent);border:1px solid var(--edge);opacity:0;animation:rise .45s cubic-bezier(.3,1.2,.5,1) forwards}
+.feat:nth-child(2){animation-delay:.08s}.feat:nth-child(3){animation-delay:.16s}.feat:nth-child(4){animation-delay:.24s}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.feat .ic{flex:0 0 30px;height:30px;border-radius:9px;display:grid;place-items:center;font-size:15px;color:var(--accent);background:color-mix(in srgb,var(--accent) 13%,transparent)}
+.feat b{display:block;font-size:13.5px}.feat span{color:var(--sec);font-size:12.5px}
+.more{display:inline-block;margin:10px 0 0 2px;font-size:12.5px;color:var(--accent);cursor:pointer}
+
+/* layout 2 · compact */
+.cmp{padding:22px 22px 0}
+.cmp .row1{display:flex;gap:14px;align-items:center}
+.logo{width:52px;height:52px;border-radius:15px;display:grid;place-items:center;font-size:24px;color:#fff;background:radial-gradient(80% 80% at 30% 25%,#f0a080,#c8643f 60%,#8a3f26);box-shadow:0 8px 20px color-mix(in srgb,var(--accent) 35%,transparent)}
+.cmp .ttl{font:400 25px/1.1 var(--serif)}.cmp .sub{color:var(--sec);font-size:12.5px}
+.tabs2{display:flex;gap:2px;background:var(--track);padding:2px;border-radius:10px;margin:16px 0 10px;width:max-content}
+.tabs2 button{height:26px;padding:0 12px;border:0;border-radius:8px;background:none;color:var(--sec);font:12.5px var(--font);cursor:pointer}
+.tabs2 button.on{background:var(--card);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.list{max-height:200px;overflow:auto;padding-right:4px}
+.li{display:flex;gap:10px;padding:8px 2px;border-top:1px solid var(--sepc);font-size:13px}
+.li:first-child{border-top:0}.li .d{flex:0 0 6px;height:6px;border-radius:50%;background:var(--accent);margin-top:7px}
+.li span{color:var(--sec)}
+
+/* progress (both layouts) */
+.prog{padding:22px 22px 4px}
+.ring{width:84px;height:84px;margin:4px auto 14px;position:relative}
+.ring svg{transform:rotate(-90deg)}
+.ring .pc{position:absolute;inset:0;display:grid;place-items:center;font:400 22px var(--serif)}
+.steps{display:grid;gap:9px;margin:0 auto;max-width:330px}
+.st{display:flex;gap:10px;align-items:center;font-size:13px;color:var(--ter);transition:color .3s}
+.st .b{width:20px;height:20px;border-radius:50%;border:1.5px solid var(--edge);display:grid;place-items:center;font-size:11px;transition:all .3s;flex:none}
+.st.now{color:var(--text)}.st.now .b{border-color:var(--accent);border-top-color:transparent;animation:spin .9s linear infinite}
+.st.done{color:var(--sec)}.st.done .b{background:var(--ok);border-color:var(--ok);color:#fff}
+@keyframes spin{to{transform:rotate(360deg)}}
+.bar{height:6px;border-radius:3px;background:var(--track);overflow:hidden;margin:18px 0 4px}
+.bar i{display:block;height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .25s}
+.center{text-align:center}
+.okbig{width:64px;height:64px;border-radius:50%;margin:8px auto 12px;display:grid;place-items:center;background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok);font-size:30px;animation:pop .5s cubic-bezier(.3,1.5,.5,1)}
+@keyframes pop{from{transform:scale(.4);opacity:0}to{transform:none;opacity:1}}
+.err{display:flex;gap:10px;align-items:flex-start;padding:11px 13px;border-radius:12px;font-size:13px;color:var(--danger);background:color-mix(in srgb,var(--danger) 9%,transparent);border:1px solid color-mix(in srgb,var(--danger) 25%,transparent);margin-top:14px}
+.chk{display:flex;align-items:center;gap:9px;justify-content:center;color:var(--sec);font-size:13px;padding:18px 0 6px}
+.dots i{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);margin:0 2px;animation:bounce 1s ease-in-out infinite}
+.dots i:nth-child(2){animation-delay:.15s}.dots i:nth-child(3){animation-delay:.3s}
+@keyframes bounce{0%,100%{transform:translateY(0);opacity:.4}50%{transform:translateY(-5px);opacity:1}}
+
+/* where it starts: sidebar + island nudge */
+.nudge{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:10px}
+.nbox{background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:14px;position:relative;overflow:hidden;height:170px}
+.nbox .tt{font:600 11px var(--font);letter-spacing:.1em;color:var(--ter);margin-bottom:10px}
+.srow{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:10px;background:var(--navsel);font-size:13px;width:240px}
+.srow .tag{margin-left:auto;font:600 10.5px var(--font);color:#fff;background:var(--accent);padding:2px 8px;border-radius:9px;animation:breathe 2.4s ease-in-out infinite}
+@keyframes breathe{50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 15%,transparent)}}
+.deskn{position:absolute;inset:44px 14px 14px;border-radius:12px;background:url("file:///usr/share/backgrounds/Cherry_Tree_in_Lakones_by_elenastravoravdi.jpg") center/cover}
+.deskn .bar2{height:22px;background:rgba(0,0,0,.6)}
+.isl{position:absolute;left:50%;top:2px;transform:translateX(-50%);height:18px;border-radius:9px;padding:0 9px;display:flex;gap:7px;align-items:center;white-space:nowrap;font-size:11px;color:#f5f4ef;
+background:rgba(31,27,25,.85);border:1px solid rgba(255,255,255,.14);animation:islgrow 5s cubic-bezier(.3,1.2,.5,1) infinite;overflow:hidden}
+@keyframes islgrow{0%,15%{height:18px;width:150px}30%,80%{height:40px;width:250px;border-radius:14px}95%,100%{height:18px;width:150px}}
+.isl .u{display:none}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}.feat{opacity:1}}
+</style>
+</head>
+<body>
+<main>
+<div class="top"><h1>Update popup and NEW marks</h1><span style="flex:1"></span><button class="pill" id="mode">Dark mode</button></div>
+<p>Mockups only, nothing is built. Settings goes back to the way it was; the animations stay. Two things to pick: how a NEW mark should look, and how the update popup should look.</p>
+
+<h2>1 · The NEW mark</h2>
+<p>The one in the app now (D) is drawn as a tiny picture, so its letters come out soft and sit low. All the others are real text, sharp at any size. Click one to try it in the rows below.</p>
+<div class="marks" id="marks">
+  <div class="mk on" data-m="A"><div class="t">A · SOFT PILL</div><div class="big"><span class="nA shine">New</span></div><div class="row">Do not disturb <span class="nA shine">New</span></div><small>Quiet, in the accent colour. Reads like a tag.</small></div>
+  <div class="mk" data-m="B"><div class="t">B · SOLID BADGE</div><div class="big"><span class="nB shine">NEW</span></div><div class="row">Do not disturb <span class="nB shine">NEW</span></div><small>Louder; easy to spot in a long list.</small></div>
+  <div class="mk" data-m="C"><div class="t">C · DOT + WORD</div><div class="big"><span class="nC">New</span></div><div class="row">Do not disturb <span class="nC">New</span></div><small>The lightest: a breathing dot, no box.</small></div>
+  <div class="mk" data-m="D"><div class="t">D · TODAY (FOR COMPARISON)</div><div class="big"><span class="nD">NEW</span></div><div class="row">Do not disturb <span class="nD">NEW</span></div><small>Soft letters, sits a pixel low, crude star.</small></div>
+</div>
+<div class="why" id="tryrows" style="grid-template-columns:1fr">
+  <div style="padding:0"><div style="padding:10px 14px;border-bottom:1px solid var(--sepc);display:flex;align-items:center"><span>Show notifications in the island <span class="m"></span><br><small style="color:var(--sec);font-size:12px">Banners come from the island instead of GNOME.</small></span></div>
+  <div style="padding:10px 14px;border-bottom:1px solid var(--sepc)">Do not disturb <span class="m"></span></div>
+  <div style="padding:10px 14px">Reduce motion <span class="m"></span></div></div>
+</div>
+
+<h2>2 · The update popup</h2>
+<p>Same popup frame as every other one (the page blurred behind it, Done or Esc to close). Pick a layout, then play through its states; Install runs the real sequence.</p>
+<div class="top"><button class="pill on" data-l="1">Layout 1 · Story</button><button class="pill" data-l="2">Layout 2 · Compact</button>
+  <span style="width:16px"></span>
+  <button class="pill on" data-s="avail">Update available</button><button class="pill" data-s="check">Checking</button><button class="pill" data-s="busy">Installing</button><button class="pill" data-s="done">Restarting</button><button class="pill" data-s="uptodate">Up to date</button><button class="pill" data-s="error">Couldn't install</button></div>
+<div class="app"><div class="under"><div class="side"></div><div class="pg"><b>Home</b><i></i><i></i><i></i></div></div><div class="scrim"></div><div class="pop" id="pop"></div></div>
+<div class="why">
+  <div><b>Layout 1 · Story</b>A moving wash on top with the version, then what's new as 3–4 cards that rise in one after another, each with an icon. "All changes" opens the full list. Feels like an event, fits a big release like this one.</div>
+  <div><b>Layout 2 · Compact</b>The app's icon, the version and two tabs: Highlights and All changes. Smaller, quicker to read, better for small fixes. Same progress and states as layout 1.</div>
+  <div><b>Installing, both layouts</b>The buttons turn into a ring with four steps that tick off (download, signature, install, restart). The popup can't be closed then, as today, since Sauron restarts at the end.</div>
+</div>
+
+<h2>3 · Where an update shows up</h2>
+<p>An update shouldn't jump at people mid-work. It waits quietly in two places, and the popup opens when they click.</p>
+<div class="nudge">
+  <div class="nbox"><div class="tt">SIDEBAR</div><div class="srow">⚙ Settings <span class="tag">Update</span></div><p style="margin:12px 0 0;font-size:12.5px">The Settings row gets a small "Update" tag. Clicking it opens the popup straight away.</p></div>
+  <div class="nbox"><div class="tt">ISLAND</div><div class="deskn"><div class="bar2"></div><div class="isl">18:40 · 4h 12m <span style="margin-left:6px;color:#f0d9c4">⬆ Sauron 0.7.1 ready</span></div></div></div>
+</div>
+</main>
+
+<script>
+const $=s=>document.querySelector(s);
+mode.onclick=()=>{document.body.classList.toggle('dark');mode.textContent=document.body.classList.contains('dark')?'Light mode':'Dark mode'};
+// ---- NEW marks
+const MK={A:'<span class="nA shine">New</span>',B:'<span class="nB shine">NEW</span>',C:'<span class="nC">New</span>',D:'<span class="nD">NEW</span>'};
+function pickMark(m){document.querySelectorAll('.mk').forEach(x=>x.classList.toggle('on',x.dataset.m===m));document.querySelectorAll('#tryrows .m').forEach(x=>x.innerHTML=MK[m])}
+document.querySelectorAll('.mk').forEach(x=>x.onclick=()=>pickMark(x.dataset.m));pickMark('A');
+// ---- update popup
+let L='1',S='avail',timer=null;
+const NOTES=[['◐','The island','Your time, Log time and notifications in the top bar.'],['✉','Notifications','Banners with the sender\'s picture; a click opens the app.'],['◷','Attendo in Log time','Your week as Attendo counts it, with its history.'],['☺','Sharper face unlock','A new model; enroll again for the best match.']];
+const ALL=['Island: a pill in GNOME\'s top bar with the time and today\'s Log time','Notifications: banners peek out of the island, a click opens the app','Log time: follows Attendo\'s counted days, weekly goal and history','Face unlock: new model and guided enrollment','Settings: a preview of the island, and NEW marks on what changed','One calm look: Reduce motion follows GNOME','Faster Chromium vaults; browser caches cleared at logout','Less memory and background work'];
+const head1=(k,t,v)=>`<div class="hero"><div class="wash"></div><span class="ver">${v}</span><div class="words"><div class="k">${k}</div><div class="ttl">${t}</div></div></div>`;
+const head2=(t,s)=>`<div class="cmp"><div class="row1"><div class="logo">◈</div><div><div class="ttl">${t}</div><div class="sub">${s}</div></div></div></div>`;
+const vers=`<div class="vers"><span class="c mono">0.7.0-beta</span>›<span class="c n mono">0.7.1-beta</span><span class="sig">✓ Signed by the comrades</span></div>`;
+function body(){
+  if(S==='avail'){
+    if(L==='1') return head1('NEW VERSION','Meet the island.','0.7.1-beta')+`<div class="body">${vers}<div class="feats">${NOTES.map(n=>`<div class="feat"><div class="ic">${n[0]}</div><div><b>${n[1]}</b><span>${n[2]}</span></div></div>`).join('')}</div><span class="more" id="allc">All 8 changes ›</span></div>`+foot('avail');
+    return head2('Sauron 0.7.1-beta','A new version is ready · 18 MB')+`<div class="body" style="padding-top:6px">${vers}<div class="tabs2"><button class="on" data-t="h">Highlights</button><button data-t="a">All changes</button></div><div class="list" id="lst">${listH()}</div></div>`+foot('avail');
+  }
+  if(S==='check') return (L==='1'?head1('SOFTWARE UPDATE','Looking for updates…','0.7.0-beta'):head2('Software update','You have Sauron 0.7.0-beta'))+`<div class="chk"><span class="dots"><i></i><i></i><i></i></span> Checking for a newer signed release</div>`+foot('wait');
+  if(S==='busy'||S==='done') return (L==='1'?head1('UPDATING','Sauron 0.7.1-beta','installing'):head2('Updating to 0.7.1-beta','Sauron restarts by itself at the end'))+progress()+foot('busy');
+  if(S==='uptodate') return (L==='1'?head1('SOFTWARE UPDATE','You\'re up to date.','0.7.1-beta'):head2('You\'re up to date','Sauron 0.7.1-beta is the newest'))+`<div class="body center"><div class="okbig">✓</div><p style="margin:0 auto 4px">The dev channel has nothing newer. Checked just now.</p></div>`+foot('uptodate');
+  if(S==='error') return (L==='1'?head1('NEW VERSION','Meet the island.','0.7.1-beta'):head2('Sauron 0.7.1-beta','A new version is ready'))+`<div class="body">${vers}<div class="err">⚠<div><b>Couldn't install.</b><br>The download didn't match its signature, so nothing was changed. Your Sauron 0.7.0-beta keeps working.</div></div></div>`+foot('error');
+}
+const listH=()=>NOTES.map(n=>`<div class="li"><div class="d"></div><div><b>${n[1]}</b> <span>${n[2]}</span></div></div>`).join('');
+const listA=()=>ALL.map(n=>`<div class="li"><div class="d" style="background:var(--ter)"></div><div>${n.replace(/^([^:]+):/,'<b>$1:</b>')}</div></div>`).join('');
+function foot(k){
+  const f={avail:`<span class="left mono">build 112 · 18 MB</span><button class="btn ghost" data-go="close">Later</button><button class="btn main" data-go="busy">Install and restart</button>`,
+    wait:`<button class="btn ghost" data-go="close">Close</button>`,busy:`<span class="left">Sauron restarts by itself in a moment.</span>`,
+    uptodate:`<button class="btn" data-go="check">Check again</button><button class="btn main" data-go="close">Done</button>`,
+    error:`<button class="btn ghost" data-go="close">Later</button><button class="btn main" data-go="busy">Try again</button>`}[k];
+  return `<div class="foot">${f}</div>`;
+}
+function progress(){return `<div class="prog center"><div class="ring"><svg width="84" height="84"><circle cx="42" cy="42" r="36" fill="none" stroke="var(--track)" stroke-width="6"/><circle id="arc" cx="42" cy="42" r="36" fill="none" stroke="var(--accent)" stroke-width="6" stroke-linecap="round" stroke-dasharray="226" stroke-dashoffset="226" style="transition:stroke-dashoffset .25s"/></svg><div class="pc" id="pc">0%</div></div>
+  <div class="steps">${['Downloading','Checking the signature','Installing','Restarting Sauron'].map((s,i)=>`<div class="st" id="st${i}"><span class="b"></span>${s}</div>`).join('')}</div></div>`}
+function runProgress(){clearInterval(timer);let p=S==='done'?100:0;const tick=()=>{
+    const arc=$('#arc');if(!arc){clearInterval(timer);return}
+    arc.style.strokeDashoffset=226*(1-p/100);$('#pc').textContent=p>=100?'↻':Math.round(p)+'%';
+    const step=p<60?0:p<75?1:p<97?2:3;
+    for(let i=0;i<4;i++){const e=$('#st'+i);e.className='st'+(i<step?' done':i===step?' now':'');e.querySelector('.b').textContent=i<step?'✓':''}
+    if(p>=100){clearInterval(timer);setTimeout(()=>{if(S==='busy'||S==='done'){setS('uptodate')}},1600)}
+    p=Math.min(100,p+(p<60?1.6:p<75?.9:1.4));};tick();timer=setInterval(tick,70)}
+function draw(enter){const pop=$('#pop');pop.innerHTML=`<div class="state">${body()}</div>`;if(enter){pop.classList.remove('enter');void pop.offsetWidth;pop.classList.add('enter')}
+  if(S==='busy'||S==='done')runProgress();else clearInterval(timer);
+  if(S==='check'){clearTimeout(window._c);window._c=setTimeout(()=>{if(S==='check')setS('avail')},2200)}}
+function setS(s){S=s;document.querySelectorAll('[data-s]').forEach(x=>x.classList.toggle('on',x.dataset.s===s));draw()}
+document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>setS(b.dataset.s));
+document.querySelectorAll('[data-l]').forEach(b=>b.onclick=()=>{L=b.dataset.l;document.querySelectorAll('[data-l]').forEach(x=>x.classList.toggle('on',x===b));draw(true)});
+$('#pop').addEventListener('click',e=>{const g=e.target.closest('[data-go]');if(g){const v=g.dataset.go;if(v==='close'){$('#pop').style.opacity=0;setTimeout(()=>{$('#pop').style.opacity=1;setS('avail');draw(true)},700)}else setS(v)}
+  const t=e.target.closest('[data-t]');if(t){document.querySelectorAll('.tabs2 button').forEach(x=>x.classList.toggle('on',x===t));$('#lst').innerHTML=t.dataset.t==='h'?listH():listA()}
+  if(e.target.id==='allc'){L='2';document.querySelectorAll('[data-l]').forEach(x=>x.classList.toggle('on',x.dataset.l==='2'));draw(true);const a=document.querySelector('[data-t=a]');a&&a.click()}});
+draw(true);
+</script>
+</body>
+</html>

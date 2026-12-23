@@ -241,7 +241,8 @@ impl Desktop {
     }
 }
 /// How GNOME shows its clock on the top bar, from its settings.
-pub(super) struct GnomeClock {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GnomeClock {
     date: bool,
     weekday: bool,
     seconds: bool,
@@ -262,7 +263,7 @@ impl GnomeClock {
     /// GNOME's clock settings; `None` when gsettings didn't answer, so a
     /// stalled read is never taken for them. A setting that isn't there
     /// (not GNOME) is GNOME's default.
-    fn read() -> Option<Self> {
+    pub fn read() -> Option<Self> {
         Self::read_with(|key| gsettings(&["get", "org.gnome.desktop.interface", key]))
     }
     /// The same, with `get` running gsettings for one key. It stops at the
@@ -282,7 +283,7 @@ impl GnomeClock {
         })
     }
     /// The clock's text, as GNOME writes it: "Mon Dec 14  02:05".
-    pub(super) fn format(&self, at: chrono::DateTime<chrono::Local>) -> String {
+    pub fn format(&self, at: chrono::DateTime<chrono::Local>) -> String {
         let mut time = String::from(if self.twelve { "%-I:%M" } else { "%H:%M" });
         if self.seconds {
             time.push_str(":%S")

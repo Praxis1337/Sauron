@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings → Island, layout B: the app's style, glass preview panel</title>
+<style>
+:root{--window:#f7f5ee;--card:#fff;--edge:#e8e3d7;--sepc:#ece7dc;--text:#26241f;--sec:#6a6458;--ter:#8a8475;--sidebar:#efece3;--sideedge:#e3dfd3;--navsel:#e3dfd2;--track:#e6e1d5;--chip:#f3efe5;
+--accent:#7a5cd6;--page:#dcd8cd;
+--glass:rgba(249,246,242,.62);--ghair:rgba(0,0,0,.1);--gtext:#26241f;
+--iglass:rgba(31,27,25,.62);--hair:rgba(255,255,255,.13);--f16:rgba(255,255,255,.16);--blur:blur(26px) saturate(1.5);
+--font:"SF Pro Text","Inter","Cantarell",system-ui,sans-serif;--serif:"Newsreader","Source Serif 4",Georgia,serif}
+body.dark{--window:#262624;--card:#30302e;--edge:#3a3936;--sepc:#3a3936;--text:#f5f4ef;--sec:#a6a39a;--ter:#7d7a72;--sidebar:#1f1e1d;--sideedge:#33322f;--navsel:#3a3936;--track:#3a3936;--chip:#3a3936;
+--accent:#9b82f0;--page:#161514;--glass:rgba(31,27,25,.6);--ghair:rgba(255,255,255,.13);--gtext:#f5f4ef}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text);font:14px/1.45 var(--font);transition:background .3s}
+main{max-width:1180px;margin:0 auto;padding:30px 24px 70px}
+.top{display:flex;align-items:end;justify-content:space-between;margin-bottom:16px}
+.top h1{font:400 30px/1.1 var(--serif);margin:0}.top p{margin:4px 0 0;color:var(--sec);max-width:640px}
+.btn{height:30px;padding:0 14px;border-radius:15px;border:1px solid var(--edge);background:var(--card);color:var(--text);font:13px var(--font);cursor:pointer}
+
+/* the app window, as Sauron draws it */
+.app{display:grid;grid-template-columns:64px 170px 1fr 380px;height:700px;border-radius:14px;overflow:hidden;background:var(--window);box-shadow:0 24px 70px rgba(0,0,0,.28);transition:background .3s}
+.rail{background:var(--sidebar);border-right:1px solid var(--sideedge);display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0}
+.rail i{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;color:var(--sec);font-style:normal}
+.rail i.on{background:var(--navsel);color:var(--accent)}
+.nav{padding:46px 10px 0;font-size:13px}
+.nav a{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:9px;color:var(--text);font-weight:500}
+.nav a.on{background:var(--navsel);font-weight:600}
+.newdot{width:7px;height:7px;border-radius:50%;background:var(--accent);margin-left:auto;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent);transition:opacity .6s,transform .6s}
+.pagew{overflow:auto;padding:40px 22px 30px 14px}
+.pagew h2{font:400 40px/1 var(--serif);margin:0 0 14px}
+.grp{margin-top:16px}.grp .gt{font:600 11px var(--font);letter-spacing:.1em;color:var(--ter);margin:0 0 6px 4px}
+.box{background:var(--card);border:1px solid var(--edge);border-radius:14px;overflow:hidden}
+.row{display:flex;align-items:center;gap:14px;padding:11px 14px;border-top:1px solid var(--sepc);transition:background .15s}
+.row:first-child{border-top:0}.row.hot{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+.row .tx{flex:1}.row small{display:block;color:var(--sec);font-size:12px}
+.sw{width:36px;height:21px;border-radius:11px;background:var(--track);position:relative;cursor:pointer;flex:none;transition:.2s}
+.sw:after{content:"";position:absolute;left:2px;top:2px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:.2s}
+.sw.on{background:var(--accent)}.sw.on:after{left:17px}
+.seg{display:inline-flex;background:var(--track);border-radius:9px;padding:2px;flex:none}
+.seg button{height:24px;padding:0 10px;border-radius:7px;border:0;background:none;color:var(--sec);font:12px var(--font);cursor:pointer}
+.seg button.on{background:var(--card);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+
+/* the glass NEW chip: frosted, with a slow glint */
+.new{position:relative;display:inline-flex;align-items:center;gap:4px;margin-left:8px;padding:1px 9px 1px 7px;border-radius:10px;overflow:hidden;
+background:color-mix(in srgb,var(--accent) 16%,var(--glass));border:1px solid color-mix(in srgb,var(--accent) 38%,transparent);
+backdrop-filter:blur(8px) saturate(1.6);-webkit-backdrop-filter:blur(8px) saturate(1.6);
+color:var(--accent);font:700 10px var(--font);letter-spacing:.07em;vertical-align:1px;box-shadow:0 2px 10px color-mix(in srgb,var(--accent) 22%,transparent);transition:opacity .8s,transform .8s,filter .8s}
+.new:before{content:"✦";font-size:9px}
+.new:after{content:"";position:absolute;top:0;bottom:0;width:18px;left:-30px;background:linear-gradient(100deg,transparent,rgba(255,255,255,.75),transparent);animation:glint 3.2s ease-in-out infinite}
+@keyframes glint{0%,55%{left:-30px}85%,100%{left:110%}}
+.seen .new,.seen .newdot{opacity:0;transform:scale(.7);filter:blur(4px)}
+
+/* the side panel: a glass stage */
+.insp{position:relative;margin:10px 10px 10px 0;border-radius:16px;overflow:hidden;background:#15191f url("file:///usr/share/backgrounds/Cherry_Tree_in_Lakones_by_elenastravoravdi.jpg") center/cover}
+.bar{height:28px;background:rgba(0,0,0,.6);display:flex;justify-content:center;align-items:center;font-size:12px;color:#ddd;position:relative}
+.bar .l{position:absolute;left:12px}.bar .r{position:absolute;right:12px;letter-spacing:3px}
+.isl{position:absolute;left:50%;top:2px;transform:translateX(-50%);min-width:60px;height:24px;border-radius:12px;padding:0 10px;display:flex;align-items:center;gap:8px;white-space:nowrap;
+background:var(--iglass);border:1px solid var(--hair);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);font-size:12px;color:#f5f4ef;transition:all .38s cubic-bezier(.3,1.25,.5,1);overflow:hidden;max-width:360px}
+.isl.float{top:60px}.isl.off{opacity:0;transform:translateX(-50%) scale(.8)}
+.isl.banner{height:50px;border-radius:16px;padding:0 12px}
+.isl.alert{height:72px;border-radius:18px;background:rgba(120,36,30,.9);border-color:rgba(255,122,107,.5);padding:0 12px}
+.ring{width:12px;height:12px;border-radius:50%;background:conic-gradient(#d97757 68%,var(--f16) 0);-webkit-mask:radial-gradient(circle,transparent 3.5px,#000 4px);mask:radial-gradient(circle,transparent 3.5px,#000 4px);flex:none}
+.sep{width:1px;height:11px;background:var(--hair);flex:none}
+.av{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font:700 11px var(--font);color:#fff;flex:none}
+.mini{height:21px;padding:0 8px;border-radius:11px;border:0;background:var(--f16);color:#fff;font:11px var(--font)}
+/* the caption card: the same glass as popups */
+.card{position:absolute;left:14px;right:14px;bottom:14px;border-radius:18px;padding:16px 18px;background:var(--glass);border:1px solid var(--ghair);color:var(--gtext);
+backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);box-shadow:0 14px 40px rgba(0,0,0,.25);transition:background .3s}
+.card .k{font:600 10.5px var(--font);letter-spacing:.12em;color:var(--accent);display:flex;align-items:center;gap:6px;min-height:18px}
+.card h3{font:400 22px/1.15 var(--serif);margin:6px 0 4px}
+.card p{margin:0;font-size:13px;color:var(--sec)}
+.card h3,.card p{transition:opacity .2s}
+.ctl{display:flex;gap:10px;align-items:center;margin-top:14px;font-size:13px;color:var(--sec)}
+@media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<main>
+<div class="top"><div><h1>Layout B · the app's own style, with a glass preview panel</h1>
+<p>Sauron's real colours and Settings layout. The preview lives in a side panel, like the Vault page's, as frosted glass over your wallpaper. New settings get a glass ✦ NEW chip that glints, then fades.</p></div>
+<button class="btn" id="mode">Dark mode</button></div>
+
+<div class="app" id="app">
+  <div class="rail"><i>⌂</i><i>◉</i><i>◷</i><i>▣</i><i>⇄</i><i>◐</i><i class="on" style="margin-top:auto">⚙</i></div>
+  <div class="nav">
+    <a>General</a><a>Monitor</a><a>Vault</a><a>Share</a><a>Log time</a>
+    <a class="on">Island <span class="newdot"></span></a><a>Focus and Notes</a>
+  </div>
+  <div class="pagew">
+    <h2>Island</h2>
+    <div class="grp"><div class="gt">IN THE TOP BAR</div><div class="box">
+      <div class="row" data-p="show"><div class="tx">Show the island<small>The pill with the time and your Log time.</small></div><div class="sw on" data-k="show"></div></div>
+      <div class="row" data-p="dock"><div class="tx">Sit in the top bar<small>Floats under it when the bar has no room.</small></div><div class="sw on" data-k="dock"></div></div>
+    </div></div>
+
+    <div class="grp"><div class="gt">TIMER</div><div class="box">
+      <div class="row" data-p="timer"><div class="tx">Timer shows<small id="timersub">Today's time so far.</small></div>
+        <div class="seg" id="seg"><button class="on" data-v="today">Today</button><button data-v="togo">To go</button><button data-v="week">Week</button></div></div>
+      <div class="row" data-p="secs"><div class="tx">Show seconds</div><div class="sw" data-k="secs"></div></div>
+    </div></div>
+
+    <div class="grp"><div class="gt">NOTIFICATIONS</div><div class="box">
+      <div class="row" data-p="notif"><div class="tx">Show notifications in the island<span class="new">NEW</span><small>Banners come from the island instead of GNOME, and wait in its list.</small></div><div class="sw on" data-k="notif"></div></div>
+      <div class="row" data-p="dnd"><div class="tx">Do not disturb<span class="new">NEW</span><small>Banners wait in the list. The same switch as the moon in the island's list.</small></div><div class="sw" data-k="dnd"></div></div>
+    </div></div>
+
+    <div class="grp"><div class="gt">ALSO IN THE ISLAND</div><div class="box">
+      <div class="row" data-p="focus"><div class="tx">Focus timer<span class="new">NEW</span><small>The running timer, with Pause and Stop.</small></div><div class="sw on" data-k="focus"></div></div>
+      <div class="row" data-p="eyes"><div class="tx">Eye breaks<span class="new">NEW</span><small>The note 30 seconds before a break.</small></div><div class="sw on" data-k="eyes"></div></div>
+      <div class="row" data-p="cam"><div class="tx">Camera and screen in use<span class="new">NEW</span><small>A line in the list while an app uses them.</small></div><div class="sw on" data-k="cam"></div></div>
+      <div class="row" data-p="alert"><div class="tx">Monitor alerts<span class="new">NEW</span><small>Sauron's alert window still opens when the island can't be seen.</small></div><div class="sw on" data-k="alert"></div></div>
+      <div class="row" data-p="share"><div class="tx">Share requests<span class="new">NEW</span><small>Accept or decline a file from another post.</small></div><div class="sw on" data-k="share"></div></div>
+    </div></div>
+
+  </div>
+  <div class="insp">
+    <div class="bar"><span class="l">Activities</span><span class="r">◔ ⚡ ⏻</span></div>
+    <div class="isl" id="isl"></div>
+    <div class="card"><div class="k" id="ck"></div><h3 id="ch"></h3><p id="cap"></p></div>
+  </div>
+</div>
+<div class="ctl"><button class="btn" id="visit">Open the page a second time</button><span id="visitnote">First visit: the ✦ NEW marks show.</span></div>
+</main>
+<script>
+const S={show:true,dock:true,secs:false,notif:true,dnd:false,focus:true,eyes:true,cam:true,alert:true,share:true,timer:'today'};
+const isl=document.getElementById('isl'),cap=document.getElementById('cap');
+const NAMES={show:'Show the island',dock:'Sit in the top bar',timer:'Timer shows',secs:'Show seconds',notif:'Notifications in the island',dnd:'Do not disturb',focus:'Focus timer',eyes:'Eye breaks',cam:'Camera and screen in use',alert:'Monitor alerts',share:'Share requests'};
+const NEW=['notif','dnd','focus','eyes','cam','alert','share'];
+const time=()=> 'Thu 17 Dec 18:40'+(S.secs?':25':'');
+const lt=()=>({today:'4h 12m',togo:'1h 48m left',week:'23h 40m'})[S.timer];
+const pill=(extra='')=>`<span>${time()}</span><span class="sep"></span><span class="ring"></span><span>${lt()}</span>${extra}`;
+const off=t=>`<span style="opacity:.6">${t}</span>`;
+// what the preview shows for each row: [island classes, island content, caption]
+const P={
+ show:()=>S.show?['',pill(),'The island: the time and your Log time']:['off','','Off: GNOME\'s own clock shows instead'],
+ dock:()=>S.dock?['',pill(),'In the top bar, over GNOME\'s clock']:['float',pill(),'Floating: drag it anywhere'],
+ timer:()=>['',pill(),({today:'Today\'s time so far',togo:'What\'s left of today\'s target',week:'The week\'s total so far'})[S.timer]],
+ secs:()=>['',pill(),S.secs?'With seconds':'Without seconds'],
+ notif:()=>S.notif?['banner',`<span class="av" style="background:#5865f2">M</span><span><b>Mouad</b> · are you at the cluster?</span>`,'A banner grows out of the island']:['',pill(),'Off: GNOME shows its own banners'],
+ dnd:()=>S.dnd?['',pill('<span>☾</span>'),'Do not disturb: banners wait in the list']:['banner',`<span class="av" style="background:#5865f2">M</span><span><b>Mouad</b> · are you at the cluster?</span>`,'Banners show as they arrive'],
+ focus:()=>S.focus?['',`<span>18:40</span><span class="sep"></span><span>◔ Focus 21:34</span><button class="mini">Pause</button>`,'The running Focus timer, with Pause']:['',pill(),'Off: the timer stays in the app'],
+ eyes:()=>S.eyes?['banner',`<span>👁</span><span><b>Eye break in 30 s</b></span><button class="mini">Start now</button><button class="mini">Snooze</button>`,'The warning before an eye break']:['',pill(),'Off: the warning uses its own window'],
+ cam:()=>S.cam?['',pill('<span style="color:#5fd38a">● Camera · Zen</span>'),'Which app uses the camera or screen']:['',pill(),'Off: only in Monitor'],
+ alert:()=>S.alert?['alert',`<span style="font-size:18px">⚠</span><span><b>Remote login</b><br><span style="opacity:.8;font-size:11.5px">ssh from 10.12.4.7</span></span><button class="mini">OK</button><button class="mini">Show activity</button>`,'A Monitor alert, answered in place']:['',pill(),'Off: alerts open their own window'],
+ share:()=>S.share?['banner',`<span>⇩</span><span><b>c2r3p4</b> sends report.pdf</span><button class="mini">Accept</button><button class="mini">Decline</button>`,'A Share offer from another post']:['',pill(),'Off: offers open in the app'],
+};
+let cur='show',seen=false;
+function draw(k){cur=k||cur;let [c,h,t]=P[cur]();if(!S.show&&cur!=='show'){c='off';h='';t='The island is off'}
+  if(!S.dock&&c!=='off')c+=' float';isl.className='isl '+c;isl.innerHTML=h;cap.textContent=t;ch.textContent=NAMES[cur];ck.innerHTML=(NEW.includes(cur)&&!seen)?'<span class="new" style="margin:0">NEW</span> in this version':'PREVIEW';
+  document.querySelectorAll('.row').forEach(r=>r.classList.toggle('hot',r.dataset.p===cur))}
+document.querySelectorAll('.row').forEach(r=>r.onmouseenter=()=>draw(r.dataset.p));
+document.querySelectorAll('.sw').forEach(s=>s.onclick=()=>{const k=s.dataset.k;S[k]=!S[k];s.classList.toggle('on',S[k]);draw(k)});
+document.querySelectorAll('#seg button').forEach(b=>b.onclick=()=>{S.timer=b.dataset.v;document.querySelectorAll('#seg button').forEach(x=>x.classList.toggle('on',x===b));
+  timersub.textContent=({today:"Today's time so far.",togo:"What's left of today's target.",week:"The week's total so far."})[S.timer];draw('timer')});
+// the New marks: there on the first visit, faded on the next
+visit.onclick=()=>{seen=!seen;app.classList.toggle('seen',seen);draw();visit.textContent=seen?'Back to the first visit':'Open the page a second time';
+  visitnote.textContent=seen?'Second visit: the marks have faded, the page is as plain as before.':'First visit: the ✦ NEW marks show.'};
+mode.onclick=()=>{document.body.classList.toggle('dark');mode.textContent=document.body.classList.contains('dark')?'Light mode':'Dark mode'};
+draw('notif');
+</script>
+</body>
+</html>

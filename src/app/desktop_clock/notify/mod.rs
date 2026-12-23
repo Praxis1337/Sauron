@@ -226,8 +226,9 @@ impl Notice {
     }
 }
 
-#[cfg(test)]
 impl Notice {
+    /// A made-up notification from `app`, for Settings' preview of the
+    /// island and for tests.
     pub fn example(app: &str, title: &str, body: &str) -> Self {
         Self {
             app: app.into(),

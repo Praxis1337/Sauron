@@ -23,6 +23,7 @@ Detectors can be toggled individually or configured via presets in [`src/config/
 Polls `/proc/net/tcp` and `/proc/net/tcp6` every 500 ms on a background thread (via [`src/app/subscriptions.rs`](../src/app/subscriptions.rs)) and tails `x11vnc`'s log file:
 - Detects inbound and outbound connections on **VNC**, **SSH**, **RDP**, **remote-support tools**, and **user-defined custom ports**.
 - Normalizes IPv6 and IPv4-mapped addresses, deduplicates active peers, and pairs `x11vnc` log events within a 1-second window.
+- **VNC on another port** ([`src/net_watch/vnc_ports.rs`](../src/net_watch/vnc_ports.rs)): VNC is expected on 5900–5999, but the port is also learned from the running server (looked up every 2 s): its command line (`-rfbport 6001`, an Xvnc display such as `:105`; counted once something has listened on that port), the time-stamped "Listening for VNC connections on TCP port …" lines of the `x11vnc` log (counted only while a server runs and something listens there), and its open sockets matched against the listening sockets of `/proc/net/tcp` (readable for our own processes only). When a server has run for a few seconds and none of these names its port, and its account listens on nothing in 5900–5999, connections from other machines to any non-loopback port that account listens on are reported as **Possible VNC**. A connection keeps the name it was first reported under until it closes.
 - **GitHub SSH allowlist** ([`src/net_watch/github.rs`](../src/net_watch/github.rs)): When `allow_github_ssh` is enabled, outbound port-22 connections to GitHub's official `git` CIDR ranges (plus a TTL-cached DNS check rejecting private IPs) are skipped, while inbound port 22 always alerts.
 
 ### Remote Sessions & Login Records (`src/sessions.rs`, `src/logins.rs`, `src/foreign.rs`)
@@ -60,6 +61,7 @@ When a detector fires:
 | File | Responsibility |
 | --- | --- |
 | [`src/net_watch/mod.rs`](../src/net_watch/mod.rs) | `Watch`, `Peer`, `/proc/net/tcp{,6}` parser, `x11vnc` log tailer, deduplication |
+| [`src/net_watch/vnc_ports.rs`](../src/net_watch/vnc_ports.rs) | Finds the port of a VNC server moved off 5900–5999: command line, log, sockets, then its account's listening ports |
 | [`src/net_watch/github.rs`](../src/net_watch/github.rs) | GitHub `git` SSH IPv4/IPv6 CIDR tables and TTL DNS cache |
 | [`src/net_watch/tests.rs`](../src/net_watch/tests.rs) | Network watcher unit tests |
 | [`src/sessions.rs`](../src/sessions.rs) | Active remote session watcher |

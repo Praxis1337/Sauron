@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sauron 0.7.1-beta: what's new, and how we show it</title>
+<style>
+:root{--page:#1f1e1d;--win:#262624;--card:#30302e;--edge:#3a3936;--text:#f5f4ef;--sec:#a6a39a;--ter:#7d7a72;
+--accent:#d97757;--warm:#f1d3c6;--ok:#5fd38a;--scr:#f2a33a;--danger:#ff7a6b;--sky:#8fc7ff;
+--glass:rgba(31,27,25,.58);--blur:blur(28px) saturate(1.45);--hair:rgba(255,255,255,.13);--f08:rgba(255,255,255,.08);--f16:rgba(255,255,255,.16);
+--itext:#f5f0e6;--isub:#c8beb0;--ikick:#beac96;--iacc:#e8967a;--ipeach:#f0d9c4;--iink:#22211f;
+--font:"SF Pro Text","Inter","Cantarell",system-ui,sans-serif;--serif:"Newsreader","Source Serif 4",Georgia,serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text);font:15px/1.5 var(--font)}
+main{max-width:1060px;margin:0 auto;padding:44px 28px 90px}
+h1{font:400 42px/1.1 var(--serif);margin:0 0 8px}
+h2{font:400 28px/1.2 var(--serif);margin:0 0 6px}
+h3{font:600 15px var(--font);margin:0 0 4px}
+p{color:var(--sec);margin:0 0 14px;max-width:720px}
+.kick{font:600 11px var(--font);letter-spacing:.14em;color:var(--ter);text-transform:uppercase;margin-bottom:6px}
+.tabs{position:sticky;top:0;z-index:20;display:flex;gap:4px;flex-wrap:wrap;padding:12px 0;margin:22px 0 26px;background:var(--page);border-bottom:1px solid var(--edge)}
+.tabs button{height:32px;padding:0 14px;border-radius:16px;border:0;background:var(--f08);color:var(--sec);font:13px var(--font);cursor:pointer}
+.tabs button.on{background:rgba(217,119,87,.28);color:var(--text)}
+section{display:none}section.on{display:block;animation:in .35s ease}
+@keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.pick{display:inline-block;padding:3px 10px;border-radius:10px;font:600 11px var(--font);letter-spacing:.04em}
+.pick.rec{background:rgba(95,211,138,.15);color:var(--ok)}
+.pick.alt{background:var(--f08);color:var(--sec)}
+.why{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:16px 0 0}
+.why div{background:var(--win);border:1px solid var(--edge);border-radius:14px;padding:14px 16px;font-size:14px;color:var(--sec)}
+.why b{color:var(--text);display:block;margin-bottom:4px;font-weight:600}
+
+/* inventory */
+.inv{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.it{background:var(--win);border:1px solid var(--edge);border-radius:14px;padding:14px 16px;display:flex;gap:12px}
+.it .ic{flex:0 0 34px;height:34px;border-radius:10px;display:grid;place-items:center;background:rgba(217,119,87,.16);color:var(--warm);font-size:17px}
+.it p{font-size:13.5px;margin:0}
+.tag{font:600 10.5px var(--font);letter-spacing:.06em;padding:2px 8px;border-radius:8px;margin-left:6px;vertical-align:2px}
+.tag.tour{background:rgba(232,150,122,.2);color:var(--iacc)}
+.tag.notes{background:var(--f08);color:var(--ter)}
+.tag.act{background:rgba(143,199,255,.15);color:var(--sky)}
+
+/* journey */
+.journey{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:8px}
+.step{background:var(--win);border:1px solid var(--edge);border-radius:14px;padding:14px;position:relative}
+.step .n{width:24px;height:24px;border-radius:12px;background:var(--accent);color:#fff;font:700 12px var(--font);display:grid;place-items:center;margin-bottom:8px}
+.step p{font-size:13px;margin:0}
+
+/* the desk + island */
+.desk{position:relative;height:470px;border-radius:18px;overflow:hidden;border:1px solid var(--edge);
+background:#15191f url("file:///usr/share/backgrounds/Cherry_Tree_in_Lakones_by_elenastravoravdi.jpg") center/cover}
+.bar{position:relative;z-index:3;height:30px;background:rgba(0,0,0,.6);display:flex;justify-content:center;align-items:center;font-size:12.5px;color:#ddd}
+.bar .l{position:absolute;left:14px}.bar .r{position:absolute;right:14px;letter-spacing:4px}
+.pill{display:inline-flex;align-items:center;gap:8px;height:24px;border-radius:12px;padding:0 10px;background:var(--glass);border:1px solid var(--hair);
+backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);font-size:12.5px;white-space:nowrap;color:var(--text);position:relative}
+.ring{width:12px;height:12px;border-radius:50%;background:conic-gradient(var(--accent) 68%,var(--f16) 0);-webkit-mask:radial-gradient(circle,transparent 3.5px,#000 4px);mask:radial-gradient(circle,transparent 3.5px,#000 4px)}
+.sep{width:1px;height:11px;background:var(--hair)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--accent)}
+.win{position:absolute;border-radius:12px;box-shadow:0 20px 50px rgba(0,0,0,.45)}
+.win.a{left:7%;top:78px;width:50%;height:330px;background:#f4f1ea}
+.win.a i{display:block;height:9px;border-radius:5px;background:#d8d1c4;margin:14px 22px}
+.win.a i:nth-child(3n){width:55%;background:#d97757}
+.win.b{right:6%;top:130px;width:30%;height:250px;background:#1c2b3a}
+.glass{background:var(--glass);border:1px solid var(--hair);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);box-shadow:0 18px 50px rgba(0,0,0,.4);color:var(--text)}
+
+/* today card */
+.today{position:absolute;z-index:4;left:50%;top:36px;width:560px;margin-left:-280px;border-radius:20px;padding:16px;display:grid;grid-template-columns:1fr 1.05fr;gap:16px;transform-origin:50% 0}
+.today .big{font:400 30px/1 var(--serif)}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;margin-top:10px;font-size:11px;color:var(--sec);text-align:center}
+.cal b{font-weight:400;padding:3px 0;border-radius:6px}.cal b.t{background:var(--accent);color:#fff}
+.wk{display:flex;align-items:flex-end;gap:5px;height:46px;margin-top:12px}.wk i{flex:1;background:var(--f16);border-radius:3px}.wk i.f{background:var(--accent)}
+.nt{display:flex;gap:9px;padding:8px 0;border-top:1px solid var(--f08);font-size:12.5px}.nt:first-child{border-top:0}
+.av{flex:0 0 28px;height:28px;border-radius:50%;display:grid;place-items:center;font:700 12px var(--font);color:#fff}
+.nt small{display:block;color:var(--sec);font-size:11.5px}
+
+/* banner peeking from the pill */
+.peek{position:absolute;z-index:4;left:50%;top:34px;width:340px;margin-left:-170px;border-radius:16px;padding:10px 12px;display:flex;gap:10px;align-items:center;font-size:12.5px}
+
+/* coach bubble */
+.coach{position:absolute;z-index:6;border-radius:14px;padding:12px 14px;width:270px;font-size:13px;background:#faf6ef;color:#2a2622;box-shadow:0 14px 40px rgba(0,0,0,.4)}
+.coach:before{content:"";position:absolute;top:-6px;left:50%;margin-left:-6px;width:12px;height:12px;background:#faf6ef;transform:rotate(45deg)}
+.coach b{display:block;font-size:14px;margin-bottom:2px}
+.coach .row{display:flex;justify-content:space-between;align-items:center;margin-top:9px;font-size:11.5px;color:#8a8178}
+.coach button{height:26px;padding:0 12px;border-radius:13px;border:0;background:#2a2622;color:#fff;font:12px var(--font)}
+.halo{position:absolute;z-index:5;left:50%;top:1px;width:236px;height:28px;margin-left:-118px;border-radius:14px;box-shadow:0 0 0 2px rgba(232,150,122,.9),0 0 0 9999px rgba(0,0,0,.35);pointer-events:none}
+
+/* idea A: the intro look */
+.intro{position:relative;height:500px;border-radius:18px;overflow:hidden;border:1px solid var(--edge);
+background:radial-gradient(60% 70% at 15% 20%,rgba(232,150,122,.28),transparent 70%),radial-gradient(50% 60% at 90% 90%,rgba(160,90,60,.3),transparent 70%),#1b1816;color:var(--itext)}
+.intro .ver{display:inline-block;border:1px solid rgba(240,217,196,.35);color:var(--ipeach);border-radius:10px;padding:1px 9px;font:600 11px var(--font);letter-spacing:.08em}
+.istep{position:absolute;inset:0;padding:42px 48px;display:grid;grid-template-columns:1fr 1.1fr;gap:34px;align-items:center;opacity:0;transform:translateX(24px);transition:.5s cubic-bezier(.3,1,.4,1);pointer-events:none}
+.istep.on{opacity:1;transform:none;pointer-events:auto}
+.istep .k{font:600 11px var(--font);letter-spacing:.16em;color:var(--ikick);margin-bottom:10px}
+.istep h2{font:400 38px/1.1 var(--serif);color:var(--itext);margin-bottom:12px}
+.istep h2 em{font-style:normal;color:var(--iacc)}
+.istep p{color:var(--isub);font-size:15px}
+.stage{position:relative;height:330px;border-radius:18px;background:rgba(0,0,0,.25);border:1px solid rgba(255,255,255,.08);overflow:hidden}
+.inav{position:absolute;left:48px;right:48px;bottom:26px;display:flex;align-items:center;justify-content:space-between}
+.dots{display:flex;gap:6px}.dots i{width:6px;height:6px;border-radius:3px;background:rgba(255,255,255,.22);transition:.3s}.dots i.on{width:20px;background:var(--iacc)}
+.ib{height:36px;padding:0 18px;border-radius:18px;border:0;font:600 13px var(--font);cursor:pointer}
+.ib.p{background:var(--ipeach);color:var(--iink)}.ib.g{background:transparent;color:var(--isub)}
+
+/* small moving pictures inside the stages */
+.mini-bar{position:absolute;left:0;right:0;top:0;height:22px;background:rgba(0,0,0,.55)}
+.mini-pill{position:absolute;left:50%;top:3px;height:16px;width:120px;margin-left:-60px;border-radius:8px;background:rgba(40,35,32,.85);border:1px solid var(--hair)}
+.grow{position:absolute;left:50%;top:3px;width:120px;height:16px;margin-left:-60px;border-radius:8px;background:rgba(40,35,32,.92);border:1px solid var(--hair);overflow:hidden;
+animation:grow 5s cubic-bezier(.3,1.25,.5,1) infinite}
+@keyframes grow{0%,12%{width:120px;height:16px;margin-left:-60px;border-radius:8px}
+30%,78%{width:300px;height:190px;margin-left:-150px;border-radius:16px}
+92%,100%{width:120px;height:16px;margin-left:-60px;border-radius:8px}}
+.grow .in{width:300px;padding:14px;display:grid;grid-template-columns:1fr 1fr;gap:14px;color:var(--itext);font-size:11px}
+.grow .pt{width:120px;height:16px;display:flex;align-items:center;justify-content:center;gap:5px;font-size:9px;color:var(--itext);white-space:nowrap}
+@keyframes inside{0%,30%{opacity:0}38%,74%{opacity:1}80%,100%{opacity:0}}
+.ln{height:7px;border-radius:4px;background:rgba(255,255,255,.16);margin:7px 0}.ln.a{background:var(--iacc);width:60%}
+.sq{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}.sq i{height:12px;border-radius:3px;background:rgba(255,255,255,.1)}.sq i.t{background:var(--iacc)}
+.cursor{position:absolute;width:14px;height:20px;left:56%;top:40px;animation:cur 5s infinite;z-index:3}
+.cursor:before{content:"";position:absolute;inset:0;background:#fff;clip-path:polygon(0 0,0 100%,30% 72%,52% 100%,64% 94%,44% 66%,80% 66%)}
+@keyframes cur{0%{left:70%;top:120px}10%{left:51%;top:8px}12%{transform:scale(.85)}14%{transform:scale(1)}30%,100%{left:51%;top:8px;opacity:0}}
+.peekmini{position:absolute;left:50%;top:3px;width:120px;height:16px;margin-left:-60px;border-radius:8px;background:rgba(40,35,32,.9);border:1px solid var(--hair);overflow:hidden;animation:peek 4.5s cubic-bezier(.3,1.25,.5,1) infinite}
+@keyframes peek{0%,10%{width:120px;height:16px;margin-left:-60px}22%,70%{width:250px;height:48px;margin-left:-125px;border-radius:14px}84%,100%{width:120px;height:16px;margin-left:-60px;border-radius:8px}}
+.peekmini .row{display:flex;gap:8px;align-items:center;padding:8px 10px;opacity:0;animation:inside2 4.5s infinite;font-size:11.5px;white-space:nowrap}
+@keyframes inside2{0%,22%{opacity:0}28%,66%{opacity:1}72%,100%{opacity:0}}
+.week{position:absolute;left:36px;right:36px;bottom:40px;top:60px;display:flex;align-items:flex-end;gap:12px}
+.week i{flex:1;border-radius:6px 6px 3px 3px;background:rgba(255,255,255,.1);position:relative;height:100%}
+.week i b{position:absolute;left:0;right:0;bottom:0;border-radius:6px 6px 3px 3px;background:var(--iacc);height:0;animation:fill 4s ease-out infinite}
+@keyframes fill{0%{height:0}45%,90%{height:var(--h)}100%{height:0}}
+.week i.att b{background:var(--ipeach)}
+.wlabel{position:absolute;left:36px;top:22px;font:400 26px var(--serif)}
+.wlabel small{display:block;font:12px var(--font);color:var(--isub)}
+.face{position:absolute;left:50%;top:50%;width:150px;height:150px;margin:-85px 0 0 -75px;border-radius:50%;border:2px solid rgba(255,255,255,.15)}
+.face:after{content:"";position:absolute;inset:-2px;border-radius:50%;border:2px solid transparent;border-top-color:var(--iacc);border-right-color:var(--iacc);animation:spin 2.4s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.face svg{position:absolute;inset:30px;opacity:.75}
+.angles{position:absolute;left:0;right:0;bottom:26px;display:flex;justify-content:center;gap:8px}
+.angles i{width:28px;height:5px;border-radius:3px;background:rgba(255,255,255,.15);animation:ang 4s infinite}
+.angles i:nth-child(2){animation-delay:.5s}.angles i:nth-child(3){animation-delay:1s}.angles i:nth-child(4){animation-delay:1.5s}.angles i:nth-child(5){animation-delay:2s}
+@keyframes ang{0%,10%{background:rgba(255,255,255,.15)}25%,90%{background:var(--ok)}100%{background:rgba(255,255,255,.15)}}
+.glassdemo{position:absolute;inset:0;background:url("file:///usr/share/backgrounds/Cherry_Tree_in_Lakones_by_elenastravoravdi.jpg") center/cover}
+.glassdemo .pop{position:absolute;left:50%;top:50%;width:220px;margin:-70px 0 0 -110px;border-radius:16px;padding:16px;animation:pop 4s cubic-bezier(.3,1.2,.5,1) infinite}
+@keyframes pop{0%,10%{opacity:0;transform:scale(.94)}22%,80%{opacity:1;transform:none}92%,100%{opacity:0;transform:scale(.97)}}
+
+/* idea C: one card */
+.one{position:absolute;z-index:5;left:50%;top:60px;width:430px;margin-left:-215px;border-radius:22px;padding:22px}
+.one h2{font:400 28px/1.15 var(--serif);margin:4px 0 14px}
+.feat{display:flex;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--f08)}
+.feat .vis{flex:0 0 64px;height:40px;border-radius:10px;background:rgba(0,0,0,.3);position:relative;overflow:hidden}
+.feat p{margin:0;font-size:12.5px}.feat h3{font-size:14px;margin:0}
+.v1:after{content:"";position:absolute;left:50%;top:6px;width:26px;height:6px;margin-left:-13px;border-radius:3px;background:var(--warm);animation:v1 3s infinite}
+@keyframes v1{0%,15%{width:26px;height:6px;margin-left:-13px}40%,80%{width:52px;height:28px;margin-left:-26px;border-radius:6px;background:rgba(241,211,198,.6)}100%{width:26px;height:6px;margin-left:-13px}}
+.v2:after{content:"";position:absolute;left:8px;top:10px;width:16px;height:16px;border-radius:50%;background:#5865f2;animation:v2 3s infinite}
+.v2:before{content:"";position:absolute;left:30px;top:12px;width:26px;height:5px;border-radius:3px;background:var(--f16);box-shadow:0 8px 0 rgba(255,255,255,.1)}
+@keyframes v2{0%{transform:translateY(-30px)}25%,85%{transform:none}100%{transform:translateY(-30px)}}
+.v3 i{position:absolute;bottom:6px;width:7px;border-radius:2px;background:var(--accent);animation:fill 3s ease-out infinite}
+.v4:after{content:"";position:absolute;left:50%;top:50%;width:20px;height:20px;margin:-10px;border-radius:50%;border:2px solid var(--ok);animation:pulse 2s infinite}
+@keyframes pulse{0%{transform:scale(.6);opacity:1}100%{transform:scale(1.5);opacity:0}}
+
+/* face nudge */
+.nudges{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.panel{background:var(--win);border:1px solid var(--edge);border-radius:18px;padding:18px;position:relative;min-height:250px}
+.panel .tt{font:600 11px var(--font);color:var(--ter);letter-spacing:.12em;margin-bottom:12px}
+.vrow{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-top:1px solid var(--f08);font-size:14px}
+.vrow small{display:block;color:var(--sec);font-size:12px}
+.sw{width:34px;height:20px;border-radius:10px;background:var(--accent);position:relative}.sw:after{content:"";position:absolute;right:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff}
+.hint{margin-top:10px;border-radius:12px;padding:11px 13px;background:rgba(217,119,87,.12);border:1px solid rgba(217,119,87,.3);font-size:13px;display:flex;gap:10px;align-items:center;animation:in .5s ease .3s both}
+.hint button{margin-left:auto;height:28px;padding:0 12px;border-radius:14px;border:0;background:var(--accent);color:#fff;font:600 12px var(--font);white-space:nowrap}
+.btn{height:30px;padding:0 14px;border-radius:15px;border:0;background:var(--f08);color:var(--text);font:13px var(--font);cursor:pointer}
+.btn.main{background:rgba(217,119,87,.35)}
+
+/* banner */
+.banner{width:880px;height:220px;border-radius:14px;overflow:hidden;position:relative;margin:12px 0;
+background:radial-gradient(60% 120% at 0% 50%,rgba(150,80,45,.55),transparent 70%),linear-gradient(#141210,#141210);border:1px solid var(--edge)}
+.banner .grid{position:absolute;right:0;top:0;bottom:0;width:55%;background-image:linear-gradient(rgba(255,255,255,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.04) 1px,transparent 1px);background-size:22px 22px}
+.banner .lt{position:absolute;left:40px;top:28px;width:390px}
+.banner .brand{font:700 18px var(--font);letter-spacing:.12em;display:flex;gap:10px;align-items:center}
+.banner .brand span{font:600 11px var(--font);letter-spacing:.06em;border:1px solid var(--hair);border-radius:10px;padding:1px 9px;color:var(--sec)}
+.banner h2{font:600 40px/1.02 var(--serif);margin:10px 0 8px}.banner h2 em{font-style:normal;color:var(--accent)}
+.banner p{font-size:13.5px;margin:0}
+.banner .rt{position:absolute;right:36px;top:26px;width:400px}
+.bpill{height:30px;border-radius:15px;display:flex;align-items:center;gap:10px;padding:0 14px;font-size:13.5px;width:250px;margin:0 auto 10px;background:rgba(40,35,32,.9);border:1px solid var(--hair)}
+.bcard{border-radius:16px;padding:12px 14px;background:rgba(40,35,32,.9);border:1px solid var(--hair);display:grid;grid-template-columns:1fr 1fr;gap:12px;font-size:12px}
+
+pre{background:var(--win);border:1px solid var(--edge);border-radius:14px;padding:16px 18px;color:var(--warm);font:13px/1.6 ui-monospace,monospace;white-space:pre-wrap;margin:10px 0}
+.check{list-style:none;padding:0;margin:0;display:grid;gap:8px}
+.check li{background:var(--win);border:1px solid var(--edge);border-radius:12px;padding:11px 14px;display:flex;gap:12px;align-items:flex-start;font-size:14px}
+.check li small{display:block;color:var(--sec);font-size:12.5px;margin-top:2px}
+.st{flex:0 0 74px;font:700 10.5px var(--font);letter-spacing:.06em;padding:3px 0;border-radius:8px;text-align:center;margin-top:1px}
+.st.ok{background:rgba(95,211,138,.15);color:var(--ok)}.st.todo{background:rgba(242,163,58,.15);color:var(--scr)}.st.you{background:rgba(143,199,255,.15);color:var(--sky)}
+.legend{display:flex;gap:16px;font-size:12.5px;color:var(--sec);margin:10px 0 14px}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<div class="kick">Sauron · 0.7.1-beta</div>
+<h1>What's new, and how we show it</h1>
+<p>Everything we added since <code>main</code>, three ways to introduce it to people who update, the face re-enroll prompt, the update banner, and the last checks before the beta goes out. Pick one idea per section; everything here is a mockup, nothing is built yet.</p>
+
+<div class="tabs" id="tabs">
+  <button data-s="inv" class="on">1 · Everything new</button>
+  <button data-s="flow">2 · Where people meet it</button>
+  <button data-s="a">Idea A · Story intro</button>
+  <button data-s="b">Idea B · Live on the desktop</button>
+  <button data-s="c">Idea C · One card</button>
+  <button data-s="face">Face re-enroll</button>
+  <button data-s="banner">Update banner &amp; notes</button>
+  <button data-s="checks">Beta checks</button>
+</div>
+
+<!-- 1 · INVENTORY -->
+<section id="inv" class="on">
+<h2>Everything new since main</h2>
+<p>28 commits, grouped the way a person would feel them. <span class="tag tour">TOUR</span> goes in the what's-new tour, <span class="tag act">ACTION</span> asks the person to do something, <span class="tag notes">NOTES</span> is in the release notes only.</p>
+<div class="inv">
+  <div class="it"><div class="ic">◐</div><div><h3>The island <span class="tag tour">TOUR</span></h3><p>A pill in GNOME's top bar: date, time and today's Log time. Click it for the Today card: the month, your notifications, this week's hours. It shows one thing at a time: Focus timer, music, a transfer, an alert.</p></div></div>
+  <div class="it"><div class="ic">✉</div><div><h3>Notifications in the island <span class="tag tour">TOUR</span></h3><p>Banners peek out of the pill with the sender's picture; a click opens the app (Discord, Zen…). Do not disturb follows GNOME's. On by default.</p></div></div>
+  <div class="it"><div class="ic">▦</div><div><h3>Log time &amp; Attendo <span class="tag tour">TOUR</span></h3><p>New animated dashboard, a weekly goal, Attendo's counted days and history, week starting on your day.</p></div></div>
+  <div class="it"><div class="ic">☺</div><div><h3>Face unlock, rebuilt <span class="tag act">ACTION</span></h3><p>Guided multi-angle enrollment (ArcFace), faster unlock, resumable model download, stricter learned looks. Asks people to enroll again.</p></div></div>
+  <div class="it"><div class="ic">◇</div><div><h3>One calm look <span class="tag tour">TOUR</span></h3><p>The same frosted glass behind every popup, Ctrl+P and the island. Done or Esc closes every popup. Reduce motion follows GNOME.</p></div></div>
+  <div class="it"><div class="ic">!</div><div><h3>Alerts you answer in place <span class="tag notes">NOTES</span></h3><p>Monitor alerts, the eye-break warning and Share offers show in the island with their buttons; their own window only when the island can't be seen.</p></div></div>
+  <div class="it"><div class="ic">✓</div><div><h3>Better tasks <span class="tag notes">NOTES</span></h3><p>Tasks.md editing kept safe on conflicts, the running timer survives an unreadable file, titles stay titles.</p></div></div>
+  <div class="it"><div class="ic">🔒</div><div><h3>Vault: faster and safer <span class="tag notes">NOTES</span></h3><p>Faster Chromium vaults, browser caches deleted at logout, logout always recorded and flushed.</p></div></div>
+  <div class="it"><div class="ic">⚡</div><div><h3>Lighter on the machine <span class="tag notes">NOTES</span></h3><p>Today card 7× cheaper to draw, ~300 MB given back after face unlock, no more background programs every 2 s.</p></div></div>
+  <div class="it"><div class="ic">−</div><div><h3>Removed <span class="tag notes">NOTES</span></h3><p>The detailed log and the old Log time panel. Rust 1.90 is needed to build.</p></div></div>
+</div>
+<div class="why"><div><b>What the tour should carry</b>Only the 3 things people see every day: the island, notifications in it, Log time with Attendo. One per step, per the simple design rule.</div>
+<div><b>What needs a decision from the person</b>Only face unlock (enroll again). It goes last, or into Vault, never mixed with the "look what's new" mood.</div></div>
+</section>
+
+<!-- 2 · JOURNEY -->
+<section id="flow">
+<h2>Where people meet it</h2>
+<p>Four moments, each with one job. Today only moment 1 and the intro exist; the intro is shown again when <code>BETA_INTRO_REVISION</code> goes from 2 to 3.</p>
+<div class="journey">
+  <div class="step"><div class="n">1</div><h3>Before updating</h3><p>The update dialog: <b>banner.png</b> + <b>notes.txt</b>. Sells it. Exists, needs new content.</p></div>
+  <div class="step"><div class="n">2</div><h3>First start after</h3><p>The what's-new tour (Idea A, B or C). Shows it. Plays once, Skip always there.</p></div>
+  <div class="step"><div class="n">3</div><h3>On the desktop</h3><p>The island itself says hello once: the pill glows, first click opens the Today card. Teaches by doing.</p></div>
+  <div class="step"><div class="n">4</div><h3>Later, when needed</h3><p>Face unlock asks to enroll again the next time it's used, or in Vault. Asks only once it matters.</p></div>
+</div>
+<div class="why"><div><b>Recommended mix</b>1 (new banner + notes) → A (3 short steps) → 3 (the glow, no extra text) → 4 (face prompt in Vault). People who skip the tour still meet the island on the desktop.</div>
+<div><b>Who sees what</b>New installs: the normal welcome only (they have nothing to compare to). Updaters from main or an older beta: the tour once. Reduce motion on: the same steps, cross-fades instead of motion.</div></div>
+</section>
+
+<!-- IDEA A -->
+<section id="a">
+<h2>Idea A · Story intro <span class="pick rec">RECOMMENDED</span></h2>
+<p>Revision 3 of the intro you already have: same warm washes, serif headlines and moving pictures, but only what's new. Four steps, one idea each. Click Next (it also plays by itself).</p>
+<div class="intro" id="introA">
+  <div class="istep on">
+    <div><div class="k">NEW IN 0.7.1 · <span class="ver">BETA</span></div><h2>Meet the <em>island</em>.</h2><p>The time, your day's Log time and what's happening now, in GNOME's top bar. Click it for your month, notifications and week.</p></div>
+    <div class="stage"><div class="mini-bar"></div><div class="grow"><div class="in">
+<div><div style="font:400 26px/1 var(--serif)">18:40</div><div style="color:var(--isub);font-size:10px;margin:2px 0 8px">Thursday 17 December</div><div class="sq"><i></i><i></i><i></i><i class="t"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div style="display:flex;align-items:flex-end;gap:4px;height:34px;margin-top:10px"><i style="flex:1;height:70%;background:var(--iacc);border-radius:2px"></i><i style="flex:1;height:85%;background:var(--iacc);border-radius:2px"></i><i style="flex:1;height:55%;background:var(--iacc);border-radius:2px"></i><i style="flex:1;height:40%;background:var(--iacc);border-radius:2px"></i><i style="flex:1;height:6%;background:rgba(255,255,255,.15);border-radius:2px"></i></div></div>
+<div><div style="display:flex;gap:7px;align-items:center;padding:4px 0"><span class="av" style="background:#5865f2;width:20px;height:20px;flex-basis:20px;font-size:9px">M</span><div><b>Mouad</b><div style="color:var(--isub);font-size:10px">at the cluster?</div></div></div><div style="display:flex;gap:7px;align-items:center;padding:6px 0;border-top:1px solid rgba(255,255,255,.08)"><span class="av" style="background:#e8967a;width:20px;height:20px;flex-basis:20px;font-size:9px">Z</span><div><b>Zen</b><div style="color:var(--isub);font-size:10px">report.pdf done</div></div></div><div style="display:flex;gap:7px;align-items:center;padding:6px 0;border-top:1px solid rgba(255,255,255,.08)"><span class="av" style="background:#4a8;width:20px;height:20px;flex-basis:20px;font-size:9px">S</span><div><b>Software</b><div style="color:var(--isub);font-size:10px">2 updates</div></div></div></div>
+</div></div><div class="cursor"></div></div>
+  </div>
+  <div class="istep">
+    <div><div class="k">NOTIFICATIONS</div><h2>Messages <em>peek out</em>.</h2><p>A banner grows from the pill with who wrote and what they said. Click it and the app opens. Do not disturb follows GNOME's.</p></div>
+    <div class="stage"><div class="mini-bar"></div><div class="peekmini"><div class="row"><span class="av" style="background:#5865f2;width:22px;height:22px;flex-basis:22px;font-size:10px">M</span><span><b>Mouad</b> · are you at the cluster?</span></div></div></div>
+  </div>
+  <div class="istep">
+    <div><div class="k">LOG TIME · ATTENDO</div><h2>Your week, <em>as Attendo counts it</em>.</h2><p>Sign in once and Log time follows Attendo's counted days, with your goal and history. Locked time never counts.</p></div>
+    <div class="stage"><div class="wlabel">23h 40m <small>of 30h this week</small></div>
+      <div class="week"><i style="--h:70%"><b></b></i><i style="--h:85%"><b></b></i><i class="att" style="--h:55%"><b></b></i><i style="--h:90%"><b></b></i><i class="att" style="--h:40%"><b></b></i><i style="--h:8%"><b></b></i><i style="--h:0%"><b></b></i></div></div>
+  </div>
+  <div class="istep">
+    <div><div class="k">ONE MORE THING</div><h2>Face unlock <em>got sharper</em>.</h2><p>A new model and a short guided enroll: five angles, about a minute. Your old face still works; enroll again for the best match.</p></div>
+    <div class="stage"><div class="face"><svg viewBox="0 0 90 90" fill="none" stroke="#f0d9c4" stroke-width="2"><circle cx="45" cy="38" r="20"/><path d="M15 88c4-18 16-26 30-26s26 8 30 26"/></svg></div><div class="angles"><i></i><i></i><i></i><i></i><i></i></div></div>
+  </div>
+  <div class="inav"><div class="dots" id="dotsA"><i class="on"></i><i></i><i></i><i></i></div>
+    <div><button class="ib g" id="skipA">Skip</button> <button class="ib p" id="nextA">Next →</button></div></div>
+</div>
+<div class="why"><div><b>Why this one</b>It reuses the intro code, its colours and its demos (<code>welcome/demo.rs</code>), so it's the least new code and looks like Sauron already. Step 4's button can be "Enroll now" or "Later".</div>
+<div><b>Cost</b>Bump <code>BETA_INTRO_REVISION</code> to 3, add 4 steps and 4 small canvas demos. About a day. Plays in the app window, so it can't miss the real top bar position.</div></div>
+</section>
+
+<!-- IDEA B -->
+<section id="b">
+<h2>Idea B · Live on the desktop <span class="pick alt">ALTERNATIVE</span></h2>
+<p>No slides: Sauron's window steps aside and the real island teaches itself on the real top bar, with a small coach bubble. It plays by itself here; in the app each bubble waits for the click.</p>
+<div class="desk" id="deskB">
+  <div class="bar"><span class="l">Activities</span><span class="pill" id="pillB"><span>Thu 17 Dec 18:40</span><span class="sep"></span><span class="ring"></span><span>4h 12m</span><span class="dot" id="dotB" style="display:none"></span></span><span class="r">◔ ⚡ ⏻</span></div>
+  <div class="win a"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="win b"></div>
+  <div class="halo" id="haloB"></div>
+  <div class="coach" id="coachB" style="left:50%;top:44px;margin-left:-135px"><b id="cTitle">This is the island</b><span id="cText">Your time, today's Log time, and what's happening now. Click it.</span><div class="row"><span id="cStep">1 of 3</span><button>Got it</button></div></div>
+  <div class="today glass" id="todayB" style="display:none">
+    <div><div class="big">18:40</div><div style="color:var(--sec);font-size:12px">Thursday 17 December</div><div class="cal"><b>M</b><b>T</b><b>W</b><b>T</b><b>F</b><b>S</b><b>S</b><b>14</b><b>15</b><b>16</b><b class="t">17</b><b>18</b><b>19</b><b>20</b></div><div class="wk"><i class="f" style="height:70%"></i><i class="f" style="height:85%"></i><i class="f" style="height:55%"></i><i class="f" style="height:40%"></i><i style="height:5%"></i><i style="height:3%"></i><i style="height:3%"></i></div></div>
+    <div><div class="nt"><span class="av" style="background:#5865f2">M</span><div><b>Mouad</b> · Discord<small>are you at the cluster?</small></div></div><div class="nt"><span class="av" style="background:#e8967a">Z</span><div><b>Zen</b> · Download<small>report.pdf finished</small></div></div><div class="nt"><span class="av" style="background:#4a8">S</span><div><b>Software</b><small>2 updates ready</small></div></div></div>
+  </div>
+  <div class="peek glass" id="peekB" style="display:none"><span class="av" style="background:#5865f2">M</span><div><b>Mouad</b> · are you at the cluster?</div></div>
+</div>
+<div class="why"><div><b>Why it's nice</b>People learn where the island really is, on their own desktop and wallpaper. It feels like magic the first time.</div>
+<div><b>Why it's risky</b>It needs a new coach layer on the X11 thread (bubbles, a spotlight, waiting for clicks), and it breaks when the island is off, floating, or on a non-GNOME desktop. Much more work and testing than A.</div></div>
+</section>
+
+<!-- IDEA C -->
+<section id="c">
+<h2>Idea C · One card <span class="pick alt">SMALLEST</span></h2>
+<p>One frosted card over the app on first start: four lines, each with a tiny moving picture, and two buttons. Nothing to step through.</p>
+<div class="desk">
+  <div class="bar"><span class="l">Activities</span><span class="pill"><span>Thu 17 Dec 18:40</span><span class="sep"></span><span class="ring"></span><span>4h 12m</span></span><span class="r">◔ ⚡ ⏻</span></div>
+  <div class="win a" style="left:12%;width:76%;filter:blur(3px) brightness(.8)"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="one glass">
+    <div class="kick" style="color:var(--ikick)">NEW IN 0.7.1-BETA</div>
+    <h2>Your top bar got smarter.</h2>
+    <div class="feat"><div class="vis v1"></div><div><h3>The island</h3><p>Time, today's Log time, click for your week.</p></div></div>
+    <div class="feat"><div class="vis v2"></div><div><h3>Notifications</h3><p>Peek out of the pill; a click opens the app.</p></div></div>
+    <div class="feat"><div class="vis v3"><i style="left:8px;--h:20px"></i><i style="left:18px;--h:26px"></i><i style="left:28px;--h:14px"></i><i style="left:38px;--h:28px"></i><i style="left:48px;--h:10px"></i></div><div><h3>Attendo in Log time</h3><p>Your week as Attendo counts it.</p></div></div>
+    <div class="feat"><div class="vis v4"></div><div><h3>Sharper face unlock</h3><p>Enroll again in about a minute.</p></div></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn">Later</button><button class="btn main">Show me the island</button></div>
+  </div>
+</div>
+<div class="why"><div><b>Why it's nice</b>Fastest to read and to build (a modal with the existing glass). Fits "simple design" well.</div>
+<div><b>Why not first</b>Four things at once on one card, and it feels like a changelog rather than a moment. Good fallback when Reduce motion is on.</div></div>
+</section>
+
+<!-- FACE -->
+<section id="face">
+<h2>Asking people to enroll their face again</h2>
+<p>Old faces keep working; looks learned under the old rule no longer count, and profiles from <code>main</code> use the older model. So we ask, but never block.</p>
+<div class="nudges">
+  <div class="panel"><div class="tt">OPTION 1 · IN VAULT → FACE UNLOCK (RECOMMENDED)</div>
+    <div class="vrow"><div>Face unlock<small>Unlock your vaults by looking at the camera</small></div><div class="sw"></div></div>
+    <div class="hint">☺ <div><b>Face unlock got sharper.</b><br><span style="color:var(--sec)">Enroll again for the best match. About a minute.</span></div><button>Enroll again</button></div>
+    <p style="font-size:12.5px;margin-top:12px">Shown while the profile is from an older version. Gone once enrolled, or after "Not now" twice.</p></div>
+  <div class="panel"><div class="tt">OPTION 2 · RIGHT AFTER A FACE UNLOCK</div>
+    <div style="border-radius:16px;padding:16px" class="glass"><div style="font:400 20px var(--serif);margin-bottom:6px">Unlocked with your face ✓</div>
+      <p style="font-size:13px;margin:0 0 12px">Face unlock has a new model. Enroll again so it knows you as well as it can.</p>
+      <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn">Not now</button><button class="btn main">Enroll again</button></div></div>
+    <p style="font-size:12.5px;margin-top:12px">Asks at the moment it matters, once. Risk: it adds a step right when someone wanted in fast.</p></div>
+</div>
+</section>
+
+<!-- BANNER -->
+<section id="banner">
+<h2>The update dialog: banner and notes</h2>
+<p>What people see before they click Install. Replaces <code>release/banner.png</code> (880×220) and <code>release/notes.txt</code>, which still describe 0.7.0.</p>
+<div class="banner">
+  <div class="grid"></div>
+  <div class="lt"><div class="brand">SAURON <span>0.7.1 · BETA</span></div><h2>Meet the<br><em>island.</em></h2><p style="color:#c9c3b8">Your time, Log time and notifications in the top bar. Attendo in Log time, and sharper face unlock.</p></div>
+  <div class="rt"><div class="bpill"><span>Thu 17 Dec 18:40</span><span class="sep"></span><span class="ring"></span><span>4h 12m</span><span class="dot"></span></div>
+    <div class="bcard"><div><div style="font:400 22px var(--serif)">23h 40m</div><div style="color:var(--sec)">of 30h this week</div><div class="wk" style="height:34px"><i class="f" style="height:70%"></i><i class="f" style="height:85%"></i><i class="f" style="height:55%"></i><i class="f" style="height:90%"></i><i style="height:5%"></i></div></div>
+    <div><div class="nt" style="padding:4px 0"><span class="av" style="background:#5865f2;width:22px;height:22px;flex-basis:22px;font-size:10px">M</span><div><b>Mouad</b><small>are you at the cluster?</small></div></div><div class="nt" style="padding:4px 0"><span class="av" style="background:#4a8;width:22px;height:22px;flex-basis:22px;font-size:10px">S</span><div><b>Software</b><small>2 updates</small></div></div></div></div></div>
+</div>
+<h3 style="margin-top:20px">notes.txt (draft)</h3>
+<pre># User-facing "What's new" lines for Sauron 0.7.1-beta.
+- Island: a pill in GNOME's top bar with the time and today's Log time; click it for your month, notifications and week
+- Notifications: banners peek out of the island with the sender's picture, and a click opens the app
+- Log time: follows Attendo's counted days, with a weekly goal and history
+- Face unlock: a new model and guided enrollment; enroll again for the best match
+- One calm look: frosted glass everywhere, Done or Esc closes every popup, Reduce motion follows GNOME
+- Faster and lighter: quicker Chromium vaults, browser caches cleared at logout, less memory and background work</pre>
+</section>
+
+<!-- CHECKS -->
+<section id="checks">
+<h2>Last checks before the beta</h2>
+<div class="legend"><span><span class="st ok" style="display:inline-block;width:60px">DONE</span> checked</span><span><span class="st todo" style="display:inline-block;width:60px">TO DO</span> before release</span><span><span class="st you" style="display:inline-block;width:60px">YOU</span> needs your desktop</span></div>
+<ul class="check">
+  <li><span class="st ok">DONE</span><div>Full check + /code-review findings fixed<small>fmt, both clippy passes, 398 + 364 + 38 Rust tests and 29 Attendo tests pass; committed as 68713fc.</small></div></li>
+  <li><span class="st ok">DONE</span><div>Logout recorded on your real desktop<small>Sessions c12 and c14 both ended with LOGOUT kind=graceful today.</small></div></li>
+  <li><span class="st todo">TO DO</span><div>CI for 68713fc<small>Running at the time of writing; first run with the new dist build profile (fat LTO, slower).</small></div></li>
+  <li><span class="st todo">TO DO</span><div>Release content<small>New notes.txt and banner.png (section "Update banner"); bump BETA_INTRO_REVISION to 3 with the chosen tour.</small></div></li>
+  <li><span class="st todo">TO DO</span><div>Run the Attendo Python tests in CI<small>tests/attendo_profile.py isn't run by the workflow today.</small></div></li>
+  <li><span class="st you">YOU</span><div>Real-desktop pass on the dev build<small>A Discord notification and its click; Do Not Disturb on/off in GNOME; Clear all; the Today card near a screen edge; face unlock once; Attendo sign-in; an update from the previous dev build.</small></div></li>
+  <li><span class="st you">YOU</span><div>Model licence<small>InsightFace models are non-commercial; confirm redistribution is fine and credit them in the README (open in BUGS.md).</small></div></li>
+</ul>
+</section>
+</main>
+
+<script>
+// tabs: one section at a time
+document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));
+  document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===b.dataset.s));
+  window.scrollTo({top:0});
+});
+// Idea A: steps, Next and autoplay
+(()=>{const st=[...document.querySelectorAll('#introA .istep')],d=[...document.querySelectorAll('#dotsA i')],nx=document.getElementById('nextA');let i=0,t;
+const go=n=>{i=(n+st.length)%st.length;st.forEach((s,k)=>s.classList.toggle('on',k===i));d.forEach((x,k)=>x.classList.toggle('on',k===i));nx.textContent=i===st.length-1?'Enroll now':'Next →';clearTimeout(t);t=setTimeout(()=>go(i+1),6500)};
+nx.onclick=()=>go(i+1);document.getElementById('skipA').onclick=()=>go(0);go(0)})();
+// Idea B: the island coaching itself, on a loop
+(()=>{const halo=document.getElementById('haloB'),coach=document.getElementById('coachB'),today=document.getElementById('todayB'),peek=document.getElementById('peekB'),dot=document.getElementById('dotB');
+const T=(a,b,c)=>{cTitle.textContent=a;cText.textContent=b;cStep.textContent=c};
+const steps=[
+ ()=>{today.style.display='none';peek.style.display='none';dot.style.display='none';halo.style.display='block';coach.style.display='block';coach.style.top='44px';T('This is the island','Your time, today\'s Log time, and what\'s happening now. Click it.','1 of 3')},
+ ()=>{halo.style.display='none';today.style.display='grid';today.animate([{transform:'scale(.3,.06)',opacity:.4},{transform:'none',opacity:1}],{duration:450,easing:'cubic-bezier(.3,1.25,.5,1)'});coach.style.top='330px';T('Your Today card','The month, this week\'s hours, and your notifications in one place.','2 of 3')},
+ ()=>{today.style.display='none';dot.style.display='inline-block';peek.style.display='flex';peek.animate([{transform:'scale(.4,.2)',opacity:0},{transform:'none',opacity:1}],{duration:420,easing:'cubic-bezier(.3,1.25,.5,1)'});coach.style.top='100px';T('Messages peek out','A banner grows from the pill. Click it and the app opens.','3 of 3')}];
+let i=0;const run=()=>{steps[i]();i=(i+1)%steps.length};run();setInterval(run,3800)})();
+</script>
+</body>
+</html>

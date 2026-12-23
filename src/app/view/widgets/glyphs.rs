@@ -286,6 +286,131 @@ pub(in crate::app::view) fn mouad_avatar() -> Option<image::Handle> {
         .clone()
 }
 
+/// A "New" mark's highlight, timed from when its section opens: each
+/// round it waits a beat (the section is still sliding in), crosses the
+/// chip, then rests.
+const GLINT_EVERY: f32 = 3.2;
+const GLINT_WAITS: f32 = 0.45;
+const GLINT_CROSSES: f32 = 0.96;
+/// How many rounds it does. It ends at the end of a round, so at rest:
+/// never part way across.
+const GLINT_ROUNDS: f32 = 2.;
+// A crossing ends before its round does: the rest it ends on is real.
+const _: () = assert!(GLINT_WAITS + GLINT_CROSSES < GLINT_EVERY);
+/// How long the highlight keeps coming round after its section opens.
+pub(in crate::app::view) const GLINT_FOR: std::time::Duration =
+    std::time::Duration::from_millis((GLINT_EVERY * GLINT_ROUNDS * 1000.) as u64);
+/// How far the band of light reaches each side of its middle, as a share
+/// of the chip's width.
+const GLINT_BAND: f32 = 0.3;
+/// How far the band leans from upright, in radians.
+const GLINT_LEAN: f32 = 0.17;
+
+/// The room round the word "New": a little more above than below, as the
+/// line keeps room under the letters for descenders the word doesn't have.
+/// These put the capitals' middle on the chip's, measured on screen at
+/// 4x (13 device pixels above and below them).
+const CHIP_PAD: iced::Padding = iced::Padding {
+    top: 3.75,
+    right: 7.,
+    bottom: 2.25,
+    left: 7.,
+};
+
+/// The "New" mark beside what this version added: the word in the accent
+/// colour on a soft pill of it, real text so it's sharp at any scale. `t`
+/// (seconds since its section opened) sweeps a band of light across it,
+/// over the word too; `None` leaves it still.
+pub(in crate::app::view) fn new_chip<'a>(k: crate::theme::Colors, t: Option<f32>) -> El<'a> {
+    use iced::{font::Weight, widget::container};
+    let accent = k.accent;
+    let tone = move |a: f32| Color {
+        a: accent.a * a,
+        ..accent
+    };
+    let chip = container(
+        iced::widget::text("New")
+            .size(10.5)
+            .line_height(1.)
+            .color(accent)
+            .font(crate::theme::ui_font(Weight::Semibold)),
+    )
+    .padding(CHIP_PAD)
+    .style(move |_: &Theme| container::Style {
+        background: Some(tone(0.12).into()),
+        border: iced::Border {
+            color: tone(0.3),
+            width: 1.,
+            radius: 999.0.into(),
+        },
+        ..Default::default()
+    });
+    let Some(at) = t.and_then(glint_at) else {
+        return chip.into();
+    };
+    // The band is a layer of its own over the chip: nothing of the chip
+    // changes as it comes and goes.
+    let band = glint_band(glint_light(k), at);
+    let over = container(iced::widget::Space::new())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_: &Theme| container::Style {
+            background: Some(band.into()),
+            border: iced::border::rounded(999.),
+            ..Default::default()
+        });
+    iced::widget::Stack::new().push(chip).push(over).into()
+}
+
+/// The band's colour at its middle. On a dark page it's light, a glint;
+/// on a light page light wouldn't show on the pale chip, so it's a deeper
+/// wash of the accent.
+fn glint_light(k: crate::theme::Colors) -> Color {
+    if k.dark {
+        Color {
+            a: 0.34,
+            ..crate::theme::mix(k.accent, Color::WHITE, 0.55)
+        }
+    } else {
+        Color { a: 0.3, ..k.accent }
+    }
+}
+
+/// Where the band's middle is across the chip, `t` seconds after its
+/// section opened: from wholly off its left edge to wholly off its right
+/// while it crosses, None while it waits or rests.
+fn glint_at(t: f32) -> Option<f32> {
+    let across = (t.rem_euclid(GLINT_EVERY) - GLINT_WAITS) / GLINT_CROSSES;
+    (0. ..=1.)
+        .contains(&across)
+        .then(|| (1. + 2. * GLINT_BAND) * super::ease_in_out(across) - GLINT_BAND)
+}
+
+/// A band of `light` with its middle at `at` across the chip, fading to
+/// nothing [`GLINT_BAND`] to each side.
+fn glint_band(light: Color, at: f32) -> iced::Gradient {
+    // How much of the light is left this far across.
+    let lit = |x: f32| Color {
+        a: light.a * (1. - (x - at).abs() / GLINT_BAND).max(0.),
+        ..light
+    };
+    // The chip's two edges, and the band's own three where they're on it.
+    let mut stops = vec![0., 1.];
+    stops.extend(
+        [at - GLINT_BAND, at, at + GLINT_BAND]
+            .into_iter()
+            .filter(|x| *x > 0. && *x < 1.),
+    );
+    stops.sort_by(f32::total_cmp);
+    let lean = iced::Radians(std::f32::consts::FRAC_PI_2 + GLINT_LEAN);
+    stops
+        .into_iter()
+        .fold(iced::gradient::Linear::new(lean), |band, x| {
+            band.add_stop(x, lit(x))
+        })
+        .into()
+}
+
 /// A small turning arc, for "working on it" next to a label.
 pub(in crate::app::view) fn spinner<'a>(color: Color, size: f32, t: f32) -> El<'a> {
     crate::layers::clean_canvas(
@@ -332,5 +457,46 @@ impl canvas::Program<Msg> for Spinner {
                 .with_line_cap(canvas::LineCap::Round),
         );
         vec![frame.into_geometry()]
+    }
+}
+
+#[cfg(test)]
+mod glint_tests {
+    use super::*;
+
+    #[test]
+    fn the_glint_starts_as_its_section_opens_and_is_never_cut_part_way() {
+        // It waits a beat, then comes in from wholly off the left edge
+        // and leaves wholly off the right one.
+        assert_eq!(glint_at(0.), None);
+        assert_eq!(glint_at(GLINT_WAITS), Some(-GLINT_BAND));
+        let out = glint_at(GLINT_WAITS + GLINT_CROSSES - 1e-4).unwrap();
+        assert!((out - (1. + GLINT_BAND)).abs() < 1e-3, "{out}");
+        assert_eq!(glint_at(GLINT_WAITS + GLINT_CROSSES + 0.01), None);
+        // It comes round again, and it's over, at rest, when it stops.
+        assert!(glint_at(GLINT_EVERY + GLINT_WAITS + 0.2).is_some());
+        let ends = GLINT_FOR.as_secs_f32();
+        assert_eq!(ends % GLINT_EVERY, 0., "it stops at the end of a round");
+        for back in [0.001, 0.1, 1.] {
+            assert_eq!(glint_at(ends - back), None, "cut {back}s before its end");
+        }
+    }
+
+    #[test]
+    fn the_band_fades_to_nothing_at_both_ends() {
+        let light = Color::from_rgba(1., 1., 1., 0.5);
+        let iced::Gradient::Linear(band) = glint_band(light, 0.5);
+        let stops: Vec<_> = band.stops.into_iter().flatten().collect();
+        let places: Vec<f32> = stops.iter().map(|s| s.offset).collect();
+        assert_eq!(places, [0., 0.5 - GLINT_BAND, 0.5, 0.5 + GLINT_BAND, 1.]);
+        let alphas: Vec<f32> = stops.iter().map(|s| s.color.a).collect();
+        assert_eq!(alphas, [0., 0., 0.5, 0., 0.]);
+        // Coming in, the chip's left edge is part way up the band's side.
+        let iced::Gradient::Linear(band) = glint_band(light, -GLINT_BAND / 2.);
+        let first = band.stops[0].unwrap();
+        assert_eq!((first.offset, first.color.a), (0., 0.25));
+        // Wholly off the chip, nothing of it shows.
+        let iced::Gradient::Linear(band) = glint_band(light, -GLINT_BAND);
+        assert!(band.stops.into_iter().flatten().all(|s| s.color.a == 0.));
     }
 }

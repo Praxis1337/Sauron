@@ -47,6 +47,12 @@ const POLL: Duration = Duration::from_secs(1);
 const DRIFT_MOST: Duration = Duration::from_millis(1500);
 /// How long a player is given to take in a button before it's asked again.
 const SETTLE: Duration = Duration::from_millis(120);
+/// For a while after a seek, a smaller jump counts too: a short seek, or
+/// one the player reports late, then shows as soon as it's read.
+const DRIFT_AFTER_SEEK: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(3));
+/// The track id MPRIS gives when there's no track: `SetPosition` with it
+/// does nothing.
+const NO_TRACK: &str = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
 
 /// `s` cut to `most` characters.
 fn short(s: &str, most: usize) -> String {
@@ -513,6 +519,40 @@ enum Woke {
     Time,
 }
 
+/// How a player answered.
+enum Reply {
+    /// In time, and small enough to read.
+    Answer(zbus::Message),
+    /// With an error (or an answer too large to read).
+    Refused,
+    /// Not in time: it may still do it.
+    Silent,
+}
+
+/// Ask a player, and how it answered.
+async fn ask<B>(
+    bus: &zbus::Connection,
+    to: &str,
+    path: &str,
+    iface: &str,
+    method: &str,
+    body: &B,
+) -> Reply
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
+    match tokio::time::timeout(
+        CALL_WAIT,
+        bus.call_method(Some(to), path, Some(iface), method, body),
+    )
+    .await
+    {
+        Err(_) => Reply::Silent,
+        Ok(Ok(m)) if m.body().len() <= REPLY_MOST => Reply::Answer(m),
+        Ok(_) => Reply::Refused,
+    }
+}
+
 /// Ask a player, and its answer if it came in time and isn't too large to
 /// read.
 async fn call<B>(
@@ -526,14 +566,10 @@ async fn call<B>(
 where
     B: serde::Serialize + zbus::zvariant::DynamicType,
 {
-    tokio::time::timeout(
-        CALL_WAIT,
-        bus.call_method(Some(to), path, Some(iface), method, body),
-    )
-    .await
-    .ok()?
-    .ok()
-    .filter(|m| m.body().len() <= REPLY_MOST)
+    match ask(bus, to, path, iface, method, body).await {
+        Reply::Answer(m) => Some(m),
+        _ => None,
+    }
 }
 
 /// A player's properties, only those read: the rest (and any large byte
@@ -630,6 +666,35 @@ async fn identity(bus: &zbus::Connection, name: &str) -> String {
         .unwrap_or_else(fallback)
 }
 
+/// The track id `SetPosition` takes: an object path, and not the one for
+/// no track. Players that give another kind of id (Spotify's
+/// `spotify:track:…`) are moved by `Seek` instead.
+fn track_path(id: Option<&str>) -> Option<ObjectPath<'_>> {
+    id.filter(|i| *i != NO_TRACK)
+        .and_then(|i| ObjectPath::try_from(i).ok())
+}
+
+/// How far `Seek` moves, in microseconds, from `at` to `to`.
+fn seek_by(to: Duration, at: Duration) -> i64 {
+    let us = |d: Duration| d.as_micros().min(i64::MAX as u128) as i64;
+    us(to) - us(at)
+}
+
+/// Where the player says it is now, asked just before a relative seek.
+async fn position_now(bus: &zbus::Connection, name: &str) -> Option<Duration> {
+    let m = call(
+        bus,
+        name,
+        PATH,
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        &(PLAYER, "Position"),
+    )
+    .await?;
+    let v = m.body().deserialize::<SmallValue>().ok()?.0?;
+    number(&v).map(micros)
+}
+
 async fn act(bus: &zbus::Connection, name: &str, r: &Read, command: Command) {
     match command {
         Command::Toggle => {
@@ -641,18 +706,20 @@ async fn act(bus: &zbus::Connection, name: &str, r: &Read, command: Command) {
         Command::Next => {
             call(bus, name, PATH, PLAYER, "Next", &()).await;
         }
+        // To a point of the track: `SetPosition` with the track's id says
+        // where, exactly. Without an id it can take, or if the player
+        // refuses it, `Seek` moves by the distance from where the player
+        // says it is right then. A player that answers late may still
+        // have done it: it isn't moved a second time.
         Command::Seek(to) => {
             let us = to.as_micros().min(i64::MAX as u128) as i64;
-            let id = r.id.as_deref().and_then(|i| ObjectPath::try_from(i).ok());
-            let done = match id {
-                Some(id) => call(bus, name, PATH, PLAYER, "SetPosition", &(id, us))
-                    .await
-                    .is_some(),
-                None => false,
+            let set = match track_path(r.id.as_deref()) {
+                Some(id) => ask(bus, name, PATH, PLAYER, "SetPosition", &(id, us)).await,
+                None => Reply::Refused,
             };
-            if !done {
-                let by = us - r.position.as_micros().min(i64::MAX as u128) as i64;
-                call(bus, name, PATH, PLAYER, "Seek", &(by,)).await;
+            if matches!(set, Reply::Refused) {
+                let at = position_now(bus, name).await.unwrap_or(r.position);
+                call(bus, name, PATH, PLAYER, "Seek", &(seek_by(to, at),)).await;
             }
         }
         Command::Volume(v) => {
@@ -669,6 +736,23 @@ async fn act(bus: &zbus::Connection, name: &str, r: &Read, command: Command) {
         // Picking a player is the watcher's own business.
         Command::Pick(_) => {}
     }
+}
+
+/// The commands waiting, as the player is to hear them: only the latest
+/// volume and the latest seek (a drag or the wheel sends many, and only
+/// where it ended matters), the rest in order.
+fn coalesce(batch: Vec<Command>) -> Vec<Command> {
+    let mut out: Vec<Command> = Vec::new();
+    for c in batch {
+        out.retain(|o| {
+            !matches!(
+                (o, &c),
+                (Command::Volume(_), Command::Volume(_)) | (Command::Seek(_), Command::Seek(_))
+            )
+        });
+        out.push(c);
+    }
+    out
 }
 
 async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver<Command>) {
@@ -689,6 +773,8 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
     let mut art_job = 0u64;
     let mut arrived: Option<ArtDone> = None;
     let mut last: Option<(String, Read, Instant)> = None;
+    // When the last seek was sent: for a while a smaller jump shows.
+    let mut seeked: Option<Instant> = None;
     loop {
         let mut new_art = false;
         while let Some((job, cover)) = arrived.take().or_else(|| art_rx.try_recv().ok()) {
@@ -767,6 +853,12 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                     lr.position
                 };
                 let drift = expected.abs_diff(r.position);
+                let most = match seeked {
+                    Some(at) if now.saturating_duration_since(at) < DRIFT_AFTER_SEEK.1 => {
+                        DRIFT_AFTER_SEEK.0
+                    }
+                    _ => DRIFT_MOST,
+                };
                 ln == n
                     && Read {
                         position: Duration::ZERO,
@@ -775,7 +867,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                         position: Duration::ZERO,
                         ..r.clone()
                     }
-                    && drift < DRIFT_MOST
+                    && drift < most
             }
             _ => false,
         };
@@ -820,17 +912,35 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
         };
         match woke {
             Woke::Command(None) => return,
-            Woke::Command(Some(Command::Pick(name))) => {
-                picked = Some(name.clone());
-                shown = Some(name);
-            }
-            Woke::Command(Some(command)) => {
-                if let (Some(name), Some((_, r, at))) = (&shown, &last) {
+            Woke::Command(Some(first)) => {
+                // Everything sent meanwhile, as one batch.
+                let mut batch = vec![first];
+                while let Ok(c) = commands.try_recv() {
+                    batch.push(c);
+                }
+                let mut settle = false;
+                for command in coalesce(batch) {
+                    if let Command::Pick(name) = command {
+                        picked = Some(name.clone());
+                        shown = Some(name);
+                        continue;
+                    }
+                    let Some((name, (_, r, at))) = shown.as_ref().zip(last.as_ref()) else {
+                        continue;
+                    };
+                    // Where it should be right now, not when last read.
                     let mut r = r.clone();
                     if r.playing {
-                        r.position += now.saturating_duration_since(*at);
+                        r.position += Instant::now().saturating_duration_since(*at);
                     }
+                    if matches!(command, Command::Seek(_)) {
+                        seeked = Some(Instant::now());
+                    }
+                    // A new volume needs no pause: it's read back at once.
+                    settle |= !matches!(command, Command::Volume(_));
                     act(&bus, name, &r, command).await;
+                }
+                if settle {
                     // Give the player a moment to take it in.
                     tokio::time::sleep(SETTLE).await;
                 }
@@ -1076,6 +1186,48 @@ mod tests {
             None
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_latest_volume_and_seek_are_sent() {
+        let s = |n| Command::Seek(Duration::from_secs(n));
+        let batch = vec![
+            Command::Volume(0.1),
+            s(10),
+            Command::Volume(0.2),
+            Command::Next,
+            Command::Volume(0.3),
+            s(20),
+        ];
+        assert_eq!(
+            coalesce(batch),
+            vec![Command::Next, Command::Volume(0.3), s(20)],
+            "a drag's many values are one, the last"
+        );
+        assert_eq!(coalesce(vec![Command::Toggle]), vec![Command::Toggle]);
+        assert_eq!(
+            coalesce(vec![Command::Toggle, Command::Toggle]),
+            vec![Command::Toggle, Command::Toggle],
+            "buttons all count"
+        );
+    }
+
+    #[test]
+    fn a_seek_goes_to_the_exact_point() {
+        assert_eq!(
+            track_path(Some("/org/mpris/track/7")).map(|p| p.to_string()),
+            Some("/org/mpris/track/7".into())
+        );
+        assert_eq!(
+            track_path(Some(NO_TRACK)),
+            None,
+            "no track: a relative seek"
+        );
+        assert_eq!(track_path(Some("spotify:track:4uLU6hMC")), None);
+        assert_eq!(track_path(None), None);
+        let s = Duration::from_secs;
+        assert_eq!(seek_by(s(100), s(72)), 28_000_000);
+        assert_eq!(seek_by(s(10), s(72)), -62_000_000, "back");
     }
 
     #[test]

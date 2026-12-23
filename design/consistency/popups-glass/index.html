@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sauron · alert and eye-break windows in glass</title>
+<style>
+:root{--page:#161514;--card:#30302e;--edge:#3a3936;--ptext:#f5f4ef;--psec:#a6a39a;--pter:#7d7a72;
+--accent:#d97757;--text:#f2ede8;--sec:#b9b0a8;--ter:#8d857d;
+--glass:rgba(31,27,25,.7);--hair:rgba(255,255,255,.13);--f08:rgba(255,255,255,.08);--f14:rgba(255,255,255,.14);--railtint:rgba(0,0,0,.2);--track:rgba(255,255,255,.12);
+--solid:#262624;--solidrail:#2b2a28;--solidedge:#3a3936;--solidbtn:#3a3936;
+--font:"SF Pro Text","Inter","Cantarell",system-ui,sans-serif;--serif:"Newsreader","Source Serif 4",Georgia,serif}
+body.light{--page:#d9d5ca;--card:#fff;--edge:#e8e3d7;--ptext:#26241f;--psec:#6a6458;--pter:#8a8475;
+--accent:#c8643f;--text:#26241f;--sec:#5f594e;--ter:#8a8475;
+--glass:rgba(249,246,242,.76);--hair:rgba(0,0,0,.1);--f08:rgba(0,0,0,.06);--f14:rgba(0,0,0,.1);--railtint:rgba(0,0,0,.05);--track:rgba(0,0,0,.1);
+--solid:#ffffff;--solidrail:#f3efe6;--solidedge:#e8e3d7;--solidbtn:#efece3}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ptext);font:14px/1.45 var(--font);transition:background .3s}
+main{max-width:1120px;margin:0 auto;padding:26px 24px 60px}
+h1{font:400 32px/1.1 var(--serif);margin:0}
+p{color:var(--psec);margin:8px 0 14px;max-width:800px}
+.top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pill{height:30px;padding:0 13px;border-radius:15px;border:1px solid var(--edge);background:var(--card);color:var(--psec);font:12.5px var(--font);cursor:pointer}
+.pill.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.gap{width:14px}
+.why{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}
+.why div{background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:12px 14px;font-size:13px;color:var(--psec)}
+.why b{display:block;color:var(--ptext);margin-bottom:3px}
+
+/* ---------- the desktop behind ---------- */
+.desk{position:relative;height:600px;border-radius:14px;overflow:hidden;margin-top:14px;display:flex;align-items:center;justify-content:center;
+background:#15191f url("../today/wall.jpg") center/cover;box-shadow:0 24px 70px rgba(0,0,0,.3)}
+.bar{position:absolute;left:0;right:0;top:0;height:26px;background:rgba(0,0,0,.62);color:#eee;font-size:12px;display:flex;align-items:center;justify-content:center}
+.win{position:absolute;border-radius:10px;overflow:hidden;box-shadow:0 14px 40px rgba(0,0,0,.4)}
+.win .tb{height:26px;background:#2c2a28;display:flex;gap:6px;align-items:center;padding:0 10px}
+.win .tb i{width:9px;height:9px;border-radius:50%;background:#5a5650}
+.code{left:60px;top:70px;width:560px;height:430px;background:#1d1f24}
+.code pre{margin:0;padding:14px 16px;font:12px/1.7 ui-monospace,"JetBrains Mono",monospace;color:#c9d1d9}
+.code .k{color:#ff9d76}.code .s{color:#9ad18b}.code .c{color:#6e7681}.code .f{color:#7fb6ff}
+.web{right:50px;top:120px;width:430px;height:400px;background:#f4f1ea}
+.web .tb{background:#e4dfd3}.web .tb i{background:#bdb6a6}
+.web .pg{padding:18px}.web .pg b{display:block;height:20px;width:60%;border-radius:5px;background:#26241f;margin-bottom:14px}
+.web .pg u{display:block;height:9px;border-radius:4px;background:#cfc8b8;margin-bottom:9px}
+.web .pg em{display:block;height:110px;border-radius:10px;margin:14px 0;background:linear-gradient(120deg,#e8967a,#c8643f 55%,#6f8f6a)}
+
+/* ---------- the shared window look ---------- */
+.pop{position:relative;color:var(--text);border-radius:22px;overflow:hidden;background:var(--glass);border:1px solid var(--hair);
+backdrop-filter:blur(28px) saturate(1.45);-webkit-backdrop-filter:blur(28px) saturate(1.45);box-shadow:0 22px 60px rgba(0,0,0,.38);display:none}
+.pop.show{display:flex;animation:popin .42s cubic-bezier(.3,1.25,.5,1)}
+@keyframes popin{from{opacity:0;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}
+body.old .pop{background:var(--solid);border-color:var(--solidedge);border-radius:16px;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:none;animation:none}
+.btn{height:33px;padding:0 15px;border-radius:17px;border:0;background:var(--f08);color:var(--text);font:500 13px var(--font);cursor:pointer;transition:transform .12s,background .15s;white-space:nowrap}
+.btn:hover{background:var(--f14)}.btn:active{transform:scale(.97)}
+.btn.main{background:var(--accent);color:#1f1d1c;font-weight:600}
+.btn.main:hover{background:color-mix(in srgb,var(--accent) 90%,#fff)}
+.btn.sm{height:27px;padding:0 11px;font-size:12px;border-radius:14px}
+.btn.link{background:none;color:var(--sec);padding:0 4px;font-size:12px}
+body.old .btn{border-radius:10px;background:var(--solidbtn)}
+body.old .btn.main{background:var(--accent)}
+body.old .btn.link{background:none}
+body.old .eye .btn.main,body.old .warn .btn.main{color:#fff}
+.tile{flex:none;display:grid;place-items:center;color:var(--accent);background:color-mix(in srgb,var(--accent) 16%,transparent)}
+.tile svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+/* ---------- the alert window ---------- */
+.rail{width:0;overflow:hidden;flex:none;background:var(--railtint);transition:width .38s cubic-bezier(.3,1,.4,1)}
+.alert.multi .rail{width:191px;border-right:1px solid var(--hair)}
+body.old .rail{background:var(--solidrail)}body.old .alert.multi .rail{border-color:var(--solidedge)}
+.rin{width:190px;padding:14px 8px}
+.cnt{font:600 11px var(--font);letter-spacing:.04em;color:var(--sec);padding:0 0 8px 8px}
+.rows{position:relative}
+.rw{display:flex;align-items:center;gap:3px;height:44px;padding:0 8px 0 5px;border-radius:10px;font-size:12px;color:var(--sec);cursor:pointer;overflow:hidden;white-space:nowrap;
+transition:height .22s ease,opacity .15s,background .15s;animation:rowin .3s ease}
+@keyframes rowin{from{opacity:0;padding-left:15px}}
+.rw span{overflow:hidden;text-overflow:ellipsis}
+.rw:hover{background:var(--f08)}.rw.on{background:var(--f14);color:var(--text)}.rw.new{color:var(--text)}
+.rw.going{height:0;opacity:0}
+.dot{flex:none;width:21px;height:21px;display:grid;place-items:center;position:relative}
+.dot:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ter)}
+.rw.new .dot:before{background:var(--accent)}
+.rw.new .dot:after{content:"";position:absolute;left:7px;top:7px;width:7px;height:7px;border-radius:50%;border:1.5px solid var(--accent);animation:ring 1.2s ease-out 2}
+@keyframes ring{from{transform:scale(1);opacity:.6}to{transform:scale(2.7);opacity:0}}
+.marker{position:absolute;left:0;top:7px;width:3px;height:30px;border-radius:2px;background:var(--accent);transition:top .3s cubic-bezier(.3,1,.4,1)}
+.side{width:410px;padding:19px 21px 17px;display:flex;flex-direction:column;min-height:250px}
+.side>*{animation:rise .34s ease both}
+.side>*:nth-child(2){animation-delay:.04s}.side>*:nth-child(3){animation-delay:.08s}.side>*:nth-child(4){animation-delay:.12s}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}}
+.hd{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--sec)}
+.hd b{color:var(--text);font-weight:600}
+.hd .tile{width:32px;height:32px;border-radius:50%}
+body.old .hd .tile{border-radius:9px}
+.ttl{font:400 23px/1.25 var(--serif);margin-top:14px;max-width:340px}
+.det{font-size:13px;color:var(--sec);margin-top:6px;white-space:pre-line}
+.act{display:flex;gap:8px;align-items:center;margin-top:auto;padding-top:20px}
+.act .link{margin-left:auto}
+
+/* ---------- eye break soon (the note) ---------- */
+.warn{position:absolute;right:24px;top:44px;width:340px;padding:12px;gap:12px;align-items:center;border-radius:20px}
+body.old .warn{border-radius:14px}
+.warn.show{animation:slidein .45s cubic-bezier(.3,1.2,.5,1)}
+@keyframes slidein{from{opacity:0;transform:translateX(30px)}}
+.badge{position:relative;width:38px;height:38px;flex:none}
+.badge .tile{position:absolute;inset:3px;border-radius:50%}
+body.old .badge .tile{inset:2px;border-radius:10px}
+.badge svg.rg{position:absolute;inset:0;transform:rotate(-90deg)}
+body.old .badge svg.rg{display:none}
+.warn b{display:block;font-size:14px;font-weight:600}
+.warn small{display:block;font-size:11.5px;color:var(--sec);margin:1px 0 7px}
+.warn .bs{display:flex;gap:6px}
+.num{font-variant-numeric:tabular-nums}
+
+/* ---------- the eye break window ---------- */
+.eye{width:380px;padding:20px;flex-direction:column;gap:14px}
+.eye .h{display:flex;gap:12px;align-items:center}
+.eye .h .tile{width:38px;height:38px;border-radius:50%}
+body.old .eye .h .tile{border-radius:11px}
+.eye .h b{display:block;font-size:16px;font-weight:600}.eye .h small{color:var(--sec);font-size:12px}
+.eye .x{margin-left:auto;width:26px;height:26px;border-radius:50%;border:0;background:none;color:var(--ter);cursor:pointer;font-size:13px}
+.eye .x:hover{background:var(--f08)}
+.eye .cd{display:flex;align-items:center;justify-content:space-between}
+.eye .cd .n{font:400 44px/1 var(--serif)}
+body.old .eye .cd .n{font-size:34px}
+.eye .cd span{font-size:12px;color:var(--sec);text-align:right}
+.pbar{height:6px;border-radius:3px;background:var(--track);overflow:hidden}
+.pbar i{display:block;height:100%;width:0;border-radius:3px;background:var(--accent)}
+.eye .a{display:flex;gap:6px;align-items:center;min-height:33px}
+.eye .a .sp{flex:1}
+.eye .a>*{animation:rise .25s ease both}
+.gone{position:absolute;color:#fff;font-size:13px;background:rgba(0,0,0,.5);padding:8px 14px;border-radius:16px;display:none}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<div class="top"><h1>Alert and eye-break windows, in glass</h1><span style="flex:1"></span><button class="pill" id="mode">Light mode</button></div>
+<p>Mockup only, nothing is built. These three little windows still have the old flat card. Here they get the island's frosted glass: the desktop blurred behind, a hairline edge, round buttons. Same words, same buttons, same sizes. Switch to "Today" to compare.</p>
+<div class="top">
+  <button class="pill on" data-s="alert">Alert</button><button class="pill" data-s="multi">Several alerts</button><button class="pill" data-s="warn">Eye break soon</button><button class="pill" data-s="eye">Eye break</button>
+  <span class="gap"></span>
+  <button class="pill on" data-k="glass">Glass</button><button class="pill" data-k="old">Today</button>
+  <span class="gap"></span>
+  <button class="pill" id="more" style="display:none">+ Another alert arrives</button><button class="pill" id="replay">Replay</button>
+</div>
+
+<div class="desk">
+  <div class="win code"><div class="tb"><i></i><i></i><i></i></div><pre><span class="c">// philo.c</span>
+<span class="k">static void</span>	<span class="f">eat</span>(t_philo *p)
+{
+	pthread_mutex_lock(p-&gt;left);
+	<span class="f">say</span>(p, <span class="s">"has taken a fork"</span>);
+	pthread_mutex_lock(p-&gt;right);
+	<span class="f">say</span>(p, <span class="s">"has taken a fork"</span>);
+	<span class="f">say</span>(p, <span class="s">"is eating"</span>);
+	p-&gt;last_meal = <span class="f">now</span>();
+	<span class="f">wait_ms</span>(p-&gt;rules-&gt;eat);
+	pthread_mutex_unlock(p-&gt;right);
+	pthread_mutex_unlock(p-&gt;left);
+}
+
+<span class="k">void</span>	*<span class="f">routine</span>(<span class="k">void</span> *arg)
+{
+	t_philo	*p = arg;
+
+	<span class="k">while</span> (!<span class="f">over</span>(p-&gt;rules))
+	{
+		<span class="f">eat</span>(p);
+		<span class="f">say</span>(p, <span class="s">"is sleeping"</span>);</pre></div>
+  <div class="win web"><div class="tb"><i></i><i></i><i></i></div><div class="pg"><b></b><u></u><u style="width:88%"></u><u style="width:72%"></u><em></em><u></u><u style="width:80%"></u><u style="width:55%"></u></div></div>
+  <div class="bar">Fri 18 Dec · 18:47</div>
+
+  <div class="pop alert" id="al"><div class="rail"><div class="rin"><div class="cnt" id="cnt"></div><div class="rows" id="rows"></div></div></div><div class="side" id="side"></div></div>
+
+  <div class="pop warn" id="wn">
+    <div class="badge"><svg class="rg" width="38" height="38"><circle cx="19" cy="19" r="17.5" fill="none" stroke="var(--track)" stroke-width="2"/><circle id="warc" cx="19" cy="19" r="17.5" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-dasharray="110" stroke-dashoffset="0"/></svg><div class="tile" id="wtile"></div></div>
+    <div><b>Eye break in <span class="num" id="wsec">30</span> s</b><small>Finish your sentence, then look away.</small>
+      <div class="bs"><button class="btn sm" data-w="snooze">Snooze 10 min</button><button class="btn sm main" data-w="start">Start now</button></div></div>
+  </div>
+
+  <div class="pop eye" id="ey">
+    <div class="h"><div class="tile" id="etile"></div><div><b>Rest your eyes</b><small>20-20-20 eye break</small></div><button class="x" data-e="done">✕</button></div>
+    <div class="cd"><div class="n num" id="esec">20s</div><span>Look ~20 ft (6 m) away<br>and blink gently.</span></div>
+    <div class="pbar"><i id="ebar"></i></div>
+    <div class="a" id="eact"></div>
+  </div>
+  <div class="gone" id="gone"></div>
+</div>
+
+<div class="why">
+  <div><b>Alert</b>The kind's icon in a round tile, the title in serif, OK in the accent colour. With several alerts the list slides open on the left on darker glass; the accent marker glides to the one you pick, and OK folds its row away. Works as today: Enter or Esc is OK, ↑ ↓ move.</div>
+  <div><b>Eye break soon</b>The corner note becomes a small glass card that slides in from the right. One addition: a thin ring around the eye drains over the 30 seconds, so the time left reads at a glance without the number.</div>
+  <div><b>Eye break</b>Same glass, a bigger countdown. One change to keep it simple: the three snooze buttons (+10m, 30m, 40m) fold into one "Snooze" that opens the three choices, so the window shows just Snooze and Done.</div>
+</div>
+</main>
+
+<script>
+var $=function(s){return document.querySelector(s)};
+var ICON={
+ remote:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+ screen:'<path d="M13 4H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/><path d="M8 20h8M12 16v4M17 9l4-4M17 5h4v4"/>',
+ device:'<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+ program:'<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>'};
+var LABEL={remote:'Remote access',screen:'Your screen',device:'Camera or mic',program:'Screen sharing'};
+function svg(k,n){return '<svg width="'+n+'" height="'+n+'" viewBox="0 0 24 24">'+ICON[k]+'</svg>'}
+$('#wtile').innerHTML=svg('device',15);$('#etile').innerHTML=svg('device',18);
+$('#wtile').querySelector('svg').style.cssText=$('#etile').querySelector('svg').style.cssText='fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round';
+var SAMPLES=[
+ {k:'remote',t:'Someone signed in remotely',d:'SSH · zael from 10.11.4.2\nDetected 18:47',b:'OK'},
+ {k:'screen',t:'Your screen is being recorded',d:'Screen capture is running (chrome, pid 1309434)',b:'OK'},
+ {k:'device',t:'The camera turned on',d:'Used by firefox\nDetected 18:50',b:'OK'},
+ {k:'program',t:'A screen sharing program is running',d:'x11vnc (pid 20811), listening on port 5900',b:'Leave it running'},
+ {k:'remote',t:'Inbound VNC connection',d:'VNC · 10.11.7.9\nDetected 18:52',b:'OK'}];
+var scene='alert',items=[],sel=0,next=0,timer=null;
+function add(seen){var s=SAMPLES[next%SAMPLES.length];items.push({k:s.k,t:s.t,d:s.d,b:s.b,seen:!!seen,id:next});next++}
+function side(){var it=items[sel];if(!it)return;
+  $('#side').innerHTML='<div class="hd"><div class="tile">'+svg(it.k,16)+'</div><b>Sauron</b>· '+LABEL[it.k]+' · just now</div>'+
+   '<div class="ttl"></div><div class="det"></div>'+
+   '<div class="act"><button class="btn main" data-a="ok">'+it.b+'</button><button class="btn" data-a="act">Show activity</button>'+(items.length>1?'<button class="btn link" data-a="all">Dismiss all</button>':'')+'</div>';
+  $('#side .ttl').textContent=it.t;$('#side .det').textContent=it.d}
+function rail(){var r=$('#rows');r.innerHTML='<i class="marker"></i>';
+  items.forEach(function(it,i){var e=document.createElement('div');e.className='rw'+(i===sel?' on':'')+(it.seen?'':' new');e.dataset.i=i;
+    e.innerHTML='<div class="dot"></div><span></span>';e.querySelector('span').textContent=it.t;r.appendChild(e)});
+  mark();$('#cnt').textContent=items.length+' ALERTS';$('#al').classList.toggle('multi',items.length>1)}
+function mark(){var m=$('.marker');if(m)m.style.top=(sel*44+7)+'px'}
+function pick(i){if(i<0||i>=items.length||i===sel)return;sel=i;items[i].seen=true;
+  document.querySelectorAll('.rw').forEach(function(e,j){e.classList.toggle('on',j===sel);if(j===sel)e.classList.remove('new')});mark();side()}
+function ok(){if(items.length<=1){closeAll('Closed. Replay to see it again.');return}
+  var row=document.querySelectorAll('.rw')[sel];row.classList.add('going');
+  setTimeout(function(){items.splice(sel,1);sel=Math.min(sel,items.length-1);items[sel].seen=true;rail();side()},230)}
+function closeAll(msg){document.querySelectorAll('.pop').forEach(function(p){p.classList.remove('show')});clearInterval(timer);var g=$('#gone');g.textContent=msg;g.style.display='block'}
+function show(id){$('#gone').style.display='none';document.querySelectorAll('.pop').forEach(function(p){p.classList.remove('show')});var p=$(id);void p.offsetWidth;p.classList.add('show')}
+function eyeActions(open){var old=document.body.classList.contains('old');
+  $('#eact').innerHTML=old?'<button class="btn sm" data-e="s">+10m</button><button class="btn sm" data-e="s">30m</button><button class="btn sm" data-e="s">40m</button><span class="sp"></span><button class="btn sm main" data-e="done">Done</button>'
+   :open?'<button class="btn" data-e="s">10 min</button><button class="btn" data-e="s">30 min</button><button class="btn" data-e="s">40 min</button><span class="sp"></span><button class="btn link" data-e="back">Back</button>'
+   :'<button class="btn" data-e="open">Snooze</button><span class="sp"></span><button class="btn main" data-e="done">Done</button>'}
+function count(total,tick,end){clearInterval(timer);var t0=Date.now();var f=function(){var el=(Date.now()-t0)/1000;if(el>=total){clearInterval(timer);end();return}tick(el)};f();timer=setInterval(f,100)}
+function start(s){scene=s;clearInterval(timer);
+  document.querySelectorAll('[data-s]').forEach(function(x){x.classList.toggle('on',x.dataset.s===s)});
+  $('#more').style.display=(s==='alert'||s==='multi')?'':'none';
+  if(s==='alert'||s==='multi'){items=[];next=0;sel=0;add(true);if(s==='multi'){add();add()}$('#al').classList.remove('multi');show('#al');rail();side()}
+  if(s==='warn'){show('#wn');count(30,function(el){$('#wsec').textContent=Math.ceil(30-el);$('#warc').style.strokeDashoffset=110*el/30},function(){start('eye')})}
+  if(s==='eye'){eyeActions(false);show('#ey');count(20,function(el){var n=Math.ceil(20-el);$('#esec').textContent=(n<10?'0':'')+n+'s';$('#ebar').style.width=Math.max(1.5,el/20*100)+'%'},function(){closeAll('Break done. The next one is in 20 minutes.')})}}
+document.querySelectorAll('[data-s]').forEach(function(b){b.onclick=function(){start(b.dataset.s)}});
+document.querySelectorAll('[data-k]').forEach(function(b){b.onclick=function(){document.body.classList.toggle('old',b.dataset.k==='old');
+  document.querySelectorAll('[data-k]').forEach(function(x){x.classList.toggle('on',x===b)});if(scene==='eye')eyeActions(false)}});
+$('#mode').onclick=function(){var l=document.body.classList.toggle('light');this.textContent=l?'Dark mode':'Light mode'};
+$('#replay').onclick=function(){start(scene)};
+$('#more').onclick=function(){if(!$('#al').classList.contains('show')){start('alert')}add();rail();side()};
+$('#al').addEventListener('click',function(e){var r=e.target.closest('.rw');if(r){pick(+r.dataset.i);return}
+  var a=e.target.closest('[data-a]');if(!a)return;if(a.dataset.a==='ok')ok();else closeAll(a.dataset.a==='all'?'Every alert dismissed.':'Closed; Sauron opens on Monitor\'s activity.')});
+$('#wn').addEventListener('click',function(e){var w=e.target.closest('[data-w]');if(!w)return;if(w.dataset.w==='start')start('eye');else closeAll('Snoozed. The next break is in 10 minutes.')});
+$('#ey').addEventListener('click',function(e){var b=e.target.closest('[data-e]');if(!b)return;var v=b.dataset.e;
+  if(v==='open')eyeActions(true);else if(v==='back')eyeActions(false);else if(v==='done')closeAll('Break done. The next one is in 20 minutes.');else closeAll('Snoozed for '+b.textContent.replace('+','').replace(/m$/,' min')+'.')});
+document.addEventListener('keydown',function(e){if(scene!=='alert'&&scene!=='multi')return;
+  if(e.key==='ArrowUp'){pick(sel-1);e.preventDefault()}if(e.key==='ArrowDown'){pick(sel+1);e.preventDefault()}if(e.key==='Enter'||e.key==='Escape')ok()});
+start('alert');
+</script>
+</body>
+</html>

@@ -21,6 +21,41 @@ fn share_ask_id(id: u64) -> u64 {
     ASK_SHARE | (id & !ASK_KIND)
 }
 
+/// The island's note before an eye break, which starts at `until`.
+fn break_ask(id: u64, until: Instant) -> model::Ask {
+    model::Ask {
+        id,
+        kind: model::AskKind::Break,
+        title: "Eye break".into(),
+        body: "Look at something 6 m away for 20 seconds.".into(),
+        buttons: vec!["Start now".into(), "Snooze 10 min".into()],
+        meta: String::new(),
+        until: Some((until, BREAK_NOTE)),
+    }
+}
+
+/// The island asking about a Share offer: who sends what (a post's name,
+/// "a file"), its name and size, and how many `more` offers wait.
+fn share_ask(
+    id: u64,
+    (who, what): (&str, &str),
+    (name, bytes): (&str, u64),
+    more: usize,
+) -> model::Ask {
+    model::Ask {
+        id,
+        kind: model::AskKind::Share,
+        title: format!("{who} wants to send you {what}"),
+        body: format!("{name} · {}", sauron::share::format_bytes(bytes)),
+        buttons: vec!["Accept".into(), "Decline".into()],
+        meta: match more {
+            0 => String::new(),
+            n => format!("{n} more"),
+        },
+        until: None,
+    }
+}
+
 impl App {
     /// The Focus timer as the island shows it: while it runs, or is paused
     /// part way; not once it's done or reset.
@@ -101,38 +136,11 @@ impl App {
     /// What the island asks: an alert first, then the eye break's note,
     /// then a Share offer.
     pub(super) fn island_ask(&self) -> Option<model::Ask> {
-        use model::{Ask, AskKind};
         if let Some((id, m)) = &self.desktop_clock.alert {
-            let (title, detail) = self.alert_text(m)?;
-            let waiting = self.pending.len();
-            let mut buttons = vec![Self::alert_button(m).to_owned(), "Show activity".to_owned()];
-            if waiting > 0 {
-                buttons.push("Dismiss all".to_owned());
-            }
-            return Some(Ask {
-                id: *id,
-                kind: AskKind::Alert,
-                title,
-                body: detail.lines().map(str::trim).collect::<Vec<_>>().join("  "),
-                buttons,
-                meta: if waiting > 0 {
-                    format!("1 of {}", waiting + 1)
-                } else {
-                    String::new()
-                },
-                until: None,
-            });
+            return self.alert_ask(*id, m, self.pending.len());
         }
         if let Some((id, until)) = self.desktop_clock.note {
-            return Some(Ask {
-                id,
-                kind: AskKind::Break,
-                title: "Eye break".into(),
-                body: "Look at something 6 m away for 20 seconds.".into(),
-                buttons: vec!["Start now".into(), "Snooze 10 min".into()],
-                meta: String::new(),
-                until: Some((until, BREAK_NOTE)),
-            });
+            return Some(break_ask(id, until));
         }
         if !self.island_takes_offers() {
             return None;
@@ -148,22 +156,69 @@ impl App {
         } else {
             "a file"
         };
-        Some(Ask {
-            id: share_ask_id(t.id),
-            kind: AskKind::Share,
-            title: format!("{} wants to send you {what}", t.peer_host),
-            body: format!(
-                "{} · {}",
-                t.name,
-                sauron::share::format_bytes(t.total_bytes)
-            ),
-            buttons: vec!["Accept".into(), "Decline".into()],
-            meta: match self.share.pending_offers() {
-                0 | 1 => String::new(),
-                n => format!("{} more", n - 1),
+        let more = self.share.pending_offers().saturating_sub(1);
+        Some(share_ask(
+            share_ask_id(t.id),
+            (&t.peer_host, what),
+            (&t.name, t.total_bytes),
+            more,
+        ))
+    }
+
+    /// The island asking about the alert `m`, with `waiting` more behind it.
+    fn alert_ask(&self, id: u64, m: &crate::app::Modal, waiting: usize) -> Option<model::Ask> {
+        let (title, detail) = self.alert_text(m)?;
+        let mut buttons = vec![Self::alert_button(m).to_owned(), "Show activity".to_owned()];
+        if waiting > 0 {
+            buttons.push("Dismiss all".to_owned());
+        }
+        Some(model::Ask {
+            id,
+            kind: model::AskKind::Alert,
+            title,
+            body: detail.lines().map(str::trim).collect::<Vec<_>>().join("  "),
+            buttons,
+            meta: if waiting > 0 {
+                format!("1 of {}", waiting + 1)
+            } else {
+                String::new()
             },
             until: None,
         })
+    }
+
+    /// What Settings › Island's preview shows the island asking, and the
+    /// timed thing in its pill with it: made-up ones, worded by the same
+    /// code as the real ones.
+    pub(in crate::app) fn island_example(
+        &self,
+        of: model::AskKind,
+        now: Instant,
+    ) -> (Option<model::Ask>, Option<model::Live>) {
+        use model::{AskKind, Live};
+        match of {
+            AskKind::Alert => {
+                let m = crate::app::Modal::Session(
+                    "bocal signed in from 10.23.1.3 on pts/0 at 14:05".into(),
+                );
+                let live = Live::Alert(Self::alert_short(&m));
+                (self.alert_ask(ASK_ALERT, &m, 0), Some(live))
+            }
+            AskKind::Break => {
+                // Always this far from the break: the picture stays still.
+                let until = now + BREAK_NOTE.mul_f32(0.8);
+                (Some(break_ask(ASK_BREAK, until)), Some(Live::Break(until)))
+            }
+            AskKind::Share => {
+                let offer = share_ask(
+                    ASK_SHARE,
+                    ("c2r3p4", "a file"),
+                    ("report.pdf", 2_400_000),
+                    0,
+                );
+                (Some(offer), None)
+            }
+        }
     }
 
     /// The timed thing in the pill's Now zone, over the Focus timer.

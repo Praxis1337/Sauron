@@ -3,7 +3,7 @@
 use super::super::{
     island::{
         Alert, Grow, Island, Mode, Shape, ALERT_H, FOCUS, GROWN_H, GROWN_W, MEDIA, NOTICE, PEEK_H,
-        PEEK_MOST,
+        PEEK_MOST, STRIP,
     },
     media::{Player, Playing},
     model::{Ask, Clock, Sample, Totals},
@@ -20,7 +20,8 @@ use super::{
     list::{Laid, List, LIST_SHIFT},
     list_draw::notice_rows,
     look::Look,
-    media_card::{media_rows, MediaHit},
+    media_card::{media_rows, MediaHit, MediaUi},
+    media_strip::strip_content,
     pill::{alert_content, compact_content, NowPlaying},
     rgb,
     tabs::{page_shift, page_top, Tabs},
@@ -39,6 +40,9 @@ pub struct Cards<'a> {
     pub players: &'a [Player],
     /// What the pointer is over on the media page.
     pub media_hover: Option<MediaHit>,
+    /// What the pointer has done to the music: a bar held, the volume
+    /// just set, the strip's button under it.
+    pub media: MediaUi,
     /// A new track coming in: how far (0 to 1), and from which side (±1).
     pub swap: Option<(f32, f32)>,
     /// The Focus card's button under the pointer.
@@ -88,7 +92,7 @@ pub fn grown(
     let with_list = m.frame.prefs.notifications;
     let card = |page: Mode, w: f32, h: f32| Shape {
         x: capsule.x,
-        w,
+        w: now_card_w(page, w, playing, focusing),
         h: now_card_h(page, h, grow.up, playing, focusing),
         r: 24.,
     };
@@ -125,6 +129,12 @@ pub fn grown(
             w: NOTICE.0,
             h: NOTICE.1,
             r: 26.,
+        },
+        Mode::Strip => Shape {
+            x: capsule.x,
+            w: STRIP.0,
+            h: STRIP.1,
+            r: 16.,
         },
     };
     let target = target_of(island.mode);
@@ -313,6 +323,20 @@ pub fn grown(
             |out, layer| lay_soft(out, layer, asking, centre, -10., false, mask.as_ref()),
         );
     }
+    // The strip the Now zone grew into: it comes in as a banner does,
+    // and fades as the card it opens grows out of it.
+    let strip = banner_layer(Mode::Strip);
+    if let Some(md) = media.filter(|_| strip > 0.) {
+        layered(
+            &mut out,
+            g.fonts,
+            |c| {
+                let at = (card_left(capsule, STRIP.0), content_top(Mode::Strip));
+                strip_content(c, &k, md, &cards.media, at, beat, motion, now)
+            },
+            |out, layer| lay_soft(out, layer, strip, centre, 0., true, mask.as_ref()),
+        );
+    }
     // The cards, each a page. While the tabs switch, the old page slides
     // away and the new one in, each drawn whole on its own first.
     for page in [Mode::Card, Mode::Focus, Mode::Media] {
@@ -434,6 +458,17 @@ fn now_card_h(page: Mode, h: f32, up: bool, playing: bool, focusing: bool) -> f3
         FOCUS.1.max(MEDIA.1)
     } else {
         h - page_shift(page, playing, focusing)
+    }
+}
+
+/// A card's width: the Now card's two pages (Focus and Media, both on)
+/// are one width, the wider's, so switching them leaves the card, and its
+/// tabs, where they are (each page's content stays in its middle).
+fn now_card_w(page: Mode, w: f32, playing: bool, focusing: bool) -> f32 {
+    if playing && focusing && matches!(page, Mode::Focus | Mode::Media) {
+        FOCUS.0.max(MEDIA.0)
+    } else {
+        w
     }
 }
 

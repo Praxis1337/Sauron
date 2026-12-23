@@ -230,13 +230,37 @@ pub(super) fn group<'a>(k: Colors, rows: Vec<El<'a>>) -> El<'a> {
         .into()
 }
 
+/// A setting's name, with the mark that goes beside it (a "New" chip).
+fn named<'a>(k: Colors, name: &str, mark: Option<El<'a>>) -> El<'a> {
+    match mark {
+        Some(mark) => row![label(name, 13, k.text), mark]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        None => label(name, 13, k.text).into(),
+    }
+}
+
+/// One setting row: its name and detail on the left, its control on the
+/// right.
 pub(super) fn setting<'a>(
     k: Colors,
     name: &str,
     detail: Option<String>,
     control: El<'a>,
 ) -> El<'a> {
-    let mut left = Column::new().spacing(2).push(label(name, 13, k.text));
+    setting_marked(k, name, None, detail, control)
+}
+
+/// [`setting`] with a mark beside its name.
+pub(super) fn setting_marked<'a>(
+    k: Colors,
+    name: &str,
+    mark: Option<El<'a>>,
+    detail: Option<String>,
+    control: El<'a>,
+) -> El<'a> {
+    let mut left = Column::new().spacing(2).push(named(k, name, mark));
     if let Some(d) = detail {
         left = left.push(label(d, 11, k.secondary));
     }
@@ -256,10 +280,22 @@ pub(super) fn setting_wide<'a>(
     control: El<'a>,
     stacked: bool,
 ) -> El<'a> {
+    setting_wide_marked(k, name, None, detail, control, stacked)
+}
+
+/// [`setting_wide`] with a mark beside its name.
+pub(super) fn setting_wide_marked<'a>(
+    k: Colors,
+    name: &str,
+    mark: Option<El<'a>>,
+    detail: Option<String>,
+    control: El<'a>,
+    stacked: bool,
+) -> El<'a> {
     if !stacked {
-        return setting(k, name, detail, control);
+        return setting_marked(k, name, mark, detail, control);
     }
-    let mut col = Column::new().spacing(2).push(label(name, 13, k.text));
+    let mut col = Column::new().spacing(2).push(named(k, name, mark));
     if let Some(d) = detail {
         col = col.push(label(d, 11, k.secondary));
     }
