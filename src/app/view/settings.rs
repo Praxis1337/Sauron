@@ -191,6 +191,28 @@ impl App {
                 ),
             ));
         }
+        let music = vec![
+            shows(
+                IslandRow::Calls,
+                setting_marked(
+                    k,
+                    "Pause during calls",
+                    mark(),
+                    Some("While an app uses your microphone. Your music resumes after.".into()),
+                    on(p.pause_in_calls, Change::PauseInCalls),
+                ),
+            ),
+            shows(
+                IslandRow::OneAtATime,
+                setting_marked(
+                    k,
+                    "One at a time",
+                    mark(),
+                    Some("Starting something new pauses what was playing, until it ends.".into()),
+                    on(p.one_at_a_time, Change::OneAtATime),
+                ),
+            ),
+        ];
         use crate::app::desktop_clock::Tool;
         let tool = |name: &'static str, about: &'static str, t: Tool, v: bool| {
             let row = IslandRow::of(Change::Tool(t, v)).unwrap_or(IslandRow::Show);
@@ -242,6 +264,7 @@ impl App {
             ("In the top bar", bar),
             ("Timer", timer),
             ("Notifications", notes),
+            ("Music", music),
             ("Also in the island", also),
         ]
     }

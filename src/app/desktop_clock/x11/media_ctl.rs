@@ -211,7 +211,7 @@ impl MediaCtl {
                     ..Pressed::default()
                 }
             }
-            Some(MediaHit::Player(i)) => Pressed {
+            Some(MediaHit::Player(i) | MediaHit::More(i)) => Pressed {
                 send: players.get(i).map(|p| Command::Pick(p.name.clone())),
                 ..Pressed::default()
             },

@@ -661,6 +661,8 @@ pub enum IslandRow {
     Privacy,
     Alerts,
     Share,
+    Calls,
+    OneAtATime,
 }
 
 impl IslandRow {
@@ -679,6 +681,8 @@ impl IslandRow {
             Change::Tool(Tool::Privacy, _) => Self::Privacy,
             Change::Tool(Tool::Alerts, _) => Self::Alerts,
             Change::Tool(Tool::Share, _) => Self::Share,
+            Change::PauseInCalls(_) => Self::Calls,
+            Change::OneAtATime(_) => Self::OneAtATime,
             _ => return None,
         })
     }

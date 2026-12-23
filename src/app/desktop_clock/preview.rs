@@ -5,6 +5,7 @@
 //! not disturb, how a banner grows.
 use super::{
     island::{Grow, Island, Mode, GROWN_W, MORPH_FOR},
+    media::Playing,
     model::{Ask, Clock, FocusNow, Frame, Live, Privacy, Sample, Totals, FLOAT_H, PILL_W},
     notify::Notice,
     paint::{self, Calendar, Cards, Fonts, List, Marks, Notes},
@@ -49,6 +50,8 @@ pub enum Doing {
     Camera,
     /// The Focus timer runs.
     Focus,
+    /// Something plays, with what Sauron says of it.
+    Music(Option<&'static str>),
     /// A notification's banner peeks out.
     Banner,
     /// It asks something (an alert, an eye break, a Share offer), with
@@ -216,7 +219,17 @@ impl Painter {
             accent: scene.accent,
             ..Frame::default()
         };
+        let music = match scene.doing {
+            Doing::Music(said) => {
+                clock.said = said.map(str::to_owned);
+                let mut md = Playing::example(now);
+                md.playing = said.is_none();
+                Some(md)
+            }
+            _ => None,
+        };
         let marks = Marks {
+            media: music.is_some(),
             moon: p.dnd,
             bell: p.notifications,
             camera: scene.doing == Doing::Camera,
@@ -229,6 +242,7 @@ impl Painter {
         };
         let bar_clock = p.docked.then(|| scene.clock.format(wall));
         let mut island = Island::new(began);
+        island.set_bubble(music.is_some(), began);
         let fonts = &mut self.fonts;
         let look = paint::look(
             &clock,
@@ -247,7 +261,7 @@ impl Painter {
             &look,
             height,
             &mut island,
-            None,
+            music.as_ref(),
             !grows,
             None,
             now,

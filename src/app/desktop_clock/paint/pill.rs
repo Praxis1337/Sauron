@@ -13,7 +13,7 @@ use super::{
     island_palette,
     look::{
         alert_span, day_span, status_w, Look, Mark, NowShow, BARS_W, GAP, GAUGE, LEVEL_LINE,
-        MARK_W, NOW_ICON, PAD, TIMER_X, ZONE_GAP,
+        MARK_W, NOW_ICON, PAD, SAID_GAP, TIMER_X, ZONE_GAP,
     },
     media_card::speaker,
     rgb, CAMERA_TONE, SCREEN_TONE, SHARE_TONE,
@@ -292,6 +292,14 @@ pub(super) fn compact_content(
             let cx = x + BARS_W / 2.;
             bars(&mut b, cx, cy, 22., n.md, n.t, n.motion);
             lay(&mut g.img, Drawn::whole(&b.img), n.out.clamp(0., 1.), None);
+            if let Some(said) = &l.said {
+                let tone = if k.dark {
+                    Color::from_rgb8(241, 211, 198)
+                } else {
+                    k.accent
+                };
+                g.text(said, (x + BARS_W + SAID_GAP) as i32, cy as i32, 12, tone);
+            }
         }
     }
     // Status: one mark, the most important: the camera's dot (green), the

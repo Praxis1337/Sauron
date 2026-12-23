@@ -23,6 +23,7 @@ mod paint;
 mod picture;
 mod preview;
 mod tools;
+mod turns;
 mod x11;
 use super::{App, Msg};
 pub(super) use behind::{wallpaper_small, Desk, DeskFrom};

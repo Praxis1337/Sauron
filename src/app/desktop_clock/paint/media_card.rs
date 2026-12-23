@@ -46,6 +46,7 @@ const VOLUME: (f32, f32) = (300., MEDIA.0 - 18. - 300.);
 const CHIPS_END: f32 = MEDIA.0 / 2. - STEP - SMALL - 8.;
 /// The volume's colour, warm.
 const WARM: [u8; 3] = [241, 211, 198];
+const WHITE_WARM: Color = Color::from_rgb(1., 0.92, 0.88);
 
 /// What a click on the media card lands on.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,8 +56,10 @@ pub enum MediaHit {
     Next,
     /// A point along the track, from 0 to 1.
     Seek(f32),
-    /// A player's chip, by its place among them.
+    /// A player's chip or tile, by its place among them.
     Player(usize),
+    /// The tile for those that don't fit: the next of them.
+    More(usize),
     /// A point along the volume, from 0 to 1.
     Volume(f32),
     /// The speaker: mute, and back.
@@ -144,6 +147,74 @@ fn chips(c: &mut Canvas, players: &[Player]) -> Vec<(usize, String, f32, f32)> {
     out
 }
 
+/// From this many players on, names no longer fit: each is a tile.
+const TILED: usize = 3;
+/// How many tiles fit, a tile's size, and the room between two (less when
+/// all of them are there).
+const TILES: usize = 5;
+const TILE: f32 = 22.;
+fn tile_gap(n: usize) -> f32 {
+    if n >= TILES {
+        3.
+    } else {
+        6.
+    }
+}
+
+/// The players' tiles: which players have one, and, when they don't all
+/// fit, how many are left out and the next of them (the last tile shows
+/// it). The one shown always has a tile.
+#[derive(Debug, PartialEq)]
+struct Tiles {
+    players: Vec<usize>,
+    more: Option<(usize, usize)>,
+}
+
+fn tiles(players: &[Player], shown: &str) -> Tiles {
+    let n = players.len();
+    if n <= TILES {
+        return Tiles {
+            players: (0..n).collect(),
+            more: None,
+        };
+    }
+    let on = players.iter().position(|p| p.name == shown).unwrap_or(0);
+    let mut out: Vec<usize> = (0..TILES - 1).collect();
+    if !out.contains(&on) {
+        out[TILES - 2] = on;
+    }
+    let left: Vec<usize> = (0..n).filter(|i| !out.contains(i)).collect();
+    let next = left.iter().find(|i| **i > on).or(left.first()).copied();
+    Tiles {
+        players: out,
+        more: next.map(|i| (left.len(), i)),
+    }
+}
+
+/// The left edge of tile `i` of `n`.
+fn tile_x(i: usize, n: usize) -> f32 {
+    18. + i as f32 * (TILE + tile_gap(n))
+}
+
+/// The mark of a player making sound: three little bars in the corner of
+/// its chip or tile, whose top right is at `(x, y)`.
+fn mark(c: &mut Canvas, x: f32, y: f32, ground: Color, t: f32, motion: bool) {
+    let (w, h) = (14., 12.);
+    let (left, top) = (x - w + 4., y - 6.);
+    c.rect(left - 1., top - 1., w + 2., h + 2., 7., faint(0.16));
+    c.rect(left, top, w, h, 6., ground);
+    for i in 0..3 {
+        let k = if motion {
+            0.5 + 0.5 * (t * (7. + i as f32) + i as f32 * 1.7).sin()
+        } else {
+            [0.4, 0.9, 0.6][i]
+        };
+        let bh = 2. + 4.5 * k;
+        let bx = left + 3.5 + i as f32 * 2.75;
+        c.rect(bx, top + h / 2. - bh / 2., 1.5, bh, 0.75, rgb(WARM));
+    }
+}
+
 /// The title's left edge, and the room it and the line under it have.
 const TITLE_X: f32 = 18. + COVER.0 + 14.;
 const TITLE_ROOM: f32 = MEDIA.0 - TITLE_X - 18. - 2. * SMALL - 8.;
@@ -154,6 +225,10 @@ const BY_Y: f32 = COVER.1 + 46.;
 /// edge and width. The name stays whole while it can (it's a button): a
 /// long artist is cut first. No name when the title is already that.
 fn byline(c: &mut Canvas, md: &Playing) -> (String, Option<(String, f32, f32)>) {
+    // Why Sauron paused it takes the line's place while it does.
+    if let Some(held) = &md.held {
+        return (fit(c, held, 12, TITLE_ROOM), None);
+    }
     if md.app.is_empty() || md.title.is_empty() || md.app == md.title {
         return (fit(c, &md.artist, 12, TITLE_ROOM), None);
     }
@@ -218,6 +293,19 @@ pub fn media_hit(
     }
     if (ly - ROW_Y).abs() < 13. {
         let mut c = Canvas::new(fonts, 1, 1);
+        if players.len() >= TILED {
+            let t = tiles(players, &md.player);
+            let n = t.players.len() + usize::from(t.more.is_some());
+            let gap = tile_gap(n) / 2.;
+            let at = (0..n).find(|&i| {
+                let x = tile_x(i, n);
+                (x - gap..x + TILE + gap).contains(&lx)
+            })?;
+            return Some(match (t.players.get(at), t.more) {
+                (Some(&i), _) => MediaHit::Player(i),
+                (None, more) => MediaHit::More(more?.1),
+            });
+        }
         for (i, _, cx, cw) in chips(&mut c, players) {
             if (cx..cx + cw).contains(&lx) {
                 return Some(MediaHit::Player(i));
@@ -444,7 +532,12 @@ pub(super) fn media_rows(
         c.bold = false;
         let (by, app) = byline(c, md);
         let by_y = (oy + BY_Y) as i32;
-        c.text(&by, text_x as i32, by_y, 12, k.secondary);
+        let ink = match (&md.held, k.dark) {
+            (None, _) => k.secondary,
+            (_, true) => rgb(WARM),
+            _ => k.accent,
+        };
+        c.text(&by, text_x as i32, by_y, 12, ink);
         if let Some((app, x, w)) = app {
             // The player's name lights up, underlined: it opens its app.
             let lit = hover == Some(MediaHit::App);
@@ -503,8 +596,59 @@ pub(super) fn media_rows(
     put(out, g, (row(3), 0.), centre, mask, &mut |c| {
         let (mid, y) = (ox + MEDIA.0 / 2., oy + ROW_Y);
         let lit = |h: MediaHit| hover == Some(h);
-        // The players, on the left: the one shown lit.
-        for (i, label, x, w) in chips(c, cards.players) {
+        // The players, on the left: the one shown lit, a mark on each that
+        // makes a sound. A few have their names; more are tiles.
+        let ground = mix(k.chip, WHITE_WARM, 0.08);
+        let tiled = cards.players.len() >= TILED;
+        if tiled {
+            let shown = tiles(cards.players, &md.player);
+            let n = shown.players.len() + usize::from(shown.more.is_some());
+            let top = y - TILE / 2.;
+            for (at, &i) in shown.players.iter().enumerate() {
+                let p = &cards.players[i];
+                let (x, on) = (ox + tile_x(at, n), p.name == md.player);
+                let hot = lit(MediaHit::Player(i));
+                if on {
+                    c.ring(x - 2.5, top - 2.5, TILE + 5., TILE + 5., 9., 1.5, k.text);
+                }
+                let tone = Color {
+                    a: if on || hot { 1. } else { 0.6 },
+                    ..rgb(p.tone)
+                };
+                c.rect(x, top, TILE, TILE, 7., tone);
+                let letter = p.app.chars().find(|c| c.is_alphanumeric());
+                let letter = letter.map_or("?".into(), |l| l.to_uppercase().to_string());
+                c.bold = true;
+                c.center(&letter, (x + TILE / 2.) as i32, y as i32, 11, Color::WHITE);
+                c.bold = false;
+                if p.playing {
+                    mark(c, x + TILE, top, ground, t, motion);
+                }
+            }
+            if let Some((left, next)) = shown.more {
+                let x = ox + tile_x(n - 1, n);
+                let hot = lit(MediaHit::More(next));
+                c.rect(x, top, TILE, TILE, 7., faint(if hot { 0.2 } else { 0.1 }));
+                let ink = if hot { k.text } else { k.secondary };
+                let more = format!("+{left}");
+                c.center(&more, (x + TILE / 2.) as i32, y as i32, 10, ink);
+            }
+            // The name of the one under the pointer.
+            let named = match hover {
+                Some(MediaHit::Player(i)) => {
+                    shown.players.iter().position(|p| *p == i).zip(Some(i))
+                }
+                Some(MediaHit::More(i)) => Some((n - 1, i)),
+                _ => None,
+            };
+            if let Some((at, p)) = named.and_then(|(at, i)| Some((at, cards.players.get(i)?))) {
+                let name = fit(c, &p.app, 11, 150.);
+                let span = (ox + 8., ox + MEDIA.0 - 8.);
+                tip(c, ox + tile_x(at, n) + TILE / 2., y - 5., span, &name);
+            }
+        }
+        let named: &[Player] = if tiled { &[] } else { cards.players };
+        for (i, label, x, w) in chips(c, named) {
             let on = cards.players[i].name == md.player;
             let hot = lit(MediaHit::Player(i));
             let fill = faint(match (on, hot) {
@@ -516,6 +660,9 @@ pub(super) fn media_rows(
             c.rect(ox + x, y - 11., w, 22., 11., fill);
             let ink = if on || hot { k.text } else { k.secondary };
             c.center(&label, (ox + x + w / 2.) as i32, y as i32, 11, ink);
+            if cards.players[i].playing {
+                mark(c, ox + x + w, y - 11., ground, t, motion);
+            }
         }
         // The buttons, in the middle.
         let prev = if md.can_prev { k.text } else { dim };
@@ -645,6 +792,40 @@ mod tests {
             Some(MediaHit::Player(1))
         );
         assert!(x + w <= CHIPS_END, "chips stop short of the buttons");
+        // Four players: a tile each, all on the card.
+        let four: Vec<Player> = (0..7)
+            .map(|i| Player {
+                name: format!("p{i}"),
+                ..players[0].clone()
+            })
+            .collect();
+        let mut fonts = Fonts::new();
+        let mut hit = |n: usize, at: usize, of: usize| {
+            let x = left + tile_x(at, of) + TILE / 2.;
+            media_hit(&mut fonts, capsule, &md, &four[..n], x, ROW_Y)
+        };
+        for i in 0..4 {
+            assert_eq!(hit(4, i, 4), Some(MediaHit::Player(i)));
+        }
+        assert_eq!(hit(5, 4, 5), Some(MediaHit::Player(4)));
+        assert_eq!(hit(7, 4, 5), Some(MediaHit::More(4)));
+        assert!(tile_x(4, 5) + TILE <= CHIPS_END);
+        // The last tile steps through all those left out, and round again;
+        // the one shown always has a tile.
+        assert_eq!(
+            tiles(&four, "p5"),
+            Tiles {
+                players: vec![0, 1, 2, 5],
+                more: Some((3, 6))
+            }
+        );
+        let mut on = 0;
+        let mut met = Vec::new();
+        for _ in 0..8 {
+            on = tiles(&four, &format!("p{on}")).more.unwrap().1;
+            met.push(on);
+        }
+        assert_eq!(met, [4, 5, 6, 3, 4, 5, 6, 3]);
         // Many players: as many as fit, each still readable.
         let many: Vec<Player> = (0..6)
             .map(|i| Player {
@@ -690,6 +871,13 @@ mod tests {
         md.artist.clear();
         let (by, alone) = name(&mut Fonts::new(), &md);
         assert!(by.is_empty() && alone.unwrap().1 == TITLE_X);
+        // Paused by Sauron: it says why there, and that takes no click.
+        md.held = Some("Paused for your call".into());
+        assert_eq!(
+            name(&mut Fonts::new(), &md),
+            ("Paused for your call".into(), None)
+        );
+        md.held = None;
         // No title: the name is up there already.
         md.title.clear();
         assert!(name(&mut Fonts::new(), &md).1.is_none());
