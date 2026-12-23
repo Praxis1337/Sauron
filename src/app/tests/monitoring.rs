@@ -239,6 +239,7 @@ fn a_login_already_over_still_alerts_once() {
         line: "pts/0".into(),
         host: "10.23.1.3".into(),
         time: 1_795_000_000,
+        here: false,
     };
     let before = app.unseen;
     let _ = app.update(Msg::Login(login.clone()));
@@ -254,10 +255,22 @@ fn a_login_already_over_still_alerts_once() {
     // A login from somewhere else is its own alert.
     let other = sauron::logins::Login {
         host: "10.23.1.9".into(),
-        ..login
+        ..login.clone()
     };
     let _ = app.update(Msg::Login(other));
     assert_eq!(app.unseen, before + 2);
+    // One on a second display of this computer is still told, but isn't
+    // recorded as a remote one.
+    let _ = app.update(Msg::Login(sauron::logins::Login {
+        user: "me".into(),
+        host: ":3".into(),
+        here: true,
+        ..login
+    }));
+    assert_eq!(app.unseen, before + 3);
+    let log = std::fs::read_to_string(&app.p.audit_log).unwrap();
+    let last = log.lines().last().unwrap();
+    assert!(last.contains("local_login: your account"), "{last}");
     std::fs::remove_dir_all(home).unwrap();
 }
 

@@ -553,6 +553,7 @@ fn replace_and_start(
     target: &Path,
     staged: &Path,
     running: &fs::Metadata,
+    unseen: bool,
     sync_launchers: impl FnOnce(&Path),
 ) -> Result<()> {
     use std::os::unix::io::AsRawFd;
@@ -594,13 +595,19 @@ fn replace_and_start(
     }
     fs::rename(staged, &destination).map_err(|e| e.to_string())?;
     if let Err(error) = while_busy(|| {
-        Command::new(&destination)
-            .arg("--settings")
-            .env_remove("SAURON_LOGIN")
+        let mut next = Command::new(&destination);
+        next.env_remove("SAURON_LOGIN")
             .env_remove("SCREENGUARD_LOGIN")
             // Wait for this copy to close rather than see it as a second one.
-            .env("SAURON_RESTART", "1")
-            .spawn()
+            .env("SAURON_RESTART", "1");
+        if unseen {
+            // Its window is closed: the new copy stays in the background
+            // too, as it does at login.
+            next.env("SAURON_LOGIN", "1");
+        } else {
+            next.arg("--settings");
+        }
+        next.spawn()
     }) {
         if migrating {
             let _ = fs::remove_file(&destination);
@@ -636,23 +643,21 @@ fn while_busy<T>(mut run: impl FnMut() -> std::io::Result<T>) -> std::io::Result
     }
 }
 
-pub fn install_and_restart(release: &Release) -> Result<()> {
-    install_and_restart_with(release, &std::sync::atomic::AtomicU8::new(0))
-}
-
 /// Install stages, for showing progress.
 pub const DOWNLOADING: u8 = 0;
 pub const INSTALLING: u8 = 1;
 pub const RESTARTING: u8 = 2;
 
-/// [`install_and_restart`], keeping `stage` set to where it is: downloading
-/// and checking the signature, installing, then restarting.
-pub fn install_and_restart_with(
+/// Install `release` and start it. `stage` is told where it is: downloading
+/// and checking the signature, installing, then restarting. The new copy
+/// starts in the background when, by then, `unseen` says this one's window
+/// is closed.
+pub fn install_and_restart(
     release: &Release,
-    stage: &std::sync::atomic::AtomicU8,
+    unseen: impl Fn() -> bool,
+    stage: impl Fn(u8),
 ) -> Result<()> {
-    use std::sync::atomic::Ordering::Relaxed;
-    stage.store(DOWNLOADING, Relaxed);
+    stage(DOWNLOADING);
     if !offered(release.build, released_build()?) {
         return Err("The selected build is already installed or older.".into());
     }
@@ -681,11 +686,11 @@ pub fn install_and_restart_with(
     }
     let temp = work(parent)?;
     let archive = verified_archive(release, &temp)?;
-    stage.store(INSTALLING, Relaxed);
+    stage(INSTALLING);
     let staged = temp.0.join("next");
     unpack(&archive, &staged)?;
-    stage.store(RESTARTING, Relaxed);
-    replace_and_start(&target, &staged, &running, |destination| {
+    stage(RESTARTING);
+    replace_and_start(&target, &staged, &running, unseen(), |destination| {
         if let Ok(paths) = crate::config::AppPaths::from_env() {
             if let Ok(registered) = crate::vault::registered_folders(&paths) {
                 crate::browsers::sync_launchers(&paths.home_dir, destination, |b| {
@@ -716,13 +721,15 @@ mod tests {
         let original = fs::metadata(&target).unwrap();
         let next = temp.0.join("next");
         fs::copy("/bin/false", &next).unwrap();
-        assert!(replace_and_start(&target, &next, &original, |_| panic!(
-            "unexpected migration"
-        ))
-        .is_err());
+        assert!(
+            replace_and_start(&target, &next, &original, false, |_| panic!(
+                "unexpected migration"
+            ))
+            .is_err()
+        );
         assert_eq!(fs::metadata(&target).unwrap().ino(), original.ino());
         fs::write(&next, b"#!/bin/sh\ncase $1 in --version) echo sauron test;; --settings) touch \"$0.started\";; esac\n").unwrap();
-        replace_and_start(&target, &next, &original, |_| {
+        replace_and_start(&target, &next, &original, false, |_| {
             panic!("unexpected migration")
         })
         .unwrap();
@@ -754,7 +761,7 @@ mod tests {
         fs::set_permissions(&next, fs::Permissions::from_mode(0o700)).unwrap();
         // Never sync the real desktop to a disposable test executable.
         let mut synced = false;
-        replace_and_start(&target, &next, &original, |destination| {
+        replace_and_start(&target, &next, &original, false, |destination| {
             assert_eq!(destination, renamed);
             assert!(destination.is_file() && target.exists());
             synced = true;

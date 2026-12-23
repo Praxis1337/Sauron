@@ -25,6 +25,7 @@ mod tabs;
 pub use banner::{ask_hit, banner_hit, BannerHit};
 pub use calendar::{cal_hit, on_list, CalHit, Calendar};
 pub use canvas::Fonts;
+pub(crate) use compose::lay_part;
 pub use focus_card::{focus_hit, FocusHit};
 pub use grown::{grown, Cards, Notes};
 pub use idle::notice;
