@@ -45,6 +45,8 @@ pub enum Switch {
     StartAtLogin,
     /// Update to dev builds (from the `dev` branch) instead of stable ones.
     DevBuilds,
+    /// Install new Dev builds without asking.
+    AutoUpdate,
     /// Less motion in the window and the island.
     ReduceMotion,
 }

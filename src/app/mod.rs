@@ -205,6 +205,10 @@ pub struct App {
     /// Whether the window is closed, for the thread that installs an
     /// update: the new copy then starts in the background too.
     update_unseen: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The install under way wasn't asked for (Update automatically), and
+    /// the last build such an install failed for: that one is offered.
+    update_on_its_own: bool,
+    update_auto_failed: Option<u64>,
     /// Build the person chose "Later" for; background checks don't ask again.
     update_skipped: Option<u64>,
     helper_ready: bool,
@@ -269,6 +273,8 @@ pub struct App {
     review: [u32; 3],
     /// Where a running update is (`sauron::updates::DOWNLOADING`…).
     update_stage: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    /// The download: bytes here, and of how many (0 while unknown).
+    update_got: std::sync::Arc<std::sync::Mutex<(u64, u64)>>,
     /// Alerts per area today, and when the last one was.
     areas: [AreaStats; 3],
     last_check: Option<Instant>,
@@ -440,6 +446,8 @@ impl App {
             update_card: Default::default(),
             update_link: Default::default(),
             update_unseen: Default::default(),
+            update_on_its_own: false,
+            update_auto_failed: None,
             update_skipped: None,
             helper_status,
             helper_ready,
@@ -539,6 +547,7 @@ impl App {
             }),
             areas: Default::default(),
             update_stage: Default::default(),
+            update_got: Default::default(),
             last_check: None,
             open_dirs,
             ticks: 0,

@@ -33,8 +33,9 @@ pub const LIST_W: f32 = 360.;
 /// is a little bigger than the card, so the spring can overshoot.
 pub const GROWN_H: i32 = 440;
 pub const GROWN_W: i32 = 680;
-/// The idle reminder's card, above the bottom of the screen.
-pub const REMINDER: (i32, i32) = (328, 80);
+/// The idle reminder's window, above the bottom of the screen: its pill,
+/// and room for it to spring open.
+pub const REMINDER: (i32, i32) = (370, 100);
 
 /// How long the tabs' highlight takes to glide to the new one.
 const GLIDE: f32 = 0.42;

@@ -12,9 +12,12 @@ At startup, [`src/main.rs`](../src/main.rs) disables core dumps and `ptrace` att
 
 1. **Protected browser launcher (`sauron --browser <id> [args...]`)** — Checks if the browser's encrypted profile is already unlocked; if so, launches the browser directly. If locked, asks the running Sauron instance to unlock and open it (or starts Sauron if not running).
 2. **Alert popup helper (`sauron --alert <mode> [button]`)** — Runs a lightweight, always-on-top alert window ([`src/popup.rs`](../src/popup.rs)) spawned by the main GUI so alerts appear above full-screen or unfocused windows.
-3. **Update card (`sauron --update-card dark|light`)** — Offers a new release in a window of its own, and stays up while the update restarts Sauron ([`src/update_card/`](../src/update_card/), see [Updates & Releases](updates-and-releases.md)).
-4. **Command output** — Prints the version (`-V` / `--version`) or usage information (`-h` / `--help`) via [`src/cli.rs`](../src/cli.rs).
-5. **Main GUI (`run_gui`)** — Claims the single-instance lock ([`src/instance.rs`](../src/instance.rs)). If another copy is running, `--settings` opens its Settings page. Started from a terminal, it then forks into the background (`detach`: `setsid`, output to `/dev/null`) and gives the terminal back at once, so closing the terminal doesn't stop Sauron; `--foreground` keeps it attached. At login it starts with its window hidden. It then resolves and migrates paths ([`src/config/paths.rs`](../src/config/paths.rs)), registers the desktop icon ([`src/desktop.rs`](../src/desktop.rs)), loads configuration ([`src/config/mod.rs`](../src/config/mod.rs)), and launches the transparent, borderless Iced window.
+3. **Eye break (`sauron --eye-break dark|light [warn]`)** — Runs the 20-second break, or the note 30 seconds before it ([`src/eye_popup.rs`](../src/eye_popup.rs), see [Eyes Comfort](eyes-comfort.md)).
+4. **Update card (`sauron --update-card dark|light`)** — Offers a new release in a window of its own, and stays up while the update restarts Sauron ([`src/update_card/`](../src/update_card/), see [Updates & Releases](updates-and-releases.md)).
+5. **Command output** — Prints the version (`-V` / `--version`) or usage information (`-h` / `--help`) via [`src/cli.rs`](../src/cli.rs).
+6. **Main GUI (`run_gui`)** — Claims the single-instance lock ([`src/instance.rs`](../src/instance.rs)). If another copy is running, `--settings` opens its Settings page. Started from a terminal, it then forks into the background (`detach`: `setsid`, output to `/dev/null`) and gives the terminal back at once, so closing the terminal doesn't stop Sauron; `--foreground` keeps it attached. At login it starts with its window hidden. It then resolves and migrates paths ([`src/config/paths.rs`](../src/config/paths.rs)), registers the desktop icon ([`src/desktop.rs`](../src/desktop.rs)), loads configuration ([`src/config/mod.rs`](../src/config/mod.rs)), and launches the transparent, borderless Iced window.
+
+The windows of modes 2 to 4 are all made with [`src/glass_card/`](../src/glass_card/): a card on live frosted glass that springs open, changes and folds away as the island does. They are override-redirect windows above everything that never take the keyboard, so what's being typed can't press their buttons. Under Wayland the glass is solid, and with **Reduce motion** they appear and change without moving. An alert, a break and its note can be dragged out of the way.
 
 ---
 
@@ -39,7 +42,7 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
   - [`share/`](../src/app/update/share/) — Cluster Share state, events, peer/transfer commands, and Vault destination link
   - [`logs.rs`](../src/app/update/logs.rs) — Audit log, bug reports, removal of the old detailed log
   - [`settings.rs`](../src/app/update/settings.rs) — Protection switches, presets, custom port rules, theme/accent, **Reduce motion**
-  - [`updates.rs`](../src/app/update/updates.rs) — App self-update, and the update card's side in the app
+  - [`updates.rs`](../src/app/update/updates.rs) — App self-update, the update card's side in the app, and automatic Dev updates
   - [`gocryptfs.rs`](../src/app/update/gocryptfs.rs) — `gocryptfs` install and update
 - **View Layer (`src/app/view/`)** — [`src/app/view/mod.rs`](../src/app/view/mod.rs) coordinates responsive layout and delegates rendering to:
   - [`chrome.rs`](../src/app/view/chrome.rs) — Title bar, macOS-style traffic lights, sidebar, status bar, working bar

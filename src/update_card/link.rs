@@ -20,6 +20,8 @@ pub struct Offer {
     pub notes: Vec<String>,
     /// The verified banner, as published (PNG, JPEG or WebP).
     pub banner: Option<Vec<u8>>,
+    /// Why it didn't install, when it was tried behind a hidden card.
+    pub failed: Option<String>,
 }
 
 /// From Sauron to the card.
@@ -29,6 +31,8 @@ pub enum Say {
     Offer(Offer),
     /// The install reached this stage (`sauron::updates::DOWNLOADING`…).
     Stage(u8),
+    /// This many bytes are here, of so many when known (else 0).
+    Got(u64, u64),
     /// The install failed, and why.
     Failed(String),
     /// Close: something more urgent needs the screen.
@@ -40,6 +44,8 @@ pub enum Say {
 pub enum Heard {
     Update,
     Later,
+    /// Hide pressed while it installs: the install goes on.
+    Hide,
     /// The card is gone; the error when it could never show.
     Closed(Result<(), String>),
 }
@@ -73,9 +79,13 @@ fn write_say(out: &mut impl Write, say: &Say) -> std::io::Result<()> {
                 writeln!(out, "banner\t{}", banner.len())?;
                 out.write_all(banner)?;
             }
+            if let Some(why) = &offer.failed {
+                writeln!(out, "why\t{}", escape(why))?;
+            }
             writeln!(out, "offer")?;
         }
         Say::Stage(stage) => writeln!(out, "stage\t{stage}")?,
+        Say::Got(here, all) => writeln!(out, "got\t{here}\t{all}")?,
         Say::Failed(why) => writeln!(out, "failed\t{}", escape(why))?,
         Say::Close => writeln!(out, "close")?,
     }
@@ -109,8 +119,13 @@ pub fn read_say(input: &mut impl BufRead) -> Option<Say> {
                 input.read_exact(&mut bytes).ok()?;
                 offer.banner = Some(bytes);
             }
+            "why" => offer.failed = Some(unescape(rest)),
             "offer" => return Some(Say::Offer(offer)),
             "stage" => return Some(Say::Stage(rest.parse().ok()?)),
+            "got" => {
+                let (here, all) = rest.split_once('\t')?;
+                return Some(Say::Got(here.parse().ok()?, all.parse().ok()?));
+            }
             "failed" => return Some(Say::Failed(unescape(rest))),
             "close" => return Some(Say::Close),
             _ => {}
@@ -136,9 +151,7 @@ pub fn show(
         .env_remove("SCREENGUARD_LOGIN")
         .env("SAURON_ACCENT", crate::theme::accent().as_ini_str())
         .env("SAURON_REDUCE_MOTION", if calm { "1" } else { "0" })
-        // Its glass is a new picture several times a second: drawn in
-        // memory it shows at once, where the GPU would load each one first.
-        .env("ICED_BACKEND", "tiny-skia")
+        .env("ICED_BACKEND", crate::glass_card::BACKEND)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn();
@@ -159,6 +172,7 @@ pub fn show(
             match line.as_deref() {
                 Ok("update") => heard(Heard::Update),
                 Ok("later") => heard(Heard::Later),
+                Ok("hide") => heard(Heard::Hide),
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -184,10 +198,12 @@ mod tests {
             notes: vec!["Notes: a\ttab\\".into(), "two\nlines".into()],
             // Bytes that look like lines of their own.
             banner: Some(b"\noffer\nclose\n\0\xff".to_vec()),
+            failed: Some("No\tnetwork".into()),
         };
         let said = [
             Say::Offer(offer),
             Say::Stage(2),
+            Say::Got(7_600_000, 16_200_000),
             Say::Failed("No network.\nTry later".into()),
             Say::Offer(Offer {
                 version: "0.8.1".into(),
@@ -244,9 +260,14 @@ mod tests {
         assert_eq!(
             run(
                 "good",
-                "[ \"$1 $2\" = '--update-card dark' ] || exit 3\nread -r a\nread -r b\n[ \"$b\" = offer ] && echo update\necho later"
+                "[ \"$1 $2\" = '--update-card dark' ] || exit 3\nread -r a\nread -r b\n[ \"$b\" = offer ] && echo update\necho hide\necho later"
             ),
-            [Heard::Update, Heard::Later, Heard::Closed(Ok(()))]
+            [
+                Heard::Update,
+                Heard::Hide,
+                Heard::Later,
+                Heard::Closed(Ok(()))
+            ]
         );
         assert!(matches!(&run("bad", "exit 1")[..], [Heard::Closed(Err(_))]));
         std::fs::remove_dir_all(&dir).unwrap();

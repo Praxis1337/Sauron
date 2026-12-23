@@ -39,8 +39,10 @@ const SAID_FOR: Duration = Duration::from_secs(3);
 
 /// How long a new track takes to slide in.
 const SWAP: Duration = Duration::from_millis(450);
-/// How far the idle reminder's card sits above the screen's bottom (its top).
-const REMINDER_LIFT: i32 = 155;
+/// How far the idle reminder's window sits above the screen's bottom (its
+/// top), and how often its glass is read.
+const REMINDER_LIFT: i32 = 165;
+const REMINDER_LOOK: Duration = Duration::from_millis(200);
 
 /// Show the island on `d` and run its event loop, until the app stops it
 /// or the windows must be set up again.
@@ -174,6 +176,11 @@ pub(super) fn serve(
     let mut next_wave = Instant::now();
     let mut reminder_card =
         Surface::new(&d, "Sauron idle reminder", REMINDER.0, REMINDER.1, false)?;
+    let mut notice: Option<paint::Notice> = None;
+    // Its own glass: a card may be open meanwhile, with another behind it.
+    let mut notice_behind = Behind::new(&d.c, wallpaper, (d.w, d.h));
+    let mut notice_frost: Option<tiny_skia::Pixmap> = None;
+    let mut notice_look = Instant::now();
     let mut edges = Vec::new();
     for i in 0..4 {
         let (w, h) = if i % 2 == 0 {
@@ -1181,6 +1188,7 @@ pub(super) fn serve(
             dirty = true;
         }
         let animate = clock.animate()
+            || notice.as_ref().is_some_and(paint::Notice::is_going)
             || island.moving(now, motion)
             || moves.moving()
             || scrolling
@@ -1596,22 +1604,44 @@ pub(super) fn serve(
                 for (i, s) in edges.iter_mut().enumerate() {
                     draw_edge(&d, s, i, elapsed.as_secs_f32(), clock.frame.prefs.motion)?
                 }
-                let shift = if clock.frame.prefs.motion {
-                    (14. * (1. - elapsed.as_secs_f32() / 0.26).max(0.)) as i32
-                } else {
-                    0
-                };
-                reminder_card.show(
-                    &d,
-                    (d.w - REMINDER.0) / 2,
-                    d.h - REMINDER_LIFT + shift,
-                    paint::notice(fonts, clock.remaining, clock.testing, &clock),
-                )?;
+                if notice.as_ref().is_none_or(paint::Notice::is_going) {
+                    notice = Some(paint::Notice::new(start, clock.remaining));
+                    notice_look = now;
+                }
             } else {
                 for s in &mut edges {
                     s.hide(&d)?
                 }
+                if let Some(n) = &mut notice {
+                    n.go(now);
+                }
+            }
+            if clock.warning.is_none()
+                && notice
+                    .as_ref()
+                    .is_some_and(|n| !clock.frame.prefs.motion || n.gone(now))
+            {
+                notice = None;
+                notice_frost = None;
                 reminder_card.hide(&d)?;
+                if let Some(b) = notice_behind.as_mut() {
+                    b.stop(&d.c);
+                }
+            }
+            if let Some(n) = &mut notice {
+                if clock.warning.is_some() {
+                    n.counts(clock.remaining, clock.testing);
+                }
+                let at = ((d.w - REMINDER.0) / 2, d.h - REMINDER_LIFT);
+                if now >= notice_look {
+                    notice_look = now + REMINDER_LOOK;
+                    let mut skip = vec![pill.id, grown.id, reminder_card.id];
+                    skip.extend(edges.iter().map(|s| s.id));
+                    let area = (at.0, at.1, REMINDER.0, REMINDER.1);
+                    notice_frost = glass(&mut notice_behind, &d, &skip, area);
+                }
+                let img = paint::notice(fonts, n, notice_frost.as_ref(), now, &clock);
+                reminder_card.show(&d, at.0, at.1, img)?;
             }
             dirty = false;
             was_animating = animate;

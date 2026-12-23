@@ -264,12 +264,14 @@ fn unit_share_settings_default_and_roundtrip() {
     assert!(!def.share_hide_user);
     assert!(!def.share_auto_accept);
     assert!(!def.share_encrypt_vault);
+    assert!(def.auto_update);
 
     let cfg = Config {
         share_save_dir: Some(PathBuf::from("/goinfre/student/Share")),
         share_hide_user: true,
         share_auto_accept: true,
         share_encrypt_vault: true,
+        auto_update: false,
         ..def
     };
     let saved = cfg.serialize_ini_bytes().unwrap();
@@ -281,6 +283,7 @@ fn unit_share_settings_default_and_roundtrip() {
     assert!(loaded.share_hide_user);
     assert!(loaded.share_auto_accept);
     assert!(loaded.share_encrypt_vault);
+    assert!(!loaded.auto_update);
     assert_eq!(loaded.preset, SecurityPreset::Relaxed);
 
     // Invalid relative path is rejected in strict mode and falls back in lenient mode.

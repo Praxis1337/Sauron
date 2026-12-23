@@ -26,6 +26,14 @@ impl App {
                 return check_updates(false, self.c.update_channel);
             }
             Msg::ShowUpdates => {
+                // Installing behind a hidden card: how far it is, here.
+                if self.update_busy {
+                    if self.update_card != UpdateCard::Open {
+                        self.open(Modal::Update);
+                    }
+                    return Task::none();
+                }
+                self.update_failed = None;
                 if self.update_release.is_some() && self.update_card != UpdateCard::Failed {
                     self.update_prompt = true;
                     return Task::none();
@@ -60,12 +68,19 @@ impl App {
                 }
                 match result {
                     Ok(Some(release)) => {
+                        self.update_failed = None;
                         self.update_status = format!("Version {} is available", release.version);
                         let build = release.build;
                         let ask = !auto || self.update_skipped != Some(build);
                         self.update_banner = release.banner.as_deref().and_then(prepare_banner);
                         self.update_release = Some(release);
-                        if ask {
+                        if auto && self.updates_itself() && self.update_auto_failed != Some(build) {
+                            // Not now? The next check tries again.
+                            if self.can_restart_unnoticed() {
+                                self.update_on_its_own = true;
+                                return self.update(Msg::DownloadUpdate);
+                            }
+                        } else if ask {
                             self.update_prompt = true;
                             // The check's own popup is done: the card has it.
                             if matches!(self.modal, Some(Modal::Update))
@@ -100,6 +115,8 @@ impl App {
             Msg::UpdateCard(Heard::Later) => {
                 self.update_skipped = self.update_release.as_ref().map(|r| r.build);
             }
+            // It folds away by itself; the install goes on without it.
+            Msg::UpdateCard(Heard::Hide) => self.update_card = UpdateCard::Closing,
             Msg::UpdateCard(Heard::Closed(how)) => {
                 self.update_card = match how {
                     Ok(()) => UpdateCard::Closed,
@@ -129,6 +146,9 @@ impl App {
                     let stage = std::sync::Arc::clone(&self.update_stage);
                     let unseen = std::sync::Arc::clone(&self.update_unseen);
                     let link = self.update_link.clone();
+                    let got = std::sync::Arc::clone(&self.update_got);
+                    let got_link = link.clone();
+                    *got.lock().unwrap_or_else(|e| e.into_inner()) = (0, 0);
                     return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
@@ -138,6 +158,11 @@ impl App {
                                     |now| {
                                         stage.store(now, Relaxed);
                                         link.say(&Say::Stage(now));
+                                    },
+                                    |here, all| {
+                                        let now = (here, all.unwrap_or(0));
+                                        *got.lock().unwrap_or_else(|e| e.into_inner()) = now;
+                                        got_link.say(&Say::Got(now.0, now.1));
                                     },
                                 )
                             })
@@ -151,9 +176,18 @@ impl App {
             Msg::UpdateDownloaded(result) => {
                 self.update_busy = false;
                 self.update_anim_at = Instant::now();
+                let on_its_own = std::mem::take(&mut self.update_on_its_own);
                 if let Err(error) = &result {
                     self.update_failed = Some(error.clone());
                     self.update_link.say(&Say::Failed(error.clone()));
+                    if on_its_own {
+                        // Not downloaded again every half hour: offered.
+                        self.update_auto_failed = self.update_release.as_ref().map(|r| r.build);
+                        self.update_prompt = true;
+                    } else if self.update_card != UpdateCard::Open {
+                        // Hidden: the card is back to say so.
+                        self.update_prompt = true;
+                    }
                 }
                 self.update_status = match result {
                     Ok(()) => {
@@ -168,6 +202,28 @@ impl App {
             _ => unreachable!(),
         }
         Task::none()
+    }
+
+    /// Whether new builds install without asking: on the Dev channel only,
+    /// unless switched off in Settings.
+    fn updates_itself(&self) -> bool {
+        self.c.auto_update && self.c.update_channel == sauron::updates::Channel::Dev
+    }
+
+    /// Whether Sauron can restart now without taking anything away from the
+    /// person: its window is closed, and nothing runs, asks or counts.
+    fn can_restart_unnoticed(&self) -> bool {
+        self.hidden
+            && !self.busy
+            && !self.installing_helper
+            && !self.choosing_folder
+            && self.modal.is_none()
+            && self.welcome.is_none()
+            && self.phone.is_none()
+            && self.pending.is_empty()
+            && !self.something_urgent()
+            && !self.focus.timer.running
+            && !self.share.is_transferring()
     }
 
     /// An alert or an eye break has the middle of the screen, or is about to.
@@ -210,6 +266,10 @@ impl App {
             version: release.version.clone(),
             notes: release.notes.clone(),
             banner: release.banner.clone(),
+            failed: self
+                .update_failed
+                .clone()
+                .filter(|_| self.update_auto_failed != Some(release.build)),
         };
         match self.update_card {
             UpdateCard::Closing => return None,

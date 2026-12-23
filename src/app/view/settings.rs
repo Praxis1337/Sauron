@@ -35,6 +35,9 @@ const SECTIONS: [(Icon, &str, &str); 8] = [
     (Icon::Keyboard, "Keyboard", "Keys"),
 ];
 
+/// Where "Update channel" is in General's rows.
+const GENERAL_CHANNEL_ROW: usize = 4;
+
 /// The Settings sections with something this version added: their new rows
 /// carry a "New" mark until the section has been seen once.
 const NEW_IN: [usize; 4] = {
@@ -869,12 +872,16 @@ impl App {
             )
         } else if self.update_busy {
             (
-                match stage {
-                    sauron::updates::DOWNLOADING => "Downloading and checking the signature…",
-                    sauron::updates::INSTALLING => "Installing…",
-                    _ => "Installed. Restarting Sauron…",
-                }
-                .to_string(),
+                match (stage, self.downloaded()) {
+                    (sauron::updates::DOWNLOADING, Some(part)) => {
+                        format!("Downloading… {}%", (part * 100.) as u32)
+                    }
+                    (sauron::updates::DOWNLOADING, None) => {
+                        "Downloading and checking the signature…".into()
+                    }
+                    (sauron::updates::INSTALLING, _) => "Installing…".into(),
+                    _ => "Installed. Restarting Sauron…".into(),
+                },
                 k.secondary,
             )
         } else if self.update_checking {
@@ -1022,7 +1029,7 @@ impl App {
         .padding([8, 12])];
         if self.update_busy {
             // The install's progress, along the row's bottom edge.
-            version_col = version_col.push(container(self.working_bar(k)).padding([0, 12]));
+            version_col = version_col.push(container(self.install_bar(k)).padding([0, 12]));
         }
         let version_row: El = version_col.into();
 
@@ -1081,6 +1088,15 @@ impl App {
                     k.secondary
                 ),
                 label(
+                    if self.c.auto_update {
+                        "New ones install by themselves while Sauron's window is closed. You can turn that off."
+                    } else {
+                        "New ones are offered as they come out."
+                    },
+                    12,
+                    k.secondary
+                ),
+                label(
                     "If you switch back, Beta updates resume once Beta has a higher build number.",
                     12,
                     k.secondary
@@ -1122,7 +1138,7 @@ impl App {
         } else {
             channel_row
         };
-        let general: Vec<El> = vec![
+        let mut general: Vec<El> = vec![
                 setting_wide(k, "Appearance", None, appearance, stack_theme),
                 setting_wide(
                     k,
@@ -1215,6 +1231,20 @@ impl App {
                     btn(k, Btn::Push, Some(Icon::List), "Open…", Some(Msg::BugReport)).into(),
                 ),
             ];
+        if released && dev_channel {
+            // Right under the channel it belongs to.
+            let at = GENERAL_CHANNEL_ROW + 1;
+            general.insert(
+                at,
+                self.toggle_row(
+                    k,
+                    "Update automatically",
+                    "Installs new Dev builds while Sauron's window is closed.".into(),
+                    self.c.auto_update,
+                    Switch::AutoUpdate,
+                ),
+            );
+        }
         let detectors = vec![
             self.toggle_row(
                 k,

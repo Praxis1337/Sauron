@@ -52,6 +52,7 @@ impl Config {
         let mut parsed_focus_pomo_break_min: Option<u32> = None;
         let mut parsed_share_hide_user: Option<bool> = None;
         let mut parsed_share_auto_accept: Option<bool> = None;
+        let mut parsed_auto_update: Option<bool> = None;
         let mut parsed_share_encrypt_vault: Option<bool> = None;
         let mut clock = ClockPrefs::default();
         let mut parsed_week_start: Option<u8> = None;
@@ -303,6 +304,13 @@ impl Config {
                     None => warnings.push(format!(
                         "line {line_num}: unknown update_channel; using stable"
                     )),
+                },
+                "auto_update" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_auto_update = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default auto_update"))
+                    }
+                    Err(err) => return Err(err),
                 },
                 "share_save_dir" => {
                     let trimmed_val = trim_ascii_bytes(val_bytes);
@@ -665,6 +673,9 @@ impl Config {
             settings_version < 4 && parsed_update_channel == Some(crate::updates::Channel::Dev);
         if let Some(v) = parsed_update_channel.filter(|_| settings_version >= 4) {
             cfg.update_channel = v;
+        }
+        if let Some(v) = parsed_auto_update {
+            cfg.auto_update = v;
         }
         if let Some(v) = parsed_focus_vault {
             cfg.focus_vault = Some(v);

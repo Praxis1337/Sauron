@@ -254,3 +254,70 @@ fn a_check_by_hand_hands_its_find_to_the_card() {
     assert_eq!(app.update_card, UpdateCard::Open);
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn dev_builds_install_on_their_own_while_unnoticed_unless_switched_off() {
+    use sauron::updates::Channel;
+    let (mut app, home) = calm_app("update-auto");
+    // Never on Beta.
+    assert!(app.c.auto_update);
+    app.hidden = true;
+    told(&mut app, 70);
+    assert!(!app.update_busy);
+    assert_eq!(app.update_card, UpdateCard::Open);
+    let _ = app.update(Msg::UpdateCard(crate::update_card::link::Heard::Closed(
+        Ok(()),
+    )));
+
+    // On Dev it waits, without asking, while the window is open.
+    app.c.update_channel = Channel::Dev;
+    app.hidden = false;
+    told(&mut app, 71);
+    assert!(!app.update_busy && app.update_card == UpdateCard::Closed);
+    // Or while a focus session counts.
+    app.hidden = true;
+    app.focus.timer.running = true;
+    told(&mut app, 71);
+    assert!(!app.update_busy);
+    app.focus.timer.running = false;
+    told(&mut app, 71);
+    assert!(app.update_busy && app.update_card == UpdateCard::Closed);
+
+    // It failed: this build is offered, not downloaded over and over.
+    let _ = app.update(Msg::UpdateDownloaded(Err("No network.".into())));
+    assert_eq!(app.update_card, UpdateCard::Open);
+    told(&mut app, 71);
+    assert!(!app.update_busy);
+    let _ = app.update(Msg::UpdateCard(crate::update_card::link::Heard::Closed(
+        Ok(()),
+    )));
+
+    // Switched off: a new build is offered as on Beta.
+    app.c.auto_update = false;
+    told(&mut app, 72);
+    assert!(!app.update_busy);
+    assert_eq!(app.update_card, UpdateCard::Open);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn hiding_the_card_keeps_the_install_going_and_a_failure_brings_it_back() {
+    use crate::update_card::link::Heard;
+    let (mut app, home) = calm_app("update-hidden");
+    told(&mut app, 80);
+    let _ = app.update(Msg::UpdateCard(Heard::Update));
+    let _ = app.update(Msg::UpdateCard(Heard::Hide));
+    let _ = app.update(Msg::UpdateCard(Heard::Closed(Ok(()))));
+    assert!(app.update_busy && app.update_card == UpdateCard::Closed);
+    // Asked for, how far it is shows in Sauron's window.
+    let _ = app.update(Msg::ShowUpdates);
+    assert!(matches!(app.modal, Some(Modal::Update)) && !app.update_prompt);
+    *app.update_got.lock().unwrap() = (4, 16);
+    assert_eq!(app.downloaded(), Some(0.25));
+    app.modal = None;
+    let _ = app.update(Msg::UpdateDownloaded(Err("No network.".into())));
+    assert!(!app.update_busy);
+    assert_eq!(app.update_card, UpdateCard::Open);
+    assert_eq!(app.update_failed.as_deref(), Some("No network."));
+    std::fs::remove_dir_all(home).unwrap();
+}

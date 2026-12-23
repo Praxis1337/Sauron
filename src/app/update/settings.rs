@@ -154,6 +154,11 @@ impl App {
                         }
                         return Task::none();
                     }
+                    Switch::AutoUpdate => {
+                        self.c.auto_update = v;
+                        self.save();
+                        return Task::none();
+                    }
                     Switch::ReduceMotion => {
                         // Once flipped, it's the person's choice: GNOME's no
                         // longer decides. The island follows in sync_clock.

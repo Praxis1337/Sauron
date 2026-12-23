@@ -8,52 +8,38 @@
 //! Sauron, and says when the new version runs. It never takes the keyboard
 //! (override-redirect, like the note before an eye break), and waits for a
 //! fullscreen window to be left before it shows.
-mod glass;
 pub mod link;
-mod motion;
 
 use crate::{
-    icons::{icon, Icon},
-    popup::wrap,
-    theme::{alpha, fill, mix, pad, rail, serif_font, ui_font, Colors},
-};
-use glass::{window_size, Baked, Band, Glass, Layer, Look};
-use iced::{
-    advanced::{
-        layout::{Limits, Node},
-        renderer,
-        widget::{tree, Operation, Tree, Widget},
-        Clipboard, Layout, Shell,
+    glass_card::{
+        self, glass::wait_for_fullscreen, line, pill, soft, At, Band, Card as _, Event, Room,
+        Stage, BAR_H, BUTTON_H,
     },
+    icons::{icon, Icon},
+    popup::{at_most, wrap},
+    theme::{fill, pad, rail, serif_font, ui_font, Colors},
+};
+use iced::{
     alignment,
     font::Weight,
-    futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender},
-    mouse,
-    widget::{
-        button, column, container, image, operation::AbsoluteOffset, row, scrollable, text, Column,
-        Space, Stack,
-    },
-    window, Alignment, Color, Element, Length, Rectangle, Size, Subscription, Task, Theme,
+    futures::channel::mpsc::{unbounded, UnboundedSender},
+    widget::{column, container, image, row, scrollable, text, Column, Space},
+    Alignment, Color, Element, Length, Subscription, Task,
 };
 use link::{Offer, Say};
-use sauron::{
-    config::ThemeMode,
-    updates::{DOWNLOADING, INSTALLING, RESTARTING},
-};
+use sauron::updates::{DOWNLOADING, INSTALLING, RESTARTING};
 use std::{
-    cell::RefCell,
     io::Write,
     process::ExitCode,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::{Duration, Instant},
 };
 
-/// The card, the room around it for its shadow, and its corners, in points.
+/// The card and its corners, in points.
 const CARD_W: f32 = 460.;
-const MARGIN: f32 = 28.;
 const RADIUS: f32 = 24.;
 /// The banner across its top.
 const BANNER_H: f32 = 132.;
@@ -63,9 +49,7 @@ const TOP: f32 = 16.;
 const BOTTOM: f32 = 20.;
 const TITLE_H: f32 = 34.;
 const LINE_H: f32 = 18.;
-const BUTTON_H: f32 = 36.;
 const GAP: f32 = 16.;
-const BAR_H: f32 = 5.;
 const NOTE_GAP: f32 = 9.;
 /// How many characters fit on a line of notes, and of an error.
 const NOTE_CHARS: usize = 56;
@@ -84,81 +68,32 @@ const DONE_FOR: Duration = Duration::from_secs(5);
 /// How long the new copy gets to start once the old one is gone: it may
 /// wait `RESTART_WAIT` for the old one's last exit steps.
 const BACK_WITHIN: Duration = Duration::from_secs(sauron::shutdown::RESTART_WAIT.as_secs() + 15);
-const TEXT: f32 = 13.;
 const BAR_FRAME: Duration = Duration::from_millis(33);
+/// How long the light takes to pass along the line.
+const SHINE: f32 = 1.8;
 
-/// Where a card this tall starts, in the room for the tallest: in the
-/// middle, on a whole point.
-fn top_of(height: f32) -> f32 {
-    ((TALLEST - height) / 2.).floor()
-}
-
-/// The light on the bar now: how much of it is before the light, how long
-/// the light is, and the whole bar. It stands still with Reduce motion.
-fn light(started: Instant, calm: bool) -> (u16, u16, u16) {
-    let t = if calm {
-        0.5
-    } else {
-        let p = (started.elapsed().as_secs_f32() / 1.3).fract();
-        1. - (1. - p).powi(3)
-    };
-    ((t * 66.) as u16 + 1, 33, 101)
-}
-
-/// Whether the glass is read now: at once when something changed, but never
-/// more often than `follow`, and every `look` anyway.
-struct Pace {
-    follow: Duration,
-    look: Duration,
-    changed: bool,
-    read_at: Option<Instant>,
-}
-
-impl Pace {
-    fn new(follow: Duration, look: Duration) -> Self {
-        Self {
-            follow,
-            look,
-            changed: false,
-            read_at: None,
-        }
-    }
-
-    fn changed(&mut self) {
-        self.changed = true;
-    }
-
-    fn next(&self) -> Instant {
-        let wait = if self.changed { self.follow } else { self.look };
-        self.read_at.map_or_else(Instant::now, |at| at + wait)
-    }
-
-    fn due(&self, now: Instant) -> bool {
-        self.read_at.is_none() || now >= self.next()
-    }
-
-    fn read(&mut self, now: Instant) {
-        self.changed = false;
-        self.read_at = Some(now);
-    }
-}
+const ROOM: Room = Room {
+    width: CARD_W,
+    tallest: TALLEST,
+    radius: RADIUS,
+    side: SIDE,
+    at: At::Middle,
+    tint: (184, 204),
+};
 
 #[derive(Clone, Debug)]
 enum Msg {
-    Opened(window::Id),
-    /// The window's X11 id, and how many pixels a point is.
-    Raw(u64, f32),
+    Window(Event),
     From(Say),
     /// Sauron is gone.
     Alone,
     /// The new copy runs (or never came).
     Back(bool),
-    Glass(Baked),
-    /// Faded out.
-    Gone,
     Leave,
     Update,
     Later,
+    /// Hide the card; the install goes on.
+    Hide,
     More,
     /// The notes were scrolled this far.
     Scrolled(f32),
@@ -177,29 +112,70 @@ enum Now {
     Lost,
 }
 
+impl From<Event> for Msg {
+    fn from(event: Event) -> Self {
+        Msg::Window(event)
+    }
+}
+
+/// How far the download is.
+#[derive(Default)]
+struct Loaded {
+    here: u64,
+    /// 0 while it isn't known.
+    all: u64,
+    /// When the first bytes were heard of, and how many.
+    since: Option<(Instant, u64)>,
+    /// How much of the line is filled: it follows, without jumps.
+    filled: f32,
+    /// When the line's light began, once the card stood still.
+    lit: Option<Instant>,
+}
+
+impl Loaded {
+    fn part(&self) -> f32 {
+        if self.all == 0 {
+            return 0.;
+        }
+        (self.here as f64 / self.all as f64).min(1.) as f32
+    }
+
+    /// The line under the title.
+    fn said(&self, now: Instant) -> String {
+        let mb = |bytes: u64| bytes as f64 / 1e6;
+        if self.here == 0 {
+            return "Starting…".into();
+        }
+        if self.all == 0 {
+            return format!("{:.1} MB so far", mb(self.here));
+        }
+        let done = format!("{:.1} of {:.1} MB", mb(self.here), mb(self.all));
+        // How long is left, once its speed is known.
+        let left = self.since.and_then(|(at, first)| {
+            let passed = now.saturating_duration_since(at).as_secs_f64();
+            let speed = self.here.saturating_sub(first) as f64 / passed;
+            (passed >= 1. && speed > 0.).then(|| (self.all - self.here) as f64 / speed)
+        });
+        match left.map(|s| s.ceil() as u64) {
+            None => done,
+            Some(..=1) => format!("{done} · almost there"),
+            Some(s @ ..=59) => format!("{done} · about {s} s left"),
+            Some(s) => format!("{done} · about {} min left", s.div_ceil(60)),
+        }
+    }
+}
+
 struct Card {
-    dark: bool,
-    calm: bool,
+    stage: Stage<Msg>,
     offer: Offer,
     banner: Option<image::Handle>,
     now: Now,
+    loaded: Loaded,
     /// "What's new" was pressed: every note.
     more: bool,
-    glass: Option<Glass>,
-    baked: Option<Baked>,
-    /// Counts what it has shown: a picture of an older turn isn't of this.
-    turn: u32,
-    /// What it showed before, until the first picture of the change is there.
-    held: Option<image::Handle>,
     scrolled: f32,
-    scale: f32,
-    /// Draws the card's words into pictures, to move them.
-    pen: RefCell<Option<iced::Renderer>>,
-    out: UnboundedSender<Msg>,
-    started: Instant,
     /// The process holding Sauron's one-copy lock when the card opened.
     old: Option<i32>,
-    leaving: bool,
 }
 
 /// Print one line for the main app; it may be gone.
@@ -211,13 +187,7 @@ fn tell(word: &str) {
 /// Entry point for `sauron --update-card dark|light`.
 pub fn run(mode: &str) -> ExitCode {
     let dark = mode != "light";
-    if let Some(accent) = std::env::var("SAURON_ACCENT")
-        .ok()
-        .and_then(|v| sauron::config::Accent::from_name(&v))
-    {
-        crate::theme::set_accent(accent);
-    }
-    let calm = std::env::var_os("SAURON_REDUCE_MOTION").is_some_and(|v| v == "1");
+    let calm = glass_card::from_app();
     let mut input = std::io::BufReader::new(std::io::stdin());
     let Some(Say::Offer(offer)) = link::read_say(&mut input) else {
         return ExitCode::FAILURE;
@@ -243,58 +213,10 @@ pub fn run(mode: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    if !glass::wait_for_fullscreen(|| gone.load(Ordering::Relaxed)) {
+    if !wait_for_fullscreen(|| gone.load(Ordering::Relaxed)) {
         return ExitCode::SUCCESS;
     }
-    let card = Card::new(offer, dark, calm, out);
-    let win = window::Settings {
-        size: window_size(),
-        resizable: false,
-        decorations: false,
-        transparent: true,
-        level: window::Level::AlwaysOnTop,
-        position: window::Position::SpecificWith(|window, screen| {
-            iced::Point::new(
-                (screen.width - window.width) / 2.,
-                (screen.height - window.height) / 2.,
-            )
-        }),
-        platform_specific: window::settings::PlatformSpecific {
-            application_id: "sauron-update".into(),
-            override_redirect: true,
-        },
-        ..Default::default()
-    };
-    let settings = iced::Settings {
-        fonts: vec![std::borrow::Cow::Borrowed(crate::icons::FONT_BYTES)],
-        default_font: card_font(),
-        default_text_size: iced::Pixels(TEXT),
-        ..Default::default()
-    };
-    let start: Mutex<Option<(Card, UnboundedReceiver<Msg>)>> = Mutex::new(Some((card, heard)));
-    let run = iced::application(
-        move || {
-            let (card, heard) = start
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-                .expect("the card starts once");
-            (card, Task::run(heard, |m| m))
-        },
-        Card::update,
-        Card::view,
-    )
-    .title(|_: &Card| "Sauron · Update".into())
-    .theme(Card::theme)
-    .style(|_, theme: &Theme| iced::theme::Style {
-        background_color: Color::TRANSPARENT,
-        text_color: theme.palette().text,
-    })
-    .subscription(Card::subscription)
-    .settings(settings)
-    .window(win)
-    .run();
-    match run {
+    match glass_card::run(Card::new(offer, dark, calm, out), heard) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
@@ -303,8 +225,9 @@ pub fn run(mode: &str) -> ExitCode {
     }
 }
 
-fn card_font() -> iced::Font {
-    iced::Font::with_name(crate::theme::choose_fonts())
+/// What a card opens with: the offer, or why it didn't install.
+fn first(offer: &Offer) -> Now {
+    offer.failed.clone().map_or(Now::Offer, Now::Failed)
 }
 
 /// The notes' scroller, to find it again.
@@ -354,62 +277,18 @@ impl Note {
     }
 }
 
-/// The first `most` lines, the last one ending in "…" when more follow.
-fn at_most(mut lines: Vec<String>, most: Option<usize>) -> Vec<String> {
-    if let Some(most) = most.filter(|&m| m > 0 && lines.len() > m) {
-        lines.truncate(most);
-        let last = &mut lines[most - 1];
-        let kept = last.trim_end_matches([' ', ',', '.', ';', '(', '·']).len();
-        last.truncate(kept);
-        last.push('…');
-    }
-    lines
-}
-
 impl Card {
     fn new(offer: Offer, dark: bool, calm: bool, out: UnboundedSender<Msg>) -> Self {
         Self {
-            dark,
-            calm,
+            stage: Stage::new(ROOM, dark, calm, out),
             banner: banner(&offer),
+            now: first(&offer),
             offer,
-            now: Now::Offer,
+            loaded: Loaded::default(),
             more: false,
-            glass: None,
-            baked: None,
-            turn: 0,
-            held: None,
             scrolled: 0.,
-            scale: 1.,
-            pen: RefCell::new(None),
-            out,
-            started: Instant::now(),
             old: sauron::instance::holder(),
-            leaving: false,
         }
-    }
-
-    fn colors(&self) -> Colors {
-        Colors::new(if self.dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        })
-    }
-
-    fn theme(&self) -> Theme {
-        let k = self.colors();
-        Theme::custom(
-            "Sauron update",
-            iced::theme::Palette {
-                background: k.group,
-                text: k.text,
-                primary: k.accent,
-                success: k.success,
-                warning: k.warning,
-                danger: k.danger,
-            },
-        )
     }
 
     fn notes(&self) -> Vec<Note> {
@@ -446,314 +325,24 @@ impl Card {
         }
     }
 
-    /// The card's height for what it shows. Every part has a set height, so
-    /// the window can be made to fit before it's drawn.
-    fn height(&self) -> f32 {
-        let top = if self.banner.is_some() { BANNER_H } else { 0. } + TOP;
-        let rest = match &self.now {
-            Now::Offer => {
-                let notes = self.notes_height().1;
-                let notes = if notes > 0. { GAP + notes } else { 0. };
-                LINE_H + notes + GAP + BUTTON_H
-            }
-            Now::Working(_) => LINE_H + GAP + BAR_H,
-            Now::Done => LINE_H,
-            Now::Lost => LINE_H + GAP + BUTTON_H,
-            Now::Failed(_) => (self.error_lines().len() + 1) as f32 * LINE_H + GAP + BUTTON_H,
-        };
-        top + TITLE_H + rest + BOTTOM
-    }
-
-    /// The parts of what it shows, as they come in one after another.
-    fn bands(&self) -> Vec<Band> {
-        let band = |y, h, bar| Band { y, h, bar };
-        let mut all = Vec::new();
-        let mut top = TOP;
-        if self.banner.is_some() {
-            all.push(band(0., BANNER_H, false));
-            top += BANNER_H;
-        }
-        let end = self.height() - BOTTOM;
-        // What's last on the card, and what's between it and the words.
-        let last = match &self.now {
-            Now::Offer | Now::Failed(_) | Now::Lost => Some((BUTTON_H, false)),
-            Now::Working(_) => Some((BAR_H, true)),
-            Now::Done => None,
-        };
-        let rest = last.map_or(end, |(h, _)| end - h - GAP);
-        let words = match &self.now {
-            Now::Offer => TITLE_H + LINE_H,
-            _ => rest - top,
-        };
-        all.push(band(top, words, false));
-        let notes = top + words + GAP;
-        if rest > notes {
-            all.push(band(notes, rest - notes, false));
-        }
-        all.extend(last.map(|(h, bar)| band(end - h, h, bar)));
-        all
-    }
-
-    /// What it shows as a picture, with its light on the bar or without.
-    fn layer(&self, bar: bool) -> Layer {
-        Layer {
-            height: self.height(),
-            bands: self.bands(),
-            img: self.drawn(bar),
-        }
-    }
-
-    fn drawn(&self, bar: bool) -> Option<tiny_skia::Pixmap> {
-        use iced::advanced::{
-            renderer::Headless, widget::operation::scrollable::scroll_to, Renderer as _,
-        };
-        let mut pen = self.pen.borrow_mut();
-        if pen.is_none() {
-            // Ready at once: it only waits for a graphics card.
-            let new = std::pin::pin!(<iced::Renderer as Headless>::new(
-                card_font(),
-                iced::Pixels(TEXT),
-                Some("tiny-skia"),
-            ));
-            let mut now = std::task::Context::from_waker(std::task::Waker::noop());
-            if let std::task::Poll::Ready(made) = std::future::Future::poll(new, &mut now) {
-                *pen = made;
-            }
-        }
-        let pen = pen.as_mut()?;
-        let size = window_size();
-        let all = Rectangle::with_size(size);
-        let mut words = self.words(bar);
-        let mut tree = Tree::new(&words);
-        let limits = Limits::new(Size::ZERO, size);
-        let node = words.as_widget_mut().layout(&mut tree, pen, &limits);
-        let mut scroll = scroll_to::<()>(
-            notes_id(),
-            AbsoluteOffset {
-                x: None,
-                y: Some(self.scrolled),
-            },
-        );
-        words
-            .as_widget_mut()
-            .operate(&mut tree, Layout::new(&node), pen, &mut scroll);
-        pen.reset(all);
-        let style = renderer::Style {
-            text_color: self.colors().text,
-        };
-        words.as_widget().draw(
-            &tree,
-            pen,
-            &self.theme(),
-            &style,
-            Layout::new(&node),
-            mouse::Cursor::Unavailable,
-            &all,
-        );
-        let px = |v: f32| (v * self.scale).round() as u32;
-        let (w, h) = (px(size.width), px(size.height));
-        let pixels = pen.screenshot(Size::new(w, h), self.scale, Color::TRANSPARENT);
-        tiny_skia::Pixmap::from_vec(pixels, tiny_skia::IntSize::from_wh(w, h)?)
-    }
-
     /// Show something else, moving there as the island does.
     fn show(&mut self, now: Now) {
-        self.go(|card| card.now = now);
+        self.loaded.lit = None;
+        self.shift(|card| card.now = now);
     }
 
-    fn go(&mut self, change: impl FnOnce(&mut Self)) {
-        if self.glass.is_none() {
-            return change(self);
-        }
-        let from = self.moves(true);
-        self.held = from.picture();
-        change(self);
-        self.scrolled = 0.;
-        self.turn += 1;
-        let to = self.moves(false);
-        if let Some(glass) = &self.glass {
-            glass.go(self.turn, from, Some(to));
-        }
-    }
-
-    /// The layer to move; with Reduce motion only its size matters.
-    fn moves(&self, bar: bool) -> Layer {
-        if self.calm {
-            return Layer {
-                height: self.height(),
-                bands: Vec::new(),
-                img: None,
-            };
-        }
-        self.layer(bar)
-    }
-
-    fn leave(&mut self) -> Task<Msg> {
-        if std::mem::replace(&mut self.leaving, true) {
-            return Task::none();
-        }
-        let from = self.moves(true);
-        self.held = from.picture();
-        self.turn += 1;
-        match &self.glass {
-            Some(glass) => {
-                glass.go(self.turn, from, None);
-                Task::none()
-            }
-            None => iced::exit(),
-        }
-    }
-
-    /// Whether the card is still: its own words are on the glass, not a
-    /// picture of them.
-    fn still(&self) -> bool {
-        let baked = self.baked.as_ref();
-        baked.is_some_and(|b| b.turn == self.turn && !b.whole)
-    }
-
-    fn update(&mut self, msg: Msg) -> Task<Msg> {
-        // On its way out, only its pictures and its end matter.
-        if self.leaving && !matches!(msg, Msg::Glass(_) | Msg::Gone) {
-            return Task::none();
-        }
-        match msg {
-            Msg::Opened(id) => {
-                return window::raw_id::<Msg>(id).then(move |raw| {
-                    window::scale_factor(id).map(move |scale| Msg::Raw(raw, scale))
-                });
-            }
-            Msg::Raw(id, scale) => {
-                if self.glass.is_none() {
-                    self.scale = scale;
-                    let k = self.colors();
-                    let look = Look {
-                        dark: self.dark,
-                        calm: self.calm,
-                        scale,
-                        light: k.accent,
-                        track: track(k),
-                        started: self.started,
-                    };
-                    self.glass = Glass::start(id as u32, self.moves(false), look, self.out.clone());
-                    if self.glass.is_none() {
-                        // Nothing to draw it on: Sauron hears the card
-                        // failed, and offers the update in its own window.
-                        std::process::exit(1);
-                    }
-                }
-            }
-            Msg::From(Say::Offer(offer)) => {
-                // A newer release, but never under an install.
-                if !matches!(self.now, Now::Working(_)) {
-                    self.go(|card| {
-                        card.banner = banner(&offer);
-                        card.offer = offer;
-                        card.now = Now::Offer;
-                    });
-                }
-            }
-            Msg::From(Say::Stage(stage)) => self.show(Now::Working(stage)),
-            Msg::From(Say::Failed(why)) => self.show(Now::Failed(why)),
-            Msg::From(Say::Close) => return self.leave(),
-            Msg::Alone => {
-                if self.now != Now::Working(RESTARTING) {
-                    return self.leave();
-                }
-                let (old, out) = (self.old, self.out.clone());
-                let waiting =
-                    std::thread::Builder::new()
-                        .name("card wait".into())
-                        .spawn(move || {
-                            let _ = out.unbounded_send(Msg::Back(back(old, BACK_WITHIN)));
-                        });
-                if waiting.is_err() {
-                    return self.leave();
-                }
-            }
-            Msg::Back(true) => {
-                self.show(Now::Done);
-                return Task::perform(async { tokio::time::sleep(DONE_FOR).await }, |()| {
-                    Msg::Leave
-                });
-            }
-            Msg::Back(false) => self.show(Now::Lost),
-            Msg::Glass(baked) => {
-                self.baked = Some(baked);
-                if let Some(glass) = &self.glass {
-                    glass.taken();
-                }
-            }
-            Msg::Leave => return self.leave(),
-            Msg::Gone => return iced::exit(),
-            Msg::Update => {
-                self.show(Now::Working(DOWNLOADING));
-                tell("update");
-            }
-            Msg::Later => {
-                tell("later");
-                return self.leave();
-            }
-            Msg::More => {
-                self.go(|card| card.more = !card.more);
-            }
-            Msg::Scrolled(y) => self.scrolled = y,
-            Msg::Frame => {}
-        }
-        Task::none()
-    }
-
-    fn subscription(&self) -> Subscription<Msg> {
-        let opened = window::open_events().map(Msg::Opened);
-        if self.calm || !self.still() || !matches!(self.now, Now::Working(_)) {
-            return opened;
-        }
-        Subscription::batch([opened, iced::time::every(BAR_FRAME).map(|_| Msg::Frame)])
-    }
-
-    fn view(&self) -> Element<'_, Msg> {
-        // Nothing until its glass is there: it never shows half made.
-        let Some(baked) = &self.baked else {
-            return Space::new().into();
-        };
-        let whole = |picture: &image::Handle| {
-            image(picture.clone())
-                .width(window_size().width)
-                .height(window_size().height)
-                .content_fit(iced::ContentFit::Fill)
-        };
-        let mut all = Stack::new().push(whole(&baked.handle)).push(Veil {
-            words: self.words(true),
-            hidden: !self.still(),
+    fn shift(&mut self, change: impl FnOnce(&mut Self)) {
+        self.go(|card| {
+            change(card);
+            card.scrolled = 0.;
         });
-        // Last, so the words under it keep their place in the stack.
-        if let Some(held) = self.held.as_ref().filter(|_| !self.still() && !baked.whole) {
-            all = all.push(whole(held));
-        }
-        all.into()
     }
 
-    /// Everything on the glass, where it is in the window.
-    fn words(&self, bar: bool) -> Element<'_, Msg> {
-        let mut card = Column::new().width(CARD_W);
-        if let Some(banner) = &self.banner {
-            card = card.push(
-                image(banner.clone())
-                    .width(CARD_W)
-                    .height(BANNER_H)
-                    .content_fit(iced::ContentFit::Fill),
-            );
-        }
-        card = card.push(container(self.body(bar)).padding(pad(TOP, SIDE, BOTTOM, SIDE)));
-        let top = MARGIN + top_of(self.height());
-        container(card).padding(pad(top, MARGIN, 0., MARGIN)).into()
-    }
-
-    /// Everything under the banner; without `bar`, room for the bar only.
-    fn body(&self, bar: bool) -> Element<'_, Msg> {
-        let k = self.colors();
-        // Stronger than the app's grey: the glass may be over anything.
-        let soft = mix(k.secondary, k.text, 0.35);
-        let line = |s: String, color: Color| -> Element<'_, Msg> {
+    /// Everything under the banner.
+    fn body(&self) -> Element<'_, Msg> {
+        let k = self.stage.colors();
+        let soft = soft(k);
+        let words = |s: String, color: Color| -> Element<'_, Msg> {
             container(text(s).size(13).color(color).wrapping(text::Wrapping::None))
                 .height(LINE_H)
                 .into()
@@ -788,13 +377,24 @@ impl Card {
                 .color(k.text)
                 .wrapping(text::Wrapping::None),
         );
+        let mut head = head.width(Length::Fill);
+        if self.now == Now::Working(DOWNLOADING) && self.loaded.all > 0 {
+            let part = format!("{}%", (self.loaded.part() * 100.) as u32);
+            head = head.push(Space::new().width(Length::Fill)).push(
+                text(part)
+                    .size(26)
+                    .font(serif_font())
+                    .color(k.text)
+                    .wrapping(text::Wrapping::None),
+            );
+        }
         let mut body = column![container(head)
             .height(TITLE_H)
             .align_y(alignment::Vertical::Top)];
         let gap = || Space::new().height(GAP);
         match &self.now {
             Now::Offer => {
-                body = body.push(line(
+                body = body.push(words(
                     "Takes a moment. Your files stay as they are.".into(),
                     soft,
                 ));
@@ -805,8 +405,8 @@ impl Card {
                         .push(self.notes_list(k, soft, all > room, room));
                 }
                 let mut buttons = row![
-                    pill(k, "Update", Msg::Update, true),
-                    pill(k, "Later", Msg::Later, false),
+                    pill(k, "Update", Msg::Update, true, 18.),
+                    pill(k, "Later", Msg::Later, false, 18.),
                 ]
                 .spacing(8);
                 if self.has_more() {
@@ -816,46 +416,53 @@ impl Card {
                         word,
                         Msg::More,
                         false,
+                        18.,
                     ));
                 }
                 body = body.push(gap()).push(buttons);
             }
-            Now::Working(_) => {
+            Now::Working(stage) => {
+                let (said, filled) = match *stage {
+                    DOWNLOADING => (self.loaded.said(Instant::now()), self.loaded.filled),
+                    _ => ("You can keep working.".into(), 1.),
+                };
+                let shine = self
+                    .loaded
+                    .lit
+                    .map(|at| (at.elapsed().as_secs_f32() / SHINE).fract());
                 body = body
-                    .push(line("You can keep working.".into(), soft))
+                    .push(words(said, soft))
                     .push(gap())
-                    .push(if bar {
-                        self.bar(k)
-                    } else {
-                        Space::new().height(BAR_H).into()
-                    });
+                    .push(line(k, CARD_W - 2. * SIDE, filled, shine))
+                    .push(gap())
+                    .push(pill(k, "Hide", Msg::Hide, false, 18.));
             }
             Now::Done => {
-                body = body.push(line("Sauron restarted and is running.".into(), soft));
+                body = body.push(words("Sauron restarted and is running.".into(), soft));
             }
             Now::Failed(_) => {
                 for l in self.error_lines() {
-                    body = body.push(line(l, k.text));
+                    body = body.push(words(l, k.text));
                 }
                 body = body
-                    .push(line("You still have your current version.".into(), soft))
+                    .push(words("You still have your current version.".into(), soft))
                     .push(gap())
                     .push(
                         row![
-                            pill(k, "Try again", Msg::Update, true),
-                            pill(k, "Later", Msg::Later, false),
+                            pill(k, "Try again", Msg::Update, true, 18.),
+                            pill(k, "Later", Msg::Later, false, 18.),
                         ]
                         .spacing(8),
                     );
             }
             Now::Lost => {
                 body = body
-                    .push(line(
+                    .push(words(
                         "The update is installed. Open Sauron from your apps.".into(),
                         soft,
                     ))
                     .push(gap())
-                    .push(pill(k, "Close", Msg::Leave, true));
+                    .push(pill(k, "Close", Msg::Leave, true, 18.));
             }
         }
         body.into()
@@ -900,164 +507,173 @@ impl Card {
             list.into()
         }
     }
-
-    /// Going on: a light running along a bar, still with Reduce motion.
-    fn bar(&self, k: Colors) -> Element<'_, Msg> {
-        let (lead, light, all) = light(self.started, self.calm);
-        container(row![
-            Space::new().width(Length::FillPortion(lead)),
-            container(Space::new().width(Length::Fill).height(BAR_H))
-                .width(Length::FillPortion(light))
-                .style(fill(k.accent, BAR_H / 2.)),
-            Space::new().width(Length::FillPortion(all - light - lead)),
-        ])
-        .width(Length::Fill)
-        .height(BAR_H)
-        .style(fill(track(k), BAR_H / 2.))
-        .into()
-    }
 }
 
-/// What the bar's light runs along.
-fn track(k: Colors) -> Color {
-    alpha(k.text, 0.14)
-}
+impl glass_card::Card for Card {
+    type Msg = Msg;
+    const TITLE: &'static str = "Sauron · Update";
+    const ID: &'static str = "sauron-update";
 
-/// The card's words, not drawn while a picture of them moves in their
-/// place. They're there all the same: a click already counts, and what was
-/// scrolled stays so.
-struct Veil<'a> {
-    words: Element<'a, Msg>,
-    hidden: bool,
-}
-
-impl Widget<Msg, Theme, iced::Renderer> for Veil<'_> {
-    fn size(&self) -> Size<Length> {
-        self.words.as_widget().size()
+    fn stage(&self) -> &Stage<Msg> {
+        &self.stage
     }
 
-    fn layout(&mut self, tree: &mut Tree, pen: &iced::Renderer, limits: &Limits) -> Node {
-        self.words.as_widget_mut().layout(tree, pen, limits)
+    fn stage_mut(&mut self) -> &mut Stage<Msg> {
+        &mut self.stage
     }
 
-    fn draw(
-        &self,
-        tree: &Tree,
-        pen: &mut iced::Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        if !self.hidden {
-            let words = self.words.as_widget();
-            words.draw(tree, pen, theme, style, layout, cursor, viewport);
-        }
-    }
-
-    fn tag(&self) -> tree::Tag {
-        self.words.as_widget().tag()
-    }
-
-    fn state(&self) -> tree::State {
-        self.words.as_widget().state()
-    }
-
-    fn children(&self) -> Vec<Tree> {
-        self.words.as_widget().children()
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        self.words.as_widget().diff(tree);
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        pen: &iced::Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        let words = self.words.as_widget_mut();
-        words.operate(tree, layout, pen, operation);
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut Tree,
-        event: &iced::Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        pen: &iced::Renderer,
-        clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Msg>,
-        viewport: &Rectangle,
-    ) {
-        let words = self.words.as_widget_mut();
-        words.update(tree, event, layout, cursor, pen, clipboard, shell, viewport);
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        pen: &iced::Renderer,
-    ) -> mouse::Interaction {
-        let words = self.words.as_widget();
-        words.mouse_interaction(tree, layout, cursor, viewport, pen)
-    }
-}
-
-impl<'a> From<Veil<'a>> for Element<'a, Msg> {
-    fn from(veil: Veil<'a>) -> Self {
-        Element::new(veil)
-    }
-}
-
-/// A round button on the glass: the accent for the one to press, else a
-/// veil that lets the glass through.
-fn pill(k: Colors, word: &str, msg: Msg, main: bool) -> Element<'_, Msg> {
-    let color = if main { Color::WHITE } else { k.text };
-    let weight = if main {
-        Weight::Semibold
-    } else {
-        Weight::Medium
-    };
-    button(
-        container(text(word).size(13).font(ui_font(weight)).color(color))
-            .height(Length::Fill)
-            .align_y(alignment::Vertical::Center),
-    )
-    .height(BUTTON_H)
-    .padding([0, 18])
-    .on_press(msg)
-    .style(move |_: &Theme, status| {
-        let (hover, down) = (
-            status == button::Status::Hovered,
-            status == button::Status::Pressed,
-        );
-        let back = match (main, hover, down) {
-            (true, _, true) => mix(k.accent, Color::BLACK, 0.12),
-            (true, true, _) => mix(k.accent, Color::WHITE, 0.1),
-            (true, ..) => k.accent,
-            (false, _, true) => alpha(k.text, 0.24),
-            (false, true, _) => alpha(k.text, 0.18),
-            (false, ..) => alpha(k.text, 0.1),
+    fn height(&self) -> f32 {
+        let top = if self.banner.is_some() { BANNER_H } else { 0. } + TOP;
+        let rest = match &self.now {
+            Now::Offer => {
+                let notes = self.notes_height().1;
+                let notes = if notes > 0. { GAP + notes } else { 0. };
+                LINE_H + notes + GAP + BUTTON_H
+            }
+            Now::Working(_) => LINE_H + GAP + BAR_H + GAP + BUTTON_H,
+            Now::Done => LINE_H,
+            Now::Lost => LINE_H + GAP + BUTTON_H,
+            Now::Failed(_) => (self.error_lines().len() + 1) as f32 * LINE_H + GAP + BUTTON_H,
         };
-        button::Style {
-            background: Some(back.into()),
-            text_color: color,
-            border: iced::Border {
-                radius: (BUTTON_H / 2.).into(),
-                ..Default::default()
-            },
-            ..Default::default()
+        top + TITLE_H + rest + BOTTOM
+    }
+
+    fn bands(&self) -> Vec<Band> {
+        let band = |y, h| Band { y, h };
+        let mut all = Vec::new();
+        let mut top = TOP;
+        if self.banner.is_some() {
+            all.push(band(0., BANNER_H));
+            top += BANNER_H;
         }
-    })
-    .into()
+        let end = self.height() - BOTTOM;
+        // What's last on the card, and what's between it and the words.
+        let last = match &self.now {
+            Now::Done => None,
+            _ => Some(BUTTON_H),
+        };
+        let rest = last.map_or(end, |h| end - h - GAP);
+        let words = match &self.now {
+            Now::Offer | Now::Working(_) => TITLE_H + LINE_H,
+            _ => rest - top,
+        };
+        all.push(band(top, words));
+        // The notes, or the line.
+        let between = top + words + GAP;
+        if rest > between {
+            all.push(band(between, rest - between));
+        }
+        all.extend(last.map(|h| band(end - h, h)));
+        all
+    }
+
+    fn scrolled(&self) -> Option<(iced::widget::Id, f32)> {
+        Some((notes_id(), self.scrolled))
+    }
+
+    fn update(&mut self, msg: Msg) -> Task<Msg> {
+        // On its way out, only its pictures and its end matter.
+        if self.stage.leaving() && !matches!(msg, Msg::Window(_)) {
+            return Task::none();
+        }
+        match msg {
+            Msg::Window(event) => return self.heard(event),
+            Msg::From(Say::Offer(offer)) => {
+                // A newer release, but never under an install.
+                if !matches!(self.now, Now::Working(_)) {
+                    self.shift(|card| {
+                        card.banner = banner(&offer);
+                        card.offer = offer;
+                        card.now = first(&card.offer);
+                    });
+                }
+            }
+            Msg::From(Say::Stage(stage)) => {
+                // Pressed Update: it already says so.
+                if self.now != Now::Working(stage) {
+                    self.loaded.filled = 1.;
+                    self.show(Now::Working(stage));
+                }
+            }
+            Msg::From(Say::Got(here, all)) => {
+                self.loaded.here = here;
+                self.loaded.all = all;
+                self.loaded.since.get_or_insert((Instant::now(), here));
+                if self.stage.calm {
+                    self.loaded.filled = self.loaded.part();
+                }
+            }
+            Msg::From(Say::Failed(why)) => self.show(Now::Failed(why)),
+            Msg::From(Say::Close) => return self.leave(),
+            Msg::Alone => {
+                if self.now != Now::Working(RESTARTING) {
+                    return self.leave();
+                }
+                let (old, out) = (self.old, self.stage.out());
+                let waiting =
+                    std::thread::Builder::new()
+                        .name("card wait".into())
+                        .spawn(move || {
+                            let _ = out.unbounded_send(Msg::Back(back(old, BACK_WITHIN)));
+                        });
+                if waiting.is_err() {
+                    return self.leave();
+                }
+            }
+            Msg::Back(true) => {
+                self.show(Now::Done);
+                return Task::perform(async { tokio::time::sleep(DONE_FOR).await }, |()| {
+                    Msg::Leave
+                });
+            }
+            Msg::Back(false) => self.show(Now::Lost),
+            Msg::Leave => return self.leave(),
+            Msg::Update => {
+                self.loaded = Loaded::default();
+                self.show(Now::Working(DOWNLOADING));
+                tell("update");
+            }
+            Msg::Later => {
+                tell("later");
+                return self.leave();
+            }
+            Msg::Hide => {
+                tell("hide");
+                return self.leave();
+            }
+            Msg::More => {
+                self.shift(|card| card.more = !card.more);
+            }
+            Msg::Scrolled(y) => self.scrolled = y,
+            Msg::Frame => {
+                self.loaded.lit.get_or_insert_with(Instant::now);
+                let behind = self.loaded.part() - self.loaded.filled;
+                self.loaded.filled += behind * 0.15;
+            }
+        }
+        Task::none()
+    }
+
+    fn watch(&self) -> Subscription<Msg> {
+        if self.stage.calm || !self.stage.still() || !matches!(self.now, Now::Working(_)) {
+            return Subscription::none();
+        }
+        iced::time::every(BAR_FRAME).map(|_| Msg::Frame)
+    }
+
+    fn words(&self) -> Element<'_, Msg> {
+        let mut card = Column::new();
+        if let Some(banner) = &self.banner {
+            card = card.push(
+                image(banner.clone())
+                    .width(CARD_W)
+                    .height(BANNER_H)
+                    .content_fit(iced::ContentFit::Fill),
+            );
+        }
+        card.push(container(self.body()).padding(pad(TOP, SIDE, BOTTOM, SIDE)))
+            .into()
+    }
 }
 
 /// The release's banner, rounded like the card and melting into its glass

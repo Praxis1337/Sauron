@@ -80,11 +80,12 @@ impl App {
             _ => "OK",
         }
     }
-    /// The alert window's colour: remote access, the screen, a device, a program.
+    /// The alert window's sign: remote access, the screen, a camera or
+    /// microphone, a program.
     pub(super) fn alert_kind(m: &Modal) -> &'static str {
         match m {
             Modal::Screenshot(..) | Modal::Recording(..) => "screen",
-            Modal::Device(..) => "device",
+            Modal::Device(device, _) => device.name(),
             Modal::Program(..) => "program",
             _ => "remote",
         }
