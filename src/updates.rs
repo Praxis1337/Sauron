@@ -107,8 +107,20 @@ fn build_base(release: &Release) -> String {
     format!("{HOST}/builds/{}", release.commit)
 }
 
-fn fetch(url: &str, mut output: File, limit: u64) -> Result<()> {
-    crate::tools::download_capped(
+fn fetch(url: &str, output: File, limit: u64) -> Result<()> {
+    fetch_with(&[], url, output, limit, &|| false)
+}
+
+/// [`fetch`] with more of curl's options, calling `look` ten times a second
+/// meanwhile.
+fn fetch_with(
+    more: &[&std::ffi::OsStr],
+    url: &str,
+    mut output: File,
+    limit: u64,
+    look: &(dyn Fn() -> bool + Sync),
+) -> Result<()> {
+    crate::tools::download_capped_until(
         crate::tools::command("curl")
             .args([
                 "--disable",
@@ -129,9 +141,11 @@ fn fetch(url: &str, mut output: File, limit: u64) -> Result<()> {
                 "--max-filesize",
             ])
             .arg(limit.to_string())
+            .args(more)
             .arg(url),
         &mut output,
         limit,
+        look,
     )
     .map_err(|e| format!("Download failed: {e}"))
 }
@@ -490,13 +504,42 @@ fn sha256_file(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-fn verified_archive(release: &Release, temp: &Work) -> Result<PathBuf> {
+/// The size a server gave in the headers curl saved: the last one, after any
+/// redirects.
+fn size_said(headers: &str) -> Option<u64> {
+    headers.lines().rev().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if !name.eq_ignore_ascii_case("content-length") {
+            return None;
+        }
+        value.trim().parse().ok().filter(|&size| size > 0)
+    })
+}
+
+/// Download `release` and check it. `got` hears how many bytes are here, and
+/// of how many when the server says.
+fn verified_archive(
+    release: &Release,
+    temp: &Work,
+    got: &(dyn Fn(u64, Option<u64>) + Sync),
+) -> Result<PathBuf> {
     let signed = signed_release(update_key()?, release, temp)?;
     let archive = temp.0.join(ARCHIVE);
-    fetch(
+    let headers = temp.0.join("headers");
+    let look = || {
+        let here = fs::metadata(&archive).map_or(0, |m| m.len());
+        if here > 0 {
+            let said = fs::read_to_string(&headers).unwrap_or_default();
+            got(here, size_said(&said).filter(|&all| all >= here));
+        }
+        false
+    };
+    fetch_with(
+        &["--dump-header".as_ref(), headers.as_os_str()],
         &format!("{}/{ARCHIVE}", build_base(release)),
         file(&archive)?,
         268435456,
+        &look,
     )?;
     if sha256_file(&archive)? != signed.sha256 {
         return Err("Checksum mismatch. Download discarded.".into());
@@ -651,11 +694,13 @@ pub const RESTARTING: u8 = 2;
 /// Install `release` and start it. `stage` is told where it is: downloading
 /// and checking the signature, installing, then restarting. The new copy
 /// starts in the background when, by then, `unseen` says this one's window
-/// is closed.
+/// is closed. `got` hears how far the download is: bytes here, and of how
+/// many when known.
 pub fn install_and_restart(
     release: &Release,
     unseen: impl Fn() -> bool,
     stage: impl Fn(u8),
+    got: impl Fn(u64, Option<u64>) + Sync,
 ) -> Result<()> {
     stage(DOWNLOADING);
     if !offered(release.build, released_build()?) {
@@ -685,7 +730,7 @@ pub fn install_and_restart(
         }
     }
     let temp = work(parent)?;
-    let archive = verified_archive(release, &temp)?;
+    let archive = verified_archive(release, &temp, &got)?;
     stage(INSTALLING);
     let staged = temp.0.join("next");
     unpack(&archive, &staged)?;
@@ -710,8 +755,16 @@ mod tests {
             .unwrap()
             .expect("A published release for this local build");
         let home = work(&std::env::temp_dir()).unwrap();
-        let saved = verified_archive(&release, &home).unwrap();
+        let saved =
+            verified_archive(&release, &home, &|here, all| println!("{here} of {all:?}")).unwrap();
         assert!(saved.metadata().unwrap().len() > 0);
+    }
+    #[test]
+    fn the_size_is_the_last_answers() {
+        let said = "HTTP/2 302\r\ncontent-length: 12\r\n\r\nHTTP/2 200\r\nContent-Length: 16200000\r\netag: x\r\n\r\n";
+        assert_eq!(size_said(said), Some(16_200_000));
+        assert_eq!(size_said("HTTP/2 200\r\ncontent-length: \r\n"), None);
+        assert_eq!(size_said(""), None);
     }
     #[test]
     fn replacement_launches_new_copy_and_failed_probe_preserves_old_copy() {

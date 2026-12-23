@@ -226,6 +226,16 @@ impl ShareState {
             .is_some_and(|d| d.at.elapsed() < Duration::from_millis(4200))
     }
 
+    /// True while anything is being sent or received, or waits for an answer.
+    pub fn is_transferring(&self) -> bool {
+        self.transfers.iter().any(|t| {
+            !matches!(
+                t.state,
+                TransferState::Done { .. } | TransferState::Failed(_) | TransferState::Cancelled
+            )
+        })
+    }
+
     pub fn has_active_receive(&self) -> bool {
         self.transfers.iter().any(|t| {
             t.direction == TransferDirection::Receive

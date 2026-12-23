@@ -82,11 +82,11 @@ impl App {
         if cfg!(test) {
             return Task::none();
         }
-        let dark = Colors::new(self.appearance()).dark;
+        let (dark, calm) = (Colors::new(self.appearance()).dark, self.calm());
         Task::perform(
             off_runtime_result("eye break note", move || {
                 let program = std::path::PathBuf::from(crate::app::SELF_EXE);
-                eye_popup::show_warning(&program, dark)
+                eye_popup::show_warning(&program, dark, calm)
             }),
             Msg::EyeWarningClosed,
         )
@@ -103,11 +103,11 @@ impl App {
         if cfg!(test) {
             return Task::none();
         }
-        let dark = Colors::new(self.appearance()).dark;
+        let (dark, calm) = (Colors::new(self.appearance()).dark, self.calm());
         Task::perform(
             off_runtime_result("eye break window", move || {
                 let program = std::path::PathBuf::from(crate::app::SELF_EXE);
-                eye_popup::show(&program, dark)
+                eye_popup::show(&program, dark, calm)
             }),
             Msg::EyeBreakClosed,
         )

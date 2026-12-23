@@ -5,7 +5,7 @@
 //! drawn here too, coming in and going out of a blur as the island's do.
 use super::{
     motion::{Kind, Shape},
-    top_of, Msg, Pace, BAR_H, CARD_W, MARGIN, SIDE, TALLEST,
+    At, Event as Heard, Pace, Room, MARGIN,
 };
 use crate::app::{lay_part, reach, Behind, Wallpaper};
 use iced::{futures::channel::mpsc::UnboundedSender, widget::image::Handle};
@@ -36,6 +36,8 @@ const FOLLOW: Duration = Duration::from_millis(100);
 const LOOK: Duration = Duration::from_secs(2);
 /// How long the card waits for the wallpaper before it shows without it.
 const WALLPAPER_WAIT: Duration = Duration::from_millis(700);
+/// The same while the card is dragged.
+const DRAG_FOLLOW: Duration = Duration::from_millis(33);
 const FRAME: Duration = Duration::from_millis(16);
 /// How often a fullscreen window is looked for while the card waits.
 const FULLSCREEN_LOOK: Duration = Duration::from_secs(2);
@@ -59,13 +61,12 @@ pub struct Baked {
 pub struct Band {
     pub y: f32,
     pub h: f32,
-    /// The light running along: drawn as it runs.
-    pub bar: bool,
 }
 
 /// What the card shows, as a picture to move: everything on the glass, in
 /// place, in a picture the window's size.
 pub struct Layer {
+    pub room: Room,
     pub height: f32,
     pub bands: Vec<Band>,
     /// None when it couldn't be drawn: then it changes without moving.
@@ -79,7 +80,7 @@ impl Layer {
 
     /// Where the card's top edge is in the picture, in pixels.
     fn top(&self, scale: f32) -> i32 {
-        ((MARGIN + top_of(self.height)) * scale).round() as i32
+        ((MARGIN + self.room.top_of(self.height)) * scale).round() as i32
     }
 
     /// Where `band` is in the picture.
@@ -96,9 +97,6 @@ impl Layer {
     fn same(&self, band: &Band, other: &Layer, theirs: &Band, scale: f32) -> bool {
         if band != theirs {
             return false;
-        }
-        if band.bar {
-            return true;
         }
         let rows = |l: &Layer| {
             let (part, img) = (l.part(band, scale)?, l.img.as_ref()?);
@@ -123,12 +121,19 @@ pub struct Glass {
     asked: Arc<Mutex<Asked>>,
     /// The last picture was taken: the next frame can be drawn.
     taken: Arc<AtomicBool>,
+    /// The card was pressed outside its buttons: it follows the pointer.
+    held: Arc<AtomicBool>,
     wake: UnixStream,
 }
 
 impl Glass {
     /// Start it for the window `id`, whose pixels are `look.scale` a point.
-    pub fn start(id: u32, first: Layer, look: Look, out: UnboundedSender<Msg>) -> Option<Self> {
+    pub fn start<M: From<Heard> + Send + 'static>(
+        id: u32,
+        first: Layer,
+        look: Look,
+        out: UnboundedSender<M>,
+    ) -> Option<Self> {
         let (wake, woken) = UnixStream::pair().ok()?;
         wake.set_nonblocking(true).ok()?;
         woken.set_nonblocking(true).ok()?;
@@ -138,21 +143,27 @@ impl Glass {
             to: Some(Arc::new(first)),
         }));
         let taken = Arc::new(AtomicBool::new(true));
-        let (theirs, free) = (Arc::clone(&asked), Arc::clone(&taken));
+        let held = Arc::new(AtomicBool::new(false));
+        let (theirs, free, drag) = (Arc::clone(&asked), Arc::clone(&taken), Arc::clone(&held));
         std::thread::Builder::new()
-            .name("card glass".into())
+            .name("glass".into())
             .spawn(move || {
                 let fall_back = out.clone();
-                if serve(id, &theirs, &free, woken, look, out).is_none() {
+                if serve(id, &theirs, (&free, &drag), woken, look, out).is_none() {
                     // No X11 to ask: a plain card, wherever the window is.
                     plain(&theirs, look, &fall_back);
                 }
             })
             .ok()?;
-        Some(Self { asked, taken, wake })
+        Some(Self {
+            asked,
+            taken,
+            held,
+            wake,
+        })
     }
 
-    /// Go from one thing shown to another, or away: [`Msg::Gone`] comes
+    /// Go from one thing shown to another, or away: [`Heard::Gone`] comes
     /// once it has.
     pub fn go(&self, turn: u32, from: Layer, to: Option<Layer>) {
         *self.asked.lock().unwrap_or_else(|e| e.into_inner()) = Asked {
@@ -167,27 +178,25 @@ impl Glass {
     pub fn taken(&self) {
         self.taken.store(true, Ordering::Relaxed);
     }
+
+    /// Move the card with the pointer until its button is let go.
+    pub fn drag(&self) {
+        self.held.store(true, Ordering::Relaxed);
+        let _ = (&self.wake).write(&[1]);
+    }
 }
 
 #[derive(Clone, Copy)]
 pub struct Look {
+    pub room: Room,
     pub dark: bool,
     pub calm: bool,
     pub scale: f32,
-    /// The bar's light and its track, and when it began running.
-    pub light: iced::Color,
-    pub track: iced::Color,
-    pub started: Instant,
-}
-
-/// The window: room for the tallest card and its shadow, so it never
-/// changes size while the card in it does.
-pub fn window_size() -> iced::Size {
-    iced::Size::new(CARD_W + 2. * MARGIN, TALLEST + 2. * MARGIN)
 }
 
 /// Going from one thing shown to another.
 struct Going {
+    room: Room,
     kind: Kind,
     turn: u32,
     since: Instant,
@@ -218,10 +227,11 @@ impl Going {
         };
         let drawn = |l: &Option<Arc<Layer>>| l.as_ref().is_none_or(|l| l.img.is_some());
         Self {
+            room: look.room,
             kind,
             turn: asked.turn,
             since: now,
-            shape: was.map_or_else(Shape::pill, |w| w.shape(now)),
+            shape: was.map_or_else(|| Shape::pill(look.room), |w| w.shape(now)),
             opacity: was.map_or(0., |w| w.opacity(now)),
             had: was.map_or_else(Vec::new, |w| w.parts(now)),
             stays: to.iter().flat_map(|l| &l.bands).map(stays).collect(),
@@ -240,9 +250,10 @@ impl Going {
     }
 
     fn end(&self) -> Shape {
-        self.to
-            .as_ref()
-            .map_or_else(Shape::pill, |l| Shape::card(l.height))
+        self.to.as_ref().map_or_else(
+            || Shape::pill(self.room),
+            |l| Shape::card(self.room, l.height),
+        )
     }
 
     fn shape(&self, now: Instant) -> Shape {
@@ -303,9 +314,7 @@ impl Going {
         let to = self.to.as_ref()?;
         let down = place.1 - to.top(s) as f32;
         for (band, amount) in to.bands.iter().zip(self.parts(now)) {
-            if band.bar {
-                bar(out, place.1 + band.y * s, amount, look, &inside);
-            } else if let (Some(part), Some(img)) = (to.part(band, s), &to.img) {
+            if let (Some(part), Some(img)) = (to.part(band, s), &to.img) {
                 lay_part(out, img, part, amount, rise, down, Some(&inside));
             }
         }
@@ -320,7 +329,7 @@ impl Going {
         now: Instant,
         look: Look,
     ) -> Option<Baked> {
-        let mut out = base.bake(self.shape(now), look.scale, frost, look.dark)?;
+        let mut out = base.bake(look.room, self.shape(now), look.scale, frost, look.dark)?;
         let whole = !self.over(now);
         if whole {
             let _ = self.words(&mut out, now, look);
@@ -333,29 +342,8 @@ impl Going {
     }
 }
 
-/// The light running along its track, as the card draws it once still.
-fn bar(out: &mut Pixmap, y: f32, amount: f32, look: Look, inside: &Mask) {
-    let s = look.scale;
-    let (x, w, h) = ((MARGIN + SIDE) * s, (CARD_W - 2. * SIDE) * s, BAR_H * s);
-    let (lead, light, all) = super::light(look.started, look.calm);
-    let one = w / f32::from(all);
-    let at = (x + one * f32::from(lead), one * f32::from(light));
-    for ((x, w), c) in [((x, w), look.track), (at, look.light)] {
-        let mut paint = Paint {
-            anti_alias: true,
-            ..Paint::default()
-        };
-        let c8 = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-        paint.set_color_rgba8(c8(c.r), c8(c.g), c8(c.b), c8(c.a * amount * amount));
-        if let Some(path) = rounded((x, y, w, h), h / 2.) {
-            let still = Transform::identity();
-            out.fill_path(&path, &paint, FillRule::Winding, still, Some(inside));
-        }
-    }
-}
-
 /// Without X11's help: the card without anything behind it, and still.
-fn plain(asked: &Mutex<Asked>, look: Look, out: &UnboundedSender<Msg>) {
+fn plain<M: From<Heard>>(asked: &Mutex<Asked>, look: Look, out: &UnboundedSender<M>) {
     let look = Look { calm: true, ..look };
     let mut shown = None;
     let mut base = Base::default();
@@ -366,13 +354,13 @@ fn plain(asked: &Mutex<Asked>, look: Look, out: &UnboundedSender<Msg>) {
             Going::new(&a, None, look, now)
         };
         if going.to.is_none() {
-            let _ = out.unbounded_send(Msg::Gone);
+            let _ = out.unbounded_send(Heard::Gone.into());
             return;
         }
         if shown != Some(going.turn) {
             shown = Some(going.turn);
             if let Some(baked) = going.picture(&mut base, None, now, look) {
-                if out.unbounded_send(Msg::Glass(baked)).is_err() {
+                if out.unbounded_send(Heard::Glass(baked).into()).is_err() {
                     return;
                 }
             }
@@ -383,13 +371,13 @@ fn plain(asked: &Mutex<Asked>, look: Look, out: &UnboundedSender<Msg>) {
 
 /// Follow what's behind the card until it leaves. `None` when the X server
 /// can't be asked.
-fn serve(
+fn serve<M: From<Heard>>(
     id: Window,
     asked: &Mutex<Asked>,
-    taken: &AtomicBool,
+    (taken, held): (&AtomicBool, &AtomicBool),
     woken: UnixStream,
     look: Look,
-    out: UnboundedSender<Msg>,
+    out: UnboundedSender<M>,
 ) -> Option<()> {
     let (c, n) = RustConnection::connect(None).ok()?;
     let root = c.setup().roots.get(n)?.root;
@@ -420,7 +408,7 @@ fn serve(
     let mut behind = live
         .then(|| Behind::new(&c, &wallpaper, (monitor.2, monitor.3)))
         .flatten();
-    let room = place(&c, id, monitor, look.scale)?;
+    let mut room = place(&c, id, monitor, look)?;
     if let Some(b) = &behind {
         b.ready();
         let until = Instant::now() + WALLPAPER_WAIT;
@@ -437,6 +425,8 @@ fn serve(
     // The last picture sent was a still one of this turn.
     let mut settled = false;
     let mut area = room;
+    // While it's dragged: where the pointer and the room were.
+    let mut drag: Option<((i32, i32), Rect)> = None;
     loop {
         let now = Instant::now();
         {
@@ -444,25 +434,38 @@ fn serve(
             if going.as_ref().is_none_or(|g| g.turn != a.turn) {
                 let next = Going::new(&a, going.as_ref(), look, now);
                 drop(a);
-                let end = px_shape(
-                    next.end(),
-                    room.2 as u32 + 2 * margin(look.scale),
-                    look.scale,
-                );
-                area = (
-                    room.0 - margin(look.scale) as i32 + end.0 as i32,
-                    room.1 - margin(look.scale) as i32 + end.1 as i32,
-                    end.2 as i32,
-                    end.3 as i32,
-                );
-                let at = (end.0, end.1, end.2, end.3);
-                clicks(&c, id, next.to.is_some().then_some(at));
+                let end = px_shape(next.end(), full_width(room, look.scale), look.scale);
+                area = on_screen(room, end, look.scale);
+                clicks(&c, id, next.to.is_some().then_some(end));
                 going = Some(next);
                 settled = false;
                 pace.changed();
             }
         }
         let g = going.as_ref()?;
+        if held.swap(false, Ordering::Relaxed) {
+            let at = c.query_pointer(root).ok()?.reply().ok()?;
+            drag = Some(((at.root_x.into(), at.root_y.into()), room));
+            pace.follow = DRAG_FOLLOW;
+        }
+        if let Some((from, was)) = drag {
+            let at = c.query_pointer(root).ok()?.reply().ok()?;
+            let by = (i32::from(at.root_x) - from.0, i32::from(at.root_y) - from.1);
+            let end = px_shape(g.end(), full_width(room, look.scale), look.scale);
+            let to = dragged(was, on_screen(was, end, look.scale), by, monitor);
+            if to != room {
+                room = to;
+                area = on_screen(room, end, look.scale);
+                let edge = margin(look.scale) as i32;
+                let to = ConfigureWindowAux::new().x(room.0 - edge).y(room.1 - edge);
+                c.configure_window(id, &to).ok()?;
+                pace.changed();
+            }
+            if !at.mask.contains(KeyButMask::BUTTON1) {
+                drag = None;
+                pace.follow = FOLLOW;
+            }
+        }
         if wallpaper.version() != seen_wallpaper {
             seen_wallpaper = wallpaper.version();
             pace.changed();
@@ -487,7 +490,7 @@ fn serve(
             set_opacity(g.opacity(now));
         }
         if over && g.to.is_none() {
-            let _ = out.unbounded_send(Msg::Gone);
+            let _ = out.unbounded_send(Heard::Gone.into());
             return Some(());
         }
         // One frame at a time: a slow computer shows fewer, never late ones.
@@ -500,11 +503,11 @@ fn serve(
             let baked = g.picture(&mut base, frost.as_ref(), now, look)?;
             settled = !baked.whole;
             taken.store(false, Ordering::Relaxed);
-            if out.unbounded_send(Msg::Glass(baked)).is_err() {
+            if out.unbounded_send(Heard::Glass(baked).into()).is_err() {
                 return Some(());
             }
         }
-        let wait = if over {
+        let wait = if over && drag.is_none() {
             pace.next().saturating_duration_since(Instant::now())
         } else {
             FRAME.saturating_sub(now.elapsed())
@@ -597,14 +600,42 @@ fn margin(scale: f32) -> u32 {
     (MARGIN * scale).round() as u32
 }
 
-/// Put the window in the middle of the monitor. Gives where the tallest
-/// card would be, in pixels.
-fn place(c: &RustConnection, id: Window, monitor: Rect, scale: f32) -> Option<Rect> {
+/// The window's width in pixels, from the room for its cards.
+fn full_width(room: Rect, scale: f32) -> u32 {
+    room.2 as u32 + 2 * margin(scale)
+}
+
+/// Where a card at `at` in its window is on the screen.
+fn on_screen(room: Rect, at: (f32, f32, f32, f32), scale: f32) -> Rect {
+    let edge = margin(scale) as i32;
+    (
+        room.0 - edge + at.0 as i32,
+        room.1 - edge + at.1 as i32,
+        at.2 as i32,
+        at.3 as i32,
+    )
+}
+
+/// `room` moved by `by`, with the `card` in it kept on its monitor.
+fn dragged(room: Rect, card: Rect, by: (i32, i32), monitor: Rect) -> Rect {
+    let within = |at: i32, size: i32, from: i32, all: i32| at.min(from + all - size).max(from);
+    let x = within(card.0 + by.0, card.2, monitor.0, monitor.2);
+    let y = within(card.1 + by.1, card.3, monitor.1, monitor.3);
+    (room.0 + x - card.0, room.1 + y - card.1, room.2, room.3)
+}
+
+/// Put the window where its card goes on the monitor. Gives where the
+/// tallest card would be, in pixels.
+fn place(c: &RustConnection, id: Window, monitor: Rect, look: Look) -> Option<Rect> {
+    let scale = look.scale;
     let px = |v: f32| (v * scale).round() as i32;
-    let size = window_size();
+    let size = look.room.size();
     let (w, h) = (px(size.width), px(size.height));
     let x = monitor.0 + (monitor.2 - w) / 2;
-    let y = monitor.1 + (monitor.3 - h) / 2;
+    let y = match look.room.at {
+        At::Middle => monitor.1 + (monitor.3 - h) / 2,
+        At::Top(down) => monitor.1 + px(down - MARGIN),
+    };
     let configure = ConfigureWindowAux::new()
         .x(x)
         .y(y)
@@ -722,12 +753,13 @@ impl Base {
     /// is solid.
     fn bake(
         &mut self,
+        room: Room,
         shape: Shape,
         scale: f32,
         frost: Option<&Pixmap>,
         dark: bool,
     ) -> Option<Pixmap> {
-        let size = window_size();
+        let size = room.size();
         let (w, h) = (
             (size.width * scale).round() as u32,
             (size.height * scale).round() as u32,
@@ -741,12 +773,20 @@ impl Base {
                 p
             }
         };
-        glass(&mut out.as_mut(), card, shape.r * scale, scale, frost, dark)?;
+        let tint = if dark { room.tint.0 } else { room.tint.1 };
+        glass(
+            &mut out.as_mut(),
+            card,
+            shape.r * scale,
+            scale,
+            frost,
+            (dark, tint),
+        )?;
         Some(out)
     }
 }
 
-fn handle(p: Pixmap) -> Handle {
+pub fn handle(p: Pixmap) -> Handle {
     let (w, h) = (p.width(), p.height());
     Handle::from_rgba(w, h, straight(p))
 }
@@ -794,7 +834,7 @@ fn shadow(
     Some(p)
 }
 
-fn rounded((x, y, w, h): (f32, f32, f32, f32), r: f32) -> Option<tiny_skia::Path> {
+pub fn rounded((x, y, w, h): (f32, f32, f32, f32), r: f32) -> Option<tiny_skia::Path> {
     // A circle's quarter as one curve.
     let r = r.min(w / 2.).min(h / 2.).max(0.);
     let k = r * 0.552_285;
@@ -828,7 +868,7 @@ fn glass(
     radius: f32,
     scale: f32,
     frost: Option<&Pixmap>,
-    dark: bool,
+    (dark, tint): (bool, u8),
 ) -> Option<()> {
     let shape = rounded(card, radius)?;
     let still = Transform::identity();
@@ -858,7 +898,7 @@ fn glass(
             grow,
         );
         out.fill_path(&shape, &paint, FillRule::Winding, still, None);
-        paint.set_color_rgba8(r, g, b, if dark { 184 } else { 204 });
+        paint.set_color_rgba8(r, g, b, tint);
         out.fill_path(&shape, &paint, FillRule::Winding, still, None);
     }
     let (sheen, line) = if dark { (0.07, 0.14) } else { (0.45, 0.6) };
@@ -895,10 +935,10 @@ fn glass(
 
 /// The card's picture over `frost`, for tests that draw it.
 #[cfg(test)]
-pub fn baked(height: f32, frost: Option<&Pixmap>, dark: bool) -> Baked {
-    let shape = Shape::card(height);
+pub fn baked(room: Room, height: f32, frost: Option<&Pixmap>, dark: bool) -> Baked {
+    let shape = Shape::card(room, height);
     Baked {
-        handle: handle(Base::default().bake(shape, 1., frost, dark).unwrap()),
+        handle: handle(Base::default().bake(room, shape, 1., frost, dark).unwrap()),
         whole: false,
         turn: 0,
     }
@@ -922,12 +962,10 @@ pub fn stays(from: &Layer, to: &Layer) -> Vec<Option<usize>> {
 pub fn frames(from: Option<Layer>, to: Layer, dark: bool, at: &[f32]) -> Vec<Pixmap> {
     let start = Instant::now();
     let look = Look {
+        room: to.room,
         dark,
         calm: false,
         scale: 1.,
-        light: iced::Color::WHITE,
-        track: iced::Color::BLACK,
-        started: start,
     };
     let from = from.map(Arc::new);
     let ask = |turn, from, to| Asked { turn, from, to };
@@ -938,7 +976,9 @@ pub fn frames(from: Option<Layer>, to: Layer, dark: bool, at: &[f32]) -> Vec<Pix
     let mut base = Base::default();
     let picture = |&t: &f32| {
         let now = begin + Duration::from_secs_f32(t);
-        let mut out = base.bake(going.shape(now), 1., None, dark).unwrap();
+        let mut out = base
+            .bake(look.room, going.shape(now), 1., None, dark)
+            .unwrap();
         going.words(&mut out, now, look).unwrap();
         out
     };
@@ -948,6 +988,15 @@ pub fn frames(from: Option<Layer>, to: Layer, dark: bool, at: &[f32]) -> Vec<Pix
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ROOM: Room = Room {
+        width: 460.,
+        tallest: 400.,
+        radius: 24.,
+        side: 22.,
+        at: At::Middle,
+        tint: (184, 204),
+    };
 
     fn pixels(b: &Baked) -> (u32, Vec<u8>) {
         match &b.handle {
@@ -965,19 +1014,19 @@ mod tests {
             let i = (y as u32 * w + x as u32) as usize * 4;
             [p[i], p[i + 1], p[i + 2], p[i + 3]]
         };
-        let mid = (MARGIN + CARD_W / 2., MARGIN + top_of(200.) + 150.);
+        let mid = (MARGIN + ROOM.width / 2., MARGIN + ROOM.top_of(200.) + 150.);
         for dark in [true, false] {
-            let over = at(&baked(200., Some(&red), dark), mid.0, mid.1);
-            let alone = at(&baked(200., None, dark), mid.0, mid.1);
+            let over = at(&baked(ROOM, 200., Some(&red), dark), mid.0, mid.1);
+            let alone = at(&baked(ROOM, 200., None, dark), mid.0, mid.1);
             // Solid to look at either way, but tinted by what's behind.
             assert_eq!((over[3], alone[3]), (255, 255));
             assert!(over[0] > over[1] + 30, "{over:?}");
             assert!(alone[0].abs_diff(alone[1]) < 8, "{alone:?}");
         }
         // Nothing at the window's corner, a shadow just under the card.
-        let b = baked(200., None, false);
+        let b = baked(ROOM, 200., None, false);
         assert_eq!(at(&b, 0., 0.)[3], 0);
-        let under = at(&b, mid.0, MARGIN + top_of(200.) + 203.);
+        let under = at(&b, mid.0, MARGIN + ROOM.top_of(200.) + 203.);
         assert!(under[3] > 20 && under[3] < 120, "{under:?}");
     }
 
@@ -988,5 +1037,15 @@ mod tests {
         assert!(near((480, 400, 10, 10), card));
         assert!(!near((0, 0, 100, 100), card));
         assert!(!near((500, 300 + 400 + reach(), 10, 10), card));
+    }
+
+    #[test]
+    fn a_dragged_card_stays_on_its_monitor() {
+        let (room, card) = ((100, 100, 400, 500), (100, 200, 400, 300));
+        let monitor = (0, 0, 1000, 800);
+        let to = |by| dragged(room, card, by, monitor);
+        assert_eq!(to((50, -20)), (150, 80, 400, 500));
+        assert_eq!(to((-900, -900)), (0, -100, 400, 500));
+        assert_eq!(to((900, 900)), (600, 400, 400, 500));
     }
 }
