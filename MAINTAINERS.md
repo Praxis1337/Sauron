@@ -41,13 +41,13 @@ The work is split so the signing key is never on a machine that compiles code:
 ## 2. Writing "What's new" (`release/notes.txt`)
 
 Put user-facing release highlights in **`release/notes.txt`**. The same file powers **both**:
-- The **"What's new"** card inside Sauron's in-app update popup.
+- The **"What's new"** card in Sauron's update card (the first three, two lines each, until **What's new** is pressed).
 - The **`## What's new`** section at the top of the GitHub Release (above the per-commit changelog).
 
 ### Format rules
 - **One bullet per line.** Leading `- `, `* `, or `• ` prefixes are optional and stripped automatically.
 - **Comments and blank lines** (lines starting with `#`) are ignored.
-- **Limits:** max **16 KB** total; Sauron displays up to **64 lines** in the scrollable popup box.
+- **Limits:** max **16 KB** total; Sauron displays up to **64 lines** in the card's scrollable list. Start a line with `Title: ` to give it a bold title.
 - Keep lines short and user-facing (describe what changed for the person at the keyboard, not internal refactors).
 
 ### Example `release/notes.txt`
@@ -66,7 +66,7 @@ If you push a quick fix without updating `release/notes.txt` (or after clearing 
 
 ## 3. Update Popup Banners (`release/banner.png`)
 
-Sauron's update popup uses a **full-bleed hero banner** across the top of the `440 px` sheet (`440 × 126` logical px).
+Sauron's update card uses a **full-bleed hero banner** across its top (`460 × 132` logical px). Its bottom edge fades into the card.
 
 ### How to add or replace a banner
 Place **one** image file in `release/`:
@@ -80,12 +80,12 @@ Place **one** image file in `release/`:
 Banners so far follow one style: the indigo background with the ring and orbit from the app icon, the icon on the right, and on the left "SAURON · BY PRAXIS CLUB", the version in large type, a yellow underline, and two short lines about the release. Keep the text to what users notice; never describe how the logs are protected.
 
 ### Image guidelines
-- **Recommended size:** **`880 × 252` px** (exact 2× HiDPI aspect ratio `3.49 : 1` for sharp rendering on scaled displays).
-- **Center-crop safe area:** Sauron scales and center-crops (`cover`) any uploaded dimensions up to `4096 × 4096` px and rounds the top-left and top-right corners (`12 px` logical / `24 px` at 2×) automatically. Keep key logos or text away from the top 24 px corners and outer edges.
+- **Recommended size:** **`880 × 252` px** or larger, aspect ratio `3.49 : 1`, for sharp rendering on scaled displays.
+- **Center-crop safe area:** Sauron scales and center-crops (`cover`) any uploaded dimensions up to `4096 × 4096` px and rounds the top-left and top-right corners automatically. Keep key logos or text away from the top corners, the outer edges and the bottom 12%, which fades.
 - **Maximum file size:** **1 MiB** (`1,048,576` bytes). CI rejects larger files.
 
 ### How to ship a release *without* a banner
-Delete `release/banner.*` (e.g. `git rm release/banner.png`) before pushing. When no banner is published, Sauron automatically falls back to the centered **Snowflake** hero header.
+Delete `release/banner.*` (e.g. `git rm release/banner.png`) before pushing. When no banner is published, Sauron automatically shows the card without one.
 
 ---
 

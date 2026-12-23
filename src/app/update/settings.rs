@@ -148,6 +148,7 @@ impl App {
                         self.update_status.clear();
                         self.update_checked_at = None;
                         self.update_prompt = false;
+                        self.close_update_card();
                         if sauron::updates::is_released() {
                             return self.update(Msg::CheckUpdates);
                         }

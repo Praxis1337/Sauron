@@ -115,7 +115,14 @@ impl App {
                     );
                     return Task::none();
                 }
-                self.log("remote_login", &words);
+                self.log(
+                    if login.here {
+                        "local_login"
+                    } else {
+                        "remote_login"
+                    },
+                    &words,
+                );
                 if self.already_reported(&words) {
                     return Task::none();
                 }

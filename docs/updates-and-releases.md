@@ -16,16 +16,22 @@ Sauron updates itself safely from Cloudflare R2 using **Ed25519 cryptographic si
 3. **Anti-downgrade protection**: Because the Ed25519 signature covers the build number (`SCREENGUARD_BUILD` / `github.run_number`), an attacker cannot replay an older signed release.
 4. **Atomic replacement & rollback**:
    - Downloads the archive with a strict size limit, verifies its SHA-256 against the signed record, extracts the new binary, and probes it (`--version`) before swapping.
-   - Replaces the running executable atomically and launches the new copy with `SAURON_RESTART=1`. If the probe or launch fails, the previous binary stays intact.
+   - Replaces the running executable atomically and launches the new copy with `SAURON_RESTART=1` (and in the background when Sauron's window was closed). If the probe or launch fails, the previous binary stays intact.
    - The old copy then closes as **Turn off Sauron** does: it says it's quitting first (so its closing is never taken for a logout), stops the island (GNOME's banners come back at once), saves what waits, and its window closes. The new copy waits for it to end, up to a minute (`shutdown::RESTART_WAIT`), well past the old copy's slowest exit (syncing the encrypted folders, then its hooks' 10 s limit); it starts the moment the old copy is gone. Only that start waits: the new copy drops `SAURON_RESTART` from its environment, so nothing it starts later inherits it.
 
 ---
 
-## 2. In-App Update Popup & Hero Banner (`src/app/banner.rs`, `src/app/view/updates.rs`)
+## 2. Update Card & Hero Banner (`src/update_card/`, `src/app/banner.rs`)
 
 - **Background checks**: Automatically checks for updates every 30 minutes (`Msg::AutoCheckUpdates`) and on demand from **Settings → Updates…** without ever blocking locking or quitting.
+- **The update card** ([`src/update_card/`](../src/update_card/)): A new release is offered in a window of its own in the middle of the screen, on live frosted glass, even while Sauron's window is closed.
+  - It is a process of its own (`sauron --update-card dark|light`), which the main app talks to over its stdin and stdout ([`link.rs`](../src/update_card/link.rs)). So it stays up while the update restarts Sauron: it shows downloading, installing and restarting, then **You're on …** once a new copy holds the one-copy lock (`instance::holder`). A failed install offers **Try again**.
+  - It never takes the keyboard, waits for a fullscreen window to be left, and makes room for alerts and eye breaks. **Later** hides that version until Sauron restarts or a newer one comes.
+  - Its glass ([`glass.rs`](../src/update_card/glass.rs)) reads what's behind it as the island's does, when something there changes and at most 10 times a second. Under Wayland the card is solid.
+  - It moves as the island does, with the island's own curves and blur ([`motion.rs`](../src/update_card/motion.rs)): it springs open from a small pill, its parts come in one after another out of a blur, only what changed moves when it shows something else, and it folds back into the pill to leave. With **Reduce motion** it simply appears and changes.
+  - Where the card can't open, the same update is offered in a sheet in Sauron's window ([`src/app/view/updates.rs`](../src/app/view/updates.rs)). Checking by hand also shows its progress there, and hands what it finds to the card.
 - **Release notes**: Displays curated bullets from `release/notes.txt` (falling back to commit subjects since the previous `build-*` tag when empty).
-- **Hero banner decoding** ([`src/app/banner.rs`](../src/app/banner.rs)): Decodes verified PNG/JPEG/WebP banners (rejecting oversized dimensions `> 4096px`), center-crops to `880×252` (2x HiDPI for the 440 px sheet), and anti-aliases rounded top corners (`24 px` radius).
+- **Hero banner decoding** ([`src/app/banner.rs`](../src/app/banner.rs)): Decodes verified PNG/JPEG/WebP banners (rejecting oversized dimensions `> 4096px`), center-crops to `920×264` (2x HiDPI for the 460 px card, or `880×252` for the 440 px sheet), and anti-aliases the rounded top corners. On the card its bottom edge melts into the glass.
 
 ---
 
@@ -48,8 +54,9 @@ Pushes to `main` publish Beta builds, and pushes to `dev` publish Dev builds: th
 | --- | --- |
 | [`src/updates.rs`](../src/updates.rs) | R2 update check, Ed25519 signature & SHA-256 verification, `RELEASE.v2`/`META.v1` parsing, atomic self-replacement & rollback |
 | [`src/app/banner.rs`](../src/app/banner.rs) | Banner decoding, HiDPI center-cropping, rounded top-corner alpha masking, `check_updates`, `check_gocryptfs` |
-| [`src/app/update/updates.rs`](../src/app/update/updates.rs) | GUI handlers for manual/auto update checks, downloading, and installing updates |
-| [`src/app/view/updates.rs`](../src/app/view/updates.rs) | Update-check sheet and hero-banner "What's new" release sheet |
+| [`src/app/update/updates.rs`](../src/app/update/updates.rs) | GUI handlers for manual/auto update checks, the update card, downloading, and installing |
+| [`src/update_card/`](../src/update_card/) | The update card: its window and layout (`mod.rs`), live glass (`glass.rs`), motion (`motion.rs`), and the lines it trades with the main app (`link.rs`) |
+| [`src/app/view/updates.rs`](../src/app/view/updates.rs) | Update-check sheet, and the release sheet used where the card can't open |
 | [`src/app/welcome.rs`](../src/app/welcome.rs) | Post-update welcome animation state |
 | [`src/app/view/welcome/`](../src/app/view/welcome/) | Post-update welcome screen view |
 | [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) | Split-privilege CI build, Ed25519 signing, R2 upload, asset mirroring, and GitHub Release workflow |

@@ -27,13 +27,16 @@ mod tools;
 mod turns;
 mod x11;
 use super::{App, Msg};
+pub(crate) use behind::{reach, Behind, Wallpaper};
 pub(super) use behind::{wallpaper_small, Desk, DeskFrom};
 pub(super) use gsettings::{gsettings, Ran};
 use iced::{futures::channel::mpsc, Subscription, Task};
+pub(crate) use island::{ease, spring};
 pub(super) use model::AskKind;
 pub use model::{Change, Tool};
 use model::{Frame, Sample};
 pub(super) use notify::{restore_gnome_banners, restore_gnome_banners_before_exit};
+pub(crate) use paint::lay_part;
 pub(super) use preview::{
     docked_height, needs_warming as preview_needs_warming, picture as island_picture,
     warm_up as warm_preview, Doing, Scene, GROWS_FOR,

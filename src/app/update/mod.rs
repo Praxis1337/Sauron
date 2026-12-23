@@ -44,8 +44,9 @@ impl App {
         super::view::set_calm(self.calm());
         let backdrop = self.sync_backdrop();
         let desk = self.sync_on_screen();
+        let card = self.sync_update_card();
         self.sync_clock();
-        let more = [shown, backdrop, desk];
+        let more = [shown, backdrop, desk, card];
         if more.iter().all(Option::is_none) {
             return task;
         }
@@ -655,6 +656,7 @@ impl App {
             | Msg::ShowUpdates
             | Msg::AutoCheckUpdates
             | Msg::UpdatesChecked(..)
+            | Msg::UpdateCard(..)
             | Msg::UpdateLater
             | Msg::DownloadUpdate
             | Msg::UpdateDownloaded(..) => return self.handle_updates(msg),

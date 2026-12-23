@@ -18,34 +18,39 @@ pub(super) const BANNER_HEIGHT: u32 = 252;
 const BANNER_RADIUS: f32 = 36.;
 
 pub(super) fn render_banner_rgba(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut rgba = fit_banner(bytes, BANNER_WIDTH, BANNER_HEIGHT)?;
+    round_top_corners(&mut rgba, BANNER_RADIUS);
+    Some(rgba.into_raw())
+}
+
+/// A verified banner, decoded and center-cropped to `w × h`.
+pub(crate) fn fit_banner(bytes: &[u8], w: u32, h: u32) -> Option<image::RgbaImage> {
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
-    let (w, h) = reader.into_dimensions().ok()?;
-    if w == 0 || h == 0 || w > 4096 || h > 4096 {
+    let (own_w, own_h) = reader.into_dimensions().ok()?;
+    if own_w == 0 || own_h == 0 || own_w > 4096 || own_h > 4096 {
         return None;
     }
     let img = image::load_from_memory(bytes).ok()?;
-    let mut rgba = img
-        .resize_to_fill(
-            BANNER_WIDTH,
-            BANNER_HEIGHT,
-            image::imageops::FilterType::Lanczos3,
-        )
-        .to_rgba8();
-    let r = BANNER_RADIUS as u32;
+    let filter = image::imageops::FilterType::Lanczos3;
+    Some(img.resize_to_fill(w, h, filter).to_rgba8())
+}
+
+/// Round a picture's top two corners by `radius` pixels.
+pub(crate) fn round_top_corners(rgba: &mut image::RgbaImage, radius: f32) {
+    let (w, r) = (rgba.width(), radius as u32);
     for y in 0..r {
-        let dy = BANNER_RADIUS - (y as f32 + 0.5);
+        let dy = radius - (y as f32 + 0.5);
         for x in 0..r {
-            let dx = BANNER_RADIUS - (x as f32 + 0.5);
-            let cov = (BANNER_RADIUS + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.);
-            for px in [x, BANNER_WIDTH - 1 - x] {
+            let dx = radius - (x as f32 + 0.5);
+            let cov = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.);
+            for px in [x, w - 1 - x] {
                 let p = rgba.get_pixel_mut(px, y);
                 p[3] = (f32::from(p[3]) * cov).round() as u8;
             }
         }
     }
-    Some(rgba.into_raw())
 }
 
 impl App {

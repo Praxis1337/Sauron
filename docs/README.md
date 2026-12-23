@@ -36,7 +36,7 @@ Each guide below explains how a feature works, its security and privacy model, a
 
 ```text
 src/
-├── main.rs                  # Binary entry point, CLI dispatch, --alert / --eye-break / --browser modes, Iced bootstrap
+├── main.rs                  # Binary entry point, CLI dispatch, --alert / --eye-break / --update-card / --browser modes, Iced bootstrap
 ├── lib.rs                   # Library crate root exposing all core domain modules
 ├── app/                     # Iced GUI application (MVU: state, subscriptions, update/, view/)
 │   ├── mod.rs               # App struct, initialization (App::new), title, theme, view dispatch
@@ -59,6 +59,7 @@ src/
 ├── share/                   # LAN peer discovery, SPAKE2 + AES-256-GCM transport, resumable file/folder/text transfer
 ├── eye_comfort/             # Non-gamma X11 click-through dimming/tint overlay & 20-20-20 break timer state machine
 ├── face/                    # Pure-Rust ONNX face pipeline (camera, CLAHE, YuNet, SFace, keyring; one camera session in session/)
+├── update_card/             # The update card: its own always-on-top window with live glass, and its link to the app
 ├── focus/                   # Tasks.md and notes files: tasks, notes, links, trash
 ├── shutdown.rs, shutdown/   # Exit hooks run however Sauron stops (quit, signals, the display going away, a panic)
 └── audit.rs, cli.rs, desktop.rs, eye_popup.rs, foreign.rs, home_layout.rs, icons.rs, instance.rs, layers.rs,

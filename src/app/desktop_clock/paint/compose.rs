@@ -160,15 +160,52 @@ pub(super) fn lay_soft(
     grow: bool,
     mask: Option<&Mask>,
 ) {
-    if t <= 0. {
-        return;
-    }
     if t >= 1. {
         return lay(img, layer, 1., mask);
     }
+    soft(img, layer, t, (cx, cy), rise, 0., grow, mask);
+}
+
+/// The `part` of `layer` come in as [`lay_soft`] does, moved down by
+/// `down` pixels: for the update card, whose parts follow its top edge.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lay_part(
+    img: &mut Pixmap,
+    layer: &Pixmap,
+    part: IntRect,
+    t: f32,
+    rise: f32,
+    down: f32,
+    mask: Option<&Mask>,
+) {
+    let layer = Drawn {
+        img: layer,
+        part: Some(part),
+    };
+    if t >= 1. {
+        let place = Transform::from_translate(0., down);
+        return blend(img, layer, &PixmapPaint::default(), place, mask);
+    }
+    soft(img, layer, t, (0., 0.), rise, down, false, mask);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn soft(
+    img: &mut Pixmap,
+    layer: Drawn,
+    t: f32,
+    (cx, cy): (f32, f32),
+    rise: f32,
+    down: f32,
+    grow: bool,
+    mask: Option<&Mask>,
+) {
+    if t <= 0. {
+        return;
+    }
     let s = spring(t);
     let scale = if grow { 0.94 + 0.06 * s } else { 1. };
-    let place = Transform::from_translate(cx, cy + rise * (1. - s))
+    let place = Transform::from_translate(cx, cy + down + rise * (1. - s))
         .pre_scale(scale, scale)
         .pre_translate(-cx, -cy);
     let quality = FilterQuality::Bilinear;

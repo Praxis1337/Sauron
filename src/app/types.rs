@@ -48,6 +48,17 @@ pub enum Switch {
     /// Less motion in the window and the island.
     ReduceMotion,
 }
+/// The update card's window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdateCard {
+    #[default]
+    Closed,
+    Open,
+    /// Told to close, not gone yet.
+    Closing,
+    /// It can't open here: updates are offered in Sauron's own window.
+    Failed,
+}
 #[derive(Clone)]
 pub enum Msg {
     Tab(Tab),
@@ -169,6 +180,8 @@ pub enum Msg {
     /// Background check: on startup and every 30 minutes. Stays quiet unless
     /// a new release is found.
     AutoCheckUpdates,
+    /// The update card (a window of its own) said something.
+    UpdateCard(crate::update_card::link::Heard),
     /// Result of a check; `true` when it ran in the background.
     UpdatesChecked(
         bool,

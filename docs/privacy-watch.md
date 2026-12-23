@@ -28,7 +28,7 @@ Polls `/proc/net/tcp` and `/proc/net/tcp6` every 500 ms on a background thread (
 
 ### Remote Sessions & Login Records (`src/sessions.rs`, `src/logins.rs`, `src/foreign.rs`)
 - **Active sessions** ([`src/sessions.rs`](../src/sessions.rs)): Watches systemd/logind session directories on its own thread to detect remote logins (for any account).
-- **Login records** ([`src/logins.rs`](../src/logins.rs)): Watches `/var/log/wtmp` so even brief logins that ended before a poll still trigger an alert once.
+- **Login records** ([`src/logins.rs`](../src/logins.rs)): Watches `/var/log/wtmp` so even brief logins that ended before a poll still trigger an alert once. A sign-in on another display of this computer (a second or nested desktop) is alerted as such and logged as `local_login`; one on a VNC or xrdp display, or on one Sauron isn't sure of, stays a `remote_login`.
 - **Foreign accounts** ([`src/foreign.rs`](../src/foreign.rs)): Watches for other accounts attached to a terminal or running monitoring/watching tools.
 
 ### Screen-Sharing & Watching Processes (`src/procs.rs`)

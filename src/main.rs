@@ -6,6 +6,7 @@ mod picker;
 mod popup;
 mod sessions;
 mod theme;
+mod update_card;
 use sauron::audit::AuditLogger;
 use sauron::cli::{parse_cli_args, version_text, CliAction, Tab};
 use sauron::config::{AppPaths, Config};
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
         [flag, mode, phase] if flag == "--eye-break" && phase == "warn" => {
             return eye_popup::run_warning(mode)
         }
+        [flag, mode] if flag == "--update-card" => return update_card::run(mode),
         _ => (),
     }
     match parse_cli_args(args) {

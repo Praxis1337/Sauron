@@ -34,6 +34,9 @@ pub struct Login {
     pub host: String,
     /// Seconds since 1970.
     pub time: i64,
+    /// `host` is another display of this computer (a nested or second
+    /// desktop), as far as [`shown_here`] can tell, not somewhere else.
+    pub here: bool,
 }
 
 /// The display number of a display name (`:0` → 0, `:1.0` → 1), as
@@ -54,6 +57,74 @@ fn local_display() -> u32 {
         .and_then(|d| d.rsplit_once(':').map(|(_, n)| format!(":{n}")))
         .and_then(|d| display_number(&d))
         .unwrap_or(0)
+}
+
+/// The programs that show a display on this computer. Others, such as Xvnc,
+/// give theirs to whoever connects, so a login there stays a remote one.
+const SHOWS_HERE: [&str; 5] = ["Xorg", "Xwayland", "Xephyr", "gnome-shell", "kwin_wayland"];
+
+/// Whether display `n` is run by this account or by root, with a program
+/// that shows it on this computer. Anything unsure counts as no.
+fn shown_here(n: u32) -> bool {
+    let Some(who) = display_owner(n) else {
+        return false;
+    };
+    // SAFETY: only reads this process's user.
+    if who.uid != 0 && who.uid != unsafe { libc::getuid() } {
+        return false;
+    }
+    let read = |what: &str| std::fs::read(format!("/proc/{}/{what}", who.pid)).unwrap_or_default();
+    server_shows_here(
+        String::from_utf8_lossy(&read("comm")).trim(),
+        &String::from_utf8_lossy(&read("cmdline")),
+    )
+}
+
+/// The same, by the program's name and command line. An xrdp session runs a
+/// plain Xorg, but for someone at another computer.
+fn server_shows_here(comm: &str, cmdline: &str) -> bool {
+    SHOWS_HERE.contains(&comm) && !cmdline.contains("xrdp")
+}
+
+/// Who listens for display `n`. Never waits: a display that doesn't take
+/// the call at once must not hold up the next login.
+fn display_owner(n: u32) -> Option<libc::ucred> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let path = format!("/tmp/.X11-unix/X{n}");
+    // SAFETY: plain numbers, for which zero is valid.
+    let mut to: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    to.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    // The longest display number leaves room for the ending zero.
+    for (to, from) in to.sun_path.iter_mut().zip(path.bytes()) {
+        *to = from as libc::c_char;
+    }
+    let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+    // SAFETY: a plain system call.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: the descriptor was just made, and is owned here only.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let size = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    // SAFETY: `to` is a whole address of `size` bytes.
+    if unsafe { libc::connect(fd.as_raw_fd(), std::ptr::from_ref(&to).cast(), size) } != 0 {
+        return None;
+    }
+    // SAFETY: plain numbers, for which zero is valid.
+    let mut who: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the socket is open, and `who` has room for `len` bytes.
+    let asked = unsafe {
+        libc::getsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            std::ptr::from_mut(&mut who).cast(),
+            &mut len,
+        )
+    };
+    (asked == 0 && who.pid > 0).then_some(who)
 }
 
 impl Login {
@@ -81,6 +152,8 @@ impl Login {
         };
         let from = if self.host.is_empty() {
             String::new()
+        } else if self.here {
+            format!(" on another display of this computer ({}),", self.host)
         } else {
             format!(" from {}", self.host)
         };
@@ -121,6 +194,7 @@ pub fn parse(data: &[u8]) -> Vec<Login> {
             user: field(&r[44..76]),
             host: field(&r[76..332]),
             time: i64::from(i32::from_le_bytes([r[340], r[341], r[342], r[343]])),
+            here: false,
         })
         .filter(|l| !l.user.is_empty())
         .collect()
@@ -225,8 +299,10 @@ pub fn watch(own_user: String, send: impl Fn(Login) + Send + 'static) -> Result<
             }
             let mut buffer = [0u8; 4096];
             while !stopped.load(Ordering::Acquire) {
-                for login in follower.read() {
+                for mut login in follower.read() {
                     if login.reportable(&own_user) {
+                        // Asked now: the display may be gone in a moment.
+                        login.here = display_number(&login.host).is_some_and(shown_here);
                         send(login);
                     }
                 }
@@ -293,6 +369,7 @@ mod tests {
             line: line.into(),
             host: host.into(),
             time: 0,
+            here: false,
         };
         // An administrator's SSH login, however short.
         assert!(login("bocal", "pts/0", "10.23.1.3").reportable_on("me", 0));
@@ -320,8 +397,32 @@ mod tests {
             text.starts_with("bocal signed in from 10.23.1.3 on pts/0 at "),
             "{text}"
         );
+        // A second desktop on this computer isn't somewhere else.
+        let mut second = login("me", "pts/5", ":3");
+        assert!(second.reportable_on("me", 0));
+        assert!(second.describe("me").contains("signed in from :3 on pts/5"));
+        second.here = true;
+        let text = second.describe("me");
+        assert!(
+            text.starts_with(
+                "your account signed in on another display of this computer (:3), on pts/5 at "
+            ),
+            "{text}"
+        );
         // Control characters in a remote name are dropped.
         assert_eq!(field(b"evil\x1b[2J\0junk"), "evil[2J");
+    }
+
+    #[test]
+    fn only_a_display_shown_on_this_computer_is_local() {
+        assert!(server_shows_here("Xwayland", "/usr/bin/Xwayland\0:3"));
+        assert!(server_shows_here("gnome-shell", "gnome-shell\0--wayland"));
+        assert!(!server_shows_here("Xvnc", "Xvnc\0:3"));
+        assert!(!server_shows_here("Xtigervnc", "/usr/bin/Xtigervnc\0:3"));
+        let xrdp = "/usr/lib/xorg/Xorg\0:10\0-config\0xrdp/xorg.conf";
+        assert!(!server_shows_here("Xorg", xrdp));
+        // Nobody there: unsure, so not local.
+        assert!(!shown_here(u32::MAX));
     }
 
     #[test]
