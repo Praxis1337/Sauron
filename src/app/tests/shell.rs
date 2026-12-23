@@ -768,6 +768,8 @@ fn the_island_preview_shows_the_row_pointed_at_or_just_changed() {
         IslandRow::Privacy,
         IslandRow::Alerts,
         IslandRow::Share,
+        IslandRow::Calls,
+        IslandRow::OneAtATime,
     ];
     for (enabled, docked) in [(true, true), (true, false), (false, true)] {
         app.c.desktop_clock.enabled = enabled;
@@ -782,6 +784,10 @@ fn the_island_preview_shows_the_row_pointed_at_or_just_changed() {
     assert_eq!(
         IslandRow::of(Change::Tool(Tool::Share, false)),
         Some(IslandRow::Share)
+    );
+    assert_eq!(
+        IslandRow::of(Change::PauseInCalls(false)),
+        Some(IslandRow::Calls)
     );
     assert_eq!(IslandRow::of(Change::Goal(30)), None);
     // Opening Settings again starts from the island itself.
