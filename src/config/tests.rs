@@ -586,6 +586,7 @@ fn desktop_clock_round_trip_and_validation() {
     assert!(cfg.desktop_clock.enabled && !cfg.desktop_clock.reminder);
     assert!(cfg.desktop_clock.docked);
     assert!(!cfg.desktop_clock.attendo_linked);
+    assert!(cfg.desktop_clock.pause_in_calls && cfg.desktop_clock.one_at_a_time);
     cfg.desktop_clock = ClockPrefs {
         enabled: false,
         docked: false,
@@ -612,6 +613,8 @@ fn desktop_clock_round_trip_and_validation() {
             alerts: true,
             share: false,
         },
+        pause_in_calls: false,
+        one_at_a_time: false,
     };
     assert_eq!(
         Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap())
@@ -639,6 +642,8 @@ fn desktop_clock_round_trip_and_validation() {
         "clock_click_away=sometimes",
         "clock_notifications=perhaps",
         "clock_dnd=2",
+        "clock_pause_in_calls=2",
+        "clock_one_at_a_time=perhaps",
         "clock_show_alerts=often",
     ] {
         let ini = format!("[Settings]\n{invalid}\n");
