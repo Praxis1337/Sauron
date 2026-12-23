@@ -20,6 +20,7 @@ use crate::app::desktop_clock::{
     media::{Command, Media, Playing},
     model::{reminder, Ask, Change, Clock, FocusCmd, Frame, FLOAT_H, PILL_W, TEST_ALERT},
     notify::{self, GnomeBanners, Notice, Notices, Tray},
+    turns::Rules,
 };
 use std::{
     io::{ErrorKind, Read},
@@ -32,6 +33,9 @@ use x11rb::{
     connection::Connection,
     protocol::{xproto::*, Event},
 };
+
+/// How long the island says what Sauron did to the music by itself.
+const SAID_FOR: Duration = Duration::from_secs(3);
 
 /// How long a new track takes to slide in.
 const SWAP: Duration = Duration::from_millis(450);
@@ -64,6 +68,8 @@ pub(super) fn serve(
     // one sliding in (since when, from which side), the side the next one
     // comes from (the button pressed).
     let mut players = media.players();
+    // When music pauses by itself, as the media thread was last told.
+    let mut rules_told: Option<Rules> = None;
     let mut last_track: Option<(String, String)> = None;
     let mut swap: Option<(Instant, f32)> = None;
     let mut swap_dir = 1.;
@@ -227,6 +233,14 @@ pub(super) fn serve(
                 test_until = frame.test.map(|at| at + TEST_ALERT);
             }
             clock.frame = frame;
+            let rules = Rules {
+                calls: clock.frame.prefs.pause_in_calls,
+                single: clock.frame.prefs.one_at_a_time,
+            };
+            if rules_told != Some(rules) {
+                rules_told = Some(rules);
+                media.send(Command::Rules(rules));
+            }
             next_idle = Instant::now();
             next_tick = Instant::now();
             dirty = true;
@@ -938,6 +952,15 @@ pub(super) fn serve(
             media_version = version;
             dirty = true;
         }
+        // What it did to the music by itself, said a moment.
+        let said = media.said().map(|(at, words)| (at + SAID_FOR, words));
+        let said = said.filter(|(until, _)| now < *until);
+        let said_until = said.as_ref().map(|(until, _)| *until);
+        let said = said.map(|(_, words)| words);
+        if clock.said != said {
+            clock.said = said;
+            dirty = true;
+        }
         // The card closed under a bar held: let go of it, unsaid.
         if open_card != Some(Mode::Media) {
             ctl.cancel();
@@ -1189,7 +1212,7 @@ pub(super) fn serve(
         let dances = card_open
             && motion
             && island.mode == Mode::Media
-            && playing.as_ref().is_some_and(|p| p.playing);
+            && (playing.as_ref().is_some_and(|p| p.playing) || players.iter().any(|p| p.playing));
         let dance = dances && now >= next_flow;
         if dance {
             next_flow = now + Duration::from_millis(50);
@@ -1606,6 +1629,9 @@ pub(super) fn serve(
             }
             if motion && clock.frame.sample.is_some() && clock.warning.is_none() {
                 soonest = soonest.min(next_wave);
+            }
+            if let Some(until) = said_until {
+                soonest = soonest.min(until);
             }
             // The strip grows, folds, a volume waits its turn, a drag's
             // next frame.

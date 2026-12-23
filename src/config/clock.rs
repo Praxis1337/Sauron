@@ -91,6 +91,10 @@ pub struct ClockPrefs {
     /// and this are one; GNOME's setting follows them.
     pub dnd: bool,
     pub tools: IslandTools,
+    /// Music pauses while an app uses the microphone, and resumes after.
+    pub pause_in_calls: bool,
+    /// Starting something new pauses what was playing, until it ends.
+    pub one_at_a_time: bool,
 }
 
 impl Default for ClockPrefs {
@@ -114,6 +118,8 @@ impl Default for ClockPrefs {
             notifications: true,
             dnd: false,
             tools: IslandTools::default(),
+            pause_in_calls: true,
+            one_at_a_time: true,
         }
     }
 }
@@ -178,6 +184,8 @@ impl ClockPrefs {
             "clock_show_privacy" => self.tools.privacy = parse_bool(value, line)?,
             "clock_show_alerts" => self.tools.alerts = parse_bool(value, line)?,
             "clock_show_share" => self.tools.share = parse_bool(value, line)?,
+            "clock_pause_in_calls" => self.pause_in_calls = parse_bool(value, line)?,
+            "clock_one_at_a_time" => self.one_at_a_time = parse_bool(value, line)?,
             "clock_shows" => {
                 self.shows = TimerShows::ALL[usize::from(number(0, 2)?)];
             }
@@ -203,6 +211,8 @@ impl ClockPrefs {
             ("show_privacy", self.tools.privacy),
             ("show_alerts", self.tools.alerts),
             ("show_share", self.tools.share),
+            ("pause_in_calls", self.pause_in_calls),
+            ("one_at_a_time", self.one_at_a_time),
         ] {
             let _ = writeln!(out, "clock_{key}={value}");
         }

@@ -89,7 +89,7 @@ pub(super) fn sound_server(proc: &Path, pid: u32) -> bool {
     })
 }
 
-fn pactl(args: &[&str]) -> Option<String> {
+pub(super) fn pactl(args: &[&str]) -> Option<String> {
     let out = crate::tools::command("pactl")
         .args(args)
         .env("LC_ALL", "C")

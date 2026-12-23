@@ -126,7 +126,9 @@ pub(super) fn strip_content(
                 .into_iter()
                 .filter(|s| !s.is_empty() && *s != title)
                 .collect();
-            let by = fit(c, &by.join(" · "), 11, room);
+            // Or why Sauron paused it, while it does.
+            let by = md.held.clone().unwrap_or_else(|| by.join(" · "));
+            let by = fit(c, &by, 11, room);
             let ink = if lit { k.text } else { k.secondary };
             c.text(&by, text_x as i32, (cy + 8.) as i32, 11, ink);
         }

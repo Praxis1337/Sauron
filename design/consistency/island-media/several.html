@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sauron · several players and calls</title>
+<style>
+:root{--page:#1f1e1d;--win:#262624;--edge:#3a3936;--text:#f5f4ef;--sec:#a6a39a;--ter:#7d7a72;--accent:#d97757;--warm:#f1d3c6;--ok:#5fd38a;
+--glass:rgba(31,27,25,.72);--hair:rgba(255,255,255,.14);--f07:rgba(255,255,255,.07);--f12:rgba(255,255,255,.12);--f16:rgba(255,255,255,.16);--f22:rgba(255,255,255,.22);
+--blur:blur(28px) saturate(1.45);--font:"SF Pro Text","Inter","Cantarell",system-ui,sans-serif;--serif:"Newsreader","Source Serif 4",Georgia,serif;--spring:cubic-bezier(.3,1.2,.5,1)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text);font:14px/1.45 var(--font)}
+button{font:inherit;color:inherit}
+main{max-width:1060px;margin:0 auto;padding:24px 24px 60px}
+h1{font:400 32px/1.1 var(--serif);margin:0 0 6px}
+h2{font:400 24px/1.15 var(--serif);margin:28px 0 8px}
+p{color:var(--sec);margin:0 0 12px;max-width:760px}
+.top{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 10px}
+.pillbtn{height:32px;padding:0 14px;border-radius:16px;border:1px solid var(--edge);background:var(--win);color:var(--sec);font-size:13px;cursor:pointer}
+.pillbtn:hover{color:var(--text)}
+.pillbtn.on{background:var(--accent);border-color:var(--accent);color:#fff}
+button:focus-visible,.sw:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+.desk{position:relative;height:520px;border-radius:16px;overflow:hidden;border:1px solid var(--edge);user-select:none;
+background:#15191f url("file:///usr/share/backgrounds/Cherry_Tree_in_Lakones_by_elenastravoravdi.jpg") center/cover}
+.bar{height:30px;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:12.5px;color:#ddd}
+
+/* the island */
+.isl{position:absolute;left:50%;top:3px;z-index:5;transform:translateX(-50%);background:var(--glass);border:1px solid var(--hair);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);
+overflow:hidden;width:236px;height:24px;border-radius:12px;transition:width .42s var(--spring),height .42s var(--spring),border-radius .36s}
+.isl.said{width:372px}
+.isl.card{width:420px;height:262px;border-radius:24px;box-shadow:0 22px 60px rgba(0,0,0,.45)}
+.pill{position:absolute;inset:0 0 auto;height:22px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:12.5px;white-space:nowrap;transition:opacity .2s}
+.isl.card .pill{opacity:0;pointer-events:none}
+.sep{width:1px;height:11px;background:var(--hair)}
+.now{display:inline-flex;align-items:center;padding:1px 7px;border:0;background:none;border-radius:10px;cursor:pointer;font-size:12px}
+.now:hover{background:var(--f12)}
+.say{max-width:0;opacity:0;overflow:hidden;display:inline-block;color:var(--warm);transition:max-width .42s var(--spring),opacity .25s,margin .3s}
+.isl.said .say{max-width:170px;opacity:1;margin-left:7px}
+.eq{display:inline-flex;gap:2px;align-items:center;height:12px}
+.eq i{width:2.5px;height:4px;background:var(--warm);border-radius:1.5px;opacity:.6;transition:height .3s,opacity .3s}
+.eq i:nth-child(2){height:7px}.eq i:nth-child(3){height:5px}
+.eq.go i{opacity:1;animation:eq .9s ease-in-out infinite}.eq.go i:nth-child(2){animation-delay:.2s}.eq.go i:nth-child(3){animation-delay:.42s}.eq.go i:nth-child(4){animation-delay:.6s}
+@keyframes eq{0%,100%{height:3px}50%{height:11px}}
+
+.crd{position:absolute;left:0;top:0;width:418px;height:260px;opacity:0;pointer-events:none;transition:opacity .2s .1s}
+.isl.card .crd{opacity:1;pointer-events:auto}
+.crd>*{position:absolute}
+.cover{left:18px;top:40px;width:68px;height:68px;border-radius:14px;box-shadow:0 4px 12px rgba(0,0,0,.35);transition:background .3s,filter .4s}
+.off .cover{filter:saturate(.55) brightness(.8)}
+.ttl{left:100px;top:52px;width:250px;transition:none}
+.ttl b{display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ttl small{display:block;font-size:12px;color:var(--sec);white-space:nowrap}
+.ttl.swap,.cover.swap{animation:swap .32s ease-out}
+@keyframes swap{from{opacity:0;transform:translateX(20px)}}
+.x{right:18px;top:40px}
+.ib{width:28px;height:28px;border-radius:50%;border:0;background:none;cursor:pointer;display:grid;place-items:center;padding:0}
+.ib:hover{background:var(--f16)}
+.big{width:46px;height:46px;background:var(--f12)}.big:hover{background:var(--f22)}
+.seek{left:18px;right:18px;top:140px;display:flex;align-items:center;gap:12px;font-size:11px;color:var(--sec);font-variant-numeric:tabular-nums}
+.line{flex:1;height:5px;border-radius:3px;background:var(--f12);overflow:hidden}.line i{display:block;height:100%;border-radius:3px;background:var(--text)}
+.chips{left:18px;top:187px;width:124px;display:flex;gap:6px}
+.chip{position:relative;height:22px;min-width:0;padding:0 9px;border:0;border-radius:11px;background:var(--f07);font-size:11px;color:var(--sec);cursor:pointer;transition:background .2s,color .2s}
+.chip span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:41px}
+.chip:hover{background:var(--f12);color:var(--text)}.chip.on{background:var(--f16);color:var(--text)}
+.mk{position:absolute;right:-3px;top:-6px;height:13px;width:15px;border-radius:7px;background:#3a322e;border:1px solid var(--hair);display:flex;gap:1.5px;align-items:center;justify-content:center;transform:scale(0);transition:transform .35s var(--spring)}
+.mk.go{transform:scale(1)}
+.mk i{width:1.5px;height:3px;background:var(--warm);border-radius:1px;animation:mk .8s ease-in-out infinite}.mk i:nth-child(2){animation-delay:.2s}.mk i:nth-child(3){animation-delay:.4s}
+@keyframes mk{0%,100%{height:2px}50%{height:7px}}
+.mid{left:0;right:0;top:175px;display:flex;justify-content:center;align-items:center;gap:10px;pointer-events:none}.mid>*{pointer-events:auto}
+.vol{right:18px;top:187px;width:120px;height:22px;display:flex;align-items:center;gap:6px;color:var(--sec)}
+.vol .line i{background:var(--warm)}
+
+/* three players or more: no room for names, so each is a tile with its letter */
+.chips.tiles{gap:5px}
+.tiles .chip{width:22px;height:22px;padding:0;border-radius:7px;color:#fff;font-weight:700;background:var(--tone);opacity:.55;transition:opacity .2s,box-shadow .2s;overflow:visible}
+.tiles .chip span{max-width:none}
+.tiles .chip:hover{opacity:1;background:var(--tone)}
+.tiles .chip.on{opacity:1;background:var(--tone);box-shadow:0 0 0 1.5px #1f1b19,0 0 0 3px var(--text)}
+.tiles .mk{right:-5px;top:-7px}
+.name{display:none;position:absolute;bottom:28px;left:0;padding:2px 7px;border-radius:7px;background:rgba(0,0,0,.8);color:#fff;font-size:11px;font-weight:400;white-space:nowrap;pointer-events:none;z-index:2}
+.tiles .chip:hover .name,.tiles .chip.peek .name{display:block}
+
+/* the apps on the desk */
+.apps{position:absolute;left:24px;right:24px;bottom:22px;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:16px}
+.apps .more{display:none}.apps.four{gap:10px}.apps.four .more{display:flex}.apps.four .app{padding:12px}.four h3 span{font-size:11px}
+.app{height:176px;border-radius:13px;background:rgba(24,23,22,.93);border:1px solid var(--hair);box-shadow:0 14px 36px rgba(0,0,0,.4);padding:13px 15px;display:flex;flex-direction:column;transition:border-color .3s}
+.app.live{border-color:var(--ok)}
+.app h3{margin:0 0 9px;font-size:12.5px;font-weight:600;color:var(--sec);display:flex;justify-content:space-between}
+.app h3 span{font-weight:400;color:var(--ter)}.app.live h3 span{color:var(--ok)}
+.app .art{flex:1;border-radius:8px;margin-bottom:10px;display:grid;place-items:center;font-size:13px}
+.app button{height:30px;border-radius:8px;border:0;background:var(--f12);cursor:pointer;font-size:13px}.app button:hover{background:var(--f22)}
+.rings{display:flex;gap:12px}.rings i{width:34px;height:34px;border-radius:50%;background:#5865f2;box-shadow:0 0 0 0 rgba(95,211,138,.7)}.rings i+i{background:#3f8f64}
+.live .rings i{animation:ring 1.5s ease-out infinite}.live .rings i+i{animation-delay:.6s}
+@keyframes ring{70%,100%{box-shadow:0 0 0 11px rgba(95,211,138,0)}}
+.cap{min-height:24px;margin:12px 2px 0;font-size:15px;color:var(--text)}
+
+/* settings */
+.box{max-width:640px;background:var(--win);border:1px solid var(--edge);border-radius:14px;overflow:hidden}
+.gt{font-size:12.5px;font-weight:600;color:var(--sec);margin:0 0 6px 4px}
+.row{display:flex;align-items:center;gap:16px;padding:12px 15px;border-top:1px solid var(--edge)}.row:first-child{border-top:0}
+.row div{flex:1}.row small{display:block;color:var(--sec);font-size:12.5px}
+.sw{width:36px;height:21px;border-radius:11px;border:0;padding:0;background:var(--edge);position:relative;cursor:pointer;flex:none;transition:.2s}
+.sw:after{content:"";position:absolute;left:2px;top:2px;width:17px;height:17px;border-radius:50%;background:#fff;transition:.2s}
+.sw[aria-checked=true]{background:var(--accent)}.sw[aria-checked=true]:after{left:17px}
+ul{color:var(--sec);margin:0;padding-left:18px;max-width:760px}li{margin:5px 0}li b{color:var(--text)}
+</style>
+</head>
+<body>
+<main>
+<h1>Several players, and calls</h1>
+<p>Pick a story to watch it, or use the apps yourself. Click the music bars in the island to open or close the card.</p>
+<div class="top">
+  <button class="pillbtn" data-s="call">A call comes in</button>
+  <button class="pillbtn" data-s="other">You start a video</button>
+  <button class="pillbtn" data-s="both">Play both at once</button>
+  <button class="pillbtn" data-s="four">Four at once</button>
+</div>
+<div class="desk">
+  <div class="bar"><span>Activities</span><span>Sound</span></div>
+  <div class="isl" id="isl">
+    <div class="pill"><span>Wed 14:20</span><span class="sep"></span><span>4h 12m</span><span class="sep"></span>
+      <button class="now" id="now" aria-label="Open the player"><span class="eq" id="eq"><i></i><i></i><i></i><i></i></span><span class="say" id="say"></span></button></div>
+    <div class="crd" id="crd">
+      <div class="cover" id="cover"></div>
+      <div class="ttl" id="ttl"><b></b><small></small></div>
+      <button class="ib x" id="close" aria-label="Close"></button>
+      <div class="seek"><span id="pos"></span><div class="line"><i id="fill"></i></div><span id="left"></span></div>
+      <div class="chips" id="chips"></div>
+      <div class="mid"><button class="ib" data-i="prev" aria-label="Previous"></button><button class="ib big" id="toggle" aria-label="Play or pause"></button><button class="ib" data-i="next" aria-label="Next"></button></div>
+      <div class="vol"><span data-i="vol" style="display:grid"></span><div class="line"><i style="width:62%"></i></div></div>
+    </div>
+  </div>
+  <div class="apps">
+    <div class="app" id="a-spotify"><h3>Spotify <span></span></h3><div class="art" style="background:radial-gradient(90% 120% at 30% 20%,#f0a080,#b85a3c 55%,#4a2a20)">Night Drive</div><button></button></div>
+    <div class="app" id="a-zen"><h3>Zen <span></span></h3><div class="art" style="background:radial-gradient(90% 120% at 70% 20%,#8fc0e8,#3a6ea5 55%,#1c2f4a)">Rust in 20 minutes</div><button></button></div>
+    <div class="app more" id="a-vlc"><h3>VLC <span></span></h3><div class="art" style="background:radial-gradient(90% 120% at 30% 20%,#f3c56a,#c47a1e 55%,#4b2c0c)">Lecture 4</div><button></button></div>
+    <div class="app more" id="a-chrome"><h3>Chrome <span></span></h3><div class="art" style="background:radial-gradient(90% 120% at 70% 20%,#9ad7b0,#3c8a5c 55%,#17382a)">Rain sounds</div><button></button></div>
+    <div class="app" id="a-call"><h3>Discord <span></span></h3><div class="art" style="background:#26272d"><div class="rings"><i></i><i></i></div></div><button></button></div>
+  </div>
+</div>
+<div class="cap" id="cap" aria-live="polite"></div>
+
+<h2>In Settings → Island</h2>
+<div class="gt">Music</div>
+<div class="box">
+  <div class="row"><div>Pause during calls<small>While an app uses your microphone. Your music resumes after.</small></div><button class="sw" role="switch" id="s-call" aria-label="Pause during calls"></button></div>
+  <div class="row"><div>One at a time<small>Starting something new pauses what was playing, until it ends.</small></div><button class="sw" role="switch" id="s-one" aria-label="One at a time"></button></div>
+</div>
+<p style="margin-top:9px">These work on the desk above. Both start on.</p>
+
+<h2>What's new here</h2>
+<ul>
+  <li><b>On the card:</b> a small mark on the button of each player that's making sound. It sits on the corner, so the names keep their room.</li>
+  <li><b>With three players or more:</b> names no longer fit beside the buttons, so each becomes a tile with its letter and colour. Up to five fit.</li>
+  <li><b>In the island:</b> a few words when Sauron pauses or resumes your music, gone after three seconds.</li>
+  <li><b>Under the title:</b> why it's paused, while it is. Press play and it's yours again: Sauron leaves it alone.</li>
+</ul>
+</main>
+<script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const I={prev:'<path d="M6 5v14M19 5l-10 7 10 7z"/>',next:'<path d="M18 5v14M5 5l10 7-10 7z"/>',play:'<path d="M7 4l13 8-13 8z"/>',pause:'<path d="M7 4h4v16H7zM14 4h4v16h-4z"/>',
+close:'<path d="M6 6l12 12M18 6L6 18" fill="none" stroke-width="2.2" stroke-linecap="round"/>',vol:'<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 9a4 4 0 010 6" fill="none" stroke-width="2" stroke-linecap="round"/>'};
+const ico=(n,z=14)=>`<svg viewBox="0 0 24 24" width="${z}" height="${z}" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round">${I[n]}</svg>`;
+$$('[data-i]').forEach(e=>e.innerHTML=ico(e.dataset.i));$('#close').innerHTML=ico('close');
+const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+const P={spotify:{chip:'Spotify',app:'Spotify',title:'Night Drive',by:'Kavinsky',len:240,tone:'#43a97f'},zen:{chip:'Mozilla zen',app:'Mozilla zen',title:'Rust in 20 minutes',by:'Code Hour',len:1200,tone:'#4f86e8'},
+vlc:{chip:'VLC',app:'VLC',title:'Lecture 4',by:'',len:3100,tone:'#e08a2e'},chrome:{chip:'Chrome',app:'Chrome',title:'Rain sounds',by:'Sleepy Room',len:3600,tone:'#d6608c'}};
+const ALL=Object.keys(P);
+let S,sayT,run=0;
+// held: why Sauron paused a player ('call', or the player that took over)
+function reset(){S={on:{spotify:true},there:{spotify:true},held:{},pos:{spotify:72,zen:0,vlc:0,chrome:0},call:false,shown:'spotify',card:false,callSw:S?S.callSw:true,oneSw:S?S.oneSw:true};clearTimeout(sayT);$('#isl').classList.remove('said');$('.apps').classList.remove('four')}
+function say(t){$('#say').textContent=t;$('#isl').classList.add('said');clearTimeout(sayT);sayT=setTimeout(()=>$('#isl').classList.remove('said'),3000)}
+function show(p){if(S.shown===p)return;S.shown=p;for(const e of[$('#ttl'),$('#cover')]){e.classList.remove('swap');void e.offsetWidth;e.classList.add('swap')}}
+function play(p){S.there[p]=true;S.on[p]=true;delete S.held[p];
+  const w=S.oneSw?ALL.filter(o=>o!==p&&S.on[o]):[];w.forEach(o=>{S.on[o]=false;S.held[o]=p});
+  if(w.length)say((w.length>1?w.length+' players':P[w[0]].app)+' paused');
+  show(p);paint()}
+function pause(p,ended){const by=S.held[p]||(S.call&&S.callSw?'call':'');S.on[p]=false;delete S.held[p];if(ended){S.there[p]=false;S.pos[p]=0}
+  const w=ALL.filter(o=>S.held[o]===p);
+  w.forEach(o=>{if(by)S.held[o]=by;else{delete S.held[o];S.on[o]=true}});
+  if(w.length&&!by)say(P[w[0]].app+' resumed');
+  if(S.shown===p&&(w.length||ended)){const n=w[0]||ALL.find(o=>S.on[o])||ALL.find(o=>S.there[o]);if(n)show(n)}
+  paint()}
+function call(v){S.call=v;
+  if(v&&S.callSw){const w=Object.keys(P).filter(p=>S.on[p]);w.forEach(p=>{S.on[p]=false;S.held[p]='call'});if(w.length)say('Paused for your call')}
+  if(!v){const w=Object.keys(P).filter(p=>S.held[p]==='call');w.forEach(p=>{S.on[p]=true;delete S.held[p]});if(w.length)say('Music resumed')}
+  paint()}
+function paint(){
+  const p=S.shown,d=P[p],on=S.on[p],h=S.held[p];
+  $('#isl').classList.toggle('card',S.card);$('#crd').classList.toggle('off',!on);
+  $('#eq').classList.toggle('go',ALL.some(i=>S.on[i]));
+  $('#cover').style.background=getComputedStyle($('#a-'+p+' .art')).background;
+  $('#ttl b').textContent=d.title;$('#ttl small').textContent=h==='call'?'Paused for your call':h?'Paused for '+P[h].app:(d.by?d.by+'  ·  ':'')+d.app;
+  $('#ttl small').style.color=h?'var(--warm)':'';
+  $('#toggle').innerHTML=ico(on?'pause':'play',19);
+  const ids=Object.keys(P).filter(i=>S.there[i]);
+  if($('#chips').dataset.ids!==ids.join()){const many=ids.length>2;$('#chips').dataset.ids=ids.join();$('#chips').classList.toggle('tiles',many);$('#chips').innerHTML=ids.map(i=>`<button class="chip" data-p="${i}" aria-label="${P[i].app}" style="--tone:${P[i].tone}"><span>${many?P[i].chip[0]:P[i].chip}</span>${many?`<div class="name">${P[i].app}</div>`:''}<div class="mk"><i></i><i></i><i></i></div></button>`).join('')}
+  $$('.chip').forEach(c=>{c.classList.toggle('on',c.dataset.p===p);c.querySelector('.mk').classList.toggle('go',S.on[c.dataset.p])});
+  for(const i in P){const a=$('#a-'+i);a.classList.toggle('live',S.on[i]);a.querySelector('h3 span').textContent=S.on[i]?'Playing':S.held[i]?'Paused by Sauron':S.there[i]?'Paused':'';a.querySelector('button').textContent=S.on[i]?(i!=='spotify'?(i==='zen'?'End the video':'Stop'):'Pause'):(i!=='spotify'?(i==='zen'?'Play the video':'Play'):'Play')}
+  const c=$('#a-call');c.classList.toggle('live',S.call);c.querySelector('h3 span').textContent=S.call?'On a call, mic in use':'';c.querySelector('button').textContent=S.call?'Hang up':'Join a call';
+  $('#s-call').setAttribute('aria-checked',S.callSw);$('#s-one').setAttribute('aria-checked',S.oneSw);time()}
+function time(){const d=P[S.shown],t=S.pos[S.shown];$('#pos').textContent=fmt(t);$('#left').textContent='-'+fmt(d.len-t);$('#fill').style.width=t/d.len*100+'%'}
+setInterval(()=>{for(const i in P)if(S.on[i])S.pos[i]=(S.pos[i]+.25)%P[i].len;time()},250);
+// stories
+const cap=t=>$('#cap').textContent=t,wait=s=>new Promise(r=>setTimeout(r,s*1000));
+const card=v=>{S.card=v;paint()};
+const STORY={
+ call:[[0,()=>cap('Spotify is playing.')],[2.2,()=>{call(true);cap('You join a call. The music pauses, and the island says why.')}],[3.6,()=>{card(true);cap('Open the card and it says the same.')}],[3.2,()=>card(false)],[.8,()=>{call(false);cap('You hang up, and the music comes back by itself.')}],[4,()=>{}]],
+ other:[[0,()=>cap('Spotify is playing.')],[1.8,()=>card(true)],[1.4,()=>{play('zen');cap('You start a video. Spotify pauses, and the mark moves to Zen.')}],[3.6,()=>{show('spotify');paint();cap('Spotify is one click away, and says what it is waiting for.')}],[3.2,()=>{show('zen');paint()}],[1.2,()=>{card(false);pause('zen',true);cap('The video ends, and Spotify picks up where it was.')}],[4,()=>{}]],
+ both:[[0,()=>{S.oneSw=false;paint();cap('With "One at a time" off, things play together.')}],[2,()=>card(true)],[1.2,()=>{play('zen');cap('Both have the mark, so you can see that two are playing.')}],[3.4,()=>{show('spotify');paint();cap('Pick either one: the buttons and the volume are for the one you picked.')}],[3,()=>{pause('spotify');cap('Pause Spotify, and the video keeps going.')}],[4,()=>{}]],
+ four:[[0,()=>{S.oneSw=false;$('.apps').classList.add('four');paint();cap('Four things play at once, with "One at a time" off.')}],[1.6,()=>card(true)],[1,()=>play('zen')],[1.1,()=>{play('vlc');cap('From three on, names no longer fit, so each player becomes a small tile.')}],[1.1,()=>play('chrome')],
+  [2.6,()=>{$('.chip[data-p=vlc]').classList.add('peek');cap('Rest the pointer on a tile for its name.')}],[2,()=>{$$('.peek').forEach(e=>e.classList.remove('peek'));show('spotify');paint();cap('Click one to control it. The ring shows which one you are on.')}],
+  [2.8,()=>{pause('spotify');cap('Pause it, and its mark goes. The other three keep playing.')}],[3,()=>{play('spotify');S.oneSw=true;S.on={spotify:true};S.held={zen:'spotify',vlc:'spotify',chrome:'spotify'};paint();cap('With "One at a time" on, as it starts, only one of the four plays.')}],[4.5,()=>{}]]};
+async function tell(n){const me=++run;$$('[data-s]').forEach(b=>b.classList.toggle('on',b.dataset.s===n));
+  while(me===run){S=null;reset();paint();for(const[t,f]of STORY[n]){await wait(t);if(me!==run)return;f()}}}
+const mine=()=>{run++;$$('[data-s]').forEach(b=>b.classList.remove('on'));cap('')};
+$$('[data-s]').forEach(b=>b.onclick=()=>tell(b.dataset.s));
+const by=(s,f)=>$(s).addEventListener('click',()=>{mine();f()});
+by('#now',()=>card(!S.card));by('#close',()=>card(false));
+by('#toggle',()=>S.on[S.shown]?pause(S.shown):play(S.shown));
+by('#a-spotify button',()=>S.on.spotify?pause('spotify'):play('spotify'));
+by('#a-zen button',()=>S.on.zen?pause('zen',true):play('zen'));
+for(const i of['vlc','chrome'])by('#a-'+i+' button',()=>S.on[i]?pause(i,true):play(i));
+by('#a-call button',()=>call(!S.call));
+by('#s-call',()=>{S.callSw=!S.callSw;paint()});by('#s-one',()=>{S.oneSw=!S.oneSw;paint()});
+$('#chips').addEventListener('click',e=>{const c=e.target.closest('.chip');if(c){mine();show(c.dataset.p);paint()}});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&S.card){mine();card(false)}});
+reset();tell('call');
+</script>
+</body>
+</html>
