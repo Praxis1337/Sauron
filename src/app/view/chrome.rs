@@ -3,7 +3,7 @@ use super::{widgets::*, El};
 use crate::{
     app::update::sidebar::{
         dragged_pins, Hit, SideAction, FOCUS_IN, FOCUS_OUT, FOLD, HOVER, MOVE, POP, RESULT,
-        SEARCH_FIELD, STAGGER,
+        SEARCH_FIELD, SELECT, SELECT_FROM, STAGGER,
     },
     icons::{icon, Icon},
     theme::{alpha, button_paint, entry_paint, fill, mix, pad, rgb, ui_font, Btn, Colors},
@@ -156,6 +156,14 @@ pub(super) fn name_text<'a>(
     rich.size(13).wrapping(Wrapping::None).into()
 }
 
+/// From fill `a` to fill `b`, each counting by how solid it is: a faint
+/// white on its way to a solid grey never passes through a lighter one.
+fn blend(a: Color, b: Color, t: f32) -> Color {
+    let solid = a.a + (b.a - a.a) * t;
+    let share = if solid > 0. { b.a * t / solid } else { t };
+    alpha(mix(a, b, share), solid)
+}
+
 /// The fill behind a page: the selection's at `sel`, the pointer's, or
 /// lifted off the list while it's dragged.
 fn row_paint(
@@ -171,11 +179,12 @@ fn row_paint(
         let background = if lifted {
             Some(k.card)
         } else if sel > 0. {
-            let c = alpha(on, sel);
+            // From the hover's own light, so a click never dims the row.
             Some(if hover {
-                mix(c, shade, if k.dark { 0.02 } else { 0.015 })
+                let full = mix(on, shade, if k.dark { 0.02 } else { 0.015 });
+                blend(hover_fill, full, sel)
             } else {
-                c
+                alpha(on, sel)
             })
         } else if hover {
             Some(hover_fill)
@@ -240,7 +249,7 @@ impl App {
 
     /// How selected `tab` looks (0 to 1), while the selection hands over.
     fn side_sel(&self, tab: Tab) -> f32 {
-        let e = ease_in_out(since(self.tab_changed, FOLD));
+        let e = SELECT_FROM + (1. - SELECT_FROM) * ease_out(since(self.tab_changed, SELECT));
         if self.tab == tab {
             e
         } else if self.side.tab_from == Some(tab) {
@@ -270,7 +279,7 @@ impl App {
         }
     }
 
-    /// The sidebar: the name, search, Home, pinned pages, the sections, and
+    /// The sidebar: the name, search, pinned pages, Home, the sections, and
     /// Settings with the state of monitoring at the bottom. Only the pages
     /// scroll.
     pub(super) fn sidebar(&self, k: Colors) -> El<'_> {
@@ -570,7 +579,7 @@ impl App {
             .width(Length::Fill)
             .padding(pad(9., 10., 9., 10.))
             .style(row_paint(k, sel, hover, opts.lifted));
-        // A pinned page can be dragged; a press on it waits to see which.
+        // A pinned page opens on the press too, and can then be dragged.
         let press = if pinned && !opts.result {
             Msg::SideDragStart(tab)
         } else {
@@ -616,7 +625,7 @@ impl App {
             }
         }
         // The chevron turns as the pages go or come.
-        let e = ease_in_out(prog(at, 0., FOLD));
+        let e = ease_out(prog(at, 0., FOLD));
         let turn = if folded { 1. - e } else { e };
         head = head
             .push(fill_w())
@@ -632,7 +641,7 @@ impl App {
         .into()
     }
 
-    /// Home, the pinned pages, and each section with its pages. A page
+    /// The pinned pages, Home, and each section with its pages. A page
     /// pinned or unpinned shrinks away from where it was as it grows in
     /// where it goes; a folding section's pages shrink away together, and
     /// opening brings them back one after another. A held pin shows where
@@ -658,7 +667,7 @@ impl App {
         };
         let (before, move_e) = match &m.moved {
             Some((_, before, at)) if prog(Some(*at), 0., MOVE) < 1. => {
-                (before.clone(), ease_in_out(prog(Some(*at), 0., MOVE)))
+                (before.clone(), ease_out(prog(Some(*at), 0., MOVE)))
             }
             _ => (pins.clone(), 1.),
         };
@@ -689,8 +698,8 @@ impl App {
                     // The page you're on stays when its section folds.
                     _ if tab == self.tab => 1.,
                     (true, None) => 0.,
-                    (true, Some(at)) => 1. - ease_in_out(prog(Some(at), 0., FOLD)),
-                    (false, at) => ease_in_out(prog(at, STAGGER * i as f32, FOLD)),
+                    (true, Some(at)) => 1. - ease_out(prog(Some(at), 0., FOLD)),
+                    (false, at) => ease_out(prog(at, STAGGER * i as f32, FOLD)),
                 };
                 let e = moved * fold;
                 if e > 0. {
@@ -699,13 +708,7 @@ impl App {
             }
             list
         };
-        let mut list = Column::new()
-            .spacing(2)
-            .push(self.side_item(k, Tab::Home, opts(Tab::Home)));
-        // Today's pages sit right under Home, without a heading.
-        for section in Section::ALL.into_iter().filter(|s| !s.headed()) {
-            list = section_rows(list, section);
-        }
+        let mut list = Column::new().spacing(2);
         if !pins.is_empty() || !before.is_empty() {
             list = list.push(self.side_heading(k, "Pinned", None));
             if let Some(drag) = m.drag.filter(|d| d.lifted()) {
@@ -739,6 +742,15 @@ impl App {
                     }
                 }
             }
+            // Home has no heading: a line keeps it out of the pins.
+            let line = container(Space::new().width(Length::Fill).height(1));
+            let line = line.style(fill(k.sidebar_edge, 0.));
+            list = list.push(container(line).padding([6, 6]));
+        }
+        list = list.push(self.side_item(k, Tab::Home, opts(Tab::Home)));
+        // Today's pages sit right under Home, without a heading.
+        for section in Section::ALL.into_iter().filter(|s| !s.headed()) {
+            list = section_rows(list, section);
         }
         for section in Section::ALL.into_iter().filter(|s| s.headed()) {
             list = section_rows(list, section);
@@ -828,19 +840,19 @@ impl App {
         .into()
     }
 
-    /// The folded sidebar: icons in groups (Home with Today's pages,
-    /// pinned, each section),
-    /// hairlines between them.
+    /// The folded sidebar: icons in groups (pinned, Home with Today's
+    /// pages, each section), hairlines between them.
     fn side_icons(&self, k: Colors) -> El<'_> {
         let pins = self.c.ui.pins();
         let mut home = vec![Tab::Home];
         for section in Section::ALL.into_iter().filter(|s| !s.headed()) {
             home.extend(sidebar::section_pages(section, &pins));
         }
-        let mut groups: Vec<Vec<Tab>> = vec![home];
+        let mut groups: Vec<Vec<Tab>> = Vec::new();
         if !pins.is_empty() {
             groups.push(pins.clone());
         }
+        groups.push(home);
         for section in Section::ALL.into_iter().filter(|s| s.headed()) {
             let tabs = sidebar::section_pages(section, &pins);
             if !tabs.is_empty() {
@@ -1152,5 +1164,33 @@ impl App {
         ])
         .style(fill(k.separator, 2.))
         .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clicked_row_goes_from_its_hover_to_selected_without_a_flash() {
+        for k in [
+            Colors::new(sauron::config::ThemeMode::Dark),
+            Colors::new(sauron::config::ThemeMode::Light),
+        ] {
+            // How light the row looks on the sidebar.
+            let seen = |sel: f32| {
+                let c = match row_paint(k, sel, true, false)(&Theme::Dark).background {
+                    Some(iced::Background::Color(c)) => c,
+                    _ => panic!("no fill"),
+                };
+                mix(k.sidebar, alpha(c, 1.), c.a).g
+            };
+            let steps: Vec<f32> = (0..=10).map(|i| seen(i as f32 / 10.)).collect();
+            let up = steps[10] > steps[0];
+            for w in steps.windows(2) {
+                let (a, b) = if up { (w[0], w[1]) } else { (w[1], w[0]) };
+                assert!(b >= a - 0.002, "{steps:?}");
+            }
+        }
     }
 }
