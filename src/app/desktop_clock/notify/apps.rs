@@ -414,7 +414,7 @@ async fn run_action(app: &str, act: &Action, time: u32) -> bool {
 const LINEAGE_MOST: usize = 5;
 
 /// `pid`, then its parents, nearest first: a few, never init.
-pub(super) fn lineage(pid: u32) -> Vec<u32> {
+pub(in super::super) fn lineage(pid: u32) -> Vec<u32> {
     let mut out = Vec::new();
     let mut at = pid;
     while at > 1 && out.len() < LINEAGE_MOST {

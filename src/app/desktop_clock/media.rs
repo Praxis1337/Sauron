@@ -2,8 +2,10 @@
 //! Firefox, Chrome, VLC and the rest), and its buttons. A small thread asks
 //! the players once a second, and again right after a button is pressed.
 use super::{
+    browser_level::{is_browser, Levels, Set},
     notify::{
         files::read_plain,
+        lineage,
         wire::{self, Kind, SmallValue},
     },
     turns::{By, Do, Rules, Said, Seen, Turn, Turns},
@@ -686,6 +688,8 @@ struct About {
     app: String,
     entry: Option<String>,
     can_raise: bool,
+    /// The process behind it, for its place in the sound mixer.
+    pid: Option<u32>,
 }
 
 /// One of the player's own properties, not of what it plays.
@@ -702,10 +706,113 @@ async fn own_property(bus: &zbus::Connection, name: &str, property: &str) -> Opt
     m.body().deserialize::<SmallValue>().ok()?.0
 }
 
+/// The process that owns a name on the bus.
+async fn owner(bus: &zbus::Connection, name: &str) -> Option<u32> {
+    let m = call(
+        bus,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetConnectionUnixProcessID",
+        &(name,),
+    )
+    .await?;
+    m.body().deserialize::<u32>().ok()
+}
+
+/// Whether process `pid` is `app`, or one of its own (Chrome plays from a
+/// process of its own): not another program it started.
+fn of_app(pid: u32, app: u32) -> bool {
+    let exe = |pid: u32| std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    pid == app || lineage(pid).contains(&app) && exe(pid).is_some() && exe(pid) == exe(app)
+}
+
+/// How long the sound mixer may take to answer, and how long it's left
+/// alone when it didn't.
+const MIXER_WAIT: Duration = Duration::from_secs(1);
+const MIXER_REST: Duration = Duration::from_secs(10);
+
+/// The browsers' levels in the sound mixer, asked for off this thread.
+#[derive(Default)]
+struct Mixer {
+    levels: Levels,
+    /// It didn't answer: not asked again before this.
+    rest: Option<Instant>,
+}
+
+impl Mixer {
+    /// Run `work` with the mixer. None when it doesn't answer.
+    async fn ask<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce() -> Option<T> + Send + 'static,
+    ) -> Option<T> {
+        if self.rest.is_some_and(|until| Instant::now() < until) {
+            return None;
+        }
+        let done = tokio::task::spawn_blocking(work);
+        let got = match tokio::time::timeout(MIXER_WAIT, done).await {
+            Ok(done) => done.ok().flatten(),
+            Err(_) => None,
+        };
+        self.rest = got.is_none().then(|| Instant::now() + MIXER_REST);
+        got
+    }
+
+    async fn apply(&mut self, set: Vec<Set>) {
+        if !set.is_empty() {
+            self.ask(move || {
+                set.iter()
+                    .for_each(|(p, v)| sauron::devices::set_level(p, *v));
+                Some(())
+            })
+            .await;
+        }
+    }
+
+    /// Browser `name`'s volume, run by process `pid`: its level in the
+    /// mixer, or what it says itself (`said`) when it isn't found there.
+    async fn volume(
+        &mut self,
+        name: &str,
+        pid: Option<u32>,
+        playing: bool,
+        said: Option<f64>,
+    ) -> Option<f64> {
+        let Some(app) = pid else { return said };
+        let own = self
+            .ask(move || {
+                let mut all = sauron::devices::playing_now()?;
+                all.retain(|p| p.pid.is_some_and(|pid| of_app(pid, app)));
+                Some(all)
+            })
+            .await;
+        let answered = own.is_some();
+        if let Some(own) = own {
+            let set = self.levels.look(name, own);
+            self.apply(set).await;
+        }
+        // Paused with nothing in the mixer yet, its level isn't known.
+        let level = self.levels.level(name);
+        level.or(said.filter(|_| playing || !answered))
+    }
+
+    /// Set browser `name`'s volume; false when it isn't in the mixer.
+    async fn set(&mut self, name: &str, v: f64) -> bool {
+        match self.levels.set(name, v) {
+            Some(set) => {
+                self.apply(set).await;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 async fn about(bus: &zbus::Connection, name: &str) -> About {
     let app = identity(bus, name).await;
     let entry = own_property(bus, name, "DesktopEntry").await;
     let can_raise = own_property(bus, name, "CanRaise").await;
+    let pid = owner(bus, name).await;
     About {
         app,
         entry: entry
@@ -713,6 +820,7 @@ async fn about(bus: &zbus::Connection, name: &str) -> About {
             .map(|s| short(&s, NAME_MOST))
             .filter(|s| !s.is_empty()),
         can_raise: can_raise.is_some_and(|v| matches!(&*v, Value::Bool(true))),
+        pid,
     }
 }
 
@@ -854,6 +962,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
     let mut listener = 0u64;
     let mut calls: Option<sauron::devices::CallWatch> = None;
     let mut last_held: Option<String> = None;
+    let mut mixer = Mixer::default();
     loop {
         let mut new_art = false;
         while let Some((job, cover)) = arrived.take().or_else(|| art_rx.try_recv().ok()) {
@@ -945,6 +1054,22 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             if *s.players != list {
                 s.players = Arc::new(list);
                 s.version += 1;
+            }
+        }
+        // A browser's volume is its level in the sound mixer.
+        if listed {
+            let there = |name: &str| {
+                silent
+                    .iter()
+                    .chain(found.iter().map(|(n, _)| n))
+                    .any(|n| n == name)
+            };
+            mixer.levels.keep(there);
+        }
+        if let Some((name, r)) = pick.map(|i| &mut found[i]) {
+            if name.strip_prefix(PREFIX).is_some_and(is_browser) {
+                let pid = names.get(name).and_then(|a| a.pid);
+                r.volume = mixer.volume(name, pid, r.playing, r.volume).await;
             }
         }
         let next = match pick {
@@ -1101,6 +1226,11 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                     // A new volume needs no pause: it's read back at once.
                     // Coming up changes nothing of what plays.
                     settle |= !matches!(command, Command::Volume(_) | Command::Raise(_));
+                    if let Command::Volume(v) = command {
+                        if mixer.set(name, v).await {
+                            continue;
+                        }
+                    }
                     act(&bus, name, &r, command).await;
                 }
                 if settle {

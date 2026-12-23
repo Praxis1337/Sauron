@@ -25,6 +25,7 @@
 
 mod audio;
 mod calls;
+mod loudness;
 mod opens;
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,7 @@ pub use audio::{
 use audio::{microphone_recordings, recording_user, Announcements};
 use audio::{process_of, sound_server};
 pub use calls::{calls, watch_calls, CallWatch};
+pub use loudness::{playbacks, playing_now, set_level, Playback};
 use opens::{direct_recorders, hidden_recorders, is_camera_node, is_capture_node, Opens};
 
 use std::{
