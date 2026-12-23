@@ -62,6 +62,8 @@ pub enum MediaHit {
     /// The speaker: mute, and back.
     Mute,
     Close,
+    /// The player's name under the title: its app comes up.
+    App,
 }
 
 /// The card's two bars.
@@ -142,12 +144,38 @@ fn chips(c: &mut Canvas, players: &[Player]) -> Vec<(usize, String, f32, f32)> {
     out
 }
 
+/// The title's left edge, and the room it and the line under it have.
+const TITLE_X: f32 = 18. + COVER.0 + 14.;
+const TITLE_ROOM: f32 = MEDIA.0 - TITLE_X - 18. - 2. * SMALL - 8.;
+/// The middle of the line under the title.
+const BY_Y: f32 = COVER.1 + 46.;
+
+/// The line under the title: who it's by, then the player's name, its left
+/// edge and width. The name stays whole while it can (it's a button): a
+/// long artist is cut first. No name when the title is already that.
+fn byline(c: &mut Canvas, md: &Playing) -> (String, Option<(String, f32, f32)>) {
+    if md.app.is_empty() || md.title.is_empty() || md.app == md.title {
+        return (fit(c, &md.artist, 12, TITLE_ROOM), None);
+    }
+    let app = fit(c, &md.app, 12, TITLE_ROOM * 0.6);
+    let w = c.width(&app, 12);
+    if md.artist.is_empty() || md.artist == md.title {
+        return (String::new(), Some((app, TITLE_X, w)));
+    }
+    const DOT: &str = "  ·  ";
+    let dot = c.width(DOT, 12);
+    let by = fit(c, &md.artist, 12, TITLE_ROOM - w - dot);
+    let x = TITLE_X + c.width(&by, 12) + dot;
+    (format!("{by}{DOT}"), Some((app, x, w)))
+}
+
 /// What's under `(x, y)` in the grown window, on the open media card (but
 /// its tabs). Every part takes more than it shows: the bars 26 pixels
 /// tall, the buttons a little round them.
 pub fn media_hit(
     fonts: &mut Fonts,
     capsule: Shape,
+    md: &Playing,
     players: &[Player],
     x: f32,
     y: f32,
@@ -156,6 +184,12 @@ pub fn media_hit(
     let near = |(cx, cy): (f32, f32), r: f32| (lx - cx).abs() < r && (ly - cy).abs() < r;
     if near(CLOSE, SMALL + 2.) {
         return Some(MediaHit::Close);
+    }
+    if (ly - BY_Y).abs() < 10. {
+        let (_, app) = byline(&mut Canvas::new(fonts, 1, 1), md);
+        return app
+            .filter(|(_, ax, aw)| (ax - 4. ..ax + aw + 4.).contains(&lx))
+            .map(|_| MediaHit::App);
     }
     let mid = MEDIA.0 / 2.;
     if near((mid, ROW_Y), BIG + 2.) {
@@ -398,23 +432,28 @@ pub(super) fn media_rows(
                 bars(c, cx + size / 2., cy + size / 2., size * 0.8, md, t, motion);
             }
         }
-        let text_x = ox + 18. + size + 14.;
-        let room = MEDIA.0 - (text_x - ox) - 18. - 2. * SMALL - 8.;
+        let text_x = ox + TITLE_X;
         let title = if md.title.is_empty() {
             md.app.as_str()
         } else {
             md.title.as_str()
         };
         c.bold = true;
-        let title = fit(c, title, 15, room);
+        let title = fit(c, title, 15, TITLE_ROOM);
         c.text(&title, text_x as i32, (oy + top + 24.) as i32, 15, k.text);
         c.bold = false;
-        let by: Vec<&str> = [md.artist.as_str(), md.app.as_str()]
-            .into_iter()
-            .filter(|s| !s.is_empty() && *s != title)
-            .collect();
-        let by = fit(c, &by.join(" · "), 12, room);
-        c.text(&by, text_x as i32, (oy + top + 46.) as i32, 12, k.secondary);
+        let (by, app) = byline(c, md);
+        let by_y = (oy + BY_Y) as i32;
+        c.text(&by, text_x as i32, by_y, 12, k.secondary);
+        if let Some((app, x, w)) = app {
+            // The player's name lights up, underlined: it opens its app.
+            let lit = hover == Some(MediaHit::App);
+            let ink = if lit { k.text } else { k.secondary };
+            c.text(&app, (ox + x) as i32, by_y, 12, ink);
+            if lit {
+                c.rect(ox + x, oy + BY_Y + 8., w, 1., 0.5, ink);
+            }
+        }
         let (x, y) = (ox + CLOSE.0, oy + CLOSE.1);
         let lit = hover == Some(MediaHit::Close);
         if lit {
@@ -469,7 +508,8 @@ pub(super) fn media_rows(
             let on = cards.players[i].name == md.player;
             let hot = lit(MediaHit::Player(i));
             let fill = faint(match (on, hot) {
-                (true, _) => 0.16,
+                (true, true) => 0.24,
+                (true, false) => 0.16,
                 (false, true) => 0.12,
                 _ => 0.07,
             });
@@ -564,7 +604,8 @@ mod tests {
         };
         let mut fonts = Fonts::new();
         let players = players();
-        let mut hit = |x, y| media_hit(&mut fonts, capsule, &players, x, y);
+        let md = Playing::example(Instant::now());
+        let mut hit = |x, y| media_hit(&mut fonts, capsule, &md, &players, x, y);
         let left = card_left(capsule, MEDIA.0);
         let mid = left + MEDIA.0 / 2.;
         assert_eq!(hit(mid, ROW_Y), Some(MediaHit::Toggle));
@@ -600,7 +641,7 @@ mod tests {
         let (_, _, x, w) = &laid[1];
         let mut fonts = Fonts::new();
         assert_eq!(
-            media_hit(&mut fonts, capsule, &players, left + x + w / 2., ROW_Y),
+            media_hit(&mut fonts, capsule, &md, &players, left + x + w / 2., ROW_Y),
             Some(MediaHit::Player(1))
         );
         assert!(x + w <= CHIPS_END, "chips stop short of the buttons");
@@ -616,6 +657,42 @@ mod tests {
         assert!(!laid.is_empty() && laid.len() < 6);
         let (_, _, x, w) = laid.last().unwrap();
         assert!(x + w <= CHIPS_END + 0.5);
+    }
+
+    #[test]
+    fn the_player_s_name_under_the_title_is_a_button() {
+        let capsule = Shape {
+            x: 0.,
+            w: 300.,
+            h: 28.,
+            r: 14.,
+        };
+        let mut fonts = Fonts::new();
+        let left = card_left(capsule, MEDIA.0);
+        let mut md = Playing::example(Instant::now());
+        let name = |fonts: &mut Fonts, md: &Playing| byline(&mut Canvas::new(fonts, 1, 1), md);
+        let (by, app) = name(&mut fonts, &md);
+        let (app, x, w) = app.unwrap();
+        assert!(by.starts_with("Lumen Drive") && app == "Spotify");
+        let mut hit =
+            |md: &Playing, x: f32| media_hit(&mut fonts, capsule, md, &players(), left + x, BY_Y);
+        assert_eq!(hit(&md, x + w / 2.), Some(MediaHit::App));
+        assert_eq!(hit(&md, TITLE_X + 10.), None, "the artist isn't one");
+        assert_eq!(hit(&md, x + w + 20.), None);
+        // A long artist is cut, never the name: it stays on the card, clear
+        // of the close button.
+        md.artist = "A very long artist's name ".repeat(6);
+        let (by, long) = name(&mut Fonts::new(), &md);
+        let (app, x, w) = long.unwrap();
+        assert!(by.contains('…') && app == "Spotify");
+        assert!(x + w <= TITLE_X + TITLE_ROOM + 1., "{x} {w}");
+        // No artist: the name alone, at the title's edge.
+        md.artist.clear();
+        let (by, alone) = name(&mut Fonts::new(), &md);
+        assert!(by.is_empty() && alone.unwrap().1 == TITLE_X);
+        // No title: the name is up there already.
+        md.title.clear();
+        assert!(name(&mut Fonts::new(), &md).1.is_none());
     }
 
     #[test]
