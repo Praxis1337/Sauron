@@ -118,8 +118,6 @@ fn claim_in(dir: &Path, wait: Duration, show: Option<&[u8]>) -> Result<Start, St
     Ok(Start::First)
 }
 
-/// Wait for another copy to ask this one to show its window. `None` when
-/// this copy isn't listening (the lock couldn't be set up).
 /// What another launch of Sauron asks of this one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -214,6 +212,31 @@ fn unescape(field: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// The process that holds the one-copy lock: the copy listening for others.
+/// `None` when none is.
+pub fn holder() -> Option<i32> {
+    holder_in(&folder().ok()?)
+}
+
+fn holder_in(dir: &Path) -> Option<i32> {
+    // Closed again at once: the copy hears an empty request, and lets it be.
+    let stream = UnixStream::connect(dir.join("instance.sock")).ok()?;
+    // SAFETY: `ucred` is plain numbers, for which zero is valid.
+    let mut who: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the socket is open, and `who` has room for `len` bytes.
+    let asked = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            std::ptr::from_mut(&mut who).cast(),
+            &mut len,
+        )
+    };
+    (asked == 0 && who.pid > 0).then_some(who.pid)
+}
+
 /// Ask the running Sauron to open a browser. False when none is running.
 pub fn ask_to_open_browser(id: &str, args: &[String]) -> bool {
     let Ok(dir) = folder() else {
@@ -291,6 +314,12 @@ mod tests {
         let mut message = String::new();
         stream.read_to_string(&mut message).unwrap();
         assert_eq!(parse_request(&message), Some(Request::Settings));
+        // Who holds it can be asked, without asking anything of it.
+        assert_eq!(holder_in(&dir), Some(std::process::id() as i32));
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut message = String::new();
+        stream.read_to_string(&mut message).unwrap();
+        assert_eq!(parse_request(&message), None);
         // At login it leaves the running copy alone.
         assert!(matches!(
             claim_in(&dir, Duration::ZERO, None),
@@ -307,6 +336,7 @@ mod tests {
         drop(listener);
         drop(lock);
         assert!(matches!(waiting.join().unwrap(), Ok(Start::First)));
+        assert_eq!(holder_in(&dir.join("nowhere")), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1,6 +1,7 @@
 //! The update dialog: the release banner (or a still with a serif title),
 //! the check sheet (checking, up to date, failed), the release notes, the
-//! footer buttons, and the install progress.
+//! footer buttons, and the install progress. A new release is offered by the
+//! update card (`src/update_card/`); here only where that can't open.
 
 use super::super::{glass, App, Msg};
 use super::{widgets::*, El};

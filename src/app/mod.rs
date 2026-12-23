@@ -37,6 +37,8 @@ use system::{hide_window, notify, on_window, show_window, system_calm, system_th
 
 use crate::theme::Colors;
 use banner::{check_updates, prepare_banner};
+pub(crate) use banner::{fit_banner, round_top_corners};
+pub(crate) use desktop_clock::{ease, lay_part, reach, spring, Behind, Wallpaper};
 use iced::{theme, Size, Task, Theme};
 use sauron::{
     audit::AuditLogger,
@@ -195,8 +197,14 @@ pub struct App {
     update_release: Option<sauron::updates::Release>,
     /// Decoded hero banner image for `update_release`, cached with rounded top corners.
     update_banner: Option<iced::widget::image::Handle>,
-    /// Show the update popup once nothing else is on screen.
+    /// Offer the update as soon as nothing more urgent is on screen.
     update_prompt: bool,
+    /// The update card: a window of its own that offers `update_release`.
+    update_card: types::UpdateCard,
+    update_link: crate::update_card::link::Link,
+    /// Whether the window is closed, for the thread that installs an
+    /// update: the new copy then starts in the background too.
+    update_unseen: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Build the person chose "Later" for; background checks don't ask again.
     update_skipped: Option<u64>,
     helper_ready: bool,
@@ -429,6 +437,9 @@ impl App {
             update_release: None,
             update_banner: None,
             update_prompt: false,
+            update_card: Default::default(),
+            update_link: Default::default(),
+            update_unseen: Default::default(),
             update_skipped: None,
             helper_status,
             helper_ready,

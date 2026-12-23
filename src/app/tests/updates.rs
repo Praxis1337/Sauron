@@ -1,6 +1,7 @@
 //! Self-updates and the update sheet, and the dock and startup settings.
 
 use super::*;
+use crate::app::types::UpdateCard;
 
 #[test]
 fn dev_update_channel_requires_confirmation() {
@@ -83,6 +84,10 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
     std::fs::create_dir_all(&home).unwrap();
     let paths = AppPaths::from_home(home.clone());
     let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
+    // Where the update card can't open, this sheet offers the update.
+    app.update_card = UpdateCard::Failed;
+    app.welcome = None;
+    app.modal = None;
 
     // A dev check finishes after the user selects stable.
     app.c.update_channel = sauron::updates::Channel::Stable;
@@ -175,5 +180,77 @@ fn settings_pin_favorite_and_startup_updates_config_and_notice() {
     assert!(app.c.favorite_added);
     assert!(app.notice.contains("GNOME favourites"));
 
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+fn release(build: u64) -> sauron::updates::Release {
+    sauron::updates::Release {
+        channel: sauron::updates::Channel::Dev,
+        build,
+        commit: "c".repeat(40),
+        version: "0.9.0".into(),
+        notes: vec![],
+        banner: None,
+    }
+}
+
+/// `app` hears of build `build` from a background check.
+fn told(app: &mut App, build: u64) {
+    let _ = app.update(Msg::UpdatesChecked(
+        true,
+        app.c.update_channel,
+        Ok(Some(release(build))),
+    ));
+}
+
+#[test]
+fn an_update_is_offered_in_its_own_window_and_waits_for_alerts() {
+    use crate::update_card::link::Heard;
+    let (mut app, home) = calm_app("update-card");
+    told(&mut app, 50);
+    // In the card, never over the page.
+    assert_eq!(app.update_card, UpdateCard::Open);
+    assert!(app.modal.is_none() && !app.update_prompt);
+
+    // An alert takes the screen: the card makes room, and is back after it.
+    app.alert = Some(Modal::Discord);
+    let _ = app.update(Msg::TrafficHover(false));
+    assert_eq!(app.update_card, UpdateCard::Closing);
+    let _ = app.update(Msg::UpdateCard(Heard::Closed(Ok(()))));
+    assert_eq!(app.update_card, UpdateCard::Closed);
+    app.alert = None;
+    let _ = app.update(Msg::TrafficHover(false));
+    assert_eq!(app.update_card, UpdateCard::Open);
+
+    // Later: not asked again for this build, but for the next one.
+    let _ = app.update(Msg::UpdateCard(Heard::Later));
+    let _ = app.update(Msg::UpdateCard(Heard::Closed(Ok(()))));
+    told(&mut app, 50);
+    assert_eq!(app.update_card, UpdateCard::Closed);
+    told(&mut app, 51);
+    assert_eq!(app.update_card, UpdateCard::Open);
+
+    // Update pressed: it installs.
+    let _ = app.update(Msg::UpdateCard(Heard::Update));
+    assert!(app.update_busy);
+    // The card failing to open sends the offer to the page.
+    app.update_busy = false;
+    let _ = app.update(Msg::UpdateCard(Heard::Closed(Err("no display".into()))));
+    assert!(matches!(app.modal, Some(Modal::Update)));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_check_by_hand_hands_its_find_to_the_card() {
+    let (mut app, home) = calm_app("update-by-hand");
+    let _ = app.update(Msg::ShowUpdates);
+    assert!(matches!(app.modal, Some(Modal::Update)));
+    let _ = app.update(Msg::UpdatesChecked(
+        false,
+        app.c.update_channel,
+        Ok(Some(release(60))),
+    ));
+    assert!(app.modal.is_none());
+    assert_eq!(app.update_card, UpdateCard::Open);
     std::fs::remove_dir_all(home).unwrap();
 }

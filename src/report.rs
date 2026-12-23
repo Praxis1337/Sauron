@@ -52,6 +52,7 @@ const MONITORING_AUDIT_EVENTS: &[&str] = &[
     "connection_closed:",
     "foreign_activity:",
     "remote_login:",
+    "local_login:",
     "remote_session:",
     "screenshot:",
     "screen_recording:",

@@ -162,12 +162,6 @@ impl App {
                 self.open(ask);
             }
         }
-        if self.modal.is_none()
-            && std::mem::take(&mut self.update_prompt)
-            && self.update_release.is_some()
-        {
-            self.open(Modal::Update);
-        }
     }
     pub(super) fn save(&mut self) {
         self.notice = match self.c.save_atomic(&self.p) {
