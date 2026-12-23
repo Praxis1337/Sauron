@@ -8,12 +8,13 @@ Sauron is structured as a **library crate (`sauron`)** containing all core secur
 
 ## 1. Entry Points & Process Modes
 
-At startup, [`src/main.rs`](../src/main.rs) disables core dumps and `ptrace` attachment via `prctl(PR_SET_DUMPABLE, 0)` so folder passwords in memory cannot be read by other processes of the same user. It then dispatches into one of four modes:
+At startup, [`src/main.rs`](../src/main.rs) disables core dumps and `ptrace` attachment via `prctl(PR_SET_DUMPABLE, 0)` so folder passwords in memory cannot be read by other processes of the same user. It then dispatches into one of five modes:
 
 1. **Protected browser launcher (`sauron --browser <id> [args...]`)** — Checks if the browser's encrypted profile is already unlocked; if so, launches the browser directly. If locked, asks the running Sauron instance to unlock and open it (or starts Sauron if not running).
-2. **Alert popup helper (`sauron --alert <mode> [button]`)** — Runs a lightweight, always-on-top alert window ([`src/popup.rs`](../src/popup.rs)) spawned by the main GUI so alerts appear above full-screen or unfocused windows.
-3. **Command output** — Prints the version (`-V` / `--version`) or usage information (`-h` / `--help`) via [`src/cli.rs`](../src/cli.rs).
-4. **Main GUI (`run_gui`)** — Claims the single-instance lock ([`src/instance.rs`](../src/instance.rs)). If another copy is running, `--settings` opens its Settings page. Started from a terminal, it then forks into the background (`detach`: `setsid`, output to `/dev/null`) and gives the terminal back at once, so closing the terminal doesn't stop Sauron; `--foreground` keeps it attached. At login it starts with its window hidden. It then resolves and migrates paths ([`src/config/paths.rs`](../src/config/paths.rs)), registers the desktop icon ([`src/desktop.rs`](../src/desktop.rs)), loads configuration ([`src/config/mod.rs`](../src/config/mod.rs)), and launches the transparent, borderless Iced window.
+2. **Alert popup helper (`sauron --alert <mode> [button] [kind]`)** — Runs a lightweight, always-on-top alert window ([`src/popup.rs`](../src/popup.rs)) spawned by the main GUI so alerts appear above full-screen or unfocused windows.
+3. **Eye-break popup (`sauron --eye-break <mode> [warn]`)** — Runs the 20-second break window, or the note 30 seconds before it ([`src/eye_popup.rs`](../src/eye_popup.rs)).
+4. **Command output** — Prints the version (`-V` / `--version`) or usage information (`-h` / `--help`) via [`src/cli.rs`](../src/cli.rs).
+5. **Main GUI (`run_gui`)** — Claims the single-instance lock ([`src/instance.rs`](../src/instance.rs)). If another copy is running, `--settings` opens its Settings page. Started from a terminal, it then forks into the background (`detach`: `setsid`, output to `/dev/null`) and gives the terminal back at once, so closing the terminal doesn't stop Sauron; `--foreground` keeps it attached. At login it starts with its window hidden. It then resolves and migrates paths ([`src/config/paths.rs`](../src/config/paths.rs)), registers the desktop icon ([`src/desktop.rs`](../src/desktop.rs)), loads configuration ([`src/config/mod.rs`](../src/config/mod.rs)), and launches the transparent, borderless Iced window.
 
 ---
 
@@ -25,6 +26,8 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
 - **Types & Messages** — [`src/app/types.rs`](../src/app/types.rs) holds `Msg`, `Switch`, `Modal`, wizard state enums (`Setup`, `Guide`, `PhoneStep`), `BrowserInfo`, `VaultPick`, `UnlockHow`, `PhoneRun`, `AreaStats`, and `FeedItem`.
 - **App plumbing** — [`helpers.rs`](../src/app/helpers.rs) (settings save, audit log, opening sheets, theme), [`alerts.rs`](../src/app/alerts.rs) (activity feed and raising alerts), [`pass_grace.rs`](../src/app/pass_grace.rs) (the 3-minute password window), [`vault_state.rs`](../src/app/vault_state.rs), [`browser_guide.rs`](../src/app/browser_guide.rs), [`face_phone.rs`](../src/app/face_phone.rs), [`system.rs`](../src/app/system.rs) (GNOME's theme and motion settings, followed on a thread of their own with `gsettings monitor`, so they change while the window is hidden and the window never waits on them; showing and hiding the window: while it's hidden, the view is a sleeping [`Dormant`](../src/app/view/dormant.rs) widget that lays out and draws nothing and keeps the page's widget state for when it shows again; it goes to sleep only once the window is really gone, so GNOME's close animation plays on the page) and [`motion.rs`](../src/app/motion.rs) (asks for frames only while something moves; honours **Reduce motion**).
 - **The island** — [`src/app/desktop_clock/`](../src/app/desktop_clock/) runs the top-bar island on its own X11 thread. Its music controls: [`media.rs`](../src/app/desktop_clock/media.rs) asks the players over MPRIS on a thread of its own (a drag's or the wheel's many volumes sent as the latest one; a seek to the exact point by the track's id); [`turns.rs`](../src/app/desktop_clock/turns.rs) decides who pauses for whom and who comes back (a call, or something new started), apart from D-Bus so it's tested alone, with calls heard by [`devices/calls.rs`](../src/devices/calls.rs); [`x11/media_ctl.rs`](../src/app/desktop_clock/x11/media_ctl.rs) is the pointer on them, apart from X11 so it's tested alone (the strip that grows from the pill, bars held until let go, the volume paced and shown before the player says so, the wheel, mute); [`paint/media_card.rs`](../src/app/desktop_clock/paint/media_card.rs) and [`paint/media_strip.rs`](../src/app/desktop_clock/paint/media_strip.rs) draw the card and the strip and find what a click lands on. See [The island](log-time.md#the-island).
+- **Attendo** — [`src/app/attendo/`](../src/app/attendo/) syncs hours from 1337 Attendo: the WebKit sign-in helper (`helper.rs`, `profile.py`), the report it prints (`report.rs`), its status (`status.rs`), and the saved days and totals (`days.rs`, `hours.rs`). See [Log Time](log-time.md#connect-1337-attendo).
+- **Focus and Notes data** — [`src/focus/`](../src/focus/) keeps tasks and notes as plain Markdown in `~/.local/share/sauron/focus`: `Tasks.md` (`tasks.rs`), notes and folders (`notes.rs`), `[[links]]` and the graph (`links.rs`), the `.trash` folder (`trash.rs`), and writes that never leave the folder and save a conflict copy instead of overwriting a file changed elsewhere (`files.rs`).
 - **Subscriptions** — [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) manages all reactive background streams: network polling, session/login/foreign-account watchers, process scanner, screenshot watcher, device watcher, open-browser watcher, phone passkey events, single-instance IPC requests, timers, and keyboard/window events.
 - **Update Router (`src/app/update/`)** — [`src/app/update/mod.rs`](../src/app/update/mod.rs) handles window/navigation messages and delegates domain logic to:
   - [`monitoring/`](../src/app/update/monitoring/) — Detector events, alerts, simulation, the Bocal/MOTD filters (`filters.rs`), and the hourly counts of ignored connections (`ignored.rs`)
@@ -32,7 +35,7 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
   - [`browsers.rs`](../src/app/update/browsers.rs) — Browser protection guide, auto-lock on close, launcher syncing
   - [`face.rs`](../src/app/update/face.rs) — Face unlock setup, enrollment, verification, forget
   - [`phone.rs`](../src/app/update/phone.rs) — Phone passkey pairing, QR/BLE events, password autofill
-  - [`logtime.rs`](../src/app/update/logtime.rs) — Active session time state, school Intra calibration reference, and log export
+  - [`logtime.rs`](../src/app/update/logtime.rs) — Active session time state, the range and day shown, and the week start
   - [`focus/`](../src/app/update/focus/) — Focus timer (`timer.rs`), tasks (`tasks.rs`) and notes (`notes.rs`)
   - [`palette.rs`](../src/app/update/palette.rs), [`sidebar.rs`](../src/app/update/sidebar.rs), [`home.rs`](../src/app/update/home.rs), [`eyes.rs`](../src/app/update/eyes.rs) — Ctrl+P palette, sidebar, Home layout, Eyes Comfort
   - [`share/`](../src/app/update/share/) — Cluster Share state, events, peer/transfer commands, and Vault destination link
@@ -47,6 +50,8 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
   - [`logtime/`](../src/app/view/logtime/) — Log time tab (`mod.rs`), charts (`drawings.rs`), day timeline (`session.rs`), first-run setup (`setup.rs`), Your week and Attendo history sheets (`sheets.rs`)
   - [`share/`](../src/app/view/share/) — Cluster Share tab (`mod.rs`), peer discovery grid (`peers.rs`), and active/recent transfers (`transfers.rs`)
   - [`vault.rs`](../src/app/view/vault.rs) — Vault split view and item inspector
+  - [`focus.rs`](../src/app/view/focus.rs) — Focus & Flow (timer, tasks) and the Notes page with its graph
+  - [`eyes.rs`](../src/app/view/eyes.rs) — Eyes Comfort tab
   - [`settings.rs`](../src/app/view/settings.rs) — Settings navigation and sections, and the **New** marks: a section's marks are saved as seen as soon as it's really on screen (not while the intro or a popup covers it, nor for a section only passed through on the way to another), and stay on screen for that visit, until Settings is left or its window hidden
   - [`island_preview.rs`](../src/app/view/island_preview.rs) — Settings › Island's preview: the island over the wallpaper, as the row pointed at makes it, drawn by the island's own painter (`desktop_clock/preview.rs`)
   - [`modals/`](../src/app/view/modals/) — Sheet container (`mod.rs`), password and confirmation forms (`forms.rs`), face settings, the Focus task popup and the Discord sheet. Every popup closes with **Done** or **Esc**
@@ -69,7 +74,7 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
 
 ## 3. Configuration & Desktop Integration
 
-Configuration is persisted atomically in `~/.config/sauron/settings.ini` (migrated automatically from legacy `~/.config/screenguard` when no vault is currently mounted):
+Configuration is persisted atomically in `~/.config/sauron/settings.ini` (migrated automatically from the older `~/.config/beaucold` or `~/.config/screenguard` when no vault is currently mounted):
 
 - **Hardened storage** — Refuses symlinks on both the directory and file, enforces `0700` directory and `0600` file permissions, and writes atomically via temp file + rename.
 - **Fallback recovery** — `Config::load_with_fallback` preserves valid keys and reports warnings if individual values are corrupted.
@@ -86,9 +91,12 @@ Configuration is persisted atomically in `~/.config/sauron/settings.ini` (migrat
 | [`src/lib.rs`](../src/lib.rs) | Library crate root and `THREAD_NAME` constant |
 | [`src/cli.rs`](../src/cli.rs) | CLI argument parser (`--gui`, `--settings`, `--version`, `--help`; `--foreground` is handled in `main.rs`) |
 | [`src/config/mod.rs`](../src/config/mod.rs) | `Config`, `ConfigError`, presets, custom port rules, load/save |
-| [`src/config/paths.rs`](../src/config/paths.rs) | `AppPaths` resolution and legacy `screenguard` → `sauron` folder migration |
+| [`src/config/paths.rs`](../src/config/paths.rs) | `AppPaths` resolution and legacy `beaucold`/`screenguard` → `sauron` folder migration |
 | [`src/config/types.rs`](../src/config/types.rs) | `ThemeMode`, `Accent`, `SecurityPreset`, `DEFAULT_VNC_LOG` |
 | [`src/config/storage.rs`](../src/config/storage.rs) | Symlink-safe directory/file checks and INI field parsers |
+| [`src/config/parse.rs`](../src/config/parse.rs), [`serialize.rs`](../src/config/serialize.rs) | Reading and writing `settings.ini`: every key, lenient loading, and the migrations between settings versions |
+| [`src/config/clock.rs`](../src/config/clock.rs) | The island's preferences (`clock_*`) |
+| [`src/config/net_rules.rs`](../src/config/net_rules.rs) | Port labels, ignored hosts and subnets |
 | [`src/config/tests.rs`](../src/config/tests.rs) | Config unit tests |
 | [`src/instance.rs`](../src/instance.rs) | Single-instance lock and Unix socket IPC (`Show`, `Browser`) |
 | [`src/shutdown.rs`](../src/shutdown.rs) | Shutdown hooks: catches `SIGTERM`/`SIGHUP`, an `exit` (Xlib's, when the display goes away) and the end of the window's loop (a quit, an update's restart, a panic, or the display going away). A stop signal, or a display that no longer answers (asked within 3 s, [`src/shutdown/display.rs`](../src/shutdown/display.rs)), means the session is ending, unless Sauron was asked to quit (Turn off and an update's restart say so themselves, before anything closes). Undoing for any exit (GNOME's banners, within 10 s) runs alongside the flushes for the session ending (Log time's logout, encrypted folders, within 60 s), so neither waits on the other |

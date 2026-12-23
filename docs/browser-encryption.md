@@ -49,7 +49,7 @@ The multi-step wizard (`Guide` enum in [`src/app/types.rs`](../src/app/types.rs)
 1. **Vault** — How encrypted folders work.
 2. **Browsers** — What a browser profile stores and how protected launching works.
 3. **Choose** — Pick installed browsers (with background profile size measurement) and optional extra folders.
-4. **Check** — Disk space plan, backup location, and live detection of running browsers (with a one-click **Close browsers** action via `browsers::close`).
+4. **Check** — Disk space plan, backup location, and live detection of running browsers (with a one-click **Close it for me** action via `browsers::close`).
 5. **Password** — Enter/confirm the vault password.
 6. **Working → Done** — Encrypts the selected profiles, syncs `.desktop` launchers, and shows any backup notes.
 

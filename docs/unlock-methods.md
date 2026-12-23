@@ -79,6 +79,9 @@ Face unlock runs completely in-process in Rust (no Python or OpenCV runtime depe
 | [`src/face/clahe.rs`](../src/face/clahe.rs) | CLAHE contrast normalization |
 | [`src/face/yunet.rs`](../src/face/yunet.rs) | YuNet ONNX face detection |
 | [`src/face/sface.rs`](../src/face/sface.rs) | SFace alignment and embedding extraction |
+| [`src/face/scrfd.rs`](../src/face/scrfd.rs), [`src/face/arcface.rs`](../src/face/arcface.rs) | SCRFD detection and ArcFace fingerprints, for new enrollments |
+| [`src/face/compact.rs`](../src/face/compact.rs) | Re-encoding the ArcFace download with 16-bit weights |
+| [`src/face/pose.rs`](../src/face/pose.rs), [`src/face/preview.rs`](../src/face/preview.rs) | Head pose and the round camera mirror for guided enrollment |
 | [`src/face/npy.rs`](../src/face/npy.rs) | NumPy `.npy` vector serialization |
 | [`src/face/models.rs`](../src/face/models.rs) | Verified ONNX model downloader and cache (stall limit, cancel) |
 | [`src/face/memory.rs`](../src/face/memory.rs) | Gives the models' freed memory back to the system after each face job |
@@ -89,5 +92,5 @@ Face unlock runs completely in-process in Rust (no Python or OpenCV runtime depe
 | [`src/app/halo.rs`](../src/app/halo.rs) | Animated Halo ring for face enrollment/verification |
 | [`src/app/update/face.rs`](../src/app/update/face.rs) | Face setup, unlock, enroll, and forget message handlers |
 | [`src/app/view/face_setup.rs`](../src/app/view/face_setup.rs) | Guided face unlock setup UI |
-| [`assets/face-models.tsv`](../assets/face-models.tsv) | Pinned YuNet/SFace model URLs, sizes, and SHA-256 checksums |
+| [`assets/face-models.tsv`](../assets/face-models.tsv) | Pinned model URLs, sizes, and SHA-256 checksums: SCRFD and ArcFace, and YuNet and SFace for older profiles |
 | [`tests/fixtures/face/README.md`](../tests/fixtures/face/README.md) | Reference OpenCV test fixtures for CLAHE, alignment, and `.npy` |

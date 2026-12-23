@@ -10,10 +10,14 @@ Privacy Watch continuously monitors the user's Linux session for signs that some
 
 Detectors can be toggled individually or configured via presets in [`src/config/mod.rs`](../src/config/mod.rs):
 
-- **Relaxed** — Core alerts with minimal noise.
-- **Normal** *(default)* — Balanced monitoring for shared workstations.
-- **Strict** — Enables all remote-access, session, process, screenshot, and device detectors.
+Every preset watches the same connections and programs (VNC, SSH, remote tools, screen-sharing). They differ in how loudly Sauron tells you:
+
+- **Relaxed** *(default)* — Everything goes to the activity feed; no alert dialogs.
+- **Normal** — Also opens an alert dialog for each new sign of being watched.
+- **Strict** — The same as Normal today.
 - **Custom** — Automatically selected when an individual detector toggle diverges from a preset.
+
+The switches for sessions, screenshots, and the camera and microphone are separate, all on by default, and no preset changes them.
 
 ---
 
@@ -74,6 +78,7 @@ When a detector fires:
 | [`src/screenshots/tests.rs`](../src/screenshots/tests.rs) | Screenshot detector unit tests |
 | [`src/devices/mod.rs`](../src/devices/mod.rs) | `Device`, `User`, `Event`, `Watcher`, USB camera sysfs streaming checks |
 | [`src/devices/audio.rs`](../src/devices/audio.rs) | PulseAudio/PipeWire recording stream & ALSA capture owner detection |
+| [`src/devices/calls.rs`](../src/devices/calls.rs) | Whether an app is in a call (recording the microphone), for the island's music; raises no alerts |
 | [`src/devices/opens.rs`](../src/devices/opens.rs) | `inotify` watcher for `/dev/video*` and `/dev/snd` opens |
 | [`src/devices/tests.rs`](../src/devices/tests.rs) | Camera and microphone detector unit tests |
 | [`src/popup.rs`](../src/popup.rs) | Always-on-top alert popup window (`--alert`) |
