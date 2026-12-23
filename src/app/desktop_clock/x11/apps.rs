@@ -1,7 +1,11 @@
-//! Bringing up the app a notification came from: finding its window,
-//! asking GNOME to raise it, or starting the app.
+//! Bringing up the app a notification came from, or the player of what's
+//! playing: finding its window, asking GNOME to raise it, or starting the
+//! app.
 use super::{desktop::Desktop, Result};
-use crate::app::desktop_clock::notify::{self, Notice};
+use crate::app::desktop_clock::{
+    media::Playing,
+    notify::{self, Notice},
+};
 use std::{
     os::fd::AsRawFd,
     sync::mpsc,
@@ -21,6 +25,32 @@ fn plain_name(s: &str) -> String {
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+/// Whether a window's class (its two names) is a desktop entry's: usually
+/// the class itself ("org.gnome.Nautilus").
+fn is_entry(class: &str, entry: &str) -> bool {
+    let entry = plain_name(entry);
+    entry.len() >= 3 && class.split('\0').any(|c| plain_name(c) == entry)
+}
+
+/// Whether a window's class names the app ("Mozilla zen": "zen").
+fn is_named(class: &str, app: &str) -> bool {
+    let want = plain_name(app);
+    want.len() >= 2
+        && class.split('\0').any(|part| {
+            let part = plain_name(part);
+            part == want || part.len() >= 3 && (part.contains(&want) || want.contains(&part))
+        })
+}
+
+/// A window's text property, or nothing.
+fn window_text(d: &Desktop, w: Window, prop: Atom, kind: Atom) -> String {
+    d.c.get_property(false, w, prop, kind, 0, 256)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|r| String::from_utf8_lossy(&r.value).into_owned())
+        .unwrap_or_default()
 }
 
 /// The window of the app a notification came from: one of the sending
@@ -63,33 +93,95 @@ pub(super) fn app_window(d: &Desktop, n: &Notice) -> Option<Window> {
             }
         }
     }
-    let text = |w: Window, prop: Atom, kind: Atom| -> String {
-        d.c.get_property(false, w, prop, kind, 0, 256)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .map(|r| String::from_utf8_lossy(&r.value).into_owned())
-            .unwrap_or_default()
+    let class = |w: Window| {
+        let (prop, kind) = (AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into());
+        window_text(d, w, prop, kind)
     };
-    let class = |w: Window| text(w, AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into());
-    // A desktop entry is usually the class itself ("org.gnome.Nautilus").
-    if let Some(entry) = n.entry.as_deref().map(plain_name).filter(|e| e.len() >= 3) {
-        if let Some(w) = newest().find(|&w| class(w).split('\0').any(|c| plain_name(c) == entry)) {
+    if let Some(entry) = n.entry.as_deref() {
+        if let Some(w) = newest().find(|&w| is_entry(&class(w), entry)) {
             return Some(w);
         }
     }
     let want = plain_name(&n.app);
-    if want.len() < 2 {
-        return None;
-    }
-    let names = |part: &str| {
-        let part = plain_name(part);
-        part == want || part.len() >= 3 && (part.contains(&want) || want.contains(&part))
-    };
-    newest()
-        .find(|&w| class(w).split('\0').any(names))
-        .or_else(|| {
-            newest().find(|&w| want.len() >= 3 && plain_name(&text(w, title, utf8)).contains(&want))
+    newest().find(|&w| is_named(&class(w), &n.app)).or_else(|| {
+        newest().find(|&w| {
+            want.len() >= 3 && plain_name(&window_text(d, w, title, utf8)).contains(&want)
         })
+    })
+}
+
+/// The player's windows with their titles, the most recent first: those
+/// whose class is its desktop entry, else those whose class names it. A
+/// title alone isn't enough: a page about Spotify isn't Spotify.
+fn player_windows(d: &Desktop, md: &Playing) -> Option<Vec<(Window, String)>> {
+    let atom = |name: &[u8]| -> Option<Atom> {
+        Some(d.c.intern_atom(false, name).ok()?.reply().ok()?.atom)
+    };
+    let (list, title, utf8) = (
+        atom(b"_NET_CLIENT_LIST")?,
+        atom(b"_NET_WM_NAME")?,
+        atom(b"UTF8_STRING")?,
+    );
+    let mut windows: Vec<(Window, String)> =
+        d.c.get_property(false, d.root, list, AtomEnum::WINDOW, 0, 4096)
+            .ok()?
+            .reply()
+            .ok()?
+            .value32()?
+            .map(|w| {
+                let (prop, kind) = (AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into());
+                (w, window_text(d, w, prop, kind))
+            })
+            .collect();
+    windows.reverse();
+    let entry = md.entry.as_deref().unwrap_or_default();
+    let by_entry = windows.iter().any(|(_, class)| is_entry(class, entry));
+    windows.retain(|(_, class)| {
+        if by_entry {
+            is_entry(class, entry)
+        } else {
+            is_named(class, &md.app)
+        }
+    });
+    for (w, text) in &mut windows {
+        *text = window_text(d, *w, title, utf8);
+    }
+    Some(windows)
+}
+
+/// Which of a player's windows (by their titles) to bring up: the one
+/// showing the track (a browser's title is the tab it shows), or its only
+/// one. Several and none showing it: the player's own choice if it raises
+/// itself, else the most recent.
+fn choose_window(titles: &[&str], track: &str, can_raise: bool) -> Option<usize> {
+    let track = plain_name(track);
+    let shows = |t: &&str| track.chars().count() >= 3 && plain_name(t).contains(&track);
+    titles
+        .iter()
+        .position(shows)
+        .or_else(|| (titles.len() == 1 || !can_raise && !titles.is_empty()).then_some(0))
+}
+
+/// Bring up the app of what's playing, after a click at `click`: its
+/// window, here; and whether anything comes up. A player that raises
+/// itself is also to be asked to (`Command::Raise`), by the media thread:
+/// it knows which of its windows plays, and shows one it had hidden.
+pub(super) fn open_player(d: &Desktop, md: &Playing, click: u32) -> bool {
+    let windows = player_windows(d, md).unwrap_or_default();
+    let titles: Vec<&str> = windows.iter().map(|(_, t)| t.as_str()).collect();
+    let Some(i) = choose_window(&titles, &md.title, md.can_raise) else {
+        return md.can_raise;
+    };
+    let (w, active) = (windows[i].0, d.active);
+    // Reading the server's time waits: on a thread of its own.
+    let spawned = std::thread::Builder::new()
+        .name("player-open".into())
+        .spawn(move || {
+            if let (Some((c, root)), time) = click_time(click) {
+                activate_window(&c, root, active, w, time);
+            }
+        });
+    spawned.is_ok() || md.can_raise
 }
 
 /// How long the X server may take to say its time. It answers at once
@@ -271,6 +363,37 @@ pub(super) fn press_button(n: &Notice, button: usize, click: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_player_s_window_is_the_one_showing_the_track() {
+        let track = "Night static";
+        let titles = ["Mail — Zen", "Lumen Drive - Night Static — Zen"];
+        assert_eq!(choose_window(&titles, track, true), Some(1));
+        assert_eq!(choose_window(&titles, track, false), Some(1));
+        // None shows it (its tab is behind another): the player knows
+        // which, if it can say; else the most recent.
+        let titles = ["Mail — Zen", "News — Zen"];
+        assert_eq!(choose_window(&titles, track, true), None);
+        assert_eq!(choose_window(&titles, track, false), Some(0));
+        // A title too short to tell by, or none.
+        assert_eq!(choose_window(&["Up — Zen", "b"], "Up", true), None);
+        assert_eq!(choose_window(&["a", "b"], "", true), None);
+        // Its only window, and none (hidden in the tray, or a terminal's).
+        assert_eq!(choose_window(&["Mail — Zen"], track, true), Some(0));
+        assert_eq!(choose_window(&[], track, true), None);
+        assert_eq!(choose_window(&[], track, false), None);
+    }
+
+    #[test]
+    fn a_window_s_class_tells_its_app() {
+        assert!(is_entry("Navigator\0zen\0", "zen"));
+        assert!(!is_entry("Navigator\0zen\0", ""));
+        assert!(is_named("Navigator\0zen\0", "Mozilla zen"));
+        assert!(is_named("google-chrome\0Google-chrome\0", "Chrome"));
+        assert!(is_named("spotify\0Spotify\0", "Spotify"));
+        assert!(!is_named("Navigator\0zen\0", "Spotify"));
+        assert!(!is_named("", "Spotify") && !is_named("a\0b\0", ""));
+    }
     use std::{io::Read, io::Write, os::unix::net::UnixStream};
     use x11rb::{
         protocol::xproto::{Screen, Setup},

@@ -220,6 +220,16 @@ impl App {
                 (asks(AskKind::Share), "A Share offer from another post")
             }
             IslandRow::Share => (Doing::Nothing, "Off: offers open in the app"),
+            IslandRow::Calls if p.pause_in_calls => (
+                Doing::Music(Some("Paused for your call")),
+                "Music pauses for a call, and resumes after",
+            ),
+            IslandRow::Calls => (Doing::Music(None), "Off: music plays on during calls"),
+            IslandRow::OneAtATime if p.one_at_a_time => (
+                Doing::Music(Some("Spotify paused")),
+                "You start a video, and the music pauses",
+            ),
+            IslandRow::OneAtATime => (Doing::Music(None), "Off: everything plays together"),
         };
         (Some(doing), says)
     }

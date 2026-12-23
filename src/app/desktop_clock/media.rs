@@ -1,9 +1,12 @@
 //! What's playing, from any player on the session bus (MPRIS: Spotify,
 //! Firefox, Chrome, VLC and the rest), and its buttons. A small thread asks
 //! the players once a second, and again right after a button is pressed.
-use super::notify::{
-    files::read_plain,
-    wire::{self, Kind, SmallValue},
+use super::{
+    notify::{
+        files::read_plain,
+        wire::{self, Kind, SmallValue},
+    },
+    turns::{By, Do, Rules, Said, Seen, Turn, Turns},
 };
 use std::{
     collections::HashMap,
@@ -16,6 +19,7 @@ use zbus::zvariant::{ObjectPath, OwnedValue, Signature, Type, Value};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
+const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 /// The cover is kept this many pixels square.
 const ART: u32 = 96;
@@ -78,6 +82,12 @@ pub struct Playing {
     pub volume: Option<f64>,
     /// Its name on the bus, to tell it among the players.
     pub player: String,
+    /// Its desktop entry ("zen"), when it names one: its window's class.
+    pub entry: Option<String>,
+    /// It brings its own window up when asked.
+    pub can_raise: bool,
+    /// Why Sauron paused it ("Paused for your call"), while it does.
+    pub held: Option<String>,
     position: Duration,
     at: Instant,
 }
@@ -106,9 +116,9 @@ impl Playing {
     }
 }
 
-#[cfg(test)]
 impl Playing {
-    /// A track for tests: playing, 1:12 into 3:43, with every button.
+    /// A made-up track, for the preview in Settings and the tests: playing,
+    /// 1:12 into 3:43, with every button.
     pub fn example(at: Instant) -> Self {
         Self {
             title: "Night static".into(),
@@ -123,6 +133,9 @@ impl Playing {
             tone: DEFAULT_TONE,
             volume: Some(0.7),
             player: format!("{PREFIX}spotify"),
+            entry: Some("spotify".into()),
+            can_raise: true,
+            held: None,
             position: Duration::from_secs(72),
             at,
         }
@@ -141,6 +154,10 @@ pub enum Command {
     Pick(String),
     /// Set the player's volume, from 0 to 1.
     Volume(f64),
+    /// Ask this player (by its name on the bus) to bring its window up.
+    Raise(String),
+    /// When music pauses by itself, as Settings has it.
+    Rules(Rules),
 }
 
 #[derive(Default)]
@@ -148,6 +165,7 @@ struct Shared {
     version: u64,
     now: Option<Arc<Playing>>,
     players: Arc<Vec<Player>>,
+    said: Option<(Instant, String)>,
 }
 
 /// The link to the media thread. Dropping it ends the thread.
@@ -187,6 +205,12 @@ impl Media {
         s.players.clone()
     }
 
+    /// What Sauron last did to the players by itself, and when.
+    pub fn said(&self) -> Option<(Instant, String)> {
+        let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.said.clone()
+    }
+
     pub fn send(&self, command: Command) {
         let _ = self.commands.send(command);
     }
@@ -211,6 +235,8 @@ struct Read {
     can_prev: bool,
     can_next: bool,
     can_seek: bool,
+    /// It can't be paused (a live stream, say), or doesn't say it can't.
+    no_pause: bool,
     id: Option<String>,
     art: Option<String>,
     volume: Option<f64>,
@@ -277,6 +303,7 @@ fn read(props: &HashMap<String, OwnedValue>) -> Read {
         can_prev: flag(props.get("CanGoPrevious")),
         can_next: flag(props.get("CanGoNext")),
         can_seek: flag(props.get("CanSeek")),
+        no_pause: props.contains_key("CanPause") && !flag(props.get("CanPause")),
         volume: props
             .get("Volume")
             .and_then(|v| real(v))
@@ -516,6 +543,8 @@ fn load_art(url: String, job: u64, done: mpsc::UnboundedSender<ArtDone>) {
 enum Woke {
     Command(Option<Command>),
     Art(Option<ArtDone>),
+    /// The microphone is in use, or free, as this listener hears it.
+    Mic(u64, bool),
     Time,
 }
 
@@ -580,8 +609,8 @@ struct Props(HashMap<String, OwnedValue>);
 /// The properties `read` looks at.
 fn prop_kind(key: &str) -> Kind {
     match key {
-        "PlaybackStatus" | "Position" | "CanGoPrevious" | "CanGoNext" | "CanSeek" | "Volume"
-        | "Metadata" => Kind::Value,
+        "PlaybackStatus" | "Position" | "CanGoPrevious" | "CanGoNext" | "CanSeek" | "CanPause"
+        | "Volume" | "Metadata" => Kind::Value,
         _ => Kind::Skip,
     }
 }
@@ -598,8 +627,9 @@ impl<'de> serde::Deserialize<'de> for Props {
     }
 }
 
-async fn players(bus: &zbus::Connection) -> Vec<String> {
-    let Some(m) = call(
+/// The players on the bus; None when the bus doesn't answer.
+async fn players(bus: &zbus::Connection) -> Option<Vec<String>> {
+    let m = call(
         bus,
         "org.freedesktop.DBus",
         "/org/freedesktop/DBus",
@@ -607,10 +637,7 @@ async fn players(bus: &zbus::Connection) -> Vec<String> {
         "ListNames",
         &(),
     )
-    .await
-    else {
-        return Vec::new();
-    };
+    .await?;
     let mut names: Vec<String> = m
         .body()
         .deserialize::<Vec<String>>()
@@ -619,7 +646,25 @@ async fn players(bus: &zbus::Connection) -> Vec<String> {
         .filter(|n| n.starts_with(PREFIX))
         .collect();
     names.sort();
-    names
+    Some(names)
+}
+
+/// How long a player's name may be in the pill's words.
+const SAID_NAME: usize = 18;
+
+/// What the island says Sauron did, with each player's own name.
+fn words<'a>(said: &Said, app: impl Fn(&String) -> &'a str) -> String {
+    let name = |n: &String| match app(n) {
+        "" => "Music".to_owned(),
+        app => short(app, SAID_NAME),
+    };
+    match said {
+        Said::ForCall => "Paused for your call".into(),
+        Said::AfterCall => "Music resumed".into(),
+        Said::Paused(one) if one.len() == 1 => format!("{} paused", name(&one[0])),
+        Said::Paused(many) => format!("{} players paused", many.len()),
+        Said::Resumed(one) => format!("{} resumed", name(one)),
+    }
 }
 
 async fn properties(bus: &zbus::Connection, name: &str) -> Option<HashMap<String, OwnedValue>> {
@@ -635,6 +680,42 @@ async fn properties(bus: &zbus::Connection, name: &str) -> Option<HashMap<String
     m.body().deserialize::<Props>().ok().map(|p| p.0)
 }
 
+/// What a player says of itself: read once.
+#[derive(Clone, Debug, Default)]
+struct About {
+    app: String,
+    entry: Option<String>,
+    can_raise: bool,
+}
+
+/// One of the player's own properties, not of what it plays.
+async fn own_property(bus: &zbus::Connection, name: &str, property: &str) -> Option<OwnedValue> {
+    let m = call(
+        bus,
+        name,
+        PATH,
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        &(ROOT, property),
+    )
+    .await?;
+    m.body().deserialize::<SmallValue>().ok()?.0
+}
+
+async fn about(bus: &zbus::Connection, name: &str) -> About {
+    let app = identity(bus, name).await;
+    let entry = own_property(bus, name, "DesktopEntry").await;
+    let can_raise = own_property(bus, name, "CanRaise").await;
+    About {
+        app,
+        entry: entry
+            .and_then(|v| text(&v))
+            .map(|s| short(&s, NAME_MOST))
+            .filter(|s| !s.is_empty()),
+        can_raise: can_raise.is_some_and(|v| matches!(&*v, Value::Bool(true))),
+    }
+}
+
 async fn identity(bus: &zbus::Connection, name: &str) -> String {
     let fallback = || {
         let short = name.trim_start_matches(PREFIX);
@@ -644,22 +725,8 @@ async fn identity(bus: &zbus::Connection, name: &str) -> String {
             .map(|f| f.to_uppercase().chain(c).collect())
             .unwrap_or_default()
     };
-    let Some(m) = call(
-        bus,
-        name,
-        PATH,
-        "org.freedesktop.DBus.Properties",
-        "Get",
-        &("org.mpris.MediaPlayer2", "Identity"),
-    )
-    .await
-    else {
-        return fallback();
-    };
-    m.body()
-        .deserialize::<SmallValue>()
-        .ok()
-        .and_then(|v| v.0)
+    own_property(bus, name, "Identity")
+        .await
         .and_then(|v| text(&v))
         .map(|s| short(&s, NAME_MOST))
         .filter(|s| !s.is_empty())
@@ -733,8 +800,11 @@ async fn act(bus: &zbus::Connection, name: &str, r: &Read, command: Command) {
             )
             .await;
         }
-        // Picking a player is the watcher's own business.
-        Command::Pick(_) => {}
+        Command::Raise(player) => {
+            call(bus, &player, PATH, ROOT, "Raise", &()).await;
+        }
+        // Picking a player, and the rules, are the watcher's own business.
+        Command::Pick(_) | Command::Rules(_) => {}
     }
 }
 
@@ -764,7 +834,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
     let mut shown: Option<String> = None;
     // The player picked by its chip, kept while it's there.
     let mut picked: Option<String> = None;
-    let mut names: HashMap<String, String> = HashMap::new();
+    let mut names: HashMap<String, About> = HashMap::new();
     // The cover's address, and the cover read from it (once it is, if it
     // can be). Each cover asked for is a new job: a result from an older
     // one (the track changed meanwhile) is dropped.
@@ -775,6 +845,15 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
     let mut last: Option<(String, Read, Instant)> = None;
     // When the last seek was sent: for a while a smaller jump shows.
     let mut seeked: Option<Instant> = None;
+    // When music pauses by itself: the rules (none until Settings are
+    // known), and the microphone listened to for calls. One replaced may
+    // still have a word on its way: each has a number.
+    let mut turns = Turns::default();
+    let mut rules = Rules::default();
+    let (mic_tx, mut mic_rx) = mpsc::unbounded_channel::<(u64, bool)>();
+    let mut listener = 0u64;
+    let mut calls: Option<sauron::devices::CallWatch> = None;
+    let mut last_held: Option<String> = None;
     loop {
         let mut new_art = false;
         while let Some((job, cover)) = arrived.take().or_else(|| art_rx.try_recv().ok()) {
@@ -784,10 +863,46 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             }
         }
         let mut found = Vec::new();
-        for name in players(&bus).await {
-            if let Some(props) = properties(&bus, &name).await {
-                found.push((name, read(&props)));
+        let mut silent = Vec::new();
+        let on_bus = players(&bus).await;
+        let listed = on_bus.is_some();
+        for name in on_bus.unwrap_or_default() {
+            match properties(&bus, &name).await {
+                Some(props) => found.push((name, read(&props))),
+                None => silent.push(name),
             }
+        }
+        // Who pauses for whom, and who comes back. Not when the bus itself
+        // didn't answer: the players aren't gone.
+        let turn = if listed {
+            let answered = found.iter().map(|(name, r)| Seen {
+                name,
+                playing: Some(r.playing),
+                can_pause: !r.no_pause,
+            });
+            let silent = silent.iter().map(|name| Seen {
+                name,
+                playing: None,
+                can_pause: false,
+            });
+            let seen: Vec<Seen> = answered.chain(silent).collect();
+            turns.look(rules, &seen, Instant::now())
+        } else {
+            Turn::default()
+        };
+        for act in &turn.acts {
+            let (name, method) = match act {
+                Do::Pause(name) => (name, "Pause"),
+                Do::Play(name) => (name, "Play"),
+            };
+            call(&bus, name, PATH, PLAYER, method, &()).await;
+        }
+        // What's just been started is what shows.
+        if let Some(name) = turn.started {
+            if picked.as_ref() != Some(&name) {
+                picked = None;
+            }
+            shown = Some(name);
         }
         let statuses: Vec<_> = found.iter().map(|(n, r)| (n.clone(), r.status())).collect();
         if picked.as_ref().is_some_and(|p| {
@@ -807,18 +922,26 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                 continue;
             }
             if !names.contains_key(name) {
-                let id = identity(&bus, name).await;
+                let id = about(&bus, name).await;
                 names.insert(name.clone(), id);
             }
             list.push(Player {
                 name: name.clone(),
-                app: names.get(name).cloned().unwrap_or_default(),
+                app: names.get(name).map(|a| a.app.clone()).unwrap_or_default(),
                 playing: r.playing,
                 tone: chip_tone(name),
             });
         }
+        let said = turn.said.map(|said| {
+            let app = |n: &String| names.get(n).map(|a| a.app.as_str()).unwrap_or_default();
+            words(&said, app)
+        });
         {
             let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(said) = said {
+                s.said = Some((now, said));
+                s.version += 1;
+            }
             if *s.players != list {
                 s.players = Arc::new(list);
                 s.version += 1;
@@ -828,7 +951,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             Some(i) => {
                 let (name, r) = &found[i];
                 if !names.contains_key(name) {
-                    let id = identity(&bus, name).await;
+                    let id = about(&bus, name).await;
                     names.insert(name.clone(), id);
                 }
                 if art.as_ref().map(|(u, _)| u) != r.art.as_ref() {
@@ -871,16 +994,28 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             }
             _ => false,
         };
-        if !same || new_art {
+        let held = next
+            .as_ref()
+            .and_then(|(name, _)| turns.held(name))
+            .map(|by| match by {
+                By::Call => "Paused for your call".to_owned(),
+                By::Player(n) => match names.get(n).map(|a| a.app.as_str()) {
+                    Some(app) if !app.is_empty() => format!("Paused for {app}"),
+                    _ => "Paused for another player".to_owned(),
+                },
+            });
+        if !same || new_art || held != last_held {
+            last_held.clone_from(&held);
             let playing = next.as_ref().map(|(name, r)| {
                 let (pix, tone) = match art.as_ref().and_then(|(_, a)| a.as_ref()) {
                     Some((p, t)) => (Some(p.clone()), *t),
                     None => (None, DEFAULT_TONE),
                 };
+                let about = names.get(name).cloned().unwrap_or_default();
                 Arc::new(Playing {
                     title: r.title.clone(),
                     artist: r.artist.clone(),
-                    app: names.get(name).cloned().unwrap_or_default(),
+                    app: about.app,
                     playing: r.playing,
                     length: r.length,
                     can_prev: r.can_prev,
@@ -890,6 +1025,9 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                     tone,
                     volume: r.volume,
                     player: name.clone(),
+                    entry: about.entry,
+                    can_raise: about.can_raise,
+                    held,
                     position: r.position,
                     at: now,
                 })
@@ -904,10 +1042,20 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             use futures_util::future::{select, Either};
             let command = std::pin::pin!(commands.recv());
             let cover = std::pin::pin!(art_rx.recv());
-            match tokio::time::timeout(POLL, select(command, cover)).await {
+            let mic = std::pin::pin!(mic_rx.recv());
+            // Sooner when a player was just asked something, or one is
+            // about to come back.
+            let wait = if turn.acts.is_empty() {
+                let next = turns.next().map(|at| at.saturating_duration_since(now));
+                next.map_or(POLL, |n| n.clamp(SETTLE, POLL))
+            } else {
+                SETTLE
+            };
+            match tokio::time::timeout(wait, select(select(command, cover), mic)).await {
                 Err(_) => Woke::Time,
-                Ok(Either::Left((c, _))) => Woke::Command(c),
-                Ok(Either::Right((a, _))) => Woke::Art(a),
+                Ok(Either::Left((Either::Left((c, _)), _))) => Woke::Command(c),
+                Ok(Either::Left((Either::Right((a, _)), _))) => Woke::Art(a),
+                Ok(Either::Right((m, _))) => m.map_or(Woke::Time, |(id, on)| Woke::Mic(id, on)),
             }
         };
         match woke {
@@ -925,6 +1073,20 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                         shown = Some(name);
                         continue;
                     }
+                    if let Command::Rules(new) = command {
+                        if new.calls != calls.is_some() {
+                            listener += 1;
+                            let (tx, id) = (mic_tx.clone(), listener);
+                            calls = new.calls.then(|| {
+                                sauron::devices::watch_calls(move |on| {
+                                    let _ = tx.send((id, on));
+                                })
+                            });
+                            turns.deaf();
+                        }
+                        rules = new;
+                        continue;
+                    }
                     let Some((name, (_, r, at))) = shown.as_ref().zip(last.as_ref()) else {
                         continue;
                     };
@@ -937,7 +1099,8 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                         seeked = Some(Instant::now());
                     }
                     // A new volume needs no pause: it's read back at once.
-                    settle |= !matches!(command, Command::Volume(_));
+                    // Coming up changes nothing of what plays.
+                    settle |= !matches!(command, Command::Volume(_) | Command::Raise(_));
                     act(&bus, name, &r, command).await;
                 }
                 if settle {
@@ -946,6 +1109,11 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                 }
             }
             Woke::Art(done) => arrived = done,
+            Woke::Mic(id, on) => {
+                if id == listener && calls.is_some() {
+                    turns.mic(on, Instant::now());
+                }
+            }
             Woke::Time => {}
         }
     }
