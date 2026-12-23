@@ -36,6 +36,9 @@ const AGREE: f32 = 0.01;
 /// close the player must come to agree.
 const SEEK_HOLD: Duration = Duration::from_secs(2);
 const SEEK_AGREE: Duration = Duration::from_secs(1);
+/// The volume the player said before one was set isn't its answer to it: it
+/// counts as one only after this long.
+const STALE: Duration = Duration::from_millis(200);
 /// One turn of the wheel: 5% of the volume.
 const STEP: f32 = 0.05;
 /// How long the level shows after a turn of the wheel.
@@ -109,6 +112,8 @@ pub(super) struct Pressed {
 #[derive(Debug, Default)]
 pub(super) struct MediaCtl {
     grab: Option<Grab>,
+    /// The player all this is about.
+    player: String,
     /// The volume set, and when, shown until the player agrees.
     volume: Option<(f32, Instant)>,
     /// The last volume sent, and when; one waiting its turn.
@@ -364,6 +369,17 @@ impl MediaCtl {
             *self = Self::default();
             return (None, changed);
         };
+        // Another player: the volume set for the last one isn't its.
+        if self.player != md.player {
+            if !self.player.is_empty() {
+                changed |= self.volume.is_some();
+                self.volume = None;
+                self.sent = None;
+                self.waiting = None;
+                self.unmuted = None;
+            }
+            self.player.clone_from(&md.player);
+        }
         let send = match (self.waiting, self.sent) {
             (Some(v), Some((_, at))) if now.saturating_duration_since(at) >= SEND_EVERY => {
                 Some(self.send(v, now))
@@ -374,7 +390,8 @@ impl MediaCtl {
         // The volume set holds while it's held, or waits to be sent; then
         // until the player says the same, or a moment passes.
         if let Some((v, at)) = self.volume.filter(|_| !self.volume_held()) {
-            let agrees = md.volume.is_some_and(|r| (r as f32 - v).abs() < AGREE);
+            let agrees = md.volume.is_some_and(|r| (r as f32 - v).abs() < AGREE)
+                && now.saturating_duration_since(at) >= STALE;
             if agrees || now.saturating_duration_since(at) >= ECHO {
                 self.volume = None;
                 changed |= !agrees;
@@ -702,6 +719,39 @@ mod tests {
         c.tick(Some(&md), ms(t0, 3500));
         assert_eq!(r(c.volume(&md)), Some(0.25));
         assert!(c.tick(Some(&md), ms(t0, 4600)).1);
+        assert_eq!(r(c.volume(&md)), Some(0.2));
+    }
+
+    #[test]
+    fn down_and_back_up_never_starts_from_an_old_reading() {
+        let t0 = Instant::now();
+        let mut md = Playing::example(t0);
+        md.volume = Some(0.5);
+        let mut c = MediaCtl::default();
+        c.tick(Some(&md), t0);
+        c.wheel(false, &md, true, t0);
+        c.wheel(true, &md, true, ms(t0, 120));
+        // The player still says the 50% from before both: no answer yet.
+        c.tick(Some(&md), ms(t0, 130));
+        md.volume = Some(0.45);
+        c.tick(Some(&md), ms(t0, 140));
+        assert_eq!(r(c.volume(&md)), Some(0.5));
+        c.wheel(true, &md, true, ms(t0, 260));
+        assert_eq!(r(c.volume(&md)), Some(0.55));
+    }
+
+    #[test]
+    fn one_player_s_volume_never_goes_to_another() {
+        let t0 = Instant::now();
+        let mut md = Playing::example(t0);
+        md.volume = Some(0.5);
+        let mut c = MediaCtl::default();
+        c.tick(Some(&md), t0);
+        c.wheel(true, &md, false, t0);
+        c.wheel(true, &md, false, ms(t0, 20));
+        md.player = "org.mpris.MediaPlayer2.vlc".into();
+        md.volume = Some(0.2);
+        assert_eq!(c.tick(Some(&md), ms(t0, 200)), (None, true));
         assert_eq!(r(c.volume(&md)), Some(0.2));
     }
 

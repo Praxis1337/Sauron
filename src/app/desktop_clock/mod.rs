@@ -13,6 +13,7 @@
 //! - `gsettings`: running `gsettings`, with a time limit; `dconf`: hearing
 //!   GNOME's settings change, so they're read again only then.
 mod behind;
+mod browser_level;
 mod dconf;
 mod gsettings;
 mod island;
