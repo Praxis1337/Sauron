@@ -60,6 +60,7 @@ impl Config {
         let _ = writeln!(out, "start_at_login={}", self.start_at_login);
         let _ = writeln!(out, "favorite_added={}", self.favorite_added);
         let _ = writeln!(out, "update_channel={}", self.update_channel.name());
+        let _ = writeln!(out, "auto_update={}", self.auto_update);
         if let Some(dir) = &self.share_save_dir {
             let s = dir
                 .to_str()

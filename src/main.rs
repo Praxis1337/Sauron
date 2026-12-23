@@ -1,5 +1,6 @@
 mod app;
 mod eye_popup;
+mod glass_card;
 mod icons;
 mod layers;
 mod picker;

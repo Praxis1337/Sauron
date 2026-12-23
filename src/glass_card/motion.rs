@@ -2,7 +2,7 @@
 //! pill, its parts come in one after another out of a blur, it springs to a
 //! new height when it shows something else, and folds back into the pill to
 //! leave. Pure timing, with the island's own curves.
-use super::{top_of, CARD_W, RADIUS, TALLEST};
+use super::Room;
 use crate::app::{ease, spring};
 
 /// The pill the card opens from and folds into, in points.
@@ -19,18 +19,18 @@ pub struct Shape {
 }
 
 impl Shape {
-    pub fn card(height: f32) -> Self {
+    pub fn card(room: Room, height: f32) -> Self {
         Self {
-            y: top_of(height),
-            w: CARD_W,
+            y: room.top_of(height),
+            w: room.width,
             h: height,
-            r: RADIUS,
+            r: room.radius,
         }
     }
 
-    pub fn pill() -> Self {
+    pub fn pill(room: Room) -> Self {
         Self {
-            y: (TALLEST - PILL.1) / 2.,
+            y: (room.tallest - PILL.1) / 2.,
             w: PILL.0,
             h: PILL.1,
             r: PILL.1 / 2.,
@@ -99,14 +99,24 @@ impl Kind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glass_card::{At, MARGIN};
+
+    const ROOM: Room = Room {
+        width: 460.,
+        tallest: 600.,
+        radius: 24.,
+        side: 22.,
+        at: At::Middle,
+        tint: (184, 204),
+    };
 
     #[test]
     fn every_motion_ends_exactly_where_it_goes() {
-        let (small, tall) = (Shape::card(200.), Shape::card(TALLEST));
+        let (small, tall) = (Shape::card(ROOM, 200.), Shape::card(ROOM, ROOM.tallest));
         for (kind, from, to) in [
-            (Kind::Open, Shape::pill(), tall),
+            (Kind::Open, Shape::pill(ROOM), tall),
             (Kind::Change, tall, small),
-            (Kind::Fold, small, Shape::pill()),
+            (Kind::Fold, small, Shape::pill(ROOM)),
         ] {
             assert_eq!(kind.shape(from, to, 0.), from);
             let end = (0..).map(|i| i as f32 / 60.).find(|&t| kind.over(t));
@@ -131,11 +141,11 @@ mod tests {
 
     #[test]
     fn it_springs_past_its_size_but_stays_inside_its_window() {
-        let to = Shape::card(TALLEST);
-        let all = (0..60).map(|i| Kind::Open.shape(Shape::pill(), to, i as f32 / 60.));
+        let to = Shape::card(ROOM, ROOM.tallest);
+        let all = (0..60).map(|i| Kind::Open.shape(Shape::pill(ROOM), to, i as f32 / 60.));
         let (w, h) = all.fold((0f32, 0f32), |m, s| (m.0.max(s.w), m.1.max(s.h)));
         assert!(w > to.w && h > to.h, "{w} × {h}");
-        let room = 2. * super::super::MARGIN;
+        let room = 2. * MARGIN;
         assert!(w < to.w + room && h < to.h + room, "{w} × {h}");
     }
 }

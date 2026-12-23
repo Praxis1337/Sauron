@@ -1,18 +1,13 @@
 //! The card's sizes, its words, and what it does with what it hears.
 use super::*;
-
-fn renderer() -> iced::Renderer {
-    use iced::advanced::renderer::Headless;
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap()
-        .block_on(<iced::Renderer as Headless>::new(
-            iced::Font::default(),
-            iced::Pixels(13.),
-            Some("tiny-skia"),
-        ))
-        .unwrap()
-}
+use crate::glass_card::{
+    glass,
+    tests::{renderer, words_end_as_they_stand},
+};
+use iced::{
+    advanced::{layout::Limits, widget::Tree, Layout},
+    Size,
+};
 
 fn offer(banner: bool) -> Offer {
     let mut png = Vec::new();
@@ -32,12 +27,14 @@ fn offer(banner: bool) -> Offer {
             format!("Vault: {long}. {long}. {long}"),
         ],
         banner: banner.then_some(png),
+        failed: None,
     }
 }
 
 fn card(banner: bool) -> Card {
     let mut card = Card::new(offer(banner), true, true, unbounded().0);
-    card.baked = Some(glass::baked(card.height(), None, true));
+    let height = card.height();
+    card.stage.ready(height, None);
     card
 }
 
@@ -65,7 +62,7 @@ fn every_state_is_as_tall_as_its_window() {
                 let mut c = card(banner);
                 c.more = more;
                 c.now = now.clone();
-                let mut view = c.body(true);
+                let mut view = c.body();
                 let mut tree = Tree::new(&view);
                 let room = iced::Size::new(CARD_W - 2. * SIDE, 2000.);
                 let node = view.as_widget_mut().layout(
@@ -120,78 +117,66 @@ fn it_follows_the_install_and_offers_to_try_again() {
 }
 
 #[test]
-fn the_glass_is_read_when_something_changes_but_not_too_often() {
+fn it_says_how_far_the_download_is() {
+    let mut c = card(false);
+    let _ = c.update(Msg::Update);
     let start = Instant::now();
-    let after = |ms: u64| start + Duration::from_millis(ms);
-    let mut p = Pace::new(Duration::from_millis(100), Duration::from_secs(2));
-    assert!(p.due(start));
-    p.read(start);
-    assert!(!p.due(after(500)));
-    p.changed();
-    assert!(p.due(after(500)));
-    p.read(after(500));
-    p.changed();
-    assert!(!p.due(after(550)) && p.due(after(600)));
-    p.read(after(600));
-    assert!(!p.due(after(2500)) && p.due(after(2600)));
+    let said = |c: &Card, secs| c.loaded.said(start + Duration::from_secs(secs));
+    assert_eq!(said(&c, 0), "Starting…");
+    let _ = c.update(Msg::From(Say::Got(2_000_000, 0)));
+    assert_eq!((said(&c, 0), c.loaded.part()), ("2.0 MB so far".into(), 0.));
+    let _ = c.update(Msg::From(Say::Got(4_000_000, 16_000_000)));
+    assert_eq!(c.loaded.filled, 0.25);
+    // Its speed isn't known yet; then it is.
+    c.loaded.since = Some((start, 2_000_000));
+    assert_eq!(said(&c, 0), "4.0 of 16.0 MB");
+    assert_eq!(said(&c, 2), "4.0 of 16.0 MB · about 12 s left");
+    assert_eq!(said(&c, 20), "4.0 of 16.0 MB · about 2 min left");
+    let _ = c.update(Msg::From(Say::Got(16_000_000, 16_000_000)));
+    assert_eq!(said(&c, 5), "16.0 of 16.0 MB · almost there");
+    // Trying again starts over.
+    let _ = c.update(Msg::From(Say::Failed("No network.".into())));
+    let _ = c.update(Msg::Update);
+    assert_eq!((said(&c, 0), c.loaded.filled), ("Starting…".into(), 0.));
+    let _ = c.update(Msg::Hide);
+    assert!(c.stage.leaving());
+}
+
+#[test]
+fn a_card_can_open_on_what_went_wrong() {
+    let mut offer = offer(false);
+    offer.failed = Some("No network.".into());
+    let c = Card::new(offer, true, true, unbounded().0);
+    assert_eq!(c.now, Now::Failed("No network.".into()));
 }
 
 /// While the card moves its words are pictures: they must be the very words
 /// it draws once still, or they'd jump as it stops.
 #[test]
 fn the_moving_words_end_as_the_still_ones() {
-    use iced::advanced::{renderer::Headless as _, Renderer as _};
     for now in [Now::Offer, Now::Done] {
         let mut c = card(true);
-        // The same fonts on both sides.
-        c.pen = RefCell::new(Some(renderer()));
         c.now = now;
-        c.baked = Some(glass::baked(c.height(), None, true));
-        let moved = glass::arrived(c.layer(false), true);
-        let mut pen = renderer();
-        let size = window_size();
-        let all = Rectangle::with_size(size);
-        assert!(c.still());
-        let mut view = c.view();
-        let mut tree = Tree::new(&view);
-        let limits = Limits::new(Size::ZERO, size);
-        let node = view.as_widget_mut().layout(&mut tree, &pen, &limits);
-        pen.reset(all);
-        let style = renderer::Style {
-            text_color: c.colors().text,
-        };
-        let theme = c.theme();
-        let layout = Layout::new(&node);
-        let away = mouse::Cursor::Unavailable;
-        view.as_widget()
-            .draw(&tree, &mut pen, &theme, &style, layout, away, &all);
-        let px = Size::new(size.width as u32, size.height as u32);
-        let still = pen.screenshot(px, 1., Color::TRANSPARENT);
-        // The banner's two corners are cut twice while it moves: a few
-        // pixels of their edge may differ.
-        let off = still.iter().zip(moved.data()).map(|(a, b)| a.abs_diff(*b));
-        let (count, worst) = off
-            .filter(|&d| d > 4)
-            .fold((0, 0), |(n, w), d| (n + 1, w.max(d)));
-        assert!(count < 400 && worst < 48, "{count} off, {worst} at worst");
+        words_end_as_they_stand(c);
     }
 }
 
 #[test]
 fn a_change_moves_only_what_changed() {
     let mut c = card(true);
-    let offer = c.layer(false);
+    let offer = c.layer();
     // Banner, words, notes, buttons.
     assert_eq!(offer.bands.len(), 4);
     let _ = c.update(Msg::More);
-    let more = c.layer(false);
+    let more = c.layer();
     let stays = glass::stays(&offer, &more);
     assert_eq!(stays, [Some(0), Some(1), None, None]);
     c.now = Now::Working(DOWNLOADING);
-    let down = c.layer(true);
+    c.loaded.filled = 1.;
+    let down = c.layer();
     c.now = Now::Working(INSTALLING);
     assert_eq!(
-        glass::stays(&down, &c.layer(false)),
-        [Some(0), None, Some(2)]
+        glass::stays(&down, &c.layer()),
+        [Some(0), None, Some(2), Some(3)]
     );
 }

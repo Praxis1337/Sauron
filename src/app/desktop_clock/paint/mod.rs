@@ -28,7 +28,7 @@ pub use canvas::Fonts;
 pub(crate) use compose::lay_part;
 pub use focus_card::{focus_hit, FocusHit};
 pub use grown::{grown, Cards, Notes};
-pub use idle::notice;
+pub use idle::{notice, Notice};
 pub use list::{list_layout, notes_hit, Laid, List, NoteHit, LIST_SHIFT};
 pub use look::{look, now_text, Marks};
 pub use media_card::{bar_at, bar_px, media_hit, Bar, MediaHit, MediaUi};
