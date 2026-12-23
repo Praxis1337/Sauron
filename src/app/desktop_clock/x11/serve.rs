@@ -3,7 +3,7 @@
 //! what's playing, the asks and the notifications, draws what changed, and
 //! waits for the next.
 use super::{
-    apps::{app_window, open_notice, press_button, started, Opening},
+    apps::{app_window, open_notice, open_player, press_button, started, Opening},
     desktop::{glass, ClockLook, Desktop},
     list::{laid_list, list_of, note_at, ListMoves, Press, SWIPE_AWAY, SWIPE_START, WHEEL},
     media_ctl::{folding_click, now_is_music, pill_card, MediaCtl, Pressed},
@@ -17,9 +17,10 @@ use crate::app::desktop_clock::{
     behind::{reach, Behind, Wallpaper},
     dconf::Changed,
     island::{spot, Island, Mode, Shape, GROWN_H, GROWN_W, REMINDER},
-    media::{Media, Playing},
+    media::{Command, Media, Playing},
     model::{reminder, Ask, Change, Clock, FocusCmd, Frame, FLOAT_H, PILL_W, TEST_ALERT},
     notify::{self, GnomeBanners, Notice, Notices, Tray},
+    turns::Rules,
 };
 use std::{
     io::{ErrorKind, Read},
@@ -32,6 +33,9 @@ use x11rb::{
     connection::Connection,
     protocol::{xproto::*, Event},
 };
+
+/// How long the island says what Sauron did to the music by itself.
+const SAID_FOR: Duration = Duration::from_secs(3);
 
 /// How long a new track takes to slide in.
 const SWAP: Duration = Duration::from_millis(450);
@@ -64,6 +68,8 @@ pub(super) fn serve(
     // one sliding in (since when, from which side), the side the next one
     // comes from (the button pressed).
     let mut players = media.players();
+    // When music pauses by itself, as the media thread was last told.
+    let mut rules_told: Option<Rules> = None;
     let mut last_track: Option<(String, String)> = None;
     let mut swap: Option<(Instant, f32)> = None;
     let mut swap_dir = 1.;
@@ -227,6 +233,14 @@ pub(super) fn serve(
                 test_until = frame.test.map(|at| at + TEST_ALERT);
             }
             clock.frame = frame;
+            let rules = Rules {
+                calls: clock.frame.prefs.pause_in_calls,
+                single: clock.frame.prefs.one_at_a_time,
+            };
+            if rules_told != Some(rules) {
+                rules_told = Some(rules);
+                media.send(Command::Rules(rules));
+            }
             next_idle = Instant::now();
             next_tick = Instant::now();
             dirty = true;
@@ -513,15 +527,21 @@ pub(super) fn serve(
                             // A button, a player, the bars (held until
                             // let go), the speaker; on the strip, the
                             // title opens the card.
-                            let pressed = match md {
+                            let pressed = match &md {
                                 Some(md) if island.mode == Mode::Media => {
-                                    let hit =
-                                        paint::media_hit(fonts, capsule_shape, &players, ex, py);
-                                    ctl.card_press(hit, &md, &players, now)
+                                    let hit = paint::media_hit(
+                                        fonts,
+                                        capsule_shape,
+                                        md,
+                                        &players,
+                                        ex,
+                                        py,
+                                    );
+                                    ctl.card_press(hit, md, &players, now)
                                 }
                                 Some(md) => {
                                     let hit = paint::strip_hit(capsule_shape, ex, ey);
-                                    ctl.strip_press(hit, &md)
+                                    ctl.strip_press(hit, md)
                                 }
                                 None => Pressed::default(),
                             };
@@ -536,6 +556,16 @@ pub(super) fn serve(
                             }
                             if pressed.close {
                                 open_card = None;
+                            }
+                            // The player's app: the card makes way for it,
+                            // and stays when nothing came up.
+                            if let Some(md) = md.filter(|_| pressed.app) {
+                                if open_player(&d, &md, e.time) {
+                                    if md.can_raise {
+                                        media.send(Command::Raise(md.player.clone()));
+                                    }
+                                    open_card = None;
+                                }
                             }
                         } else if e.detail == 1 && island.mode == Mode::Focus {
                             // The Focus card's buttons go to the app's timer.
@@ -873,7 +903,9 @@ pub(super) fn serve(
             }
             // The seek bar shows its knob, a button or chip lights up.
             if island.mode == Mode::Media {
-                let hover = paint::media_hit(fonts, capsule_shape, &players, ex, ly);
+                let hover = last_playing
+                    .as_deref()
+                    .and_then(|md| paint::media_hit(fonts, capsule_shape, md, &players, ex, ly));
                 if hover != media_hover {
                     media_hover = hover;
                     dirty = true;
@@ -918,6 +950,15 @@ pub(super) fn serve(
         let (version, playing) = media.latest();
         if version != media_version {
             media_version = version;
+            dirty = true;
+        }
+        // What it did to the music by itself, said a moment.
+        let said = media.said().map(|(at, words)| (at + SAID_FOR, words));
+        let said = said.filter(|(until, _)| now < *until);
+        let said_until = said.as_ref().map(|(until, _)| *until);
+        let said = said.map(|(_, words)| words);
+        if clock.said != said {
+            clock.said = said;
             dirty = true;
         }
         // The card closed under a bar held: let go of it, unsaid.
@@ -1171,7 +1212,7 @@ pub(super) fn serve(
         let dances = card_open
             && motion
             && island.mode == Mode::Media
-            && playing.as_ref().is_some_and(|p| p.playing);
+            && (playing.as_ref().is_some_and(|p| p.playing) || players.iter().any(|p| p.playing));
         let dance = dances && now >= next_flow;
         if dance {
             next_flow = now + Duration::from_millis(50);
@@ -1588,6 +1629,9 @@ pub(super) fn serve(
             }
             if motion && clock.frame.sample.is_some() && clock.warning.is_none() {
                 soonest = soonest.min(next_wave);
+            }
+            if let Some(until) = said_until {
+                soonest = soonest.min(until);
             }
             // The strip grows, folds, a volume waits its turn, a drag's
             // next frame.

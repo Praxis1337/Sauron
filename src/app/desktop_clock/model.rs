@@ -44,6 +44,10 @@ pub enum Change {
     Dnd(bool),
     /// One of Sauron's tools in the island, on or off.
     Tool(Tool, bool),
+    /// Music pauses during calls.
+    PauseInCalls(bool),
+    /// Starting something pauses what was playing.
+    OneAtATime(bool),
 }
 
 /// Sauron's tools that can show in the island.
@@ -78,6 +82,8 @@ impl Change {
             Self::Shows(v) => p.shows = v,
             Self::Notifications(v) => p.notifications = v,
             Self::Dnd(v) => p.dnd = v,
+            Self::PauseInCalls(v) => p.pause_in_calls = v,
+            Self::OneAtATime(v) => p.one_at_a_time = v,
             Self::Tool(tool, v) => {
                 let t = &mut p.tools;
                 *match tool {
@@ -425,6 +431,9 @@ pub struct Clock {
     pub remaining: u64,
     pub testing: bool,
     pub can_dock: bool,
+    /// What Sauron just did to the music by itself, said a moment by its
+    /// bars.
+    pub said: Option<String>,
 }
 impl Clock {
     pub fn new() -> Self {
@@ -434,6 +443,7 @@ impl Clock {
             remaining: 0,
             testing: false,
             can_dock: true,
+            said: None,
         }
     }
     pub fn set_warning(&mut self, now: Instant, remaining: Option<u64>) -> bool {
