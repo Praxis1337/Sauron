@@ -1,4 +1,4 @@
-use super::{program, Event, Shot, Throttle};
+use super::{is_own_card, program, Event, Shot, Throttle};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -348,7 +348,7 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                         continue;
                     }
                     let pid = client_pid(&lookup, reply.xid_base);
-                    if pid == Some(own_pid) {
+                    if pid.is_some_and(|pid| pid == own_pid || is_own_card(pid)) {
                         continue;
                     }
                     let (program, uid) = match pid {

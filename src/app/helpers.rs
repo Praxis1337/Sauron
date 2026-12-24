@@ -210,9 +210,15 @@ impl App {
             || !self.c.custom_ports.is_empty()
     }
     pub(super) fn limited_coverage(&self) -> bool {
-        (self.tcp_enabled() && self.tcp_unavailable())
-            || self.sessions_unavailable
-            || (self.c.watch_processes && (self.processes_unavailable || self.processes_hidden))
-            || (self.c.screenshot_alerts && self.screenshots_unavailable)
+        (0..3).any(|area| self.limited_area(area))
+    }
+    /// Some of this area's checks (by its place in Monitor) can't run on
+    /// this post.
+    pub(super) fn limited_area(&self, area: usize) -> bool {
+        match area {
+            0 => (self.tcp_enabled() && self.tcp_unavailable()) || self.sessions_unavailable,
+            1 => self.c.watch_processes && (self.processes_unavailable || self.processes_hidden),
+            _ => self.c.screenshot_alerts && self.screenshots_unavailable,
+        }
     }
 }

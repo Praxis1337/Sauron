@@ -829,3 +829,19 @@ fn the_logout_flush_waits_for_a_watcher_still_starting_but_not_forever() {
     thread.join().unwrap();
     assert!(started.wait(Duration::ZERO), "and stays over");
 }
+
+#[test]
+fn saving_says_when_room_runs_out_and_when_it_fails() {
+    use super::Saving::{self, *};
+    let mb = |n: u64| Some(n << 20);
+    assert_eq!(Saving::of(false, mb(500), Fine), Fine);
+    assert_eq!(Saving::of(false, mb(30), Fine), Low);
+    // It doesn't go back and forth around the limit.
+    assert_eq!(Saving::of(false, mb(70), Fine), Fine);
+    assert_eq!(Saving::of(false, mb(70), Low), Low);
+    assert_eq!(Saving::of(false, mb(200), Low), Fine);
+    assert_eq!(Saving::of(true, Some(0), Low), Full);
+    assert_eq!(Saving::of(true, mb(500), Fine), Failed);
+    assert_eq!(Saving::of(true, None, Fine), Failed);
+    assert!(Full.losing() && Failed.losing() && !Low.losing() && !Fine.losing());
+}

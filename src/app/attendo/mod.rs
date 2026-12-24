@@ -42,6 +42,9 @@ pub struct State {
     pub days: SavedDays,
     /// The Disconnect running was asked to erase `days` too.
     pub erase_days: bool,
+    /// The person has been told that this session ran out: once, until a
+    /// report comes in again.
+    pub told: bool,
     /// Sauron's window is on screen: shown, and not closed to the
     /// background since. Started at login, it starts hidden.
     pub window_shown: bool,
@@ -87,6 +90,7 @@ impl State {
             pending: None,
             days: saved,
             erase_days: false,
+            told: false,
             window_shown: !sauron::cli::started_at_login(),
         }
     }
@@ -201,6 +205,14 @@ impl App {
         self.attendo.erase_days = erase && self.attendo.pending == Some(Command::Disconnect);
         task
     }
+    /// The session ran out: say so once, with a way to sign in.
+    pub(super) fn attendo_tell(&mut self) -> Task<Msg> {
+        if self.attendo.told || !self.attendo.view.needs_sign_in() {
+            return Task::none();
+        }
+        self.attendo.told = true;
+        self.island_sign_in()
+    }
     pub(super) fn attendo_result(&mut self, result: Reply) {
         let pending = self.attendo.pending.take();
         if let Ok(Some(report)) = &result {
@@ -213,6 +225,7 @@ impl App {
                 v.report = Some(report);
                 v.status = Status::Ready;
                 v.detail = None;
+                self.attendo.told = false;
             }
             Ok(None) => *v = View::default(),
             // Closing "Sign in again" leaves the session expired: no refresh

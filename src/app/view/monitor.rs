@@ -70,6 +70,9 @@ impl App {
             };
             return (what.into(), k.warning, false, on);
         }
+        if self.limited_area(area) {
+            return ("Some checks can't run".into(), k.warning, false, on);
+        }
         let calm = match area {
             0 => "No one is connected",
             1 => "Nothing unusual",

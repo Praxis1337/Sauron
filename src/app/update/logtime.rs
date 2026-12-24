@@ -6,7 +6,7 @@ use sauron::logtime::{
     seat::current_unix_secs,
     store::{month_key, Store},
     watcher::ShutdownHandle,
-    Snapshot,
+    Saving, Snapshot,
 };
 use std::time::Instant;
 
@@ -29,6 +29,8 @@ pub struct LogTimeState {
     pub range: LogRange,
     /// Day inspected in the session sheet, relative to the current snapshot.
     pub selected_days_ago: Option<u8>,
+    /// The worst the person was told about saving, until it's fine again.
+    pub told: Saving,
 }
 
 impl LogTimeState {
@@ -74,6 +76,7 @@ impl LogTimeState {
             view_changed_at: now_inst,
             range: LogRange::Week,
             selected_days_ago: None,
+            told: Saving::Fine,
         }
     }
 }
@@ -83,6 +86,20 @@ impl App {
     fn open_log_sheet(&mut self, modal: Modal) -> Task<Msg> {
         self.open(modal);
         Task::none()
+    }
+
+    /// Say once when the hours can't be saved, or soon won't be.
+    fn tell_saving(&mut self) -> Task<Msg> {
+        let saving = self.logtime.snap.saving;
+        if saving == Saving::Fine {
+            self.logtime.told = saving;
+            self.desktop_clock.space = None;
+        }
+        if saving <= self.logtime.told {
+            return Task::none();
+        }
+        self.logtime.told = saving;
+        self.island_space()
     }
 
     pub(super) fn handle_logtime(&mut self, msg: Msg) -> Task<Msg> {
@@ -103,6 +120,11 @@ impl App {
                 if !was_locked && now_locked {
                     self.clear_pass_grace();
                 }
+                return self.tell_saving();
+            }
+            Msg::LogTimeNotKept => {
+                self.logtime.snap.saving = Saving::Failed;
+                return self.tell_saving();
             }
             Msg::LogTimeSetWeekStart(day) => {
                 let d = day % 7;

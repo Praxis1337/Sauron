@@ -333,6 +333,7 @@ impl App {
                     };
                     self.share.banner = None;
                 }
+                return self.share_ended(id);
             }
             ShareEvent::TransferFailed { id, error } => {
                 let retry_spec = self.share.retry_specs.get(&id).cloned();
@@ -359,7 +360,7 @@ impl App {
                             || !self.share.text_input.is_empty()
                         {
                             self.share.banner = Some((error, true));
-                            return Task::none();
+                            return self.share_ended(id);
                         }
                         if let Some((_, payload)) = retry_spec {
                             match payload {
@@ -392,6 +393,7 @@ impl App {
                     }
                 }
                 self.share.banner = Some((error, true));
+                return self.share_ended(id);
             }
             ShareEvent::TransferCancelled { id } => {
                 self.share.pending_pins.remove(&id);
@@ -401,5 +403,32 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    /// A transfer ended while Sauron's window wasn't in front: a
+    /// notification says how, as its progress just goes from the island.
+    fn share_ended(&self, id: u64) -> Task<Msg> {
+        let said = self
+            .share
+            .transfers
+            .iter()
+            .find(|t| t.id == id)
+            .filter(|_| !self.focused)
+            .and_then(ended_text);
+        notify(said.into_iter().collect())
+    }
+}
+
+/// How a transfer ended, in a line. None while it hasn't, or when someone
+/// cancelled it.
+pub(in crate::app) fn ended_text(t: &ShareTransfer) -> Option<String> {
+    let (what, who) = (if t.is_text { "Text" } else { &t.name }, &t.peer_host);
+    let sent = t.direction == TransferDirection::Send;
+    match &t.state {
+        TransferState::Done { .. } if sent => Some(format!("{what} sent to {who}.")),
+        TransferState::Done { .. } => Some(format!("{what} received from {who}.")),
+        TransferState::Failed(e) if sent => Some(format!("{what} wasn't sent to {who}: {e}")),
+        TransferState::Failed(e) => Some(format!("{what} from {who} wasn't received: {e}")),
+        _ => None,
     }
 }

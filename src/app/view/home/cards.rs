@@ -336,6 +336,8 @@ impl App {
             (format!("{} to review", review.max(1)), k.accent)
         } else if !self.active() {
             ("Paused".to_string(), k.tertiary)
+        } else if self.limited_coverage() {
+            ("Some checks off".to_string(), k.warning)
         } else {
             ("All good".to_string(), k.success)
         };
@@ -352,6 +354,8 @@ impl App {
             "Click to see what happened"
         } else if !self.active() {
             "Monitoring paused"
+        } else if self.limited_coverage() {
+            "Some things may go unnoticed"
         } else {
             "SSH, VNC, camera & screen"
         };

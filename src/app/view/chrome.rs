@@ -1072,6 +1072,8 @@ impl App {
                     if self.unseen == 1 { "" } else { "s" }
                 ),
             )
+        } else if self.limited_coverage() {
+            (k.warning, "Some checks can't run".to_string())
         } else {
             (k.success, "All good on this post".to_string())
         };
