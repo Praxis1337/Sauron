@@ -842,6 +842,8 @@ pub fn show(
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Could not open the alert window: {e}"))?;
+    // Its glass reads the screen: not a screenshot to alert about.
+    let _own = sauron::screenshots::own_card(&child);
     // Passed on stdin, not the command line, so other accounts can't read it in ps.
     // Never more than the window reads: a longer message would fill the pipe
     // and leave this waiting forever. Cut on a character boundary.

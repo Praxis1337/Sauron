@@ -270,6 +270,48 @@ pub struct Snapshot {
     pub recent_days: Vec<DayBreakdown>,
     pub events_log_path: PathBuf,
     pub admin_month_mins: Option<u64>,
+    /// Whether the session is being kept on disk.
+    pub saving: Saving,
+}
+
+/// Whether this session's hours reach the disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Saving {
+    #[default]
+    Fine,
+    /// They do, but the home folder has little room left.
+    Low,
+    /// The last save failed: the home folder is full.
+    Full,
+    /// The last save failed for another reason.
+    Failed,
+}
+
+impl Saving {
+    /// Room under which the home folder is running out, and over which it's
+    /// fine again: apart, so it doesn't go back and forth.
+    const LOW: u64 = 50 << 20;
+    const ROOMY: u64 = 100 << 20;
+    /// Under this a failed save is put down to the lack of room.
+    const NONE: u64 = 1 << 20;
+
+    /// How saving goes, from the last save (`failed`), the room left in
+    /// bytes, if known, and how it went `before`.
+    pub fn of(failed: bool, free: Option<u64>, before: Self) -> Self {
+        let free = free.unwrap_or(u64::MAX);
+        match failed {
+            true if free < Self::NONE => Self::Full,
+            true => Self::Failed,
+            false if free < Self::LOW => Self::Low,
+            false if free < Self::ROOMY && before != Self::Fine => Self::Low,
+            false => Self::Fine,
+        }
+    }
+
+    /// Hours are being lost.
+    pub fn losing(self) -> bool {
+        self >= Self::Full
+    }
 }
 
 impl Snapshot {

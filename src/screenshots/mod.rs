@@ -10,7 +10,8 @@
 //! its contents with Composite (`NameWindowPixmap`, how window capture works)
 //! counts too. Every X client gets its own range of resource IDs, so an ID
 //! tells who created the window: programs reading back their own windows are
-//! not counted, nor is the desktop's compositor, which draws every window.
+//! not counted, nor is the desktop's compositor, which draws every window,
+//! nor Sauron's own cards, which read what's behind their glass.
 //! The X-Resource extension then names the program that sent the request.
 //!
 //! Screenshot tools, VNC servers and screen sharing all work this way, so one
@@ -24,6 +25,7 @@
 //! bus for such requests and names the program that sent them.
 
 mod dbus_saved;
+mod own;
 #[cfg(test)]
 mod tests;
 mod x11;
@@ -31,6 +33,8 @@ mod x11;
 #[cfg(test)]
 use dbus_saved::{capture_folders, SCREENSHOT_CALLS};
 pub use dbus_saved::{gnome_capture, reportable_caller, watch_dbus, watch_saved, SavedWatcher};
+use own::is_own_card;
+pub use own::{hand_over, own_card, take_over, OwnCard, HANDOVER};
 #[cfg(test)]
 use x11::is_trusted_compositor_exe;
 pub use x11::{foreign, image_reads, watch, Majors, Read, Watcher};

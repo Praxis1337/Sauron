@@ -64,6 +64,13 @@ pub enum WarningChoice {
     Snooze(u16),
 }
 
+/// Wait for a card to close; meanwhile it isn't taken for a program
+/// taking screenshots.
+fn wait_for(mut card: std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+    let _own = sauron::screenshots::own_card(&card);
+    card.wait()
+}
+
 /// Spawn `sauron --eye-break dark|light warn` and wait for it.
 pub fn show_warning(program: &Path, dark: bool, calm: bool) -> Result<WarningChoice, String> {
     let mode = if dark { "dark" } else { "light" };
@@ -75,7 +82,8 @@ pub fn show_warning(program: &Path, dark: bool, calm: bool) -> Result<WarningCho
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .spawn()
+        .and_then(wait_for)
         .map_err(|e| format!("Could not open the eye-break note: {e}"))?;
     match status.code() {
         Some(CODE_POSTPONE_10) => Ok(WarningChoice::Snooze(10)),
@@ -95,7 +103,8 @@ pub fn show(program: &Path, dark: bool, calm: bool) -> Result<EyeBreakChoice, St
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .spawn()
+        .and_then(wait_for)
         .map_err(|e| format!("Could not open eye-break window: {e}"))?;
     match status.code() {
         Some(CODE_DONE) => Ok(EyeBreakChoice::Done),

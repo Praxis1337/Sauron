@@ -642,7 +642,12 @@ fn replace_and_start(
         next.env_remove("SAURON_LOGIN")
             .env_remove("SCREENGUARD_LOGIN")
             // Wait for this copy to close rather than see it as a second one.
-            .env("SAURON_RESTART", "1");
+            .env("SAURON_RESTART", "1")
+            // The update card stays open through the restart.
+            .env(
+                crate::screenshots::HANDOVER,
+                crate::screenshots::hand_over(),
+            );
         if unseen {
             // Its window is closed: the new copy stays in the background
             // too, as it does at login.

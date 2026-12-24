@@ -102,7 +102,9 @@ impl App {
             )
         ]
         .align_y(Alignment::End);
-        let status: String = if snap.currently_locked {
+        let status: String = if snap.saving.losing() {
+            "Not being saved".into()
+        } else if snap.currently_locked {
             "Screen locked".into()
         } else if hours.imported[0] {
             "Synced with Attendo".into()
@@ -119,7 +121,14 @@ impl App {
             .flatten();
         let status = match need {
             Some(need) if hours.days[0] < need => {
-                format!("{status} · {} to go", format_hm(need - hours.days[0], true))
+                // "~": worked out from an old Attendo report.
+                let guessed = prefs.follow_attendo
+                    && self.attendo.view.outdated(self.logtime.calendar_date());
+                let about = if guessed { "~" } else { "" };
+                format!(
+                    "{status} · {about}{} to go",
+                    format_hm(need - hours.days[0], true)
+                )
             }
             _ => status,
         };
@@ -129,7 +138,7 @@ impl App {
                 value(k, hours.days[0], size),
                 row![
                     dot(
-                        if snap.currently_locked {
+                        if snap.currently_locked || snap.saving.losing() {
                             k.warning
                         } else {
                             k.accent
@@ -178,8 +187,19 @@ impl App {
             weekly
         ]
         .align_y(Alignment::Center);
+        // No room to save the hours comes before the hint.
+        let hint: El<'_> = match self.space_text() {
+            Some((title, why)) => row![
+                icon(Icon::AlertTriangle, 15).color(k.warning),
+                label(format!("{title}. {why}"), 12, k.warning)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+            None => label("Select a day to see your session.", 12, k.tertiary).into(),
+        };
         let footer = row![
-            label("Select a day to see your session.", 12, k.tertiary),
+            hint,
             fill_w(),
             btn(
                 k,
@@ -620,7 +640,7 @@ impl App {
         let yesterday = self.logtime.calendar_date() - Duration::days(1);
         let (tone, summary) = match (&view.report, view.status) {
             (_, _) if view.busy() => (k.accent, view.button()),
-            (_, Status::Login) => (k.warning, "Sign in again"),
+            (_, Status::Login) => (k.warning, "Session expired"),
             (Some(report), _)
                 if report
                     .day(yesterday)
@@ -639,13 +659,31 @@ impl App {
             (_, Status::Timeout) => (k.warning, "Timed out"),
             _ => (k.warning, "Check connection"),
         };
+        // The session ran out: signing in again is right here.
+        let end: El<'_> = if view.needs_sign_in() {
+            row![
+                label(summary, 12, k.secondary),
+                btn(
+                    k,
+                    Btn::Push,
+                    None,
+                    view.button(),
+                    Some(Msg::Attendo(view.command())),
+                )
+            ]
+            .spacing(9)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            label(summary, 12, k.secondary).into()
+        };
         button(
             row![
                 icon(Icon::Verified, 19).color(k.accent),
                 strong("Attendo", 14, k.text),
                 fill_w(),
                 dot(tone, 6.),
-                label(summary, 12, k.secondary),
+                end,
                 icon(Icon::ChevronRight, 16).color(k.secondary)
             ]
             .spacing(9)

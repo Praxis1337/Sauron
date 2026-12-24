@@ -120,13 +120,34 @@ fn home_share_card_tracks_send_receive_progress_and_completion() {
     let _ = app.view();
 
     // Completion transitions to recent_done (Saved) without losing details.
-    let _ = app.update(Msg::ShareEvent(ShareEvent::TransferDone {
+    app.focused = false;
+    let said = app.update(Msg::ShareEvent(ShareEvent::TransferDone {
         id: 2,
         saved_to: Some(home.join("Downloads/weights.bin")),
         received_text: None,
     }));
+    assert!(said.units() > 0, "a notification says it");
+    app.focused = true;
     assert!(app.share.active_transfer().is_none());
     let done = app.share.recent_done().expect("recent saved");
+    // Said in a notification when the window isn't in front.
+    use crate::app::update::share::ended_text;
+    let mut t = app.share.transfers[0].clone();
+    let peer = t.peer_host.clone();
+    assert_eq!(
+        ended_text(&t),
+        Some(format!("weights.bin received from {peer}."))
+    );
+    t.direction = TransferDirection::Send;
+    t.state = TransferState::Failed("Connection lost".into());
+    assert_eq!(
+        ended_text(&t),
+        Some(format!(
+            "weights.bin wasn't sent to {peer}: Connection lost"
+        ))
+    );
+    t.state = TransferState::Cancelled;
+    assert_eq!(ended_text(&t), None);
     assert_eq!(done.direction, TransferDirection::Receive);
     assert_eq!(done.name, "weights.bin");
     assert!(!done.saved_in_vault);

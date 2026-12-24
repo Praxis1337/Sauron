@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 const ASK_ALERT: u64 = 1 << 60;
 const ASK_BREAK: u64 = 2 << 60;
 const ASK_SHARE: u64 = 3 << 60;
+const ASK_ATTENDO: u64 = 4 << 60;
+const ASK_SPACE: u64 = 5 << 60;
 const ASK_KIND: u64 = 0xf << 60;
 
 /// How long the note before an eye break shows: the break starts then.
@@ -134,7 +136,8 @@ impl App {
     }
 
     /// What the island asks: an alert first, then the eye break's note,
-    /// then a Share offer.
+    /// then a Share offer, then hours that can't be saved, then Attendo's
+    /// sign-in.
     pub(super) fn island_ask(&self) -> Option<model::Ask> {
         if let Some((id, m)) = &self.desktop_clock.alert {
             return self.alert_ask(*id, m, self.pending.len());
@@ -142,13 +145,14 @@ impl App {
         if let Some((id, until)) = self.desktop_clock.note {
             return Some(break_ask(id, until));
         }
-        if !self.island_takes_offers() {
-            return None;
-        }
-        let t = self
+        let offer = self
             .share
             .pending_offer()
-            .filter(|t| self.share.pending_vault_accept != Some(t.id))?;
+            .filter(|t| self.share.pending_vault_accept != Some(t.id))
+            .filter(|_| self.island_takes_offers());
+        let Some(t) = offer else {
+            return self.space_ask().or_else(|| self.sign_in_ask());
+        };
         let what = if t.is_text {
             "a text snippet"
         } else if t.is_dir {
@@ -163,6 +167,94 @@ impl App {
             (&t.name, t.total_bytes),
             more,
         ))
+    }
+
+    /// What to say about saving the hours: a title, and why.
+    pub(in crate::app) fn space_text(&self) -> Option<(&'static str, &'static str)> {
+        use sauron::logtime::Saving;
+        match self.logtime.snap.saving {
+            Saving::Fine => None,
+            Saving::Low => Some((
+                "Your home folder is almost full",
+                "Once it's full, your hours can't be saved.",
+            )),
+            Saving::Full => Some((
+                "Your hours aren't being saved",
+                "Your home folder is full. Free some space.",
+            )),
+            Saving::Failed => Some((
+                "Your hours aren't being saved",
+                "Sauron can't write to your home folder.",
+            )),
+        }
+    }
+
+    /// The island saying so, until it's answered or fine again.
+    fn space_ask(&self) -> Option<model::Ask> {
+        let id = self.desktop_clock.space?;
+        let (title, body) = self.space_text()?;
+        Some(model::Ask {
+            id,
+            kind: model::AskKind::Space,
+            title: title.into(),
+            body: body.into(),
+            buttons: vec!["Open home folder".into(), "OK".into()],
+            meta: String::new(),
+            until: None,
+        })
+    }
+
+    /// The hours can't be saved, or soon won't be: the island says so, or
+    /// a notification does when there's no island.
+    pub(in crate::app) fn island_space(&mut self) -> Task<Msg> {
+        if self.c.desktop_clock.enabled && self.desktop_clock.error.is_none() {
+            self.desktop_clock.asks += 1;
+            self.desktop_clock.space = Some(ASK_SPACE | self.desktop_clock.asks);
+            return Task::none();
+        }
+        let said = self
+            .space_text()
+            .map(|(title, why)| format!("{title}. {why}"));
+        crate::app::system::notify(said.into_iter().collect())
+    }
+
+    /// The island asking to sign in to Attendo again, until it's answered
+    /// or done elsewhere.
+    fn sign_in_ask(&self) -> Option<model::Ask> {
+        let id = self
+            .desktop_clock
+            .sign_in
+            .filter(|_| self.attendo.view.needs_sign_in())?;
+        Some(model::Ask {
+            id,
+            kind: model::AskKind::Attendo,
+            title: "Sign in to Attendo again".into(),
+            body: "Your hours and target may be off until then.".into(),
+            buttons: vec!["Sign in".into(), "Later".into()],
+            meta: String::new(),
+            until: None,
+        })
+    }
+
+    /// Attendo's session ran out: the island asks to sign in again, or a
+    /// notification says it when there's no island.
+    pub(in crate::app) fn island_sign_in(&mut self) -> Task<Msg> {
+        if self.c.desktop_clock.enabled && self.desktop_clock.error.is_none() {
+            self.desktop_clock.asks += 1;
+            self.desktop_clock.sign_in = Some(ASK_ATTENDO | self.desktop_clock.asks);
+            return Task::none();
+        }
+        crate::app::system::notify(vec![
+            "Your Attendo session expired. Sign in again in Log time.".into(),
+        ])
+    }
+
+    /// Attendo's sign-in window, asked for from the island.
+    pub(super) fn attendo_sign_in(&mut self) -> Task<Msg> {
+        if !self.attendo.view.needs_sign_in() {
+            return Task::none();
+        }
+        self.update(Msg::Attendo(crate::app::attendo::Command::SignIn))
     }
 
     /// The island asking about the alert `m`, with `waiting` more behind it.
@@ -218,6 +310,8 @@ impl App {
                 );
                 (Some(offer), None)
             }
+            // Not in the preview: they have no switch of their own.
+            AskKind::Attendo | AskKind::Space => (None, None),
         }
     }
 
@@ -343,6 +437,22 @@ impl App {
                     WarningChoice::Snooze(10)
                 };
                 self.update(Msg::EyeWarningClosed(Ok(choice)))
+            }
+            ASK_SPACE if self.desktop_clock.space == Some(id) => {
+                self.desktop_clock.space = None;
+                if button == 0 {
+                    self.update(Msg::OpenFolder(self.p.home_dir.clone()))
+                } else {
+                    Task::none()
+                }
+            }
+            ASK_ATTENDO if self.desktop_clock.sign_in == Some(id) => {
+                self.desktop_clock.sign_in = None;
+                if button == 0 {
+                    self.attendo_sign_in()
+                } else {
+                    Task::none()
+                }
             }
             ASK_SHARE => {
                 let Some(t) = self

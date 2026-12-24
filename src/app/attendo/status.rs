@@ -98,6 +98,21 @@ impl View {
             Status::SigningIn | Status::Reviewing | Status::Refreshing | Status::Disconnecting
         )
     }
+    /// Attendo wants the person to sign in again: nothing comes in until
+    /// they do.
+    pub fn needs_sign_in(&self) -> bool {
+        self.linked && self.status == Status::Login
+    }
+    /// The hours shown are guessed from an old report, as of `today`: the
+    /// session ran out, or the last report is from before yesterday.
+    pub fn outdated(&self, today: chrono::NaiveDate) -> bool {
+        self.needs_sign_in()
+            || self.linked
+                && self
+                    .report
+                    .as_deref()
+                    .is_some_and(|r| (today - r.as_of).num_days() > 1)
+    }
     pub fn can_disconnect(&self) -> bool {
         self.linked || (!self.busy() && self.status != Status::Off)
     }
@@ -178,6 +193,24 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hours_from_an_old_report_are_outdated() {
+        let report = Report::parse(super::super::report::SAMPLE).unwrap();
+        let day = |n| report.as_of + chrono::Duration::days(n);
+        let mut v = View {
+            linked: true,
+            status: Status::Offline,
+            report: Some(Arc::new(report.clone())),
+            detail: None,
+        };
+        assert!(!v.outdated(day(0)) && !v.outdated(day(1)));
+        assert!(v.outdated(day(2)));
+        v.status = Status::Login;
+        assert!(v.needs_sign_in() && v.outdated(day(0)));
+        v.linked = false;
+        assert!(!v.needs_sign_in() && !v.outdated(day(2)));
+    }
 
     #[test]
     fn expired_session_requests_new_sign_in() {

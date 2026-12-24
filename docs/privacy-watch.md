@@ -36,7 +36,7 @@ Polls `/proc/net/tcp` and `/proc/net/tcp6` every 500 ms on a background thread (
 
 ### Screenshots & Screen Recording (`src/screenshots/`)
 Three complementary watchers run together under `screenshot_watch`:
-- **X11 watcher** ([`src/screenshots/x11.rs`](../src/screenshots/x11.rs)): Uses the X11 `RECORD`, `MIT-SHM`, and `X-Resource` extensions to detect `GetImage`, `ShmGetImage`, `CopyArea`, `CopyPlane`, `CreatePicture`, and `NameWindowPixmap` calls targeting the root window or another client's window (ignoring self-reads and the compositor). Throttles continuous capture (`QUIET = 10s`) so it alerts once per capture session.
+- **X11 watcher** ([`src/screenshots/x11.rs`](../src/screenshots/x11.rs)): Uses the X11 `RECORD`, `MIT-SHM`, and `X-Resource` extensions to detect `GetImage`, `ShmGetImage`, `CopyArea`, `CopyPlane`, `CreatePicture`, and `NameWindowPixmap` calls targeting the root window or another client's window (ignoring self-reads, the compositor, and the cards Sauron opened itself, which read the screen for their live glass and are told apart by process, never by name: [`src/screenshots/own.rs`](../src/screenshots/own.rs)). Throttles continuous capture (`QUIET = 10s`) so it alerts once per capture session.
 - **D-Bus watcher** ([`src/screenshots/dbus_saved.rs`](../src/screenshots/dbus_saved.rs)): Listens on the session D-Bus for `org.freedesktop.portal.Screenshot`, `org.freedesktop.portal.ScreenCast`, and `org.gnome.Shell.Screenshot` calls, filtering out internal portal relays.
 - **Saved-file watcher** ([`src/screenshots/dbus_saved.rs`](../src/screenshots/dbus_saved.rs)): Watches GNOME's screenshot/screencast output folders so native GNOME Shell captures are noticed as soon as files appear.
 

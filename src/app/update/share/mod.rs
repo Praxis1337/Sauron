@@ -8,6 +8,8 @@ mod events;
 mod state;
 mod vault_link;
 
+#[cfg(test)]
+pub(in crate::app) use events::ended_text;
 pub(in crate::app) use state::{RecentShareDone, SendPayload, ShareState, ShareTransfer};
 
 use crate::app::{off_runtime_result, App, Msg};

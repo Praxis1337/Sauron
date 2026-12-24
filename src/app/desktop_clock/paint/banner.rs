@@ -222,12 +222,14 @@ pub(super) fn full_content(
 }
 
 /// What the island asks takes on a colour: red for an alert, sky blue for
-/// an eye break, warm for a Share offer.
+/// an eye break, warm for a Share offer, amber for Attendo's sign-in
+/// and hours that can't be saved.
 pub(super) fn ask_tone(k: &Colors, kind: AskKind) -> Color {
     match kind {
         AskKind::Alert => mix(k.danger, Color::WHITE, 0.2),
         AskKind::Break => Color::from_rgb8(143, 199, 255),
         AskKind::Share => rgb(SHARE_TONE),
+        AskKind::Attendo | AskKind::Space => mix(k.warning, Color::WHITE, 0.2),
     }
 }
 
@@ -330,6 +332,8 @@ pub(super) fn ask_content(
         AskKind::Alert => Icon::Shield,
         AskKind::Break => Icon::Eye,
         AskKind::Share => Icon::Download,
+        AskKind::Attendo => Icon::Verified,
+        AskKind::Space => Icon::AlertTriangle,
     };
     c.icon(icon, cx as i32, cy as i32, 18, tone);
     if let Some((until, total)) = ask.until {

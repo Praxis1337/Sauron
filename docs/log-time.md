@@ -6,7 +6,9 @@
 
 Use the arrows in **Week** to see the previous week (while following Attendo, the period before this one). **Month** shows the current month and its active days. Select **Today**, a bar or a calendar date to open its timeline. Switch between **Session** and **Full day** to see active time and striped lock intervals. Press Escape or the close button to return.
 
-The **Attendo** row flags yesterday if the portal explicitly marked it uncounted. Open the row to connect, refresh, or review sponsored days and meals. Connecting automatically imports dated hours into Log time.
+The **Attendo** row flags yesterday if the portal explicitly marked it uncounted. Open the row to connect, refresh, or review sponsored days and meals. Connecting automatically imports dated hours into Log time. When Attendo's session runs out, the island asks once to **Sign in** again (a notification does if the island is off); after **Later**, the Attendo row and the island's Today card keep the button. Until Attendo's hours are up to date again, today's target is marked with **~**, as it's worked out from an old report.
+
+**Hours that can't be saved**. Sauron keeps the session in your home folder. With less than 50 MB left there, or when a save fails, the island says so once (a notification does if the island is off), and Log time says it until it's fine again. Hours counted meanwhile are kept in memory and saved once there's room, as long as Sauron keeps running.
 
 **Attendo periods**. While **Follow Attendo's week** is on (**Settings → Log time → Week**), Log time follows Attendo's period. A period ends after 7 counted days; a day counts when Attendo marks it counted. Days you didn't attend have no row. Every day's hours count toward the period total and goal, counted or not. Log time shows the 7 counted days as bars, and today is the day after the ones counted so far (day counted + 1). The hours of days not counted are added to the total and shown as a line under the bars.
 

@@ -597,6 +597,9 @@ pub(super) fn serve(
                                 Some(paint::CalHit::Previous) => cal = cal.turn(-1, today),
                                 Some(paint::CalHit::Next) => cal = cal.turn(1, today),
                                 Some(paint::CalHit::Day(day)) if day <= today => cal.pick = day,
+                                Some(paint::CalHit::SignIn) => {
+                                    send(Output::SignIn);
+                                }
                                 _ => {}
                             }
                         } else if e.detail == 1 && island.mode == Mode::Ask {
@@ -865,6 +868,12 @@ pub(super) fn serve(
                 };
                 if hover != cal.hover {
                     cal.hover = hover;
+                    dirty = true;
+                }
+                let expired = clock.frame.attendo.needs_sign_in();
+                let sign_in = expired.then_some(hit == Some(paint::CalHit::SignIn));
+                if sign_in != cal.sign_in {
+                    cal.sign_in = sign_in;
                     dirty = true;
                 }
             }
@@ -1396,6 +1405,7 @@ pub(super) fn serve(
                         // The calendar opens on today; the notifications
                         // beside it are all seen, from the top.
                         cal = paint::Calendar::today(wall.date_naive());
+                        cal.sign_in = clock.frame.attendo.needs_sign_in().then_some(false);
                         tray.seen();
                         scroll = 0.;
                         scroll_to = 0.;

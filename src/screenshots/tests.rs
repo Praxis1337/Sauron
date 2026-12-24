@@ -286,3 +286,30 @@ fn only_installed_compositors_are_trusted_with_the_compositor_selection() {
     )));
     assert!(!is_trusted_compositor_exe(Path::new("/usr/bin/python3")));
 }
+
+#[test]
+fn only_cards_sauron_opened_are_its_own() {
+    use std::process::Command;
+    let start = || Command::new("sleep").arg("30").spawn().unwrap();
+    let (mut card, mut other) = (start(), start());
+    let own = own_card(&card);
+    assert!(is_own_card(card.id()));
+    // The same program, not opened as a card: still reported.
+    assert!(!is_own_card(other.id()));
+    // An update's new copy is told, and forgets what was used again.
+    let open = hand_over();
+    assert!(open
+        .split(',')
+        .any(|c| c.starts_with(&format!("{}:", card.id()))));
+    drop(own);
+    assert!(!is_own_card(card.id()));
+    take_over(&open);
+    assert!(is_own_card(card.id()));
+    take_over(&format!("{}:1,nonsense,:,", other.id()));
+    assert!(!is_own_card(other.id()));
+    for child in [&mut card, &mut other] {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    assert!(!is_own_card(card.id()));
+}

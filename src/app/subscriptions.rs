@@ -367,10 +367,12 @@ fn logtime_watch(paths: sauron::config::AppPaths, user: String) -> Subscription<
             let user = user.clone();
             iced::stream::channel(32, async move |mut output| {
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-                let _watcher = sauron::logtime::watcher::watch(paths, user, move |snap, handle| {
+                let watcher = sauron::logtime::watcher::watch(paths, user, move |snap, handle| {
                     let _ = tx.send((snap, handle));
-                })
-                .ok();
+                });
+                if watcher.is_err() {
+                    let _ = output.send(Msg::LogTimeNotKept).await;
+                }
                 loop {
                     match rx.recv().await {
                         Some((snap, handle)) => {

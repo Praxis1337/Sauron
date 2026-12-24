@@ -271,6 +271,7 @@ pub fn compute_snapshot(
     let recent_events = collect_events(&all, now_epoch.saturating_sub(7 * 86_400), now_epoch);
 
     Snapshot {
+        saving: Default::default(),
         as_of: now_epoch,
         currently_locked: current.is_some_and(SessionRecord::is_locked),
         current_host: current.map(|c| c.host.clone()).unwrap_or_default(),

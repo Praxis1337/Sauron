@@ -836,7 +836,10 @@ impl App {
                 self.open(Modal::AttendoDisconnect);
             }
             Msg::AttendoDisconnect(erase) => return self.attendo_disconnect(erase),
-            Msg::AttendoResult(result) => self.attendo_result(result),
+            Msg::AttendoResult(result) => {
+                self.attendo_result(result);
+                return self.attendo_tell();
+            }
             Msg::SystemThemeChanged(mode) => match mode {
                 iced::theme::Mode::Light => self.system_theme = ThemeMode::Light,
                 iced::theme::Mode::Dark => self.system_theme = ThemeMode::Dark,
@@ -868,6 +871,7 @@ impl App {
                 return self.clock_worker_event(generation, event)
             }
             Msg::LogTimeUpdated(..)
+            | Msg::LogTimeNotKept
             | Msg::LogTimeSetWeekStart(..)
             | Msg::LogTimeTimelineView(..)
             | Msg::LogTimeSelectDay(..)

@@ -88,6 +88,12 @@ fn run_gui(initial_tab: Tab, foreground: bool) -> ExitCode {
     // closing. Still the only thread, so the environment can change.
     std::env::remove_var("SAURON_RESTART");
     std::env::remove_var("BEAUCOLD_RESTART");
+    if let Ok(open) = std::env::var(sauron::screenshots::HANDOVER) {
+        std::env::remove_var(sauron::screenshots::HANDOVER);
+        if restarting {
+            sauron::screenshots::take_over(&open);
+        }
+    }
     let login = sauron::cli::started_at_login();
     let wait = if restarting {
         sauron::shutdown::RESTART_WAIT

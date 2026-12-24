@@ -31,6 +31,7 @@ Every connection is authenticated and encrypted before any metadata (even filena
 - **Safe staging & resume** ([`src/share/transfer/fs.rs`](../src/share/transfer/fs.rs), [`src/share/transfer/receiver.rs`](../src/share/transfer/receiver.rs)):
   - Incoming files stream into a locked `.sauron-part-<resume_id>` staging directory (`0700`) and finalize into the destination folder using `renameat2(..., RENAME_NOREPLACE)` so existing files are never silently overwritten.
   - A deterministic 16-byte `resume_id` allows interrupted multi-file transfers to verify already-received chunks and resume cleanly on retry.
+- **When a transfer ends**: while Sauron's window isn't in front, a notification says whether it was sent, received or failed, and why. Cancelled transfers stay quiet.
 - **Vault integration** ([`src/app/update/share/vault_link.rs`](../src/app/update/share/vault_link.rs)): When `share_encrypt_vault` is enabled, received files land directly inside a `gocryptfs`-mounted Vault folder (defaulting to `~/Sauron-Share`), prompting to unlock the Vault first if locked.
 
 ---

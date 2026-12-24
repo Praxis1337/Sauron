@@ -80,6 +80,10 @@ pub(super) struct State {
     /// starts; each with its `Ask::id`.
     pub(in crate::app) alert: Option<(u64, crate::app::Modal)>,
     pub(in crate::app) note: Option<(u64, Instant)>,
+    /// Asking to sign in to Attendo again, with its `Ask::id`.
+    pub(in crate::app) sign_in: Option<u64>,
+    /// Saying that the hours can't be saved, with its `Ask::id`.
+    pub(in crate::app) space: Option<u64>,
     /// Asks so far, for their ids.
     asks: u64,
     /// Who's using the camera and since when; since when the screen is
@@ -150,6 +154,8 @@ pub enum Event {
     /// The Today card opened: Attendo's hours, if old, are brought up to
     /// date.
     TodayOpened,
+    /// "Sign in again" on the Today card: Attendo's window.
+    SignIn,
     Test,
     Failed(String),
 }
@@ -321,6 +327,7 @@ impl App {
             Event::Review => return self.bring_up(Tab::Monitor),
             Event::Shown(shown) => self.desktop_clock.shown = shown,
             Event::TodayOpened => return self.attendo_card_opened(),
+            Event::SignIn => return self.attendo_sign_in(),
         }
         // Gone, or a tool's switch turned off: its own window again.
         self.settle_island()
@@ -616,6 +623,69 @@ mod tests {
         }));
         assert!(rx.borrow().ask.is_none());
         assert_eq!(rx.borrow().live, Some(model::Live::Transfer(50)));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn an_expired_attendo_session_asks_once_in_the_island() {
+        use crate::app::attendo::{Command, Failure, Status};
+        let (mut app, rx, home) = island_app("island-attendo");
+        app.c.desktop_clock.attendo_linked = true;
+        app.attendo.view.linked = true;
+        let expired = || {
+            Msg::AttendoResult(Err(Failure {
+                status: Status::Login,
+                detail: None,
+            }))
+        };
+        let _ = app.update(expired());
+        let ask = rx.borrow().ask.clone().expect("the island asks");
+        assert_eq!(ask.kind, model::AskKind::Attendo);
+        assert_eq!(ask.buttons, ["Sign in", "Later"]);
+        // Later: it's gone, and the same session never asks again; the
+        // Today card still offers it.
+        answer(&mut app, ask.id, 1);
+        let _ = app.update(expired());
+        assert!(rx.borrow().ask.is_none());
+        assert!(rx.borrow().attendo.needs_sign_in());
+        assert_eq!(app.attendo.view.command(), Command::SignIn);
+        // Signed in from another page meanwhile: nothing left to ask.
+        app.attendo.told = false;
+        let _ = app.update(expired());
+        assert!(rx.borrow().ask.is_some());
+        app.attendo.view.status = Status::Ready;
+        app.sync_clock();
+        assert!(rx.borrow().ask.is_none());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn hours_that_cannot_be_saved_are_said_once_each_way() {
+        use sauron::logtime::{watcher::ShutdownHandle, Saving};
+        let (mut app, rx, home) = island_app("island-space");
+        let went = |app: &mut App, saving| {
+            let mut snap = app.logtime.snap.clone();
+            snap.saving = saving;
+            let handle = ShutdownHandle::noop_for_tests();
+            let _ = app.update(Msg::LogTimeUpdated(Box::new(snap), handle));
+        };
+        went(&mut app, Saving::Low);
+        let ask = rx.borrow().ask.clone().expect("the island says so");
+        assert_eq!(ask.kind, model::AskKind::Space);
+        assert_eq!(ask.title, "Your home folder is almost full");
+        // OK: not again for the same thing, but again once hours are lost.
+        answer(&mut app, ask.id, 1);
+        went(&mut app, Saving::Low);
+        assert!(rx.borrow().ask.is_none());
+        went(&mut app, Saving::Full);
+        let ask = rx.borrow().ask.clone().expect("it got worse");
+        assert_eq!(ask.title, "Your hours aren't being saved");
+        // Room again: it goes by itself, and may come back.
+        went(&mut app, Saving::Fine);
+        assert!(rx.borrow().ask.is_none());
+        assert!(app.space_text().is_none());
+        let _ = app.update(Msg::LogTimeNotKept);
+        assert!(rx.borrow().ask.is_some());
         std::fs::remove_dir_all(home).unwrap();
     }
 
