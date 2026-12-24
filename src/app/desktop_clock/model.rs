@@ -313,8 +313,8 @@ pub enum FocusCmd {
 }
 
 /// Something the island asks, with its buttons (the main one first): the
-/// note before an eye break, a Monitor alert, a Share offer. It stays until
-/// it's answered.
+/// note before an eye break, a Monitor alert, a Share offer, Attendo's
+/// sign-in, no room to save the hours. It stays until it's answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
     /// Which one; a new one comes in afresh.
@@ -335,6 +335,10 @@ pub enum AskKind {
     Alert,
     Break,
     Share,
+    /// Attendo's session ran out.
+    Attendo,
+    /// The hours can't be saved, or soon won't be.
+    Space,
 }
 
 /// The timed thing the Now zone shows over the Focus timer, the most
@@ -409,6 +413,12 @@ impl Frame {
     pub fn weekly_goal_secs(&self) -> u64 {
         self.attendo_goal_secs()
             .unwrap_or_else(|| self.prefs.weekly_goal_secs())
+    }
+
+    /// Today's target is worked out from an old Attendo report, so it may
+    /// be off.
+    pub fn target_guessed(&self, today: NaiveDate) -> bool {
+        self.prefs.follow_attendo && self.attendo.outdated(today)
     }
 
     /// The weekday the week starts on, as Log time has it (0 without one).

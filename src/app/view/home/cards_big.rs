@@ -200,6 +200,8 @@ impl App {
             format!("{} to review", review.max(1))
         } else if !self.active() {
             "Paused".to_string()
+        } else if self.limited_coverage() {
+            "Some checks off".to_string()
         } else {
             "All good".to_string()
         };
@@ -216,6 +218,8 @@ impl App {
             "Click to see what happened"
         } else if !self.active() {
             "Monitoring paused"
+        } else if self.limited_coverage() {
+            "Some things may go unnoticed"
         } else {
             "SSH, VNC, camera & screen"
         };
@@ -911,5 +915,31 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn home_does_not_say_all_good_when_checks_cannot_run() {
+        let home = std::env::temp_dir().join(format!("sauron-home-checks-{}", std::process::id()));
+        let (mut app, _) = crate::app::App::new((
+            sauron::config::AppPaths::from_home(home.clone()),
+            sauron::config::Config::default(),
+            sauron::cli::Tab::Home,
+        ));
+        app.c.monitoring = true;
+        app.c.watch_sessions = true;
+        app.sessions_unavailable = false;
+        let k = app.k();
+        let area = |app: &crate::app::App| app.area_state(k, 0).0;
+        assert_ne!(area(&app), "Some checks can't run");
+        app.sessions_unavailable = true;
+        assert_eq!(app.session_info().state, "Some checks off");
+        assert_eq!(area(&app), "Some checks can't run");
+        // Paused comes first.
+        app.c.monitoring = false;
+        assert_eq!(app.session_info().state, "Paused");
+        let _ = std::fs::remove_dir_all(home);
     }
 }

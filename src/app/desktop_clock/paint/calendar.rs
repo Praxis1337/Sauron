@@ -28,6 +28,9 @@ pub struct Calendar {
     pub month: NaiveDate,
     pub pick: NaiveDate,
     pub hover: i8,
+    /// Attendo's session ran out: "Sign in again" at the bottom, and
+    /// whether the pointer is on it.
+    pub sign_in: Option<bool>,
 }
 
 impl Calendar {
@@ -37,6 +40,7 @@ impl Calendar {
             month: date.with_day(1).unwrap_or(date),
             pick: date,
             hover: 0,
+            sign_in: None,
         }
     }
     /// The month `by` months from the one shown, kept between a year back
@@ -74,12 +78,18 @@ const GRID: (f32, f32, f32, f32, f32) = (18., 60., 32., 30., 4.);
 /// The room between the grid's rows.
 const GRID_ROW_GAP: f32 = 2.;
 
+/// The room "Sign in again" takes under the bars, and its button's height.
+const SIGN_IN_H: f32 = 42.;
+const SIGN_IN_BUTTON: f32 = 30.;
+
 /// Under the month's grid, as many weeks as it has: the day picked's line,
 /// this week's, the bottom of its bars, and the column's height.
 struct Below {
     day: f32,
     week: f32,
     base: f32,
+    /// The top of "Sign in again", when it's there.
+    sign_in: f32,
     h: f32,
 }
 
@@ -98,7 +108,8 @@ impl Below {
             day,
             week: day + 40.,
             base,
-            h: base + 28.,
+            sign_in: base + 28.,
+            h: base + 28. + if cal.sign_in.is_some() { SIGN_IN_H } else { 0. },
         }
     }
 }
@@ -109,6 +120,8 @@ pub enum CalHit {
     Previous,
     Next,
     Day(NaiveDate),
+    /// Sign in to Attendo again.
+    SignIn,
 }
 
 /// The Today card's width and height: as tall as the month shown, with the
@@ -172,6 +185,12 @@ pub fn cal_hit(
         }
         if (lx - ARROWS.1).abs() < 13. {
             return Some(CalHit::Next);
+        }
+    }
+    if cal.sign_in.is_some() {
+        let top = Below::of(cal, start).sign_in;
+        if (GRID.0..CAL_COL - GRID.0).contains(&lx) && (top..top + SIGN_IN_BUTTON).contains(&ly) {
+            return Some(CalHit::SignIn);
         }
     }
     let (_, _, cw, ch, _) = GRID;
@@ -325,7 +344,16 @@ pub(super) fn cal_rows(out: &mut Pixmap, g: &mut Canvas, h: &Here, mask: Option<
         let y = oy + below.day;
         c.text(&label, rx as i32, y as i32, 13, k.text);
         if let Some(d) = picked {
-            let of = format!("of {}", format_hm(target, false).replace("h 0m", "h"));
+            // "~": worked out from an old report, so it may be off.
+            let about = if pick == today && m.frame.target_guessed(today) {
+                "~"
+            } else {
+                ""
+            };
+            let of = format!(
+                "of {about}{}",
+                format_hm(target, false).replace("h 0m", "h")
+            );
             let ow = c.width(&of, 12);
             let value = format_hm(d.active, true);
             let vw = c.width(&value, 13);
@@ -424,6 +452,24 @@ pub(super) fn cal_rows(out: &mut Pixmap, g: &mut Canvas, h: &Here, mask: Option<
             let letter = &WEEKDAY_NAMES[usize::from(slot.weekday) % 7][..1];
             c.center(letter, cx as i32, (base + 13.) as i32, 11, k.secondary);
         }
+        // Attendo's session ran out: the way back in.
+        if let Some(hot) = h.cal.sign_in {
+            let tone = mix(k.warning, Color::WHITE, 0.2);
+            let fill = Color {
+                a: if hot { 0.34 } else { 0.2 },
+                ..tone
+            };
+            let y = oy + below.sign_in;
+            c.button(
+                rx,
+                y,
+                rw,
+                SIGN_IN_BUTTON,
+                "Attendo expired  ·  Sign in again",
+                fill,
+                k.text,
+            );
+        }
     });
 }
 
@@ -495,6 +541,16 @@ mod tests {
         let six = Below::of(august, 0);
         assert_eq!(six.h - five.h, ch + GRID_ROW_GAP);
         assert!(six.h <= island::CAL.1);
+        // Attendo's session ran out: a button under the bars, in reach.
+        let expired = Calendar {
+            sign_in: Some(false),
+            ..august
+        };
+        let with = Below::of(expired, 0);
+        assert!(with.h > six.h && with.h <= island::GROWN_H as f32 - 8.);
+        let at = |cal, y| cal_hit(capsule, cal, 0, false, cal_left(capsule, false) + 140., y);
+        assert_eq!(at(expired, with.sign_in + 15.), Some(CalHit::SignIn));
+        assert_eq!(at(august, with.sign_in + 15.), None);
         assert!(ARROWS.1 + 13. <= island::CAL_COL);
     }
 }

@@ -163,6 +163,8 @@ pub fn show(
             ))))
         }
     };
+    // Its glass reads the screen: not a screenshot to alert about.
+    let _own = sauron::screenshots::own_card(&child);
     if let Some(mut stdin) = child.stdin.take() {
         let _ = write_say(&mut stdin, &Say::Offer(offer.clone()));
         *link.held() = Some(stdin);

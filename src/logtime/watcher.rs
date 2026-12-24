@@ -9,7 +9,7 @@ use super::{
         current_unix_secs, poll_local_session, LocalSession, SEAT42_DIR, SEAT42_FILE, WTMP_PATH,
     },
     store::{month_key, Store},
-    LogoutKind, SessionRecord, Snapshot, Source, HEARTBEAT_SECS,
+    LogoutKind, Saving, SessionRecord, Snapshot, Source, HEARTBEAT_SECS,
 };
 use std::{
     ffi::CString,
@@ -225,6 +225,9 @@ pub fn watch(
             let mut last_emitted_minute = start_epoch / 60;
             let mut last_archive_hour = start_epoch / 3600;
             let mut last_locked_state = current.is_locked();
+            let room = || crate::share::transfer::free_space_bytes(&data_dir);
+            let mut failed = store.save_open(&current).is_err();
+            let mut saving = Saving::of(failed, room(), Saving::Fine);
 
             let update_slot = |rec: &SessionRecord| {
                 let mut g = shared_slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -241,13 +244,14 @@ pub fn watch(
 
             // Initial snapshot right away so the UI renders real numbers on frame 1.
             let month = month_key(start_epoch);
-            let snap = compute_snapshot(
+            let mut snap = compute_snapshot(
                 &archived,
                 Some(&current),
                 start_epoch,
                 store.events_log.clone(),
                 store.load_admin_month_mins(&month),
             );
+            snap.saving = saving;
             send(snap, shutdown_handle.clone());
 
             // A stop signal's flush (see `flush_on_stop_signal`) sets the
@@ -277,11 +281,13 @@ pub fn watch(
                 );
 
                 let is_locked = current.is_locked();
-                let need_heartbeat = !is_locked && (now - last_heartbeat) >= HEARTBEAT_SECS;
+                // A save that failed is tried again, locked or not.
+                let need_heartbeat =
+                    (!is_locked || failed) && (now - last_heartbeat) >= HEARTBEAT_SECS;
 
                 if locks_changed || need_heartbeat {
                     current.last_seen_at = now.max(current.last_seen_at);
-                    let _ = store.save_open(&current);
+                    failed = store.save_open(&current).is_err();
                     update_slot(&current);
                     if need_heartbeat {
                         last_heartbeat = now;
@@ -290,7 +296,12 @@ pub fn watch(
                 drop(busy_now);
 
                 let now_minute = now / 60;
+                let saving_before = saving;
+                if locks_changed || need_heartbeat || now_minute != last_emitted_minute {
+                    saving = Saving::of(failed, room(), saving);
+                }
                 if locks_changed
+                    || saving != saving_before
                     || is_locked != last_locked_state
                     || now_minute != last_emitted_minute
                 {
@@ -300,13 +311,14 @@ pub fn watch(
                         last_archive_hour = now_hour;
                     }
                     let month = month_key(now);
-                    let snap = compute_snapshot(
+                    let mut snap = compute_snapshot(
                         &archived,
                         Some(&current),
                         now,
                         store.events_log.clone(),
                         store.load_admin_month_mins(&month),
                     );
+                    snap.saving = saving;
                     last_locked_state = is_locked;
                     last_emitted_minute = now_minute;
                     send(snap, shutdown_handle.clone());

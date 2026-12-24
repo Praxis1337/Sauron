@@ -470,6 +470,8 @@ pub enum Msg {
         Box<sauron::logtime::Snapshot>,
         sauron::logtime::watcher::ShutdownHandle,
     ),
+    /// Log time couldn't start: nothing of this session is kept.
+    LogTimeNotKept,
     /// Set the first day of the week (`0` = Mon .. `6` = Sun) for Log time.
     LogTimeSetWeekStart(u8),
     /// Switch the Today timeline between the session view and the full day.
