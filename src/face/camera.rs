@@ -200,6 +200,29 @@ pub fn discover() -> Vec<PathBuf> {
         .collect()
 }
 
+/// The camera's name, USB id and firmware version, for the bug report.
+pub fn describe(device: &Path) -> String {
+    let real = device.canonicalize().unwrap_or_else(|_| device.into());
+    let Some(node) = real.file_name() else {
+        return "unknown camera".into();
+    };
+    let sys = Path::new("/sys/class/video4linux").join(node);
+    let read = |path: PathBuf| {
+        fs::read_to_string(path)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "?".into())
+    };
+    // `device` is the USB interface; its parent is the camera itself.
+    let usb = sys.join("device/..");
+    format!(
+        "{} ({}:{}, firmware {})",
+        read(sys.join("name")),
+        read(usb.join("idVendor")),
+        read(usb.join("idProduct")),
+        read(usb.join("bcdDevice"))
+    )
+}
+
 /// Convert one raw frame to 8-bit grey the way OpenCV's V4L2 backend does:
 /// GREY as is; 10, 12 and 16-bit little-endian samples scaled by 1/4, 1/16 and
 /// 1/256 with OpenCV's rounding.

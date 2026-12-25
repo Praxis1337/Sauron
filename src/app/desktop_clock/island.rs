@@ -55,6 +55,10 @@ const _: () = assert!(BUBBLE_MOVES > BUBBLE_IN.0 + BUBBLE_IN.1 && BUBBLE_MOVES >
 /// beat (delay, length of each of its two rings).
 const DOT_POP: f32 = 0.5;
 const RIPPLE: (f32, f32) = (0.2, 0.9);
+/// How long it takes to dim for GNOME's overview, and to light up after.
+const DIMS: f32 = 0.3;
+/// How long a card takes to fold as the overview opens.
+const FOLD_AWAY: f32 = 0.2;
 /// How long the grown shape takes to move to where it's going.
 pub const MORPH_FOR: f32 = 0.8;
 /// Long enough ago that anything started then is done moving.
@@ -260,6 +264,10 @@ pub struct Island {
     bubble: (bool, Instant),
     /// The unread dot by the clock: whether it's on, since when.
     dot: (bool, Instant),
+    /// Whether GNOME's overview is open: cards fold quickly for it.
+    hurry: bool,
+    /// Dimmed for the overview: how far from, whether it is, since when.
+    away: (f32, bool, Instant),
 }
 
 impl Island {
@@ -275,6 +283,8 @@ impl Island {
             since: long_ago(now),
             bubble: (false, long_ago(now)),
             dot: (false, long_ago(now)),
+            hurry: false,
+            away: (0., false, long_ago(now)),
         }
     }
 
@@ -367,6 +377,32 @@ impl Island {
         (pop.max(0.), ripple)
     }
 
+    /// Dim for GNOME's overview, or light up after it, from however dim it
+    /// is. Grown, it folds first.
+    pub fn set_away(&mut self, away: bool, now: Instant, motion: bool) {
+        self.hurry = away;
+        let dims = away && !self.grown(now, motion);
+        if dims != self.away.1 {
+            self.away = (self.dimmed(now, motion), dims, now);
+        }
+    }
+
+    /// How dim it is for the overview: 0 lit, 1 dimmed.
+    pub fn dimmed(&self, now: Instant, motion: bool) -> f32 {
+        let (from, dims, at) = self.away;
+        let to = f32::from(u8::from(dims));
+        if !motion {
+            return to;
+        }
+        from + (to - from) * ease(secs(now, at) / DIMS)
+    }
+
+    /// Whether it's only to be seen, until it's fully lit again: what it
+    /// asks and its banners wait.
+    pub fn is_away(&self, now: Instant, motion: bool) -> bool {
+        self.hurry || self.dimmed(now, motion) > 0.
+    }
+
     /// Whether the tabs are switching from one card to another.
     pub fn switching(&self) -> bool {
         self.was != self.mode && self.was.is_card() && self.mode.is_card()
@@ -418,11 +454,17 @@ impl Island {
         (self.was, spring(secs(now, self.since) / GLIDE))
     }
 
+    /// Whether it's folding for the overview.
+    fn folding_away(&self) -> bool {
+        self.hurry && self.mode == Mode::Compact
+    }
+
     /// Timings of a change, as (delay, length) for the width and the
     /// height: a card opens wide first, then tall, and folds the other way;
     /// between two cards it reshapes all at once.
     fn timing(&self) -> ((f32, f32), (f32, f32)) {
         match (self.was, self.mode) {
+            _ if self.folding_away() => ((0., FOLD_AWAY), (0., FOLD_AWAY)),
             _ if self.switching() => ((0., 0.48), (0.02, 0.48)),
             (_, m) if m.is_card() => ((0., 0.5), (0.07, 0.56)),
             (m, _) if m.is_card() => ((0.05, 0.4), (0., 0.36)),
@@ -480,7 +522,12 @@ impl Island {
 
     /// Whether the grown shape is still moving to where it's going.
     pub fn morphing(&self, now: Instant, motion: bool) -> bool {
-        motion && secs(now, self.since) < MORPH_FOR
+        let lasts = if self.folding_away() {
+            FOLD_AWAY
+        } else {
+            MORPH_FOR
+        };
+        motion && secs(now, self.since) < lasts
     }
 
     /// Whether the grown window should be on screen: grown, or folding back.
@@ -496,6 +543,9 @@ impl Island {
         }
         let t = secs(now, self.since);
         if mode == self.mode {
+            if self.folding_away() {
+                return ease(t / FOLD_AWAY);
+            }
             ease((t - 0.12) / 0.3)
         } else if mode == self.was {
             1. - ease(t / 0.16)
@@ -534,6 +584,7 @@ impl Island {
                 || secs(now, self.bubble.1) < BUBBLE_MOVES
                 // Both rings spread, then a little more.
                 || self.dot.0 && secs(now, self.dot.1) < RIPPLE.0 + 2. * RIPPLE.1 + 0.1
+                || secs(now, self.away.2) < DIMS + 0.05
                 || self.morphing(now, motion))
             || self
                 .alert
@@ -560,6 +611,48 @@ mod tests {
         // Without motion it jumps.
         i.aim(150., now, false);
         assert_eq!(i.width(now, false), 150.);
+    }
+
+    #[test]
+    fn it_dims_for_the_overview_and_lights_up_after() {
+        let now = Instant::now();
+        let after = |ms| now + Duration::from_millis(ms);
+        let mut i = Island::new(now);
+        assert!(!i.is_away(now, true));
+        i.set_away(true, now, true);
+        assert_eq!(i.dimmed(now, true), 0.);
+        let half = i.dimmed(after(100), true);
+        assert!((0.3..1.).contains(&half), "{half}");
+        assert_eq!(i.dimmed(after(400), true), 1.);
+        // Closed halfway: it lights up from where it is.
+        i.set_away(false, after(100), true);
+        assert!((i.dimmed(after(100), true) - half).abs() < 0.001);
+        assert!(i.is_away(after(200), true), "what it asks still waits");
+        assert_eq!(i.dimmed(after(700), true), 0.);
+        assert!(!i.is_away(after(700), true));
+        // Without motion it's dimmed, and lit, at once.
+        i.set_away(true, after(800), false);
+        assert_eq!(i.dimmed(after(800), false), 1.);
+        i.set_away(false, after(900), false);
+        assert_eq!(i.dimmed(after(900), false), 0.);
+        assert!(!i.is_away(after(900), false));
+    }
+
+    #[test]
+    fn an_open_card_folds_before_it_dims() {
+        let now = Instant::now();
+        let after = |ms| now + Duration::from_millis(ms);
+        let mut i = Island::new(now);
+        i.set_mode(Mode::Card, Shape::default(), now);
+        i.set_away(true, after(1000), true);
+        i.set_mode(Mode::Compact, Shape::default(), after(1000));
+        i.set_away(true, after(1100), true);
+        assert!(i.grown(after(1100), true));
+        assert_eq!(i.dimmed(after(1190), true), 0.);
+        assert!(i.is_away(after(1190), true));
+        i.set_away(true, after(1210), true);
+        assert!(!i.grown(after(1210), true));
+        assert_eq!(i.dimmed(after(1600), true), 1.);
     }
 
     #[test]

@@ -858,7 +858,9 @@ pub fn show(
         message.push('…');
     }
     let written = child.stdin.take().map(|mut stdin| {
-        let sent = write!(stdin, "{message}\n{END}\n").and_then(|_| stdin.flush());
+        // In one go: written in pieces, a window that closes after the first
+        // would make the rest fail.
+        let sent = stdin.write_all(format!("{message}\n{END}\n").as_bytes());
         // Kept open for later alerts while the window is up.
         *feed.lock().unwrap_or_else(|e| e.into_inner()) = Some(stdin);
         sent

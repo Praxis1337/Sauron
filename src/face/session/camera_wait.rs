@@ -1,6 +1,7 @@
 //! Finding the infrared camera and waiting for it while it is hidden
 //! (retracted, covered or switched off), and the messages that say so.
 use super::lock;
+use super::trace::Trace;
 use crate::face::{camera, Gray};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -14,13 +15,20 @@ pub const CAMERA_OFF: &str =
 /// The camera stopped sending pictures part-way through.
 pub const CAMERA_SILENT: &str =
     "Your camera stopped sending pictures. It may have been hidden: show your camera, then try again.";
-/// Shown while waiting: a hidden (retracted or covered) camera sends no
-/// picture at all, though the device is still there.
+/// Shown while waiting. A hidden (retracted or covered) camera sends no
+/// picture at all, though the device is still there; but so does a stuck
+/// one, so this doesn't claim to know which it is.
 pub const CAMERA_HIDDEN: &str =
-    "Your camera is hidden. Show your camera (pop it up or open its cover) to continue.";
+    "Sauron can't see you. If your camera is hidden, pop it up or open its cover to continue.";
 /// The camera stayed hidden for the whole wait.
 pub const CAMERA_STILL_HIDDEN: &str =
     "Your camera stayed hidden, so Sauron stopped waiting. Show your camera, then try again.";
+/// The camera was there for the whole wait, but never sent a picture.
+pub const CAMERA_NO_PICTURES: &str =
+    "Your infrared camera isn't sending pictures. If it isn't hidden or covered, restart the computer, then try again.";
+/// Pictures came for the whole wait, and not one was lit.
+pub const CAMERA_DARK: &str =
+    "Your camera's infrared light didn't turn on. If the camera isn't hidden or covered, restart the computer, then try again.";
 /// How long to wait for a hidden camera to be shown.
 const HIDDEN_WAIT: Duration = Duration::from_secs(30);
 /// How long every lit picture must look like haze before Sauron says the
@@ -42,6 +50,14 @@ const FIRST_PICTURE_MS: i32 = 1500;
 pub(super) const NEXT_PICTURE_MS: i32 = 3000;
 /// How long to wait between attempts to open a hidden camera.
 const RETRY_EVERY: Duration = Duration::from_millis(500);
+/// How long a camera is left closed to restart it. Linux switches an unused
+/// USB camera off after 2 s.
+const POWER_DOWN: Duration = Duration::from_secs(3);
+/// Attempts without a picture before the camera is restarted.
+const SILENT_BEFORE_RESTART: u32 = 2;
+/// How long a camera may send only unlit pictures before it is restarted.
+/// A working one lights its first picture within a second.
+const DARK_BEFORE_RESTART: Duration = Duration::from_secs(4);
 
 /// Set while a face check is waiting for a hidden camera, so the app can ask
 /// the person to show it. Only one face check runs at a time.
@@ -85,6 +101,14 @@ pub fn classify(error: &std::io::Error) -> Attempt {
         ),
     }
 }
+
+/// Whether the device itself went away, as when a camera key switches it off.
+fn vanished(error: &std::io::Error) -> bool {
+    error
+        .raw_os_error()
+        .is_some_and(|code| [libc::ENODEV, libc::ENOENT, libc::ENXIO].contains(&code))
+}
+
 /// What [`HazeWatch`] makes of a lit picture.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Haze {
@@ -110,12 +134,33 @@ pub struct HazeWatch {
     last_light: Option<Instant>,
     /// Unlit pictures since the last lit one.
     dark_run: u32,
+    /// Whether any picture was lit.
+    ever_lit: bool,
 }
 
 impl HazeWatch {
     /// Waiting for the camera to be shown; the look timer is paused.
     pub fn waiting(&self) -> bool {
         self.since.is_some()
+    }
+
+    /// Whether the camera has sent only unlit pictures for long enough to
+    /// restart it. A hidden camera lights its first ones, so it isn't.
+    pub fn never_lit(&self, now: Instant) -> bool {
+        !self.ever_lit
+            && self.dark_run >= DARK_RUN
+            && self
+                .last_light
+                .is_some_and(|first| now.duration_since(first) >= DARK_BEFORE_RESTART)
+    }
+
+    /// What to say after [`Haze::GaveUp`].
+    pub fn gave_up(&self) -> &'static str {
+        if self.ever_lit {
+            CAMERA_STILL_HIDDEN
+        } else {
+            CAMERA_DARK
+        }
     }
 
     /// Record one picture: `None` for an unlit exposure, else whether the lit
@@ -127,6 +172,7 @@ impl HazeWatch {
             Some(_) => {
                 self.last_light = Some(now);
                 self.dark_run = 0;
+                self.ever_lit = true;
                 hazy
             }
             // The emitter is off: as good as a picture of the cover. Several
@@ -210,19 +256,31 @@ fn only_camera() -> Result<std::path::PathBuf, String> {
 
 /// Open the camera and wait for its first picture. A hidden camera sends
 /// none (or disappears), so keep trying for a while, flagging [`HIDDEN`]
-/// so the app can ask the person to show it.
-pub(super) fn open_when_shown() -> Result<(camera::Camera, Gray), String> {
+/// so the app can ask the person to show it. A camera that is there but
+/// silent is also restarted once.
+pub(super) fn open_when_shown(trace: &mut Trace) -> Result<(camera::Camera, Gray), String> {
     let _clear = HiddenWhile;
     let give_up = Instant::now() + HIDDEN_WAIT;
+    let mut silent = 0;
     loop {
+        // Whether the camera was there, whatever it did next.
+        let mut there = false;
         let attempt = match only_camera() {
-            Ok(device) => match camera::Camera::open(&device) {
-                Ok(mut cam) => match cam.frame(FIRST_PICTURE_MS) {
-                    Ok(frame) => return Ok((cam, frame)),
-                    Err(e) => classify(&e),
-                },
-                Err(e) => classify(&e),
-            },
+            Ok(device) => {
+                trace.camera(&device);
+                let first = camera::Camera::open(&device).and_then(|mut cam| {
+                    let frame = cam.frame(FIRST_PICTURE_MS)?;
+                    Ok((cam, frame))
+                });
+                match first {
+                    Ok(opened) => return Ok(opened),
+                    Err(e) => {
+                        there = !vanished(&e);
+                        trace.failed(&e);
+                        classify(&e)
+                    }
+                }
+            }
             // A camera that pops into the screen can vanish while hidden.
             Err(message) if message == CAMERA_OFF => Attempt::Hidden,
             Err(message) => Attempt::Fail(message),
@@ -233,10 +291,37 @@ pub(super) fn open_when_shown() -> Result<(camera::Camera, Gray), String> {
             Attempt::Hidden => HIDDEN.store(true, Ordering::Relaxed),
         }
         if Instant::now() >= give_up {
-            return Err(CAMERA_STILL_HIDDEN.into());
+            return Err(if there {
+                CAMERA_NO_PICTURES
+            } else {
+                CAMERA_STILL_HIDDEN
+            }
+            .into());
         }
-        std::thread::sleep(RETRY_EVERY);
+        silent = if there { silent + 1 } else { 0 };
+        if silent >= SILENT_BEFORE_RESTART && trace.may_restart() {
+            std::thread::sleep(POWER_DOWN);
+        } else {
+            std::thread::sleep(RETRY_EVERY);
+        }
     }
+}
+
+/// Close a camera that sends only unlit pictures, long enough for it to
+/// switch off, and open it again.
+pub(super) fn restart(
+    cam: camera::Camera,
+    trace: &mut Trace,
+) -> Result<(camera::Camera, Gray), String> {
+    let size = (cam.width, cam.height);
+    drop(cam);
+    std::thread::sleep(POWER_DOWN);
+    let (cam, frame) = open_when_shown(trace)?;
+    // The models were set up for this picture size.
+    if (cam.width, cam.height) != size {
+        return Err(CAMERA_SILENT.into());
+    }
+    Ok((cam, frame))
 }
 
 #[cfg(test)]
@@ -324,6 +409,66 @@ mod tests {
             );
         }
         assert!(!watch.waiting());
+    }
+
+    /// Every picture unlit from the first: the light never came on, which is
+    /// worth a restart and isn't called hidden.
+    #[test]
+    fn a_light_that_never_turns_on_is_not_a_hidden_camera() {
+        let t = Instant::now();
+        let mut watch = HazeWatch::default();
+        let (mut restart_at, mut gave_up_at) = (None, None);
+        for ms in (0..40_000).step_by(66) {
+            let now = t + Duration::from_millis(ms);
+            let haze = watch.frame(None, now);
+            if watch.never_lit(now) {
+                restart_at.get_or_insert(ms);
+            }
+            if haze == Haze::GaveUp {
+                gave_up_at = Some(ms);
+                break;
+            }
+        }
+        assert!((4000..4100).contains(&restart_at.unwrap()));
+        assert!((30_000..30_100).contains(&gave_up_at.unwrap()));
+        assert_eq!(watch.gave_up(), CAMERA_DARK);
+    }
+
+    /// The slow first start measured on a working camera: its first pictures
+    /// are too dim to count as lit for up to 0.7 s.
+    #[test]
+    fn a_slow_start_is_neither_hidden_nor_restarted() {
+        let t = Instant::now();
+        let mut watch = HazeWatch::default();
+        for i in 0..60u64 {
+            let now = t + Duration::from_millis(i * 66);
+            let lit = i >= 10 && i % 2 == 0;
+            assert_eq!(watch.frame(lit.then_some(false), now), Haze::Clear);
+            assert!(!watch.never_lit(now));
+        }
+    }
+
+    /// A camera whose light worked and then went off is hidden, as before.
+    #[test]
+    fn a_light_that_goes_off_is_still_hidden() {
+        let t = Instant::now();
+        let mut watch = HazeWatch::default();
+        watch.frame(Some(false), t);
+        for ms in (66..20_000).step_by(66) {
+            let now = t + Duration::from_millis(ms);
+            watch.frame(None, now);
+            assert!(!watch.never_lit(now));
+        }
+        assert!(watch.waiting());
+        assert_eq!(watch.gave_up(), CAMERA_STILL_HIDDEN);
+    }
+
+    #[test]
+    fn a_missing_camera_is_told_from_a_silent_one() {
+        use std::io::{Error, ErrorKind};
+        assert!(vanished(&Error::from_raw_os_error(libc::ENODEV)));
+        assert!(!vanished(&Error::from_raw_os_error(libc::EIO)));
+        assert!(!vanished(&Error::new(ErrorKind::TimedOut, "no picture")));
     }
 
     #[test]

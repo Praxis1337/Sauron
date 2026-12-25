@@ -15,7 +15,7 @@ mod phone;
 mod settings;
 pub(super) mod share;
 pub(super) mod sidebar;
-mod updates;
+pub(in crate::app) mod updates;
 mod vault;
 pub(super) use monitoring::IgnoredTally;
 #[cfg(test)]
@@ -44,9 +44,10 @@ impl App {
         super::view::set_calm(self.calm());
         let backdrop = self.sync_backdrop();
         let desk = self.sync_on_screen();
+        let install = self.install_when_free();
         let card = self.sync_update_card();
         self.sync_clock();
-        let more = [shown, backdrop, desk, card];
+        let more = [shown, backdrop, desk, install, card];
         if more.iter().all(Option::is_none) {
             return task;
         }

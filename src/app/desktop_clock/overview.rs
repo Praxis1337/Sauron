@@ -1,0 +1,247 @@
+//! Hearing GNOME's overview (the Super key) open and close. GNOME hides
+//! every window while it's open, the island's too, so the island is then
+//! drawn above it instead (`x11/above.rs`). A thread listens to GNOME Shell
+//! on the session bus and wakes the island at once.
+use futures_util::{
+    future::{select, Either},
+    stream::select_all,
+    StreamExt,
+};
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::net::UnixStream,
+    },
+    pin::pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+use tokio::sync::Notify;
+use zbus::zvariant::Value;
+
+const SHELL: &str = "org.gnome.Shell";
+const SHELL_PATH: &str = "/org/gnome/Shell";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+const ACTIVE: &str = "OverviewActive";
+/// The overview opening and closing, the screen locking, and GNOME Shell
+/// going away or coming back.
+const RULES: [&str; 3] = [
+    "type='signal',sender='org.gnome.Shell',path='/org/gnome/Shell',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'",
+    "type='signal',path='/org/gnome/ScreenSaver',interface='org.gnome.ScreenSaver',member='ActiveChanged'",
+    "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.gnome.Shell'",
+];
+/// How long setting it up may take: a bus that never answers must not keep
+/// the thread.
+const SETUP_LIMIT: Duration = Duration::from_secs(5);
+
+/// What was heard last.
+#[derive(Default)]
+struct State {
+    open: AtomicBool,
+    locked: AtomicBool,
+}
+
+/// Something GNOME said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Said {
+    Open(bool),
+    Locked(bool),
+    /// GNOME Shell went away, or came back: its overview is closed.
+    Restarted,
+}
+
+impl State {
+    fn hear(&self, said: Said) {
+        match said {
+            Said::Open(open) => self.open.store(open, Ordering::Relaxed),
+            Said::Locked(locked) => self.locked.store(locked, Ordering::Relaxed),
+            Said::Restarted => {
+                self.open.store(false, Ordering::Relaxed);
+                self.locked.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+    /// Never over a locked screen, whatever the overview says.
+    fn open(&self) -> bool {
+        self.open.load(Ordering::Relaxed) && !self.locked.load(Ordering::Relaxed)
+    }
+}
+
+/// The thread listening; dropping it tells it to stop.
+pub(super) struct Overview {
+    state: Arc<State>,
+    woken: UnixStream,
+    stop: Arc<Notify>,
+}
+
+impl Overview {
+    /// Never listens in tests: they must not follow the desktop.
+    pub(super) fn start() -> std::io::Result<Self> {
+        let (woken, wake) = UnixStream::pair()?;
+        woken.set_nonblocking(true)?;
+        wake.set_nonblocking(true)?;
+        let (state, stop) = (Arc::new(State::default()), Arc::new(Notify::new()));
+        if !cfg!(test) {
+            let (state, stop) = (state.clone(), stop.clone());
+            std::thread::Builder::new()
+                .name("overview-watch".into())
+                .spawn(move || {
+                    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    else {
+                        return;
+                    };
+                    rt.block_on(async {
+                        let work = pin!(listen(&state, &wake));
+                        if let Either::Right(_) = select(pin!(stop.notified()), work).await {
+                            // The bus went: nothing would say it closed.
+                            state.hear(Said::Restarted);
+                        }
+                    });
+                    rt.shutdown_background();
+                })?;
+        }
+        Ok(Self { state, woken, stop })
+    }
+
+    /// Whether the overview is open now, on an unlocked screen.
+    pub(super) fn open(&self) -> bool {
+        while matches!((&self.woken).read(&mut [0; 64]), Ok(n) if n > 0) {}
+        self.state.open()
+    }
+
+    /// Whether the screen is locked: nothing may show over it.
+    pub(super) fn locked(&self) -> bool {
+        self.state.locked.load(Ordering::Relaxed)
+    }
+
+    /// Readable once something changed since [`Overview::open`].
+    pub(super) fn fd(&self) -> RawFd {
+        self.woken.as_raw_fd()
+    }
+}
+
+impl Drop for Overview {
+    fn drop(&mut self) {
+        self.stop.notify_one();
+    }
+}
+
+async fn listen(state: &State, mut wake: &UnixStream) {
+    let setup = async {
+        let bus = zbus::Connection::session().await.ok()?;
+        let mut heard = Vec::new();
+        for rule in RULES {
+            let rule = zbus::MatchRule::try_from(rule).ok()?;
+            let stream = zbus::MessageStream::for_match_rule(rule, &bus, Some(16)).await;
+            heard.push(stream.ok()?);
+        }
+        // Open already? Asked once it listens, so no change is missed.
+        let now = bus
+            .call_method(
+                Some(SHELL),
+                SHELL_PATH,
+                Some(PROPERTIES),
+                "Get",
+                &(SHELL, ACTIVE),
+            )
+            .await;
+        if let Ok(reply) = now {
+            if let Ok(Value::Bool(open)) = reply.body().deserialize::<Value>() {
+                state.hear(Said::Open(open));
+            }
+        }
+        Some((bus, select_all(heard)))
+    };
+    let Ok(Some((_bus, mut heard))) = tokio::time::timeout(SETUP_LIMIT, setup).await else {
+        return;
+    };
+    let _ = wake.write(&[1]);
+    while let Some(msg) = heard.next().await {
+        if let Some(said) = msg.ok().as_ref().and_then(said) {
+            state.hear(said);
+            // Full: it's being woken already.
+            let _ = wake.write(&[1]);
+        }
+    }
+}
+
+/// What a signal says, if it's about any of it.
+fn said(msg: &zbus::Message) -> Option<Said> {
+    let head = msg.header();
+    let body = msg.body();
+    match head.member()?.as_str() {
+        "PropertiesChanged" => {
+            let (of, changed, _gone): (&str, HashMap<&str, Value>, Vec<&str>) =
+                body.deserialize().ok()?;
+            match changed.get(ACTIVE) {
+                Some(Value::Bool(open)) if of == SHELL => Some(Said::Open(*open)),
+                _ => None,
+            }
+        }
+        "ActiveChanged" => Some(Said::Locked(body.deserialize().ok()?)),
+        "NameOwnerChanged" => Some(Said::Restarted),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signal<B: serde::Serialize + zbus::zvariant::DynamicType>(
+        path: &str,
+        (interface, member): (&str, &str),
+        body: &B,
+    ) -> Option<Said> {
+        let msg = zbus::Message::signal(path, interface, member)
+            .unwrap()
+            .build(body)
+            .unwrap();
+        said(&msg)
+    }
+
+    #[test]
+    fn the_overview_is_heard_opening_and_closing() {
+        let changed = |of: &str, name: &str, on: bool| {
+            let values = HashMap::from([(name, Value::Bool(on))]);
+            signal(
+                SHELL_PATH,
+                (PROPERTIES, "PropertiesChanged"),
+                &(of, values, Vec::<&str>::new()),
+            )
+        };
+        assert_eq!(changed(SHELL, ACTIVE, true), Some(Said::Open(true)));
+        assert_eq!(changed(SHELL, ACTIVE, false), Some(Said::Open(false)));
+        assert_eq!(changed(SHELL, "Other", true), None);
+        assert_eq!(changed("org.other", ACTIVE, true), None);
+        let lock = ("org.gnome.ScreenSaver", "ActiveChanged");
+        assert_eq!(
+            signal("/org/gnome/ScreenSaver", lock, &true),
+            Some(Said::Locked(true))
+        );
+        for rule in RULES {
+            assert!(zbus::MatchRule::try_from(rule).is_ok(), "{rule}");
+        }
+    }
+
+    #[test]
+    fn it_never_counts_as_open_on_a_locked_screen_or_after_a_restart() {
+        let state = State::default();
+        assert!(!state.open());
+        state.hear(Said::Open(true));
+        assert!(state.open());
+        state.hear(Said::Locked(true));
+        assert!(!state.open());
+        state.hear(Said::Locked(false));
+        assert!(state.open());
+        state.hear(Said::Restarted);
+        assert!(!state.open());
+    }
+}

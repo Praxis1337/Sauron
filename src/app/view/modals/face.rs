@@ -66,8 +66,8 @@ impl App {
             ),
             halo::Kind::Hidden => (
                 Some(("Waiting for your camera", k.warning)),
-                "Your camera is hidden",
-                "Pop it up or open its cover. Sauron carries on by itself.".into(),
+                "Sauron can't see you",
+                "If your camera is hidden, pop it up or open its cover. Sauron carries on by itself.".into(),
             ),
             halo::Kind::Matched => (
                 Some(("Face enrolled", k.success)),

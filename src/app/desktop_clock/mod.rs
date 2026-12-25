@@ -20,6 +20,7 @@ mod island;
 mod media;
 mod model;
 mod notify;
+mod overview;
 mod paint;
 mod picture;
 mod preview;

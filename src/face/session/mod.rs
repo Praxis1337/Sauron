@@ -8,6 +8,7 @@
 //! - `verify`: matching pictures against a saved profile.
 //! - `camera_wait`: finding the camera and waiting while it is hidden.
 //! - `miss`: the near-miss memory.
+//! - `trace`: what the camera did, for the bug report.
 //!
 //! This file runs the camera for both loops and publishes the enrollment
 //! view.
@@ -15,20 +16,22 @@ mod camera_wait;
 mod enroll;
 mod miss;
 mod pipeline;
+mod trace;
 mod verify;
 
 pub use super::models::Models;
 pub use camera_wait::{
-    camera_hidden, camera_present, classify, Attempt, Haze, HazeWatch, CAMERA_HIDDEN, CAMERA_OFF,
-    CAMERA_SILENT, CAMERA_STILL_HIDDEN,
+    camera_hidden, camera_present, classify, Attempt, Haze, HazeWatch, CAMERA_DARK, CAMERA_HIDDEN,
+    CAMERA_NO_PICTURES, CAMERA_OFF, CAMERA_SILENT, CAMERA_STILL_HIDDEN,
 };
 pub use enroll::{Enrollment, Progress, Sample, ANGLES, TICKS};
 pub use miss::{expire_miss, forget_miss, has_miss, remember_miss, since_boot, take_miss, Miss};
 pub use pipeline::{fingerprint, Detector, Pipeline, Recognizer};
+pub use trace::camera_trace;
 pub use verify::{Verification, NO_MATCH};
 
 use super::{camera, pose, preview, yunet, Gray, Profile, Reference};
-use camera_wait::{open_when_shown, HiddenWhile, NEXT_PICTURE_MS};
+use camera_wait::{open_when_shown, restart, HiddenWhile, NEXT_PICTURE_MS};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -96,11 +99,12 @@ fn run(
     seconds: u64,
     mut observe: impl FnMut(Seen) -> Step,
 ) -> Result<Ended, String> {
+    let mut trace = trace::Trace::default();
     // The recogniser loads while the camera opens: for ArcFace that's most
     // of the wait before the first look.
     let (opened, recognizer) = std::thread::scope(|scope| {
         let loading = scope.spawn(|| Recognizer::load(models));
-        let opened = open_when_shown();
+        let opened = open_when_shown(&mut trace);
         let recognizer = loading
             .join()
             .unwrap_or_else(|_| Err("Cannot load the face recognition model.".into()));
@@ -121,11 +125,24 @@ fn run(
             None => cam.frame(NEXT_PICTURE_MS).map_err(|_| CAMERA_SILENT)?,
         };
         let lit = frame.is_lit();
-        match hidden.frame(lit.then(|| frame.is_hazy()), Instant::now()) {
+        let hazy = lit.then(|| frame.is_hazy());
+        trace.picture(&frame, hazy);
+        let now = Instant::now();
+        let haze = hidden.frame(hazy, now);
+        // The light never came on: restart the camera once, then start over.
+        if hidden.never_lit(now) && trace.may_restart() {
+            let (reopened, picture) = restart(cam, &mut trace)?;
+            cam = reopened;
+            first = Some(picture);
+            hidden = HazeWatch::default();
+            deadline = Instant::now() + look;
+            continue;
+        }
+        match haze {
             Haze::Clear => (),
             Haze::Hidden => continue,
             Haze::Shown => deadline = Instant::now() + look,
-            Haze::GaveUp => return Err(CAMERA_STILL_HIDDEN.into()),
+            Haze::GaveUp => return Err(hidden.gave_up().into()),
         }
         // The IR emitter pulses on alternating exposures; skip unlit frames.
         if !lit {

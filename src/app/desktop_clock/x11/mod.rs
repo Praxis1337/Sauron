@@ -5,6 +5,7 @@
 //!
 //! - `desktop`: the connection and the monitor, GNOME's clock, the glass.
 //! - `surface`: the windows, their input shapes, the warning edges.
+//! - `above`: the island shown over GNOME's overview (the Super key).
 //! - `pace`: how often an open card's glass is read, and what shows
 //!   through it.
 //! - `pointer`: dragging the pill, the pointer holding the island.
@@ -15,6 +16,7 @@
 //! - `serve`: the event loop. Each pass: X events, then the tick and idle
 //!   checks, the pointer over an open card, media, asks and notifications,
 //!   drawing, and the wait for the next.
+mod above;
 mod apps;
 mod desktop;
 mod list;
@@ -29,6 +31,7 @@ use super::{
     media::Media,
     model::Frame,
     notify::{GnomeBanners, Notices, Tray},
+    overview::Overview,
     paint, Beat, Event as Output,
 };
 use desktop::Desktop;
@@ -100,6 +103,8 @@ pub fn run(
     let settings = Watch::start(&WATCHED);
     // Dropped when the clock stops: GNOME's banners come back with it.
     let mut banners = GnomeBanners::new(&mut tray, Instant::now(), settings.changed(BANNERS));
+    // GNOME's overview, over which the island is drawn another way.
+    let overview = Overview::start()?;
     let mut retry = Reconnect::default();
     loop {
         let started = Instant::now();
@@ -109,7 +114,13 @@ pub fn run(
                 wake,
                 updates,
                 &mut fonts,
-                (&media, &wallpaper, beat, &settings.changed(CLOCK)),
+                (
+                    &media,
+                    &wallpaper,
+                    beat,
+                    &settings.changed(CLOCK),
+                    &overview,
+                ),
                 (&mut notices, &mut tray, &mut banners),
                 &mut send,
             )

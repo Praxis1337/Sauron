@@ -67,6 +67,11 @@ impl App {
                         }
                     ),
                     format!(
+                        "Infrared camera, last face check: {}",
+                        sauron::vault::face::camera_trace()
+                            .unwrap_or_else(|| "none since Sauron started".into())
+                    ),
+                    format!(
                         "Encrypted folders: {} ({} unlocked now)",
                         self.c.encrypt_dirs.len(),
                         self.open_dirs.len()

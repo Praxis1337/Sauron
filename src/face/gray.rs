@@ -47,6 +47,15 @@ impl Gray {
         !(high < 32. && high - low < 20.)
     }
 
+    /// The 99th percentile of the subsample [`is_lit`](Self::is_lit) looks at.
+    pub fn brightest(&self) -> u8 {
+        let sample = self.sorted_subsample();
+        if sample.is_empty() {
+            return 0;
+        }
+        percentile(&sample, 99.) as u8
+    }
+
     /// Whether this lit exposure shows something right against the lens (a
     /// closed cover, or the inside of a pop-up camera's housing) instead of a
     /// room. Measured on this machine's IR camera: a room always has dark

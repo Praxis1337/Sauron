@@ -3,6 +3,7 @@
 //! what's playing, the asks and the notifications, draws what changed, and
 //! waits for the next.
 use super::{
+    above::Above,
     apps::{app_window, open_notice, open_player, press_button, started, Opening},
     desktop::{glass, ClockLook, Desktop},
     list::{laid_list, list_of, note_at, ListMoves, Press, SWIPE_AWAY, SWIPE_START, WHEEL},
@@ -20,6 +21,7 @@ use crate::app::desktop_clock::{
     media::{Command, Media, Playing},
     model::{reminder, Ask, Change, Clock, FocusCmd, Frame, FLOAT_H, PILL_W, TEST_ALERT},
     notify::{self, GnomeBanners, Notice, Notices, Tray},
+    overview::Overview,
     turns::Rules,
 };
 use std::{
@@ -51,7 +53,13 @@ pub(super) fn serve(
     wake: &mut UnixStream,
     updates: &mut watch::Receiver<Frame>,
     fonts: &mut paint::Fonts,
-    (media, wallpaper, beat, clock_changes): (&Media, &Wallpaper, &Beat, &Changed),
+    (media, wallpaper, beat, clock_changes, overview): (
+        &Media,
+        &Wallpaper,
+        &Beat,
+        &Changed,
+        &Overview,
+    ),
     (notices, tray, banners): (&mut Notices, &mut Tray, &mut GnomeBanners),
     send: &mut impl FnMut(Output) -> bool,
 ) -> Result<Served> {
@@ -212,6 +220,10 @@ pub(super) fn serve(
     // A click on the list looking for a closed app to start, by the
     // notification's key, and since when.
     let mut starting: Option<(u64, mpsc::Receiver<bool>, Instant)> = None;
+    // The island over GNOME's overview, while that's open.
+    let mut above: Option<Above> = None;
+    let mut above_failed = false;
+    let mut was_away = false;
     loop {
         // Still drawing: the app keeps counting on the island.
         beat.now();
@@ -769,6 +781,22 @@ pub(super) fn serve(
             }
         }
         let now = Instant::now();
+        // GNOME's overview takes every click: an open card folds, and the
+        // island dims until it closes. The idle countdown stays lit.
+        let in_overview = overview.open();
+        if in_overview && open_card.take().is_some() {
+            dirty = true;
+        }
+        let away = in_overview && clock.warning.is_none();
+        if away != was_away {
+            was_away = away;
+            dirty = true;
+            if let Some(a) = &mut above {
+                a.look_again(now);
+            }
+        }
+        island.set_away(away, now, clock.frame.prefs.motion);
+        let dim = island.is_away(now, clock.frame.prefs.motion);
         let prefs = clock.frame.prefs;
         let wall = chrono::Local::now();
         if now >= next_tick {
@@ -1054,7 +1082,8 @@ pub(super) fn serve(
         if shown_told != Some(on_screen) && send(Output::Shown(on_screen)) {
             shown_told = Some(on_screen);
         }
-        // What the island asks, until it's answered.
+        // What the island asks, until it's answered. In the overview it
+        // waits: it couldn't be answered, and would cover GNOME's search.
         if answered.is_some_and(|id| clock.frame.ask.as_ref().is_none_or(|a| a.id != id)) {
             answered = None;
         }
@@ -1062,7 +1091,7 @@ pub(super) fn serve(
             .frame
             .ask
             .clone()
-            .filter(|a| Some(a.id) != answered && data.is_some());
+            .filter(|a| Some(a.id) != answered && data.is_some() && !in_overview && !dim);
         let new_ask = match (&ask, &last_ask) {
             (Some(a), Some(b)) => a.id != b.id,
             (a, _) => a.is_some(),
@@ -1090,9 +1119,10 @@ pub(super) fn serve(
         // only the count: only while GNOME's own were already hidden when
         // they came, never both. The pointer over a banner keeps it. They
         // wait their turn while the island asks something.
+        // In the overview they're GNOME's own, which can be clicked there.
         let quiet = notify::banners_pass(
             banners,
-            notices.stands_in() && data.is_some() && shows_notes,
+            notices.stands_in() && data.is_some() && shows_notes && !dim,
             tray,
             now,
             (data.is_some(), open_card.is_some()),
@@ -1165,7 +1195,7 @@ pub(super) fn serve(
             banner_hover = hover;
             dirty = true;
         }
-        let banner = tray.banner_now(now, quiet, ask.is_some(), held);
+        let banner = tray.banner_now(now, quiet && !dim, ask.is_some() || dim, held);
         let new_banner = match (&banner, &last_banner) {
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
             (a, _) => a.is_some(),
@@ -1369,7 +1399,7 @@ pub(super) fn serve(
                 // Only a real drag folds it: a press that may still be a
                 // click leaves an open card as it is.
                 let dragging = drag.as_ref().is_some_and(|g| g.moved);
-                let target = if dragging {
+                let target = if dragging || away {
                     Mode::Compact
                 } else if let Some(a) = look.alert {
                     Mode::Alert(a)
@@ -1437,7 +1467,7 @@ pub(super) fn serve(
                     .clone()
                     .or_else(|| last_playing.clone())
                     .filter(|_| playing.is_some() || island.bubble(now, motion) > 0.);
-                let hover = zone_hover.filter(|_| !grown_now);
+                let hover = zone_hover.filter(|_| !grown_now && !dim);
                 // Under the grown island the capsule is the empty picture
                 // the first call drew: it isn't drawn again, and the same
                 // empty frame sends nothing.
@@ -1656,6 +1686,23 @@ pub(super) fn serve(
             dirty = false;
             was_animating = animate;
         }
+        // Over the overview, as the island's own windows have it, and until
+        // it's lit again after.
+        let dimmed = island.dimmed(now, clock.frame.prefs.motion);
+        if pill.visible && (in_overview || dimmed > 0. && !overview.locked()) {
+            if above.is_none() && !above_failed {
+                above = Above::new(&d, now).ok();
+                above_failed = above.is_none();
+            }
+            if let Some(a) = &mut above {
+                a.show(&d, [&pill, &grown], dimmed, now)?;
+            }
+        } else {
+            above_failed = false;
+            if let Some(a) = above.take() {
+                a.close(&d)?;
+            }
+        }
         d.c.flush()?;
         let wait = if animate {
             16i32
@@ -1669,6 +1716,9 @@ pub(super) fn serve(
             }
             if motion && clock.frame.sample.is_some() && clock.warning.is_none() {
                 soonest = soonest.min(next_wave);
+            }
+            if let Some(a) = &above {
+                soonest = soonest.min(a.next(now));
             }
             if let Some(until) = said_until {
                 soonest = soonest.min(until);
@@ -1706,7 +1756,7 @@ pub(super) fn serve(
         // Check the queue first so a click never has to wait for the next tick.
         queued_event = d.c.poll_for_event()?;
         if queued_event.is_none() {
-            d.wait(wake, wait);
+            d.wait(wake, overview.fd(), wait);
         }
     }
 }

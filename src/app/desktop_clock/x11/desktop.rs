@@ -11,7 +11,10 @@ use crate::app::desktop_clock::{
     Ran,
 };
 use std::{
-    os::{fd::AsRawFd, unix::net::UnixStream},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::net::UnixStream,
+    },
     time::{Duration, Instant},
 };
 use x11rb::protocol::screensaver::ConnectionExt as _;
@@ -228,15 +231,17 @@ impl Desktop {
         let at = (i32::from(p.root_x) - self.x, i32::from(p.root_y) - self.y);
         Ok((at, u16::from(p.mask)))
     }
-    pub(super) fn wait(&self, wake: &UnixStream, ms: i32) {
-        let mut fds = [self.c.stream().as_raw_fd(), wake.as_raw_fd()].map(|fd| libc::pollfd {
+    /// Wait for X, the app (`wake`) or GNOME's overview, `ms` at most.
+    pub(super) fn wait(&self, wake: &UnixStream, overview: RawFd, ms: i32) {
+        let fds = [self.c.stream().as_raw_fd(), wake.as_raw_fd(), overview];
+        let mut fds = fds.map(|fd| libc::pollfd {
             fd,
             events: libc::POLLIN,
             revents: 0,
         });
-        // SAFETY: both descriptors remain open for this bounded poll.
+        // SAFETY: the descriptors remain open for this bounded poll.
         unsafe {
-            libc::poll(fds.as_mut_ptr(), 2, ms);
+            libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms);
         }
     }
 }

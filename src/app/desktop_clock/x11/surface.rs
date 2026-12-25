@@ -28,6 +28,8 @@ pub(super) struct Surface {
     /// The frame last sent (blue, green, red, alpha): `back` holds it, so
     /// only what changes from it is sent again.
     last: Option<Vec<u8>>,
+    /// Goes up with every frame that differs from the one before.
+    frames: u64,
 }
 impl Surface {
     pub(super) fn new(d: &Desktop, name: &str, w: i32, h: i32, interactive: bool) -> Result<Self> {
@@ -100,6 +102,7 @@ impl Surface {
             visible: false,
             at: (-1, -1),
             last: None,
+            frames: 0,
         })
     }
     // GNOME draws override-redirect windows over its bar, but the XComposite
@@ -281,6 +284,7 @@ impl Surface {
             Some(old) => changed_bands(old, img.data(), w),
             None => vec![Band::whole(w, h)],
         };
+        self.frames += u64::from(!bands.is_empty());
         for band in &bands {
             self.upload(d, img.data(), band)?;
         }
@@ -332,6 +336,11 @@ impl Surface {
             )?;
         }
         Ok(())
+    }
+
+    /// The frame it shows (blue, green, red, alpha), and which it is.
+    pub(super) fn frame(&self) -> Option<(u64, &[u8])> {
+        Some((self.frames, self.last.as_deref()?))
     }
 
     /// Send `band` of the frame `bgra` to `back`, in strips that keep each
