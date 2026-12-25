@@ -269,18 +269,35 @@ fn dev_builds_install_on_their_own_while_unnoticed_unless_switched_off() {
         Ok(()),
     )));
 
-    // On Dev it waits, without asking, while the window is open.
+    // On Dev it can't while the window is open: it's offered, once.
+    use crate::update_card::link::Heard;
     app.c.update_channel = Channel::Dev;
     app.hidden = false;
     told(&mut app, 71);
+    assert!(!app.update_busy && app.update_card == UpdateCard::Open);
+    let _ = app.update(Msg::UpdateCard(Heard::Later));
+    let _ = app.update(Msg::UpdateCard(Heard::Closed(Ok(()))));
+    told(&mut app, 71);
     assert!(!app.update_busy && app.update_card == UpdateCard::Closed);
-    // Or while a focus session counts.
+    // Nor while a focus session counts, or the window only just closed.
+    let long_free = |app: &mut App| {
+        let _ = app.update(Msg::Tick);
+        let ago = std::time::Instant::now().checked_sub(crate::app::update::updates::FREE_FOR);
+        if let (Some(since), Some(ago)) = (&mut app.update_free_since, ago) {
+            *since = ago;
+        }
+    };
     app.hidden = true;
     app.focus.timer.running = true;
-    told(&mut app, 71);
-    assert!(!app.update_busy);
+    long_free(&mut app);
+    let _ = app.update(Msg::Tick);
+    assert!(!app.update_busy && app.update_free_since.is_none());
     app.focus.timer.running = false;
-    told(&mut app, 71);
+    let _ = app.update(Msg::Tick);
+    assert!(!app.update_busy && app.update_free_since.is_some());
+    // Then it installs by itself, without waiting for the next check.
+    long_free(&mut app);
+    let _ = app.update(Msg::Tick);
     assert!(app.update_busy && app.update_card == UpdateCard::Closed);
 
     // It failed: this build is offered, not downloaded over and over.

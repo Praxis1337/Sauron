@@ -209,6 +209,10 @@ pub struct App {
     /// the last build such an install failed for: that one is offered.
     update_on_its_own: bool,
     update_auto_failed: Option<u64>,
+    /// Since when it could restart unnoticed for an update that waits, and
+    /// the build that was offered because it had to wait.
+    update_free_since: Option<Instant>,
+    update_wait_told: Option<u64>,
     /// Build the person chose "Later" for; background checks don't ask again.
     update_skipped: Option<u64>,
     helper_ready: bool,
@@ -448,6 +452,8 @@ impl App {
             update_unseen: Default::default(),
             update_on_its_own: false,
             update_auto_failed: None,
+            update_free_since: None,
+            update_wait_told: None,
             update_skipped: None,
             helper_status,
             helper_ready,

@@ -4,7 +4,14 @@
 use super::super::{check_updates, on_window, prepare_banner, types::UpdateCard, App, Modal, Msg};
 use crate::update_card::link::{self, Heard, Offer, Say};
 use iced::Task;
-use std::{sync::atomic::Ordering::Relaxed, time::Instant};
+use std::{
+    sync::atomic::Ordering::Relaxed,
+    time::{Duration, Instant},
+};
+
+/// How long nothing must be in the way before a waiting update installs: a
+/// window closed for a moment isn't.
+pub(in crate::app) const FREE_FOR: Duration = Duration::from_secs(20);
 
 impl App {
     /// Checking for, offering and installing Sauron updates.
@@ -75,10 +82,15 @@ impl App {
                         self.update_banner = release.banner.as_deref().and_then(prepare_banner);
                         self.update_release = Some(release);
                         if auto && self.updates_itself() && self.update_auto_failed != Some(build) {
-                            // Not now? The next check tries again.
                             if self.can_restart_unnoticed() {
                                 self.update_on_its_own = true;
                                 return self.update(Msg::DownloadUpdate);
+                            }
+                            // Not now: it's offered, once, and installs by
+                            // itself when it can (see `install_when_free`).
+                            if ask && self.update_wait_told != Some(build) {
+                                self.update_wait_told = Some(build);
+                                self.update_prompt = true;
                             }
                         } else if ask {
                             self.update_prompt = true;
@@ -208,6 +220,34 @@ impl App {
     /// unless switched off in Settings.
     fn updates_itself(&self) -> bool {
         self.c.auto_update && self.c.update_channel == sauron::updates::Channel::Dev
+    }
+
+    /// Install the update that had to wait, once Sauron could restart
+    /// unnoticed for a moment: the window was closed, a timer ended. Not
+    /// while the card asks, nor again after it failed.
+    pub(super) fn install_when_free(&mut self) -> Option<Task<Msg>> {
+        if self.update_depth > 0 {
+            return None;
+        }
+        let build = self.update_release.as_ref().map(|r| r.build);
+        let waits = build.is_some()
+            && self.updates_itself()
+            && self.update_auto_failed != build
+            && !self.update_busy
+            && !self.update_checking
+            && !self.update_prompt
+            && matches!(self.update_card, UpdateCard::Closed | UpdateCard::Failed);
+        if !waits || !self.can_restart_unnoticed() {
+            self.update_free_since = None;
+            return None;
+        }
+        let since = *self.update_free_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < FREE_FOR {
+            return None;
+        }
+        self.update_free_since = None;
+        self.update_on_its_own = true;
+        Some(self.update(Msg::DownloadUpdate))
     }
 
     /// Whether Sauron can restart now without taking anything away from the

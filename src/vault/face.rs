@@ -67,6 +67,11 @@ pub fn camera_hidden() -> bool {
 /// What to tell someone whose camera is hidden.
 pub const CAMERA_HIDDEN: &str = session::CAMERA_HIDDEN;
 
+/// What the camera did in the last face check, for the bug report.
+pub fn camera_trace() -> Option<String> {
+    session::camera_trace()
+}
+
 /// Bytes of the face models for new profiles downloaded so far, and in all.
 pub fn download_progress(p: &AppPaths) -> (u64, u64) {
     models::progress(&models_dir(p), Engine::NEWEST)
