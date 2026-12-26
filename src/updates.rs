@@ -1,5 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::Read,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -150,12 +151,22 @@ fn fetch_with(
     .map_err(|e| format!("Download failed: {e}"))
 }
 struct Work(PathBuf);
+/// The work folders in use now, for [`clean_up`].
+static WORKING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+fn working() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    WORKING.lock().unwrap_or_else(|e| e.into_inner())
+}
 impl Drop for Work {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+        working().retain(|path| *path != self.0);
     }
 }
 fn work(parent: &Path) -> Result<Work> {
+    sweep(
+        parent,
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+    );
     let path = parent.join(format!(
         ".sg-update-{}-{}",
         std::process::id(),
@@ -165,7 +176,37 @@ fn work(parent: &Path) -> Result<Work> {
         .mode(0o700)
         .create(&path)
         .map_err(|e| e.to_string())?;
+    working().push(path.clone());
     Ok(Work(path))
+}
+
+/// Remove a work folder the installing thread may still write to: again,
+/// when a file came in between. Gone, that thread can write no more.
+fn remove_work(path: &Path) {
+    for _ in 0..5 {
+        if fs::remove_dir_all(path).is_ok() || !path.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Remove the work folders of updates that never got to clean up (Sauron was
+/// killed, or turned off meanwhile): those over a day old at `now`.
+fn sweep(parent: &Path, now: i64) {
+    const DAY: i64 = 24 * 60 * 60 * 1_000_000_000;
+    let own = std::process::id();
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let left = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(".sg-update-")?.split_once('-'))
+            .and_then(|(pid, at)| Some((pid.parse::<u32>().ok()?, at.parse::<i64>().ok()?)))
+            .is_some_and(|(pid, at)| pid != own && now.saturating_sub(at) > DAY);
+        if left && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 fn file(path: &Path) -> Result<File> {
     OpenOptions::new()
@@ -280,7 +321,13 @@ fn parse_signed(text: &str) -> Result<Signed> {
 }
 
 /// Fetch and verify the signed record for the release the channel points at.
-fn signed_release(key: &str, release: &Release, temp: &Work) -> Result<Signed> {
+fn signed_release(
+    key: &str,
+    release: &Release,
+    temp: &Work,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Signed> {
+    let fetch = |url: &str, output, limit| fetch_with(&[], url, output, limit, stop);
     let base = build_base(release);
     let (record, signature) = (temp.0.join(RECORD), temp.0.join(SIGNATURE));
     fetch(&format!("{base}/{RECORD}"), file(&record)?, 4096)
@@ -481,7 +528,7 @@ pub fn check(channel: Channel) -> Result<Option<Release>> {
         return Ok(None);
     }
     // Only offer releases whose signature checks out.
-    signed_release(key, &release, &temp)?;
+    signed_release(key, &release, &temp, &|| false)?;
     fetch_meta(key, &mut release, &temp);
     Ok(Some(release))
 }
@@ -517,13 +564,14 @@ fn size_said(headers: &str) -> Option<u64> {
 }
 
 /// Download `release` and check it. `got` hears how many bytes are here, and
-/// of how many when the server says.
+/// of how many when the server says; `stop` ends it.
 fn verified_archive(
     release: &Release,
     temp: &Work,
     got: &(dyn Fn(u64, Option<u64>) + Sync),
+    stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<PathBuf> {
-    let signed = signed_release(update_key()?, release, temp)?;
+    let signed = signed_release(update_key()?, release, temp, stop)?;
     let archive = temp.0.join(ARCHIVE);
     let headers = temp.0.join("headers");
     let look = || {
@@ -532,7 +580,7 @@ fn verified_archive(
             let said = fs::read_to_string(&headers).unwrap_or_default();
             got(here, size_said(&said).filter(|&all| all >= here));
         }
-        false
+        stop()
     };
     fetch_with(
         &["--dump-header".as_ref(), headers.as_os_str()],
@@ -596,7 +644,7 @@ fn replace_and_start(
     target: &Path,
     staged: &Path,
     running: &fs::Metadata,
-    unseen: bool,
+    back: Back,
     sync_launchers: impl FnOnce(&Path),
 ) -> Result<()> {
     use std::os::unix::io::AsRawFd;
@@ -648,12 +696,17 @@ fn replace_and_start(
                 crate::screenshots::HANDOVER,
                 crate::screenshots::hand_over(),
             );
-        if unseen {
-            // Its window is closed: the new copy stays in the background
-            // too, as it does at login.
-            next.env("SAURON_LOGIN", "1");
-        } else {
-            next.arg("--settings");
+        match back.window {
+            // The new copy stays in the background, as it does at login.
+            Window::None => next.env("SAURON_LOGIN", "1"),
+            Window::Home => next.arg("--gui"),
+            Window::Settings => next.arg("--settings"),
+        };
+        if back.says_so {
+            next.env(UPDATED, "1");
+        }
+        if let Some(open) = browsers_to_say(&open_browsers()) {
+            next.env(BROWSERS, open);
         }
         next.spawn()
     }) {
@@ -696,16 +749,155 @@ pub const DOWNLOADING: u8 = 0;
 pub const INSTALLING: u8 = 1;
 pub const RESTARTING: u8 = 2;
 
+/// Which window the new copy opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Window {
+    /// None: it stays in the background.
+    None,
+    Home,
+    #[default]
+    Settings,
+}
+
+/// How the new copy comes back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Back {
+    pub window: Window,
+    /// It says it was updated: nobody asked for it.
+    pub says_so: bool,
+}
+
+/// Set for a new copy that says it was updated.
+const UPDATED: &str = "SAURON_UPDATED";
+static SAYS_SO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The protected browsers' folders to lock once their browser closes, told
+/// to the new copy: one that closes during the restart is locked by it.
+const BROWSERS: &str = "SAURON_BROWSERS";
+static OPEN_BROWSERS: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+fn open_browsers() -> std::sync::MutexGuard<'static, BTreeSet<PathBuf>> {
+    OPEN_BROWSERS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// [`BROWSERS`]'s value, if there's any to say. One that can't be written
+/// in a list of paths doesn't take the others with it.
+fn browsers_to_say(open: &BTreeSet<PathBuf>) -> Option<std::ffi::OsString> {
+    let fits = open.iter().filter(|p| std::env::join_paths([p]).is_ok());
+    std::env::join_paths(fits).ok().filter(|v| !v.is_empty())
+}
+
+/// This browser runs: its folder is to be locked when it closes, by this
+/// copy or the next.
+pub fn browser_runs(profile: &Path) {
+    let mut open = open_browsers();
+    if !open.contains(profile) {
+        open.insert(profile.to_owned());
+    }
+}
+
+/// Whether this folder still waits for its browser to close.
+pub fn browser_ran(profile: &Path) -> bool {
+    open_browsers().contains(profile)
+}
+
+/// These folders are unlocked now: the others need no lock any more. One
+/// that only couldn't be read stays, so it's still locked later.
+pub fn unlocked_now(folders: &BTreeSet<PathBuf>) {
+    open_browsers().retain(|p| folders.contains(p) || !crate::vault::surely_locked(p));
+}
+
+/// Read [`UPDATED`] and [`BROWSERS`], and take them out of the environment,
+/// so what Sauron starts later doesn't get them. Only while there's a single
+/// thread.
+pub fn hear_updated() {
+    if let Some(list) = std::env::var_os(BROWSERS) {
+        std::env::remove_var(BROWSERS);
+        open_browsers().extend(std::env::split_paths(&list));
+    }
+    if std::env::var_os(UPDATED).is_some() {
+        std::env::remove_var(UPDATED);
+        SAYS_SO.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Whether to say, once, that Sauron just updated by itself.
+pub fn just_updated() -> bool {
+    SAYS_SO.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Why an update nobody asked for stopped before the restart: Sauron came
+/// into use while it downloaded.
+pub const NOT_NOW: &str = "Sauron is in use. It updates later.";
+
+/// A build downloaded, checked and unpacked, whose restart had to wait: the
+/// next try starts from it rather than download it all again.
+struct Ready {
+    build: u64,
+    commit: String,
+    /// The unpacked program's checksum: it's checked again before it runs.
+    sha256: String,
+    work: Work,
+}
+static READY: std::sync::Mutex<Option<Ready>> = std::sync::Mutex::new(None);
+
+impl Ready {
+    /// Where the unpacked program is in a work folder.
+    fn program(work: &Work) -> PathBuf {
+        work.0.join("next")
+    }
+
+    /// Keep `work` for the next try at `release`.
+    fn keep(release: &Release, work: Work) {
+        let Ok(sha256) = sha256_file(&Self::program(&work)) else {
+            return;
+        };
+        let ready = Self {
+            build: release.build,
+            commit: release.commit.clone(),
+            sha256,
+            work,
+        };
+        *READY.lock().unwrap_or_else(|e| e.into_inner()) = Some(ready);
+    }
+
+    /// The one kept for `release` under `parent`, if it's still whole. Any
+    /// other is dropped, and its files with it.
+    fn take(release: &Release, parent: &Path) -> Option<Work> {
+        let ready = READY.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        let whole = ready.build == release.build
+            && ready.commit == release.commit
+            && ready.work.0.parent() == Some(parent)
+            && sha256_file(&Self::program(&ready.work)).is_ok_and(|sum| sum == ready.sha256);
+        whole.then_some(ready.work)
+    }
+}
+
+/// Drop the build kept for a later restart, and its files.
+pub fn forget_ready() {
+    READY.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+/// Sauron is turned off: nothing of an update is left behind, whether it's
+/// still being downloaded or waits for a restart.
+pub fn clean_up() {
+    forget_ready();
+    let left = std::mem::take(&mut *working());
+    left.iter().for_each(|path| remove_work(path));
+}
+
 /// Install `release` and start it. `stage` is told where it is: downloading
-/// and checking the signature, installing, then restarting. The new copy
-/// starts in the background when, by then, `unseen` says this one's window
-/// is closed. `got` hears how far the download is: bytes here, and of how
-/// many when known.
+/// and checking the signature, installing, then restarting. `back` is asked
+/// right before the restart how the new copy comes back, or None to leave
+/// it for now ([`NOT_NOW`]): what was downloaded is kept for the next try.
+/// `got` hears how far the download is: bytes here, and of how many when
+/// known. `stop` ends the download (Sauron is turned off).
 pub fn install_and_restart(
     release: &Release,
-    unseen: impl Fn() -> bool,
+    back: impl Fn() -> Option<Back>,
     stage: impl Fn(u8),
     got: impl Fn(u64, Option<u64>) + Sync,
+    stop: impl Fn() -> bool + Sync,
 ) -> Result<()> {
     stage(DOWNLOADING);
     if !offered(release.build, released_build()?) {
@@ -734,13 +926,27 @@ pub fn install_and_restart(
             ));
         }
     }
-    let temp = work(parent)?;
-    let archive = verified_archive(release, &temp, &got)?;
-    stage(INSTALLING);
-    let staged = temp.0.join("next");
-    unpack(&archive, &staged)?;
+    let temp = match Ready::take(release, parent) {
+        Some(temp) => temp,
+        None => {
+            let temp = work(parent)?;
+            let archive = verified_archive(release, &temp, &got, &stop)?;
+            stage(INSTALLING);
+            unpack(&archive, &Ready::program(&temp))?;
+            // Only the program is needed from here on.
+            let _ = fs::remove_file(&archive);
+            temp
+        }
+    };
+    let staged = Ready::program(&temp);
+    let Some(back) = back() else {
+        if !stop() {
+            Ready::keep(release, temp);
+        }
+        return Err(NOT_NOW.into());
+    };
     stage(RESTARTING);
-    replace_and_start(&target, &staged, &running, unseen(), |destination| {
+    replace_and_start(&target, &staged, &running, back, |destination| {
         if let Ok(paths) = crate::config::AppPaths::from_env() {
             if let Ok(registered) = crate::vault::registered_folders(&paths) {
                 crate::browsers::sync_launchers(&paths.home_dir, destination, |b| {
@@ -754,14 +960,104 @@ pub fn install_and_restart(
 mod tests {
     use super::*;
     #[test]
+    fn a_build_that_waits_is_used_again_only_whole_and_for_itself() {
+        let home = std::env::temp_dir().join(format!("sauron-ready-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let release = |build: u64| Release {
+            version: format!("9.9.{build}"),
+            build,
+            commit: "c".repeat(40),
+            channel: Channel::Dev,
+            notes: Vec::new(),
+            banner: None,
+        };
+        let unpacked = || {
+            let work = work(&home).unwrap();
+            fs::write(Ready::program(&work), b"new").unwrap();
+            work
+        };
+        // Kept, then taken once.
+        Ready::keep(&release(7), unpacked());
+        let work = Ready::take(&release(7), &home).expect("kept");
+        assert_eq!(fs::read(Ready::program(&work)).unwrap(), b"new");
+        assert!(Ready::take(&release(7), &home).is_none());
+        // For another build: dropped, and its files with it.
+        let folder = work.0.clone();
+        Ready::keep(&release(7), work);
+        assert!(Ready::take(&release(8), &home).is_none());
+        assert!(!folder.exists());
+        // Changed on disk meanwhile: never run.
+        let work = unpacked();
+        let program = Ready::program(&work);
+        Ready::keep(&release(7), work);
+        fs::write(&program, b"other").unwrap();
+        assert!(Ready::take(&release(7), &home).is_none());
+        assert!(!program.exists());
+        // The other channel is picked: nothing is left behind.
+        Ready::keep(&release(7), unpacked());
+        forget_ready();
+        // Nor when Sauron is turned off in the middle of one.
+        let work = unpacked();
+        assert!(working().contains(&work.0));
+        remove_work(&work.0);
+        assert!(fs::write(Ready::program(&work), b"more").is_err());
+        let folder = work.0.clone();
+        drop(work);
+        assert!(!working().contains(&folder));
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_new_copy_hears_which_browsers_were_open() {
+        assert_eq!(browsers_to_say(&BTreeSet::new()), None);
+        let open: BTreeSet<PathBuf> = ["/home/a/.config/chrome", "/home/a/my fox", "/odd:one"]
+            .map(PathBuf::from)
+            .into();
+        // One whose name can't be in the list doesn't lose the others.
+        let said = browsers_to_say(&open).unwrap();
+        let heard: Vec<_> = std::env::split_paths(&said).collect();
+        assert_eq!(
+            heard,
+            ["/home/a/.config/chrome", "/home/a/my fox"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn old_work_folders_are_swept_and_nothing_else() {
+        const DAY: i64 = 24 * 60 * 60 * 1_000_000_000;
+        let home = std::env::temp_dir().join(format!("sauron-sweep-{}", std::process::id()));
+        let other = std::process::id() + 1;
+        let old = home.join(format!(".sg-update-{other}-1000"));
+        let kept = [
+            home.join(format!(".sg-update-{other}-{}", 2 * DAY)),
+            home.join(format!(".sg-update-{}-1000", std::process::id())),
+            home.join(".sg-update-notes"),
+            home.join("sauron"),
+        ];
+        for dir in kept.iter().chain([&old]) {
+            fs::create_dir_all(dir).unwrap();
+        }
+        sweep(&home, 2 * DAY + 5);
+        assert!(!old.exists());
+        assert!(kept.iter().all(|dir| dir.exists()));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     #[ignore = "downloads the current public release"]
     fn live_release_download() {
         let release = check(Channel::Stable)
             .unwrap()
             .expect("A published release for this local build");
         let home = work(&std::env::temp_dir()).unwrap();
-        let saved =
-            verified_archive(&release, &home, &|here, all| println!("{here} of {all:?}")).unwrap();
+        let saved = verified_archive(
+            &release,
+            &home,
+            &|here, all| println!("{here} of {all:?}"),
+            &|| false,
+        )
+        .unwrap();
         assert!(saved.metadata().unwrap().len() > 0);
     }
     #[test]
@@ -780,14 +1076,14 @@ mod tests {
         let next = temp.0.join("next");
         fs::copy("/bin/false", &next).unwrap();
         assert!(
-            replace_and_start(&target, &next, &original, false, |_| panic!(
+            replace_and_start(&target, &next, &original, Back::default(), |_| panic!(
                 "unexpected migration"
             ))
             .is_err()
         );
         assert_eq!(fs::metadata(&target).unwrap().ino(), original.ino());
         fs::write(&next, b"#!/bin/sh\ncase $1 in --version) echo sauron test;; --settings) touch \"$0.started\";; esac\n").unwrap();
-        replace_and_start(&target, &next, &original, false, |_| {
+        replace_and_start(&target, &next, &original, Back::default(), |_| {
             panic!("unexpected migration")
         })
         .unwrap();
@@ -819,7 +1115,7 @@ mod tests {
         fs::set_permissions(&next, fs::Permissions::from_mode(0o700)).unwrap();
         // Never sync the real desktop to a disposable test executable.
         let mut synced = false;
-        replace_and_start(&target, &next, &original, false, |destination| {
+        replace_and_start(&target, &next, &original, Back::default(), |destination| {
             assert_eq!(destination, renamed);
             assert!(destination.is_file() && target.exists());
             synced = true;

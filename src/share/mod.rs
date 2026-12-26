@@ -79,6 +79,17 @@ pub enum TransferState {
     Cancelled,
 }
 
+/// What a send left out, in a few words: "2 left out: a.txt, b.txt".
+pub fn left_out_text(names: &[String]) -> Option<String> {
+    const SHOWN: usize = 3;
+    let shown = names.get(..SHOWN).unwrap_or(names).join(", ");
+    match names.len() {
+        0 => None,
+        n if n <= SHOWN => Some(format!("{n} left out: {shown}")),
+        n => Some(format!("{n} left out: {shown} and {} more", n - SHOWN)),
+    }
+}
+
 /// Commands sent from the UI into the background Share service.
 #[derive(Debug)]
 pub enum ShareCmd {
@@ -163,6 +174,9 @@ pub enum ShareEvent {
         is_text: bool,
         file_count: u64,
         total_bytes: u64,
+        /// What a chosen folder has that isn't sent: files that can't be
+        /// read, and links.
+        left_out: Vec<String>,
     },
     IncomingOffer {
         id: u64,

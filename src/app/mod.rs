@@ -182,7 +182,8 @@ pub struct App {
     /// so an offline machine isn't retried over and over).
     helper_auto_tried: bool,
     update_status: String,
-    /// Installing an update: everything else waits.
+    /// Installing an update: everything else waits, unless it started by
+    /// itself (see `App::update_blocks`).
     update_busy: bool,
     /// Checking for an update: only further checks and installs wait, so a
     /// slow network never holds up locking, unlocking or quitting.
@@ -202,17 +203,15 @@ pub struct App {
     /// The update card: a window of its own that offers `update_release`.
     update_card: types::UpdateCard,
     update_link: crate::update_card::link::Link,
-    /// Whether the window is closed, for the thread that installs an
-    /// update: the new copy then starts in the background too.
-    update_unseen: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Whether an update may restart Sauron now, for the thread that
+    /// installs it.
+    update_door: update::updates::Door,
     /// The install under way wasn't asked for (Update automatically), and
     /// the last build such an install failed for: that one is offered.
     update_on_its_own: bool,
     update_auto_failed: Option<u64>,
-    /// Since when it could restart unnoticed for an update that waits, and
-    /// the build that was offered because it had to wait.
+    /// Since when nothing is in the way of an update that waits.
     update_free_since: Option<Instant>,
-    update_wait_told: Option<u64>,
     /// Build the person chose "Later" for; background checks don't ask again.
     update_skipped: Option<u64>,
     helper_ready: bool,
@@ -284,6 +283,9 @@ pub struct App {
     last_check: Option<Instant>,
     /// Enrolled folders that are unlocked, refreshed every couple of seconds.
     open_dirs: BTreeSet<PathBuf>,
+    moved_open: BTreeSet<PathBuf>,
+    /// Protected browsers that closed and wait their turn to be locked.
+    browsers_to_lock: std::collections::BTreeSet<PathBuf>,
     ticks: u32,
     tab_changed: Instant,
     /// When the Settings section last changed, for its slide-in.
@@ -399,6 +401,8 @@ impl App {
         desktop_clock::restore_gnome_banners();
         // Every encrypted folder is listed, even one a crash or a reset
         // settings file left out, so it can be seen, opened and locked.
+        // One the last session left open to programs is closed again first.
+        vault::seal_left_open(&p);
         let registered = vault::registered_folders(&p).unwrap_or_default();
         for path in vault::removal_paths(&p)
             .unwrap_or_default()
@@ -419,6 +423,8 @@ impl App {
         };
         let audit = AuditLogger::new(p.audit_log.clone());
         let open_dirs = vault::unlocked_dirs(&p).unwrap_or_default();
+        let moved_open = vault_state::moved_open(&p);
+        sauron::updates::unlocked_now(&open_dirs);
         let face_enrolled = vault::face::enrolled(&p);
         let helper = vault::gocryptfs_path(&p);
         let helper_ready = helper.is_ok();
@@ -438,6 +444,7 @@ impl App {
         let mut app = Self {
             attendo,
             update_status: String::new(),
+            browsers_to_lock: Default::default(),
             update_busy: false,
             update_checking: false,
             confirm_dev_builds: false,
@@ -449,11 +456,10 @@ impl App {
             update_prompt: false,
             update_card: Default::default(),
             update_link: Default::default(),
-            update_unseen: Default::default(),
+            update_door: Default::default(),
             update_on_its_own: false,
             update_auto_failed: None,
             update_free_since: None,
-            update_wait_told: None,
             update_skipped: None,
             helper_status,
             helper_ready,
@@ -555,6 +561,7 @@ impl App {
             update_stage: Default::default(),
             update_got: Default::default(),
             last_check: None,
+            moved_open,
             open_dirs,
             ticks: 0,
             tab_changed: Instant::now(),
@@ -631,6 +638,12 @@ impl App {
         app.hides_pending = u32::from(app.hidden);
         let check = Task::perform(async {}, |_| Msg::AutoCheckUpdates);
         let remind = Task::perform(async {}, |_| Msg::BackupReminder);
+        let updated = if sauron::updates::just_updated() {
+            let version = sauron::updates::installed();
+            system::notify(vec![format!("Updated to {version}")])
+        } else {
+            Task::none()
+        };
         app.sync_launchers();
         // Released builds join the desktop: GNOME's app list, start at
         // login and, once, the dock favourites. Local builds never do.
@@ -683,7 +696,7 @@ impl App {
         (
             app,
             Task::batch([
-                startup, check, remind, pending, gocryptfs, secure, preview, browsers,
+                startup, check, remind, updated, pending, gocryptfs, secure, preview, browsers,
             ]),
         )
     }

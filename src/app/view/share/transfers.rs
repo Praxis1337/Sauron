@@ -15,7 +15,7 @@ use iced::{
     widget::{button, column, container, progress_bar, row, scrollable, Column, Space},
     Alignment, Color, Length,
 };
-use sauron::share::{format_bytes, format_eta, TransferDirection, TransferState};
+use sauron::share::{format_bytes, format_eta, left_out_text, TransferDirection, TransferState};
 
 impl App {
     pub(super) fn share_transfers_card(&self, k: Colors) -> El<'_> {
@@ -338,7 +338,18 @@ impl App {
                             .style(button_paint(k, Btn::Plain)),
                     );
                 }
-                line.into()
+                // Never only "sent" when some of the folder wasn't.
+                match left_out_text(&tr.left_out) {
+                    Some(left_out) => column![
+                        line,
+                        label(left_out, 11, k.warning)
+                            .width(Length::Fill)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    ]
+                    .spacing(4)
+                    .into(),
+                    None => line.into(),
+                }
             }
 
             TransferState::Failed(err) => {

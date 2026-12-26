@@ -74,7 +74,7 @@ impl App {
                     format!(
                         "Encrypted folders: {} ({} unlocked now)",
                         self.c.encrypt_dirs.len(),
-                        self.open_dirs.len()
+                        self.open_count()
                     ),
                     format!(
                         "Alert window: {}",

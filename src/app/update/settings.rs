@@ -149,6 +149,10 @@ impl App {
                         self.update_checked_at = None;
                         self.update_prompt = false;
                         self.close_update_card();
+                        sauron::updates::forget_ready();
+                        if self.update_busy {
+                            self.update_door.cancel();
+                        }
                         if sauron::updates::is_released() {
                             return self.update(Msg::CheckUpdates);
                         }

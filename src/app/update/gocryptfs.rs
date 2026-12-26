@@ -10,7 +10,7 @@ impl App {
     pub(super) fn handle_gocryptfs(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::InstallGocryptfs => {
-                if self.installing_helper || self.update_busy {
+                if self.installing_helper || self.update_blocks() {
                     return Task::none();
                 }
                 if vault::gocryptfs_path(&self.p).is_ok() {
@@ -26,7 +26,7 @@ impl App {
                 return self.install_gocryptfs_task();
             }
             Msg::UpdateGocryptfs => {
-                if self.installing_helper || self.update_busy || self.busy {
+                if self.installing_helper || self.update_blocks() || self.busy {
                     return Task::none();
                 }
                 self.installing_helper = true;
@@ -172,7 +172,7 @@ impl App {
         if !needed
             || self.helper_auto_tried
             || self.installing_helper
-            || self.update_busy
+            || self.update_blocks()
             || !(setting_up || self.has_encrypted_folders())
         {
             return Task::none();

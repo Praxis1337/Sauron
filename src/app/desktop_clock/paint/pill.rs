@@ -1,21 +1,24 @@
 //! Drawing the capsule on the top bar: its glass, its zones and the
 //! liquid gauge.
 use super::super::{
+    bloom::{Shine, Words},
     island::{Island, Mode, Shape},
     media::Playing,
     model::{Clock, ISLAND_ROOM, PILL_W},
 };
 use super::{
-    canvas::{rounded_mask, Canvas, Fonts},
+    bloom::{arrows, edge as lit_edge, ink, light, melting, over_light, Melts, ARROW},
+    canvas::{fit, rounded_mask, Canvas, Fonts},
     compose::{lay, Drawn},
     faint, glass,
-    glyphs::{bars, crescent},
+    glyphs::{bars_in, crescent},
     island_palette,
     look::{
-        alert_span, day_span, status_w, Look, Mark, NowShow, BARS_W, GAP, GAUGE, LEVEL_LINE,
-        MARK_W, NOW_ICON, PAD, SAID_GAP, TIMER_X, ZONE_GAP,
+        alert_span, day_span, status_w, Look, Mark, NowShow, BARS_W, GAP, GAUGE, MARK_W,
+        MUSIC_COVER, MUSIC_GAP, MUSIC_INSET, MUSIC_NEAR, MUSIC_OFF, NOW_ICON, PAD, SAID_GAP,
+        TIMER_X, WIDEST, ZONE_GAP,
     },
-    media_card::speaker,
+    media_card::cover,
     rgb, CAMERA_TONE, SCREEN_TONE, SHARE_TONE,
 };
 use crate::{
@@ -65,10 +68,13 @@ fn liquid(
 
 /// The capsule's zones, left to right: Day (the clock and Log time), Now
 /// (what's happening) and Status (notifications). Each opens its own card.
+/// The music has an arrow on either side while they're out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Zone {
     Day,
+    Back,
     Now,
+    Next,
     Status,
 }
 
@@ -77,9 +83,14 @@ impl Zone {
     pub fn of(mode: Mode) -> Option<Self> {
         match mode {
             Mode::Card => Some(Zone::Day),
-            Mode::Focus | Mode::Media | Mode::Strip => Some(Zone::Now),
+            Mode::Focus | Mode::Media => Some(Zone::Now),
             _ => None,
         }
+    }
+
+    /// The Now zone, or an arrow beside its music.
+    pub fn is_music(self) -> bool {
+        matches!(self, Zone::Back | Zone::Now | Zone::Next)
     }
 }
 
@@ -90,13 +101,46 @@ pub struct Zones {
     pub day: (i32, i32),
     pub now: Option<(i32, i32)>,
     pub status: Option<(i32, i32)>,
+    /// The arrows, on either side of the Now zone, while they're out.
+    pub back: Option<(i32, i32)>,
+    pub next: Option<(i32, i32)>,
 }
 
 impl Zones {
+    /// The same zones, `by` pixels to the right.
+    pub fn moved(self, by: i32) -> Self {
+        let to = |(a, b): (i32, i32)| (a + by, b + by);
+        Self {
+            day: to(self.day),
+            now: self.now.map(to),
+            status: self.status.map(to),
+            back: self.back.map(to),
+            next: self.next.map(to),
+        }
+    }
+
+    /// The same without the arrows: their places are the music's.
+    pub fn folded(self) -> Self {
+        let now = self.now.map(|(a, b)| {
+            let from = self.back.map_or(a, |s| s.0);
+            (from, self.next.map_or(b, |s| s.1))
+        });
+        Self {
+            now,
+            back: None,
+            next: None,
+            ..self
+        }
+    }
+
     /// The zone under `x`, in the pill window.
     pub fn at(&self, x: i32) -> Option<Zone> {
         let inside = |(a, b): (i32, i32)| (a..b).contains(&x);
-        if self.now.is_some_and(inside) {
+        if self.back.is_some_and(inside) {
+            Some(Zone::Back)
+        } else if self.next.is_some_and(inside) {
+            Some(Zone::Next)
+        } else if self.now.is_some_and(inside) {
             Some(Zone::Now)
         } else if self.status.is_some_and(inside) {
             Some(Zone::Status)
@@ -108,11 +152,12 @@ impl Zones {
     }
 }
 
-/// What the Now zone draws: what's playing, how far its bars have come out
-/// (0 to 1), and the time and motion they dance to.
+/// What the Now zone draws: what's playing and how it looks now, how far
+/// it has come out (0 to 1), and the time and motion its bars dance to.
 #[derive(Clone, Copy)]
 pub struct NowPlaying<'a> {
     pub md: &'a Playing,
+    pub shine: &'a Shine,
     pub out: f32,
     pub t: f32,
     pub motion: bool,
@@ -126,9 +171,9 @@ fn capsule_left(iw: f32) -> f32 {
 
 /// The capsule's own content between `x0` and `x0 + iw`, centred: the Day
 /// zone (the clock, a thin line, the gauge and the timer; or without the
-/// clock, the gauge and timer), then a line and the Now zone's bars while
-/// something plays, then a line and the Status zone's bell or moon with the
-/// count. `hover` lights the zone under the pointer. Returns where the zones
+/// clock, the gauge and timer), then the Now zone (a line and what's timed, or
+/// the music, between its arrows), then a line and the Status zone's one
+/// mark. `hover` lights the zone under the pointer. Returns where the zones
 /// are, in this canvas.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compact_content(
@@ -143,8 +188,14 @@ pub(super) fn compact_content(
     hover: Option<Zone>,
 ) -> Zones {
     let (tw, day_w) = day_span(g, l.clock.as_ref().map(|_| l.clock_w), &l.timer, l.note);
-    let n_w = l.now_w;
-    let has_now = n_w > 0.;
+    let has_now = l.now_w > 0.;
+    let music = has_now && l.live.is_none();
+    let now = now.filter(|_| music);
+    let shine = now.map(|n| n.shine);
+    // Each arrow's room, as far as they're out: the same on both sides, so
+    // the music never moves.
+    let arrow = shine.map_or(0., |s| s.open * ARROW);
+    let n_w = l.now_w + 2. * arrow;
     let mark = l.marks.mark();
     let has_status = mark.is_some();
     let s_w = status_w(l.marks);
@@ -155,18 +206,37 @@ pub(super) fn compact_content(
     // middle of the line after, the outer ones to the capsule's edges.
     let day_end = start + day_w + ZONE_GAP;
     let now_end = day_end + n_w;
+    // A click just before the music is its too.
+    let button = (day_end + MUSIC_OFF + arrow, now_end - ZONE_GAP - arrow);
+    let day_to = if music {
+        day_end + MUSIC_OFF - MUSIC_NEAR
+    } else {
+        day_end
+    };
+    let now_to = if has_status { now_end } else { end };
+    let split = arrow > 0.;
+    let (now_a, now_b) = if split { button } else { (day_to, now_to) };
     let span = |a: f32, b: f32| (a.floor() as i32, b.ceil() as i32);
     let zones = Zones {
-        day: span(x0, if has_status || has_now { day_end } else { end }),
-        now: has_now.then(|| span(day_end, if has_status { now_end } else { end })),
+        day: span(x0, if has_status || has_now { day_to } else { end }),
+        now: has_now.then(|| span(now_a, now_b)),
         status: has_status.then(|| span(now_end, end)),
+        back: split.then(|| span(day_to, now_a)),
+        next: split.then(|| span(now_b, now_to)),
     };
+    if let Some(n) = now {
+        let middle = button.0 + MUSIC_INSET + MUSIC_COVER / 2.;
+        let out = n.out.clamp(0., 1.);
+        light(&mut g.img, k, n.shine, (x0, iw, cy), middle, out);
+    }
     // The zone under the pointer, or whose card is open, lit softly so it
     // reads as a button.
     if let Some(z) = hover {
         let (a, b) = match z {
             Zone::Day => (start - 8., day_end - ZONE_GAP + 8.),
-            Zone::Now => (day_end + 1. + ZONE_GAP - 7., now_end - ZONE_GAP + 7.),
+            Zone::Back | Zone::Now | Zone::Next => {
+                (day_end + 1. + ZONE_GAP - 7., now_end - ZONE_GAP + 7.)
+            }
             Zone::Status => (
                 now_end + 1. + ZONE_GAP - 7.,
                 now_end + 1. + ZONE_GAP + MARK_W + 7.,
@@ -174,7 +244,7 @@ pub(super) fn compact_content(
         };
         if match z {
             Zone::Day => true,
-            Zone::Now => has_now,
+            Zone::Back | Zone::Now | Zone::Next => has_now && !music,
             Zone::Status => has_status,
         } {
             let lit = if k.dark {
@@ -191,42 +261,68 @@ pub(super) fn compact_content(
             g.rect(a, cy - 11., b - a, 22., 11., lit);
         }
     }
-    let left = match &l.clock {
-        Some(clock) => {
-            g.text(clock, start as i32, cy as i32, 14, k.text);
-            let line = start + l.clock_w + GAP;
-            hairline(g, k, line, cy);
-            line + 1. + GAP
+    let grey = shine.map_or(k.secondary, |s| over_light(k.secondary, k, s));
+    let day = |g: &mut Canvas| {
+        let left = match &l.clock {
+            Some(clock) => {
+                g.text(clock, start as i32, cy as i32, 14, k.text);
+                let line = start + l.clock_w + GAP;
+                hairline(g, k, line, cy);
+                line + 1. + GAP
+            }
+            None => start,
+        };
+        let edge = if k.dark {
+            Color {
+                a: 0.5,
+                ..Color::WHITE
+            }
+        } else {
+            Color {
+                a: 0.4,
+                ..Color::BLACK
+            }
+        };
+        liquid(g, left, cy, l.fill, l.tone, edge, phase);
+        g.text(&l.timer, (left + TIMER_X) as i32, cy as i32, 14, k.text);
+        if !l.note.is_empty() {
+            let x = left + TIMER_X + tw + 6.;
+            g.text(l.note, x as i32, cy as i32, 12, grey);
         }
-        None => start,
     };
-    let edge = if k.dark {
-        Color {
-            a: 0.5,
-            ..Color::WHITE
+    match shine.filter(|s| s.says != Words::Day || !s.words.is_whole()) {
+        // A song just came: its name in the day's place, a moment.
+        Some(s) => {
+            let by = Melts {
+                far: 12.,
+                goes: 6.,
+                comes: 9.,
+            };
+            let place = (start, cy - 11., day_w, 22.);
+            let mut draw = |c: &mut Canvas, w: &Words| match w {
+                Words::Day => day(c),
+                Words::Song(title, by) => song_name(c, k, title, by, (start, day_w), cy),
+            };
+            melting(g, place, &s.words, &s.says, &by, 1., &mut draw);
         }
-    } else {
-        Color {
-            a: 0.4,
-            ..Color::BLACK
-        }
-    };
-    liquid(g, left, cy, l.fill, l.tone, edge, phase);
-    g.text(&l.timer, (left + TIMER_X) as i32, cy as i32, 14, k.text);
-    if !l.note.is_empty() {
-        g.text(
-            l.note,
-            (left + TIMER_X + tw + 6.) as i32,
-            cy as i32,
-            12,
-            k.secondary,
-        );
+        None => day(g),
     }
     // Now: one thing, timed (an alert, an eye break, a file, the Focus
     // timer) or else what's playing, as its bars.
     if has_now {
-        hairline(g, k, day_end, cy);
         let mut x = day_end + 1. + ZONE_GAP;
+        if music {
+            x = button.0 + MUSIC_INSET + MUSIC_COVER + MUSIC_GAP;
+            if let Some(n) = now.filter(|n| n.out > 0.) {
+                let middles = (button.0 - arrow / 2. + 1., button.1 + arrow / 2. - 1.);
+                let can = (n.md.can_prev, n.md.can_next);
+                arrows(g, k, n.shine, middles, cy, can);
+                let at = (button.0 + MUSIC_INSET, cy - MUSIC_COVER / 2.);
+                music_cover(g, k, n, at);
+            }
+        } else {
+            hairline(g, k, day_end, cy);
+        }
         if let Some(live) = &l.live {
             let r = NOW_ICON / 2. - 1.;
             let mid = x + NOW_ICON / 2.;
@@ -266,7 +362,8 @@ pub(super) fn compact_content(
             x += NOW_ICON + 5. + g.width(text, 13) + 8.;
         }
         if let Some(level) = l.marks.level.filter(|_| l.marks.media) {
-            // The volume, a moment after the wheel turned it here.
+            // The volume, a moment after the wheel turned it here: a line
+            // in the bars' place, so nothing moves under the pointer.
             let (tone, track) = if k.dark {
                 (Color::from_rgb8(241, 211, 198), faint(0.16))
             } else {
@@ -279,18 +376,16 @@ pub(super) fn compact_content(
                 )
             };
             let v = f32::from(level.min(100)) / 100.;
-            speaker(g, x + 7., cy, v, tone);
-            let lx = x + 18.;
-            g.rect(lx, cy - 2., LEVEL_LINE, 4., 2., track);
+            let (lx, w) = (x - MUSIC_GAP + 7., LEVEL_W);
+            g.rect(lx, cy - 2., w, 4., 2., track);
             if v > 0. {
-                g.rect(lx, cy - 2., (LEVEL_LINE * v).max(4.), 4., 2., tone);
+                g.rect(lx, cy - 2., (w * v).max(4.), 4., 2., tone);
             }
-            let pc = format!("{level}%");
-            g.text(&pc, (lx + LEVEL_LINE + 6.) as i32, cy as i32, 11, tone);
         } else if let Some(n) = now.filter(|n| n.out > 0. && l.marks.media) {
             let mut b = Canvas::new(&mut *g.fonts, g.img.width() as i32, g.img.height() as i32);
             let cx = x + BARS_W / 2.;
-            bars(&mut b, cx, cy, 22., n.md, n.t, n.motion);
+            let how = (ink(n.shine.bars, 1.), n.shine.dip);
+            bars_in(&mut b, (cx, cy), 22., n.md, how, n.t, n.motion);
             lay(&mut g.img, Drawn::whole(&b.img), n.out.clamp(0., 1.), None);
             if let Some(said) = &l.said {
                 let tone = if k.dark {
@@ -349,6 +444,65 @@ pub(super) fn compact_content(
     zones
 }
 
+/// How long the volume's line is, in the bars' place.
+const LEVEL_W: f32 = 30.;
+
+/// The song just come, in the Day zone's room (`from`, this wide): its
+/// title, then its artist if there's room left.
+fn song_name(
+    g: &mut Canvas,
+    k: &Colors,
+    title: &str,
+    artist: &str,
+    (from, room): (f32, f32),
+    cy: f32,
+) {
+    const GAP: f32 = 8.;
+    const LEAST: f32 = 36.;
+    g.bold = true;
+    let title = fit(g, title, 14, room);
+    let w = g.width(&title, 14);
+    g.text(&title, from as i32, cy as i32, 14, k.text);
+    g.bold = false;
+    let left = room - w - GAP;
+    if !artist.is_empty() && left >= LEAST {
+        let artist = fit(g, artist, 12, left);
+        g.text(&artist, (from + w + GAP) as i32, cy as i32, 12, k.text);
+    }
+}
+
+/// The song's cover, or the player's letter, its top left at `at`: the last
+/// one melts into it. It comes out with the music and goes after it.
+fn music_cover(g: &mut Canvas, k: &Colors, n: NowPlaying, at: (f32, f32)) {
+    let draw = |c: &mut Canvas, md: &Playing| {
+        if cover(c, md, at, MUSIC_COVER, MUSIC_COVER / 2.) {
+            return;
+        }
+        let r = MUSIC_COVER / 2.;
+        let (mx, cy) = (at.0 + r, at.1 + r);
+        c.circle(mx, cy, r, mix(k.chip, rgb(md.tone), 0.75));
+        let letter = md.app.chars().find(|c| c.is_alphanumeric());
+        let letter = letter.map_or("?".into(), |l| l.to_uppercase().to_string());
+        c.center(&letter, mx as i32, cy as i32, 10, Color::WHITE);
+    };
+    let by = Melts {
+        far: 9.,
+        goes: 5.,
+        comes: 7.5,
+    };
+    let place = (at.0, at.1, MUSIC_COVER, MUSIC_COVER);
+    let out = n.out.clamp(0., 1.);
+    melting(
+        g,
+        place,
+        &n.shine.cover.by_ref(),
+        &n.md,
+        &by,
+        out,
+        &mut |c, md| draw(c, md),
+    );
+}
+
 /// A thin upright line between the island's parts.
 fn hairline(g: &mut Canvas, k: &Colors, x: f32, cy: f32) {
     let hair = if k.dark {
@@ -382,7 +536,8 @@ pub(super) fn alert_content(g: &mut Canvas, k: &Colors, l: &Look, cx: f32, cy: f
 }
 
 /// The capsule: its picture, its shape, and where its zones are in the
-/// pill window (none while it isn't drawn).
+/// pill window (none while it isn't drawn). `shine` is how the music on it
+/// looks, its arrows too: they widen it.
 #[allow(clippy::too_many_arguments)]
 pub fn pill(
     m: &Clock,
@@ -391,6 +546,7 @@ pub fn pill(
     height: i32,
     island: &mut Island,
     media: Option<&Playing>,
+    shine: &Shine,
     show_capsule: bool,
     hover: Option<Zone>,
     now: Instant,
@@ -400,15 +556,17 @@ pub fn pill(
     let k = island_palette(m, docked);
     let p = m.frame.prefs;
     let least = if docked { ISLAND_ROOM as f32 - 8. } else { 84. };
-    let most = PILL_W as f32 - 4.;
-    island.aim(l.compact_w.clamp(least, most), now, p.motion);
+    island.aim(l.compact_w.clamp(least, WIDEST), now, p.motion);
     // With the clock it never gets narrower than the clock and its room.
     let floor = if l.clock.is_some() {
         l.clock_w + 2. * PAD
     } else {
         40.
     };
-    let iw = island.width(now, p.motion).clamp(floor, most);
+    let iw = island.width(now, p.motion).clamp(floor, WIDEST);
+    // The arrows come on top, by a spring of their own: whatever else
+    // changes the width meanwhile, they and the edges move as one.
+    let iw = (iw + 2. * ARROW * shine.open).min(WIDEST);
     let x0 = capsule_left(iw).max(1.);
     let iw = iw.min(PILL_W as f32 - 1. - x0);
     let h = height as f32;
@@ -449,13 +607,13 @@ pub fn pill(
         return (g.img, shape, None);
     }
     g.rect(x0, 0., iw, h, r, fill);
-    g.ring(x0, 0., iw, h, r, 1., line);
     let mut layer = Canvas::new(&mut *g.fonts, PILL_W, height);
     let phase = (p.motion && m.warning.is_none())
         .then(|| now.duration_since(island.content_at).as_secs_f32() * 2.4);
     // The bars come out as something starts playing, and tuck away after.
     let playing = media.map(|md| NowPlaying {
         md,
+        shine,
         out: island.bubble(now, p.motion),
         t: now
             .saturating_duration_since(island.content_at)
@@ -465,5 +623,166 @@ pub fn pill(
     let zones = compact_content(&mut layer, &k, l, x0, iw, h / 2., phase, playing, hover);
     let mask = rounded_mask(PILL_W, height, x0, 0., iw, h, r);
     lay(&mut g.img, Drawn::whole(&layer.img), 1., mask.as_ref());
+    let line = if l.marks.media {
+        lit_edge(line, &k, shine)
+    } else {
+        line
+    };
+    g.ring(x0, 0., iw, h, r, 1., line);
     (g.img, shape, Some(zones))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::desktop_clock::{
+        bloom::{Bloom, Side},
+        paint::{look, Marks, Totals},
+    };
+    use std::{sync::Arc, time::Duration};
+
+    /// The pill at 15:30 with a song on it, as `bloom` has it `at`.
+    fn shot(
+        fonts: &mut Fonts,
+        (island, marks): (&mut Island, Marks),
+        docked: bool,
+        md: &Playing,
+        shine: &Shine,
+        at: Instant,
+    ) -> (Pixmap, Shape, Zones) {
+        let mut m = Clock::new();
+        m.frame.prefs.notifications = true;
+        let t = Totals {
+            active: 3 * 3600 + 42 * 60 + 17,
+            left: 3600,
+            week: Default::default(),
+            percent: 50,
+        };
+        let clock = docked.then(|| "Dec 16  15:30".to_owned());
+        let l = look(&m, fonts, &t, island, docked, clock, marks, at);
+        assert!(l.arrows_fit());
+        let h = if docked { 28 } else { 38 };
+        let (img, shape, zones) = pill(&m, fonts, &l, h, island, Some(md), shine, true, None, at);
+        (img, shape, zones.unwrap())
+    }
+
+    /// The music stays right under the pointer as the arrows come and go:
+    /// only the pill's edges move, the same on both sides.
+    #[test]
+    fn the_music_stays_put_as_its_arrows_come_and_go() {
+        let t0 = Instant::now();
+        let mut fonts = Fonts::new();
+        let md = Arc::new(Playing::example(t0));
+        for (docked, count) in [(true, 0), (true, 3), (false, 0), (false, 3)] {
+            let marks = Marks {
+                media: true,
+                bell: true,
+                count,
+                ..Marks::default()
+            };
+            let mut island = Island::new(t0);
+            island.set_bubble(true, t0);
+            let mut b = Bloom::new(t0);
+            b.play(Some(&md), t0);
+            b.allow(true, t0);
+            let start = t0 + Duration::from_secs(3);
+            let mut at_rest = None;
+            let mut widest = 0f32;
+            for i in 0..90u64 {
+                let at = start + Duration::from_millis(i * 16);
+                match i {
+                    0 => b.pointer(Some(Zone::Now), 100, at),
+                    45 => b.left(at),
+                    _ => {}
+                }
+                b.tick(at);
+                let shine = b.shine(at);
+                let with = (&mut island, marks);
+                let (_, shape, z) = shot(&mut fonts, with, docked, &md, &shine, at);
+                let music = z.folded().now.unwrap();
+                let middle = (music.0 + music.1) as f32 / 2.;
+                let (rest, w) = *at_rest.get_or_insert((middle, shape.w));
+                assert!((middle - rest).abs() <= 1., "{docked} {count} {i}");
+                assert!(shape.x.abs() <= 1., "{docked} {count} {i}: {}", shape.x);
+                assert_eq!(z.back.is_some(), z.next.is_some());
+                if let (Some(back), Some(now), Some(next)) = (z.back, z.now, z.next) {
+                    // No gap between them (a pixel they share is the arrow's).
+                    let shared = (back.1 - now.0, now.1 - next.0);
+                    assert!((0..=1).contains(&shared.0), "{shared:?}");
+                    assert!((0..=1).contains(&shared.1), "{shared:?}");
+                }
+                widest = widest.max(shape.w - w);
+            }
+            assert!((56. ..64.).contains(&widest), "they came out: {widest}");
+        }
+    }
+
+    /// Scrolling for the volume changes nothing's place either.
+    #[test]
+    fn the_volume_s_line_keeps_the_pill_as_wide() {
+        let t0 = Instant::now();
+        let at = t0 + Duration::from_secs(3);
+        let mut fonts = Fonts::new();
+        let md = Playing::example(t0);
+        let mut of = |level| {
+            let marks = Marks {
+                media: true,
+                level,
+                ..Marks::default()
+            };
+            let mut island = Island::new(t0);
+            island.set_bubble(true, t0);
+            let shine = Shine::still(&md);
+            shot(&mut fonts, (&mut island, marks), true, &md, &shine, at)
+        };
+        let (bars, quiet, loud) = (of(None), of(Some(0)), of(Some(100)));
+        assert_eq!((bars.1.w, bars.2), (quiet.1.w, quiet.2));
+        assert_eq!((bars.1.w, bars.2), (loud.1.w, loud.2));
+        assert_ne!(quiet.0.data(), loud.0.data());
+        assert_ne!(quiet.0.data(), bars.0.data());
+    }
+
+    /// Without motion a new song is there whole at once.
+    #[test]
+    fn a_new_song_s_name_takes_the_day_s_place() {
+        let t0 = Instant::now();
+        let at = t0 + Duration::from_secs(3);
+        let mut fonts = Fonts::new();
+        let song = |title: &str, cover| {
+            let mut p = Playing::example(t0);
+            (p.title, p.cover) = (title.into(), cover);
+            Arc::new(p)
+        };
+        let marks = Marks {
+            media: true,
+            ..Marks::default()
+        };
+        let mut b = Bloom::new(t0);
+        b.set_motion(false);
+        b.play(Some(&song("a", 1)), t0);
+        let day = b.shine(at);
+        b.go(Side::Next, 0.4, at);
+        for title in ["b", "A very long name that is far too long for the pill"] {
+            let md = song(title, 2);
+            b.play(Some(&md), at);
+            let named = b.shine(at);
+            let mut of = |shine: &Shine| {
+                let mut island = Island::new(t0);
+                island.set_bubble(true, t0);
+                shot(&mut fonts, (&mut island, marks), true, &md, shine, at)
+            };
+            let (a, b) = (of(&day), of(&named));
+            assert_eq!((a.1.w, a.2), (b.1.w, b.2), "nothing moves");
+            assert_ne!(a.0.data(), b.0.data());
+            // The name ends before the music, however long.
+            let music = a.2.now.unwrap().0 + 8;
+            let w = a.0.width() as i32;
+            for y in 4..24 {
+                for x in music - 6..music {
+                    let i = (y * w + x) as usize;
+                    assert_eq!(a.0.pixels()[i], b.0.pixels()[i], "{title}: {x},{y}");
+                }
+            }
+        }
+    }
 }

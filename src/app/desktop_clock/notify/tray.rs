@@ -58,7 +58,7 @@ impl Tray {
     pub fn add(&mut self, n: Notice, now: Instant, quiet: bool) {
         self.version += 1;
         let n = Arc::new(n);
-        if n.replaces.is_some_and(|old| self.replace(old, &n)) {
+        if n.replaces.is_some_and(|old| self.replace(old, &n, now)) {
             return;
         }
         if !n.transient {
@@ -80,12 +80,23 @@ impl Tray {
     }
 
     /// An update takes the place of the one with key `old`, wherever it is:
-    /// false when the island doesn't have it.
-    fn replace(&mut self, old: u64, n: &Arc<Notice>) -> bool {
+    /// false when the island doesn't have it. One that shows no banner here
+    /// (it turned critical, and GNOME shows it) takes the old one's away.
+    fn replace(&mut self, old: u64, n: &Arc<Notice>, now: Instant) -> bool {
         let mut found = false;
         if let Some(o) = self.list.iter_mut().find(|o| o.key == old) {
             *o = n.clone();
             found = true;
+        }
+        if !n.banner {
+            let waiting = self.queue.len();
+            self.queue.retain(|(q, _)| q.key != old);
+            found |= self.queue.len() < waiting;
+            if self.banner.as_ref().is_some_and(|(b, ..)| b.key == old) {
+                self.skip(now);
+                found = true;
+            }
+            return found;
         }
         if let Some((b, ..)) = self.banner.as_mut().filter(|(b, ..)| b.key == old) {
             *b = n.clone();
@@ -404,6 +415,29 @@ mod tests {
         n.replaces = Some(9_999_999);
         t.add(n, now, true);
         assert_eq!(t.list.len(), 3);
+    }
+
+    #[test]
+    fn an_update_gnome_shows_takes_its_banner_away() {
+        let now = Instant::now();
+        // On show, and waiting its turn.
+        for waits in [false, true] {
+            let mut t = Tray::default();
+            let low = Notice::example("Claude", "Finished", "");
+            let key = low.key;
+            let other = Notice::example("Mail", "One", "");
+            let (first, second) = if waits { (other, low) } else { (low, other) };
+            t.add(first, now, false);
+            t.add(second, now, false);
+            let mut n = Notice::example("Claude", "Needs you", "");
+            n.replaces = Some(key);
+            n.banner = false;
+            t.add(n, now, false);
+            assert_eq!(t.banner(now, false).unwrap().title, "One");
+            assert_eq!(t.waiting(), 0);
+            assert_eq!((t.list.len(), t.unseen), (2, 2), "still on the list");
+            assert!(t.list.iter().any(|n| n.title == "Needs you"));
+        }
     }
 
     #[test]

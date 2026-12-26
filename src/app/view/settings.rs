@@ -1089,7 +1089,7 @@ impl App {
                 ),
                 label(
                     if self.c.auto_update {
-                        "New ones install by themselves while Sauron's window is closed. You can turn that off."
+                        "New ones install by themselves when you're not using Sauron. You can turn that off."
                     } else {
                         "New ones are offered as they come out."
                     },
@@ -1239,7 +1239,7 @@ impl App {
                 self.toggle_row(
                     k,
                     "Update automatically",
-                    "Installs new Dev builds while Sauron's window is closed.".into(),
+                    "Installs new Dev builds when you're not using Sauron.".into(),
                     self.c.auto_update,
                     Switch::AutoUpdate,
                 ),

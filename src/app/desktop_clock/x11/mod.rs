@@ -10,8 +10,8 @@
 //!   through it.
 //! - `pointer`: dragging the pill, the pointer holding the island.
 //! - `list`: the notification list card's motion.
-//! - `media_ctl`: the pointer on the music: the strip that grows out of
-//!   the pill, the bars held and dragged, the wheel, mute.
+//! - `media_ctl`: the pointer on the music: the bars held and dragged, the
+//!   wheel, mute.
 //! - `apps`: bringing up the app a notification came from.
 //! - `serve`: the event loop. Each pass: X events, then the tick and idle
 //!   checks, the pointer over an open card, media, asks and notifications,

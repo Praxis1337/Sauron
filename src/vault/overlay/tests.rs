@@ -1101,3 +1101,344 @@ fn live_remove_all_handles_corrupt_diriv_non_ascii_and_backslash_siblings() {
 
     fs::remove_dir_all(&home).unwrap();
 }
+
+/// Delete a test's home: its locked folders are closed, so open them first.
+fn remove_home(p: &AppPaths) {
+    for folder in usable(p) {
+        let _ = guard(&folder, false);
+    }
+    let _ = guard(&p.home_dir.join("moved/Private"), false);
+    let _ = guard(&p.home_dir.join("moved/very_secret_files_pls"), false);
+    let _ = guard(&p.home_dir.join("Notes"), false);
+    let _ = guard(&p.home_dir.join("Docs/Private"), false);
+    let _ = guard(&p.home_dir.join("Documents/very_secret_files_pls"), false);
+    fs::remove_dir_all(&p.home_dir).unwrap();
+}
+
+/// Two locked folders, their import done, without gocryptfs.
+fn enrolled_pair(label: &str) -> (AppPaths, [PathBuf; 2]) {
+    let (p, first) = enrolled_but_deleted(label);
+    let second = p.home_dir.join("Notes");
+    let root = store(&p, &second);
+    fs::create_dir_all(root.join("cipher")).unwrap();
+    fs::write(root.join("path"), second.as_os_str().as_bytes()).unwrap();
+    fs::write(root.join("mount-id"), b"1:1").unwrap();
+    for folder in [&first, &second] {
+        let root = store(&p, folder);
+        fs::write(root.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+        sync::mark_imported(&root).unwrap();
+        ensure_mount_point(&p, folder).unwrap();
+        guard(folder, true).unwrap();
+    }
+    (p, [first, second])
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().mode() & 0o777
+}
+
+/// The folder it's in moved away, with a link left in its place.
+fn link_parent(p: &AppPaths, folder: &Path) {
+    let parent = folder.parent().unwrap();
+    let real = p.home_dir.join("moved");
+    fs::rename(parent, &real).unwrap();
+    std::os::unix::fs::symlink(&real, parent).unwrap();
+}
+
+#[test]
+fn a_folder_behind_a_link_does_not_hide_the_others() {
+    let (p, [moved, other]) = enrolled_pair("linked");
+    link_parent(&p, &moved);
+    assert!(unlocked_dirs(&p).unwrap().is_empty());
+    assert_eq!(locked_count(&p), Ok(2));
+    assert!(in_use(&p).unwrap().is_empty());
+    assert_eq!(usable(&p), std::slice::from_ref(&other));
+    // The one that's fine is still looked after.
+    fs::remove_dir(&other).unwrap();
+    assert_eq!(heal_missing(&p).unwrap(), [other]);
+    // Changing the vault itself still needs all of it in order.
+    assert!(registered(&p).is_err());
+    remove_home(&p);
+}
+
+#[test]
+fn a_record_that_cannot_be_read_never_reads_as_nothing_encrypted() {
+    let (p, [first, second]) = enrolled_pair("record");
+    fs::remove_file(store(&p, &first).join("path")).unwrap();
+    assert_eq!(usable(&p), [second]);
+    assert!(unlocked_dirs(&p).unwrap().is_empty());
+    assert!(locked_count(&p).is_err());
+    assert!(folders(&p).is_err());
+    assert!(mount::lock_all(&p, &[], "", false).is_err(), "it says so");
+    remove_home(&p);
+}
+
+#[test]
+fn locking_everything_goes_past_a_folder_with_a_problem() {
+    // Either one first: they're read in no order.
+    for bad in [0, 1] {
+        let (p, folders) = enrolled_pair("past");
+        for folder in &folders {
+            guard(folder, false).unwrap();
+        }
+        fs::write(folders[bad].join("stray"), b"x").unwrap();
+        let error = mount::lock_all(&p, &[], "", false).unwrap_err();
+        assert!(error.contains(folders[bad].to_str().unwrap()), "{error}");
+        assert_eq!(mode(&folders[1 - bad]), 0, "the other one is closed");
+        guard(&folders[bad], false).unwrap();
+        remove_home(&p);
+    }
+}
+
+#[test]
+fn a_folder_left_open_is_closed_again() {
+    let (p, [empty, used]) = enrolled_pair("left-open");
+    guard(&empty, false).unwrap();
+    guard(&used, false).unwrap();
+    fs::write(used.join("mine"), b"x").unwrap();
+    // Not while something works on the vault: it may be opening it.
+    let working = operation_lock(&p).unwrap();
+    seal_left_open(&p);
+    assert_eq!(mode(&empty), 0o700);
+    drop(working);
+    seal_left_open(&p);
+    assert_eq!(mode(&empty), 0);
+    assert!(fs::write(empty.join("plain"), b"x").is_err() || unsafe { libc::geteuid() } == 0);
+    assert_eq!(fs::read(used.join("mine")).unwrap(), b"x", "still in reach");
+    // Its encrypted data is gone: it's an ordinary folder now.
+    guard(&empty, false).unwrap();
+    fs::remove_file(store(&p, &empty).join("cipher/gocryptfs.conf")).unwrap();
+    seal_left_open(&p);
+    assert_eq!(mode(&empty), 0o700);
+    remove_home(&p);
+}
+
+/// Two folders really encrypted, in a home of their own, both locked.
+fn live_pair(label: &str) -> (AppPaths, PathBuf, PathBuf) {
+    let home = std::env::temp_dir().join(format!("bc-{label}-{}", unique()));
+    fs::create_dir_all(&home).unwrap();
+    let mut p = AppPaths::from_home(fs::canonicalize(&home).unwrap());
+    p.local_disk = p.home_dir.join("goinfre");
+    fs::create_dir(&p.local_disk).unwrap();
+    let source = std::env::var_os("SAURON_TEST_GOCRYPTFS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap())
+                .join(".local/share/sauron/bin/gocryptfs")
+        });
+    let bin = p.data_dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for dir in [&p.home_dir.join(".local/share"), &p.data_dir, &bin] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::copy(source, bin.join("gocryptfs")).unwrap();
+    fs::set_permissions(bin.join("gocryptfs"), fs::Permissions::from_mode(0o700)).unwrap();
+    private_tree(&p).unwrap();
+    let (a, b) = (p.home_dir.join("Docs/Private"), p.home_dir.join("Notes"));
+    for dir in [&a, &b] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("old"), b"old").unwrap();
+    }
+    let new = [a.clone(), b.clone()];
+    crate::vault::execute(&p, Mode::Encrypt, &new, test_pass(), None).unwrap();
+    (p, a, b)
+}
+
+fn test_pass() -> Zeroizing<String> {
+    Zeroizing::new("test".to_string())
+}
+
+fn open_one(p: &AppPaths, dir: &Path) {
+    crate::vault::unlock_only(p, &[dir.to_path_buf()], test_pass(), None).unwrap();
+    assert_eq!(fs::read(dir.join("old")).unwrap(), b"old");
+}
+
+fn lock_everything(p: &AppPaths) -> Result<()> {
+    crate::vault::execute(p, Mode::Encrypt, &[], Zeroizing::default(), None).map(|_| ())
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_an_open_folder_beside_a_broken_one_is_seen_and_locked() {
+    let (p, a, b) = live_pair("broken");
+    open_one(&p, &b);
+    link_parent(&p, &a);
+    assert_eq!(unlocked_dirs(&p).unwrap(), [b.clone()].into());
+    lock_everything(&p).unwrap();
+    assert!(surely_locked(&b));
+    // Unlocking everything opens what can be, and says what can't.
+    let done = crate::vault::execute(&p, Mode::Decrypt, &[], test_pass(), None).unwrap();
+    assert!(done.warnings[0].contains("Docs/Private stays locked"));
+    assert_eq!(unlocked_dirs(&p).unwrap(), [b.clone()].into());
+    // So does logging out.
+    crate::vault::flush_on_logout(&p);
+    assert!(surely_locked(&b));
+    // The broken one while open: seen, and closed for good.
+    let docs = p.home_dir.join("Docs");
+    let moved = p.home_dir.join("moved");
+    fs::remove_file(&docs).unwrap();
+    fs::rename(&moved, &docs).unwrap();
+    open_one(&p, &a);
+    link_parent(&p, &a);
+    assert_eq!(unlocked_dirs(&p).unwrap(), [a.clone()].into());
+    // As on another computer, where the disk has another number.
+    let mount_id = store(&p, &a).join("mount-id");
+    let inode = fs::read_to_string(&mount_id).unwrap();
+    let inode = inode.split_once(':').unwrap().1;
+    fs::write(&mount_id, format!("1:{inode}")).unwrap();
+    // A program working in it is seen behind the link too.
+    let mut program = std::process::Command::new("sleep")
+        .arg("30")
+        .current_dir(moved.join("Private"))
+        .spawn()
+        .unwrap();
+    assert_eq!(in_use(&p).unwrap()[0].0, a);
+    assert_eq!(lock_folder(&p, &a), Err(STILL_OPEN.into()));
+    program.kill().unwrap();
+    program.wait().unwrap();
+    lock_everything(&p).unwrap();
+    assert!(!still_mounted(&a));
+    assert_eq!(mode(&moved.join("Private")), 0);
+    remove_home(&p);
+}
+
+fn still_mounted(folder: &Path) -> bool {
+    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    mounts.contains(&id(folder))
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_copy_put_where_an_open_folder_was_is_left_alone() {
+    for all in [true, false] {
+        let (p, a, _) = live_pair("copied");
+        open_one(&p, &a);
+        fs::rename(p.home_dir.join("Docs"), p.home_dir.join("moved")).unwrap();
+        fs::create_dir_all(&a).unwrap();
+        fs::write(a.join("copy"), b"mine").unwrap();
+        if all {
+            lock_everything(&p).unwrap();
+        } else {
+            lock_folder(&p, &a).unwrap();
+        }
+        assert!(!still_mounted(&a));
+        assert_eq!(fs::read(a.join("copy")).unwrap(), b"mine");
+        // Asked for again with the others, it isn't opened over the copy.
+        open_one_fails(&p, &a);
+        remove_home(&p);
+    }
+}
+
+fn open_one_fails(p: &AppPaths, dir: &Path) {
+    let dirs = [dir.to_path_buf()];
+    assert!(crate::vault::unlock_only(p, &dirs, test_pass(), None).is_err());
+    assert!(!still_mounted(dir));
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_folder_moved_away_while_open_is_still_locked() {
+    let (p, a, _) = live_pair("moved");
+    let (docs, moved) = (p.home_dir.join("Docs"), p.home_dir.join("moved"));
+    for turn in 0..5 {
+        open_one(&p, &a);
+        fs::rename(&docs, &moved).unwrap();
+        // Something else in its place, or nothing.
+        if turn == 1 {
+            fs::write(&docs, b"a file").unwrap();
+        }
+        // It isn't open where programs look for it, but it's open.
+        assert!(unlocked_dirs(&p).unwrap().is_empty());
+        // Sauron's next look at the vault doesn't take it for deleted.
+        assert!(heal_missing(&p).unwrap().is_empty());
+        assert_eq!(open_elsewhere(&p), [(a.clone(), moved.join("Private"))]);
+        assert!(remove_encryption(&p, &a, "test").is_err());
+        assert_eq!(locked_count(&p), Ok(1));
+        match turn {
+            0 | 1 => lock_everything(&p).unwrap(),
+            2 => lock_folder(&p, &a).unwrap(),
+            // Unlocked again, it's only open at its own path.
+            3 => {
+                let mut program = std::process::Command::new("sleep")
+                    .arg("30")
+                    .current_dir(moved.join("Private"))
+                    .spawn()
+                    .unwrap();
+                let again =
+                    || crate::vault::unlock_only(&p, std::slice::from_ref(&a), test_pass(), None);
+                assert!(again().unwrap_err().contains("a program is using it"));
+                program.kill().unwrap();
+                program.wait().unwrap();
+                again().unwrap();
+                assert!(open_elsewhere(&p).is_empty());
+                assert_eq!(unlocked_dirs(&p).unwrap(), [a.clone()].into());
+                lock_everything(&p).unwrap();
+            }
+            _ => crate::vault::flush_on_logout(&p),
+        }
+        assert!(!still_mounted(&a), "turn {turn}");
+        assert_eq!(mode(&moved.join("Private")), 0, "turn {turn}");
+        // Put back, it opens as before.
+        if turn == 1 {
+            fs::remove_file(&docs).unwrap();
+        } else if docs.exists() {
+            let _ = guard(&a, false);
+            fs::remove_dir_all(&docs).unwrap();
+        }
+        fs::rename(&moved, &docs).unwrap();
+        let now = identity(&a).unwrap();
+        fs::write(store(&p, &a).join("mount-id"), now).unwrap();
+    }
+    remove_home(&p);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_lock_all_closes_the_open_folder_past_an_unreadable_record() {
+    let (p, a, b) = live_pair("unreadable");
+    open_one(&p, &b);
+    fs::remove_file(store(&p, &a).join("path")).unwrap();
+    // As the app asks: with every folder it lists.
+    let listed = [a.clone(), b.clone()];
+    let done = crate::vault::execute(&p, Mode::Encrypt, &listed, Zeroizing::default(), None);
+    assert!(done.is_err(), "it says so");
+    assert!(surely_locked(&b));
+    assert_eq!(mode(&b), 0);
+    let _ = guard(&a, false);
+    remove_home(&p);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_lock_all_closes_the_open_folder_past_a_stray_file() {
+    for turn in [0, 1] {
+        let (p, a, b) = live_pair("stray");
+        let (bad, open) = if turn == 0 { (a, b) } else { (b, a) };
+        guard(&bad, false).unwrap();
+        fs::write(bad.join("stray"), b"x").unwrap();
+        guard(&bad, true).unwrap();
+        open_one(&p, &open);
+        let error = lock_everything(&p).unwrap_err();
+        assert!(error.contains(bad.to_str().unwrap()), "{error}");
+        assert!(surely_locked(&open));
+        guard(&bad, false).unwrap();
+        remove_home(&p);
+    }
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_folder_left_open_by_a_crash_takes_no_plain_files() {
+    let (p, _, b) = live_pair("crash");
+    open_one(&p, &b);
+    // The session ends without Sauron: only the mount goes.
+    unmount_once(&b, false).unwrap();
+    seal_left_open(&p);
+    assert!(fs::write(b.join("plain"), b"x").is_err());
+    open_one(&p, &b);
+    // Open, it's left alone.
+    seal_left_open(&p);
+    assert_eq!(fs::read(b.join("old")).unwrap(), b"old");
+    lock_everything(&p).unwrap();
+    remove_home(&p);
+}

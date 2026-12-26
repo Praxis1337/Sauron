@@ -2,17 +2,18 @@
 //! then one row with the players on the left, the buttons in the middle
 //! and the volume on the right; and their hits.
 use super::super::{
-    island::{ease, Island, Mode, Shape, MEDIA},
+    bloom::Shine,
+    island::{Island, Mode, Shape, MEDIA},
     media::{clock_time, Player, Playing},
 };
 use super::{
+    bloom::{card_light, melting, over_card_light, CardPlace, Melts},
     canvas::{fit, rounded_mask, Canvas, Fonts},
     card_left,
     compose::put,
     faint,
     glyphs::{bars, cross},
     grown::Cards,
-    media_strip::StripHit,
     rgb,
     tabs::{draw_tabs, tabs_at, Tabs},
 };
@@ -76,8 +77,7 @@ pub enum Bar {
     Volume,
 }
 
-/// What the pointer has done to the music, as the card and the strip show
-/// it.
+/// What the pointer has done to the music, as the card shows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MediaUi {
     /// Where the track is shown, when not where the player says: the
@@ -90,8 +90,29 @@ pub struct MediaUi {
     pub volume: Option<f32>,
     /// The volume's level shows: the wheel just turned it.
     pub level: bool,
-    /// What the pointer is over on the strip.
-    pub strip_hover: Option<StripHit>,
+}
+
+/// The track's cover, `size` wide, its top left at `at`; false when it has
+/// none.
+pub(super) fn cover(c: &mut Canvas, md: &Playing, at: (f32, f32), size: f32, r: f32) -> bool {
+    let Some(art) = &md.art else {
+        return false;
+    };
+    let (w, h) = (c.img.width() as i32, c.img.height() as i32);
+    let clip = rounded_mask(w, h, at.0, at.1, size, size, r);
+    let s = size / art.width() as f32;
+    c.img.draw_pixmap(
+        0,
+        0,
+        art.as_ref(),
+        &tiny_skia::PixmapPaint {
+            quality: tiny_skia::FilterQuality::Bilinear,
+            ..Default::default()
+        },
+        Transform::from_translate(at.0, at.1).pre_scale(s, s),
+        clip.as_ref(),
+    );
+    true
 }
 
 /// A bar's left end and length, on the card.
@@ -449,8 +470,77 @@ pub(super) fn speaker(c: &mut Canvas, x: f32, y: f32, volume: f32, ink: Color) {
     }
 }
 
+/// A song's title, then who it's by and its player's name, on the card
+/// whose page starts at `(ox, oy)`. That name lights up, underlined, when
+/// it's `hot`: it opens its app.
+fn song_name(
+    c: &mut Canvas,
+    k: &Colors,
+    md: &Playing,
+    (ox, oy): (f32, f32),
+    grey: Color,
+    hot: bool,
+) {
+    let text_x = ox + TITLE_X;
+    let title = if md.title.is_empty() {
+        md.app.as_str()
+    } else {
+        md.title.as_str()
+    };
+    c.bold = true;
+    let title = fit(c, title, 15, TITLE_ROOM);
+    let y = oy + COVER.1 + 24.;
+    c.text(&title, text_x as i32, y as i32, 15, k.text);
+    c.bold = false;
+    let (by, app) = byline(c, md);
+    let by_y = (oy + BY_Y) as i32;
+    let ink = match (&md.held, k.dark) {
+        (None, _) => grey,
+        (_, true) => rgb(WARM),
+        // Deeper than the accent alone, which the light would wash out.
+        _ => mix(k.accent, k.text, 0.5),
+    };
+    c.text(&by, text_x as i32, by_y, 12, ink);
+    if let Some((app, x, w)) = app {
+        let ink = if hot { k.text } else { grey };
+        c.text(&app, (ox + x) as i32, by_y, 12, ink);
+        if hot {
+            c.rect(ox + x, oy + BY_Y + 8., w, 1., 0.5, ink);
+        }
+    }
+}
+
+/// The light behind the card whose page starts at `(ox, oy)`: `card` is the
+/// whole card once open, `shape` how it is now, `a` how much it's there.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn media_light(
+    out: &mut Pixmap,
+    fonts: &mut Fonts,
+    k: &Colors,
+    shine: &Shine,
+    (ox, oy): (f32, f32),
+    card: (f32, f32, f32, f32),
+    shape: (f32, f32, f32, f32, f32),
+    a: f32,
+    mask: Option<&Mask>,
+) {
+    let half = COVER.0 / 2.;
+    let at = CardPlace {
+        card,
+        shape,
+        cover: (ox + 18. + half, oy + COVER.1 + half),
+        buttons: oy + ROW_Y,
+    };
+    card_light(out, fonts, k, shine, &at, a, mask);
+}
+
+/// How far from the card's middle its back and next buttons are, in half
+/// widths of it.
+pub const BUTTONS: f32 = STEP / (MEDIA.0 / 2.);
+
 /// The media card's rows: the tabs; the cover with the title and who's
-/// playing it (a new track slides in from the side), and the close button;
+/// playing it (a new song's melt in as the last one's go), and the close
+/// button;
 /// the seek bar; and the players, the buttons and the volume. Each rises in
 /// after the one before.
 #[allow(clippy::too_many_arguments)]
@@ -469,97 +559,78 @@ pub(super) fn media_rows(
     let (motion, t) = (tabs.motion, tabs.t);
     let ui = &cards.media;
     let centre = (ox + MEDIA.0 / 2., oy + MEDIA.1 / 2.);
-    let tone = rgb(md.tone);
     let row = |i: usize| island.row(Mode::Media, i, now, motion);
     let hover = cards.media_hover;
     let dim = Color { a: 0.35, ..k.text };
+    let shine = cards.shine;
+    let grey = over_card_light(k.secondary, k, shine);
     put(out, g, (row(0), 0.), centre, mask, &mut |c| {
         let (tx, ty) = tabs_at(Mode::Media);
-        draw_tabs(c, k, tabs, Mode::Media, (ox + tx, oy + ty));
+        draw_tabs(c, k, tabs, Mode::Media, (ox + tx, oy + ty), grey);
     });
-    let how = match cards.swap {
-        Some((p, dir)) if p < 1. => {
-            let e = ease(p);
-            (row(1) * e, dir * 26. * (1. - e))
-        }
-        _ => (row(1), 0.),
-    };
-    put(out, g, how, centre, mask, &mut |c| {
+    put(out, g, (row(1), 0.), centre, mask, &mut |c| {
         let (size, top) = COVER;
         let (cx, cy) = (ox + 18., oy + top);
-        c.rect(
-            cx,
-            cy + 4.,
-            size,
-            size,
-            14.,
-            Color {
-                a: 0.25,
-                ..Color::BLACK
+        // A new song's cover and name come out of the blur as the old ones
+        // melt away.
+        let by = Melts {
+            far: 18.,
+            goes: 9.,
+            comes: 13.5,
+        };
+        let place = (cx, cy, size, size + 4.);
+        melting(
+            c,
+            place,
+            &shine.cover.by_ref(),
+            &md,
+            &by,
+            1.,
+            &mut |c, md| {
+                let shade = Color {
+                    a: 0.25,
+                    ..Color::BLACK
+                };
+                c.rect(cx, cy + 4., size, size, 14., shade);
+                if !cover(c, md, (cx, cy), size, 14.) {
+                    let tone = rgb(md.tone);
+                    c.rect(cx, cy, size, size, 14., mix(k.chip, tone, 0.3));
+                    bars(c, cx + size / 2., cy + size / 2., size * 0.8, md, t, motion);
+                }
             },
         );
-        match &md.art {
-            Some(art) => {
-                let (w, h) = (c.img.width() as i32, c.img.height() as i32);
-                let clip = rounded_mask(w, h, cx, cy, size, size, 14.);
-                let s = size / art.width() as f32;
-                c.img.draw_pixmap(
-                    0,
-                    0,
-                    art.as_ref(),
-                    &tiny_skia::PixmapPaint {
-                        quality: tiny_skia::FilterQuality::Bilinear,
-                        ..Default::default()
-                    },
-                    Transform::from_translate(cx, cy).pre_scale(s, s),
-                    clip.as_ref(),
-                );
-            }
-            None => {
-                c.rect(cx, cy, size, size, 14., mix(k.chip, tone, 0.3));
-                bars(c, cx + size / 2., cy + size / 2., size * 0.8, md, t, motion);
-            }
-        }
-        let text_x = ox + TITLE_X;
-        let title = if md.title.is_empty() {
-            md.app.as_str()
-        } else {
-            md.title.as_str()
+        let by = Melts {
+            far: 12.,
+            goes: 6.,
+            comes: 9.,
         };
-        c.bold = true;
-        let title = fit(c, title, 15, TITLE_ROOM);
-        c.text(&title, text_x as i32, (oy + top + 24.) as i32, 15, k.text);
-        c.bold = false;
-        let (by, app) = byline(c, md);
-        let by_y = (oy + BY_Y) as i32;
-        let ink = match (&md.held, k.dark) {
-            (None, _) => k.secondary,
-            (_, true) => rgb(WARM),
-            _ => k.accent,
-        };
-        c.text(&by, text_x as i32, by_y, 12, ink);
-        if let Some((app, x, w)) = app {
-            // The player's name lights up, underlined: it opens its app.
-            let lit = hover == Some(MediaHit::App);
-            let ink = if lit { k.text } else { k.secondary };
-            c.text(&app, (ox + x) as i32, by_y, 12, ink);
-            if lit {
-                c.rect(ox + x, oy + BY_Y + 8., w, 1., 0.5, ink);
-            }
-        }
+        let place = (ox + TITLE_X, oy + top + 12., TITLE_ROOM, 46.);
+        melting(
+            c,
+            place,
+            &shine.name.by_ref(),
+            &md,
+            &by,
+            1.,
+            &mut |c, song| {
+                // The one going takes no pointer.
+                let hot = hover == Some(MediaHit::App) && std::ptr::eq(*song, md);
+                song_name(c, k, song, (ox, oy), grey, hot);
+            },
+        );
         let (x, y) = (ox + CLOSE.0, oy + CLOSE.1);
         let lit = hover == Some(MediaHit::Close);
         if lit {
             c.circle(x, y, SMALL, faint(0.16));
         }
-        cross(c, x, y, 4.5, if lit { k.text } else { k.secondary });
+        cross(c, x, y, 4.5, if lit { k.text } else { grey });
     });
     let at = ui.position.unwrap_or_else(|| md.position(now));
     put(out, g, (row(2), 0.), centre, mask, &mut |c| {
         let (a, b, line_y) = SEEK;
         let y = oy + line_y;
         let held = ui.grab == Some(Bar::Seek);
-        let label = if held { k.text } else { k.secondary };
+        let label = if held { k.text } else { grey };
         c.text(&clock_time(at), (ox + 18.) as i32, y as i32, 11, label);
         let len = b - a;
         let Some(length) = md.length else {
@@ -629,7 +700,7 @@ pub(super) fn media_rows(
                 let x = ox + tile_x(n - 1, n);
                 let hot = lit(MediaHit::More(next));
                 c.rect(x, top, TILE, TILE, 7., faint(if hot { 0.2 } else { 0.1 }));
-                let ink = if hot { k.text } else { k.secondary };
+                let ink = if hot { k.text } else { grey };
                 let more = format!("+{left}");
                 c.center(&more, (x + TILE / 2.) as i32, y as i32, 10, ink);
             }
@@ -939,7 +1010,7 @@ mod tests {
                 players: &players,
                 media_hover: hover,
                 media: ui,
-                swap: None,
+                shine: &Shine::still(&md),
                 focus_hover: None,
                 ask: None,
                 ask_hover: None,

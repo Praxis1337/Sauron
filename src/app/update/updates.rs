@@ -1,17 +1,144 @@
 //! Self-update: checking for a new Sauron, the update popup, and
 //! installing a release.
 
-use super::super::{check_updates, on_window, prepare_banner, types::UpdateCard, App, Modal, Msg};
+use super::super::{
+    check_updates, off_runtime_result, on_window, prepare_banner, types::UpdateCard, App, Modal,
+    Msg, Tab,
+};
 use crate::update_card::link::{self, Heard, Offer, Say};
 use iced::Task;
+use sauron::{
+    updates::{Back, Window},
+    vault::Mode,
+};
 use std::{
-    sync::atomic::Ordering::Relaxed,
+    sync::{atomic::Ordering::Relaxed, Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
 /// How long nothing must be in the way before a waiting update installs: a
 /// window closed for a moment isn't.
 pub(in crate::app) const FREE_FOR: Duration = Duration::from_secs(20);
+/// The window in front counts as in use this long after the last key press
+/// or move of the pointer over it.
+const IN_USE: Duration = Duration::from_secs(40);
+static USED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// A key was pressed, or the pointer moved, in Sauron's window.
+pub(in crate::app) fn used() {
+    *USED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+fn used_lately() -> bool {
+    let last = *USED.lock().unwrap_or_else(|e| e.into_inner());
+    last.is_some_and(|at| at.elapsed() < IN_USE)
+}
+
+/// Whether the thread that installs an update may restart Sauron now, asked
+/// once the new copy is ready. Shared with that thread: while the app
+/// handles a message it has to wait, so nothing the person starts and a
+/// restart ever cross.
+#[derive(Clone, Default)]
+pub(in crate::app) struct Door(Arc<Mutex<Restart>>);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum Restart {
+    /// The app is about to say.
+    #[default]
+    Wait,
+    /// It was asked for, and waits for what's running to end.
+    Later,
+    /// Sauron is in use, and nobody asked for it.
+    No,
+    Yes(Back),
+    /// The thread went ahead: Sauron closes in a moment.
+    Taken,
+    /// The other channel was picked: this build isn't wanted any more.
+    Dropped,
+    /// Sauron is turned off: it mustn't come back.
+    Off,
+}
+
+impl Door {
+    /// How long the thread waits for a message to be handled.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    fn state(&self) -> MutexGuard<'_, Restart> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A new answer, unless it's settled.
+    pub(in crate::app) fn say(&self, to: Restart) {
+        let mut state = self.state();
+        if !matches!(*state, Restart::Taken | Restart::Dropped | Restart::Off) {
+            *state = to;
+        }
+    }
+
+    /// A message is being handled: no restart until it's done.
+    pub(in crate::app) fn hold(&self) {
+        self.say(Restart::Wait);
+    }
+
+    /// The install on its way isn't wanted any more: it ends, unless it's
+    /// restarting Sauron already.
+    pub(super) fn cancel(&self) {
+        self.say(Restart::Dropped);
+    }
+
+    /// Whether the download is to end.
+    fn ended(&self) -> bool {
+        matches!(*self.state(), Restart::Dropped | Restart::Off)
+    }
+
+    /// Sauron closes for good.
+    pub(in crate::app) fn shut(&self) {
+        *self.state() = Restart::Off;
+    }
+
+    /// The install is over, or a new one begins.
+    pub(in crate::app) fn reset(&self) {
+        let mut state = self.state();
+        if *state != Restart::Off {
+            *state = Restart::Wait;
+        }
+    }
+
+    pub(super) fn taken(&self) -> bool {
+        *self.state() == Restart::Taken
+    }
+
+    pub(in crate::app) fn off(&self) -> bool {
+        *self.state() == Restart::Off
+    }
+
+    /// The installing thread's question: how the new copy comes back, or
+    /// None when Sauron can't restart now. After Some, the app starts
+    /// nothing more.
+    pub(in crate::app) fn take(&self) -> Option<Back> {
+        let mut heard = Instant::now();
+        loop {
+            {
+                let mut state = self.state();
+                match *state {
+                    Restart::Yes(back) => {
+                        *state = Restart::Taken;
+                        return Some(back);
+                    }
+                    Restart::Later => heard = Instant::now(),
+                    Restart::Wait if heard.elapsed() < Self::PATIENCE => {}
+                    _ => return None,
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn now(&self) -> Restart {
+        *self.state()
+    }
+}
 
 impl App {
     /// Checking for, offering and installing Sauron updates.
@@ -35,6 +162,8 @@ impl App {
             Msg::ShowUpdates => {
                 // Installing behind a hidden card: how far it is, here.
                 if self.update_busy {
+                    // Watched from here on, as one asked for.
+                    self.update_on_its_own = false;
                     if self.update_card != UpdateCard::Open {
                         self.open(Modal::Update);
                     }
@@ -81,18 +210,14 @@ impl App {
                         let ask = !auto || self.update_skipped != Some(build);
                         self.update_banner = release.banner.as_deref().and_then(prepare_banner);
                         self.update_release = Some(release);
-                        if auto && self.updates_itself() && self.update_auto_failed != Some(build) {
-                            if self.can_restart_unnoticed() {
-                                self.update_on_its_own = true;
-                                return self.update(Msg::DownloadUpdate);
-                            }
-                            // Not now: it's offered, once, and installs by
-                            // itself when it can (see `install_when_free`).
-                            if ask && self.update_wait_told != Some(build) {
-                                self.update_wait_told = Some(build);
-                                self.update_prompt = true;
-                            }
-                        } else if ask {
+                        // One that installs by itself isn't offered (see
+                        // `install_when_free`), but a card already open
+                        // shows it rather than an older one.
+                        let itself = auto
+                            && self.updates_itself()
+                            && self.update_auto_failed != Some(build)
+                            && self.update_card != UpdateCard::Open;
+                        if ask && !itself {
                             self.update_prompt = true;
                             // The check's own popup is done: the card has it.
                             if matches!(self.modal, Some(Modal::Update))
@@ -155,40 +280,64 @@ impl App {
                     self.update_failed = None;
                     self.update_anim_at = Instant::now();
                     self.update_status = "Downloading and checking the signature…".into();
+                    self.update_door.reset();
                     let stage = std::sync::Arc::clone(&self.update_stage);
-                    let unseen = std::sync::Arc::clone(&self.update_unseen);
+                    let (door, off) = (self.update_door.clone(), self.update_door.clone());
                     let link = self.update_link.clone();
                     let got = std::sync::Arc::clone(&self.update_got);
                     let got_link = link.clone();
                     *got.lock().unwrap_or_else(|e| e.into_inner()) = (0, 0);
+                    // Turning Sauron off never waits for it.
                     return Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                sauron::updates::install_and_restart(
-                                    &release,
-                                    || unseen.load(Relaxed),
-                                    |now| {
-                                        stage.store(now, Relaxed);
-                                        link.say(&Say::Stage(now));
-                                    },
-                                    |here, all| {
-                                        let now = (here, all.unwrap_or(0));
-                                        *got.lock().unwrap_or_else(|e| e.into_inner()) = now;
-                                        got_link.say(&Say::Got(now.0, now.1));
-                                    },
-                                )
-                            })
-                            .await
-                            .map_err(|e| e.to_string())?
-                        },
+                        off_runtime_result("update", move || {
+                            sauron::updates::install_and_restart(
+                                &release,
+                                || door.take(),
+                                |now| {
+                                    stage.store(now, Relaxed);
+                                    link.say(&Say::Stage(now));
+                                },
+                                |here, all| {
+                                    let now = (here, all.unwrap_or(0));
+                                    *got.lock().unwrap_or_else(|e| e.into_inner()) = now;
+                                    got_link.say(&Say::Got(now.0, now.1));
+                                },
+                                || off.ended(),
+                            )
+                        }),
                         Msg::UpdateDownloaded,
                     );
                 }
             }
             Msg::UpdateDownloaded(result) => {
+                // Sauron is closing: nothing more is said about it.
+                if self.update_door.off() {
+                    return Task::none();
+                }
                 self.update_busy = false;
+                self.update_door.reset();
                 self.update_anim_at = Instant::now();
                 let on_its_own = std::mem::take(&mut self.update_on_its_own);
+                if result.is_err() && self.update_release.is_none() {
+                    // The other channel was picked meanwhile: its own check
+                    // had to wait for this.
+                    sauron::updates::forget_ready();
+                    self.update_status.clear();
+                    if sauron::updates::is_released() {
+                        return self.update(Msg::CheckUpdates);
+                    }
+                    return Task::none();
+                }
+                if on_its_own && result == Err(sauron::updates::NOT_NOW.into()) {
+                    // Sauron came into use meanwhile: again once it's free,
+                    // or offered when it no longer updates by itself.
+                    let itself = self.updates_itself();
+                    if let Some(release) = &self.update_release {
+                        self.update_status = format!("Version {} is available", release.version);
+                        self.update_prompt |= !itself && self.update_skipped != Some(release.build);
+                    }
+                    return Task::none();
+                }
                 if let Err(error) = &result {
                     self.update_failed = Some(error.clone());
                     self.update_link.say(&Say::Failed(error.clone()));
@@ -222,9 +371,16 @@ impl App {
         self.c.auto_update && self.c.update_channel == sauron::updates::Channel::Dev
     }
 
-    /// Install the update that had to wait, once Sauron could restart
-    /// unnoticed for a moment: the window was closed, a timer ended. Not
-    /// while the card asks, nor again after it failed.
+    /// Whether an install holds everything else up: it's restarting Sauron.
+    /// While it downloads, Sauron works as ever, and the restart waits for
+    /// what's done meanwhile.
+    pub(in crate::app) fn update_blocks(&self) -> bool {
+        self.update_busy && self.update_door.taken()
+    }
+
+    /// Install the update that waits, once nothing has been in its way for
+    /// a moment. Not while the card asks, after Later, nor again after it
+    /// failed.
     pub(super) fn install_when_free(&mut self) -> Option<Task<Msg>> {
         if self.update_depth > 0 {
             return None;
@@ -233,11 +389,12 @@ impl App {
         let waits = build.is_some()
             && self.updates_itself()
             && self.update_auto_failed != build
+            && self.update_skipped != build
             && !self.update_busy
             && !self.update_checking
             && !self.update_prompt
             && matches!(self.update_card, UpdateCard::Closed | UpdateCard::Failed);
-        if !waits || !self.can_restart_unnoticed() {
+        if !waits || !self.can_restart_by_itself() {
             self.update_free_since = None;
             return None;
         }
@@ -250,20 +407,103 @@ impl App {
         Some(self.update(Msg::DownloadUpdate))
     }
 
+    /// How the new copy comes back if an update restarts Sauron now, or
+    /// that one nobody asked for mustn't. One that was asked for waits for
+    /// what was already running.
+    fn back(&self) -> Restart {
+        // The other channel was picked since it started.
+        if self.update_release.is_none() {
+            return Restart::No;
+        }
+        if !self.update_on_its_own {
+            if self.half_way() {
+                return Restart::Later;
+            }
+            let window = if self.hidden {
+                Window::None
+            } else {
+                Window::Settings
+            };
+            return Restart::Yes(Back {
+                window,
+                says_so: false,
+            });
+        }
+        // Switched off since it started.
+        if !self.updates_itself() || !self.can_restart_by_itself() {
+            return Restart::No;
+        }
+        // A window behind others stays closed: opened again, it would come
+        // up in front and take the keyboard.
+        let window = match self.tab {
+            _ if self.hidden || !self.focused => Window::None,
+            Tab::Settings => Window::Settings,
+            _ => Window::Home,
+        };
+        Restart::Yes(Back {
+            window,
+            says_so: true,
+        })
+    }
+
+    /// Whether something that was started would be cut off by a restart that
+    /// was asked for. Only what ends by itself, or is being done right now:
+    /// a sheet left open, on screen or behind a closed window, never holds
+    /// the update up.
+    fn half_way(&self) -> bool {
+        let in_use = matches!(self.modal, Some(Modal::LockBusy(..)));
+        // The programs that kept a folder open are closing, to lock it.
+        let closing = in_use && self.lock_busy_closing.is_some();
+        let typed = [&self.pass, &self.again, &self.current_password]
+            .iter()
+            .any(|s| !s.is_empty());
+        let minding = !self.hidden && used_lately() && (in_use || typed);
+        self.busy
+            || self.installing_helper
+            || self.choosing_folder
+            || self.phone.is_some()
+            || closing
+            || minding
+            || !self.browsers_to_lock.is_empty()
+    }
+
     /// Whether Sauron can restart now without taking anything away from the
-    /// person: its window is closed, and nothing runs, asks or counts.
-    fn can_restart_unnoticed(&self) -> bool {
-        self.hidden
+    /// person: its window isn't in use, nothing runs, asks or counts, and
+    /// nothing typed or paused would be gone.
+    fn can_restart_by_itself(&self) -> bool {
+        (self.hidden || !self.focused || !used_lately())
             && !self.busy
             && !self.installing_helper
+            && self.browsers_to_lock.is_empty()
             && !self.choosing_folder
-            && self.modal.is_none()
+            && (self.modal.is_none() || self.asks_at_start())
+            && self.palette.is_none()
             && self.welcome.is_none()
             && self.phone.is_none()
             && self.pending.is_empty()
             && !self.something_urgent()
-            && !self.focus.timer.running
-            && !self.share.is_transferring()
+            && !self.focus.timer.under_way()
+            && !self.focus.half_typed()
+            && !self.share.in_use()
+            && !self.attendo.view.busy()
+            && !self.home.editing
+            && [
+                &self.rule_port,
+                &self.rule_label,
+                &self.ignore_host,
+                &self.ignore_label,
+            ]
+            .iter()
+            .all(|typed| typed.trim().is_empty())
+    }
+
+    /// Whether the only sheet open is the one Sauron starts with behind a
+    /// closed window, to unlock what's locked: nobody has seen it, and the
+    /// new copy has it too.
+    fn asks_at_start(&self) -> bool {
+        matches!(self.modal, Some(Modal::Pass(Mode::Startup)))
+            && self.hidden
+            && self.pass.is_empty()
     }
 
     /// An alert or an eye break has the middle of the screen, or is about to.
@@ -284,10 +524,10 @@ impl App {
     /// makes room for an alert, to come back after it. Where the card can't
     /// open, the update is offered in Sauron's own window.
     pub(super) fn sync_update_card(&mut self) -> Option<Task<Msg>> {
-        self.update_unseen.store(self.hidden, Relaxed);
         if self.update_depth > 0 {
             return None;
         }
+        self.update_door.say(self.back());
         if self.something_urgent() {
             if self.update_card == UpdateCard::Open && !self.update_busy {
                 self.close_update_card();

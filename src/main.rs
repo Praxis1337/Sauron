@@ -78,9 +78,9 @@ fn main() -> ExitCode {
 /// Start the window, unless another copy is already running for this account.
 fn run_gui(initial_tab: Tab, foreground: bool) -> ExitCode {
     // One Sauron per account. After an update, the new copy starts
-    // (with --settings) while the old one is still closing: wait for
-    // it, as long as its slowest exit. At login, leave a running copy
-    // alone; otherwise show it.
+    // while the old one is still closing: wait for it, as long as its
+    // slowest exit. At login, leave a running copy alone; otherwise show
+    // it.
     let restarting = std::env::var_os("SAURON_RESTART").is_some()
         || std::env::var_os("BEAUCOLD_RESTART").is_some();
     // Only this start is a restart: what Sauron starts later (a browser,
@@ -88,6 +88,7 @@ fn run_gui(initial_tab: Tab, foreground: bool) -> ExitCode {
     // closing. Still the only thread, so the environment can change.
     std::env::remove_var("SAURON_RESTART");
     std::env::remove_var("BEAUCOLD_RESTART");
+    sauron::updates::hear_updated();
     if let Ok(open) = std::env::var(sauron::screenshots::HANDOVER) {
         std::env::remove_var(sauron::screenshots::HANDOVER);
         if restarting {

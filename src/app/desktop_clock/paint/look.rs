@@ -2,10 +2,11 @@
 //! drawn): the Day, Now and Status zones.
 use super::super::{
     island::{Alert, Island, GROWN_W},
-    model::{Clock, Frame, Live, Totals},
+    model::{Clock, Frame, Live, Totals, PILL_W},
 };
 use super::{
-    canvas::{Canvas, Fonts},
+    bloom::ARROW,
+    canvas::{fit, Canvas, Fonts},
     island_palette, need,
 };
 use crate::{icons::Icon, theme::mix};
@@ -48,6 +49,14 @@ impl Look {
     }
 }
 
+impl Look {
+    /// Whether there's room for the arrows on either side of the music.
+    pub fn arrows_fit(&self) -> bool {
+        // They spring a little past their place on the way out.
+        self.compact_w + 2. * ARROW * 1.1 <= WIDEST
+    }
+}
+
 /// What the capsule shows after Log time: the Now zone (one thing at a
 /// time) and the Status zone (one dot: the camera or the screen in use,
 /// unseen notifications, the moon in Do not disturb).
@@ -62,8 +71,8 @@ pub struct Marks {
     /// Something is playing: its bars, in the Now zone, when nothing else
     /// is there.
     pub media: bool,
-    /// The player's volume in percent, shown in place of the bars a
-    /// moment after the wheel turned it on them.
+    /// The player's volume in percent, shown as a line in place of the
+    /// bars a moment after the wheel turned it on them.
     pub level: Option<u8>,
     /// The island shows notifications.
     pub bell: bool,
@@ -111,12 +120,6 @@ impl Marks {
 
 /// The music bars' width.
 pub(super) const BARS_W: f32 = 14.;
-/// The volume's level in their place: a speaker, a short line and the
-/// percent (room for "100%", so it doesn't change width as it moves).
-pub(super) const LEVEL_LINE: f32 = 40.;
-fn level_w(g: &mut Canvas) -> f32 {
-    14. + 4. + LEVEL_LINE + 6. + g.width("100%", 11)
-}
 /// The Status mark's width.
 pub(super) const MARK_W: f32 = 12.;
 /// The room between the bars and the words by them.
@@ -124,26 +127,29 @@ pub(super) const SAID_GAP: f32 = 7.;
 /// The room on each side of the line between two zones.
 pub(super) const ZONE_GAP: f32 = 10.;
 
-/// How wide the Now zone is, with the line before it: one thing, what's
-/// timed or else what's playing (its bars, or its volume's level).
-fn now_w(
-    g: &mut Canvas,
-    live: Option<&NowShow>,
-    media: bool,
-    level: bool,
-    said: Option<&str>,
-) -> f32 {
-    let w = match live {
-        Some(l) => NOW_ICON + 5. + g.width(l.text(), 13),
-        None if media && level => level_w(g),
-        None if media => BARS_W + said.map_or(0., |s| SAID_GAP + g.width(s, 12)),
-        None => 0.,
-    };
-    if w > 0. {
-        2. * ZONE_GAP + 1. + w
-    } else {
-        0.
+/// The music's place in the pill: its cover, how far that is from the
+/// place's left and from the bars, the room after them, and how far it is
+/// from the Day zone's room. A little before it still counts as the music:
+/// a click just beside it isn't Today's.
+pub(super) const MUSIC_COVER: f32 = 16.;
+pub(super) const MUSIC_INSET: f32 = 4.;
+pub(super) const MUSIC_GAP: f32 = 14.;
+const MUSIC_END: f32 = 14.;
+pub(super) const MUSIC_OFF: f32 = 2.;
+pub(super) const MUSIC_NEAR: f32 = 6.;
+
+/// How wide the Now zone is, with the line before it (the music has none):
+/// one thing, what's timed or else what's playing (its cover and bars). The
+/// arrows, when they're out, come on top.
+fn now_w(g: &mut Canvas, live: Option<&NowShow>, media: bool, said: Option<&str>) -> f32 {
+    if let Some(l) = live {
+        return 2. * ZONE_GAP + 1. + NOW_ICON + 5. + g.width(l.text(), 13);
     }
+    if !media {
+        return 0.;
+    }
+    let w = BARS_W + said.map_or(0., |s| SAID_GAP + g.width(s, 12));
+    ZONE_GAP + MUSIC_OFF + MUSIC_INSET + MUSIC_COVER + MUSIC_GAP + w + MUSIC_END
 }
 
 /// The Focus timer as the pill shows it: its clock, how far round, and
@@ -218,6 +224,8 @@ pub(super) fn status_w(m: Marks) -> f32 {
 
 /// The room around the capsule's content.
 pub(super) const PAD: f32 = 14.;
+/// The widest the capsule gets, in its window.
+pub(super) const WIDEST: f32 = PILL_W as f32 - 4.;
 /// The room on each side of the line between the clock and the timer.
 pub(super) const GAP: f32 = 12.;
 /// The liquid gauge's width and height.
@@ -253,6 +261,12 @@ pub(super) fn alert_span(g: &mut Canvas, title: &str, sub: &str) -> (f32, f32, f
     let tw = g.width(title, 13);
     let sw = g.width(sub, 12);
     (tw, sw, 16. + 8. + tw + 9. + sw)
+}
+
+/// `s` made `by` pixels shorter; None when that leaves too little to read.
+fn cut(g: &mut Canvas, s: &str, px: u8, by: f32) -> Option<String> {
+    let room = g.width(s, px) - by;
+    (room >= 30.).then(|| fit(g, s, px, room))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -327,25 +341,31 @@ pub fn look(
     };
     let clock_w = clock.as_ref().map_or(0., |c| g.width(c, 14));
     let (_, day_w) = day_span(&mut g, clock.is_some().then_some(clock_w), &timer, note);
-    let live = NowShow::of(&m.frame, now);
+    let mut live = NowShow::of(&m.frame, now);
     // One thing at a time: what's playing only when nothing else is.
     let marks = Marks {
         media: marks.media && live.is_none(),
         ..marks
     };
     // What Sauron did to the music, by its bars.
-    let said = m
+    let mut said = m
         .said
         .clone()
         .filter(|_| marks.media && marks.level.is_none());
-    let now_w = now_w(
-        &mut g,
-        live.as_ref(),
-        marks.media,
-        marks.level.is_some(),
-        said.as_deref(),
-    );
-    let compact_w = PAD + day_w + now_w + status_w(marks) + PAD - 4.;
+    // The Status mark always has its place: with little room left (a long
+    // date, seconds, a note), what the Now zone says is cut for it.
+    let rest = PAD + day_w + status_w(marks) + PAD - 4.;
+    let full = now_w(&mut g, live.as_ref(), marks.media, said.as_deref());
+    let by = rest + full - WIDEST;
+    if by > 0. {
+        if let Some(NowShow::Alert(s)) = &mut live {
+            *s = cut(&mut g, s, 13, by).unwrap_or_else(|| "!".into());
+        } else if let Some(s) = said.take() {
+            said = cut(&mut g, &s, 12, by);
+        }
+    }
+    let now_w = now_w(&mut g, live.as_ref(), marks.media, said.as_deref());
+    let compact_w = rest + now_w;
     let (.., alert_w) = alert_span(&mut g, &alert_text.1, &alert_text.2);
     let alert_w = alert_w + 36.;
     Look {
@@ -378,24 +398,20 @@ mod tests {
         // The Now zone is there only while something plays; the count
         // widens the Status zone.
         let mut g = Canvas::new(&mut fonts, 1, 1);
-        assert_eq!(now_w(&mut g, None, false, false, None), 0.);
-        let music = now_w(&mut g, None, true, false, None);
-        let said = now_w(&mut g, None, true, false, Some("Music resumed"));
+        assert_eq!(now_w(&mut g, None, false, None), 0.);
+        let music = now_w(&mut g, None, true, None);
+        let said = now_w(&mut g, None, true, Some("Music resumed"));
         assert!(said > music + 50., "the words widen it");
         assert!(music > 0.);
-        // The volume's level, after a turn of the wheel: wider, but the
-        // same whatever it says.
-        let level = now_w(&mut g, None, true, true, None);
-        assert!(level > music);
-        assert_eq!(now_w(&mut g, None, false, true, None), 0.);
         let timer = FocusShow {
             time: "18:42".into(),
             progress: 0.3,
             running: true,
         };
         let timer = NowShow::Focus(timer);
-        assert!(
-            now_w(&mut g, Some(&timer), true, false, None) > music,
+        assert_eq!(
+            now_w(&mut g, Some(&timer), true, None),
+            now_w(&mut g, Some(&timer), false, None),
             "the timer goes first"
         );
         // The Status zone: one dot, there only with something to say.
@@ -433,6 +449,76 @@ mod tests {
             0.,
             "notifications off"
         );
+    }
+
+    #[test]
+    fn a_full_pill_keeps_room_for_the_status_mark() {
+        let mut fonts = Fonts::new();
+        let now = Instant::now();
+        let totals = Totals {
+            active: 3 * 3600 + 42 * 60 + 17,
+            left: 3600,
+            week: Default::default(),
+            percent: 50,
+        };
+        let marks = Marks {
+            media: true,
+            camera: true,
+            ..Marks::default()
+        };
+        let mut look_of = |date: &str, said: Option<&str>, marks: Marks, live: Option<Live>| {
+            let mut m = Clock::new();
+            m.frame.live = live;
+            m.frame.prefs.seconds = true;
+            m.said = said.map(str::to_owned);
+            let clock = Some(date.to_owned());
+            let mut island = Island::new(now);
+            look(
+                &m,
+                &mut fonts,
+                &totals,
+                &mut island,
+                true,
+                clock,
+                marks,
+                now,
+            )
+        };
+        // Room for the words: they're whole.
+        let words = "Paused for your call";
+        let short = look_of("14:30", Some(words), marks, None);
+        assert_eq!(short.said.as_deref(), Some(words));
+        assert!(short.compact_w <= WIDEST);
+        // Longer and longer dates: the words are cut, then left out, and
+        // the pill never outgrows its window.
+        let mut date = String::from("14:30");
+        let (mut cut, mut gone) = (false, false);
+        for _ in 0..16 {
+            date.insert_str(0, "Dec ");
+            let bare = look_of(&date, None, marks, None);
+            if bare.compact_w > WIDEST {
+                break;
+            }
+            let l = look_of(&date, Some(words), marks, None);
+            assert!(l.compact_w <= WIDEST + 0.5, "{date}: {}", l.compact_w);
+            match l.said.as_deref() {
+                Some(s) if s != words => cut |= s.ends_with('…'),
+                None => gone = true,
+                _ => {}
+            }
+            // The volume's level takes the bars' place, no more; and the
+            // arrows come only where they fit whole.
+            let level = Marks {
+                level: Some(50),
+                ..marks
+            };
+            assert_eq!(look_of(&date, None, level, None).compact_w, bare.compact_w);
+            assert!(!bare.arrows_fit() || bare.compact_w + 56. <= WIDEST);
+            let alert = Some(Live::Alert("A login from another computer".into()));
+            let l = look_of(&date, None, marks, alert);
+            assert!(l.compact_w <= WIDEST + 0.5, "{date}: {}", l.compact_w);
+        }
+        assert!(cut || gone, "the words gave way");
     }
 
     #[test]

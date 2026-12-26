@@ -1,7 +1,7 @@
 //! Pipelined TCP sender tasks for encrypted file/folder and text transfers.
 
 use super::{
-    fs::{collect_entries, open_staged_file},
+    fs::{collect_entries, open_staged_file, Collected},
     protocol::{
         compute_resume_id, decode_resume_entries, encode_file_header, encode_offer,
         manifest_update_header, snippet_preview, Offer, StagedFile, FRAME_ACCEPT, FRAME_ACK,
@@ -55,21 +55,26 @@ pub async fn run_sender(
     cancel: Arc<AtomicBool>,
     tx_events: mpsc::UnboundedSender<ShareEvent>,
 ) {
-    let (display_name, is_dir, files, total_bytes) =
-        match tokio::task::spawn_blocking(move || collect_entries(&paths)).await {
-            Ok(Ok(v)) => v,
-            Ok(Err(e)) => {
-                let _ = tx_events.send(ShareEvent::TransferFailed { id, error: e });
-                return;
-            }
-            Err(e) => {
-                let _ = tx_events.send(ShareEvent::TransferFailed {
-                    id,
-                    error: format!("Could not read files: {e}"),
-                });
-                return;
-            }
-        };
+    let Collected {
+        display_name,
+        is_dir,
+        files,
+        total_bytes,
+        left_out,
+    } = match tokio::task::spawn_blocking(move || collect_entries(&paths)).await {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            let _ = tx_events.send(ShareEvent::TransferFailed { id, error: e });
+            return;
+        }
+        Err(e) => {
+            let _ = tx_events.send(ShareEvent::TransferFailed {
+                id,
+                error: format!("Could not read files: {e}"),
+            });
+            return;
+        }
+    };
 
     let _ = tx_events.send(ShareEvent::TransferStarted {
         id,
@@ -80,6 +85,7 @@ pub async fn run_sender(
         is_text: false,
         file_count: files.len() as u64,
         total_bytes,
+        left_out,
     });
 
     let Some(mut ch) = connect_and_handshake(id, &peer_host, addr, &pin, &tx_events).await else {
@@ -382,6 +388,7 @@ pub async fn run_sender_text(
         is_text: true,
         file_count: 1,
         total_bytes: bytes.len() as u64,
+        left_out: Vec::new(),
     });
 
     let Some(mut ch) = connect_and_handshake(id, &peer_host, addr, &pin, &tx_events).await else {

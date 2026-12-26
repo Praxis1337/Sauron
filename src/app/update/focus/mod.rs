@@ -268,6 +268,7 @@ impl App {
         f.tasks = doc.tasks;
         f.custom_lists = doc.lists;
         f.archive = doc.archive;
+        f.own_text = doc.own;
         // A first visit gets one task to try things on (saved only once it
         // changes).
         if f.tasks.is_empty() && f.archive.is_empty() && !dir.join(files::TASKS_FILE).exists() {
@@ -321,6 +322,7 @@ impl App {
             tasks: f.tasks.clone(),
             lists: f.custom_lists.clone(),
             archive: f.archive.clone(),
+            own: f.own_text.clone(),
         };
         match f
             .tasks_revision
@@ -490,7 +492,7 @@ impl App {
                 draft.new_step.clear();
                 let id = draft.id;
                 if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-                    t.steps = synced_steps(draft, &t.steps);
+                    t.set_steps(synced_steps(draft, &t.steps));
                     f.tasks_dirty = Some(Instant::now());
                 }
             }
@@ -612,7 +614,7 @@ impl App {
 
     /// Markdown rows have no permanent ids. Match each old row once, including
     /// the list, and restore the timer and editor by id instead of by title.
-    fn reload_tasks_preserving_selection(&mut self) {
+    pub(in crate::app) fn reload_tasks_preserving_selection(&mut self) {
         let f = &self.focus;
         let mut old = f.tasks.clone();
         let mut next = f.next_id;
@@ -624,7 +626,9 @@ impl App {
         if f.tasks_revision == files::Revision::Unreadable {
             return;
         }
+        let mut ids = std::collections::HashMap::new();
         for t in &mut f.tasks {
+            let read = t.id;
             let same = |prev: &Task| prev.title == t.title && prev.list == t.list;
             let matched = old
                 .iter()
@@ -638,7 +642,10 @@ impl App {
                 t.id = next;
                 next += 1;
             }
+            ids.insert(read, t.id);
         }
+        f.own_text
+            .renumber(|id| ids.get(&id).copied().unwrap_or(id));
         f.unsaved_time
             .retain(|id, _| f.tasks.iter().any(|t| t.id == *id));
         f.next_id = next;

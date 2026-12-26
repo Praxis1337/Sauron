@@ -69,6 +69,7 @@ impl App {
                     None
                 }) {
                     self.share.copied_text = Some((id, Instant::now()));
+                    self.share.texts_copied.insert(id);
                     return iced::clipboard::write(text);
                 }
             }
@@ -513,6 +514,7 @@ impl App {
                 is_text,
                 file_count,
                 total_bytes,
+                left_out: Vec::new(),
                 state: TransferState::Connecting,
             },
         );

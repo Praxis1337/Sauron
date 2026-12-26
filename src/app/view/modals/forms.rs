@@ -111,7 +111,7 @@ impl App {
         let mut rows: Vec<El> = Vec::new();
         for (pick, name, folders) in &items {
             let picked = self.remove_picked.contains(pick);
-            let open = !folders.is_empty() && folders.iter().all(|f| self.open_dirs.contains(f));
+            let open = !folders.is_empty() && folders.iter().all(|f| self.shows_open(f));
             let state = if open { "Unlocked" } else { "Locked" };
             let (badge, detail): (El, String) = match pick {
                 VaultPick::Browser(id) => {

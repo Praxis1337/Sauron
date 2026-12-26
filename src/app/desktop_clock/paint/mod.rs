@@ -6,6 +6,7 @@
 mod banner;
 #[cfg(test)]
 mod bench;
+mod bloom;
 mod calendar;
 mod canvas;
 mod compose;
@@ -18,7 +19,6 @@ mod list;
 mod list_draw;
 mod look;
 mod media_card;
-mod media_strip;
 mod pill;
 mod tabs;
 
@@ -31,8 +31,7 @@ pub use grown::{grown, Cards, Notes};
 pub use idle::{notice, Notice};
 pub use list::{list_layout, notes_hit, Laid, List, NoteHit, LIST_SHIFT};
 pub use look::{look, now_text, Marks};
-pub use media_card::{bar_at, bar_px, media_hit, Bar, MediaHit, MediaUi};
-pub use media_strip::{strip_hit, strip_progress, StripHit};
+pub use media_card::{bar_at, bar_px, media_hit, Bar, MediaHit, MediaUi, BUTTONS};
 pub use pill::{pill, Zone, Zones};
 pub use tabs::{page_top, tab_hit};
 

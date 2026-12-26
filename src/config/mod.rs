@@ -133,7 +133,7 @@ pub struct Config {
     /// Which releases this copy updates to: stable (from `main`) or dev
     /// builds (from `dev`). Defaults to Stable on every build.
     pub update_channel: crate::updates::Channel,
-    /// Install new builds without asking, while Sauron's window is closed.
+    /// Install new builds without asking, when Sauron isn't in use.
     /// On unless switched off, but it only counts on the Dev channel.
     pub auto_update: bool,
     /// Custom folder where received Cluster Share files are saved (`None` uses default).

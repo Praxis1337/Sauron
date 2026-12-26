@@ -18,6 +18,7 @@ impl App {
         let f = &mut self.focus;
         if let Some(pos) = f.tasks.iter().position(|t| t.id == id) {
             if f.tasks[pos].section != section {
+                f.own_text.leave(&f.tasks, id, false);
                 let mut task = f.tasks.remove(pos);
                 task.section = section;
                 // Stack order: the most recently moved task lands on top of its stage.
@@ -52,6 +53,7 @@ impl App {
         let Some(i) = f.tasks.iter().position(|t| t.id == id) else {
             return;
         };
+        f.own_text.leave(&f.tasks, id, true);
         let task = f.tasks.remove(i);
         let at = before
             .and_then(|b| {
@@ -261,7 +263,9 @@ impl App {
                         archived_ids.push(t.id);
                     }
                 }
-                f.tasks.retain(|t| !archived_ids.contains(&t.id));
+                for &id in &archived_ids {
+                    f.remove_task(id);
+                }
                 if f.task_editor
                     .as_ref()
                     .is_some_and(|d| archived_ids.contains(&d.id))
@@ -300,7 +304,7 @@ impl App {
                         .task(prev_id)
                         .is_some_and(|t| t.title.trim().is_empty())
                     {
-                        self.focus.tasks.retain(|t| t.id != prev_id);
+                        self.focus.remove_task(prev_id);
                     }
                 }
                 let f = &mut self.focus;
@@ -320,6 +324,7 @@ impl App {
                     date: String::new(),
                     spent: 0,
                     steps: Vec::new(),
+                    extra: Vec::new(),
                 };
                 f.moved.insert(id, Instant::now());
                 f.tasks.insert(0, task.clone());
@@ -340,7 +345,7 @@ impl App {
                         .task(id)
                         .is_some_and(|t| t.title.trim().is_empty());
                     if empty {
-                        self.focus.tasks.retain(|t| t.id != id);
+                        self.focus.remove_task(id);
                         if self.focus.task_editor.as_ref().is_some_and(|d| d.id == id) {
                             self.focus.task_editor = None;
                         }
@@ -356,7 +361,7 @@ impl App {
                         .task(id)
                         .is_some_and(|t| t.title.trim().is_empty());
                     if empty {
-                        self.focus.tasks.retain(|t| t.id != id);
+                        self.focus.remove_task(id);
                         if self.focus.task_editor.as_ref().is_some_and(|d| d.id == id) {
                             self.focus.task_editor = None;
                         }
@@ -374,7 +379,7 @@ impl App {
                             .task(prev_id)
                             .is_some_and(|t| t.title.trim().is_empty())
                     {
-                        self.focus.tasks.retain(|t| t.id != prev_id);
+                        self.focus.remove_task(prev_id);
                     }
                 }
                 let f = &mut self.focus;
@@ -399,7 +404,7 @@ impl App {
                         .task(id)
                         .is_some_and(|t| t.title.trim().is_empty())
                     {
-                        self.focus.tasks.retain(|t| t.id != id);
+                        self.focus.remove_task(id);
                     }
                 }
                 self.focus.task_editor = None;
@@ -570,7 +575,7 @@ impl App {
                         draft.popup_dirty = true;
                         let id = draft.id;
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-                            t.steps = synced_steps(draft, &t.steps);
+                            t.set_steps(synced_steps(draft, &t.steps));
                             f.tasks_dirty = Some(Instant::now());
                         }
                     }
@@ -584,7 +589,7 @@ impl App {
                         draft.popup_dirty = true;
                         let id = draft.id;
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-                            t.steps = synced_steps(draft, &t.steps);
+                            t.set_steps(synced_steps(draft, &t.steps));
                             f.tasks_dirty = Some(Instant::now());
                         }
                     }
@@ -602,7 +607,7 @@ impl App {
                         draft.steps.swap(idx, other);
                         let id = draft.id;
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-                            t.steps = synced_steps(draft, &t.steps);
+                            t.set_steps(synced_steps(draft, &t.steps));
                             f.tasks_dirty = Some(Instant::now());
                         }
                     }
@@ -616,7 +621,7 @@ impl App {
                         draft.popup_dirty = true;
                         let id = draft.id;
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-                            t.steps = synced_steps(draft, &t.steps);
+                            t.set_steps(synced_steps(draft, &t.steps));
                             f.tasks_dirty = Some(Instant::now());
                         }
                     }
@@ -634,7 +639,7 @@ impl App {
                         steps.push((pending.to_string(), false));
                     }
                     if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-                        t.steps = steps;
+                        t.set_steps(steps);
                         f.tasks_dirty = Some(Instant::now());
                     }
                 }
@@ -649,7 +654,7 @@ impl App {
                         draft.popup_dirty = true;
                         let id = draft.id;
                         if let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) {
-                            t.steps = synced_steps(draft, &t.steps);
+                            t.set_steps(synced_steps(draft, &t.steps));
                             f.tasks_dirty = Some(Instant::now());
                         }
                         return iced::widget::operation::focus(TASK_SUBTASK_FIELD);
@@ -669,7 +674,7 @@ impl App {
                     return Cmd::none();
                 }
                 let id = draft.id;
-                f.tasks.retain(|t| t.id != id);
+                f.remove_task(id);
                 if f.attached == Some(id) {
                     f.attached = None;
                 }
@@ -708,5 +713,6 @@ pub(in crate::app) fn welcome_task() -> Task {
             ("Press Start on the timer".into(), false),
             ("Tick this task when you're done".into(), false),
         ],
+        extra: Vec::new(),
     }
 }

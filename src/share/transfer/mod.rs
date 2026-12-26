@@ -36,7 +36,7 @@ pub(super) const STAGING_LOCK_FILE: &str = ".lock";
 
 pub use fs::{
     collect_entries, default_save_dir, free_space_bytes, is_on_gocryptfs_mount_in,
-    validate_rel_path, vault_share_dir, verify_on_gocryptfs_mount,
+    validate_rel_path, vault_share_dir, verify_on_gocryptfs_mount, Collected,
 };
 pub use protocol::{compute_resume_id, snippet_preview, Offer, StagedFile};
 #[cfg(test)]

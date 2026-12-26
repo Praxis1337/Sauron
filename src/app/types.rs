@@ -1012,5 +1012,7 @@ pub struct VaultState {
     pub legacy: bool,
     pub phone: bool,
     pub open_dirs: BTreeSet<PathBuf>,
+    /// Folders open, but not at their own path (moved while open).
+    pub moved_open: BTreeSet<PathBuf>,
     pub backups: Vec<(PathBuf, PathBuf)>,
 }

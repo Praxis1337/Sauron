@@ -21,6 +21,8 @@ pub(in crate::app) struct RecentShareDone {
     pub name: String,
     pub total_bytes: u64,
     pub is_text: bool,
+    /// How many files of the folder weren't sent.
+    pub left_out: usize,
     pub saved_in_vault: bool,
     pub at: Instant,
 }
@@ -49,6 +51,8 @@ pub(in crate::app) struct ShareTransfer {
     pub is_text: bool,
     pub file_count: u64,
     pub total_bytes: u64,
+    /// In the folder sent, but not sent.
+    pub left_out: Vec<String>,
     pub state: TransferState,
 }
 
@@ -64,6 +68,8 @@ pub(in crate::app) struct ShareState {
     pub text_mode: bool,
     pub text_input: String,
     pub copied_text: Option<(u64, Instant)>,
+    /// The received texts copied so far, by transfer.
+    pub texts_copied: HashSet<u64>,
     pub drag_hover: bool,
     pub peers: Vec<PeerInfo>,
     /// Picked posts, by address: two posts can claim the same name.
@@ -128,6 +134,7 @@ impl ShareState {
             text_mode: false,
             text_input: String::new(),
             copied_text: None,
+            texts_copied: HashSet::new(),
             drag_hover: false,
             peers: Vec::new(),
             selected_peers: BTreeSet::new(),
@@ -234,6 +241,31 @@ impl ShareState {
                 TransferState::Done { .. } | TransferState::Failed(_) | TransferState::Cancelled
             )
         })
+    }
+
+    /// A text received and not copied yet: it's kept nowhere else.
+    fn text_to_copy(&self, t: &ShareTransfer) -> bool {
+        matches!(
+            t.state,
+            TransferState::Done {
+                received_text: Some(_),
+                ..
+            }
+        ) && !self.texts_copied.contains(&t.id)
+    }
+
+    /// Whether a restart would take something away: a transfer, waiting to
+    /// receive (with the code just given out), a chooser open, what's typed
+    /// or staged to send, or a text received and not copied.
+    pub fn in_use(&self) -> bool {
+        self.is_transferring()
+            || self.receiving
+            || self.choosing
+            || !self.staged.is_empty()
+            || self.pin_target.is_some()
+            || self.transfers.iter().any(|t| self.text_to_copy(t))
+            || !self.text_input.trim().is_empty()
+            || !self.add_host.trim().is_empty()
     }
 
     pub fn has_active_receive(&self) -> bool {

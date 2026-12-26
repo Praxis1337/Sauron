@@ -139,6 +139,13 @@ fn home_share_card_tracks_send_receive_progress_and_completion() {
         Some(format!("weights.bin received from {peer}."))
     );
     t.direction = TransferDirection::Send;
+    t.left_out = vec!["work/secret.txt".into()];
+    assert_eq!(
+        ended_text(&t),
+        Some(format!(
+            "weights.bin sent to {peer}, but 1 left out: work/secret.txt."
+        ))
+    );
     t.state = TransferState::Failed("Connection lost".into());
     assert_eq!(
         ended_text(&t),

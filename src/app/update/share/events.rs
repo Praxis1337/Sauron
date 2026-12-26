@@ -5,8 +5,8 @@ use super::{RecentShareDone, SendPayload, ShareTransfer};
 use crate::app::{notify, App, Msg};
 use iced::Task;
 use sauron::share::{
-    transfer::free_space_bytes, PeerLookupStatus, ShareCmd, ShareEvent, TransferDirection,
-    TransferState,
+    crypto::is_wrong_code, left_out_text, transfer::free_space_bytes, PeerLookupStatus, ShareCmd,
+    ShareEvent, TransferDirection, TransferState,
 };
 use std::time::Instant;
 
@@ -143,6 +143,7 @@ impl App {
                 is_text,
                 file_count,
                 total_bytes,
+                left_out,
             } => {
                 if let Some(existing) = self.share.transfers.iter_mut().find(|t| t.id == id) {
                     existing.name = name;
@@ -150,6 +151,7 @@ impl App {
                     existing.is_text = is_text;
                     existing.file_count = file_count;
                     existing.total_bytes = total_bytes;
+                    existing.left_out = left_out;
                 } else {
                     self.share.transfers.insert(
                         0,
@@ -162,6 +164,7 @@ impl App {
                             is_text,
                             file_count,
                             total_bytes,
+                            left_out,
                             state: TransferState::Connecting,
                         },
                     );
@@ -200,6 +203,7 @@ impl App {
                         is_text,
                         file_count,
                         total_bytes,
+                        left_out: Vec::new(),
                         state: TransferState::PendingAccept,
                     },
                 );
@@ -321,6 +325,7 @@ impl App {
                         name: t.name.clone(),
                         total_bytes: t.total_bytes,
                         is_text: t.is_text,
+                        left_out: t.left_out.len(),
                         saved_in_vault: saved_path_in_vault
                             || (t.direction == TransferDirection::Receive
                                 && !t.is_text
@@ -348,7 +353,7 @@ impl App {
                         t.peer_host.clone()
                     });
                 if let Some(peer_host) = peer_host {
-                    let wrong_code = error.contains("Wrong") || error.contains("code");
+                    let wrong_code = is_wrong_code(&error);
                     if wrong_code {
                         let peer_ip = retry_spec.as_ref().map(|(p, _)| p.ip);
                         let was_verified = peer_ip
@@ -425,7 +430,10 @@ pub(in crate::app) fn ended_text(t: &ShareTransfer) -> Option<String> {
     let (what, who) = (if t.is_text { "Text" } else { &t.name }, &t.peer_host);
     let sent = t.direction == TransferDirection::Send;
     match &t.state {
-        TransferState::Done { .. } if sent => Some(format!("{what} sent to {who}.")),
+        TransferState::Done { .. } if sent => Some(match left_out_text(&t.left_out) {
+            Some(left_out) => format!("{what} sent to {who}, but {left_out}."),
+            None => format!("{what} sent to {who}."),
+        }),
         TransferState::Done { .. } => Some(format!("{what} received from {who}.")),
         TransferState::Failed(e) if sent => Some(format!("{what} wasn't sent to {who}: {e}")),
         TransferState::Failed(e) => Some(format!("{what} from {who} wasn't received: {e}")),

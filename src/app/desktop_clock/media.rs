@@ -3,6 +3,7 @@
 //! the players once a second, and again right after a button is pressed.
 use super::{
     browser_level::{is_browser, Levels, Set},
+    covers::{beside, tones, Cover, Covers},
     notify::{
         files::read_plain,
         lineage,
@@ -53,6 +54,9 @@ const POLL: Duration = Duration::from_secs(1);
 const DRIFT_MOST: Duration = Duration::from_millis(1500);
 /// How long a player is given to take in a button before it's asked again.
 const SETTLE: Duration = Duration::from_millis(120);
+/// After Next or Previous the player pressed is asked again this often, for
+/// this long: its new song, and the song's cover, show as soon as it says.
+const HURRY: (Duration, Duration) = (SETTLE, Duration::from_millis(1500));
 /// For a while after a seek, a smaller jump counts too: a short seek, or
 /// one the player reports late, then shows as soon as it's read.
 const DRIFT_AFTER_SEEK: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(3));
@@ -78,8 +82,17 @@ pub struct Playing {
     pub can_seek: bool,
     /// The cover, if the player gives one we can read.
     pub art: Option<Pixmap>,
-    /// The cover's colour, for the bars; a warm default without one.
+    /// The cover's number, to see it change; 0 without one.
+    pub cover: u64,
+    /// The cover is still the last song's: this one's is being read.
+    pub cover_waits: bool,
+    /// The cover's colour, for the bars; the player's own without one.
     pub tone: [u8; 3],
+    /// The three colours of its light.
+    pub tones: [[u8; 3]; 3],
+    /// The track's id, when the player gives one: some give every track
+    /// the same.
+    pub id: Option<String>,
     /// The player's volume, from 0 to 1, if it tells.
     pub volume: Option<f64>,
     /// Its name on the bus, to tell it among the players.
@@ -116,9 +129,27 @@ impl Playing {
         };
         self.length.map_or(p, |l| p.min(l))
     }
-}
 
-impl Playing {
+    /// Whether this is another song than `was`, of the same player. An
+    /// artist that only comes later is still the same song; one with no
+    /// title yet isn't one.
+    pub fn new_song(&self, was: &Playing) -> bool {
+        let differ = |a: &str, b: &str| !a.is_empty() && !b.is_empty() && a != b;
+        self.player == was.player
+            && !self.title.is_empty()
+            && (self.title != was.title
+                || differ(&self.artist, &was.artist)
+                || self.id.is_some() && was.id.is_some() && self.id != was.id)
+    }
+
+    /// This track from its start.
+    #[cfg(test)]
+    pub fn starting(mut self, at: Instant) -> Self {
+        self.position = Duration::ZERO;
+        self.at = at;
+        self
+    }
+
     /// A made-up track, for the preview in Settings and the tests: playing,
     /// 1:12 into 3:43, with every button.
     pub fn example(at: Instant) -> Self {
@@ -132,7 +163,11 @@ impl Playing {
             can_next: true,
             can_seek: true,
             art: None,
+            cover: 0,
+            cover_waits: false,
             tone: DEFAULT_TONE,
+            tones: beside(DEFAULT_TONE),
+            id: None,
             volume: Some(0.7),
             player: format!("{PREFIX}spotify"),
             entry: Some("spotify".into()),
@@ -449,10 +484,7 @@ fn art_bytes(url: &str) -> Option<Vec<u8>> {
     (out.status.success() && out.stdout.len() as u64 <= ART_BYTES_MOST).then_some(out.stdout)
 }
 
-/// A cover, small, and its colour.
-type Cover = (Pixmap, [u8; 3]);
-
-/// The cover cut square and made small, and its colour. Its size is read
+/// The cover cut square and made small, and its colours. Its size is read
 /// first: one too big isn't decoded.
 fn cover(bytes: &[u8]) -> Option<Cover> {
     let reader = || {
@@ -484,7 +516,13 @@ fn cover(bytes: &[u8]) -> Option<Cover> {
     )
     .to_image();
     let small = image::imageops::resize(&square, ART, ART, image::imageops::FilterType::Triangle);
-    Some((pixmap(&small)?, tone(&small)))
+    let tone = tone(&small);
+    let shown = small.pixels().filter(|p| p.0[3] > 127);
+    Some(Cover {
+        pix: pixmap(&small)?,
+        tone,
+        tones: tones(shown.map(|p| [p.0[0], p.0[1], p.0[2]])).unwrap_or_else(|| beside(tone)),
+    })
 }
 
 fn pixmap(img: &image::RgbaImage) -> Option<Pixmap> {
@@ -539,6 +577,32 @@ fn load_art(url: String, job: u64, done: mpsc::UnboundedSender<ArtDone>) {
         .spawn(move || {
             let _ = done.send((job, art_bytes(&url).and_then(|b| cover(&b))));
         });
+}
+
+/// Next or Previous was just pressed: the player asked again and again,
+/// until its new song and the song's cover are known.
+struct Hurry {
+    player: String,
+    /// Its song when the button was pressed.
+    was: Read,
+    next: Instant,
+    until: Instant,
+}
+
+impl Hurry {
+    /// The player pressed read as `r`. Between two songs it may be stopped
+    /// for a moment, or have no title: then it's still as `last` read.
+    /// Returns whether there's no more to wait for.
+    fn look(&self, r: &mut Read, last: Option<&Read>) -> bool {
+        if r.status() == Status::Stopped || r.title.is_empty() {
+            if let Some(last) = last {
+                r.clone_from(last);
+            }
+            return false;
+        }
+        let song = |r: &Read| (r.id.clone(), r.title.clone());
+        song(r) != song(&self.was) && r.art.is_some() && r.art != self.was.art
+    }
 }
 
 /// What woke the media thread.
@@ -943,13 +1007,15 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
     // The player picked by its chip, kept while it's there.
     let mut picked: Option<String> = None;
     let mut names: HashMap<String, About> = HashMap::new();
-    // The cover's address, and the cover read from it (once it is, if it
-    // can be). Each cover asked for is a new job: a result from an older
-    // one (the track changed meanwhile) is dropped.
-    let mut art: Option<(String, Option<Cover>)> = None;
+    let mut covers = Covers::default();
     let (art_tx, mut art_rx) = mpsc::unbounded_channel::<ArtDone>();
-    let mut art_job = 0u64;
     let mut arrived: Option<ArtDone> = None;
+    // Each player as last read, and when; when they're all asked again, and
+    // the one asked sooner, just after Next or Previous.
+    let mut found: Vec<(String, Read)> = Vec::new();
+    let mut found_at = Instant::now();
+    let mut all_at = Instant::now();
+    let mut hurry: Option<Hurry> = None;
     let mut last: Option<(String, Read, Instant)> = None;
     // When the last seek was sent: for a while a smaller jump shows.
     let mut seeked: Option<Instant> = None;
@@ -966,28 +1032,81 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
     loop {
         let mut new_art = false;
         while let Some((job, cover)) = arrived.take().or_else(|| art_rx.try_recv().ok()) {
-            if let Some((_, slot)) = art.as_mut().filter(|_| job == art_job) {
-                *slot = cover;
-                new_art = true;
+            new_art |= covers.read(job, cover);
+        }
+        new_art |= covers.tick(Instant::now());
+        hurry = hurry.filter(|h| Instant::now() < h.until);
+        // The last answers, as they'd be now.
+        let last_read = |found: &[(String, Read)], name: &str| {
+            let r = found
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, r)| r.clone());
+            r.map(|mut r| {
+                r.position += if r.playing {
+                    found_at.elapsed()
+                } else {
+                    Duration::ZERO
+                };
+                r
+            })
+        };
+        let held_back = hurry.as_ref().and_then(|h| last_read(&found, &h.player));
+        let mut silent = Vec::new();
+        let mut truly = Vec::new();
+        let mut listed = false;
+        let all = Instant::now() >= all_at;
+        if all {
+            found.clear();
+            let on_bus = players(&bus).await;
+            listed = on_bus.is_some();
+            for name in on_bus.unwrap_or_default() {
+                match properties(&bus, &name).await {
+                    Some(props) => found.push((name, read(&props))),
+                    None => silent.push(name),
+                }
+            }
+            truly = found
+                .iter()
+                .map(|(n, r)| (n.clone(), r.playing, !r.no_pause))
+                .collect();
+        } else {
+            // Only the player just pressed, if it's its time: the others
+            // are as they were.
+            for i in 0..found.len() {
+                if let Some(r) = last_read(&found, &found[i].0) {
+                    found[i].1 = r;
+                }
+            }
+            if let Some(h) = hurry.as_ref().filter(|h| Instant::now() >= h.next) {
+                let props = properties(&bus, &h.player).await;
+                let one = found.iter_mut().find(|(n, _)| *n == h.player);
+                if let Some((props, (name, r))) = props.zip(one) {
+                    // A browser's volume stays its level in the mixer.
+                    let volume = r.volume;
+                    *r = read(&props);
+                    if name.strip_prefix(PREFIX).is_some_and(is_browser) {
+                        r.volume = volume;
+                    }
+                }
             }
         }
-        let mut found = Vec::new();
-        let mut silent = Vec::new();
-        let on_bus = players(&bus).await;
-        let listed = on_bus.is_some();
-        for name in on_bus.unwrap_or_default() {
-            match properties(&bus, &name).await {
-                Some(props) => found.push((name, read(&props))),
-                None => silent.push(name),
+        found_at = Instant::now();
+        if let Some(h) = &mut hurry {
+            let one = found.iter_mut().find(|(n, _)| *n == h.player);
+            let done = one.is_some_and(|(_, r)| h.look(r, held_back.as_ref()));
+            h.next = Instant::now() + HURRY.0;
+            if done {
+                hurry = None;
             }
         }
         // Who pauses for whom, and who comes back. Not when the bus itself
         // didn't answer: the players aren't gone.
         let turn = if listed {
-            let answered = found.iter().map(|(name, r)| Seen {
+            let answered = truly.iter().map(|(name, playing, can_pause)| Seen {
                 name,
-                playing: Some(r.playing),
-                can_pause: !r.no_pause,
+                playing: Some(*playing),
+                can_pause: *can_pause,
             });
             let silent = silent.iter().map(|name| Seen {
                 name,
@@ -1066,7 +1185,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             };
             mixer.levels.keep(there);
         }
-        if let Some((name, r)) = pick.map(|i| &mut found[i]) {
+        if let Some((name, r)) = pick.filter(|_| all).map(|i| &mut found[i]) {
             if name.strip_prefix(PREFIX).is_some_and(is_browser) {
                 let pid = names.get(name).and_then(|a| a.pid);
                 r.volume = mixer.volume(name, pid, r.playing, r.volume).await;
@@ -1079,12 +1198,8 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                     let id = about(&bus, name).await;
                     names.insert(name.clone(), id);
                 }
-                if art.as_ref().map(|(u, _)| u) != r.art.as_ref() {
-                    art_job += 1;
-                    if let Some(url) = r.art.clone() {
-                        load_art(url, art_job, art_tx.clone());
-                    }
-                    art = r.art.clone().map(|u| (u, None));
+                if let Some((url, job)) = covers.want(name, r.art.as_deref(), now) {
+                    load_art(url, job, art_tx.clone());
                 }
                 Some((name.clone(), r.clone()))
             }
@@ -1132,9 +1247,10 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
         if !same || new_art || held != last_held {
             last_held.clone_from(&held);
             let playing = next.as_ref().map(|(name, r)| {
-                let (pix, tone) = match art.as_ref().and_then(|(_, a)| a.as_ref()) {
-                    Some((p, t)) => (Some(p.clone()), *t),
-                    None => (None, DEFAULT_TONE),
+                let own = chip_tone(name);
+                let (cover, art, tone, tones) = match covers.shown() {
+                    Some((n, c)) => (n, Some(c.pix.clone()), c.tone, c.tones),
+                    None => (0, None, own, beside(own)),
                 };
                 let about = names.get(name).cloned().unwrap_or_default();
                 Arc::new(Playing {
@@ -1146,8 +1262,12 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                     can_prev: r.can_prev,
                     can_next: r.can_next,
                     can_seek: r.can_seek && r.length.is_some(),
-                    art: pix,
+                    art,
+                    cover,
+                    cover_waits: covers.waiting(),
                     tone,
+                    tones,
+                    id: r.id.clone(),
                     volume: r.volume,
                     player: name.clone(),
                     entry: about.entry,
@@ -1162,12 +1282,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             s.now = playing;
             last = next.map(|(n, r)| (n, r, now));
         }
-        // A button, a cover read, or a second gone.
-        let woke = {
-            use futures_util::future::{select, Either};
-            let command = std::pin::pin!(commands.recv());
-            let cover = std::pin::pin!(art_rx.recv());
-            let mic = std::pin::pin!(mic_rx.recv());
+        if all {
             // Sooner when a player was just asked something, or one is
             // about to come back.
             let wait = if turn.acts.is_empty() {
@@ -1176,6 +1291,17 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             } else {
                 SETTLE
             };
+            all_at = Instant::now() + wait;
+        }
+        // A button, a cover read, or a second gone.
+        let woke = {
+            use futures_util::future::{select, Either};
+            let command = std::pin::pin!(commands.recv());
+            let cover = std::pin::pin!(art_rx.recv());
+            let mic = std::pin::pin!(mic_rx.recv());
+            let soonest = [Some(all_at), hurry.as_ref().map(|h| h.next), covers.next()];
+            let soonest = soonest.into_iter().flatten().min().unwrap_or(all_at);
+            let wait = soonest.saturating_duration_since(Instant::now());
             match tokio::time::timeout(wait, select(select(command, cover), mic)).await {
                 Err(_) => Woke::Time,
                 Ok(Either::Left((Either::Left((c, _)), _))) => Woke::Command(c),
@@ -1231,8 +1357,19 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                             continue;
                         }
                     }
+                    let turns_song = matches!(command, Command::Previous | Command::Next);
                     act(&bus, name, &r, command).await;
+                    if turns_song {
+                        let at = Instant::now();
+                        hurry = Some(Hurry {
+                            player: name.clone(),
+                            was: r,
+                            next: at,
+                            until: at + HURRY.1,
+                        });
+                    }
                 }
+                all_at = Instant::now();
                 if settle {
                     // Give the player a moment to take it in.
                     tokio::time::sleep(SETTLE).await;
@@ -1243,6 +1380,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                 if id == listener && calls.is_some() {
                     turns.mic(on, Instant::now());
                 }
+                all_at = Instant::now();
             }
             Woke::Time => {}
         }
@@ -1321,6 +1459,67 @@ mod tests {
         );
         assert_eq!(read(&p).volume, Some(0.4));
         assert_eq!(chip_tone("a"), chip_tone("a"));
+    }
+
+    #[test]
+    fn a_new_song_is_told_from_the_same_one_again() {
+        let t0 = Instant::now();
+        let song = |title: &str, artist: &str, id: Option<&str>| {
+            let mut p = Playing::example(t0);
+            (p.title, p.artist) = (title.into(), artist.into());
+            p.id = id.map(str::to_owned);
+            p
+        };
+        let was = song("Intro", "Lumen", Some("/1"));
+        assert!(!was.new_song(&was));
+        let again = song("Intro", "Lumen", Some("/1")).starting(t0);
+        assert!(!again.new_song(&was), "from its start");
+        assert!(song("Outro", "Lumen", Some("/2")).new_song(&was));
+        // Two songs of the same name: by another, or only another track.
+        assert!(song("Intro", "Drive", Some("/1")).new_song(&was));
+        assert!(song("Intro", "Lumen", Some("/2")).new_song(&was));
+        // What comes a moment late, or goes, is no new song.
+        assert!(!song("Intro", "Lumen", Some("/1")).new_song(&song("Intro", "", None)));
+        assert!(!song("Intro", "", None).new_song(&was));
+        assert!(!song("", "", None).new_song(&was), "no title yet");
+        // Another player's song isn't the next one here.
+        let mut other = song("Outro", "Lumen", None);
+        other.player = "other".into();
+        assert!(!other.new_song(&was));
+    }
+
+    #[test]
+    fn a_player_between_two_songs_stays_as_it_was() {
+        let song = |title: &str, art: Option<&str>, playing: bool| Read {
+            title: title.into(),
+            playing,
+            art: art.map(str::to_owned),
+            ..Read::default()
+        };
+        let was = song("a", Some("file:///a.png"), true);
+        let hurry = Hurry {
+            player: "p".into(),
+            was: was.clone(),
+            next: Instant::now(),
+            until: Instant::now(),
+        };
+        // Stopped for a moment, or with no title: still the last song.
+        for mut r in [song("b", None, false), song("", None, true)] {
+            assert!(!hurry.look(&mut r, Some(&was)));
+            assert_eq!((r.title.as_str(), r.playing), ("a", true));
+        }
+        // The same song still, then the new one with the old cover, or
+        // none, then with its own.
+        for (mut r, done) in [
+            (song("a", Some("file:///a.png"), true), false),
+            (song("b", Some("file:///a.png"), true), false),
+            (song("b", None, true), false),
+            (song("b", Some("file:///b.png"), true), true),
+        ] {
+            let title = r.title.clone();
+            assert_eq!(hurry.look(&mut r, Some(&was)), done);
+            assert_eq!(r.title, title, "a song is taken as it's read");
+        }
     }
 
     #[test]
@@ -1404,7 +1603,7 @@ mod tests {
         image::DynamicImage::ImageRgba8(img)
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        let (pix, tone) = cover(&png).unwrap();
+        let Cover { pix, tone, .. } = cover(&png).unwrap();
         assert_eq!((pix.width(), pix.height()), (ART, ART));
         assert!(tone[0] > tone[1] && tone[1] >= tone[2], "{tone:?}");
         assert_eq!(

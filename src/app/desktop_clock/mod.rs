@@ -6,14 +6,18 @@
 //! - `tools`: Sauron's tools in the island (alerts, eye breaks, Share,
 //!   Focus, privacy).
 //! - `x11`: the worker: the island's windows and their event loop.
-//! - `island`: the island's shape and timing; `paint`: its drawing;
+//! - `island`: the island's shape and timing; `bloom`: the music's on the
+//!   pill, its arrows and a song's change; `paint`: their drawing;
 //!   `behind`: the frosted glass behind its cards.
 //! - `preview`: the island drawn for Settings › Island's preview.
-//! - `notify`: notifications; `media`: what's playing; `picture`: images.
+//! - `notify`: notifications; `media`: what's playing (`covers`: its
+//!   covers); `picture`: images.
 //! - `gsettings`: running `gsettings`, with a time limit; `dconf`: hearing
 //!   GNOME's settings change, so they're read again only then.
 mod behind;
+mod bloom;
 mod browser_level;
+mod covers;
 mod dconf;
 mod gsettings;
 mod island;
@@ -80,6 +84,9 @@ pub(super) struct State {
     /// `pending`), and the note before an eye break with when the break
     /// starts; each with its `Ask::id`.
     pub(in crate::app) alert: Option<(u64, crate::app::Modal)>,
+    /// When the alert with this `Ask::id` hides by itself, while its
+    /// countdown runs.
+    alert_until: Option<(u64, Instant)>,
     pub(in crate::app) note: Option<(u64, Instant)>,
     /// Asking to sign in to Attendo again, with its `Ask::id`.
     pub(in crate::app) sign_in: Option<u64>,
@@ -146,6 +153,9 @@ pub enum Event {
     Focus(model::FocusCmd),
     /// A button on what the island asked (`Ask::id`), by its place.
     Answer(u64, usize),
+    /// What the island asks (`Ask::id`) is on show with the pointer off it,
+    /// so its countdown may run; None once it's covered, gone or pointed at.
+    Unheld(Option<u64>),
     /// Review on the list's camera or screen line: Monitor, in Sauron's
     /// window.
     Review,
@@ -325,6 +335,7 @@ impl App {
             Event::Test => self.desktop_clock.test = Some(Instant::now()),
             Event::Focus(cmd) => return self.island_focus(cmd),
             Event::Answer(id, button) => return self.island_answer(id, button),
+            Event::Unheld(id) => self.island_unheld(id, Instant::now()),
             Event::Review => return self.bring_up(Tab::Monitor),
             Event::Shown(shown) => self.desktop_clock.shown = shown,
             Event::TodayOpened => return self.attendo_card_opened(),
@@ -335,10 +346,12 @@ impl App {
     }
     /// Each second: an island that stopped drawing (stuck, or its
     /// connection lost without a word) no longer counts as on screen, so
-    /// what it was asking goes to Sauron's own windows.
+    /// what it was asking goes to Sauron's own windows. An alert whose
+    /// countdown is over hides.
     pub(super) fn island_tick(&mut self) -> Task<Msg> {
         if self.desktop_clock.shown && self.desktop_clock.link.is_some() {
-            self.settle_island()
+            let settled = self.settle_island();
+            Task::batch([settled, self.hide_timed_alert(Instant::now())])
         } else {
             Task::none()
         }
@@ -502,6 +515,46 @@ mod tests {
         };
         app.desktop_clock.link.as_mut().unwrap().beat = Beat(Arc::new((then, AtomicU64::new(0))));
         true
+    }
+
+    #[test]
+    fn a_screenshot_alert_hides_by_itself_and_the_others_wait() {
+        use crate::app::Modal;
+        let (mut app, rx, home) = island_app("island-timed");
+        let unheld = |app: &mut App, id| {
+            let generation = app.desktop_clock.generation;
+            let _ = app.update(Msg::ClockEvent(generation, Event::Unheld(id)));
+        };
+        app.unseen = 2;
+        let _ = app.raise(Modal::Screenshot("GNOME took a screenshot".into()));
+        let _ = app.raise(Modal::Session("ssh from 10.0.0.9".into()));
+        app.sync_clock();
+        let shot = rx.borrow().ask.clone().unwrap();
+        assert!(shot.until.is_none(), "not on show yet");
+        unheld(&mut app, Some(shot.id));
+        let (until, total) = rx.borrow().ask.as_ref().unwrap().until.unwrap();
+        // The pointer on it stops the countdown.
+        unheld(&mut app, None);
+        assert!(rx.borrow().ask.as_ref().unwrap().until.is_none());
+        let _ = app.hide_timed_alert(until + total);
+        assert_eq!(app.desktop_clock.alert.as_ref().unwrap().0, shot.id);
+        // Off it again: it starts over, and hides once it's up.
+        unheld(&mut app, Some(shot.id));
+        let (until, _) = rx.borrow().ask.as_ref().unwrap().until.unwrap();
+        let _ = app.hide_timed_alert(until - Duration::from_millis(1));
+        assert_eq!(app.desktop_clock.alert.as_ref().unwrap().0, shot.id);
+        let _ = app.hide_timed_alert(until);
+        app.sync_clock();
+        // The next one takes its place. Nobody answered: still unseen.
+        let login = rx.borrow().ask.clone().unwrap();
+        assert_eq!(login.title, "Someone signed in remotely");
+        assert_eq!(app.unseen, 2);
+        // A remote login has no countdown.
+        unheld(&mut app, Some(login.id));
+        assert!(rx.borrow().ask.as_ref().unwrap().until.is_none());
+        let _ = app.hide_timed_alert(until + total * 100);
+        assert!(app.desktop_clock.alert.is_some());
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

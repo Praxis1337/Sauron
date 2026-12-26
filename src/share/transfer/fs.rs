@@ -112,13 +112,26 @@ pub(super) fn open_staged_file(staged: &StagedFile) -> std::io::Result<File> {
     Ok(file)
 }
 
+/// What was chosen to send, ready to be read.
+#[derive(Debug)]
+pub struct Collected {
+    pub display_name: String,
+    pub is_dir: bool,
+    pub files: Vec<StagedFile>,
+    pub total_bytes: u64,
+    /// In a chosen folder but not sent: what can't be read, links, and
+    /// names that aren't text.
+    pub left_out: Vec<String>,
+}
+
 /// Walk one or more user-selected files/folders into a flat, validated list of
 /// regular files. Every traversal and later read is anchored to a pinned dirfd.
-pub fn collect_entries(paths: &[PathBuf]) -> Result<(String, bool, Vec<StagedFile>, u64), String> {
+pub fn collect_entries(paths: &[PathBuf]) -> Result<Collected, String> {
     if paths.is_empty() {
         return Err("Choose at least one file or folder first.".into());
     }
     let mut files = Vec::new();
+    let mut left_out = Vec::new();
     let mut total_bytes = 0u64;
     let mut used_roots = HashSet::new();
     let mut single_is_dir = false;
@@ -207,6 +220,7 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<(String, bool, Vec<StagedFil
                 display: root,
                 fd: &source_root,
             };
+            let before = files.len() + left_out.len();
             walk_dir(
                 walk_root,
                 source_root.as_ref(),
@@ -214,8 +228,13 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<(String, bool, Vec<StagedFil
                 &unique_root,
                 0,
                 &mut files,
+                &mut left_out,
                 &mut total_bytes,
             )?;
+            // A chosen folder with nothing in it can't be sent.
+            if paths.len() > 1 && files.len() + left_out.len() == before {
+                left_out.push(shown_name("", &unique_root));
+            }
         } else {
             return Err(format!("Unsupported file type: {}", root.display()));
         }
@@ -227,7 +246,10 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<(String, bool, Vec<StagedFil
     }
 
     if files.is_empty() {
-        return Err("The selected folder has no regular files to send.".into());
+        return Err(match crate::share::left_out_text(&left_out) {
+            Some(left_out) => format!("Nothing in this folder can be sent. {left_out}"),
+            None => "The selected folder has no regular files to send.".into(),
+        });
     }
 
     let (display_name, is_dir) = if paths.len() == 1 {
@@ -244,7 +266,13 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<(String, bool, Vec<StagedFil
         (format!("{} items", paths.len()), true)
     };
 
-    Ok((display_name, is_dir, files, total_bytes))
+    Ok(Collected {
+        display_name,
+        is_dir,
+        files,
+        total_bytes,
+        left_out,
+    })
 }
 
 fn dedup_name(base: &str, seen: &mut HashSet<String>) -> String {
@@ -268,6 +296,7 @@ struct WalkRoot<'a> {
 
 /// Enumerate a pinned directory and resolve each child relative to the pinned
 /// selection root. The `/proc/self/fd` path refers to `dir_fd`, not its old name.
+#[allow(clippy::too_many_arguments)]
 fn walk_dir(
     root: WalkRoot<'_>,
     dir_fd: &File,
@@ -275,26 +304,29 @@ fn walk_dir(
     prefix: &str,
     depth: usize,
     out: &mut Vec<StagedFile>,
+    left_out: &mut Vec<String>,
     total_bytes: &mut u64,
 ) -> Result<(), String> {
     if depth >= MAX_PATH_DEPTH {
         return Err("Folder nesting is too deep to send.".into());
     }
     let proc_dir = PathBuf::from(format!("/proc/self/fd/{}", dir_fd.as_raw_fd()));
-    let mut entries: Vec<_> = fs::read_dir(&proc_dir)
-        .map_err(|e| {
-            format!(
-                "Could not read folder {}: {e}",
-                root.display.join(source_prefix).display()
-            )
-        })?
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name())
-        .collect();
+    let unreadable = |e: std::io::Error| {
+        format!(
+            "Could not read folder {}: {e}",
+            root.display.join(source_prefix).display()
+        )
+    };
+    let mut entries = fs::read_dir(&proc_dir)
+        .map_err(unreadable)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(unreadable)?;
     entries.sort();
 
     for entry_name in entries {
         let Some(name) = entry_name.to_str().map(str::to_owned) else {
+            left_out.push(shown_name(prefix, &entry_name.to_string_lossy()));
             continue;
         };
         let rel = format!("{prefix}/{name}");
@@ -312,6 +344,7 @@ fn walk_dir(
                     &rel,
                     depth + 1,
                     out,
+                    left_out,
                     total_bytes,
                 )?;
                 continue;
@@ -323,12 +356,16 @@ fn walk_dir(
         let file = match open_beneath(root.fd, &source_rel_path, false) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Err(e.to_string()),
-            Err(_) => continue,
+            Err(_) => {
+                left_out.push(shown_name(prefix, &name));
+                continue;
+            }
         };
         let meta = file
             .metadata()
             .map_err(|e| format!("Could not inspect {}: {e}", abs_path.display()))?;
         if !meta.is_file() {
+            left_out.push(shown_name(prefix, &name));
             continue;
         }
         validate_rel_path(&rel)?;
@@ -354,6 +391,16 @@ fn walk_dir(
         }
     }
     Ok(())
+}
+
+/// A path to show: nothing in a file's name can disguise it.
+fn shown_name(prefix: &str, name: &str) -> String {
+    let path = if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}/{name}")
+    };
+    path.replace(is_unsafe_display_char, "\u{fffd}")
 }
 
 /// Strictly validate a wire relative path so a sender can never escape the

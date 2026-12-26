@@ -506,7 +506,7 @@ pub(super) fn check_password(p: &AppPaths, dirs: &[PathBuf], pass: &str) -> Resu
 /// With no encrypted folders there is nothing to protect yet.
 pub(super) fn authorize(p: &AppPaths, pass: &str) -> Result<()> {
     let folders = if p.vault_dir.try_exists().map_err(err)? {
-        overlay::registered(p)?
+        overlay::folders(p)?
     } else {
         Vec::new()
     };
@@ -667,7 +667,7 @@ fn binding(p: &AppPaths, dirs: &[PathBuf]) -> Result<String> {
 }
 
 pub(super) fn directories(p: &AppPaths) -> Result<Vec<PathBuf>> {
-    let mut dirs = overlay::registered(p)?;
+    let mut dirs = overlay::folders(p)?;
     if dirs.is_empty() || legacy_count(p)? != 0 {
         return Err("Set up gocryptfs directory encryption first.".into());
     }
@@ -1093,7 +1093,7 @@ pub fn confirm_owner_with(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes
     // unlock a look, even if the folder password comes next.
     session::forget_miss();
     checked?;
-    let mut dirs = overlay::registered(p).unwrap_or_default();
+    let mut dirs = overlay::folders(p).unwrap_or_default();
     dirs.sort();
     let value = keyring_read(p).map_err(password_not_saved)?;
     let saved = value.split_once('\n').map(|(bound, _)| bound);
@@ -1141,9 +1141,10 @@ pub fn unlock_with(
     if saved != bound || binding(p, &dirs)? != bound {
         return Err("The face profile, directory set or password changed. Set up face unlock again in Settings.".into());
     }
-    overlay::unlock(p, pass, only)?;
+    let warnings = overlay::unlock(p, pass, only)?;
     let mut outcome = VaultOutcome {
         decrypted: true,
+        warnings,
         ..Default::default()
     };
     audit_best_effort(

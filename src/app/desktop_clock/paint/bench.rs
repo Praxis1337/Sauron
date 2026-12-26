@@ -5,6 +5,7 @@
 //! cargo test --release --locked --bin sauron grown_frame_cost -- --ignored --nocapture
 //! SHOTS=<dir> cargo test --release --locked --bin sauron grown_pictures -- --ignored --nocapture
 use super::super::{
+    bloom::Shine,
     island::{Alert, Grow, Island, Mode, Shape, FOCUS, GROWN_H, GROWN_W, MEDIA},
     media::Playing,
     model::{Ask, AskKind, Clock, FocusNow, Privacy, Sample, Totals, FLOAT_H},
@@ -162,6 +163,7 @@ fn world_with(mut fonts: Fonts) -> World {
         FLOAT_H,
         &mut island,
         None,
+        &Shine::still(&Playing::example(t0)),
         false,
         None,
         t0,
@@ -287,14 +289,14 @@ fn draw_settled(w: &mut World, s: &Shot) -> (Pixmap, Shape, (f32, f32, f32, f32)
         players: &[],
         media_hover: None,
         media: Default::default(),
-        swap: None,
+        shine: &Shine::still(&w.playing),
         focus_hover: None,
         ask: s.ask.then_some(&w.ask),
         ask_hover: None,
     };
     let mut cal = Calendar::today(w.sample.date);
     cal.hover = s.cal_hover;
-    let (img, (rx, _, rw, rh, rr), settled) = grown(
+    let (img, (rx, _, rw, rh, rr), settled, _) = grown(
         &w.clock,
         &mut w.fonts,
         &w.look,

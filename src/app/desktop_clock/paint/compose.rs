@@ -47,7 +47,7 @@ const REACH: f32 = 2.;
 /// part: the rest would sample clear and stay as they are. When the drawn
 /// part comes so near the layer's edge that which of the edge's pixels the
 /// whole draw covers can't be told, it's the whole draw.
-fn blend(
+pub(super) fn blend(
     img: &mut Pixmap,
     layer: Drawn,
     paint: &PixmapPaint,

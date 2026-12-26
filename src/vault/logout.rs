@@ -7,15 +7,21 @@ use super::*;
 /// session is ending (`SIGTERM`/`SIGHUP`), preventing torn ciphertext blocks
 /// if systemd kills `gocryptfs` while browsers still have dirty buffers.
 pub fn flush_on_logout(p: &AppPaths) {
-    let Ok(open) = overlay::unlocked_dirs(p) else {
+    let Ok(mut open) = overlay::unlocked_dirs(p) else {
         return;
     };
+    let moved = overlay::open_elsewhere(p);
+    open.extend(moved.iter().map(|(_, point)| point.clone()));
     if open.is_empty() {
         return;
     }
     close_at_logout(p, open, |dir| {
         overlay::unmount_once(dir, false).is_ok() && !overlay::is_mounted(dir).unwrap_or(true)
     });
+    // A browser's caches outside are found by its own path.
+    for (dir, _) in &moved {
+        clear_caches_at_logout(p, dir);
+    }
 }
 
 /// The work of [`flush_on_logout`] on the open folders `open`; `unmount`

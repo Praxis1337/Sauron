@@ -1,8 +1,7 @@
-//! The pointer on the music: the strip that grows out of the pill's Now
-//! zone when the pointer rests there, the seek bar and the volume held and
-//! dragged, the wheel, and the speaker's mute. Pure state and timing, apart
-//! from X11, so it can be tested: the event loop tells it what the pointer
-//! did and sends the player what it answers.
+//! The pointer on the music: the seek bar and the volume held and dragged,
+//! the wheel, and the speaker's mute. Pure state and timing, apart from X11,
+//! so it can be tested: the event loop tells it what the pointer did and
+//! sends the player what it answers.
 //!
 //! - A press on a bar holds it until the button is let go (X11's own grab
 //!   for a press keeps the motion and the release coming, wherever the
@@ -14,17 +13,14 @@
 //!   reports it, or a moment passes: an older value coming back (the
 //!   player catching up) never moves the knob back.
 use crate::app::desktop_clock::{
+    bloom::Side,
     island::Mode,
     media::{Command, Player, Playing},
     model::Frame,
-    paint::{bar_px, Bar, MediaHit, MediaUi, StripHit, Zone},
+    paint::{bar_px, Bar, MediaHit, MediaUi, Zone, Zones},
 };
 use std::time::{Duration, Instant};
 
-/// How long the pointer rests on the pill's Now zone before the strip grows.
-pub(super) const DWELL: Duration = Duration::from_millis(220);
-/// How long the pointer is off the strip before it folds back.
-pub(super) const LEAVE: Duration = Duration::from_millis(350);
 /// The volume is sent at most this often while it changes.
 const SEND_EVERY: Duration = Duration::from_millis(100);
 /// How long the volume set is shown over the player's own, at most, once
@@ -80,33 +76,34 @@ pub(super) fn now_is_music(frame: &Frame, playing: bool) -> bool {
 /// player's.
 pub(super) fn pill_card(zone: Option<Zone>, focus_shown: bool, playing: bool) -> Mode {
     match zone {
-        Some(Zone::Now) if focus_shown => Mode::Focus,
-        Some(Zone::Now) if playing => Mode::Media,
+        Some(z) if z.is_music() && focus_shown => Mode::Focus,
+        Some(z) if z.is_music() && playing => Mode::Media,
         _ => Mode::Card,
     }
 }
 
-/// A click while the strip folds back over the pill: on one of the pill's
-/// zones (`zone`) it's a click on the pill, and opens that zone's card;
-/// anywhere else it was on what's left of the strip, the music.
-pub(super) fn folding_click(zone: Option<Zone>, focus_shown: bool, playing: bool) -> Mode {
-    match zone {
-        None => Mode::Media,
-        z => pill_card(z, focus_shown, playing),
-    }
+/// The pill's zone at `x` in its window and `y` on the monitor, while a card
+/// folds back over it: what the pointer does there is the pill's again. It
+/// takes clicks from `top` to `bottom` (the bar's whole height, docked).
+pub(super) fn folding_zone(
+    zones: Option<Zones>,
+    (top, bottom): (i32, i32),
+    (x, y): (i32, i32),
+) -> Option<Zone> {
+    zones
+        .filter(|_| (top..bottom).contains(&y))
+        .and_then(|z| z.at(x))
 }
 
-/// What a click on the card or the strip does: what the player is told,
-/// whether the card closes or opens, and which side a new track comes in
-/// from.
+/// What a click on the card does: what the player is told, whether the card
+/// closes, and which way the song changes.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Pressed {
     pub(super) send: Option<Command>,
     pub(super) close: bool,
-    pub(super) open: bool,
     /// The player's app comes up.
     pub(super) app: bool,
-    pub(super) swap: Option<f32>,
+    pub(super) song: Option<Side>,
 }
 
 #[derive(Debug, Default)]
@@ -126,11 +123,6 @@ pub(super) struct MediaCtl {
     /// Until when the level shows: in the pill (a turn on it), or on the
     /// slider.
     level_until: Option<(Instant, bool)>,
-    /// The strip: since when the pointer rests on the Now zone, whether
-    /// it's out, since when the pointer is off it.
-    dwell: Option<Instant>,
-    strip: bool,
-    off_since: Option<Instant>,
     /// A drag to draw, and when one last was.
     redraw: bool,
     drawn_at: Option<Instant>,
@@ -185,11 +177,11 @@ impl MediaCtl {
         match hit {
             Some(MediaHit::Toggle) => send(Command::Toggle),
             Some(MediaHit::Previous) if md.can_prev => Pressed {
-                swap: Some(-1.),
+                song: Some(Side::Back),
                 ..send(Command::Previous)
             },
             Some(MediaHit::Next) if md.can_next => Pressed {
-                swap: Some(1.),
+                song: Some(Side::Next),
                 ..send(Command::Next)
             },
             Some(MediaHit::Seek(f)) => Pressed {
@@ -223,34 +215,6 @@ impl MediaCtl {
             Some(MediaHit::Close) => Pressed {
                 close: true,
                 ..Pressed::default()
-            },
-            _ => Pressed::default(),
-        }
-    }
-
-    /// A press of the first button on the strip, on `hit`: a button, or
-    /// the card.
-    pub(super) fn strip_press(&mut self, hit: Option<StripHit>, md: &Playing) -> Pressed {
-        let send = |c: Command| Pressed {
-            send: Some(c),
-            ..Pressed::default()
-        };
-        match hit {
-            Some(StripHit::Open) => {
-                self.close_strip();
-                Pressed {
-                    open: true,
-                    ..Pressed::default()
-                }
-            }
-            Some(StripHit::Toggle) => send(Command::Toggle),
-            Some(StripHit::Previous) if md.can_prev => Pressed {
-                swap: Some(-1.),
-                ..send(Command::Previous)
-            },
-            Some(StripHit::Next) if md.can_next => Pressed {
-                swap: Some(1.),
-                ..send(Command::Next)
             },
             _ => Pressed::default(),
         }
@@ -308,10 +272,6 @@ impl MediaCtl {
         let v = self.volume(md)?;
         let to = ((v + if up { STEP } else { -STEP }) / STEP).round() * STEP;
         self.level_until = Some((now + LEVEL_FOR, on_pill));
-        // A turn on the pill isn't the pointer resting there.
-        if on_pill {
-            self.dwell = None;
-        }
         self.redraw = true;
         self.set_volume(to, now)
     }
@@ -357,15 +317,14 @@ impl MediaCtl {
         Command::Volume(f64::from(v))
     }
 
-    /// Time going by: a volume that waited its turn is sent, the strip
-    /// grows or folds, what was set gives way to the player's own once it
-    /// agrees or a moment passes. Returns what to send, and whether
-    /// anything shown changed.
+    /// Time going by: a volume that waited its turn is sent, and what
+    /// was set gives way to the player's own once it agrees or a moment
+    /// passes. Returns what to send, and whether anything shown changed.
     pub(super) fn tick(&mut self, md: Option<&Playing>, now: Instant) -> (Option<Command>, bool) {
         let mut changed = false;
         let Some(md) = md else {
             // Nothing playing: nothing of this shows.
-            changed = self.grab.is_some() || self.strip || self.level_until.is_some();
+            changed = self.grab.is_some() || self.level_until.is_some();
             *self = Self::default();
             return (None, changed);
         };
@@ -409,23 +368,6 @@ impl MediaCtl {
             self.level_until = None;
             changed = true;
         }
-        if self
-            .dwell
-            .is_some_and(|at| now.saturating_duration_since(at) >= DWELL)
-        {
-            self.dwell = None;
-            self.strip = true;
-            self.off_since = None;
-            changed = true;
-        }
-        if self.strip
-            && self
-                .off_since
-                .is_some_and(|at| now.saturating_duration_since(at) >= LEAVE)
-        {
-            self.close_strip();
-            changed = true;
-        }
         (send, changed)
     }
 
@@ -462,8 +404,6 @@ impl MediaCtl {
                 .filter(|_| self.grab.is_none())
                 .map(|(_, at)| at + SEEK_HOLD),
             self.level_until.map(|(until, _)| until),
-            self.dwell.map(|at| at + DWELL),
-            self.off_since.filter(|_| self.strip).map(|at| at + LEAVE),
             self.drawn_at.filter(|_| self.redraw).map(|at| at + FRAME),
         ]
         .into_iter()
@@ -499,7 +439,7 @@ impl MediaCtl {
         (on_pill && now < until).then(|| (v * 100.).round() as u8)
     }
 
-    /// What the card and the strip show of all this.
+    /// What the card shows of all this.
     pub(super) fn ui(&self, md: Option<&Playing>, now: Instant) -> MediaUi {
         let Some(md) = md else {
             return MediaUi::default();
@@ -511,40 +451,7 @@ impl MediaCtl {
             level: self
                 .level_until
                 .is_some_and(|(until, on_pill)| !on_pill && now < until),
-            strip_hover: None,
         }
-    }
-
-    /// The pointer on the pill's Now zone while it shows the music, or not:
-    /// resting there a moment brings the strip out.
-    pub(super) fn on_now(&mut self, on: bool, now: Instant) {
-        if !on {
-            self.dwell = None;
-        } else if !self.strip && self.dwell.is_none() {
-            self.dwell = Some(now);
-        }
-    }
-
-    /// Whether the strip is out.
-    pub(super) fn strip(&self) -> bool {
-        self.strip
-    }
-
-    /// The pointer over the strip (or the pill under it), or off it: off a
-    /// moment, it folds back.
-    pub(super) fn over_strip(&mut self, over: bool, now: Instant) {
-        if over {
-            self.off_since = None;
-        } else if self.strip {
-            self.off_since.get_or_insert(now);
-        }
-    }
-
-    /// The strip folds back (the card opened, something else came).
-    pub(super) fn close_strip(&mut self) {
-        self.strip = false;
-        self.dwell = None;
-        self.off_since = None;
     }
 }
 
@@ -587,17 +494,61 @@ mod tests {
         assert_eq!(pill_card(Some(Zone::Now), false, true), Mode::Media);
         assert_eq!(pill_card(Some(Zone::Now), true, true), Mode::Focus);
         assert_eq!(pill_card(Some(Zone::Now), false, false), Mode::Card);
+        // An arrow that wouldn't take the click is the music's.
+        for arrow in [Zone::Back, Zone::Next] {
+            assert_eq!(pill_card(Some(arrow), false, true), Mode::Media);
+        }
     }
 
     #[test]
-    fn a_click_while_the_strip_folds_goes_where_it_lands() {
-        // On the pill's clock while the strip folds: the Today card, as
-        // without the strip; on its bars, the player.
-        assert_eq!(folding_click(Some(Zone::Day), false, true), Mode::Card);
-        assert_eq!(folding_click(Some(Zone::Status), false, true), Mode::Card);
-        assert_eq!(folding_click(Some(Zone::Now), false, true), Mode::Media);
-        // Off the pill, on what's left of the strip: the music.
-        assert_eq!(folding_click(None, false, true), Mode::Media);
+    fn folded_in_the_arrows_places_are_the_music_s() {
+        let out = Zones {
+            day: (0, 100),
+            back: Some((100, 130)),
+            now: Some((130, 170)),
+            next: Some((170, 200)),
+            status: Some((200, 230)),
+        };
+        assert_eq!(out.at(129), Some(Zone::Back));
+        assert_eq!(out.at(130), Some(Zone::Now));
+        assert_eq!(out.at(170), Some(Zone::Next));
+        assert_eq!(out.at(200), Some(Zone::Status));
+        let folded = out.folded();
+        assert_eq!(folded.now, Some((100, 200)));
+        assert_eq!((folded.back, folded.next), (None, None));
+        assert_eq!((folded.day, folded.status), (out.day, out.status));
+        assert_eq!(folded.folded(), folded);
+    }
+
+    #[test]
+    fn while_a_card_folds_the_pill_takes_the_pointer() {
+        let zones = Zones {
+            day: (100, 200),
+            now: Some((200, 280)),
+            status: Some((280, 320)),
+            ..Zones::default()
+        };
+        let at = |x, y| folding_zone(Some(zones), (0, 32), (x, y));
+        assert_eq!(at(240, 14), Some(Zone::Now), "the music's button");
+        assert_eq!(at(150, 0), Some(Zone::Day));
+        assert_eq!(at(300, 31), Some(Zone::Status), "the bar's last row");
+        // What's left of the card beside it, or below.
+        assert_eq!(at(400, 14), None);
+        assert_eq!(at(240, 32), None);
+        assert_eq!(at(240, -1), None);
+        assert_eq!(folding_zone(None, (0, 32), (240, 14)), None, "never drawn");
+    }
+
+    #[test]
+    fn zones_move_from_one_window_to_the_other() {
+        let zones = Zones {
+            day: (100, 200),
+            now: Some((200, 280)),
+            ..Zones::default()
+        };
+        let moved = zones.moved(-110);
+        assert_eq!((moved.day, moved.now), ((-10, 90), Some((90, 170))));
+        assert_eq!(moved.status, None);
     }
 
     #[test]
@@ -818,49 +769,7 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_grows_after_a_rest_and_folds_after_leaving() {
-        let t0 = Instant::now();
-        let md = Playing::example(t0);
-        let mut c = MediaCtl::default();
-        c.on_now(true, t0);
-        c.tick(Some(&md), ms(t0, 100));
-        assert!(!c.strip(), "passing over isn't resting");
-        c.on_now(true, ms(t0, 150));
-        assert_eq!(c.next(), Some(ms(t0, 220)), "the loop wakes for it");
-        c.on_now(false, ms(t0, 200));
-        c.tick(Some(&md), ms(t0, 300));
-        assert!(!c.strip(), "left before the moment");
-        c.on_now(true, ms(t0, 400));
-        assert!(c.tick(Some(&md), ms(t0, 620)).1);
-        assert!(c.strip());
-        // Off it a little, then back: it stays.
-        c.over_strip(false, ms(t0, 700));
-        c.tick(Some(&md), ms(t0, 900));
-        c.over_strip(true, ms(t0, 950));
-        c.tick(Some(&md), ms(t0, 1200));
-        assert!(c.strip());
-        // Off for good: it folds back.
-        c.over_strip(false, ms(t0, 1300));
-        c.tick(Some(&md), ms(t0, 1600));
-        assert!(c.strip());
-        assert_eq!(c.next(), Some(ms(t0, 1650)));
-        assert!(c.tick(Some(&md), ms(t0, 1650)).1);
-        assert!(!c.strip());
-        // A turn of the wheel on the pill opens nothing.
-        c.on_now(true, ms(t0, 2000));
-        c.wheel(true, &md, true, ms(t0, 2100));
-        c.tick(Some(&md), ms(t0, 2400));
-        assert!(!c.strip());
-        // With nothing playing, nothing of it.
-        c.on_now(true, ms(t0, 3000));
-        c.tick(Some(&md), ms(t0, 3300));
-        assert!(c.strip());
-        c.tick(None, ms(t0, 3400));
-        assert!(!c.strip());
-    }
-
-    #[test]
-    fn clicks_on_the_card_and_the_strip() {
+    fn clicks_on_the_card() {
         let t0 = Instant::now();
         let mut md = Playing::example(t0);
         let players = [Player {
@@ -871,7 +780,7 @@ mod tests {
         }];
         let mut c = MediaCtl::default();
         let p = c.card_press(Some(MediaHit::Next), &md, &players, t0);
-        assert_eq!((p.send, p.swap), (Some(Command::Next), Some(1.)));
+        assert_eq!((p.send, p.song), (Some(Command::Next), Some(Side::Next)));
         let p = c.card_press(Some(MediaHit::Player(0)), &md, &players, t0);
         assert_eq!(p.send, Some(Command::Pick(players[0].name.clone())));
         assert!(!p.app, "another player's chip only shows it");
@@ -894,15 +803,6 @@ mod tests {
         md.can_prev = false;
         let p = c.card_press(Some(MediaHit::Previous), &md, &players, t0);
         assert_eq!(p, Pressed::default(), "greyed: nothing");
-        // The strip: its buttons, or the card.
-        let p = c.strip_press(Some(StripHit::Toggle), &md);
-        assert_eq!(p.send, Some(Command::Toggle));
-        c.on_now(true, t0);
-        c.tick(Some(&md), ms(t0, 300));
-        assert!(c.strip());
-        let p = c.strip_press(Some(StripHit::Open), &md);
-        assert!(p.open && p.send.is_none());
-        assert!(!c.strip(), "the card takes its place");
         // Music on the Now zone only when nothing timed is there.
         let mut frame = Frame::default();
         assert!(now_is_music(&frame, true) && !now_is_music(&frame, false));

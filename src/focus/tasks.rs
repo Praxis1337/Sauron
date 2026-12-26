@@ -1,5 +1,7 @@
 //! The task list: `Tasks.md` read into tasks, lists and its archive, and
 //! written back the same way.
+use std::collections::HashMap;
+
 /// Where a task is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
@@ -37,12 +39,49 @@ pub struct Task {
     pub spent: u64,
     /// Smaller steps, in order: text and done.
     pub steps: Vec<(String, bool)>,
+    /// Lines under it that Sauron doesn't use, as written: they stay with it,
+    /// each under the step it was (how many steps are above it).
+    pub extra: Vec<(usize, String)>,
 }
 
 impl Task {
     /// The first step not done yet.
     pub fn next_step(&self) -> Option<usize> {
         self.steps.iter().position(|(_, d)| !d)
+    }
+
+    /// Changes its steps. What's written under a step follows it; under one
+    /// that's gone, it goes to the step above.
+    pub fn set_steps(&mut self, steps: Vec<(String, bool)>) {
+        let old = std::mem::replace(&mut self.steps, steps);
+        if self.extra.is_empty() {
+            return;
+        }
+        let mut taken = vec![false; self.steps.len()];
+        let mut now: Vec<Option<usize>> = vec![None; old.len()];
+        let same = |i: usize, at: usize| old[i].0 == self.steps[at].0;
+        // Where it was, else wherever its words are, else (typed over) the
+        // same place.
+        for pass in 0..3 {
+            for i in 0..old.len() {
+                if now[i].is_some() {
+                    continue;
+                }
+                now[i] = match pass {
+                    0 => (i < taken.len() && same(i, i)).then_some(i),
+                    1 => (0..taken.len()).find(|&at| !taken[at] && same(i, at)),
+                    _ => (old.len() == taken.len() && !taken[i]).then_some(i),
+                };
+                if let Some(at) = now[i] {
+                    taken[at] = true;
+                }
+            }
+        }
+        for (under, _) in &mut self.extra {
+            let above = now[..(*under).min(old.len())].iter().rev();
+            *under = above.flatten().next().map_or(0, |at| at + 1);
+        }
+        self.extra.sort_by_key(|(under, _)| *under);
     }
 }
 
@@ -91,6 +130,77 @@ pub fn list_name(tag: &str) -> String {
     }
 }
 
+/// What's in `Tasks.md` that Sauron doesn't use (notes, headings of your own,
+/// other tools' lines), so saving writes it back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnText {
+    /// Above `# Tasks` (a note's properties, say).
+    pub before: Vec<String>,
+    /// Between `# Tasks` and the first section or task.
+    pub intro: Vec<String>,
+    /// Among the tasks.
+    pub lines: Vec<OwnLine>,
+}
+
+impl OwnText {
+    /// Call before the task `id` leaves its place among `tasks`: what's under
+    /// it stays there, under the task above. Moved within its section, it
+    /// keeps the text right under it, but never a heading: that's for the
+    /// tasks that follow.
+    pub fn leave(&mut self, tasks: &[Task], id: u64, same_section: bool) {
+        let Some(at) = tasks.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let above = tasks[..at].iter().rev();
+        let above = above
+            .into_iter()
+            .find(|t| t.section == tasks[at].section)
+            .map(|t| t.id);
+        let (mut left, mut kept) = (Vec::new(), Vec::new());
+        for line in self.lines.drain(..) {
+            // "## Homework", not "#homework".
+            let hashes = line.text.trim_start().trim_start_matches('#');
+            let heading = hashes.len() < line.text.trim_start().len() && hashes.starts_with(' ');
+            if line.after != Some(id) || (same_section && left.is_empty() && !heading) {
+                kept.push(line);
+                continue;
+            }
+            // With the blank line above it.
+            if left.is_empty() && same_section {
+                if let Some(gap) =
+                    kept.pop_if(|l: &mut OwnLine| l.after == Some(id) && l.text.is_empty())
+                {
+                    left.push(gap);
+                }
+            }
+            left.push(line);
+        }
+        // After what's under that task already.
+        kept.extend(left.into_iter().map(|line| OwnLine {
+            after: above,
+            ..line
+        }));
+        self.lines = kept;
+    }
+
+    /// The tasks got other ids: `new` gives them.
+    pub fn renumber(&mut self, new: impl Fn(u64) -> u64) {
+        for line in &mut self.lines {
+            line.after = line.after.map(&new);
+        }
+    }
+}
+
+/// A line (or a whole block) Sauron doesn't use, and where it goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnLine {
+    pub section: Section,
+    /// The task above it, in the same section. None: on top.
+    pub after: Option<u64>,
+    /// Empty for a blank line.
+    pub text: String,
+}
+
 /// Everything kept in `Tasks.md`: active tasks, empty custom lists (saved in
 /// an HTML comment so Obsidian hides it while syncing across posts), and
 /// archived lines under `## Archive` (preserved verbatim).
@@ -101,6 +211,8 @@ pub struct TasksDoc {
     pub lists: Vec<String>,
     /// Raw lines under `## Archive` so clearing Done never loses history.
     pub archive: Vec<String>,
+    /// Everything else in the file.
+    pub own: OwnText,
 }
 
 /// "47m", "1h 05m".
@@ -163,6 +275,21 @@ fn split_markers(rest: &str) -> (&str, &str, &str) {
     )
 }
 
+/// Whether `word` is part of a time ("5m"), and not something else written
+/// after it.
+fn is_time(word: &str) -> bool {
+    let number = word.strip_suffix(['h', 'm', 's']);
+    number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// How far a line is indented: a tab counts as four spaces.
+fn indent_of(line: &str) -> usize {
+    line.chars()
+        .take_while(|c| c.is_whitespace())
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum()
+}
+
 /// Whether `word` would read back as a list: a `#tag` behind any number of
 /// `\` escapes.
 fn tag_like(word: &str) -> bool {
@@ -189,31 +316,182 @@ fn unescape_tag(word: &str) -> Option<&str> {
     word.strip_prefix('\\').filter(|w| tag_like(w))
 }
 
+/// The text of a `- [ ]` line, and whether it's ticked.
+fn checkbox(line: &str) -> Option<(&str, bool)> {
+    if let Some(rest) = line.strip_prefix("- [ ] ") {
+        return Some((rest, false));
+    }
+    let rest = line
+        .strip_prefix("- [x] ")
+        .or_else(|| line.strip_prefix("- [X] "))?;
+    Some((rest, true))
+}
+
+/// A heading Sauron knows: a section, or its archive.
+enum Heading {
+    Section(Section),
+    Archive,
+}
+
+fn known_heading(name: &str) -> Option<Heading> {
+    Some(match name.trim().to_lowercase().as_str() {
+        "now" | "in progress" => Heading::Section(Section::Now),
+        "done" => Heading::Section(Section::Done),
+        "next" | "to do" | "todo" => Heading::Section(Section::Next),
+        "archive" => Heading::Archive,
+        _ => return None,
+    })
+}
+
+/// How many lines the block starting `lines` takes: a code block, a comment
+/// over several lines, or a note's properties at the `top` of the file. What
+/// looks like a task in one isn't a task. None when nothing starts here, or
+/// it doesn't end before the next section: its lines are read as any other
+/// then, so a block left open never hides the tasks further down.
+fn block_len(lines: &[&str], top: bool) -> Option<usize> {
+    let first = lines[0].trim();
+    let ends = |end: &dyn Fn(&str) -> bool| {
+        let section = |l: &str| l.strip_prefix("## ").and_then(known_heading).is_some();
+        let mut inside = lines[1..].iter().take_while(|l| !section(l));
+        Some(inside.position(|l| end(l.trim()))? + 2)
+    };
+    if top && lines[0].trim_end() == "---" {
+        return ends(&|l| l == "---");
+    }
+    if first.starts_with("<!--") && !first.contains("-->") {
+        return ends(&|l| l.contains("-->"));
+    }
+    let mark = first.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let fence = first.chars().take_while(|c| *c == mark).count();
+    if fence < 3 || (mark == '`' && first[fence..].contains('`')) {
+        return None;
+    }
+    ends(&|l| l.len() >= fence && l.chars().all(|c| c == mark))
+}
+
+/// Reads the lines Sauron doesn't use into their place.
+#[derive(Default)]
+struct OwnReader {
+    /// `# Tasks` was read.
+    title: bool,
+    /// The first section or task was.
+    started: bool,
+    /// A blank line came just before this one.
+    blank: bool,
+    /// The line above is an own one: what's indented under it is too.
+    under_own: bool,
+    /// How far the last task's own line is indented, while it's the last.
+    extra_indent: Option<usize>,
+}
+
+impl OwnReader {
+    fn keep(&mut self, doc: &mut TasksDoc, section: Section, text: &str) {
+        let after = doc.tasks.iter().rev().find(|t| t.section == section);
+        let after = after.map(|t| t.id);
+        let gap = std::mem::take(&mut self.blank).then_some("");
+        for text in gap.into_iter().chain([text]) {
+            let text = text.to_string();
+            if self.started {
+                doc.own.lines.push(OwnLine {
+                    section,
+                    after,
+                    text,
+                });
+            } else if self.title {
+                doc.own.intro.push(text);
+            } else {
+                doc.own.before.push(text);
+            }
+        }
+        self.under_own = true;
+    }
+
+    /// A task, title or section line comes next: the blank line between it
+    /// and the own text above is kept.
+    fn close(&mut self, doc: &mut TasksDoc, section: Section) {
+        if self.blank && self.under_own {
+            self.blank = false;
+            self.keep(doc, section, "");
+        }
+        self.blank = false;
+        self.under_own = false;
+        self.extra_indent = None;
+    }
+}
+
 /// Reads `Tasks.md`, including any saved empty lists comment and `## Archive`
-/// lines. Lines it doesn't understand outside `## Archive` are skipped.
+/// lines. What it doesn't understand goes in `own`, or in its task's `extra`.
 pub fn parse_tasks_doc(text: &str) -> TasksDoc {
+    // Some editors start a file with this mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut doc = TasksDoc::default();
+    let mut own = OwnReader::default();
     let mut section = Section::Next;
     let mut in_archive = false;
-    for raw in text.lines() {
+    // A heading of the person's own groups the tasks under it, in To Do.
+    let mut own_heading = false;
+    // The task above can still take indented lines.
+    let mut open_task = false;
+    let lines: Vec<&str> = text.lines().collect();
+    let mut next = 0;
+    while let Some(&raw) = lines.get(next) {
+        let at = next;
+        next += 1;
         let indented = raw.starts_with('\t') || raw.starts_with("  ");
         let line = raw.trim();
-        if let Some(h) = line.strip_prefix("## ") {
-            let name = h.trim().to_lowercase();
-            if name == "archive" {
-                in_archive = true;
+        let heading = line.strip_prefix("## ").filter(|_| !indented);
+        if in_archive && heading.is_none() {
+            next = at + block_len(&lines[at..], false).unwrap_or(1);
+            doc.archive
+                .extend(lines[at..next].iter().map(|raw| raw.to_string()));
+            continue;
+        }
+        if line.is_empty() {
+            own.blank = true;
+            continue;
+        }
+        if let Some(len) = block_len(&lines[at..], at == 0) {
+            next = at + len;
+            let block = lines[at..next].join("\n");
+            if indented && open_task && !own.under_own {
+                let task = doc.tasks.last_mut().expect("an open task");
+                if std::mem::take(&mut own.blank) {
+                    task.extra.push((task.steps.len(), String::new()));
+                }
+                task.extra.push((task.steps.len(), block));
+                own.extra_indent = None;
             } else {
-                in_archive = false;
-                section = match name.as_str() {
-                    "now" | "in progress" => Section::Now,
-                    "done" => Section::Done,
-                    _ => Section::Next,
-                };
+                open_task = false;
+                own.keep(&mut doc, section, &block);
             }
             continue;
         }
-        if in_archive {
-            doc.archive.push(raw.to_string());
+        if !own.title && !own.started && line.eq_ignore_ascii_case("# tasks") {
+            own.close(&mut doc, section);
+            own.title = true;
+            continue;
+        }
+        if let Some(h) = heading {
+            let known = known_heading(h);
+            let to_do = matches!(known, Some(Heading::Section(Section::Next)));
+            in_archive = matches!(known, Some(Heading::Archive));
+            open_task = false;
+            // An own heading; or back to To Do after one, which ends its group.
+            if known.is_none() || (to_do && own_heading) {
+                own.started = true;
+                own.blank = true;
+                own_heading = true;
+                section = Section::Next;
+                own.keep(&mut doc, section, raw);
+                continue;
+            }
+            own.blank = false;
+            own.under_own = false;
+            own.extra_indent = None;
+            own.started = true;
+            if let Some(Heading::Section(known)) = known {
+                section = known;
+            }
             continue;
         }
         // Empty custom lists live in an HTML comment (`<!-- lists: a, b -->`),
@@ -238,45 +516,69 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
             }
         }
         if indented {
-            if let Some(desc_line) = line.strip_prefix("> ").or_else(|| line.strip_prefix('>')) {
-                if let Some(t) = doc.tasks.last_mut() {
-                    if !t.description.is_empty() {
-                        t.description.push('\n');
-                    }
-                    t.description.push_str(desc_line);
-                }
+            if own.under_own || !open_task {
+                own.keep(&mut doc, section, raw);
                 continue;
             }
+            let task = doc.tasks.last_mut().expect("an open task");
+            let indent = indent_of(raw);
+            let nested = own.extra_indent.is_some_and(|over| indent > over);
+            // One tab is how Sauron writes a step: never under a note.
+            let one_tab = raw.starts_with('\t') && !raw[1..].starts_with(char::is_whitespace);
+            let step =
+                checkbox(line).filter(|(rest, _)| (one_tab || !nested) && !rest.trim().is_empty());
+            if let (Some(said), false) = (line.strip_prefix('>'), nested) {
+                if !task.description.is_empty() {
+                    task.description.push('\n');
+                }
+                task.description
+                    .push_str(said.strip_prefix(' ').unwrap_or(said));
+                own.extra_indent = None;
+            } else if let Some((rest, done)) = step {
+                task.steps.push((rest.trim().to_string(), done));
+                own.extra_indent = None;
+            } else {
+                if own.blank {
+                    task.extra.push((task.steps.len(), String::new()));
+                }
+                task.extra.push((task.steps.len(), raw.to_string()));
+                if !nested {
+                    own.extra_indent = Some(indent);
+                }
+            }
+            own.blank = false;
+            continue;
         }
-        let (done, rest) = if let Some(r) = line.strip_prefix("- [ ] ") {
-            (false, r)
-        } else if let Some(r) = line
-            .strip_prefix("- [x] ")
-            .or_else(|| line.strip_prefix("- [X] "))
-        {
-            (true, r)
-        } else {
+        let Some((rest, done)) = checkbox(line) else {
+            open_task = false;
+            own.keep(&mut doc, section, raw);
             continue;
         };
-        if indented {
-            if let Some(t) = doc.tasks.last_mut() {
-                t.steps.push((rest.trim().to_string(), done));
-            }
-            continue;
-        }
         // "title #tag 📅 date ⏱ 47m", the two markers in either order.
         let (rest, date, time) = split_markers(rest);
-        let spent = parse_time(time).unwrap_or(0);
+        // An emoji mark can have a sign after it that shows nothing.
+        let time = time.trim_start_matches('\u{fe0f}').split_whitespace();
+        let (time, more): (Vec<_>, Vec<_>) = time.partition(|word| is_time(word));
+        let spent = parse_time(&time.join(" ")).unwrap_or(0);
         let date = date.trim().to_string();
         // The list is the trailing `#tag` Sauron writes after the title. Tags
         // anywhere else are part of the title, and a lone hashtag is a title.
         let mut words: Vec<_> = rest.split_whitespace().collect();
-        let list = match words.as_slice() {
+        let tag = |words: &[&str]| match words {
             [_, .., last] => last.strip_prefix('#').and_then(normalize_tag),
             _ => None,
         };
+        let mut list = tag(&words);
         if list.is_some() {
             words.pop();
+        }
+        // Anything else written after the time goes with the title.
+        words.extend(more);
+        if list.is_none() {
+            list = tag(&words);
+            if list.is_some() {
+                words.pop();
+            }
         }
         let title = match words.as_slice() {
             [_, .., last] if list.is_none() => {
@@ -287,8 +589,13 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
             _ => words.join(" "),
         };
         if title.is_empty() {
+            open_task = false;
+            own.keep(&mut doc, section, raw);
             continue;
         }
+        own.close(&mut doc, section);
+        own.started = true;
+        open_task = true;
         doc.tasks.push(Task {
             id: doc.tasks.len() as u64,
             title,
@@ -299,6 +606,7 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
             date,
             spent,
             steps: Vec::new(),
+            extra: Vec::new(),
         });
     }
     // Trim blank lines at the edges of ## Archive so round-tripping stays tidy.
@@ -311,12 +619,12 @@ pub fn parse_tasks_doc(text: &str) -> TasksDoc {
     doc
 }
 
-/// Reads `Tasks.md`. Lines it doesn't understand are skipped.
+/// Only the tasks in `Tasks.md`.
 pub fn parse_tasks(text: &str) -> Vec<Task> {
     parse_tasks_doc(text).tasks
 }
 
-/// Formats one task (and its indented steps) as Markdown lines.
+/// Formats one task (and what's indented under it) as Markdown lines.
 pub fn format_task_lines(t: &Task, done: bool) -> Vec<String> {
     let mut lines = Vec::with_capacity(1 + t.steps.len());
     // The markers would split the title on the next read.
@@ -350,7 +658,14 @@ pub fn format_task_lines(t: &Task, done: bool) -> Vec<String> {
             lines.push(format!("\t> {}", dline.trim_end()));
         }
     }
-    for (step, step_done) in &t.steps {
+    let under = |steps: usize| {
+        let last = steps == t.steps.len();
+        let here = move |at: usize| at == steps || (last && at > steps);
+        let lines = t.extra.iter().filter(move |(at, _)| here(*at));
+        lines.map(|(_, text)| text.clone())
+    };
+    lines.extend(under(0));
+    for (i, (step, step_done)) in t.steps.iter().enumerate() {
         let step = step.replace(['\r', '\n'], " ");
         let step = step.trim();
         if !step.is_empty() {
@@ -359,13 +674,23 @@ pub fn format_task_lines(t: &Task, done: bool) -> Vec<String> {
                 if *step_done { "x" } else { " " }
             ));
         }
+        lines.extend(under(i + 1));
     }
     lines
 }
 
-/// Writes `Tasks.md` including any saved custom lists comment and `## Archive`.
+/// Writes `Tasks.md`, with any saved custom lists comment, `## Archive` and
+/// the person's own text.
 pub fn format_tasks_doc(doc: &TasksDoc) -> String {
-    let mut out = String::from("# Tasks\n");
+    fn push(out: &mut String, line: &str) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    let mut out = String::new();
+    for line in &doc.own.before {
+        push(&mut out, line);
+    }
+    out.push_str("# Tasks\n");
     let mut custom_lists: Vec<String> = doc
         .lists
         .iter()
@@ -377,12 +702,37 @@ pub fn format_tasks_doc(doc: &TasksDoc) -> String {
     if !custom_lists.is_empty() {
         out.push_str(&format!("<!-- lists: {} -->\n", custom_lists.join(", ")));
     }
+    for line in &doc.own.intro {
+        push(&mut out, line);
+    }
     for s in Section::ALL {
         out.push_str(&format!("\n## {}\n", s.name()));
-        for t in doc.tasks.iter().filter(|t| t.section == s) {
-            for line in format_task_lines(t, s == Section::Done) {
-                out.push_str(&line);
-                out.push('\n');
+        let tasks: Vec<&Task> = doc.tasks.iter().filter(|t| t.section == s).collect();
+        // Each own line goes under its task, else on top.
+        let place: HashMap<u64, usize> = tasks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.id, i + 1))
+            .collect();
+        let mut own = vec![Vec::new(); tasks.len() + 1];
+        for line in doc.own.lines.iter().filter(|l| l.section == s) {
+            let under = line.after.and_then(|id| place.get(&id));
+            own[under.copied().unwrap_or(0)].push(&line.text);
+        }
+        // A blank line is only written before something, and once.
+        let mut gap = false;
+        for (i, under) in own.into_iter().enumerate() {
+            let task = i.checked_sub(1).map(|i| tasks[i]);
+            let task = task.map_or(Vec::new(), |t| format_task_lines(t, s == Section::Done));
+            for line in task.iter().chain(under) {
+                if line.is_empty() {
+                    gap = true;
+                    continue;
+                }
+                if std::mem::take(&mut gap) {
+                    out.push('\n');
+                }
+                push(&mut out, line);
             }
         }
     }
@@ -400,8 +750,7 @@ pub fn format_tasks_doc(doc: &TasksDoc) -> String {
 pub fn format_tasks(tasks: &[Task]) -> String {
     format_tasks_doc(&TasksDoc {
         tasks: tasks.to_vec(),
-        lists: Vec::new(),
-        archive: Vec::new(),
+        ..TasksDoc::default()
     })
 }
 

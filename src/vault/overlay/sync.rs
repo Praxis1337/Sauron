@@ -640,7 +640,7 @@ pub fn removal_paths(p: &AppPaths) -> Result<Vec<PathBuf>> {
     if !p.vault_dir.try_exists().map_err(err)? {
         return Ok(Vec::new());
     }
-    Ok(registered(p)?
+    Ok(folders(p)?
         .into_iter()
         .filter(|path| store(p, path).join("restore-record").is_file())
         .collect())
@@ -891,6 +891,14 @@ pub(in crate::vault) fn remove_encryption_locked_skipping(
         return Err(format!(
             "Close the programs using {} first before removing its encryption.",
             path.display()
+        )
+        .into());
+    }
+    if let Some(point) = super::mount::moved_to(p, &path)? {
+        return Err(format!(
+            "{} was moved while it was open: it's at {} now. Lock it first, then try again.",
+            path.display(),
+            point.display()
         )
         .into());
     }

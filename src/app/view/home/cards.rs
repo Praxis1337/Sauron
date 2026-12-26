@@ -403,7 +403,7 @@ impl App {
             .filter(|d| vault::managed(&self.p, d))
             .count();
         let managed = managed_count > 0;
-        let open = self.open_dirs.len();
+        let open = self.open_count();
         let (state, color) = if let Some(l) = self.vault_open_label() {
             (l, k.warning)
         } else if managed {
@@ -411,7 +411,7 @@ impl App {
         } else {
             ("Not set up".to_string(), k.tertiary)
         };
-        let sub = if let Some(first) = self.open_dirs.iter().next() {
+        let sub = if let Some(first) = self.open_dirs.iter().chain(&self.moved_open).next() {
             let p = short_home_path(&self.p.home_dir, first, 22);
             if open > 1 {
                 format!("{p} +{}", open - 1)
@@ -436,7 +436,7 @@ impl App {
                 .map(|(b, f, ..)| {
                     (
                         browser_title(b).to_string(),
-                        f.iter().any(|d| self.open_dirs.contains(d)),
+                        f.iter().any(|d| self.shows_open(d)),
                     )
                 })
                 .collect();
@@ -445,7 +445,7 @@ impl App {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| d.display().to_string());
-                (name, self.open_dirs.contains(d))
+                (name, self.shows_open(d))
             }));
             let any_open = items.iter().any(|(_, o)| *o);
             let room =

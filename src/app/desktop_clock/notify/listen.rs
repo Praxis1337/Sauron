@@ -366,7 +366,7 @@ impl Heed {
         }
         self.last = Some((print, now));
         // An app muted in GNOME's settings stays muted; one without banners
-        // there only goes on the list, and so does a low or critical one.
+        // there only goes on the list, and so does a critical one.
         let rules = self.apps.rules(n.entry.as_deref(), now);
         if !rules.enable {
             return None;
@@ -1313,7 +1313,7 @@ mod tests {
     }
 
     #[test]
-    fn low_and_critical_ones_get_no_banner_of_the_island_s() {
+    fn every_one_but_a_critical_one_gets_a_banner_of_the_island_s() {
         let (mut heed, mut now) = (heed(), Instant::now());
         let mut with = |urgency| {
             let mut n = Notice::example("Power", "Battery", "");
@@ -1322,7 +1322,7 @@ mod tests {
             new_one(heed.taken(Call::Notify(Box::new(n), 0), Some(1), now)).banner
         };
         assert!(with(Urgency::Normal));
-        assert!(!with(Urgency::Low), "GNOME only lists those");
+        assert!(with(Urgency::Low), "a task Claude finished");
         assert!(!with(Urgency::Critical), "GNOME shows those itself");
         // Read off the bus as GNOME reads it.
         let n = read(

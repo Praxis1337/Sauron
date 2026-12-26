@@ -213,11 +213,15 @@ impl App {
                 };
             }
             Msg::BrowserClosed(path) => {
+                self.browsers_to_lock.remove(&path);
                 if !self.open_dirs.contains(&path) {
                     return Task::none();
                 }
                 // Busy with something else: try again shortly, never drop it.
-                if self.busy {
+                // An update waits for it too: the new copy wouldn't know this
+                // browser was ever open.
+                if self.busy || self.update_door.taken() {
+                    self.browsers_to_lock.insert(path.clone());
                     return Task::perform(tokio::time::sleep(Duration::from_secs(2)), move |_| {
                         Msg::BrowserClosed(path.clone())
                     });

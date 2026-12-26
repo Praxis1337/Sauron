@@ -25,7 +25,7 @@ impl App {
                 self.notice = "Password session cleared.".into();
             }
             Msg::LockAll => {
-                if self.busy || self.update_busy {
+                if self.busy || self.update_blocks() {
                     return Task::none();
                 }
                 // Explicitly locking everything immediately ends the 3-minute
@@ -57,7 +57,7 @@ impl App {
                     self.tab = Tab::Vault;
                     return self.update(Msg::BrowserGuide(None));
                 }
-                if self.open_dirs.is_empty() {
+                if !self.something_open() {
                     self.notice = "All protected items are already locked.".into();
                     return Task::none();
                 }
@@ -106,7 +106,7 @@ impl App {
                 );
             }
             Msg::LockItem(name, folders) => {
-                if self.busy || self.update_busy || folders.is_empty() {
+                if self.busy || self.update_blocks() || folders.is_empty() {
                     return Task::none();
                 }
                 if self.share_transfer_uses(&folders) {
@@ -170,7 +170,7 @@ impl App {
             }
             Msg::DismissBanner => self.banner = None,
             Msg::UnlockItem(name, folders, how) => {
-                if self.busy || self.update_busy || folders.is_empty() {
+                if self.busy || self.update_blocks() || folders.is_empty() {
                     return Task::none();
                 }
                 let next = match how {
@@ -181,7 +181,7 @@ impl App {
                 return self.unlock_scoped(name, folders, next);
             }
             Msg::UnprotectItem(name, folders) => {
-                if self.busy || self.update_busy || folders.is_empty() {
+                if self.busy || self.update_blocks() || folders.is_empty() {
                     return Task::none();
                 }
                 let orphans = self.orphans(&folders);
@@ -216,7 +216,7 @@ impl App {
                 return self.refresh_browsers();
             }
             Msg::RemoveSelectPrompt => {
-                if !self.busy && !self.update_busy {
+                if !self.busy && !self.update_blocks() {
                     self.refresh_vault();
                     self.remove_picked.clear();
                     self.open(Modal::RemoveSelect);
@@ -233,7 +233,7 @@ impl App {
                 }
             }
             Msg::RemoveSelectConfirm => {
-                if self.busy || self.update_busy {
+                if self.busy || self.update_blocks() {
                     return Task::none();
                 }
                 let mut names = Vec::new();
@@ -488,7 +488,7 @@ impl App {
             }
             Msg::Open(m) => {
                 let grace_eligible = !self.busy
-                    && !self.update_busy
+                    && !self.update_blocks()
                     && (m.decrypting()
                         || (m == Mode::Encrypt
                             && self.has_encrypted_folders()
@@ -648,7 +648,7 @@ impl App {
                 return measure;
             }
             Msg::Confirm => {
-                if self.update_busy {
+                if self.update_blocks() {
                     return Task::none();
                 }
                 // "Close … and lock": the sheet keeps looking, and locks once
@@ -957,7 +957,7 @@ impl App {
                             self.set_in_use_error(&busy);
                             return Task::none();
                         }
-                    } else if mode == Mode::Encrypt && !self.open_dirs.is_empty() {
+                    } else if mode == Mode::Encrypt && self.something_open() {
                         let busy = vault::in_use(&self.p).unwrap_or_default();
                         if !busy.is_empty() {
                             self.set_in_use_error(&busy);

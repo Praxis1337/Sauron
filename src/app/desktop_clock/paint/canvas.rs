@@ -15,6 +15,9 @@ pub struct Fonts {
     cache: SwashCache,
     ui: &'static str,
     serif: &'static str,
+    /// The weight each of those two calls bold.
+    ui_bold: Weight,
+    serif_bold: Weight,
     /// Each notification's words in lines, by its key: its first lines,
     /// and all of them.
     pub(super) wraps: std::collections::HashMap<u64, (Vec<String>, Vec<String>)>,
@@ -36,10 +39,13 @@ impl Fonts {
             iced::font::Family::Name(name) => name,
             _ => "Liberation Serif",
         };
+        let ui = theme::choose_fonts();
         Self {
+            ui_bold: bold_of(&system, ui),
+            serif_bold: bold_of(&system, serif),
             system,
             cache: SwashCache::new(),
-            ui: theme::choose_fonts(),
+            ui,
             serif,
             wraps: std::collections::HashMap::new(),
             kept: Kept::default(),
@@ -47,6 +53,24 @@ impl Fonts {
         }
     }
 }
+/// The weight to ask `family` for bold with. Only a weight it has will do:
+/// for any other the words come out in another font, and SF Pro's bold
+/// says it's 600, not 700.
+fn bold_of(system: &FontSystem, family: &str) -> Weight {
+    let faces = system.db().faces().filter(|f| {
+        f.style == cosmic_text::Style::Normal && f.families.iter().any(|(name, _)| name == family)
+    });
+    nearest_bold(faces.map(|f| f.weight.0))
+}
+
+/// The weight nearest bold among those heavy enough to pass for it.
+fn nearest_bold(weights: impl Iterator<Item = u16>) -> Weight {
+    weights
+        .filter(|w| *w >= Weight::SEMIBOLD.0)
+        .min_by_key(|w| w.abs_diff(Weight::BOLD.0))
+        .map_or(Weight::BOLD, Weight)
+}
+
 /// A solid fill paint in `c`.
 pub(super) fn paint(c: Color) -> Paint<'static> {
     let mut p = Paint::default();
@@ -202,15 +226,15 @@ impl<'a> Canvas<'a> {
     }
     fn shape(&mut self, s: &str, px: u8) -> (Buffer, f32) {
         let size = px as f32;
-        let family = if s.starts_with(|ch: char| ('\u{e000}'..='\u{f8ff}').contains(&ch)) {
-            "tabler-icons"
+        let (family, bold) = if s.starts_with(|ch: char| ('\u{e000}'..='\u{f8ff}').contains(&ch)) {
+            ("tabler-icons", Weight::BOLD)
         } else if px >= 22 {
-            self.fonts.serif
+            (self.fonts.serif, self.fonts.serif_bold)
         } else {
-            self.fonts.ui
+            (self.fonts.ui, self.fonts.ui_bold)
         };
         let weight = if self.bold || matches!(px, 11 | 15 | 17) {
-            Weight::BOLD
+            bold
         } else {
             Weight::NORMAL
         };
@@ -374,4 +398,46 @@ pub(super) fn fit(g: &mut Canvas, s: &str, px: u8, most: f32) -> String {
     }
     let t: String = chars[..lo].iter().collect();
     format!("{}…", t.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bold_is_the_nearest_the_font_has() {
+        let of = |w: &[u16]| nearest_bold(w.iter().copied());
+        assert_eq!(of(&[400, 500, 600, 600]), Weight(600), "SF Pro");
+        assert_eq!(of(&[400, 600, 700, 900]), Weight(700));
+        assert_eq!(of(&[400, 800]), Weight(800));
+        assert_eq!(of(&[400, 500]), Weight::BOLD, "it has none");
+        assert_eq!(of(&[]), Weight::BOLD);
+    }
+
+    /// Bold words come out in the app's font, like the others.
+    #[test]
+    fn bold_words_keep_the_app_s_font() {
+        let mut fonts = Fonts::new();
+        let ui = fonts.ui;
+        let has_bold = fonts.system.db().faces().any(|f| {
+            f.weight.0 >= 600
+                && f.style == cosmic_text::Style::Normal
+                && f.families.iter().any(|(name, _)| name == ui)
+        });
+        if !has_bold {
+            return;
+        }
+        let mut c = Canvas::new(&mut fonts, 10, 10);
+        for (px, bold) in [(14, true), (15, false), (11, false)] {
+            c.bold = bold;
+            let key = c.shaped("Underdog", px);
+            let fonts = &*c.fonts;
+            for run in fonts.shaped[&key].0.layout_runs() {
+                for glyph in run.glyphs {
+                    let face = fonts.system.db().face(glyph.font_id).unwrap();
+                    assert!(face.families.iter().any(|(name, _)| name == ui), "{px}");
+                }
+            }
+        }
+    }
 }
