@@ -223,6 +223,7 @@ fn medium_fixes_occupied_grace_outgoing_share_send_change_busy_and_ui_labels() {
             is_text: false,
             file_count: 1,
             total_bytes: 2048,
+            left_out: Vec::new(),
             state: TransferState::Active {
                 done_bytes: 512,
                 bytes_per_sec: 1024,

@@ -8,7 +8,7 @@ mod tests;
 
 pub use mount::{
     clear_locked_folder, in_use, in_use_in, lock_folder, occupied_entries, occupied_path,
-    unlocked_dirs, OCCUPIED, STILL_OPEN,
+    open_elsewhere, surely_locked, unlocked_dirs, OCCUPIED, STILL_OPEN,
 };
 pub(super) use mount::{
     enroll_and_unlock, guard, is_mounted, lock, locked_count, reguard_locked,
@@ -170,28 +170,75 @@ fn identity(path: &Path) -> Result<String> {
     }
     Ok(format!("{}:{}", m.dev(), m.ino()))
 }
-pub(super) fn registered(p: &AppPaths) -> Result<Vec<PathBuf>> {
-    let mut out = Vec::new();
+/// An encrypted folder on record, and why it can't be used where it is now
+/// (it, or a folder it's in, became a link or a file), if it can't.
+pub(super) struct Recorded {
+    pub(super) path: PathBuf,
+    pub(super) problem: Option<String>,
+}
+/// Every encrypted folder on record, and what's wrong with the records that
+/// can't be read. One bad folder or record never hides the others: what's
+/// open must always be seen, and closed.
+pub(super) fn recorded(p: &AppPaths) -> Result<(Vec<Recorded>, Vec<String>)> {
+    let (mut folders, mut unreadable) = (Vec::new(), Vec::new());
     for entry in fs::read_dir(&p.vault_dir).map_err(err)? {
         let e = entry.map_err(err)?;
         if !e.file_name().to_string_lossy().starts_with("sg-") {
             continue;
         }
-        if !e.file_type().map_err(err)?.is_dir() {
-            return Err("Invalid vault registry".into());
+        let read = || -> Result<PathBuf> {
+            if !e.file_type().map_err(err)?.is_dir() {
+                return Err("Invalid vault registry".into());
+            }
+            let path = PathBuf::from(fs::read_to_string(e.path().join("path")).map_err(err)?);
+            // Its id is made from its path, so the record is this folder's.
+            if store(p, &path) != e.path() {
+                return Err("Vault path mismatch".into());
+            }
+            Ok(path)
+        };
+        match read() {
+            // The folder itself may have been deleted; its encrypted data is
+            // still here.
+            Ok(path) => folders.push(Recorded {
+                problem: validate(p, &path, false).err(),
+                path,
+            }),
+            Err(why) => unreadable.push(why),
         }
-        // The folder itself may have been deleted; its encrypted data is still here.
-        let path = validate(
-            p,
-            Path::new(&fs::read_to_string(e.path().join("path")).map_err(err)?),
-            false,
-        )?;
-        if store(p, &path) != e.path() {
-            return Err("Vault path mismatch".into());
-        }
-        out.push(path);
     }
-    Ok(out)
+    Ok((folders, unreadable))
+}
+/// Every encrypted folder, wherever something keeps it from being used. An
+/// error when a record can't be read: the list can't be trusted then.
+pub(super) fn folders(p: &AppPaths) -> Result<Vec<PathBuf>> {
+    let (folders, unreadable) = recorded(p)?;
+    match unreadable.into_iter().next() {
+        Some(why) => Err(why),
+        None => Ok(folders.into_iter().map(|f| f.path).collect()),
+    }
+}
+/// The encrypted folders nothing is wrong with.
+pub(super) fn usable(p: &AppPaths) -> Vec<PathBuf> {
+    recorded(p).map_or(Vec::new(), |(folders, _)| {
+        folders
+            .into_iter()
+            .filter(|f| f.problem.is_none())
+            .map(|f| f.path)
+            .collect()
+    })
+}
+/// Every encrypted folder, for changing the vault itself: an error when
+/// anything is wrong with any of them.
+pub(super) fn registered(p: &AppPaths) -> Result<Vec<PathBuf>> {
+    let (folders, unreadable) = recorded(p)?;
+    if let Some(why) = unreadable.into_iter().next() {
+        return Err(why);
+    }
+    folders
+        .into_iter()
+        .map(|f| f.problem.map_or(Ok(f.path), Err))
+        .collect()
 }
 /// Recreate an enrolled folder that was deleted, so its encrypted data can be
 /// opened or restored there again. The folder is only ever an empty mount
@@ -224,6 +271,39 @@ fn ensure_mount_point(p: &AppPaths, path: &Path) -> Result<()> {
     sync_dir(parent)
 }
 
+/// Close again (mode 000) every locked folder left open to programs: when
+/// the session ended without Sauron locking it (a power cut, a crash, a
+/// program still using it at logout), its empty mount point would take files
+/// unencrypted, and then couldn't be unlocked. One that has files already is
+/// left as it is, so they can still be reached.
+pub fn seal_left_open(p: &AppPaths) {
+    let left = |path: &PathBuf| {
+        let root = store(p, path);
+        fs::symlink_metadata(path).is_ok_and(|m| {
+            m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o777 != 0
+        }) && root.join(sync::IMPORTED).is_file()
+            && root.join("cipher/gocryptfs.conf").is_file()
+            && !root.join("restore-record").exists()
+            && matches!(mounted(path, &id(path)), Ok(false))
+            && fs::read_dir(path).is_ok_and(|mut d| d.next().is_none())
+    };
+    if !p.vault_dir.is_dir() {
+        return;
+    }
+    let open: Vec<PathBuf> = usable(p).into_iter().filter(left).collect();
+    if open.is_empty() {
+        return;
+    }
+    // One being unlocked right now is open too, on purpose: only when no
+    // vault operation runs, here or on another computer. Else next time.
+    let Some(_lock) = operation_lock_now(p) else {
+        return;
+    };
+    for path in open.iter().filter(|path| left(path)) {
+        let _ = guard(path, true);
+    }
+}
+
 /// Put back every enrolled folder that was deleted while locked, so its
 /// encrypted files keep a place to open. Returns the folders it recreated.
 pub fn heal_missing(p: &AppPaths) -> Result<Vec<PathBuf>> {
@@ -233,8 +313,10 @@ pub fn heal_missing(p: &AppPaths) -> Result<Vec<PathBuf>> {
     let gone = |path: &PathBuf| {
         matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
             && !store(p, path).join("restore-record").exists()
+            // Moved while open: it isn't missing.
+            && matches!(mount::moved_to(p, path), Ok(None))
     };
-    let missing: Vec<PathBuf> = registered(p)?.into_iter().filter(gone).collect();
+    let missing: Vec<PathBuf> = usable(p).into_iter().filter(gone).collect();
     if missing.is_empty() {
         return Ok(missing);
     }

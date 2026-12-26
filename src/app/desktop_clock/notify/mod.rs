@@ -104,8 +104,7 @@ pub struct Notice {
     /// Its app may show banners (GNOME's setting for it): else it only
     /// goes on the list.
     banner: bool,
-    /// How pressing it is: a low one only goes on the list, a critical one
-    /// GNOME shows itself.
+    /// How pressing it is: a critical one GNOME shows itself.
     urgency: Urgency,
     /// The app's desktop entry, when it names one ("org.gnome.Nautilus").
     pub entry: Option<String>,
@@ -122,7 +121,8 @@ pub struct Notice {
 /// How pressing a notification says it is, as GNOME reads it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Urgency {
-    /// GNOME only puts it on its list, never in a banner.
+    /// GNOME only puts it on its list; the island shows it as any other
+    /// (Claude says so when a task is done).
     Low,
     #[default]
     Normal,
@@ -131,12 +131,11 @@ pub enum Urgency {
     Critical,
 }
 
-/// Whether the island shows a banner for a notification: as GNOME would
-/// (never a low one, and only for an app GNOME lets show banners), and
-/// never a critical one, whose banner GNOME shows itself even while the
-/// island hides GNOME's: it would show twice.
+/// Whether the island shows a banner for a notification: for an app GNOME
+/// lets show banners, but never a critical one, whose banner GNOME shows
+/// itself even while the island hides GNOME's: it would show twice.
 fn island_banner(urgency: Urgency, app_banners: bool) -> bool {
-    urgency == Urgency::Normal && app_banners
+    urgency != Urgency::Critical && app_banners
 }
 
 /// What the listener heard: a notification, the one with this key taken

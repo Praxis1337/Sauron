@@ -226,11 +226,57 @@ fn focus_editor_archive_lists_attach_custom_lengths_and_read_checkboxes() {
     );
     app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
     let _ = app.focus_tick();
-    let md = std::fs::read_to_string(app.focus.dir.join("Tasks.md")).unwrap();
+    let file = app.focus.dir.join("Tasks.md");
+    let md = std::fs::read_to_string(&file).unwrap();
     assert!(
         md.contains(&format!("## Archive\n- [x] {proj_title} #project")),
         "{md}"
     );
+    // Text of the person's own in the file outlives what's done on the board.
+    std::fs::write(&file, md.replace("## Done\n", "## Done\nWell done!\n")).unwrap();
+    app.focus_load();
+    let _ = app.update(Msg::Flow(FocusMsg::NewTask("One more".into())));
+    let _ = app.update(Msg::Flow(FocusMsg::AddTask));
+    app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    let md = std::fs::read_to_string(&file).unwrap();
+    assert!(md.contains("## Done\nWell done!\n"), "{md}");
+    assert!(md.contains("- [ ] One more"), "{md}");
+    // So does its place, when the file is edited elsewhere meanwhile.
+    let grouped = "# Tasks\n\n## To Do\n- [ ] A\n- [ ] B\n\n## Homework\n- [ ] C\n\n\
+        ## In Progress\n\n## Done\n";
+    std::fs::write(&file, grouped).unwrap();
+    app.reload_tasks_preserving_selection();
+    let edited = grouped.replace("- [ ] A\n", "- [ ] New\n- [ ] A\n");
+    std::fs::write(&file, &edited).unwrap();
+    app.reload_tasks_preserving_selection();
+    app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+    // Ticking and deleting leave the heading over its own tasks.
+    let find = |app: &App, title: &str| {
+        app.focus
+            .tasks
+            .iter()
+            .find(|t| t.title == title)
+            .unwrap()
+            .id
+    };
+    let b = find(&app, "B");
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(b)));
+    let a = find(&app, "A");
+    let _ = app.update(Msg::Flow(FocusMsg::EditTask(a)));
+    let _ = app.update(Msg::Flow(FocusMsg::TaskDelete));
+    let _ = app.update(Msg::Flow(FocusMsg::TaskDelete));
+    app.focus.tasks_dirty = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.focus_tick();
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        after.contains("- [ ] New\n\n## Homework\n- [ ] C\n"),
+        "{after}"
+    );
+    std::fs::write(&file, md).unwrap();
+    app.reload_tasks_preserving_selection();
     // Reload preserves archive verbatim without bringing the archived task back into Done.
     app.focus_load();
     assert!(!app.focus.tasks.iter().any(|t| t.title == proj_title));

@@ -93,7 +93,7 @@ pub(super) fn focus_rows(
     let row = |i: usize| island.row(Mode::Focus, i, now, motion);
     put(out, g, (row(0), 0.), centre, mask, &mut |c| {
         let (tx, ty) = tabs_at(Mode::Focus);
-        draw_tabs(c, k, tabs, Mode::Focus, (ox + tx, oy + ty));
+        draw_tabs(c, k, tabs, Mode::Focus, (ox + tx, oy + ty), k.secondary);
     });
     put(out, g, (row(1), 0.), centre, mask, &mut |c| {
         let (rx, ry, r) = F_RING;

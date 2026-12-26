@@ -1,9 +1,10 @@
 //! The island grown into an alert, a banner or a card: one shape over
 //! frosted glass, its content laid in.
 use super::super::{
+    bloom::Shine,
     island::{
         Alert, Grow, Island, Mode, Shape, ALERT_H, FOCUS, GROWN_H, GROWN_W, MEDIA, NOTICE, PEEK_H,
-        PEEK_MOST, STRIP,
+        PEEK_MOST,
     },
     media::{Player, Playing},
     model::{Ask, Clock, Sample, Totals},
@@ -20,9 +21,8 @@ use super::{
     list::{Laid, List, LIST_SHIFT},
     list_draw::notice_rows,
     look::Look,
-    media_card::{media_rows, MediaHit, MediaUi},
-    media_strip::strip_content,
-    pill::{alert_content, compact_content, NowPlaying},
+    media_card::{media_light, media_rows, MediaHit, MediaUi},
+    pill::{alert_content, compact_content, NowPlaying, Zones},
     rgb,
     tabs::{page_shift, page_top, Tabs},
 };
@@ -41,10 +41,11 @@ pub struct Cards<'a> {
     /// What the pointer is over on the media page.
     pub media_hover: Option<MediaHit>,
     /// What the pointer has done to the music: a bar held, the volume
-    /// just set, the strip's button under it.
+    /// just set.
     pub media: MediaUi,
-    /// A new track coming in: how far (0 to 1), and from which side (±1).
-    pub swap: Option<(f32, f32)>,
+    /// How the music looks: on the card, and on the pill while that still
+    /// shows.
+    pub shine: &'a Shine,
     /// The Focus card's button under the pointer.
     pub focus_hover: Option<FocusHit>,
     /// What the island asks (or the last thing, while it folds away), and
@@ -78,7 +79,7 @@ pub fn grown(
     capsule: Shape,
     grow: Grow,
     now: Instant,
-) -> (Pixmap, GrownRect, (f32, f32, f32, f32)) {
+) -> (Pixmap, GrownRect, (f32, f32, f32, f32), Option<Zones>) {
     let (ew, eh) = (GROWN_W, GROWN_H);
     let docked = capsule.h < 38.;
     let k = island_palette(m, docked);
@@ -129,12 +130,6 @@ pub fn grown(
             w: NOTICE.0,
             h: NOTICE.1,
             r: 26.,
-        },
-        Mode::Strip => Shape {
-            x: capsule.x,
-            w: STRIP.0,
-            h: STRIP.1,
-            r: 16.,
         },
     };
     let target = target_of(island.mode);
@@ -258,9 +253,11 @@ pub fn grown(
     let beat = now
         .saturating_duration_since(island.content_at)
         .as_secs_f32();
+    let mut zones = None;
     if compact > 0. {
         let playing = media.map(|md| NowPlaying {
             md,
+            shine: cards.shine,
             out: 1.,
             t: beat,
             motion,
@@ -269,7 +266,8 @@ pub fn grown(
             &mut out,
             g.fonts,
             |c| {
-                compact_content(c, &k, l, x, sw, centre.1, None, playing, None);
+                let at = compact_content(c, &k, l, x, sw, centre.1, None, playing, None);
+                zones = Some(at);
             },
             |out, layer| lay_soft(out, layer, compact, centre, 0., true, mask.as_ref()),
         );
@@ -323,18 +321,25 @@ pub fn grown(
             |out, layer| lay_soft(out, layer, asking, centre, -10., false, mask.as_ref()),
         );
     }
-    // The strip the Now zone grew into: it comes in as a banner does,
-    // and fades as the card it opens grows out of it.
-    let strip = banner_layer(Mode::Strip);
-    if let Some(md) = media.filter(|_| strip > 0.) {
-        layered(
+    // The light on the player's card, under its page: it stays where it is
+    // while the tabs switch, and comes and goes with it.
+    let lit = island.row(Mode::Media, 0, now, motion) * island.slide(Mode::Media, now, motion).0;
+    if media.is_some() && lit > 0. {
+        let (x0, w, h) = place(target_of(Mode::Media));
+        let page_y = content_top(Mode::Media);
+        media_light(
             &mut out,
             g.fonts,
-            |c| {
-                let at = (card_left(capsule, STRIP.0), content_top(Mode::Strip));
-                strip_content(c, &k, md, &cards.media, at, beat, motion, now)
-            },
-            |out, layer| lay_soft(out, layer, strip, centre, 0., true, mask.as_ref()),
+            &k,
+            cards.shine,
+            (
+                card_left(capsule, MEDIA.0),
+                page_y + page_top(Mode::Media, playing, focusing),
+            ),
+            (x0, page_y, w, h),
+            (x, y, sw, sh, r),
+            lit.min(1.),
+            mask.as_ref(),
         );
     }
     // The cards, each a page. While the tabs switch, the old page slides
@@ -443,7 +448,7 @@ pub fn grown(
             g.fonts.kept.give_back(p, part);
         }
     }
-    (out, (x, y, sw, sh, r), settled)
+    (out, (x, y, sw, sh, r), settled, zones)
 }
 
 /// A card's height, `h` with its page moved up into the room tabs would

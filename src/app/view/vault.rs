@@ -161,7 +161,7 @@ impl App {
             Btn::Push,
             Some(Icon::Lock),
             "Lock all",
-            (!self.open_dirs.is_empty() && !self.busy).then_some(Msg::LockAll),
+            (self.something_open() && !self.busy).then_some(Msg::LockAll),
         );
         let mut header_actions = Row::new().spacing(8).align_y(Alignment::Center);
         if let Some(rem) = self.pass_grace_remaining() {
@@ -214,7 +214,7 @@ impl App {
                 let selected = active.as_ref() == Some(&VaultPick::Browser(browser.id));
                 let open = *protected
                     && !b_folders.is_empty()
-                    && b_folders.iter().all(|f| self.open_dirs.contains(f));
+                    && b_folders.iter().all(|f| self.shows_open(f));
                 let icon_box = self.browser_badge(k, browser, 40., 20., 12.);
 
                 let missing = !self.orphans(b_folders).is_empty();
@@ -276,7 +276,7 @@ impl App {
             for (_, dir) in &folders {
                 let selected = active.as_ref() == Some(&VaultPick::Folder(dir.clone()));
                 let is_managed = vault::managed(&self.p, dir);
-                let open = self.open_dirs.contains(dir);
+                let open = self.shows_open(dir);
                 let missing = is_managed && !open && !dir.exists();
                 let (badge_bg, badge_fg) = folder_palette(k);
                 let icon_box = container(
@@ -724,7 +724,7 @@ impl App {
                 };
                 let open = protected
                     && !b_folders.is_empty()
-                    && b_folders.iter().all(|f| self.open_dirs.contains(f));
+                    && b_folders.iter().all(|f| self.shows_open(f));
                 let header = row![
                     self.browser_badge(k, browser, 52., 26., 16.),
                     column![
@@ -848,7 +848,7 @@ impl App {
                     .find(|(_, p)| p == &dir)
                     .map(|(i, _)| *i);
                 let is_managed = vault::managed(&self.p, &dir);
-                let open = self.open_dirs.contains(&dir);
+                let open = self.shows_open(&dir);
                 let missing = is_managed && !open && !dir.exists();
                 let (badge_bg, badge_fg) = folder_palette(k);
                 let title_str = dir.file_name().map_or_else(
@@ -956,7 +956,10 @@ impl App {
                         ),
                         secondary_pair(
                             "Show in Files",
-                            Some(Msg::OpenFolder(dir.clone())),
+                            // Not at its path when it was moved while open.
+                            self.open_dirs
+                                .contains(&dir)
+                                .then(|| Msg::OpenFolder(dir.clone())),
                             "Unprotect…",
                             (!self.busy)
                                 .then(|| Msg::UnprotectItem(title_str.clone(), vec![dir])),

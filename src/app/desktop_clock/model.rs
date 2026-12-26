@@ -314,7 +314,8 @@ pub enum FocusCmd {
 
 /// Something the island asks, with its buttons (the main one first): the
 /// note before an eye break, a Monitor alert, a Share offer, Attendo's
-/// sign-in, no room to save the hours. It stays until it's answered.
+/// sign-in, no room to save the hours. It stays until it's answered, or
+/// its countdown ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
     /// Which one; a new one comes in afresh.
@@ -325,8 +326,8 @@ pub struct Ask {
     pub buttons: Vec<String>,
     /// What's said on the right: "1 of 3" alerts.
     pub meta: String,
-    /// When its countdown ends (the eye break's 30 seconds), and how long
-    /// it is.
+    /// When its countdown ends (the eye break's 30 seconds, a screenshot
+    /// alert hiding by itself), and how long it is.
     pub until: Option<(Instant, Duration)>,
 }
 

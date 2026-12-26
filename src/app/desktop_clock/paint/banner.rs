@@ -233,11 +233,12 @@ pub(super) fn ask_tone(k: &Colors, kind: AskKind) -> Color {
     }
 }
 
-/// What's said on the ask's right: its countdown, or how many more wait.
+/// What's said on the ask's right: the time to an eye break, or how many
+/// more wait. An alert that hides by itself only has its ring.
 fn ask_meta(ask: &Ask, now: Instant) -> String {
     match ask.until {
-        Some((until, _)) => Live::break_clock(until, now),
-        None => ask.meta.clone(),
+        Some((until, _)) if ask.kind == AskKind::Break => Live::break_clock(until, now),
+        _ => ask.meta.clone(),
     }
 }
 
@@ -313,7 +314,7 @@ pub fn ask_hit(fonts: &mut Fonts, capsule: Shape, ask: &Ask, x: f32, y: f32) -> 
         .map(|(i, ..)| i)
 }
 
-/// What the island asks: its icon in a round tile (an eye break's ring
+/// What the island asks: its icon in a round tile (its countdown's ring
 /// running down round it), the title with its countdown or how many more
 /// wait, two lines of text, and its buttons, the main one tinted; its top
 /// left at `(ox, oy)`.

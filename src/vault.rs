@@ -36,9 +36,9 @@ mod space;
 mod stale_temps;
 pub use overlay::{
     change_password, clear_locked_folder, delete_backup, heal_missing, in_use, in_use_in,
-    lock_folder, managed, occupied_entries, occupied_path, orphaned, removal_paths,
-    remove_encryption, retained_backup, unlocked_dirs, DamagedFiles, RemoveError, OCCUPIED,
-    STILL_OPEN,
+    lock_folder, managed, occupied_entries, occupied_path, open_elsewhere, orphaned, removal_paths,
+    remove_encryption, retained_backup, seal_left_open, surely_locked, unlocked_dirs, DamagedFiles,
+    RemoveError, OCCUPIED, STILL_OPEN,
 };
 pub use stale_temps::remove_stale_data_temps;
 
@@ -838,7 +838,7 @@ pub fn remove_items_with_skip(
                 0,
             ));
         }
-        let all = overlay::registered(p).map_err(|e| (RemoveError::plain(e), false, 0))?;
+        let all = overlay::folders(p).map_err(|e| (RemoveError::plain(e), false, 0))?;
         if !targets.iter().all(|d| all.contains(d)) {
             return Err((
                 RemoveError::plain("One of the selected folders isn't encrypted."),
@@ -888,7 +888,7 @@ pub fn remove_items_with_skip(
                 }
                 Err(mut e) => {
                     overlay::reguard_locked(p);
-                    let remaining = overlay::registered(p).map(|v| v.len()).unwrap_or(1);
+                    let remaining = overlay::folders(p).map(|v| v.len()).unwrap_or(1);
                     if done > 0 {
                         e.message = format!(
                             "{} {done} of {total} folders were already restored.",
@@ -914,7 +914,7 @@ pub fn remove_items_with_skip(
             }
             m
         };
-        let remaining = overlay::registered(p)
+        let remaining = overlay::folders(p)
             .map_err(|e| (RemoveError::plain(e), true, 1))?
             .len();
         if remaining > 0 {
@@ -1044,6 +1044,13 @@ fn operation_lock(p: &AppPaths) -> Result<File> {
     Ok(lock)
 }
 
+/// [`operation_lock`] without waiting: None while another operation runs.
+fn operation_lock_now(p: &AppPaths) -> Option<File> {
+    let lock = File::open(&p.vault_dir).ok()?;
+    let taken = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    taken.then_some(lock)
+}
+
 pub use backup::{reminder as backup_reminder, Plan as SpacePlan, NO_BACKUP, NO_SPACE};
 
 /// Open folders again whose encrypted data was deleted ([`orphaned`]), so
@@ -1079,7 +1086,7 @@ pub fn browser_folders(p: &AppPaths, browser: &crate::browsers::Browser) -> Resu
 /// trusted: then nothing should be treated as unprotected.
 pub fn registered_folders(p: &AppPaths) -> Result<Vec<PathBuf>> {
     match p.vault_dir.try_exists() {
-        Ok(true) => overlay::registered(p),
+        Ok(true) => overlay::folders(p),
         Ok(false) => Ok(Vec::new()),
         Err(e) => Err(err(e)),
     }
@@ -1310,7 +1317,8 @@ fn execute_inner(
         let legacy = legacy_count(p)? > 0;
         let planned = if mode == Mode::Encrypt { dirs } else { &[] };
         let mut validated = Vec::<PathBuf>::new();
-        for dir in planned {
+        // One already encrypted is closed whatever happened to it since.
+        for dir in planned.iter().filter(|dir| !managed(p, dir)) {
             let path = validate(p, dir, true)?;
             if validated
                 .iter()
@@ -1348,7 +1356,7 @@ fn execute_inner(
         }
         let mut rebind = false;
         if mode.decrypting() {
-            overlay::unlock(p, &pass, only)?;
+            outcome.warnings = overlay::unlock(p, &pass, only)?;
             // The password worked: face unlock may be tried again.
             face::reset_failures(p);
             outcome.decrypted = true;
@@ -1362,12 +1370,16 @@ fn execute_inner(
                 &opened_note(only, ""),
             );
         } else {
-            let mut before = overlay::registered(p)?;
-            before.sort();
+            // A record that can't be read keeps nothing else open: locking
+            // says what's wrong with it, once the others are closed.
+            let before = overlay::folders(p);
             outcome.warnings = overlay::lock(p, planned, &pass, allow_no_backup)?;
-            let mut after = overlay::registered(p)?;
+            let mut after = overlay::folders(p)?;
             after.sort();
-            rebind = !before.is_empty() && after != before;
+            rebind = before.is_ok_and(|mut before| {
+                before.sort();
+                !before.is_empty() && after != before
+            });
             outcome.encrypted = true;
             audit_best_effort(audit, &mut outcome, "VAULT_LOCKED", "Vault mounts closed");
         }

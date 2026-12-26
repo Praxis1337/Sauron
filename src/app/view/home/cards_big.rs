@@ -365,7 +365,7 @@ impl App {
             .filter(|(_, f, _, protected, _)| *protected && !f.is_empty())
             .map(|(b, f, _, _, size)| VaultItem {
                 name: browser_title(b).to_string(),
-                open: f.iter().any(|d| self.open_dirs.contains(d)),
+                open: f.iter().any(|d| self.shows_open(d)),
                 managed: f.iter().all(|d| vault::managed(&self.p, d)),
                 folders: f.clone(),
                 browser: true,
@@ -378,7 +378,7 @@ impl App {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| d.display().to_string()),
-                open: self.open_dirs.contains(d),
+                open: self.shows_open(d),
                 managed: vault::managed(&self.p, d),
                 folders: vec![d.clone()],
                 browser: false,

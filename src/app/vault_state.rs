@@ -80,13 +80,28 @@ impl App {
         self.legacy_vault = state.legacy;
         self.phone_enrolled = state.phone;
         self.open_dirs = state.open_dirs;
+        self.moved_open = state.moved_open;
+        sauron::updates::unlocked_now(&self.open_dirs);
         self.backups = state.backups;
+    }
+    /// Whether any folder is open, so there's something to lock: at its own
+    /// path, or moved away while open.
+    pub(crate) fn something_open(&self) -> bool {
+        self.open_count() > 0
+    }
+    pub(crate) fn open_count(&self) -> usize {
+        self.open_dirs.union(&self.moved_open).count()
+    }
+    /// Whether a folder shows as open. To use its files, ask `open_dirs`: one
+    /// moved away isn't at its path.
+    pub(crate) fn shows_open(&self, dir: &Path) -> bool {
+        self.open_dirs.contains(dir) || self.moved_open.contains(dir)
     }
     /// True when at least one encrypted folder exists (locked or unlocked),
     /// or when the vault state could not be read.
     pub(crate) fn has_encrypted_folders(&self) -> bool {
         self.count != Ok(0)
-            || !self.open_dirs.is_empty()
+            || self.something_open()
             || self
                 .c
                 .encrypt_dirs
@@ -184,7 +199,7 @@ impl App {
     }
     /// Compact "X of N open" label for Home and Monitor when any vault folder is open.
     pub(super) fn vault_open_label(&self) -> Option<String> {
-        let open = self.open_dirs.len();
+        let open = self.open_count();
         if open == 0 {
             return None;
         }
@@ -332,9 +347,18 @@ impl App {
     }
 }
 
+pub(super) fn moved_open(p: &sauron::config::AppPaths) -> std::collections::BTreeSet<PathBuf> {
+    let moved = vault::open_elsewhere(p).into_iter();
+    moved.map(|(folder, _)| folder).collect()
+}
+
 /// What the vault looks like on disk. `heal`: put back folders deleted
-/// while locked (never during another vault job).
+/// while locked, and close those left open to programs (never during
+/// another vault job).
 fn read_vault(p: &sauron::config::AppPaths, dirs: &[PathBuf], heal: bool) -> VaultState {
+    if heal {
+        vault::seal_left_open(p);
+    }
     VaultState {
         healed: if heal {
             vault::heal_missing(p).unwrap_or_default()
@@ -345,6 +369,7 @@ fn read_vault(p: &sauron::config::AppPaths, dirs: &[PathBuf], heal: bool) -> Vau
         legacy: vault::legacy_vault(p),
         phone: vault::phone::enrolled(p),
         open_dirs: vault::unlocked_dirs(p).unwrap_or_default(),
+        moved_open: moved_open(p),
         backups: dirs
             .iter()
             .filter_map(|dir| vault::retained_backup(p, dir).map(|b| (dir.clone(), b)))

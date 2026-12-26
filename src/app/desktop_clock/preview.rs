@@ -4,6 +4,7 @@
 //! show: where the seconds go, what a floating pill holds, the moon in Do
 //! not disturb, how a banner grows.
 use super::{
+    bloom::Shine,
     island::{Grow, Island, Mode, GROWN_W, MORPH_FOR},
     media::Playing,
     model::{Ask, Clock, FocusNow, Frame, Live, Privacy, Sample, Totals, FLOAT_H, PILL_W},
@@ -255,6 +256,10 @@ impl Painter {
             now,
         );
         let grows = scene.doing.grows();
+        let shine = match &music {
+            Some(md) => Shine::still(md),
+            None => Shine::still(&Playing::example(now)),
+        };
         let (img, capsule, _) = paint::pill(
             &clock,
             fonts,
@@ -262,6 +267,7 @@ impl Painter {
             height,
             &mut island,
             music.as_ref(),
+            &shine,
             !grows,
             None,
             now,
@@ -293,13 +299,13 @@ impl Painter {
             players: &[],
             media_hover: None,
             media: Default::default(),
-            swap: None,
+            shine: &shine,
             focus_hover: None,
             ask: asks.as_ref(),
             ask_hover: None,
         };
         let cal = Calendar::today(sample.date);
-        let (img, _, (_, _, w, h)) = paint::grown(
+        let (img, _, (_, _, w, h), _) = paint::grown(
             &clock,
             fonts,
             &look,

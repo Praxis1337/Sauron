@@ -111,7 +111,7 @@ impl App {
             .encrypt_dirs
             .iter()
             .any(|d| vault::managed(&self.p, d));
-        let open = self.open_dirs.len();
+        let open = self.open_count();
         let files = if let Some(label) = self.vault_open_label() {
             (label, k.warning)
         } else if managed {
@@ -382,7 +382,7 @@ impl App {
             Btn::Push,
             Some(Icon::Lock),
             "Lock everything",
-            (!self.open_dirs.is_empty() && !self.busy).then_some(Msg::LockAll),
+            (self.something_open() && !self.busy).then_some(Msg::LockAll),
         );
         let buttons = if alert {
             row![

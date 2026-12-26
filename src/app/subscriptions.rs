@@ -128,6 +128,13 @@ impl App {
             },
             iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick),
             iced::time::every(Duration::from_secs(30 * 60)).map(|_| Msg::AutoCheckUpdates),
+            // Only noted, so a moving pointer redraws nothing.
+            iced::event::listen_with(|e, _, _| {
+                if matches!(e, iced::Event::Keyboard(_) | iced::Event::Mouse(_)) {
+                    crate::app::update::updates::used();
+                }
+                None
+            }),
             iced::event::listen_with(|e, _, _| match e {
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab),
@@ -623,7 +630,9 @@ static BROWSER_LOOKS: super::helpers::Worker = super::helpers::Worker::new();
 pub(super) fn browser_watch(profile: PathBuf) -> Subscription<Msg> {
     Subscription::run_with(("open browser", profile), |(_, profile)| {
         let profile = profile.clone();
-        iced::futures::stream::unfold(false, move |mut was_running| {
+        // It may have closed as an update restarted Sauron.
+        let ran = sauron::updates::browser_ran(&profile);
+        iced::futures::stream::unfold(ran, move |mut was_running| {
             let profile = profile.clone();
             async move {
                 loop {
@@ -637,6 +646,9 @@ pub(super) fn browser_watch(profile: PathBuf) -> Subscription<Msg> {
                     {
                         if was_running && !running {
                             return Some((Msg::BrowserClosed(profile), false));
+                        }
+                        if running {
+                            sauron::updates::browser_runs(&profile);
                         }
                         was_running = running;
                     }

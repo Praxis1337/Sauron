@@ -7,7 +7,7 @@ use super::{
     apps::{app_window, open_notice, open_player, press_button, started, Opening},
     desktop::{glass, ClockLook, Desktop},
     list::{laid_list, list_of, note_at, ListMoves, Press, SWIPE_AWAY, SWIPE_START, WHEEL},
-    media_ctl::{folding_click, now_is_music, pill_card, MediaCtl, Pressed},
+    media_ctl::{folding_zone, now_is_music, pill_card, MediaCtl, Pressed},
     pace::{shows_through, GlassPace, GlassRead, RING},
     paint,
     pointer::{over_any, Drag, Hold, Rect},
@@ -16,6 +16,7 @@ use super::{
 };
 use crate::app::desktop_clock::{
     behind::{reach, Behind, Wallpaper},
+    bloom::{Bloom, Click, Side},
     dconf::Changed,
     island::{spot, Island, Mode, Shape, GROWN_H, GROWN_W, REMINDER},
     media::{Command, Media, Playing},
@@ -39,8 +40,6 @@ use x11rb::{
 /// How long the island says what Sauron did to the music by itself.
 const SAID_FOR: Duration = Duration::from_secs(3);
 
-/// How long a new track takes to slide in.
-const SWAP: Duration = Duration::from_millis(450);
 /// How far the idle reminder's window sits above the screen's bottom (its
 /// top), and how often its glass is read.
 const REMINDER_LIFT: i32 = 165;
@@ -73,21 +72,17 @@ pub(super) fn serve(
     // What's playing, and the last thing that played (for its bars
     // tucking away).
     let mut media_version = 0;
+    let mut bloom_version = 0;
     let mut last_playing: Option<Arc<Playing>> = None;
-    // Every player, for the media page's chips; the track shown, and a new
-    // one sliding in (since when, from which side), the side the next one
-    // comes from (the button pressed).
+    // Every player, for the media page's chips.
     let mut players = media.players();
     // When music pauses by itself, as the media thread was last told.
     let mut rules_told: Option<Rules> = None;
-    let mut last_track: Option<(String, String)> = None;
-    let mut swap: Option<(Instant, f32)> = None;
-    let mut swap_dir = 1.;
     // The capsule's zones, where they take clicks, and the one under the
     // pointer.
     let mut zones: Option<paint::Zones> = None;
-    // The pill's zones as last drawn, kept while the island is grown: a
-    // click as the strip folds back over the pill goes by them.
+    // The pill's zones as last drawn, on the pill or on the island as it
+    // folds back over it: the pointer goes by them there.
     let mut pill_zones: Option<paint::Zones> = None;
     let mut zone_hover: Option<paint::Zone> = None;
     // What the pointer is over on the cards: a tab, the list, the media
@@ -96,17 +91,19 @@ pub(super) fn serve(
     let mut note_hover: Option<paint::NoteHit> = None;
     let mut media_hover: Option<paint::MediaHit> = None;
     let mut focus_hover: Option<paint::FocusHit> = None;
-    // The pointer on the music: the strip, the bars held, the volume set;
-    // the strip's button under the pointer, and how far its line was
-    // drawn.
+    // The pointer on the music: the bars held, the volume set.
     let mut ctl = MediaCtl::default();
-    let mut strip_hover: Option<paint::StripHit> = None;
-    let mut strip_drawn: Option<i32> = None;
+    // The music on the pill: its arrows, its light, a song's change; and
+    // whether the pill, as last drawn, has room for the arrows.
+    let mut bloom = Bloom::new(Instant::now());
+    let mut arrows_fit = false;
     // What the island asks: the last one shown (it fades out after it's
     // answered), the one just answered (so a second click can't answer it
     // again while the app catches up), and its button under the pointer.
     let mut last_ask: Option<Ask> = None;
     let mut answered: Option<u64> = None;
+    // The ask the app was told is on show with the pointer off it.
+    let mut unheld_told: Option<u64> = None;
     let mut ask_hover: Option<usize> = None;
     // Whether the app was last told the island is on screen.
     let mut shown_told: Option<bool> = None;
@@ -334,6 +331,9 @@ pub(super) fn serve(
                 Event::ButtonPress(e) => {
                     test_until = None;
                     if pill.owns(e.event) {
+                        if e.detail == 1 {
+                            bloom.press(zones.and_then(|z| z.at(i32::from(e.event_x))), now);
+                        }
                         // A pointer already resting on it sent no motion:
                         // the press starts the wallpaper's read, before
                         // the release opens the card.
@@ -349,8 +349,9 @@ pub(super) fn serve(
                         }
                         // The wheel on the music's bars: the volume, its
                         // level shown there a moment; nothing opens.
-                        let on_now = zones.and_then(|z| z.at(i32::from(e.event_x)))
-                            == Some(paint::Zone::Now);
+                        let on_now = zones
+                            .and_then(|z| z.at(i32::from(e.event_x)))
+                            .is_some_and(paint::Zone::is_music);
                         let music = now_is_music(&clock.frame, last_playing.is_some());
                         if matches!(e.detail, 4 | 5) && on_now && music {
                             let up = e.detail == 4;
@@ -391,13 +392,35 @@ pub(super) fn serve(
                         let md = last_playing.clone();
                         if let Some(t) = tab {
                             open_card = Some(t);
-                        } else if matches!(e.detail, 4 | 5)
-                            && matches!(island.mode, Mode::Media | Mode::Strip)
-                        {
+                        } else if matches!(e.detail, 4 | 5) && island.mode == Mode::Media {
                             // The wheel anywhere on the music: the volume.
                             let up = e.detail == 4;
                             if let Some(c) = md.and_then(|md| ctl.wheel(up, &md, false, now)) {
                                 media.send(c)
+                            }
+                        } else if matches!(e.detail, 1 | 4 | 5) && island.mode == Mode::Compact {
+                            // A card folding away over the pill: the pointer
+                            // is on the pill again. The wheel on the music's
+                            // button turns the volume, a click opens the
+                            // card of the zone it's on. While a banner still
+                            // fades there, it opens Today, wherever it is.
+                            let px = i32::from(e.root_x) - d.x - pill.at.0;
+                            let py = i32::from(e.root_y) - d.y;
+                            let left =
+                                !island.was.is_card() && island.layer(island.was, now, motion) > 0.;
+                            let tall = (capsule_rect.1, capsule_rect.1 + capsule_rect.3);
+                            let zone = folding_zone(pill_zones, tall, (px, py)).filter(|_| !left);
+                            let music = now_is_music(&clock.frame, last_playing.is_some());
+                            if e.detail == 1 {
+                                let focus_shown =
+                                    clock.frame.focus.is_some() && clock.frame.live.is_none();
+                                open_card =
+                                    Some(pill_card(zone, focus_shown, last_playing.is_some()));
+                            } else if zone == Some(paint::Zone::Now) && music {
+                                let up = e.detail == 4;
+                                if let Some(c) = md.and_then(|md| ctl.wheel(up, &md, true, now)) {
+                                    media.send(c)
+                                }
                             }
                         } else if island.mode == Mode::Card
                             && matches!(e.detail, 4 | 5)
@@ -541,13 +564,11 @@ pub(super) fn serve(
                                 }
                                 None => {}
                             }
-                        } else if e.detail == 1 && matches!(island.mode, Mode::Media | Mode::Strip)
-                        {
+                        } else if e.detail == 1 && island.mode == Mode::Media {
                             // A button, a player, the bars (held until
-                            // let go), the speaker; on the strip, the
-                            // title opens the card.
+                            // let go), the speaker.
                             let pressed = match &md {
-                                Some(md) if island.mode == Mode::Media => {
+                                Some(md) => {
                                     let hit = paint::media_hit(
                                         fonts,
                                         capsule_shape,
@@ -558,20 +579,14 @@ pub(super) fn serve(
                                     );
                                     ctl.card_press(hit, md, &players, now)
                                 }
-                                Some(md) => {
-                                    let hit = paint::strip_hit(capsule_shape, ex, ey);
-                                    ctl.strip_press(hit, md)
-                                }
                                 None => Pressed::default(),
                             };
                             if let Some(c) = pressed.send {
                                 media.send(c)
                             }
-                            if let Some(dir) = pressed.swap {
-                                swap_dir = dir;
-                            }
-                            if pressed.open {
-                                open_card = Some(Mode::Media);
+                            if let Some(side) = pressed.song {
+                                // The light starts from its button.
+                                bloom.go(side, side.dir() * paint::BUTTONS, now);
                             }
                             if pressed.close {
                                 open_card = None;
@@ -624,22 +639,6 @@ pub(super) fn serve(
                                     send(Output::Answer(a.id, i));
                                 }
                             }
-                        } else if e.detail == 1
-                            && island.mode == Mode::Compact
-                            && island.was == Mode::Strip
-                            && last_playing.is_some()
-                        {
-                            // The strip folding away over the pill: a click
-                            // on one of the pill's zones is the pill's (its
-                            // clock opens Today); elsewhere it's on the music.
-                            let px = i32::from(e.root_x) - d.x - pill.at.0;
-                            let py = i32::from(e.root_y) - d.y - pill.at.1;
-                            let zone = pill_zones
-                                .filter(|_| (0..pill.h).contains(&py))
-                                .and_then(|z| z.at(px));
-                            let focus_shown =
-                                clock.frame.focus.is_some() && clock.frame.live.is_none();
-                            open_card = Some(folding_click(zone, focus_shown, true));
                         } else if e.detail == 1 {
                             open_card = Some(Mode::Card);
                         }
@@ -666,10 +665,10 @@ pub(super) fn serve(
                         zone_hover = hover;
                         dirty = true;
                     }
-                    // Resting on the music's bars brings out the strip.
                     if on_pill {
-                        let music = now_is_music(&clock.frame, last_playing.is_some());
-                        ctl.on_now(music && hover == Some(paint::Zone::Now), now);
+                        let lit = bloom.lit(now);
+                        bloom.pointer(hover, i32::from(e.event_x), now);
+                        dirty |= bloom.lit(now) != lit;
                     }
                     // A bar held follows the pointer, on the card or off it.
                     if let Some(bar) = ctl.grabbing().filter(|_| grown.owns(e.event)) {
@@ -688,10 +687,11 @@ pub(super) fn serve(
                         dirty = true;
                     }
                 }
-                Event::LeaveNotify(e) if pill.owns(e.event) && zone_hover.is_some() => {
-                    zone_hover = None;
-                    ctl.on_now(false, now);
-                    dirty = true;
+                Event::LeaveNotify(e) if pill.owns(e.event) => {
+                    bloom.left(now);
+                    if zone_hover.take().is_some() {
+                        dirty = true;
+                    }
                 }
                 Event::ButtonRelease(e) if e.detail == 1 && ctl.grabbing().is_some() => {
                     // A bar let go: the seek goes to the player, once; the
@@ -741,7 +741,29 @@ pub(super) fn serve(
                     if let Some(mut g) = drag.take() {
                         // A quick drag can finish before a separate motion event arrives.
                         g.update(e.root_x, e.root_y, &clock, &mut pos);
-                        if !g.moved {
+                        let py = i32::from(e.root_y) - d.y;
+                        let (top, tall) = (capsule_rect.1, capsule_rect.3);
+                        let on = zones
+                            .filter(|_| !g.moved && (top..top + tall).contains(&py))
+                            .and_then(|z| z.at(i32::from(e.event_x)));
+                        let click = bloom.release(on);
+                        if let (Click::Song(side), Some(md)) = (click, &last_playing) {
+                            // An arrow: the song on that side, if the player
+                            // has one. The light starts from the arrow.
+                            let (can, command) = match side {
+                                Side::Back => (md.can_prev, Command::Previous),
+                                Side::Next => (md.can_next, Command::Next),
+                            };
+                            let at = zones.and_then(|z| match side {
+                                Side::Back => z.back,
+                                Side::Next => z.next,
+                            });
+                            if let Some((a, b)) = at.filter(|_| can) {
+                                let middle = (a + b - PILL_W) as f32 / 2.;
+                                bloom.go(side, middle / (capsule_shape.w / 2.).max(1.), now);
+                                media.send(command);
+                            }
+                        } else if !g.moved && click == Click::Card {
                             // A click grows the island into the card of the
                             // zone under it: Day the calendar, Now the Focus
                             // timer (or what's playing), Status the
@@ -763,7 +785,7 @@ pub(super) fn serve(
                                 }
                                 _ => Some(want),
                             };
-                        } else {
+                        } else if g.moved {
                             let (x, y, height) =
                                 d.place(pos, clock.frame.prefs.docked && clock.can_dock);
                             let (rx, ry) = d.relative(x, y);
@@ -774,6 +796,9 @@ pub(super) fn serve(
                             };
                             send(Output::Change(Change::Position(rx, ry)));
                         }
+                    } else {
+                        // No click any more: whatever arrow it held is free.
+                        bloom.release(None);
                     }
                     dirty = true;
                 }
@@ -976,20 +1001,6 @@ pub(super) fn serve(
             down_outside_card = false;
             card_hold.reset();
         }
-        // While the strip is out, follow the pointer: off it a moment, it
-        // folds back; its buttons light up.
-        if island.mode == Mode::Strip && grown.visible {
-            let (p, _) = d.pointer()?;
-            ctl.over_strip(over_any(p, &[grown_rect, grown_goal, capsule_rect], 2), now);
-            let (ex, ey) = on_grown(&grown, grown_top, p);
-            let hover = paint::strip_hit(capsule_shape, ex, ey);
-            if hover != strip_hover {
-                strip_hover = hover;
-                dirty = true;
-            }
-        } else {
-            strip_hover = None;
-        }
         // What's playing: its bars come out with it and tuck away after.
         let (version, playing) = media.latest();
         if version != media_version {
@@ -1010,24 +1021,39 @@ pub(super) fn serve(
             ctl.cancel();
         }
         // The music's controls as time goes by: a volume waiting its turn
-        // is sent, the strip grows or folds, what was set gives way to the
-        // player's own; a drag is drawn once a frame at most.
+        // is sent, what was set gives way to the player's own; a drag is
+        // drawn once a frame at most.
         let (send_now, ctl_changed) = ctl.tick(playing.as_deref(), now);
         if let Some(c) = send_now {
             media.send(c)
         }
         dirty |= ctl_changed || ctl.frame_due(now);
-        // The strip's line moves on with the track.
-        if island.mode == Mode::Strip && grown.visible {
-            let ui = ctl.ui(playing.as_deref(), now);
-            let line = playing
-                .as_deref()
-                .and_then(|md| paint::strip_progress(md, &ui, now));
-            if line != strip_drawn {
-                strip_drawn = line;
-                dirty = true;
-            }
+        // The music on the pill: its arrows come out only over it, where
+        // there's room and nothing else is open or said.
+        let there = now_is_music(&clock.frame, playing.is_some());
+        bloom.set_motion(motion);
+        if bloom_version != version {
+            bloom_version = version;
+            bloom.play(playing.as_ref(), now);
         }
+        // A timer has the music's place on the pill; the player's card may
+        // still show it.
+        if !there && !island.grown(now, motion) {
+            bloom.stop(now);
+        }
+        let closed = open_card.is_none()
+            && island.mode == Mode::Compact
+            && !island.grown(now, motion)
+            && !drag.as_ref().is_some_and(|g| g.moved);
+        let out = there
+            && closed
+            && arrows_fit
+            && !dim
+            && data.is_some()
+            && clock.said.is_none()
+            && clock.warning.is_none();
+        dirty |= bloom.allow(out, now);
+        dirty |= bloom.tick(now);
         island.set_bubble(playing.is_some(), now);
         let now_players = media.players();
         if !Arc::ptr_eq(&now_players, &players) {
@@ -1039,20 +1065,6 @@ pub(super) fn serve(
             || clock.frame.focus.is_none() && open_card == Some(Mode::Focus)
         {
             open_card = Some(Mode::Card);
-        }
-        // A new track slides in from the side of the button pressed.
-        if let Some(p) = &playing {
-            let track = (p.player.clone(), p.title.clone());
-            if last_track.as_ref() != Some(&track) {
-                if last_track.is_some() && motion {
-                    swap = Some((now, swap_dir));
-                }
-                last_track = Some(track);
-                swap_dir = 1.;
-            }
-        }
-        if swap.is_some_and(|(at, _)| now.saturating_duration_since(at) > SWAP) {
-            swap = None;
         }
         // What's slid off the list goes from it. The list glides to where
         // it's scrolled.
@@ -1100,13 +1112,22 @@ pub(super) fn serve(
             last_ask.clone_from(&ask);
         }
         // Its buttons light up under the pointer.
-        let hover = if island.mode == Mode::Ask && grown.visible {
-            let (ex, ey) = on_grown(&grown, grown_top, d.pointer()?.0);
-            ask.as_ref()
-                .and_then(|a| paint::ask_hit(fonts, capsule_shape, a, ex, ey))
+        // Its countdown runs only while it can be seen and isn't pointed at.
+        let (hover, unheld) = if island.mode == Mode::Ask && grown.visible {
+            let p = d.pointer()?.0;
+            let (ex, ey) = on_grown(&grown, grown_top, p);
+            let over = over_any(p, &[grown_rect, grown_goal], 0);
+            (
+                ask.as_ref()
+                    .and_then(|a| paint::ask_hit(fonts, capsule_shape, a, ex, ey)),
+                ask.as_ref().filter(|_| !over).map(|a| a.id),
+            )
         } else {
-            None
+            (None, None)
         };
+        if unheld != unheld_told && send(Output::Unheld(unheld)) {
+            unheld_told = unheld;
+        }
         if hover != ask_hover {
             ask_hover = hover;
             dirty = true;
@@ -1231,7 +1252,9 @@ pub(super) fn serve(
             || island.moving(now, motion)
             || moves.moving()
             || scrolling
-            || swap.is_some();
+            // Under any other card nothing shows of it.
+            || island.mode == Mode::Media && bloom.card_moving(now)
+            || !island.grown(now, motion) && bloom.moving(now);
         // The liquid's surface moves gently while time counts, and the
         // music bars dance while something plays.
         let wave = motion && data.is_some() && clock.warning.is_none() && now >= next_wave;
@@ -1264,7 +1287,7 @@ pub(super) fn serve(
         if dance {
             next_flow = now + Duration::from_millis(50);
         }
-        // An eye break's ring counts down, 10 times a second. A banner has
+        // An ask's ring counts down, 10 times a second. A banner has
         // no ring: once it's in, nothing on it moves until it goes (its
         // running out redraws it), so it isn't drawn again meanwhile.
         let counting = island.mode == Mode::Ask && ask.as_ref().is_some_and(|a| a.until.is_some());
@@ -1377,6 +1400,8 @@ pub(super) fn serve(
                     marks,
                     now,
                 );
+                arrows_fit = look.arrows_fit();
+                let shine = bloom.shine(now);
                 // The capsule's shape first; it's drawn once the island knows
                 // what it's growing into.
                 let (shape_img, capsule, _) = paint::pill(
@@ -1386,6 +1411,7 @@ pub(super) fn serve(
                     ph,
                     &mut island,
                     None,
+                    &shine,
                     false,
                     None,
                     now,
@@ -1414,18 +1440,9 @@ pub(super) fn serve(
                     } else {
                         Mode::Notice
                     }
-                } else if ctl.strip() && playing.is_some() {
-                    // The pointer resting on the music: the strip, below
-                    // everything else.
-                    Mode::Strip
                 } else {
                     Mode::Compact
                 };
-                // Something else took the island: the strip is done (but
-                // the pointer may still be resting on the bars for it).
-                if ctl.strip() && target != Mode::Strip {
-                    ctl.close_strip();
-                }
                 if target != island.mode {
                     if target == Mode::Card {
                         // The hours on it are brought up to date, if old.
@@ -1481,6 +1498,7 @@ pub(super) fn serve(
                         ph,
                         &mut island,
                         shown_media.as_deref(),
+                        &shine,
                         true,
                         hover,
                         now,
@@ -1501,7 +1519,7 @@ pub(super) fn serve(
                 let shapes = vec![(left, 0, iw, ph, ph / 2)];
                 // Each zone takes its own clicks.
                 zones = at_zones.filter(|_| !grown_now);
-                pill_zones = zones.or(pill_zones);
+                pill_zones = zones.map(paint::Zones::folded).or(pill_zones);
                 if resized || input_at.as_ref() != Some(&shapes) {
                     pill.set_input(&d, &shapes)?;
                     input_at = Some(shapes);
@@ -1526,7 +1544,7 @@ pub(super) fn serve(
                             (Some((b, w)), Some(n)) => Arc::ptr_eq(b, n) && w.is_some(),
                             _ => false,
                         };
-                        let (img, (rx, ry, rw, rh, rr), goal) = paint::grown(
+                        let (img, (rx, ry, rw, rh, rr), goal, folding) = paint::grown(
                             &clock,
                             fonts,
                             &look,
@@ -1546,17 +1564,11 @@ pub(super) fn serve(
                                 tab_hover,
                                 players: &players,
                                 media_hover,
-                                media: paint::MediaUi {
-                                    strip_hover,
-                                    ..ctl.ui(shown_media.as_deref(), now)
-                                },
+                                media: ctl.ui(shown_media.as_deref(), now),
                                 focus_hover,
                                 ask: ask.as_ref().or(last_ask.as_ref()),
                                 ask_hover,
-                                swap: swap.map(|(at, dir)| {
-                                    let t = now.saturating_duration_since(at).as_secs_f32();
-                                    ((t / SWAP.as_secs_f32()).clamp(0., 1.), dir)
-                                }),
+                                shine: &shine,
                             },
                             cal,
                             grown_frost.as_ref(),
@@ -1564,6 +1576,10 @@ pub(super) fn serve(
                             spot.grow,
                             now,
                         );
+                        // The pill's content as it's drawn on the way back.
+                        if let Some(z) = folding {
+                            pill_zones = Some(z.moved(gx - x));
+                        }
                         let showing = !grown.visible;
                         grown.show(&d, gx, gy, img)?;
                         card_said = Some(card_says);
@@ -1723,8 +1739,11 @@ pub(super) fn serve(
             if let Some(until) = said_until {
                 soonest = soonest.min(until);
             }
-            // The strip grows, folds, a volume waits its turn, a drag's
-            // next frame.
+            // The music's arrows come or go, a song's name goes.
+            if let Some(at) = bloom.next() {
+                soonest = soonest.min(at);
+            }
+            // A volume waits its turn, a drag's next frame.
             if let Some(at) = ctl.next() {
                 soonest = soonest.min(at);
             }
@@ -1742,11 +1761,7 @@ pub(super) fn serve(
                 + 1;
             // Look at the pointer often enough to see a quick click, and
             // at a closed app being started.
-            if open_card.is_some()
-                || island.mode.is_banner()
-                || island.mode == Mode::Strip
-                || starting.is_some()
-            {
+            if open_card.is_some() || island.mode.is_banner() || starting.is_some() {
                 wait.min(25)
             } else {
                 wait
