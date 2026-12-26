@@ -157,6 +157,12 @@ impl Timer {
         }
     }
 
+    /// Whether a session counts, or is paused part of the way: it's kept
+    /// nowhere but here.
+    pub fn under_way(&self) -> bool {
+        self.running || !self.finished && (self.elapsed != 0. || !self.work || self.round > 1)
+    }
+
     /// What the clock shows: time left, or time counted up in Flow.
     pub fn shown(&self) -> u64 {
         match self.length() {
@@ -415,6 +421,8 @@ pub struct FocusUi {
     pub custom_lists: Vec<String>,
     /// Raw lines from `## Archive` in `Tasks.md`, preserved verbatim.
     pub archive: Vec<String>,
+    /// The person's own text in `Tasks.md`, written back with the tasks.
+    pub own_text: sauron::focus::OwnText,
     /// The folder the files are in, and whether they've been read.
     pub dir: PathBuf,
     pub loaded: bool,
@@ -550,6 +558,7 @@ impl Default for FocusUi {
             list: None,
             custom_lists: Vec::new(),
             archive: Vec::new(),
+            own_text: Default::default(),
             dir: PathBuf::new(),
             loaded: false,
             tasks: Vec::new(),
@@ -631,6 +640,30 @@ impl std::fmt::Debug for FocusUi {
 }
 
 impl FocusUi {
+    /// Whether something typed waits to be entered: a task, or the name of
+    /// a list, a folder or a note. (Everything else is saved as it's typed,
+    /// or on the way out.)
+    pub fn half_typed(&self) -> bool {
+        let typed = |s: &str| !s.trim().is_empty();
+        // A name field opens with the name as it is: only another counts.
+        let new = |s: &str, was: &str| typed(s) && s.trim() != was;
+        let leaf = |folder: &str| folder.rsplit('/').next().unwrap_or(folder).to_owned();
+        typed(&self.new_task)
+            || self.adding_list && typed(&self.list_draft)
+            || self.adding_folder && typed(&self.folder_draft)
+            || self
+                .task_editor
+                .as_ref()
+                .is_some_and(|d| d.adding_list && typed(&d.new_list))
+            || self
+                .renaming_folder
+                .as_deref()
+                .is_some_and(|f| new(&self.folder_rename_draft, &leaf(f)))
+            || self.notes.get(self.note).is_some_and(|n| {
+                self.naming && new(&self.naming_draft, &n.name) || new(&self.name_draft, &n.path())
+            })
+    }
+
     /// After switching Edit, Read or Graph: remember where from, to slide.
     pub fn note_mode_moved(&mut self, before: usize) {
         if self.mode() != before {
@@ -701,6 +734,12 @@ impl FocusUi {
             .unwrap_or(("", String::new()));
         self.editor = text_editor::Content::with_text(text);
         self.name_draft = name;
+    }
+
+    /// Takes a task off the board. The person's own text around it stays.
+    pub fn remove_task(&mut self, id: u64) {
+        self.own_text.leave(&self.tasks, id, false);
+        self.tasks.retain(|t| t.id != id);
     }
 
     pub fn task(&self, id: u64) -> Option<&Task> {

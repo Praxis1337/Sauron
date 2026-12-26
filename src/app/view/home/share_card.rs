@@ -254,6 +254,8 @@ impl App {
                 }
             } else if done.is_text {
                 format!("sent snippet to {}", done.peer_host)
+            } else if done.left_out > 0 {
+                format!("sent to {} · {} left out", done.peer_host, done.left_out)
             } else {
                 format!(
                     "sent · {} to {}",

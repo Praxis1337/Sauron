@@ -21,9 +21,23 @@ pub(super) fn bars(
     motion: bool,
 ) {
     let [r, gr, b] = md.tone;
+    let tone = Color::from_rgb8(r, gr, b);
+    bars_in(g, (cx, cy), size, md, (tone, 1.), t, motion);
+}
+
+/// The same in `tone`, only as `tall` as that of what they'd be.
+pub(super) fn bars_in(
+    g: &mut Canvas,
+    (cx, cy): (f32, f32),
+    size: f32,
+    md: &Playing,
+    (tone, tall): (Color, f32),
+    t: f32,
+    motion: bool,
+) {
     let tone = Color {
         a: if md.playing { 1. } else { 0.6 },
-        ..Color::from_rgb8(r, gr, b)
+        ..tone
     };
     let (bw, gap) = (size * 0.1, size * 0.075);
     let (low, high) = (size * 0.12, size * 0.46);
@@ -37,7 +51,7 @@ pub(super) fn bars(
         } else {
             RESTING[i]
         };
-        let bh = low + (high - low) * k;
+        let bh = low + (high - low) * k * tall;
         let x = left + i as f32 * (bw + gap);
         g.rect(x, cy - bh / 2., bw, bh, bw / 2., tone);
     }

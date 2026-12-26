@@ -35,6 +35,10 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         // Motion helpers read this; it may change while handling `msg`.
         super::view::set_calm(self.calm());
+        // An update never restarts Sauron in the middle of this.
+        if self.update_depth == 0 {
+            self.update_door.hold();
+        }
         // A handler may send messages of its own, through here again.
         self.update_depth += 1;
         let task = self.update_inner(msg);
@@ -94,6 +98,9 @@ impl App {
         // have started): the window's loop ending is then a quit, never a
         // logout, even should the display go meanwhile.
         sauron::shutdown::quitting();
+        // An update still downloading ends, and doesn't bring Sauron back.
+        self.update_door.shut();
+        sauron::updates::clean_up();
         sauron::vault::face::forget_look();
         self.clear_pass_grace();
         // The island stops, and GNOME's banners come back on a thread of
@@ -352,7 +359,9 @@ impl App {
                 return super::hide_window();
             }
             Msg::Quit => {
-                if !self.update_busy && !self.busy {
+                // Turning it off ends an update's download too, asked for or
+                // not; only one that is restarting Sauron already goes on.
+                if !self.update_door.taken() && !self.busy {
                     self.close_for_good();
                     self.log(
                         "monitor_stopped",
@@ -540,7 +549,7 @@ impl App {
             }
             Msg::Close => {
                 // Not while an update installs: Sauron restarts at its end.
-                if !self.busy && !self.update_busy {
+                if !self.busy && !self.update_blocks() {
                     if matches!(self.modal, Some(Modal::LogTimeSetup(_)))
                         && !self.c.logtime_setup_seen
                     {

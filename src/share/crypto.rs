@@ -38,6 +38,17 @@ const FRAME_OVERHEAD: usize = 16 + 1;
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// What a sender is told when the code it typed isn't the receiver's.
+const WRONG_CODES: [&str; 2] = [
+    "Wrong code or interrupted handshake.",
+    "Wrong 6-digit code (or connection was tampered with).",
+];
+/// Whether a transfer failed for that, and nothing else: other errors can
+/// have a file's name in them.
+pub fn is_wrong_code(error: &str) -> bool {
+    WRONG_CODES.contains(&error)
+}
+
 /// Generate a fresh random 6-digit numeric pairing code (e.g. `"482917"`).
 pub fn generate_pin() -> String {
     // Rejection-sample to avoid modulo bias over 0..1_000_000.
@@ -209,7 +220,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> EncryptedChannel<S> {
         let shared = Zeroizing::new(
             state
                 .finish(msg_b)
-                .map_err(|_| "Wrong code or interrupted handshake.".to_string())?,
+                .map_err(|_| WRONG_CODES[0].to_string())?,
         );
         let keys = derive_keys(&shared, &msg_a, msg_b, true)?;
 
@@ -220,7 +231,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> EncryptedChannel<S> {
         mac.update(&msg_a);
         mac.update(msg_b);
         mac.verify_slice(peer_confirm_b)
-            .map_err(|_| "Wrong 6-digit code (or connection was tampered with).".to_string())?;
+            .map_err(|_| WRONG_CODES[1].to_string())?;
 
         // Receiver proved the code; now send our confirmation tag.
         let tag_a = confirm_tag(&keys.confirm_a, b"beaucold-confirm-a-v1", &msg_a, msg_b);

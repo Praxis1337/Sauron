@@ -1,4 +1,4 @@
-use super::*;
+use super::{transfer::Collected, *};
 use std::{
     fs,
     net::{IpAddr, Ipv4Addr},
@@ -633,8 +633,12 @@ async fn resumes_interrupted_transfer_from_verified_partial_staging() {
     fs::write(&src_file, &payload).unwrap();
 
     // Simulate a previous interrupted transfer that already wrote 600 KiB to staging.
-    let (display_name, _, files, total_bytes) =
-        transfer::collect_entries(std::slice::from_ref(&src_file)).unwrap();
+    let Collected {
+        display_name,
+        files,
+        total_bytes,
+        ..
+    } = transfer::collect_entries(std::slice::from_ref(&src_file)).unwrap();
     let rid = transfer::compute_resume_id("c2r9p4", &display_name, &files, total_bytes);
     let hex: String = rid.iter().map(|b| format!("{b:02x}")).collect();
     let staging = dst_dir.join(format!(".sauron-part-{hex}"));
@@ -729,8 +733,12 @@ async fn resume_restarts_cleanly_when_staged_prefix_mismatches() {
     fs::write(&src_file, &payload).unwrap();
 
     // Put corrupted bytes in the staging folder with the same resume_id.
-    let (display_name, _, files, total_bytes) =
-        transfer::collect_entries(std::slice::from_ref(&src_file)).unwrap();
+    let Collected {
+        display_name,
+        files,
+        total_bytes,
+        ..
+    } = transfer::collect_entries(std::slice::from_ref(&src_file)).unwrap();
     let rid = transfer::compute_resume_id("c2r9p4", &display_name, &files, total_bytes);
     let hex: String = rid.iter().map(|b| format!("{b:02x}")).collect();
     let staging = dst_dir.join(format!(".sauron-part-{hex}"));
@@ -1265,4 +1273,113 @@ async fn nested_folder_symlink_swap_and_file_replacement_after_offer_are_refused
     let _ = tokio::time::timeout(Duration::from_secs(5), receiver).await;
     let _ = fs::remove_dir_all(&root);
     assert!(replaced_failed, "replaced inode must abort transfer");
+}
+
+#[tokio::test]
+async fn a_folder_sent_says_what_was_left_out() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root reads everything
+    }
+    let root = std::env::temp_dir().join(format!("bc-share-left-out-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let (src, dst) = (root.join("work"), root.join("dst"));
+    fs::create_dir_all(src.join("closed")).unwrap();
+    fs::create_dir_all(&dst).unwrap();
+    fs::write(src.join("a.txt"), b"a").unwrap();
+    fs::write(src.join("secret.txt"), b"b").unwrap();
+    symlink("a.txt", src.join("link")).unwrap();
+    for name in ["secret.txt", "closed"] {
+        fs::set_permissions(src.join(name), fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let pin = "519283".to_string();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let (save_dir, ev_srv, pin_srv) = (dst.clone(), ev_tx.clone(), pin.clone());
+    let srv = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        transfer::run_receiver(
+            1,
+            peer.ip(),
+            false,
+            stream,
+            pin_srv,
+            Arc::new(AtomicBool::new(false)),
+            || panic!("unexpected bad code"),
+            || {},
+            move |_id, dec_tx| {
+                let _ = dec_tx.send(transfer::OfferDecision::Accept {
+                    save_dir,
+                    require_gocryptfs: false,
+                });
+                true
+            },
+            ev_srv,
+        )
+        .await;
+    });
+    transfer::run_sender(
+        2,
+        "c2r9p4".into(),
+        "c2r9p3".into(),
+        addr,
+        pin,
+        vec![src.clone()],
+        Arc::new(AtomicBool::new(false)),
+        ev_tx,
+    )
+    .await;
+    srv.await.unwrap();
+
+    let (mut said, mut done) = (Vec::new(), false);
+    while let Ok(ev) = ev_rx.try_recv() {
+        match ev {
+            ShareEvent::TransferStarted {
+                id: 2, left_out, ..
+            } => said = left_out,
+            ShareEvent::TransferDone { id: 2, .. } => done = true,
+            _ => (),
+        }
+    }
+    assert!(done);
+    assert_eq!(said, ["work/closed", "work/link", "work/secret.txt"]);
+    assert_eq!(fs::read_dir(dst.join("work")).unwrap().count(), 1);
+
+    // Nothing it could send: it says what's there instead.
+    fs::remove_file(src.join("a.txt")).unwrap();
+    let error = transfer::collect_entries(std::slice::from_ref(&src)).unwrap_err();
+    assert!(error.contains("3 left out: work/closed"), "{error}");
+    // Chosen with something else, an empty folder is named too.
+    fs::create_dir(root.join("empty")).unwrap();
+    fs::write(root.join("b.txt"), b"b").unwrap();
+    let both = [root.join("empty"), root.join("b.txt")];
+    assert_eq!(
+        transfer::collect_entries(&both).unwrap().left_out,
+        ["empty"]
+    );
+
+    fs::set_permissions(src.join("closed"), fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn what_was_left_out_is_said_in_a_few_words() {
+    let names: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
+    assert_eq!(left_out_text(&[]), None);
+    assert_eq!(left_out_text(&names[..1]).unwrap(), "1 left out: a");
+    assert_eq!(
+        left_out_text(&names).unwrap(),
+        "5 left out: a, b, c and 2 more"
+    );
+}
+
+#[test]
+fn only_a_wrong_code_reads_as_one() {
+    assert!(crypto::is_wrong_code(
+        "Wrong code or interrupted handshake."
+    ));
+    assert!(!crypto::is_wrong_code(
+        "Wrong answers.pdf changed size while sending."
+    ));
 }

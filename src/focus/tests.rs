@@ -215,6 +215,7 @@ fn markers_in_either_order_and_seconds_survive_a_round_trip() {
         date: "Mon".into(),
         spent: 95,
         steps: Vec::new(),
+        extra: Vec::new(),
     };
     let back = &parse_tasks(&format_tasks(&[task]))[0];
     assert_eq!(back.date, "Mon");
@@ -638,6 +639,7 @@ fn hashtags_in_titles_stay_in_the_title_after_a_round_trip() {
         date: String::new(),
         spent: 0,
         steps: Vec::new(),
+        extra: Vec::new(),
     };
     let tasks = [
         task("fix #bug", "exam"),
@@ -667,6 +669,7 @@ fn listless(title: &str) -> Task {
         date: String::new(),
         spent: 0,
         steps: Vec::new(),
+        extra: Vec::new(),
     }
 }
 
@@ -932,4 +935,253 @@ fn pipes_and_links_are_not_read() {
     let notes = load_notes(&dir).unwrap();
     assert!(notes.iter().find(|n| n.name == "Huge").unwrap().read_only);
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Everything in `md` is still there after a save, and saving again changes
+/// nothing.
+fn saved(md: &str) -> String {
+    let out = format_tasks_doc(&parse_tasks_doc(md));
+    assert_eq!(format_tasks_doc(&parse_tasks_doc(&out)), out, "from:\n{md}");
+    out
+}
+
+#[test]
+fn text_sauron_does_not_use_stays_in_tasks_md() {
+    let md = "---\ntags: [school]\n---\n\n# Tasks\n\nWhat I'm on this month.\n\n## To Do\n\
+        - [ ] One\n\t> about it\n\t- [ ] step\n\t- a bullet\n\t\t- [ ] under the bullet\n\t- [ ] next\n\n\
+        A paragraph.\n- bullet\n\t- [ ] under it\n* [ ] star\n- [/] half\n### Sub\n\n\
+        ```sh\n- [ ] not a task\n\n## not a heading\n```\n\n- [ ] Two\n\n\
+        ## Homework\n- [ ] Three\n\n## In Progress\n\n## Done\n- [x] Four\n> said\n\n\
+        ## Archive\n- [x] old\n";
+    let doc = parse_tasks_doc(md);
+    let titles: Vec<_> = doc.tasks.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["One", "Two", "Three", "Four"]);
+    let steps: Vec<_> = doc.tasks[0].steps.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(steps, ["step", "next"]);
+    // An own heading is moved up into To Do with its tasks, where they are
+    // on the board. Here it's there already, so nothing changes at all.
+    assert_eq!(saved(md), md);
+}
+
+#[test]
+fn own_text_follows_its_task_and_outlives_it() {
+    let md = "# Tasks\n\n## To Do\n- [ ] One\n\n## Homework\n- [ ] Two\n\tmine\n\nafter two\n\n\
+        ## In Progress\n\n## Done\n";
+    let mut doc = parse_tasks_doc(md);
+    // Two is started: what's indented goes with it, the rest stays.
+    doc.own.leave(&doc.tasks, 1, false);
+    doc.tasks[1].section = Section::Now;
+    let out = format_tasks_doc(&doc);
+    assert!(out.contains("## In Progress\n- [ ] Two\n\tmine\n"), "{out}");
+    assert!(
+        out.contains("- [ ] One\n\n## Homework\n\nafter two\n"),
+        "{out}"
+    );
+    // Every task deleted: still there.
+    doc.tasks.clear();
+    let out = format_tasks_doc(&doc);
+    assert!(
+        out.contains("## To Do\n\n## Homework\n\nafter two\n"),
+        "{out}"
+    );
+    // Archived, a task takes its own lines along.
+    let two = &parse_tasks_doc(md).tasks[1];
+    assert_eq!(format_task_lines(two, true), ["- [x] Two", "\tmine"]);
+}
+
+#[test]
+fn a_block_left_open_hides_no_task() {
+    let doc = parse_tasks_doc("```\n- [ ] One\n<!-- note\n- [ ] Two\n---\n");
+    assert_eq!(doc.tasks.len(), 2);
+}
+
+#[test]
+fn no_text_is_ever_lost_from_tasks_md() {
+    const LINES: [&str; 33] = [
+        "  - [ ] w",
+        "  - w",
+        "- [ ] w",
+        "- [x] w",
+        "- [ ] a ⏱ 5m w",
+        "- [ ] w #school 📅 Fri ⏱ 5m",
+        "\t- [ ] w",
+        "    - [x] w",
+        "\t> w",
+        "\tw",
+        "\t- w",
+        "\t\t- [ ] w",
+        "\t```",
+        "w",
+        "- w",
+        "* [ ] w",
+        "- [/] w",
+        "> w",
+        "### w",
+        "# w",
+        "## w",
+        "# Tasks",
+        "## To Do",
+        "## Now",
+        "## Done",
+        "## Archive",
+        "",
+        "",
+        "```",
+        "<!-- w -->",
+        "<!-- w",
+        "w -->",
+        "---",
+    ];
+    let mut seed = 7u64;
+    let mut random = |n: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    for _ in 0..4000 {
+        let mut md = String::new();
+        let mut words = Vec::new();
+        for n in 0..1 + random(14) {
+            let line = LINES[random(LINES.len())];
+            if line.contains('w') && line != "## Now" {
+                words.push(format!("w{n}w"));
+                md.push_str(&line.replacen('w', &format!("w{n}w"), 1));
+            } else {
+                md.push_str(line);
+            }
+            md.push('\n');
+        }
+        // Lines out of place may be tidied once more by the next save.
+        let mut text = md.clone();
+        let steps = |text: &str| -> usize {
+            let tasks = parse_tasks_doc(text).tasks;
+            tasks.iter().map(|t| 1 + t.steps.len()).sum()
+        };
+        let shown = steps(&md);
+        for _ in 0..3 {
+            text = format_tasks_doc(&parse_tasks_doc(&text));
+            // Between two marks left open, it can read as a code block.
+            let blocks = md.contains("```") || md.contains("<!-- ");
+            assert!(
+                blocks || steps(&text) >= shown,
+                "off the board, from:\n{md}\nto:\n{text}"
+            );
+            for word in &words {
+                assert_eq!(
+                    text.matches(word).count(),
+                    1,
+                    "{word} from:\n{md}\nto:\n{text}"
+                );
+            }
+            let marks = |s: &str| s.matches("```").count();
+            assert_eq!(marks(&text), marks(&md), "from:\n{md}\nto:\n{text}");
+        }
+        assert_eq!(saved(&text), text, "from:\n{md}");
+    }
+}
+
+#[test]
+fn a_heading_stays_with_its_tasks_when_the_one_above_moves() {
+    let md = "# Tasks\n\n## To Do\n- [ ] A\nabout a\n\n## Homework\n- [ ] B\n- [ ] C\n\n\
+        ## In Progress\n\n## Done\n";
+    // A dragged under B: its own text goes along, the heading doesn't.
+    let mut doc = parse_tasks_doc(md);
+    doc.own.leave(&doc.tasks, 0, true);
+    doc.tasks.swap(0, 1);
+    let out = format_tasks_doc(&doc);
+    assert!(
+        out.contains("## To Do\n\n## Homework\n- [ ] B\n- [ ] A\nabout a\n- [ ] C\n"),
+        "{out}"
+    );
+    // A ticked, then not after all: it's back on top, above the heading.
+    let mut doc = parse_tasks_doc(md);
+    doc.own.leave(&doc.tasks, 0, false);
+    doc.tasks[0].section = Section::Done;
+    doc.own.leave(&doc.tasks, 0, false);
+    doc.tasks[0].section = Section::Next;
+    let out = format_tasks_doc(&doc);
+    assert!(out.contains("\n## Homework\n- [ ] A\n- [ ] B\n"), "{out}");
+    assert!(out.contains("about a"), "{out}");
+}
+
+#[test]
+fn notes_under_a_step_stay_under_it() {
+    let md =
+        "# Tasks\n\n## To Do\n- [ ] T\n\tfirst\n\t- [ ] Read\n\t\t- chapter 3\n\t- [ ] Write\n\
+        \t\t- 500 words\n\n## In Progress\n\n## Done\n";
+    assert_eq!(saved(md), md);
+    let step = |s: &str| (s.to_string(), false);
+    let lines = |steps: &[&str]| {
+        let mut task = parse_tasks_doc(md).tasks.remove(0);
+        task.set_steps(steps.iter().map(|s| step(s)).collect());
+        format_task_lines(&task, false)[1..]
+            .join("|")
+            .replace('\t', "")
+    };
+    assert_eq!(
+        lines(&["Write", "Read"]),
+        "first|- [ ] Write|- 500 words|- [ ] Read|- chapter 3"
+    );
+    assert_eq!(
+        lines(&["Reread", "Write"]),
+        "first|- [ ] Reread|- chapter 3|- [ ] Write|- 500 words"
+    );
+    assert_eq!(
+        lines(&["Write"]),
+        "first|- chapter 3|- [ ] Write|- 500 words"
+    );
+    assert_eq!(lines(&[]), "first|- chapter 3|- 500 words");
+    // Moved, then the one that was above removed: still in order.
+    let mut task = parse_tasks_doc(md).tasks.remove(0);
+    task.set_steps(vec![step("Write"), step("Read")]);
+    task.set_steps(vec![step("Write")]);
+    let left: Vec<_> = task.extra.iter().map(|(_, l)| l.trim()).collect();
+    assert_eq!(left, ["first", "- 500 words", "- chapter 3"]);
+    // Two spaces are enough for a step, before and after a save.
+    let md = "- [ ] T\n  - [ ] Read\n  - chapter 3\n  - [ ] Write\n  - [ ] Print\n";
+    let doc = parse_tasks_doc(&saved(md));
+    assert_eq!(doc.tasks[0].steps.len(), 3);
+    // What's under a note stays under it, however it's indented.
+    let doc = parse_tasks_doc("- [ ] T\n  - note\n\t> quoted\n\t- more\n    - [ ] x\n");
+    assert_eq!(doc.tasks[0].extra.len(), 4);
+    assert!(doc.tasks[0].description.is_empty());
+}
+
+#[test]
+fn a_tag_is_not_a_heading() {
+    let mut doc = parse_tasks_doc("- [ ] A\n#remember the book\n- [ ] B\n");
+    doc.own.leave(&doc.tasks, 0, true);
+    doc.tasks.swap(0, 1);
+    let out = format_tasks_doc(&doc);
+    assert!(
+        out.contains("- [ ] B\n- [ ] A\n#remember the book\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn words_after_the_time_go_with_the_title() {
+    let read = |line: &str| {
+        let t = parse_tasks(line).remove(0);
+        (t.title, t.list, t.spent)
+    };
+    let exam = Some("exam".to_string());
+    assert_eq!(
+        read("- [ ] Read #exam ⏱ 30m ask Bob for his notes"),
+        ("Read ask Bob for his notes".into(), exam.clone(), 1800)
+    );
+    assert_eq!(read("- [ ] Read ⏱ 30m #exam"), ("Read".into(), exam, 1800));
+    assert_eq!(read("- [ ] Read ⏱ 1.5h"), ("Read 1.5h".into(), None, 0));
+    assert_eq!(
+        read("- [ ] Read ⏱\u{fe0f} 30m"),
+        ("Read".into(), None, 1800)
+    );
+}
+
+#[test]
+fn a_mark_at_the_start_and_mixed_indents_are_read() {
+    assert_eq!(saved("\u{feff}# Tasks\n").matches("# Tasks").count(), 1);
+    let doc = parse_tasks_doc("- [ ] One\n\tnote\n    - [ ] step\n");
+    assert_eq!(doc.tasks[0].steps.len(), 1);
 }

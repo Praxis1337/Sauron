@@ -756,6 +756,10 @@ pub fn for_profile(home: &Path, folder: &Path) -> Option<&'static Browser> {
 /// using that profile, if it's running.
 pub fn users_of(proc: &Path, folder: &Path) -> Vec<u32> {
     let own = own_uid();
+    // The system names open files by where they really are: behind a link,
+    // that isn't the folder's own path.
+    let real = folder.canonicalize();
+    let real = real.as_deref().unwrap_or(folder);
     let mut pids = Vec::new();
     for entry in fs::read_dir(proc).into_iter().flatten().flatten() {
         let Some(pid) = entry
@@ -778,7 +782,7 @@ pub fn users_of(proc: &Path, folder: &Path) -> Vec<u32> {
             .flatten()
             .filter_map(|fd| fs::read_link(fd.path()).ok())
             .chain(fs::read_link(entry.path().join("cwd")).ok())
-            .any(|target| target.starts_with(folder));
+            .any(|target| target.starts_with(folder) || target.starts_with(real));
         if uses {
             pids.push(pid);
         }

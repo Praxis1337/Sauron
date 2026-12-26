@@ -106,7 +106,7 @@ impl App {
             }
             Msg::FaceUnlock => {
                 if self.busy
-                    || self.update_busy
+                    || self.update_blocks()
                     || !matches!(self.modal, Some(Modal::Pass(mode)) if mode.decrypting())
                 {
                     return Task::none();
@@ -140,7 +140,7 @@ impl App {
             }
             Msg::UnlockKeyring => {
                 if self.busy
-                    || self.update_busy
+                    || self.update_blocks()
                     || !matches!(self.modal, Some(Modal::Pass(mode)) if mode.decrypting())
                 {
                     return Task::none();

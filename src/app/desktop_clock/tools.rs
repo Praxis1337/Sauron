@@ -18,6 +18,16 @@ const ASK_KIND: u64 = 0xf << 60;
 /// How long the note before an eye break shows: the break starts then.
 const BREAK_NOTE: Duration = Duration::from_secs(sauron::eye_comfort::WARNING_SECS as u64);
 
+/// How long an alert that hides by itself shows, once it's on screen.
+const ALERT_NOTE: Duration = Duration::from_secs(10);
+
+/// Whether an alert hides by itself: a screenshot is over once it's taken.
+/// The others tell of someone in, or of something still going on, so they
+/// wait for an answer.
+fn alert_hides(m: &crate::app::Modal) -> bool {
+    matches!(m, crate::app::Modal::Screenshot(_))
+}
+
 /// The ask id of the Share offer with this transfer id.
 fn share_ask_id(id: u64) -> u64 {
     ASK_SHARE | (id & !ASK_KIND)
@@ -100,7 +110,8 @@ impl App {
     }
 
     /// Take an alert into the island, if it can show it: it asks there
-    /// until it's answered. Otherwise it goes back.
+    /// until it's answered, or hides by itself ([`alert_hides`]).
+    /// Otherwise it goes back.
     pub(in crate::app) fn island_alert(
         &mut self,
         m: crate::app::Modal,
@@ -275,8 +286,43 @@ impl App {
             } else {
                 String::new()
             },
-            until: None,
+            until: self
+                .desktop_clock
+                .alert_until
+                .filter(|(of, _)| *of == id)
+                .map(|(_, until)| (until, ALERT_NOTE)),
         })
+    }
+
+    /// The ask `id` came on show with the pointer off it: an alert that
+    /// hides by itself starts its countdown, from the top. None: it's
+    /// covered, gone or pointed at, and the countdown stops.
+    pub(super) fn island_unheld(&mut self, id: Option<u64>, now: Instant) {
+        self.desktop_clock.alert_until = self
+            .desktop_clock
+            .alert
+            .as_ref()
+            .filter(|(a, m)| id == Some(*a) && alert_hides(m))
+            .map(|(a, _)| (*a, now + ALERT_NOTE));
+    }
+
+    /// An alert whose countdown is over hides, and the next one waiting
+    /// shows. It wasn't answered, so it still counts as unseen; Monitor
+    /// keeps it in its activity.
+    pub(super) fn hide_timed_alert(&mut self, now: Instant) -> Task<Msg> {
+        let over = match (&self.desktop_clock.alert, self.desktop_clock.alert_until) {
+            (Some((id, _)), Some((of, until))) => *id == of && now >= until,
+            _ => false,
+        };
+        if !over {
+            return Task::none();
+        }
+        self.desktop_clock.alert = None;
+        self.desktop_clock.alert_until = None;
+        match self.pending.pop_front() {
+            Some(next) => self.raise(next),
+            None => Task::none(),
+        }
     }
 
     /// What Settings › Island's preview shows the island asking, and the

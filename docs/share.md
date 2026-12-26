@@ -27,7 +27,7 @@ Every connection is authenticated and encrypted before any metadata (even filena
 
 ## 3. Transfer Protocol, Resumption & Vault Integration (`src/share/transfer/`)
 
-- **Supported payloads** ([`src/share/transfer/protocol.rs`](../src/share/transfer/protocol.rs)): Single files, recursive directory trees (symlink-free, validated depth and path components), and text snippets (`FRAME_TEXT_BODY`).
+- **Supported payloads** ([`src/share/transfer/protocol.rs`](../src/share/transfer/protocol.rs)): Single files, recursive directory trees (symlink-free, validated depth and path components), and text snippets (`FRAME_TEXT_BODY`). What a folder has that can't be sent (files or folders you can't read, links, names that aren't text, a chosen folder with nothing in it) is left out, and the sender is told: under the finished transfer, on Home and in the notification (`left_out_text`).
 - **Safe staging & resume** ([`src/share/transfer/fs.rs`](../src/share/transfer/fs.rs), [`src/share/transfer/receiver.rs`](../src/share/transfer/receiver.rs)):
   - Incoming files stream into a locked `.sauron-part-<resume_id>` staging directory (`0700`) and finalize into the destination folder using `renameat2(..., RENAME_NOREPLACE)` so existing files are never silently overwritten.
   - A deterministic 16-byte `resume_id` allows interrupted multi-file transfers to verify already-received chunks and resume cleanly on retry.

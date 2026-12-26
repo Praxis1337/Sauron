@@ -4,7 +4,7 @@ use super::*;
 
 /// Every gocryptfs view Sauron mounted for this account (source tagged
 /// `sg-…`): (mount point, tag).
-fn our_mounts() -> Result<Vec<(PathBuf, String)>> {
+pub(super) fn our_mounts() -> Result<Vec<(PathBuf, String)>> {
     let table = fs::read_to_string("/proc/self/mountinfo").map_err(err)?;
     Ok(parse_mounts(&table, unsafe { libc::geteuid() }))
 }
@@ -145,7 +145,7 @@ fn erase_with(p: &AppPaths, mounts: impl FnOnce() -> Result<Vec<(PathBuf, String
     }
     // The locked folders' empty mount points are closed (mode 000): open
     // them again, so the folders (a browser's profile, say) work as new.
-    for path in overlay::registered(p).unwrap_or_default() {
+    for path in overlay::usable(p) {
         if fs::read_dir(&path).is_ok_and(|mut d| d.next().is_none())
             || fs::symlink_metadata(&path).is_ok_and(|m| m.mode() & 0o777 == 0)
         {

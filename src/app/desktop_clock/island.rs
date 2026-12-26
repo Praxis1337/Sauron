@@ -16,9 +16,6 @@ pub const CAL_COL: f32 = 284.;
 /// The card for what's playing, grown out of the capsule's Now zone (with
 /// room for the Now card's tabs at its top: without them it's 224 tall).
 pub const MEDIA: (f32, f32) = (420., 262.);
-/// The strip the Now zone grows into when the pointer rests on it while
-/// music plays: the cover, the title and the buttons.
-pub const STRIP: (f32, f32) = (420., 44.);
 /// The Focus timer's card: its ring, the task, and its buttons.
 pub const FOCUS: (f32, f32) = (400., 184.);
 /// A notification's banner, one line to peek: its height, and the widest
@@ -84,9 +81,6 @@ pub enum Mode {
     Card,
     /// Grown into what's playing, with its buttons.
     Media,
-    /// The pointer resting on the Now zone while music plays: a strip with
-    /// the cover, the title and the buttons. Not a card: it opens one.
-    Strip,
     /// Grown into the Focus timer, with its buttons.
     Focus,
     /// A notification's banner, one line, for a few seconds.

@@ -6,6 +6,7 @@ use super::super::{
 };
 use super::{canvas::Canvas, card_left, faint, glyphs::bars};
 use crate::theme::Colors;
+use iced::Color;
 
 /// The tabs as one page draws them.
 pub(super) struct Tabs<'a> {
@@ -94,8 +95,16 @@ pub fn tab_hit(
 }
 
 /// The tabs, at `(x, y)`: a soft track, the highlight gliding to the page
-/// shown, and each tab's name, the bars dancing beside Media.
-pub(super) fn draw_tabs(c: &mut Canvas, k: &Colors, tabs: &Tabs, page: Mode, (x, y): (f32, f32)) {
+/// shown, and each tab's name (the other's in `grey`), the bars dancing
+/// beside Media.
+pub(super) fn draw_tabs(
+    c: &mut Canvas,
+    k: &Colors,
+    tabs: &Tabs,
+    page: Mode,
+    (x, y): (f32, f32),
+    grey: Color,
+) {
     let rects = tab_rects(tabs.media.is_some(), tabs.focus);
     if rects.is_empty() {
         return;
@@ -120,7 +129,7 @@ pub(super) fn draw_tabs(c: &mut Canvas, k: &Colors, tabs: &Tabs, page: Mode, (x,
         let ink = if m == page || tabs.hover == Some(m) {
             k.text
         } else {
-            k.secondary
+            grey
         };
         let mid = x + rx + rw / 2.;
         if m == Mode::Focus {
