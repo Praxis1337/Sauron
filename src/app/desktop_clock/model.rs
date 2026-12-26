@@ -258,6 +258,8 @@ pub struct FocusNow {
     pub at: Option<Instant>,
     /// "Sprint", "Pomodoro · round 2 of 4", "Pomodoro · break", "Flow".
     pub label: String,
+    /// It's a Pomodoro's break.
+    pub rest: bool,
     /// The task it's attached to.
     pub task: Option<String>,
 }
@@ -351,8 +353,9 @@ pub enum Live {
     Alert(String),
     /// An eye break is about to start, then.
     Break(Instant),
-    /// A file on its way, how far (percent).
-    Transfer(u8),
+    /// A file on its way: which, whether it's being sent, and how far
+    /// (percent).
+    Transfer { id: u64, sent: bool, percent: u8 },
 }
 
 impl Live {
@@ -385,6 +388,8 @@ pub struct Frame {
     pub ask: Option<Ask>,
     /// The timed thing above the Focus timer, if any.
     pub live: Option<Live>,
+    /// What just happened, for the pill to say a moment.
+    pub moments: Vec<super::moment::Moment>,
     pub privacy: Privacy,
     pub attendo: crate::app::attendo::View,
     pub prefs: ClockPrefs,
@@ -643,6 +648,7 @@ mod tests {
             elapsed_ms: 60_000,
             length_secs: Some(25 * 60),
             running: true,
+            rest: false,
             at: Some(at),
             label: "Sprint".into(),
             task: None,

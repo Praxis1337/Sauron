@@ -20,7 +20,8 @@ use crate::app::desktop_clock::{
     dconf::Changed,
     island::{spot, Island, Mode, Shape, GROWN_H, GROWN_W, REMINDER},
     media::{Command, Media, Playing},
-    model::{reminder, Ask, Change, Clock, FocusCmd, Frame, FLOAT_H, PILL_W, TEST_ALERT},
+    model::{reminder, Ask, Change, Clock, FocusCmd, Frame, Live, FLOAT_H, PILL_W, TEST_ALERT},
+    moment::{Moments, Way},
     notify::{self, GnomeBanners, Notice, Notices, Tray},
     overview::Overview,
     turns::Rules,
@@ -50,7 +51,7 @@ const REMINDER_LOOK: Duration = Duration::from_millis(200);
 pub(super) fn serve(
     d: Desktop,
     wake: &mut UnixStream,
-    updates: &mut watch::Receiver<Frame>,
+    (updates, (moments, way)): (&mut watch::Receiver<Frame>, &mut (Moments, Way)),
     fonts: &mut paint::Fonts,
     (media, wallpaper, beat, clock_changes, overview): (
         &Media,
@@ -746,8 +747,17 @@ pub(super) fn serve(
                         let on = zones
                             .filter(|_| !g.moved && (top..top + tall).contains(&py))
                             .and_then(|z| z.at(i32::from(e.event_x)));
-                        let click = bloom.release(on);
-                        if let (Click::Song(side), Some(md)) = (click, &last_playing) {
+                        let click = match bloom.release(on) {
+                            // One that can't be paused: its card says more.
+                            Click::Pause if last_playing.as_ref().is_none_or(|p| !p.can_toggle) => {
+                                Click::Card
+                            }
+                            click => click,
+                        };
+                        if click == Click::Pause {
+                            bloom.toggle(now);
+                            media.send(Command::Toggle);
+                        } else if let (Click::Song(side), Some(md)) = (click, &last_playing) {
                             // An arrow: the song on that side, if the player
                             // has one. The light starts from the arrow.
                             let (can, command) = match side {
@@ -1045,8 +1055,25 @@ pub(super) fn serve(
             && island.mode == Mode::Compact
             && !island.grown(now, motion)
             && !drag.as_ref().is_some_and(|g| g.moved);
+        // What just happened lights the pill once nothing is over it, and
+        // nothing more pressing is on it.
+        moments.set_motion(motion);
+        moments.bring(&clock.frame.moments);
+        let pressing = matches!(clock.frame.live, Some(Live::Alert(_) | Live::Break(_)));
+        let free = closed && !dim && data.is_some() && clock.warning.is_none();
+        dirty |= moments.tick(free && !pressing && clock.frame.ask.is_none(), now);
+        // A file on its way lights as much of it as is done.
+        way.set_motion(motion);
+        let file = match clock.frame.live {
+            Some(Live::Transfer { id, sent, percent }) => {
+                Some((id, sent, f32::from(percent) / 100.))
+            }
+            _ => None,
+        };
+        dirty |= way.tick(file, now);
         let out = there
             && closed
+            && !moments.showing()
             && arrows_fit
             && !dim
             && data.is_some()
@@ -1171,12 +1198,26 @@ pub(super) fn serve(
                 continue;
             }
             // Come while the list is open: it drops in, lit.
-            let new = notify::take_in(heard, tray, banners, now, quiet);
+            // What the pill says itself needs no banner over it.
+            let told = match &heard {
+                notify::Heard::New(n) => n.moment.filter(|id| moments.tells(*id)),
+                _ => None,
+            };
+            if let Some(id) = told.filter(|_| !quiet) {
+                tray.hold(id);
+            }
+            let new = notify::take_in(heard, tray, banners, now, quiet || told.is_some());
             if let Some(key) = new.filter(|_| motion && open_card == Some(Mode::Card)) {
                 if tray.find(key).is_some() {
                     moves.coming.push((key, now));
                     moves.coming.truncate(notify::KEEP);
                 }
+            }
+        }
+        // What the pill never got to say has its banner after all.
+        for id in moments.missed() {
+            if !quiet {
+                tray.raise(id, now);
             }
         }
         // The pointer coming onto a banner opens it; it stays open while the
@@ -1224,6 +1265,9 @@ pub(super) fn serve(
         if banner.is_some() {
             last_banner.clone_from(&banner);
         }
+        // The light it comes with; as it folds away it goes too.
+        let shows = banner.is_some() && island.mode.is_banner();
+        let banner_light = tray.light(now, shows).filter(|_| motion);
         // The list on screen sees everything on it.
         if island.mode == Mode::Card {
             tray.mark_seen();
@@ -1252,9 +1296,10 @@ pub(super) fn serve(
             || island.moving(now, motion)
             || moves.moving()
             || scrolling
+            || banner_light.is_some() && island.mode.is_banner()
             // Under any other card nothing shows of it.
             || island.mode == Mode::Media && bloom.card_moving(now)
-            || !island.grown(now, motion) && bloom.moving(now);
+            || !island.grown(now, motion) && (bloom.moving(now) || moments.moving());
         // The liquid's surface moves gently while time counts, and the
         // music bars dance while something plays.
         let wave = motion && data.is_some() && clock.warning.is_none() && now >= next_wave;
@@ -1380,6 +1425,7 @@ pub(super) fn serve(
                 || island.moving(now, motion)
                 || glass_new
                 || dance
+                || banner_light.is_some()
                 || ticking;
             if dirty || animate || was_animating || wave || flow || changed || shown_changed {
                 last_value = Some((value, t.week.total_secs / 60, t.percent));
@@ -1398,10 +1444,16 @@ pub(super) fn serve(
                     docked,
                     bar_clock,
                     marks,
+                    moments.words(),
                     now,
                 );
                 arrows_fit = look.arrows_fit();
                 let shine = bloom.shine(now);
+                let moment = moments.shine(now);
+                let lights = paint::Lights {
+                    moment: moment.as_ref(),
+                    going: way.going(now),
+                };
                 // The capsule's shape first; it's drawn once the island knows
                 // what it's growing into.
                 let (shape_img, capsule, _) = paint::pill(
@@ -1412,6 +1464,7 @@ pub(super) fn serve(
                     &mut island,
                     None,
                     &shine,
+                    lights,
                     false,
                     None,
                     now,
@@ -1499,6 +1552,7 @@ pub(super) fn serve(
                         &mut island,
                         shown_media.as_deref(),
                         &shine,
+                        lights,
                         true,
                         hover,
                         now,
@@ -1520,6 +1574,12 @@ pub(super) fn serve(
                 // Each zone takes its own clicks.
                 zones = at_zones.filter(|_| !grown_now);
                 pill_zones = zones.map(paint::Zones::folded).or(pill_zones);
+                // Pause came out under a pointer that hasn't moved.
+                let out = zones.filter(|z| z.pause.is_some());
+                if let (Some(z), Some(x)) = (out, bloom.resting()) {
+                    zone_hover = z.at(x);
+                    bloom.pointer(zone_hover, x, now);
+                }
                 if resized || input_at.as_ref() != Some(&shapes) {
                     pill.set_input(&d, &shapes)?;
                     input_at = Some(shapes);
@@ -1554,6 +1614,7 @@ pub(super) fn serve(
                             shown_media.as_deref(),
                             &paint::Notes {
                                 banner: banner.as_deref().or(last_banner.as_deref()),
+                                light: banner_light,
                                 waiting: tray.waiting(),
                                 can_open,
                                 banner_hover,
@@ -1726,8 +1787,8 @@ pub(super) fn serve(
                 .max(1)
         } else {
             let mut soonest = next_tick.min(next_idle);
-            // A banner runs out.
-            if let Some(until) = tray.until() {
+            // A banner runs out; one that can't show now waits as it is.
+            if let Some(until) = tray.until().filter(|_| !quiet || dim) {
                 soonest = soonest.min(until);
             }
             if motion && clock.frame.sample.is_some() && clock.warning.is_none() {
@@ -1741,6 +1802,13 @@ pub(super) fn serve(
             }
             // The music's arrows come or go, a song's name goes.
             if let Some(at) = bloom.next() {
+                soonest = soonest.min(at);
+            }
+            // A moment's words go, or one waited too long.
+            if let Some(at) = moments.next() {
+                soonest = soonest.min(at);
+            }
+            if let Some(at) = way.next() {
                 soonest = soonest.min(at);
             }
             // A volume waits its turn, a drag's next frame.

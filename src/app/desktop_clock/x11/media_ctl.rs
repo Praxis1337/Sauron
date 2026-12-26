@@ -495,7 +495,7 @@ mod tests {
         assert_eq!(pill_card(Some(Zone::Now), true, true), Mode::Focus);
         assert_eq!(pill_card(Some(Zone::Now), false, false), Mode::Card);
         // An arrow that wouldn't take the click is the music's.
-        for arrow in [Zone::Back, Zone::Next] {
+        for arrow in [Zone::Back, Zone::Pause, Zone::Next] {
             assert_eq!(pill_card(Some(arrow), false, true), Mode::Media);
         }
     }
@@ -507,15 +507,17 @@ mod tests {
             back: Some((100, 130)),
             now: Some((130, 170)),
             next: Some((170, 200)),
+            pause: Some((150, 170)),
             status: Some((200, 230)),
         };
         assert_eq!(out.at(129), Some(Zone::Back));
         assert_eq!(out.at(130), Some(Zone::Now));
+        assert_eq!(out.at(150), Some(Zone::Pause));
         assert_eq!(out.at(170), Some(Zone::Next));
         assert_eq!(out.at(200), Some(Zone::Status));
         let folded = out.folded();
         assert_eq!(folded.now, Some((100, 200)));
-        assert_eq!((folded.back, folded.next), (None, None));
+        assert_eq!((folded.back, folded.pause, folded.next), (None, None, None));
         assert_eq!((folded.day, folded.status), (out.day, out.status));
         assert_eq!(folded.folded(), folded);
     }
@@ -806,7 +808,11 @@ mod tests {
         // Music on the Now zone only when nothing timed is there.
         let mut frame = Frame::default();
         assert!(now_is_music(&frame, true) && !now_is_music(&frame, false));
-        frame.live = Some(crate::app::desktop_clock::model::Live::Transfer(5));
+        frame.live = Some(crate::app::desktop_clock::model::Live::Transfer {
+            id: 1,
+            sent: true,
+            percent: 5,
+        });
         assert!(!now_is_music(&frame, true));
     }
 

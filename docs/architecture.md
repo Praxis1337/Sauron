@@ -63,6 +63,7 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
 ### Custom Visuals & Canvas Components
 - [`src/app/glass.rs`](../src/app/glass.rs) — Ambient backdrop and frosted glass surfaces (GPU `wgpu` with `tiny-skia` software fallback). Popups and the Ctrl+P palette use the same tint and hairline as the island.
 - [`src/app/halo.rs`](../src/app/halo.rs) — Animated Halo ring used during face enrollment/verification.
+- [`src/app/glow.rs`](../src/app/glow.rs) — The light in the main window: Vault rows opening and locking, a ticked task, the board with nothing left to do.
 - [`src/app/qr.rs`](../src/app/qr.rs) — In-app QR code canvas for phone passkey pairing/unlock.
 - [`src/app/story.rs`](../src/app/story.rs) — Animated illustrations for guided setup flows.
 - [`src/app/welcome.rs`](../src/app/welcome.rs) — Live welcome animation state and fade-out blur transition (persisted via `welcome_seen` in `settings.ini` so it plays once on first launch).

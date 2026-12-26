@@ -1,10 +1,17 @@
 //! Sauron's tools in the island: Monitor alerts, the note before an eye
 //! break, Share offers, the Focus timer, and the camera and screen in use.
 //! What the island shows of each, and what its buttons do.
-use super::model;
+use super::{
+    model,
+    moment::{Hours, Kind, Moment, Reached},
+};
+use crate::app::update::share::ShareTransfer;
 use crate::app::{App, Msg};
 use iced::Task;
-use sauron::cli::Tab;
+use sauron::{
+    cli::Tab,
+    share::{TransferDirection, TransferState},
+};
 use std::time::{Duration, Instant};
 
 /// Ask ids by kind: the high bits say which, the rest which one.
@@ -68,7 +75,77 @@ fn share_ask(
     }
 }
 
+/// What the pill says of a transfer: `sending` or `receiving`, then what and
+/// to or from whom.
+fn transfer_words(
+    t: &ShareTransfer,
+    sending: &'static str,
+    receiving: &'static str,
+) -> (&'static str, String) {
+    let what = if t.is_text {
+        "Text".to_owned()
+    } else {
+        short_name(&t.name)
+    };
+    let who = short_name(&t.peer_host);
+    if t.direction == TransferDirection::Send {
+        (sending, format!("{what} to {who}"))
+    } else {
+        (receiving, format!("{what} from {who}"))
+    }
+}
+
+/// Whether a transfer is on its way, with a size to go by.
+fn moving(t: &ShareTransfer) -> bool {
+    matches!(t.state, TransferState::Active { .. }) && t.total_bytes > 0
+}
+
+/// A file's name for the pill: its start and its end, on one line, nothing
+/// in it that turns the words around (it's another post's to choose).
+fn short_name(name: &str) -> String {
+    let plain: Vec<char> = name
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .collect();
+    if plain.len() <= 22 {
+        return plain.into_iter().collect();
+    }
+    let (start, end) = (&plain[..12], &plain[plain.len() - 9..]);
+    let start: String = start.iter().collect();
+    format!("{}…{}", start.trim_end(), end.iter().collect::<String>())
+}
+
 impl App {
+    /// A transfer moved on: the pill follows the first one until it ends,
+    /// and says what it is as it starts.
+    pub(in crate::app) fn follow_transfer(&mut self) {
+        let followed = self.desktop_clock.transfer;
+        let mut all = self.share.transfers.iter();
+        if all.any(|t| Some(t.id) == followed && moving(t)) {
+            return;
+        }
+        let next = self.share.transfers.iter().find(|t| moving(t));
+        self.desktop_clock.transfer = next.map(|t| t.id);
+        if let Some(t) = next.filter(|_| self.c.desktop_clock.tools.share) {
+            let (title, detail) = transfer_words(t, "Sending", "Receiving");
+            self.tell(Kind::Starts, title, detail, Instant::now());
+        }
+    }
+
+    /// A transfer is done, all of it: the pill says so. The moment's id.
+    pub(in crate::app) fn transfer_moment(&mut self, id: u64) -> Option<u64> {
+        if !self.c.desktop_clock.tools.share {
+            return None;
+        }
+        let t = self.share.transfers.iter().find(|t| t.id == id)?;
+        if !matches!(t.state, TransferState::Done { .. }) || !t.left_out.is_empty() {
+            return None;
+        }
+        let sent = t.direction == TransferDirection::Send;
+        let (title, detail) = transfer_words(t, "Sent", "Received");
+        self.tell(Kind::Arrived { sent }, title, detail, Instant::now())
+    }
+
     /// The Focus timer as the island shows it: while it runs, or is paused
     /// part way; not once it's done or reset.
     pub(super) fn focus_for_island(&self) -> Option<model::FocusNow> {
@@ -91,8 +168,87 @@ impl App {
             // Paused, it doesn't move: no tick to count on from.
             at: f.last_tick.filter(|_| t.running),
             label,
+            rest: t.mode == Mode::Pomodoro && !t.work,
             task: f.attached_task().map(|t| t.title.clone()),
         })
+    }
+
+    /// The pill is to say this for a moment: its id. None while the island
+    /// is off.
+    fn tell(&mut self, kind: Kind, title: &str, detail: String, now: Instant) -> Option<u64> {
+        self.desktop_clock.link.as_ref()?;
+        let all = &mut self.desktop_clock.moments;
+        all.retain(|m| now < m.until);
+        let m = Moment::new(kind, title, detail, now);
+        let id = m.id;
+        all.push(m);
+        Some(id)
+    }
+
+    /// The Focus timer came to the end of something `planned` minutes long.
+    pub(in crate::app) fn focus_moment(
+        &mut self,
+        event: crate::app::focus::TimerEvent,
+        planned: u32,
+    ) -> Option<u64> {
+        use crate::app::focus::{TimerEvent, ROUNDS};
+        if !self.c.desktop_clock.tools.focus {
+            return None;
+        }
+        let minutes = |n: u32| format!("{n} minute{}", if n == 1 { "" } else { "s" });
+        let (kind, title, detail) = match event {
+            TimerEvent::SprintFinished => (Kind::Focus, "Focus done", minutes(planned)),
+            TimerEvent::BreakStarted { break_min, .. } => {
+                (Kind::Rest, "Focus done", format!("{break_min} min break"))
+            }
+            TimerEvent::BreakEnded { round } => (
+                Kind::Focus,
+                "Back to focus",
+                format!("round {round} of {ROUNDS}"),
+            ),
+            TimerEvent::PomodoroFinished => {
+                (Kind::Focus, "Focus done", format!("all {ROUNDS} rounds"))
+            }
+        };
+        self.tell(kind, title, detail, Instant::now())
+    }
+
+    /// Each second: the pill says so when the time logged reaches today's
+    /// target or the week's goal.
+    pub(super) fn watch_goals(&mut self, now: Instant, wall: chrono::DateTime<chrono::Local>) {
+        let goal = self.weekly_goal_secs();
+        let p = self.c.desktop_clock;
+        let Some(sample) = self.desktop_clock.sample else {
+            return;
+        };
+        let Some(t) = sample.project(now, wall, goal) else {
+            return;
+        };
+        let need = p
+            .show_need
+            .then(|| t.week.today_need(goal, p.need_weekdays));
+        let reached = self.desktop_clock.goals.look(Hours {
+            date: sample.date,
+            active: t.active,
+            before: t.week.total_secs.saturating_sub(t.active),
+            need: need.flatten(),
+            goal,
+        });
+        let hm = |secs| sauron::logtime::format_hm(secs, true);
+        match reached {
+            Some(Reached::Today) => {
+                self.tell(Kind::Goal, "Today's target done", hm(t.active), now);
+            }
+            Some(Reached::Week) => {
+                self.tell(
+                    Kind::Goal,
+                    "Weekly goal reached",
+                    hm(t.week.total_secs),
+                    now,
+                );
+            }
+            None => {}
+        }
     }
 
     /// Whether the island is on screen to stand in for a tool's own window
@@ -373,11 +529,20 @@ impl App {
         if !self.c.desktop_clock.tools.share {
             return None;
         }
-        let t = self.share.active_transfer()?;
+        // The one it shows until that one ends, then another.
+        let followed = self.desktop_clock.transfer;
+        let mut all = self.share.transfers.iter();
+        let t = all
+            .find(|t| Some(t.id) == followed && moving(t))
+            .or_else(|| self.share.transfers.iter().find(|t| moving(t)))?;
         match t.state {
             sauron::share::TransferState::Active { done_bytes, .. } if t.total_bytes > 0 => {
                 let percent = done_bytes.saturating_mul(100) / t.total_bytes;
-                Some(Live::Transfer(percent.min(100) as u8))
+                Some(Live::Transfer {
+                    id: t.id,
+                    sent: t.direction == TransferDirection::Send,
+                    percent: percent.min(100) as u8,
+                })
             }
             _ => None,
         }
@@ -543,5 +708,19 @@ impl App {
             model::FocusCmd::More => self.focus.timer.more(300.),
         }
         Task::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_name;
+
+    #[test]
+    fn a_long_file_name_keeps_its_start_and_its_end() {
+        assert_eq!(short_name("report.pdf"), "report.pdf");
+        let short = short_name("minishell-final-version-really-final.tar.gz");
+        assert_eq!(short, "minishell-fi…al.tar.gz");
+        // Nothing that turns the words around, or a line of its own.
+        assert_eq!(short_name("a\u{202e}fdp\n.exe"), "afdp.exe");
     }
 }

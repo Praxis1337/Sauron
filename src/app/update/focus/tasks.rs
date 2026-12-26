@@ -6,7 +6,7 @@ use super::{
     TASK_SUBTASK_FIELD,
 };
 use crate::app::{
-    focus::{Pane, Part, TaskDraft, TaskDrag},
+    focus::{Leaving, Pane, Part, TaskDraft, TaskDrag},
     App, Msg,
 };
 use iced::{widget::text_editor, Task as Cmd};
@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 impl App {
     fn focus_moved(&mut self, id: u64, section: Section) {
         let f = &mut self.focus;
+        f.leaving.retain(|l| l.id != id);
         if let Some(pos) = f.tasks.iter().position(|t| t.id == id) {
             if f.tasks[pos].section != section {
                 f.own_text.leave(&f.tasks, id, false);
@@ -29,6 +30,63 @@ impl App {
         }
         if section == Section::Done && f.attached == Some(id) {
             f.attached = None;
+        }
+    }
+
+    /// The checkbox: done, or to do again. Ticked with motion on, its card
+    /// stays a moment, and ticked again meanwhile it's back in its place.
+    fn focus_tick_task(&mut self, id: u64) {
+        let f = &mut self.focus;
+        let Some(from) = f.task(id).map(|t| t.section) else {
+            return;
+        };
+        if from == Section::Done {
+            let Some(was) = f.leaving(id).cloned() else {
+                return self.focus_moved(id, Section::Next);
+            };
+            self.focus_moved(id, was.from);
+            let f = &mut self.focus;
+            f.moved.remove(&id);
+            // The light it was about to start goes with it.
+            if f.board_light.is_some_and(|s| s.waits(Instant::now())) {
+                f.board_light = None;
+                crate::app::glow::forget_board_day(&self.p.data_dir);
+            }
+            if let Some(i) = f.tasks.iter().position(|t| t.id == id) {
+                f.own_text.leave(&f.tasks, id, true);
+                let task = f.tasks.remove(i);
+                let here = |t: &Task| t.section == was.from;
+                let place = |u: &u64| f.tasks.iter().position(|t| t.id == *u && here(t));
+                let under = was.above.iter().find_map(place).map(|i| i + 1);
+                let at = under.or_else(|| f.tasks.iter().position(here));
+                f.tasks.insert(at.unwrap_or(0), task);
+            }
+            return;
+        }
+        let mut above: Vec<u64> = f.column(from).iter().map(|t| t.id).collect();
+        above.truncate(above.iter().position(|t| *t == id).unwrap_or(0));
+        above.reverse();
+        self.focus_moved(id, Section::Done);
+        let now = Instant::now();
+        // Only where it's seen: Home has its own card.
+        let shows = self.tab == sauron::cli::Tab::Focus && self.focus.part == Part::Tasks;
+        let holds = shows && self.focused && !self.hidden && !self.calm();
+        if !holds {
+            return;
+        }
+        let f = &mut self.focus;
+        f.leaving.retain(|l| l.at.elapsed() < Leaving::HOLD);
+        f.leaving.push(Leaving {
+            id,
+            from,
+            above,
+            at: now,
+        });
+        // It slides into Done once it's there.
+        let lands = now + Leaving::HOLD;
+        f.moved.insert(id, lands);
+        if f.all_done() {
+            self.board_done(lands, chrono::Local::now().date_naive());
         }
     }
 
@@ -180,12 +238,8 @@ impl App {
                 }
             }
             FocusMsg::Tick(id) => {
-                let done = self
-                    .focus
-                    .task(id)
-                    .is_some_and(|t| t.section == Section::Done);
                 self.focus.clear_done_armed = None;
-                self.focus_moved(id, if done { Section::Next } else { Section::Done });
+                self.focus_tick_task(id);
             }
             FocusMsg::Move(id, s) => {
                 // In Progress holds three at most: the rest waits in To Do.
@@ -256,6 +310,7 @@ impl App {
                     return Cmd::none();
                 }
                 f.clear_done_armed = None;
+                f.leaving.clear();
                 let mut archived_ids = Vec::new();
                 for t in &f.tasks {
                     if t.section == Section::Done && (filter.is_none() || t.list == filter) {

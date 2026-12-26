@@ -229,6 +229,7 @@ impl App {
                 // Busy while it locks: opening the browser again, or another
                 // vault action, waits rather than races its cache cleanup.
                 self.busy = true;
+                self.locking = vec![path.clone()];
                 let paths = self.p.clone();
                 let folder = path.clone();
                 return Task::perform(
@@ -240,10 +241,12 @@ impl App {
             // locked when it closes next.
             Msg::BrowserLocked(_, Err(e)) if e == vault::STILL_OPEN => {
                 self.busy = false;
+                self.locking.clear();
                 self.refresh_vault();
             }
             Msg::BrowserLocked(path, result) => {
                 self.busy = false;
+                self.locking.clear();
                 self.refresh_vault();
                 let name = sauron::browsers::for_profile(&self.p.home_dir, &path)
                     .map_or("The browser", |b| b.name);

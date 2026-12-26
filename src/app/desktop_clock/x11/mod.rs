@@ -30,6 +30,7 @@ use super::{
     behind::Wallpaper,
     media::Media,
     model::Frame,
+    moment::{Moments, Way},
     notify::{GnomeBanners, Notices, Tray},
     overview::Overview,
     paint, Beat, Event as Output,
@@ -99,6 +100,8 @@ pub fn run(
     // only while Settings shows them in the island.
     let mut notices = Notices::default();
     let mut tray = Tray::default();
+    // What Sauron says on the pill a moment, and what it said.
+    let mut moments = (Moments::new(Instant::now()), Way::default());
     // GNOME's settings the island follows, read again when they change.
     let settings = Watch::start(&WATCHED);
     // Dropped when the clock stops: GNOME's banners come back with it.
@@ -112,7 +115,7 @@ pub fn run(
             serve(
                 d,
                 wake,
-                updates,
+                (updates, &mut moments),
                 &mut fonts,
                 (
                     &media,

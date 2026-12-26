@@ -10,7 +10,7 @@
 
 use crate::app::{
     focus::{FocusUi, Mode, NoteTarget, Pane, Part, TaskDraft},
-    notify, App, Msg,
+    notify_told, App, Msg,
 };
 use iced::{widget::text_editor, Task as Cmd};
 use sauron::focus::{self as files, Note, Section, Task, TasksDoc};
@@ -513,6 +513,7 @@ impl App {
         f.last_tick = Some(now);
         let mut alert_cmd = Cmd::none();
         if !locked {
+            let planned = f.timer.planned_min();
             let (worked, events) = f.timer.advance_events(passed.min(5.));
             if worked > 0. {
                 if let Some(id) = f.attached {
@@ -532,13 +533,17 @@ impl App {
             }
             if !events.is_empty() {
                 let attached = f.attached_task().map(|t| t.title.clone());
+                // The island lights up and says the last of them.
+                let last = events.last().copied();
                 let messages: Vec<String> = events
                     .into_iter()
                     .map(|ev| timer_alert_text(ev, attached.as_deref()))
                     .collect();
-                alert_cmd = Cmd::batch([notify(messages), play_soft_chime()]);
+                let told = last.and_then(|ev| self.focus_moment(ev, planned));
+                alert_cmd = Cmd::batch([notify_told(messages, told), play_soft_chime()]);
             }
         }
+        let f = &mut self.focus;
         if !f.loaded {
             return alert_cmd;
         }
@@ -677,6 +682,8 @@ impl App {
             || f.moved
                 .values()
                 .any(|t| t.elapsed() < Duration::from_millis(400))
+            || (self.tab == sauron::cli::Tab::Focus
+                && f.board_light.is_some_and(|s| !s.over(Instant::now())))
             || f.saved_at
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(1200))
             || (self.tab == sauron::cli::Tab::Notes && f.notes_animating())

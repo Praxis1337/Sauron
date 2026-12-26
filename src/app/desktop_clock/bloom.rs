@@ -1,6 +1,6 @@
 //! Bloom: how the music on the pill opens its arrows and changes song.
 //! Resting the pointer on the music brings back and next out on either side
-//! of it. Pressing one lights the pill in the cover's colours, from that
+//! of it, and pause in its bars' place. Pressing an arrow lights the pill in the cover's colours, from that
 //! arrow on; the old cover and the date melt away, the new cover and the
 //! song's name come out of the blur, and then the light sinks and the date
 //! is back. The player's card shines and melts the same way, from its own
@@ -37,9 +37,9 @@ const READY: Duration = ms(250);
 const GIVE_UP: Duration = ms(2400);
 /// How long the light lasts once the song is there, how long it takes to
 /// sink at its end, and how long before that the date comes back.
-const LASTS: Duration = ms(2600);
-const SINK: Duration = ms(1100);
-const NAME_ENDS: Duration = ms(500);
+pub(super) const LASTS: Duration = ms(2600);
+pub(super) const SINK: Duration = ms(1100);
+pub(super) const NAME_ENDS: Duration = ms(500);
 /// Going back less far into a song than this is another song; further, most
 /// players start the same one again.
 const RESTARTS: Duration = ms(2000);
@@ -86,14 +86,44 @@ impl Side {
     }
 }
 
+/// What comes out as the pointer rests on the music: an arrow, or pause
+/// (play, while it's paused).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Song(Side),
+    Pause,
+}
+
+impl Button {
+    /// The button of the pill's `zone`.
+    pub fn of(zone: Option<Zone>) -> Option<Self> {
+        if zone == Some(Zone::Pause) {
+            return Some(Button::Pause);
+        }
+        Side::of(zone).map(Button::Song)
+    }
+}
+
+/// How a press on a button stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Press {
+    /// The button wasn't ready yet: the click is the music's.
+    Early,
+    Ready,
+    /// It went from under the mouse: the click does nothing.
+    Withdrawn,
+}
+
 /// What a click on the pill does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Click {
     /// It goes to the song on that side.
     Song(Side),
-    /// Nothing: the arrow was let go of elsewhere.
+    /// It pauses the music, or plays it again.
+    Pause,
+    /// Nothing: the button was let go of elsewhere.
     Nothing,
-    /// It isn't an arrow's: the zone under it opens its card.
+    /// It isn't a button's: the zone under it opens its card.
     Card,
 }
 
@@ -121,13 +151,13 @@ fn secs(now: Instant, at: Instant) -> f32 {
 pub enum Words {
     /// The date and the time logged, as always.
     Day,
-    /// The song just come: its title and artist.
+    /// The song just come: its title and artist. Or what a moment says.
     Song(String, String),
 }
 
 /// Something melting into another: what it was, how much of it was still
 /// there, since when, and which way they move.
-struct Melt<T> {
+pub(super) struct Melt<T> {
     old: Option<(T, f32)>,
     at: Instant,
     dir: f32,
@@ -136,7 +166,7 @@ struct Melt<T> {
 }
 
 impl<T> Melt<T> {
-    fn done(now: Instant) -> Self {
+    pub(super) fn done(now: Instant) -> Self {
         Self {
             old: None,
             at: now.checked_sub(SETTLES).unwrap_or(now),
@@ -154,7 +184,7 @@ impl<T> Melt<T> {
     }
 
     /// `was` starts to melt away, from however much of it was there.
-    fn start(&mut self, was: T, dir: f32, late: f32, now: Instant) {
+    pub(super) fn start(&mut self, was: T, dir: f32, late: f32, now: Instant) {
         let there = self.come(now);
         self.old = Some((was, there * there));
         self.at = now;
@@ -167,6 +197,18 @@ impl<T> Melt<T> {
         let (old, there) = self.old.as_ref()?;
         let left = there * (1. - ease(secs(now, self.at) / GOES));
         (left > 0.).then_some((old, left))
+    }
+
+    /// How it looks now.
+    pub(super) fn melting(&self, now: Instant) -> Melting<T>
+    where
+        T: Clone,
+    {
+        Melting {
+            come: self.come(now),
+            old: self.left(now).map(|(old, a)| (old.clone(), a)),
+            dir: self.dir,
+        }
     }
 }
 
@@ -185,6 +227,21 @@ struct Change {
     level: f32,
     reach: f32,
     spots: [f32; 3],
+}
+
+/// The light over the pill `s` seconds after it started `x` half widths
+/// from the middle, `t` since the island's start, `left` of its sinking to
+/// go: how strong, how wide, where its colours are and how they sway.
+pub(super) fn ease_light(s: f32, t: f32, left: f32, x: f32) -> (f32, f32, [f32; 3], [f32; 3]) {
+    let level = (0.35 + 0.65 * ease(s / 0.5)) * (s / 0.25).min(1.) * smooth(left);
+    let far = ease(s);
+    let reach = REACH * (STARTS + (1. - STARTS) * far);
+    let spots = std::array::from_fn(|i| {
+        let to = SPOTS[i] + SWAY * (t * 0.9 + i as f32 * 1.9).sin();
+        x + (to - x) * far
+    });
+    let sway = std::array::from_fn(|i| (t * 1.1 + i as f32 * 2.4).sin());
+    (level, reach, spots, sway)
 }
 
 /// Where the light's three colours rest across the pill, from its middle,
@@ -206,13 +263,15 @@ pub struct Bloom {
     leaves: Option<Instant>,
     /// The arrows: how far out they were, whether they're out, since when.
     open: (f32, bool, Instant),
-    /// Where the pointer was as they came out, and the arrow it went to
-    /// since; when that one starts to take a click, if it doesn't yet.
+    /// Where the pointer was as they came out, whether it hasn't moved
+    /// since, and the button it's on; when that one starts to take a click,
+    /// if it doesn't yet.
     came_at: i32,
-    onto: Option<Side>,
+    still: bool,
+    onto: Option<Button>,
     soon: Option<Instant>,
-    /// The button is down on this arrow, and whether that one was ready.
-    down: Option<(Side, bool)>,
+    /// The mouse is down on this button, and how that press stands.
+    down: Option<(Button, Press)>,
     /// What's playing, whose cover shows.
     song: Option<Arc<Playing>>,
     cover: Melt<Arc<Playing>>,
@@ -223,6 +282,10 @@ pub struct Bloom {
     /// The light's colours and the bars': from, to, since when.
     tones: ([Colour; 4], [Colour; 4], Instant),
     playing: (f32, bool, Instant),
+    /// Pause melting into play, or back; and when it was last pressed, and
+    /// whether that was to play.
+    toggled: Melt<bool>,
+    pressed: Option<(bool, Instant)>,
     change: Option<Change>,
     /// A change cut short by another player: how its light was, going.
     cut: Option<(f32, f32, [f32; 3], Instant)>,
@@ -241,6 +304,7 @@ impl Bloom {
             leaves: None,
             open: (0., false, long_ago),
             came_at: 0,
+            still: false,
             onto: None,
             soon: None,
             down: None,
@@ -251,6 +315,8 @@ impl Bloom {
             said: Melt::done(now),
             tones: ([[0.; 3]; 4], [[0.; 3]; 4], long_ago),
             playing: (0., false, long_ago),
+            toggled: Melt::done(now),
+            pressed: None,
             change: None,
             cut: None,
             flash: None,
@@ -273,12 +339,16 @@ impl Bloom {
         self.leaves = None;
         // An arrow held as a banner takes the pill's place does nothing
         // any more once it's let go of.
-        self.down = self.down.map(|(side, _)| (side, false));
+        if let Some((_, press @ Press::Ready)) = &mut self.down {
+            *press = Press::Withdrawn;
+        }
         self.set_open(false, now)
     }
 
     /// The pointer is on the pill at `x`, over `zone`.
     pub fn pointer(&mut self, zone: Option<Zone>, x: i32, now: Instant) {
+        // A stir before pause is even drawn is still resting there.
+        self.still &= zone == Some(Zone::Now) && (x - self.came_at).abs() <= STRAY;
         if !self.allowed || zone.is_none() {
             return self.left(now);
         }
@@ -294,9 +364,11 @@ impl Bloom {
         self.leaves = None;
         if self.open.1 {
             // An arrow is pressed by going to it: one that came out under
-            // a pointer that never moved isn't.
-            let went = (x - self.came_at).abs() > STRAY;
-            let gone_to = Side::of(zone).filter(|_| went || self.onto.is_some());
+            // a pointer that never moved isn't. Pause is where the pointer
+            // rests, and is easily undone.
+            let went =
+                (x - self.came_at).abs() > STRAY || matches!(self.onto, Some(Button::Song(_)));
+            let gone_to = Button::of(zone).filter(|b| went || *b == Button::Pause);
             if gone_to != self.onto {
                 self.onto = gone_to;
                 let ready = self.open.2 + READY;
@@ -308,8 +380,15 @@ impl Bloom {
         }
     }
 
+    /// Where the pointer rests since before the buttons came out: what came
+    /// out under it, it's on without another move.
+    pub fn resting(&self) -> Option<i32> {
+        (self.still && self.open.1).then_some(self.came_at)
+    }
+
     /// The pointer is off the pill.
     pub fn left(&mut self, now: Instant) {
+        self.still = false;
         self.rest = None;
         self.onto = None;
         self.soon = None;
@@ -320,22 +399,42 @@ impl Bloom {
 
     /// The first button is down on `zone`.
     pub fn press(&mut self, zone: Option<Zone>, now: Instant) {
-        self.down = Side::of(zone).map(|s| (s, self.lit(now) == Some(s)));
+        self.down = Button::of(zone).map(|b| {
+            let ready = self.lit(now) == Some(b);
+            (b, if ready { Press::Ready } else { Press::Early })
+        });
     }
 
     /// And let go, over `zone` (none off the pill): what the click does.
     pub fn release(&mut self, zone: Option<Zone>) -> Click {
         match self.down.take() {
-            Some((side, true)) if Side::of(zone) == Some(side) => Click::Song(side),
+            Some((b, Press::Ready)) if Button::of(zone) == Some(b) => match b {
+                Button::Song(side) => Click::Song(side),
+                Button::Pause => Click::Pause,
+            },
             Some(_) if !zone.is_some_and(Zone::is_music) => Click::Nothing,
-            Some((_, true)) => Click::Nothing,
+            Some((_, Press::Ready | Press::Withdrawn)) => Click::Nothing,
             _ => Click::Card,
         }
     }
 
-    /// The arrow under the pointer that would take a click.
-    pub fn lit(&self, now: Instant) -> Option<Side> {
+    /// The button under the pointer that would take a click.
+    pub fn lit(&self, now: Instant) -> Option<Button> {
         self.onto.filter(|_| now >= self.open.2 + READY)
+    }
+
+    /// Pause was pressed: its light closes in, or opens as the music plays
+    /// again. The glyph turns once the player says so.
+    pub fn toggle(&mut self, now: Instant) {
+        // Pressed again before the player has answered, it's the other way.
+        let waits = |(_, at): &(bool, Instant)| {
+            *at >= self.playing.2 && now.saturating_duration_since(*at) < SETTLES
+        };
+        let on = match self.pressed.filter(waits) {
+            Some((on, _)) => on,
+            None => self.playing.1,
+        };
+        self.pressed = Some((!on, now));
     }
 
     /// The song on `side` was asked for: the light starts at its arrow,
@@ -369,6 +468,7 @@ impl Bloom {
     pub fn play(&mut self, song: Option<&Arc<Playing>>, now: Instant) {
         let on = song.is_some_and(|p| p.playing);
         if on != self.playing.1 {
+            self.toggled.start(self.playing.1, 0., 0., now);
             self.playing = (self.playing(now), on, now);
         }
         let Some(p) = song else {
@@ -475,6 +575,7 @@ impl Bloom {
             if now >= at + REST {
                 self.rest = None;
                 self.came_at = x;
+                self.still = true;
                 changed |= self.set_open(true, now);
             }
         }
@@ -536,6 +637,7 @@ impl Bloom {
                 || still(self.open.2)
                 || still(self.tones.2)
                 || still(self.playing.2)
+                || self.pressed.is_some_and(|(_, at)| still(at))
                 || self.cover.old.is_some() && still(self.cover.at)
                 || self.cut.is_some_and(|(.., at)| still(at))
                 || self.said.old.is_some() && still(self.said.at))
@@ -571,6 +673,15 @@ impl Bloom {
             return to;
         }
         from + (to - from) * ease(secs(now, at) / CALMS)
+    }
+
+    /// How strong pause's own light is since it was pressed, and how far
+    /// open: it opens to play, and closes to pause.
+    fn pressed_light(&self, now: Instant) -> Option<(f32, f32)> {
+        let (on, at) = self.pressed.filter(|_| self.motion)?;
+        let s = secs(now, at) / FLASHES;
+        let open = if on { ease(s) } else { 1. - ease(s) };
+        (s < 1.).then(|| ((PI * s).sin(), open))
     }
 
     fn tones(&self, now: Instant) -> [Colour; 4] {
@@ -636,11 +747,7 @@ impl Bloom {
         if !self.motion {
             return Melting::whole();
         }
-        Melting {
-            come: m.come(now),
-            old: m.left(now).map(|(old, a)| (old.clone(), a)),
-            dir: m.dir,
-        }
+        m.melting(now)
     }
 
     /// Everything that's drawn of it now.
@@ -673,6 +780,9 @@ impl Bloom {
             // At rest a little of it stays round the music.
             rest: (0.34 + 0.22 * open.min(1.)) * (0.35 + 0.65 * playing) * (1. + 0.12 * breath),
             play: playing,
+            on: self.playing.1,
+            toggled: self.melting(&self.toggled, now),
+            pressed: self.pressed_light(now),
             breath,
             wander: std::array::from_fn(|i| {
                 let i = i as f32;
@@ -735,9 +845,14 @@ impl Melting<Arc<Playing>> {
 
 /// How the music looks at one moment, on the pill and on its card.
 pub struct Shine {
-    /// How far out the arrows are, and the one that would take a click.
+    /// How far out the arrows and pause are, and which would take a click.
     pub open: f32,
-    pub lit: Option<Side>,
+    pub lit: Option<Button>,
+    /// Whether the music plays, pause and play melting into each other, and
+    /// the light since it was pressed: how strong, how far open (0 to 1).
+    pub on: bool,
+    pub toggled: Melting<bool>,
+    pub pressed: Option<(f32, f32)>,
     /// The light's colours, and the bars'.
     pub tones: [Colour; 3],
     pub bars: Colour,
@@ -771,17 +886,19 @@ pub struct Shine {
 }
 
 impl Shine {
-    /// The music at rest, for the preview in Settings.
-    pub fn still(p: &Playing) -> Self {
-        let [a, b, c, bars] = tones(p);
+    /// No music, only these colours and words: a moment's, still dark.
+    pub(super) fn plain(tones: [Colour; 3], says: Words) -> Self {
         Self {
             open: 0.,
             lit: None,
-            tones: [a, b, c],
-            bars,
-            rest: if p.playing { 0.34 } else { 0.12 },
+            on: false,
+            toggled: Melting::whole(),
+            pressed: None,
+            tones,
+            bars: tones[0],
+            rest: 0.,
             level: 0.,
-            play: if p.playing { 1. } else { 0. },
+            play: 0.,
             breath: 0.,
             wander: [(0., 0.); 3],
             spread: 1.,
@@ -793,7 +910,18 @@ impl Shine {
             cover: Melting::whole(),
             name: Melting::whole(),
             words: Melting::whole(),
-            says: Words::Day,
+            says,
+        }
+    }
+
+    /// The music at rest, for the preview in Settings.
+    pub fn still(p: &Playing) -> Self {
+        let [a, b, c, bars] = tones(p);
+        Self {
+            bars,
+            rest: if p.playing { 0.34 } else { 0.12 },
+            play: if p.playing { 1. } else { 0. },
+            ..Self::plain([a, b, c], Words::Day)
         }
     }
 }
@@ -904,11 +1032,12 @@ mod tests {
         let ready = t0 + REST + READY;
         assert_eq!((b.lit(t0 + ms(300)), b.next()), (None, Some(ready)));
         assert!(b.tick(ready));
-        assert_eq!((b.lit(ready), b.next()), (Some(Side::Next), None));
+        assert_eq!(b.lit(ready), Some(Button::Song(Side::Next)));
+        assert_eq!(b.next(), None);
         b.press(NEXT, ready);
         assert_eq!(b.release(NEXT), Click::Song(Side::Next));
         b.pointer(BACK, 70, t0 + ms(1000));
-        assert_eq!(b.lit(t0 + ms(1000)), Some(Side::Back));
+        assert_eq!(b.lit(t0 + ms(1000)), Some(Button::Song(Side::Back)));
         // Pressed, and let go of elsewhere: nothing.
         for off in [None, NEXT, MUSIC, Some(Zone::Day)] {
             b.press(BACK, t0 + ms(1000));
@@ -930,6 +1059,78 @@ mod tests {
     }
 
     #[test]
+    fn pause_takes_a_click_where_the_pointer_rests() {
+        let t0 = Instant::now();
+        const PAUSE: Option<Zone> = Some(Zone::Pause);
+        let mut b = out(t0);
+        // It came out under the pointer, which doesn't move.
+        let x = b.resting().unwrap();
+        b.pointer(PAUSE, x, t0 + REST);
+        assert_eq!(b.resting(), None, "told once");
+        // Nor does a stir before it's drawn there lose it.
+        let mut b = out(t0);
+        b.pointer(MUSIC, x + 1, t0 + ms(125));
+        assert_eq!(b.resting(), Some(x));
+        b.pointer(PAUSE, x, t0 + ms(130));
+        // Too soon, the click is the music's: it opens the player.
+        b.press(PAUSE, t0 + ms(200));
+        assert_eq!(b.release(PAUSE), Click::Card);
+        let ready = t0 + REST + READY;
+        assert_eq!(b.next(), Some(ready));
+        assert!(b.tick(ready));
+        assert_eq!(b.lit(ready), Some(Button::Pause));
+        b.press(PAUSE, ready);
+        assert_eq!(b.release(PAUSE), Click::Pause);
+        // Let go of elsewhere, nothing; on the cover, the player.
+        for off in [None, MUSIC, NEXT] {
+            b.press(PAUSE, ready);
+            assert_eq!(b.release(off), Click::Nothing, "{off:?}");
+        }
+        b.press(MUSIC, ready);
+        assert_eq!(b.release(MUSIC), Click::Card);
+        // Slipping from it onto an arrow isn't going to that arrow.
+        b.pointer(NEXT, x + 1, ready);
+        assert_eq!(b.lit(ready), None);
+        b.pointer(NEXT, x + 9, ready);
+        assert_eq!(b.lit(ready), Some(Button::Song(Side::Next)));
+        // Gone and folded, nothing rests on it.
+        b.left(ready);
+        assert_eq!(b.resting(), None);
+    }
+
+    #[test]
+    fn pausing_turns_the_glyph_once_the_player_has() {
+        let t0 = Instant::now();
+        let at = |n| t0 + ms(n);
+        let mut b = out(t0);
+        assert!(b.shine(at(2000)).on && b.shine(at(2000)).pressed.is_none());
+        b.toggle(at(2000));
+        let (strong, open) = b.shine(at(2200)).pressed.unwrap();
+        assert!(strong > 0.5 && open < 1., "it closes in");
+        assert!(b.moving(at(2200)) && b.shine(at(2200)).on);
+        let mut p = Arc::into_inner(song(t0, "a", 1)).unwrap();
+        p.playing = false;
+        b.play(Some(&Arc::new(p)), at(2300));
+        let s = b.shine(at(2350));
+        assert!(!s.on && !s.toggled.is_whole());
+        assert!(s.toggled.old.unwrap().0, "pause melts away");
+        assert!(!b.moving(at(4000)), "then it rests");
+        assert!(b.shine(at(4000)).toggled.is_whole());
+        // Twice before the player answers: the second plays it again.
+        let mut twice = out(t0);
+        twice.toggle(at(2000));
+        twice.toggle(at(2100));
+        let open = |n| twice.shine(at(n)).pressed.unwrap().1;
+        assert!(open(2200) < open(2400), "it opens");
+        // Played again, the light opens instead.
+        b.toggle(at(5000));
+        let open = |n| b.shine(at(n)).pressed.unwrap().1;
+        assert!(open(5100) < open(5300));
+        b.set_motion(false);
+        assert!(b.shine(at(5200)).pressed.is_none());
+    }
+
+    #[test]
     fn an_arrow_held_as_a_banner_comes_does_nothing() {
         let t0 = Instant::now();
         let mut b = out(t0);
@@ -937,6 +1138,14 @@ mod tests {
         b.press(NEXT, t0 + ms(600));
         b.allow(false, t0 + ms(650));
         assert_eq!(b.release(None), Click::Nothing);
+        // Nor where the music is again, words having come over it.
+        for zone in [Zone::Pause, Zone::Next] {
+            let mut b = out(t0);
+            b.pointer(Some(zone), 130, t0 + ms(600));
+            b.press(Some(zone), t0 + ms(600));
+            b.allow(false, t0 + ms(650));
+            assert_eq!(b.release(MUSIC), Click::Nothing);
+        }
         // The next click is its own.
         b.press(MUSIC, t0 + ms(900));
         assert_eq!(b.release(MUSIC), Click::Card);
@@ -1140,7 +1349,7 @@ mod tests {
         // Out at once, they still aren't pressed at once.
         b.pointer(NEXT, 130, at(200));
         assert_eq!(b.lit(at(200)), None);
-        assert_eq!(b.lit(at(400)), Some(Side::Next));
+        assert_eq!(b.lit(at(400)), Some(Button::Song(Side::Next)));
         assert!(b.tick(at(400)));
         b.go(Side::Next, 0.5, at(1000));
         b.play(Some(&song(at(1200), "b", 2)), at(1200));

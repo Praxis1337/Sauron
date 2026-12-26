@@ -112,6 +112,8 @@ pub struct Timer {
     pub running: bool,
     /// Seconds into the current countdown (or counted up, in Flow).
     pub elapsed: f64,
+    /// Seconds put on this countdown since it began.
+    pub extra: f64,
     /// A sprint's length, in minutes.
     pub sprint_min: u32,
     /// Pomodoro work and break lengths, in minutes.
@@ -130,6 +132,7 @@ impl Default for Timer {
             mode: Mode::Sprint,
             running: false,
             elapsed: 0.,
+            extra: 0.,
             sprint_min: DEFAULT_SPRINT_MIN,
             work_min: DEFAULT_POMO_WORK_MIN,
             break_min: DEFAULT_POMO_BREAK_MIN,
@@ -183,7 +186,15 @@ impl Timer {
     pub fn more(&mut self, secs: f64) {
         if self.length().is_some() {
             self.elapsed -= secs;
+            self.extra += secs;
         }
+    }
+
+    /// How long this countdown is in all, in minutes, with what was put on
+    /// it (0 in Flow).
+    pub fn planned_min(&self) -> u32 {
+        self.length()
+            .map_or(0, |l| ((l + self.extra) / 60.).round() as u32)
     }
 
     /// Lets `secs` pass. Returns the seconds of work done (for the attached
@@ -208,6 +219,7 @@ impl Timer {
             }
             left -= step;
             if self.elapsed >= len {
+                self.extra = 0.;
                 match self.mode {
                     Mode::Sprint => {
                         self.running = false;
@@ -439,6 +451,10 @@ pub struct FocusUi {
     pub next_id: u64,
     /// When each task last moved between sections, so it slides in.
     pub moved: HashMap<u64, Instant>,
+    /// Cards just ticked, still in their old column for a moment.
+    pub leaving: Vec<Leaving>,
+    /// The light over the board once nothing is left to do.
+    pub board_light: Option<super::glow::Sweep>,
     pub new_task: String,
     /// Task card currently showing an inline title input right on the board.
     pub inline_editing: Option<u64>,
@@ -540,6 +556,80 @@ pub struct FocusUi {
     pub error: String,
 }
 
+/// A card that was just ticked. Its task is under Done already; the card
+/// stays where it was while its checkbox glows and its words fade.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Leaving {
+    pub id: u64,
+    pub from: Section,
+    /// The tasks above it in its column, the nearest first.
+    pub above: Vec<u64>,
+    pub at: Instant,
+}
+
+impl Leaving {
+    pub const HOLD: std::time::Duration = std::time::Duration::from_millis(600);
+
+    /// How far it is through its hold, 0 to 1.
+    pub fn part(&self) -> f32 {
+        (self.at.elapsed().as_secs_f32() / Self::HOLD.as_secs_f32()).min(1.)
+    }
+}
+
+impl FocusUi {
+    /// The ticked card still in its old column, while it's there.
+    pub fn leaving(&self, id: u64) -> Option<&Leaving> {
+        self.leaving
+            .iter()
+            .find(|l| l.id == id && l.at.elapsed() < Leaving::HOLD)
+    }
+
+    /// The board's column as shown: with the cards that are leaving it, and
+    /// without those not here yet.
+    pub fn column(&self, section: Section) -> Vec<&Task> {
+        let leaves = |t: &Task| {
+            (t.section == Section::Done)
+                .then(|| self.leaving(t.id))
+                .flatten()
+        };
+        let mut shown: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|t| t.section == section && leaves(t).is_none())
+            .collect();
+        let mut left: Vec<(&Leaving, &Task)> = self
+            .tasks
+            .iter()
+            .filter_map(|t| Some((leaves(t)?, t)))
+            .filter(|(l, _)| l.from == section)
+            .collect();
+        // From the top, so one goes under another that leaves too.
+        left.sort_by_key(|(l, _)| (l.above.len(), l.at));
+        for (l, t) in left {
+            let place = |id: &u64| shown.iter().position(|s| s.id == *id);
+            let at = l.above.iter().find_map(place).map_or(0, |i| i + 1);
+            shown.insert(at, t);
+        }
+        shown
+    }
+
+    /// Whether anything is left to do: tasks with a title, but for the one a
+    /// fresh board starts with.
+    pub fn all_done(&self) -> bool {
+        let example = super::update::focus::welcome_task().title;
+        !self
+            .tasks
+            .iter()
+            .any(|t| t.section != Section::Done && !t.title.trim().is_empty() && t.title != example)
+    }
+
+    /// No light moves any more, and each card is in its own column.
+    pub fn settle_lights(&mut self) {
+        self.leaving.clear();
+        self.board_light = None;
+    }
+}
+
 impl Default for FocusUi {
     fn default() -> Self {
         let then = Instant::now()
@@ -569,6 +659,8 @@ impl Default for FocusUi {
             tasks_conflict_copy: None,
             next_id: 0,
             moved: HashMap::new(),
+            leaving: Vec::new(),
+            board_light: None,
             new_task: String::new(),
             inline_editing: None,
             drag: None,

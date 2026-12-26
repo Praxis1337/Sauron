@@ -2,7 +2,7 @@
 //! background Cluster Share service.
 
 use super::{RecentShareDone, SendPayload, ShareTransfer};
-use crate::app::{notify, App, Msg};
+use crate::app::{notify, notify_told, App, Msg};
 use iced::Task;
 use sauron::share::{
     crypto::is_wrong_code, left_out_text, transfer::free_space_bytes, PeerLookupStatus, ShareCmd,
@@ -278,6 +278,7 @@ impl App {
                         ));
                     }
                     t.state = state;
+                    self.follow_transfer();
                 }
             }
             ShareEvent::TransferProgress {
@@ -302,6 +303,7 @@ impl App {
                         done_bytes,
                         bytes_per_sec,
                     };
+                    self.follow_transfer();
                 }
             }
             ShareEvent::TransferDone {
@@ -411,8 +413,10 @@ impl App {
     }
 
     /// A transfer ended while Sauron's window wasn't in front: a
-    /// notification says how, as its progress just goes from the island.
-    fn share_ended(&self, id: u64) -> Task<Msg> {
+    /// notification says how. The island says it too when all went well, and
+    /// then keeps this on its list only.
+    fn share_ended(&mut self, id: u64) -> Task<Msg> {
+        let told = self.transfer_moment(id);
         let said = self
             .share
             .transfers
@@ -420,7 +424,7 @@ impl App {
             .find(|t| t.id == id)
             .filter(|_| !self.focused)
             .and_then(ended_text);
-        notify(said.into_iter().collect())
+        notify_told(said.into_iter().collect(), told)
     }
 }
 

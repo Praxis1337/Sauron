@@ -62,6 +62,9 @@ impl App {
             || ((self.tab == Tab::Focus || self.tab == Tab::Notes) && self.focus_animating())
             // Leaving fades it out; with Reduce motion it never leaves.
             || self.welcome.as_ref().is_some_and(|w| !calm || w.leaving.is_some())
+            || (!calm
+                && self.tab == Tab::Vault
+                && self.vault_lights.moving(std::time::Instant::now()))
             || self.work_showing(calm)
             || self.feedback_showing(calm)
     }

@@ -253,6 +253,7 @@ impl Painter {
             p.docked,
             bar_clock,
             marks,
+            None,
             now,
         );
         let grows = scene.doing.grows();
@@ -268,6 +269,7 @@ impl Painter {
             &mut island,
             music.as_ref(),
             &shine,
+            paint::Lights::default(),
             !grows,
             None,
             now,
@@ -288,6 +290,7 @@ impl Painter {
         let laid = paint::list_layout(fonts, &list);
         let notes = Notes {
             banner: banner.as_ref(),
+            light: None,
             waiting: 0,
             can_open: true,
             banner_hover: None,
@@ -367,6 +370,7 @@ fn example_focus() -> FocusNow {
         elapsed_ms: (25 * 60 - (21 * 60 + 34)) * 1000,
         length_secs: Some(25 * 60),
         running: true,
+        rest: false,
         at: None,
         label: "Sprint".into(),
         task: None,
@@ -491,6 +495,7 @@ mod tests {
             docked,
             docked.then(|| scene.clock.format(wall)),
             Marks::default(),
+            None,
             now,
         );
         look.said()

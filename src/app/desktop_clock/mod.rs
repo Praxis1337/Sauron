@@ -8,6 +8,8 @@
 //! - `x11`: the worker: the island's windows and their event loop.
 //! - `island`: the island's shape and timing; `bloom`: the music's on the
 //!   pill, its arrows and a song's change; `paint`: their drawing;
+//!   `moment`: what the pill says for a moment (Focus over, a goal, a file)
+//!   and a file's light on its way;
 //!   `behind`: the frosted glass behind its cards.
 //! - `preview`: the island drawn for Settings › Island's preview.
 //! - `notify`: notifications; `media`: what's playing (`covers`: its
@@ -23,6 +25,7 @@ mod gsettings;
 mod island;
 mod media;
 mod model;
+mod moment;
 mod notify;
 mod overview;
 mod paint;
@@ -60,6 +63,10 @@ use std::{
 use tokio::sync::watch;
 pub(super) use x11::GnomeClock;
 
+/// The hint on Sauron's own notifications that says which moment the island
+/// tells it in.
+pub(super) const MOMENT_HINT: &str = "x-sauron-moment";
+
 #[derive(Default)]
 pub(super) struct State {
     /// Bumped each time the clock stops, so a stopped worker's late events
@@ -94,6 +101,12 @@ pub(super) struct State {
     pub(in crate::app) space: Option<u64>,
     /// Asks so far, for their ids.
     asks: u64,
+    /// What just happened, for the pill to say, and what watches for the
+    /// day's goal.
+    moments: Vec<moment::Moment>,
+    goals: moment::GoalWatch,
+    /// The transfer the pill follows.
+    transfer: Option<u64>,
     /// Who's using the camera and since when; since when the screen is
     /// shared.
     pub(in crate::app) camera: Option<(String, String)>,
@@ -274,6 +287,11 @@ impl App {
                 .flatten(),
             ask: (!hidden).then(|| self.island_ask()).flatten(),
             live: (!hidden).then(|| self.island_live()).flatten(),
+            moments: if hidden {
+                Vec::new()
+            } else {
+                self.desktop_clock.moments.clone()
+            },
             privacy: if hidden || !prefs.tools.privacy {
                 model::Privacy::default()
             } else {
@@ -306,6 +324,7 @@ impl App {
         self.desktop_clock.shown = false;
         self.desktop_clock.generation = self.desktop_clock.generation.wrapping_add(1);
         self.desktop_clock.test = None;
+        self.desktop_clock.moments.clear();
     }
     pub(super) fn clock_event(&mut self, event: Event) -> Task<Msg> {
         match event {
@@ -349,6 +368,7 @@ impl App {
     /// what it was asking goes to Sauron's own windows. An alert whose
     /// countdown is over hides.
     pub(super) fn island_tick(&mut self) -> Task<Msg> {
+        self.watch_goals(Instant::now(), chrono::Local::now());
         if self.desktop_clock.shown && self.desktop_clock.link.is_some() {
             let settled = self.settle_island();
             Task::batch([settled, self.hide_timed_alert(Instant::now())])
@@ -647,6 +667,25 @@ mod tests {
     }
 
     #[test]
+    fn the_pill_says_when_focus_is_over() {
+        use crate::app::focus::{Mode, TimerEvent};
+        let (mut app, rx, home) = island_app("island-moment");
+        app.focus.timer.mode = Mode::Sprint;
+        app.focus.timer.sprint_min = 25;
+        app.focus.timer.more(300.);
+        assert_eq!(app.focus.timer.planned_min(), 30, "with what was put on it");
+        let id = app.focus_moment(TimerEvent::SprintFinished, 30).unwrap();
+        app.sync_clock();
+        let said = rx.borrow().moments.clone();
+        assert_eq!((said.len(), said[0].id), (1, id));
+        assert_eq!(said[0].detail, "30 minutes");
+        // Not with the timer's switch off: the notification says it all.
+        app.c.desktop_clock.tools.focus = false;
+        assert_eq!(app.focus_moment(TimerEvent::PomodoroFinished, 25), None);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn share_offers_ask_in_the_island() {
         use sauron::share::ShareEvent;
         let (mut app, rx, home) = island_app("island-share");
@@ -676,7 +715,24 @@ mod tests {
             },
         }));
         assert!(rx.borrow().ask.is_none());
-        assert_eq!(rx.borrow().live, Some(model::Live::Transfer(50)));
+        let half = model::Live::Transfer {
+            id: 4,
+            sent: false,
+            percent: 50,
+        };
+        assert_eq!(rx.borrow().live, Some(half));
+        let last = |rx: &watch::Receiver<Frame>| rx.borrow().moments.last().cloned().unwrap();
+        assert_eq!(last(&rx).title, "Receiving");
+        assert_eq!(last(&rx).detail, "report.pdf from e1r3p2");
+        // It's here: the pill says so.
+        let _ = app.update(Msg::ShareEvent(ShareEvent::TransferDone {
+            id: 4,
+            saved_to: None,
+            received_text: None,
+        }));
+        assert_eq!(rx.borrow().live, None);
+        assert_eq!(last(&rx).title, "Received");
+        assert_eq!(last(&rx).kind, moment::Kind::Arrived { sent: false });
         std::fs::remove_dir_all(home).unwrap();
     }
 

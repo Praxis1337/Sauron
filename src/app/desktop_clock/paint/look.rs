@@ -12,7 +12,6 @@ use super::{
 use crate::{icons::Icon, theme::mix};
 use iced::Color;
 use sauron::config::TimerShows;
-use sauron::logtime::format_hm;
 use std::time::Instant;
 
 /// Everything the island says, worked out once a frame.
@@ -36,6 +35,8 @@ pub struct Look {
     /// it; 0 when it's empty).
     pub(super) live: Option<NowShow>,
     pub(super) now_w: f32,
+    /// The room a moment's words take in the Day zone's place (0 without).
+    pub(super) words_w: f32,
     /// How wide the capsule and the alert want to be.
     pub compact_w: f32,
     pub alert_w: f32,
@@ -159,6 +160,8 @@ pub(super) struct FocusShow {
     pub(super) time: String,
     pub(super) progress: f32,
     pub(super) running: bool,
+    /// A break: its ring is cool.
+    pub(super) rest: bool,
 }
 
 /// The Focus timer's little ring in the pill (and the room an icon takes
@@ -174,15 +177,19 @@ pub(super) enum NowShow {
     Alert(String),
     /// An eye, and the time left with how much of it (1 to 0).
     Break(String, f32),
-    /// An arrow down, and how far (0 to 1).
-    Transfer(String, f32),
+    /// An arrow, up as it's sent and down as it comes, and how far (0 to 1).
+    Transfer {
+        says: String,
+        done: f32,
+        sent: bool,
+    },
     Focus(FocusShow),
 }
 
 impl NowShow {
     pub(super) fn text(&self) -> &str {
         match self {
-            Self::Alert(s) | Self::Break(s, _) | Self::Transfer(s, _) => s,
+            Self::Alert(s) | Self::Break(s, _) | Self::Transfer { says: s, .. } => s,
             Self::Focus(f) => &f.time,
         }
     }
@@ -195,13 +202,18 @@ impl NowShow {
                 let left = until.saturating_duration_since(now).as_secs_f32();
                 Self::Break(Live::break_clock(*until, now), (left / total).clamp(0., 1.))
             }
-            Some(Live::Transfer(p)) => Self::Transfer(format!("{p}%"), f32::from(*p) / 100.),
+            Some(Live::Transfer { sent, percent, .. }) => Self::Transfer {
+                says: format!("{percent}%"),
+                done: f32::from(*percent) / 100.,
+                sent: *sent,
+            },
             None => {
                 let f = frame.focus.as_ref()?;
                 Self::Focus(FocusShow {
                     time: f.clock(now),
                     progress: f.progress(now),
                     running: f.running,
+                    rest: f.rest,
                 })
             }
         })
@@ -255,6 +267,21 @@ pub(super) fn day_span(
     (tw, day_w)
 }
 
+/// The room between a moment's words, or a song's title, and what follows.
+pub(super) const WORDS_GAP: f32 = 8.;
+
+/// How wide a moment's words are: the title in bold, then its detail.
+fn words_span(g: &mut Canvas, (title, detail): (&str, &str)) -> f32 {
+    g.bold = true;
+    let w = g.width(title, 14);
+    g.bold = false;
+    if detail.is_empty() {
+        return w;
+    }
+    // A hair more, so rounding never cuts the last letter.
+    w + WORDS_GAP + g.width(detail, 12) + 1.
+}
+
 /// An alert's content measured: its title's width, its detail's, and all
 /// of it with the icon.
 pub(super) fn alert_span(g: &mut Canvas, title: &str, sub: &str) -> (f32, f32, f32) {
@@ -278,6 +305,7 @@ pub fn look(
     docked: bool,
     clock: Option<String>,
     marks: Marks,
+    words: Option<(&str, &str)>,
     now: Instant,
 ) -> Look {
     let mut g = Canvas::new(fonts, 1, 1);
@@ -287,12 +315,9 @@ pub fn look(
     let to_go = need
         .filter(|_| p.shows == TimerShows::ToGo)
         .map(|n| n.saturating_sub(t.active));
-    let today_done = need.is_some_and(|n| t.active >= n);
-    island.notice(t.left, today_done, now);
-    let alert = island.alert(m.warning.is_some(), now);
+    let alert = island.alert(m.warning.is_some());
     let tone = match alert {
         Some(Alert::Idle) => k.danger,
-        Some(_) => k.success,
         None if t.left == 0 || to_go == Some(0) => k.success,
         None => k.accent,
     };
@@ -322,23 +347,11 @@ pub fn look(
         (false, Some(_), Some(n)) if n > 0 => t.active as f32 / n as f32,
         _ => t.percent as f32 / 100.,
     };
-    let alert_text = match alert.unwrap_or(Alert::Goal) {
-        Alert::Idle => (
-            Icon::AlertCircle,
-            "Still there?".to_owned(),
-            format!("Idle in 0:{:02}", m.remaining),
-        ),
-        Alert::Goal => (
-            Icon::Check,
-            "Weekly goal reached".to_owned(),
-            format_hm(t.week.total_secs, true),
-        ),
-        Alert::Today => (
-            Icon::Check,
-            "Today's target done".to_owned(),
-            format_hm(t.active, true),
-        ),
-    };
+    let alert_text = (
+        Icon::AlertCircle,
+        "Still there?".to_owned(),
+        format!("Idle in 0:{:02}", m.remaining),
+    );
     let clock_w = clock.as_ref().map_or(0., |c| g.width(c, 14));
     let (_, day_w) = day_span(&mut g, clock.is_some().then_some(clock_w), &timer, note);
     let mut live = NowShow::of(&m.frame, now);
@@ -365,7 +378,10 @@ pub fn look(
         }
     }
     let now_w = now_w(&mut g, live.as_ref(), marks.media, said.as_deref());
-    let compact_w = rest + now_w;
+    // A moment's words get the room they need, if there's that much.
+    let most = day_w.max(WIDEST - (rest - day_w) - now_w);
+    let words_w = words.map_or(0., |w| words_span(&mut g, w).min(most));
+    let compact_w = rest + (words_w - day_w).max(0.) + now_w;
     let (.., alert_w) = alert_span(&mut g, &alert_text.1, &alert_text.2);
     let alert_w = alert_w + 36.;
     Look {
@@ -382,6 +398,7 @@ pub fn look(
         dot: island.dot(now, p.motion),
         live,
         now_w,
+        words_w,
         compact_w,
         alert_w: alert_w.clamp(220., GROWN_W as f32 - 8.),
     }
@@ -407,6 +424,7 @@ mod tests {
             time: "18:42".into(),
             progress: 0.3,
             running: true,
+            rest: false,
         };
         let timer = NowShow::Focus(timer);
         assert_eq!(
@@ -481,6 +499,7 @@ mod tests {
                 true,
                 clock,
                 marks,
+                None,
                 now,
             )
         };
@@ -530,6 +549,7 @@ mod tests {
                 elapsed_ms: 60_000,
                 length_secs: Some(25 * 60),
                 running: true,
+                rest: false,
                 at: Some(now),
                 label: "Sprint".into(),
                 task: None,
@@ -540,7 +560,11 @@ mod tests {
         assert_eq!(now_text(&frame, now).as_deref(), Some("24:00"));
         // A file on its way, then an eye break, then an alert, each over
         // the one before.
-        frame.live = Some(Live::Transfer(62));
+        frame.live = Some(Live::Transfer {
+            id: 1,
+            sent: false,
+            percent: 62,
+        });
         assert_eq!(now_text(&frame, now).as_deref(), Some("62%"));
         frame.live = Some(Live::Break(now + Duration::from_secs(24)));
         assert_eq!(now_text(&frame, now).as_deref(), Some("0:24"));

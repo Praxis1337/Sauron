@@ -36,6 +36,7 @@ Every folder has its own cipher directory, and every **item** (a folder, or a br
 - If an item's folders fail to mount part way, the ones just opened are closed again.
 
 ### Locking
+- A row shows **Unlocked**, **Locked**, or **Partly open** (a browser with only some of its folders open). Light runs across it when its state really changes, read from the disk and not from the click, and an open one keeps a faint glow ([`src/app/glow.rs`](../src/app/glow.rs)). When the state can't be read for a moment, rows stay as they were.
 - **Lock <item>** in the inspector and a browser closing (`lock_folder`) lock one item; **Lock all** locks everything. Locking an item that is already locked is fine and leaves it locked. **Lock all** closes every folder it can, the open ones first: a folder with a problem never keeps another open, and the message names the problem and any folder still unlocked.
 - While a browser's folder locks after it closes, Sauron is busy: reopening the browser waits instead of racing the cache cleanup.
 - Locking or removing an item is refused while a Share transfer (incoming or outgoing) uses its folder.

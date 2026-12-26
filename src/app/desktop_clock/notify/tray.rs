@@ -38,8 +38,37 @@ pub struct Tray {
     queue: VecDeque<(Arc<Notice>, Instant)>,
     /// The banner, when it runs out, and how long it was given.
     banner: Option<(Arc<Notice>, Instant, Duration)>,
+    /// The banner's light, and whose was the last one and when.
+    halo: Option<Halo>,
+    lit: Option<(String, Instant)>,
+    /// Moments whose notification has no banner as the pill says it.
+    held: Vec<u64>,
     /// Changes whenever any of it does.
     pub version: u64,
+}
+
+/// The light behind a banner's icon as it comes: how strong, how long, and
+/// since when it's on screen.
+#[derive(Clone, Debug)]
+struct Halo {
+    tones: [[u8; 3]; 3],
+    much: f32,
+    lasts: Duration,
+    at: Option<Instant>,
+}
+
+/// The first banner's light and a following one's; and how long after it an
+/// app's next banner has none.
+const LIGHT: Duration = Duration::from_millis(2000);
+const NEXT_LIGHT: Duration = Duration::from_millis(1000);
+const SAME_APP: Duration = Duration::from_secs(60);
+
+/// A banner's light at one moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BannerLight {
+    pub tones: [[u8; 3]; 3],
+    /// 0 to 1.
+    pub level: f32,
 }
 
 /// A group on the list (today one, keyed "", holding every notification):
@@ -75,7 +104,75 @@ impl Tray {
             }
             self.queue.push_back((n, now))
         } else {
+            self.light_up(&n, now, false);
             self.banner = Some((n, now + HOLD, HOLD))
+        }
+    }
+
+    /// A banner is due: the light it comes with. One after another has
+    /// less, and an app's own again none, so many at once don't flicker.
+    fn light_up(&mut self, n: &Notice, now: Instant, after: bool) {
+        let again = self.lit.as_ref().is_some_and(|(app, at)| {
+            *app == n.app && now.saturating_duration_since(*at) < SAME_APP
+        });
+        self.halo = (!again).then(|| Halo {
+            tones: n.tones(),
+            much: if after { 0.5 } else { 1. },
+            lasts: if after { NEXT_LIGHT } else { LIGHT },
+            at: None,
+        });
+        self.lit = Some((n.app.clone(), now));
+    }
+
+    /// The light of the banner on show. It starts when the banner is first
+    /// seen (`shows`) and runs once: it doesn't start over when the banner
+    /// comes back after a question.
+    pub fn light(&mut self, now: Instant, shows: bool) -> Option<BannerLight> {
+        let halo = self.halo.as_mut()?;
+        if halo.at.is_none() && shows {
+            halo.at = Some(now);
+        }
+        let t = now.saturating_duration_since(halo.at?).as_secs_f32();
+        let lasts = halo.lasts.as_secs_f32();
+        if t >= lasts {
+            self.halo = None;
+            return None;
+        }
+        let smooth = |t: f32| {
+            let t = t.clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        };
+        let level = halo.much * smooth(t / (lasts * 0.2)) * smooth((lasts - t) / (lasts * 0.55));
+        Some(BannerLight {
+            tones: halo.tones,
+            level,
+        })
+    }
+
+    /// The pill says this moment: its notification came with no banner.
+    pub fn hold(&mut self, moment: u64) {
+        self.held.push(moment);
+    }
+
+    /// Sauron's own of this moment gets its banner after all: the pill
+    /// never got to say it. Only one held back for that: GNOME has shown
+    /// any other, or it was read on the list.
+    pub fn raise(&mut self, moment: u64, now: Instant) {
+        let Some(i) = self.held.iter().position(|m| *m == moment) else {
+            return;
+        };
+        self.held.remove(i);
+        let mut own = self.list.iter();
+        let found = own.find(|n| n.moment == Some(moment) && n.banner);
+        let Some(n) = found.filter(|_| !self.dnd).cloned() else {
+            return;
+        };
+        self.version += 1;
+        if self.banner.is_some() {
+            self.queue.push_back((n, now));
+        } else {
+            self.light_up(&n, now, false);
+            self.banner = Some((n, now + HOLD, HOLD));
         }
     }
 
@@ -113,6 +210,7 @@ impl Tray {
     fn next_banner(&mut self, now: Instant) -> Option<(Arc<Notice>, Instant, Duration)> {
         while let Some((n, since)) = self.queue.pop_front() {
             if now.saturating_duration_since(since) < STALE {
+                self.light_up(&n, now, true);
                 return Some((n, now + NEXT_HOLD, NEXT_HOLD));
             }
         }
@@ -229,6 +327,7 @@ impl Tray {
     pub fn seen(&mut self) {
         self.unseen = 0;
         self.queue.clear();
+        self.held.clear();
         self.banner = None;
         self.open.clear();
         self.full.clear();
@@ -348,6 +447,64 @@ mod tests {
         assert_eq!(t.version, v, "no change, nothing to redraw");
         t.toggle_dnd();
         assert!(!t.dnd);
+    }
+
+    /// What the pill says itself is on the list, unseen, with no banner;
+    /// unless it never got to say it.
+    #[test]
+    fn a_moment_s_notification_has_a_banner_only_if_it_was_missed() {
+        let now = Instant::now();
+        let mut t = Tray::default();
+        let mut n = Notice::example("notify-send", "Sauron", "Sprint done.");
+        n.moment = Some(7);
+        t.add(n, now, true);
+        assert!(t.banner(now, false).is_none());
+        assert_eq!((t.list.len(), t.unseen), (1, 1));
+        t.raise(7, now);
+        assert!(t.banner(now, false).is_none(), "GNOME showed it");
+        t.hold(7);
+        t.raise(8, now);
+        assert!(t.banner(now, false).is_none(), "another's");
+        t.raise(7, now);
+        assert_eq!(t.banner(now, false).unwrap().title, "Sauron");
+        assert_eq!((t.list.len(), t.unseen), (1, 1), "still once on the list");
+    }
+
+    #[test]
+    fn a_banner_s_light_runs_once_and_not_for_the_same_app_again() {
+        let ms = Duration::from_millis;
+        let now = Instant::now();
+        let mut t = Tray::default();
+        let note = |app: &str| Notice::example(app, "Hi", "there");
+        t.add(note("Discord"), now, false);
+        // Covered at first: it starts once it's seen.
+        assert_eq!(t.light(now + ms(300), false), None);
+        assert_eq!(t.light(now + ms(500), true).unwrap().level, 0.);
+        let full = t.light(now + ms(1000), true).unwrap();
+        assert!(full.level > 0.95);
+        assert_eq!(full.tones[0], note("Discord").tone);
+        // An update leaves it be; under a question it goes on by itself.
+        let mut update = note("Discord");
+        update.replaces = Some(t.list[0].key);
+        t.add(update, now + ms(1100), false);
+        assert!(t.light(now + ms(1200), false).unwrap().level > 0.9);
+        assert_eq!(t.light(now + ms(2500), true), None);
+        assert_eq!(t.light(now + ms(2600), true), None, "never again");
+        // The next one, of the same app: none. Another app's: less.
+        t.add(note("Discord"), now + ms(2600), false);
+        t.add(note("Zen"), now + ms(2600), false);
+        t.skip(now + ms(3000));
+        assert_eq!(t.light(now + ms(3000), true), None);
+        t.skip(now + ms(3000));
+        assert_eq!(t.light(now + ms(3000), true).unwrap().level, 0.);
+        let next = t.light(now + ms(3300), true).unwrap().level;
+        assert!((0.4..=0.5).contains(&next), "{next}");
+        assert_eq!(t.light(now + ms(4000), true), None);
+        // Much later, the same app's is lit again.
+        t.skip(now + ms(5000));
+        let later = now + Duration::from_secs(90);
+        t.add(note("Zen"), later, false);
+        assert!(t.light(later, true).is_some());
     }
 
     #[test]

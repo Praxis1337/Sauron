@@ -1,6 +1,7 @@
 //! A notification call read off the bus: a freedesktop Notify call or a
 //! GTK app's AddNotification, turned into a `Notice`, with its light
 //! markup dropped.
+use super::super::MOMENT_HINT;
 use super::{
     apps::bus_name,
     cut, next_key, tone,
@@ -39,7 +40,9 @@ pub(super) struct Hints(pub Fields);
 fn hint_kind(key: &str) -> Kind {
     match key {
         _ if IMAGE_HINTS.contains(&key) => Kind::Image,
-        "desktop-entry" | "transient" | "urgency" | "image-path" | "image_path" => Kind::Value,
+        MOMENT_HINT | "desktop-entry" | "transient" | "urgency" | "image-path" | "image_path" => {
+            Kind::Value
+        }
         _ => Kind::Skip,
     }
 }
@@ -200,6 +203,10 @@ pub(super) fn notice(args: Args, at: SystemTime) -> Option<(Notice, u32)> {
         transient: hints.values.get("transient").is_some_and(|v| flag(v)),
         banner: true,
         urgency: fdo_urgency(hints.values.get("urgency").map(|v| &**v)),
+        moment: hints
+            .values
+            .get(MOMENT_HINT)
+            .and_then(|v| text(v)?.parse().ok()),
         entry,
         pids: Vec::new(),
         gtk: None,
@@ -258,6 +265,7 @@ pub(super) fn gtk_notice(
             fields.get("priority").map(|v| &**v),
             fields.get("urgent").map(|v| &**v),
         ),
+        moment: None,
         entry: Some(app_id.to_owned()),
         pids: Vec::new(),
         gtk: Some(Gtk {
@@ -464,7 +472,15 @@ mod tests {
             OwnedValue::try_from(Value::from(true)).unwrap(),
         );
         let (n, replaces) = notice(a, SystemTime::now()).unwrap();
-        assert_eq!((replaces, n.transient), (7, true));
+        assert_eq!((replaces, n.transient, n.moment), (7, true, None));
+        // Sauron's own, of something the pill says.
+        let mut a = args("notify-send", 0, "Sauron", "Sprint done.");
+        a.6 .0.values.insert(
+            MOMENT_HINT.into(),
+            OwnedValue::try_from(Value::from("12")).unwrap(),
+        );
+        assert_eq!(notice(a, SystemTime::now()).unwrap().0.moment, Some(12));
+        assert!(matches!(hint_kind(MOMENT_HINT), Kind::Value));
     }
 
     #[test]

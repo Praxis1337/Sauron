@@ -16,6 +16,7 @@ use super::{
 use crate::{
     app::{
         focus::{Mode, NoteTarget, Pane, ROUNDS, SPRINT_PRESETS},
+        glow::{Light, Side},
         update::focus::{
             FocusMsg, FOLDER_FIELD, INLINE_TASK_TITLE_FIELD, LIST_FIELD, NOTE_READ_SCROLL,
             SPRINT_FIELD, TASK_NEW_LIST_FIELD, TASK_SUBTASK_FIELD, TASK_TITLE_FIELD,
@@ -24,7 +25,7 @@ use crate::{
     },
     icons::{icon, Icon},
     layers::clean_canvas,
-    theme::{alpha, boxed, button_paint, fill, pad, rgb, Btn, Colors},
+    theme::{alpha, boxed, button_paint, fill, mix, pad, rgb, Btn, Colors},
 };
 use iced::{
     alignment, mouse,
@@ -35,7 +36,7 @@ use iced::{
     Alignment, Color, Element, Length, Point, Radians, Rectangle, Renderer, Theme,
 };
 use sauron::focus::{self as files, list_name, short_time, Section, Task};
-use std::f32::consts::PI;
+use std::{f32::consts::PI, time::Instant};
 
 fn f(m: FocusMsg) -> Msg {
     Msg::Flow(m)
@@ -236,8 +237,6 @@ impl NotesGraph {
     }
 }
 
-use crate::theme::mix;
-
 impl canvas::Program<Msg> for NotesGraph {
     type State = ();
 
@@ -433,6 +432,46 @@ fn check<'a>(k: Colors, done: bool, msg: Msg) -> El<'a> {
     .on_press(msg)
     .style(button_paint(k, Btn::Plain))
     .into()
+}
+
+/// The same with a soft glow around it, as strong as `light`.
+fn glowing_check<'a>(k: Colors, done: bool, light: Light, msg: Msg) -> El<'a> {
+    container(check(k, done, msg))
+        .style(move |_: &Theme| container::Style {
+            border: iced::Border {
+                radius: 9.into(),
+                ..Default::default()
+            },
+            shadow: iced::Shadow {
+                color: alpha(k.accent, (light.level * 2.5).min(0.6)),
+                offset: iced::Vector::ZERO,
+                blur_radius: 14.,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// A board column's place, from the left.
+fn column_at(s: Section) -> usize {
+    Section::ALL.iter().position(|x| *x == s).unwrap_or(0)
+}
+
+/// A board column's ground, with the light over the board on it.
+fn boxed_light(k: Colors, light: Light) -> container::Style {
+    let ground = mix(k.window, k.track, if k.dark { 0.35 } else { 0.5 });
+    container::Style {
+        background: Some(if light.level > 0. {
+            light.on(ground, k.accent, Side::Right)
+        } else {
+            alpha(k.track, if k.dark { 0.35 } else { 0.5 }).into()
+        }),
+        border: iced::Border {
+            radius: 12.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 fn small<'a>(k: Colors, s: &str, msg: Option<Msg>) -> El<'a> {
@@ -902,11 +941,6 @@ impl App {
     /// Tasks: Now, Next and Done side by side, as cards.
     fn focus_tasks(&self, k: Colors) -> El<'_> {
         let fo = &self.focus;
-        let shown: Vec<&Task> = fo
-            .tasks
-            .iter()
-            .filter(|t| fo.list.is_none() || t.list == fo.list)
-            .collect();
         let clear_armed = fo
             .clear_done_armed
             .is_some_and(|at| at.elapsed().as_secs_f32() < 4.);
@@ -920,7 +954,13 @@ impl App {
         let tight = (self.focus_width() - side - 16. - 24.) / 3. < COLUMN_MIN;
         let mut cols = Row::new().spacing(12).height(Length::Fill);
         for s in Section::ALL {
-            let items: Vec<&Task> = shown.iter().copied().filter(|t| t.section == s).collect();
+            let mut items = fo.column(s);
+            items.retain(|t| fo.list.is_none() || t.list == fo.list);
+            // The board's light, from Done to To Do.
+            let light = fo.board_light.map_or(Light::default(), |l| {
+                l.light_after(Instant::now(), Section::ALL.len() - 1 - column_at(s))
+            });
+            let k = light.lifted(k);
             let mut header = row![
                 caps(s.name(), k.secondary),
                 count_pill(k, items.len()),
@@ -1014,7 +1054,7 @@ impl App {
                             if target {
                                 alpha(k.accent, if k.dark { 0.14 } else { 0.08 })
                             } else {
-                                alpha(k.track, if k.dark { 0.35 } else { 0.5 })
+                                return boxed_light(k, light);
                             }
                             .into(),
                         ),
@@ -1085,10 +1125,20 @@ impl App {
                 return card.into();
             }
         }
-        let done = t.section == Section::Done;
+        // Just ticked, it's still in its old column for a moment: its words
+        // go to a finished task's grey while light comes from its checkbox.
+        let leaving = fo.leaving(t.id).filter(|_| t.section == Section::Done);
+        let section = leaving.map_or(t.section, |l| l.from);
+        let part = leaving.map_or(0., |l| l.part());
+        let light = leaving.map_or(Light::default(), |_| Light {
+            reach: 0.15 + 0.6 * ease_out(part),
+            level: 0.24 * (part * PI).sin(),
+        });
+        let k = light.lifted(k);
+        let done = section == Section::Done;
         let selected = fo.task_editor.as_ref().is_some_and(|d| d.id == t.id);
         let mut top = row![
-            check(k, done, f(FocusMsg::Tick(t.id))),
+            glowing_check(k, done || leaving.is_some(), light, f(FocusMsg::Tick(t.id))),
             text(if t.title.is_empty() {
                 "Untitled task"
             } else {
@@ -1097,9 +1147,9 @@ impl App {
             .size(13)
             .font(crate::theme::ui_font(iced::font::Weight::Semibold))
             .color(if done || t.title.is_empty() {
-                k.tertiary
+                k.secondary
             } else {
-                k.text
+                mix(k.text, k.secondary, part)
             })
             .width(Length::Fill),
         ]
@@ -1141,16 +1191,19 @@ impl App {
             meta_row = meta_row.push(dot(list_color(l), 7.));
         }
         meta_row = meta_row.push(
-            container(label(meta, 11, k.tertiary).wrapping(text::Wrapping::None))
-                .width(Length::Fill)
-                .clip(true),
+            container(
+                label(meta, 11, if done { k.secondary } else { k.tertiary })
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .clip(true),
         );
-        let back = match t.section {
+        let back = match section {
             Section::Next => None,
             Section::Now => Some(Section::Next),
             Section::Done => Some(Section::Now),
         };
-        let on = match t.section {
+        let on = match section {
             Section::Next => Some(Section::Now),
             Section::Now => Some(Section::Done),
             Section::Done => None,
@@ -1229,7 +1282,7 @@ impl App {
                 .padding(pad(0., 0., 0., 28.)),
             );
         }
-        if t.section == Section::Now {
+        if section == Section::Now {
             if let Some(i) = t.next_step() {
                 c = c.push(
                     row![
@@ -1258,7 +1311,11 @@ impl App {
                         card_bg
                     }
                     .into(),
-                ),
+                )
+                .map(|bg| match bg {
+                    iced::Background::Color(c) => light.on(c, k.accent, Side::Left),
+                    bg => bg,
+                }),
                 border: iced::Border {
                     color: if carried {
                         alpha(k.accent, 0.35)
@@ -1297,7 +1354,16 @@ impl App {
             col = col.push(drop_line(k));
         }
         container(col.push(area))
-            .padding(pad(0., 0., 0., self.slide_in(t.id)))
+            .padding(pad(
+                0.,
+                0.,
+                0.,
+                if leaving.is_some() {
+                    0.
+                } else {
+                    self.slide_in(t.id)
+                },
+            ))
             .into()
     }
 

@@ -79,8 +79,20 @@ impl App {
         self.count = state.count;
         self.legacy_vault = state.legacy;
         self.phone_enrolled = state.phone;
-        self.open_dirs = state.open_dirs;
-        self.moved_open = state.moved_open;
+        // Not readable just now: they're as they were.
+        if let Some(open) = state.open_dirs {
+            let shown = |f: &Path| self.shows_open(f);
+            let now_open = |f: &Path| open.contains(f) || state.moved_open.contains(f);
+            let known = self.open_dirs.iter().chain(&self.moved_open);
+            let changed = super::glow::differences(
+                shown,
+                now_open,
+                known.chain(&open).chain(&state.moved_open),
+            );
+            self.vault_lights.changed(changed, Instant::now());
+            self.open_dirs = open;
+            self.moved_open = state.moved_open;
+        }
         sauron::updates::unlocked_now(&self.open_dirs);
         self.backups = state.backups;
     }
@@ -368,11 +380,66 @@ fn read_vault(p: &sauron::config::AppPaths, dirs: &[PathBuf], heal: bool) -> Vau
         count: vault::count(p),
         legacy: vault::legacy_vault(p),
         phone: vault::phone::enrolled(p),
-        open_dirs: vault::unlocked_dirs(p).unwrap_or_default(),
+        open_dirs: vault::unlocked_dirs(p).ok(),
         moved_open: moved_open(p),
         backups: dirs
             .iter()
             .filter_map(|dir| vault::retained_backup(p, dir).map(|b| (dir.clone(), b)))
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod light_tests {
+    use super::*;
+    use crate::app::glow::Opened;
+
+    fn state(app: &App, open: Option<&[&PathBuf]>) -> VaultState {
+        VaultState {
+            open_dirs: open.map(|o| o.iter().map(|p| (*p).clone()).collect()),
+            moved_open: Default::default(),
+            ..read_vault(&app.p, &[], false)
+        }
+    }
+
+    #[test]
+    fn a_row_lights_up_when_its_folder_really_opens_and_is_seen() {
+        let home = std::env::temp_dir().join(format!("sg-vault-light-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let paths = sauron::config::AppPaths::from_home(home.clone());
+        let (mut app, _) = App::new((paths, Default::default(), Tab::Vault));
+        (app.welcome, app.modal, app.focused) = (None, None, true);
+        app.c.reduce_motion = Some(false);
+        let (a, b) = (home.join("A"), home.join("B"));
+        app.c.encrypt_dirs = vec![a.clone(), b.clone()];
+        let now = Instant::now();
+        let moving = |app: &App| app.vault_lights.moving(Instant::now());
+        app.apply_vault(state(&app, Some(&[])));
+        app.follow_vault_lights(now);
+        assert!(!moving(&app), "nothing changed");
+        // Opened under its sheet: once that's gone.
+        app.modal = Some(Modal::Pass(Mode::Decrypt));
+        app.apply_vault(state(&app, Some(&[&a])));
+        app.follow_vault_lights(now);
+        assert!(!moving(&app));
+        app.modal = None;
+        app.follow_vault_lights(Instant::now());
+        assert!(moving(&app));
+        let both = [a.clone(), b.clone()];
+        assert_eq!(app.opened(&both), Opened::Some);
+        assert_eq!(app.opened(&both[..1]), Opened::All);
+        app.vault_lights.settle();
+        // Not readable for a moment: as it was, and no light.
+        app.apply_vault(state(&app, None));
+        app.follow_vault_lights(Instant::now());
+        assert!(app.shows_open(&a) && !moving(&app));
+        // On another page it's dropped, not kept for later.
+        app.tab = Tab::Home;
+        app.apply_vault(state(&app, Some(&[])));
+        app.follow_vault_lights(Instant::now());
+        app.tab = Tab::Vault;
+        app.follow_vault_lights(Instant::now());
+        assert!(!app.shows_open(&a) && !moving(&app));
+        std::fs::remove_dir_all(home).unwrap();
     }
 }

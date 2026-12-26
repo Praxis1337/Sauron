@@ -34,7 +34,7 @@ pub(super) use apps::lineage;
 pub use apps::{entry_for, gtk_action, run_gtk, start_entry};
 pub use banners::{restore_gnome_banners, restore_gnome_banners_before_exit, GnomeBanners};
 pub use listen::Notices;
-pub use tray::{Group, Tray};
+pub use tray::{BannerLight, Group, Tray};
 
 use std::{
     hash::{Hash, Hasher},
@@ -106,6 +106,8 @@ pub struct Notice {
     banner: bool,
     /// How pressing it is: a critical one GNOME shows itself.
     urgency: Urgency,
+    /// Sauron's own, of something the island tells in this moment.
+    pub moment: Option<u64>,
     /// The app's desktop entry, when it names one ("org.gnome.Nautilus").
     pub entry: Option<String>,
     /// The process that sent it, then its parents: the app's window is
@@ -204,6 +206,13 @@ pub fn take_in(
 }
 
 impl Notice {
+    /// The colours of its light, its own first: its picture's, else its
+    /// tile's and two beside that.
+    pub fn tones(&self) -> [[u8; 3]; 3] {
+        let picture = self.picture.as_ref().and_then(|p| p.tones);
+        picture.unwrap_or_else(|| super::covers::beside(self.tone))
+    }
+
     /// The island's own number for it.
     pub fn key(&self) -> u64 {
         self.key
@@ -240,6 +249,7 @@ impl Notice {
             replaces: None,
             transient: false,
             banner: true,
+            moment: None,
             urgency: Urgency::Normal,
             entry: None,
             pids: Vec::new(),

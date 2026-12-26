@@ -1,9 +1,14 @@
 //! Drawing Bloom: the light in the cover's colours, things melting into one
 //! another through a blur, and the arrows on either side of the music.
-use super::super::bloom::{Colour, Melting, Shine, Side};
+use super::super::{
+    bloom::{Button, Colour, Melting, Shine, Side},
+    moment::{way_tones, Going},
+    notify::BannerLight,
+};
 use super::{
     canvas::{Canvas, Fonts},
     compose::{blend, lay, Drawn},
+    media_card::toggle_glyph,
 };
 use crate::theme::Colors;
 use iced::Color;
@@ -99,7 +104,7 @@ fn glow(img: &mut Pixmap, (x, y): (f32, f32), r: f32, c: Colour, a: f32) {
 
 /// The light on the pill from `x0`, `iw` wide, its middle at `cy`: a little
 /// round the music (its cover's middle at `music`), as far out as `out`,
-/// and all over as a song changes.
+/// and, with `all`, all over as a song changes.
 pub(super) fn light(
     img: &mut Pixmap,
     k: &Colors,
@@ -107,18 +112,100 @@ pub(super) fn light(
     (x0, iw, cy): (f32, f32, f32),
     music: f32,
     out: f32,
+    all: bool,
 ) {
     let deep = s.tones.map(|c| behind_words(c, k.dark));
     glow(img, (music, cy), 44., deep[0], s.rest * 1.35 * out);
     glow(img, (music + 38., cy), 40., deep[1], s.rest * out);
-    let half = iw / 2.;
-    for (i, tone) in deep.into_iter().enumerate() {
-        let at = (x0 + half + half * s.spots[i], cy + 5. * s.sway[i]);
-        glow(img, at, half * s.reach, tone, 0.9 * s.level * out);
+    if all {
+        wash(img, k, s, (x0, iw, cy), out);
     }
     let cream = [255., 236., 220.];
     let hot = toward(s.tones[0], cream, 0.45);
     glow(img, (music, cy), 24., hot, 0.75 * s.flash * out);
+}
+
+/// What lights the whole pill besides a song's change: something that just
+/// happened, and a file on its way.
+#[derive(Clone, Copy, Default)]
+pub struct Lights<'a> {
+    pub moment: Option<&'a Shine>,
+    pub going: Option<Going>,
+}
+
+impl Lights<'_> {
+    /// A grey or a tint that reads over them.
+    pub(super) fn over(&self, tone: Color, k: &Colors) -> Color {
+        let tone = self.moment.map_or(tone, |s| over_light(tone, k, s));
+        match self.going {
+            Some(g) => crate::theme::mix(tone, k.text, g.a.clamp(0., 1.)),
+            None => tone,
+        }
+    }
+}
+
+/// How far the edge of a file's light fades.
+const FADE: f32 = 34.;
+
+/// The light of a file on its way: over as much of the pill as is done,
+/// from the left as it's sent and from the right as it comes.
+pub(super) fn going_light(img: &mut Pixmap, k: &Colors, g: Going, (x0, iw): (f32, f32)) {
+    let [a, b, c] = way_tones(g.sent).map(|c| behind_words(c, k.dark));
+    // Its edge starts outside, so there's none of it at 0 and all at 1.
+    let lit = (iw + FADE) * g.share.clamp(0., 1.);
+    let (from, to) = if g.sent {
+        (x0, x0 + lit)
+    } else {
+        (x0 + iw, x0 + iw - lit)
+    };
+    if lit < 1. {
+        return;
+    }
+    let stop = |at, c: Colour, much: f32| {
+        let [r, gr, b] = c.map(|v| v.round() as u8);
+        let a = (much * 0.85 * g.a.clamp(0., 1.) * 255.).round() as u8;
+        GradientStop::new(at, tiny_skia::Color::from_rgba8(r, gr, b, a))
+    };
+    let edge = (1. - FADE / lit).max(0.);
+    let shader = tiny_skia::LinearGradient::new(
+        Point::from_xy(from, 0.),
+        Point::from_xy(to, 0.),
+        vec![
+            stop(0., a, 1.),
+            stop(edge * 0.5, b, 1.),
+            stop(edge, c, 1.),
+            stop(1., c, 0.),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    );
+    // A little past the pill's end, which may fall between two pixels.
+    let (l, r) = (from.min(to) - 1., from.max(to) + 1.);
+    let area = Rect::from_ltrb(l, 0., r, img.height() as f32);
+    if let (Some(shader), Some(area)) = (shader, area) {
+        let paint = Paint {
+            shader,
+            anti_alias: false,
+            ..Paint::default()
+        };
+        img.fill_rect(area, &paint, Transform::identity(), None);
+    }
+}
+
+/// The light all over the pill, `out` of it there.
+pub(super) fn wash(
+    img: &mut Pixmap,
+    k: &Colors,
+    s: &Shine,
+    (x0, iw, cy): (f32, f32, f32),
+    out: f32,
+) {
+    let half = iw / 2.;
+    for (i, tone) in s.tones.into_iter().enumerate() {
+        let at = (x0 + half + half * s.spots[i], cy + 5. * s.sway[i]);
+        let tone = behind_words(tone, k.dark);
+        glow(img, at, half * s.reach, tone, 0.9 * s.level * out);
+    }
 }
 
 /// The card's light: where each colour rests (in half widths of the card
@@ -232,6 +319,60 @@ pub(super) fn card_light(
     }
 }
 
+/// The light of a banner coming in, from its icon at `(x, y)` out over
+/// `reach`, on the island's shape; `a` of it there.
+pub(super) fn banner_light(
+    img: &mut Pixmap,
+    k: &Colors,
+    l: &BannerLight,
+    ((x, y), reach): ((f32, f32), f32),
+    (sx, sy, sw, sh): (f32, f32, f32, f32),
+    a: f32,
+    mask: Option<&Mask>,
+) {
+    let much = l.level * a.clamp(0., 1.);
+    // Only over the shape it's on, and from its corner: it's the same
+    // wherever that is in the window.
+    let (left, top) = (sx.floor(), sy.floor());
+    let small = |v: f32| (v / SMALLER).ceil() as u32 + 2;
+    let Some(mut img4) = Pixmap::new(small(sw), small(sh)).filter(|_| much > 0.004) else {
+        return;
+    };
+    let deep = l.tones.map(|c| behind_words(c.map(f32::from), k.dark));
+    let spread = 0.5 + 0.5 * l.level;
+    for (i, (dx, r, strong)) in [(0., 1., 0.8), (0.55, 0.8, 0.5), (1., 0.7, 0.3)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = (
+            (x - left + dx * reach * spread) / SMALLER,
+            (y - top) / SMALLER,
+        );
+        glow(
+            &mut img4,
+            at,
+            r * reach * spread / SMALLER,
+            deep[i],
+            strong * much,
+        );
+    }
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..Default::default()
+    };
+    let place = Transform::from_translate(left, top).pre_scale(SMALLER, SMALLER);
+    blend(img, Drawn::whole(&img4), &paint, place, mask);
+}
+
+/// The colours for words over a banner's light: the greys come forward.
+pub(super) fn over_banner_light(k: &Colors, l: Option<BannerLight>) -> Colors {
+    let much = l.map_or(0., |l| (l.level * 2.5).min(1.));
+    Colors {
+        secondary: crate::theme::mix(k.secondary, k.text, much),
+        ..*k
+    }
+}
+
 /// A grey that reads on the player's card, over its light.
 pub(super) fn over_card_light(grey: Color, k: &Colors, s: &Shine) -> Color {
     let much = (card_rest(s) * 1.3 + s.level * 2.5).min(1.);
@@ -288,7 +429,7 @@ fn soften(line: &[[u32; 4]], out: &mut [[u32; 4]], reach: f32) {
 
 /// Blur what's in `area` of `img`, about as CSS's `blur(radius)` does:
 /// averaged three times over, both ways.
-fn blur(img: &mut Pixmap, area: IntRect, radius: f32) {
+pub(super) fn blur(img: &mut Pixmap, area: IntRect, radius: f32) {
     let reach = radius * 0.95;
     if reach < 0.1 {
         return;
@@ -427,7 +568,7 @@ pub(super) fn arrows(
         return;
     }
     for (side, x, can) in [(Side::Back, back, can_back), (Side::Next, next, can_next)] {
-        if can && s.lit == Some(side) {
+        if can && s.lit == Some(Button::Song(side)) {
             let lit = toward(s.tones[0], [255., 240., 228.], 0.42);
             glow(&mut g.img, (x, cy), 17., lit, 0.5 * come);
         }
@@ -457,9 +598,58 @@ pub(super) fn arrows(
     }
 }
 
+/// Pause in the bars' place, its middle at `(x, cy)`, as far out of the blur
+/// as the arrows; melting into play while the music's paused. It glows
+/// under the pointer, and lights up when pressed; faint if the player
+/// can't be paused.
+pub(super) fn pause(
+    g: &mut Canvas,
+    k: &Colors,
+    s: &Shine,
+    (x, cy): (f32, f32),
+    out: f32,
+    can: bool,
+) {
+    let come = s.open.min(1.);
+    if come <= 0. {
+        return;
+    }
+    let lit = toward(s.tones[0], [255., 240., 228.], 0.42);
+    if let Some((strong, open)) = s.pressed {
+        glow(
+            &mut g.img,
+            (x, cy),
+            14. + 44. * open,
+            lit,
+            0.5 * strong * come * out,
+        );
+    }
+    if can && s.lit == Some(Button::Pause) {
+        glow(&mut g.img, (x, cy), 17., lit, 0.5 * come * out);
+    }
+    let by = Melts {
+        far: 0.,
+        goes: 5.,
+        comes: 5.,
+    };
+    let room = (x - 7., cy - 7., 14., 14.);
+    let mut draw = |c: &mut Canvas, on: &bool| {
+        toggle_glyph(c, x, cy, 0.72, *on, k.text);
+    };
+    // Out of the blur with the arrows; then one glyph into the other.
+    let coming = Melting {
+        come,
+        old: None,
+        dir: 0.,
+    };
+    let strong = if can { 0.92 } else { 0.35 };
+    let m = if come < 1. { &coming } else { &s.toggled };
+    melting(g, room, m, &s.on, &by, strong * out, &mut draw);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::{faint, glass};
+    use super::super::{faint, glass, rgb, SHARE_TONE};
     use super::*;
     use crate::app::desktop_clock::{bloom::Bloom, media::Playing};
     use sauron::config::ThemeMode;
@@ -518,7 +708,7 @@ mod tests {
                     let (w, h) = (300, 28);
                     let mut img = Pixmap::new(w, h).unwrap();
                     // The cover's middle is 24 px past the words at least.
-                    light(&mut img, &k, &s, (0., w as f32, 14.), 200., 1.);
+                    light(&mut img, &k, &s, (0., w as f32, 14.), 200., 1., true);
                     let inks = [k.text, over_light(k.secondary, &k, &s)];
                     for x in 0..176 {
                         let p = img.pixel(x, h / 2).unwrap().demultiply();
@@ -532,6 +722,128 @@ mod tests {
                         for (i, ink) in inks.into_iter().enumerate() {
                             let c = contrast(over(ink, base), under);
                             assert!(c >= 4.5, "{mode:?} {tones:?} ink {i} at {x}: {c}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same over what else lights the pill: every moment from its start
+    /// to its end, and a file on its way, however far.
+    #[test]
+    fn words_read_over_moments_and_files() {
+        use crate::app::desktop_clock::moment::{Kind, Moment, Moments};
+        let t0 = Instant::now();
+        let (w, h) = (300u32, 28u32);
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let k = Colors::new(mode);
+            let (base, _) = glass(&k);
+            let check = |img: &Pixmap, lights: Lights, what: &str| {
+                let timer = Color::from_rgb8(241, 211, 198);
+                // The timer's own tint is for the dark pill.
+                let mut inks = vec![k.text, lights.over(k.secondary, &k)];
+                if k.dark {
+                    inks.push(lights.over(timer, &k));
+                    inks.push(lights.over(rgb(SHARE_TONE), &k));
+                }
+                for x in 0..w {
+                    let p = img.pixel(x, h / 2).unwrap().demultiply();
+                    let a = f32::from(p.alpha()) / 255.;
+                    let under = over(Color::from_rgba8(p.red(), p.green(), p.blue(), a), base);
+                    for (i, ink) in inks.iter().enumerate() {
+                        let c = contrast(over(*ink, base), under);
+                        assert!(c >= 4.5, "{mode:?} {what} ink {i} at {x}: {c}");
+                    }
+                }
+            };
+            for kind in [
+                Kind::Arrived { sent: true },
+                Kind::Arrived { sent: false },
+                Kind::Focus,
+                Kind::Rest,
+                Kind::Goal,
+            ] {
+                let mut all = Moments::new(t0);
+                all.bring(&[Moment::new(kind, "Focus done", String::new(), t0)]);
+                for i in 0..66u64 {
+                    let now = t0 + Duration::from_millis(i * 40);
+                    all.tick(true, now);
+                    let Some(s) = all.shine(now) else { break };
+                    let mut img = Pixmap::new(w, h).unwrap();
+                    wash(&mut img, &k, &s, (0., w as f32, 14.), 1.);
+                    let lights = Lights {
+                        moment: Some(&s),
+                        going: None,
+                    };
+                    check(&img, lights, &format!("{kind:?} {i}"));
+                }
+            }
+            for sent in [true, false] {
+                for n in 0..=20 {
+                    let share = n as f32 / 20.;
+                    let going = Going { sent, share, a: 1. };
+                    let mut img = Pixmap::new(w, h).unwrap();
+                    going_light(&mut img, &k, going, (0., w as f32));
+                    let lights = Lights {
+                        moment: None,
+                        going: Some(going),
+                    };
+                    check(&img, lights, &format!("file {sent} {share}"));
+                    let lit = |x| img.pixel(x, 14).unwrap().alpha() > 60;
+                    let (first, last) = if sent { (2, w - 3) } else { (w - 3, 2) };
+                    assert_eq!(lit(first), n > 0, "it starts at its side: {share}");
+                    // Its soft edge comes to the far end a little before.
+                    if n < 18 || n == 20 {
+                        assert_eq!(lit(last), n == 20, "whole only once done: {share}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same over a banner's light, on the glass as its app tints it.
+    #[test]
+    fn words_read_over_a_banner_s_light() {
+        let tones = [
+            [[250, 250, 250]; 3],
+            [[250, 230, 60], [80, 220, 230], [255, 255, 180]],
+            [[88, 101, 242], [120, 90, 230], [60, 140, 240]],
+            [[10, 10, 12]; 3],
+        ];
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let k = Colors::new(mode);
+            for tones in tones {
+                let [r, g, b] = tones[0];
+                let tint = Color::from_rgb8(r, g, b);
+                let (base, _) = glass(&k);
+                let base = Color {
+                    a: base.a,
+                    ..crate::theme::mix(base, tint, 0.12)
+                };
+                for level in [0.05, 0.15, 0.3, 0.5, 0.75, 1.] {
+                    let l = BannerLight { tones, level };
+                    let mut img = Pixmap::new(300, 100).unwrap();
+                    banner_light(
+                        &mut img,
+                        &k,
+                        &l,
+                        ((18., 17.), 90.),
+                        (0., 0., 300., 100.),
+                        1.,
+                        None,
+                    );
+                    let words = over_banner_light(&k, Some(l));
+                    for x in (39..290).step_by(6) {
+                        let p = img.pixel(x, 17).unwrap().demultiply();
+                        let p = Color {
+                            a: f32::from(p.alpha()) / 255.,
+                            ..Color::from_rgb8(p.red(), p.green(), p.blue())
+                        };
+                        let under = over(p, base);
+                        for ink_of in [words.text, words.secondary] {
+                            let c = contrast(over(ink_of, ink(under, 1.)), under);
+                            assert!(c >= 4.5, "{mode:?} {tones:?} {level} at {x}: {c}");
                         }
                     }
                 }

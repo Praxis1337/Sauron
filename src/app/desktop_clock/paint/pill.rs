@@ -7,7 +7,10 @@ use super::super::{
     model::{Clock, ISLAND_ROOM, PILL_W},
 };
 use super::{
-    bloom::{arrows, edge as lit_edge, ink, light, melting, over_light, Melts, ARROW},
+    bloom::{
+        arrows, blur, edge as lit_edge, going_light, ink, light, melting, over_light, pause, wash,
+        Lights, Melts, ARROW,
+    },
     canvas::{fit, rounded_mask, Canvas, Fonts},
     compose::{lay, Drawn},
     faint, glass,
@@ -16,7 +19,7 @@ use super::{
     look::{
         alert_span, day_span, status_w, Look, Mark, NowShow, BARS_W, GAP, GAUGE, MARK_W,
         MUSIC_COVER, MUSIC_GAP, MUSIC_INSET, MUSIC_NEAR, MUSIC_OFF, NOW_ICON, PAD, SAID_GAP,
-        TIMER_X, WIDEST, ZONE_GAP,
+        TIMER_X, WIDEST, WORDS_GAP, ZONE_GAP,
     },
     media_card::cover,
     rgb, CAMERA_TONE, SCREEN_TONE, SHARE_TONE,
@@ -28,7 +31,7 @@ use crate::{
 use iced::Color;
 use std::f32::consts::TAU;
 use std::time::Instant;
-use tiny_skia::Pixmap;
+use tiny_skia::{IntRect, Pixmap};
 
 /// The little liquid gauge: a rounded vial filling from the bottom, its
 /// surface rocking gently while time is counting.
@@ -68,12 +71,14 @@ fn liquid(
 
 /// The capsule's zones, left to right: Day (the clock and Log time), Now
 /// (what's happening) and Status (notifications). Each opens its own card.
-/// The music has an arrow on either side while they're out.
+/// The music has an arrow on either side while they're out, and pause in its
+/// bars' place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Zone {
     Day,
     Back,
     Now,
+    Pause,
     Next,
     Status,
 }
@@ -88,9 +93,9 @@ impl Zone {
         }
     }
 
-    /// The Now zone, or an arrow beside its music.
+    /// The Now zone, or a button of its music.
     pub fn is_music(self) -> bool {
-        matches!(self, Zone::Back | Zone::Now | Zone::Next)
+        matches!(self, Zone::Back | Zone::Now | Zone::Pause | Zone::Next)
     }
 }
 
@@ -104,6 +109,8 @@ pub struct Zones {
     /// The arrows, on either side of the Now zone, while they're out.
     pub back: Option<(i32, i32)>,
     pub next: Option<(i32, i32)>,
+    /// Pause, the Now zone's right part, out with them.
+    pub pause: Option<(i32, i32)>,
 }
 
 impl Zones {
@@ -116,10 +123,11 @@ impl Zones {
             status: self.status.map(to),
             back: self.back.map(to),
             next: self.next.map(to),
+            pause: self.pause.map(to),
         }
     }
 
-    /// The same without the arrows: their places are the music's.
+    /// The same without the arrows and pause: their places are the music's.
     pub fn folded(self) -> Self {
         let now = self.now.map(|(a, b)| {
             let from = self.back.map_or(a, |s| s.0);
@@ -129,6 +137,7 @@ impl Zones {
             now,
             back: None,
             next: None,
+            pause: None,
             ..self
         }
     }
@@ -140,6 +149,8 @@ impl Zones {
             Some(Zone::Back)
         } else if self.next.is_some_and(inside) {
             Some(Zone::Next)
+        } else if self.pause.is_some_and(inside) {
+            Some(Zone::Pause)
         } else if self.now.is_some_and(inside) {
             Some(Zone::Now)
         } else if self.status.is_some_and(inside) {
@@ -173,7 +184,8 @@ fn capsule_left(iw: f32) -> f32 {
 /// zone (the clock, a thin line, the gauge and the timer; or without the
 /// clock, the gauge and timer), then the Now zone (a line and what's timed, or
 /// the music, between its arrows), then a line and the Status zone's one
-/// mark. `hover` lights the zone under the pointer. Returns where the zones
+/// mark. A `moment` lights it all and has the Day zone's place for its
+/// words. `hover` lights the zone under the pointer. Returns where the zones
 /// are, in this canvas.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compact_content(
@@ -185,9 +197,12 @@ pub(super) fn compact_content(
     cy: f32,
     phase: Option<f32>,
     now: Option<NowPlaying>,
+    lights: Lights,
     hover: Option<Zone>,
 ) -> Zones {
+    let moment = lights.moment;
     let (tw, day_w) = day_span(g, l.clock.as_ref().map(|_| l.clock_w), &l.timer, l.note);
+    let day_w = day_w.max(l.words_w);
     let has_now = l.now_w > 0.;
     let music = has_now && l.live.is_none();
     let now = now.filter(|_| music);
@@ -223,18 +238,30 @@ pub(super) fn compact_content(
         status: has_status.then(|| span(now_end, end)),
         back: split.then(|| span(day_to, now_a)),
         next: split.then(|| span(now_b, now_to)),
+        // Wider than its glyph, up to the next arrow.
+        pause: split.then(|| {
+            let bars = button.0 + MUSIC_INSET + MUSIC_COVER + MUSIC_GAP;
+            span(bars - PAUSE_NEAR, now_b)
+        }),
     };
     if let Some(n) = now {
         let middle = button.0 + MUSIC_INSET + MUSIC_COVER / 2.;
         let out = n.out.clamp(0., 1.);
-        light(&mut g.img, k, n.shine, (x0, iw, cy), middle, out);
+        let all = moment.is_none();
+        light(&mut g.img, k, n.shine, (x0, iw, cy), middle, out, all);
+    }
+    if let Some(way) = lights.going {
+        going_light(&mut g.img, k, way, (x0, iw));
+    }
+    if let Some(s) = moment {
+        wash(&mut g.img, k, s, (x0, iw, cy), 1.);
     }
     // The zone under the pointer, or whose card is open, lit softly so it
     // reads as a button.
     if let Some(z) = hover {
         let (a, b) = match z {
             Zone::Day => (start - 8., day_end - ZONE_GAP + 8.),
-            Zone::Back | Zone::Now | Zone::Next => {
+            Zone::Back | Zone::Now | Zone::Pause | Zone::Next => {
                 (day_end + 1. + ZONE_GAP - 7., now_end - ZONE_GAP + 7.)
             }
             Zone::Status => (
@@ -244,7 +271,7 @@ pub(super) fn compact_content(
         };
         if match z {
             Zone::Day => true,
-            Zone::Back | Zone::Now | Zone::Next => has_now && !music,
+            Zone::Back | Zone::Now | Zone::Pause | Zone::Next => has_now && !music,
             Zone::Status => has_status,
         } {
             let lit = if k.dark {
@@ -261,7 +288,11 @@ pub(super) fn compact_content(
             g.rect(a, cy - 11., b - a, 22., 11., lit);
         }
     }
-    let grey = shine.map_or(k.secondary, |s| over_light(k.secondary, k, s));
+    let grey = match shine.filter(|_| moment.is_none()) {
+        Some(s) => over_light(k.secondary, k, s),
+        None => k.secondary,
+    };
+    let grey = lights.over(grey, k);
     let day = |g: &mut Canvas| {
         let left = match &l.clock {
             Some(clock) => {
@@ -290,8 +321,11 @@ pub(super) fn compact_content(
             g.text(l.note, x as i32, cy as i32, 12, grey);
         }
     };
-    match shine.filter(|s| s.says != Words::Day || !s.words.is_whole()) {
-        // A song just came: its name in the day's place, a moment.
+    match moment
+        .or(shine)
+        .filter(|s| s.says != Words::Day || !s.words.is_whole())
+    {
+        // A song just came, or a moment: its name in the day's place.
         Some(s) => {
             let by = Melts {
                 far: 12.,
@@ -328,7 +362,12 @@ pub(super) fn compact_content(
             let mid = x + NOW_ICON / 2.;
             let tone = match live {
                 NowShow::Focus(f) => {
-                    let (tone, ring) = if f.running {
+                    let (tone, ring) = if f.running && f.rest {
+                        (
+                            Color::from_rgb8(200, 224, 246),
+                            Color::from_rgb8(120, 176, 236),
+                        )
+                    } else if f.running {
                         (Color::from_rgb8(241, 211, 198), k.accent)
                     } else {
                         (k.secondary, k.secondary)
@@ -349,15 +388,27 @@ pub(super) fn compact_content(
                     g.icon(Icon::Eye, mid as i32, cy as i32, 9, tone);
                     tone
                 }
-                NowShow::Transfer(_, done) => {
-                    let tone = rgb(SHARE_TONE);
+                NowShow::Transfer { done, sent, .. } => {
+                    let tone = lights.over(rgb(SHARE_TONE), k);
                     g.round_arc(mid, cy, r + 1., 1., 1.5, faint(0.14));
                     g.round_arc(mid, cy, r + 1., *done, 1.5, tone);
-                    g.icon(Icon::Download, mid as i32, cy as i32, 9, tone);
+                    // Up as it's sent, down as it comes.
+                    let up = if *sent { -1. } else { 1. };
+                    g.rect(mid - 0.75, cy - 3.2, 1.5, 6.4, 0.7, tone);
+                    g.poly_masked(
+                        &[
+                            (mid - 3., cy + 0.6 * up),
+                            (mid + 3., cy + 0.6 * up),
+                            (mid, cy + 4. * up),
+                        ],
+                        tone,
+                        None,
+                    );
                     tone
                 }
             };
             let text = live.text();
+            let tone = lights.over(tone, k);
             g.text(text, (x + NOW_ICON + 5.) as i32, cy as i32, 13, tone);
             x += NOW_ICON + 5. + g.width(text, 13) + 8.;
         }
@@ -382,11 +433,23 @@ pub(super) fn compact_content(
                 g.rect(lx, cy - 2., (w * v).max(4.), 4., 2., tone);
             }
         } else if let Some(n) = now.filter(|n| n.out > 0. && l.marks.media) {
-            let mut b = Canvas::new(&mut *g.fonts, g.img.width() as i32, g.img.height() as i32);
             let cx = x + BARS_W / 2.;
-            let how = (ink(n.shine.bars, 1.), n.shine.dip);
-            bars_in(&mut b, (cx, cy), 22., n.md, how, n.t, n.motion);
-            lay(&mut g.img, Drawn::whole(&b.img), n.out.clamp(0., 1.), None);
+            let out = n.out.clamp(0., 1.);
+            // With the arrows out, the bars melt into pause.
+            let open = n.shine.open.min(1.);
+            if open < 1. {
+                let mut b = Canvas::new(&mut *g.fonts, g.img.width() as i32, g.img.height() as i32);
+                let how = (ink(n.shine.bars, 1.), n.shine.dip);
+                bars_in(&mut b, (cx, cy), 22., n.md, how, n.t, n.motion);
+                if open > 0. {
+                    let room = IntRect::from_xywh((cx - 16.).max(0.) as i32, 0, 32, b.img.height());
+                    if let Some(room) = room {
+                        blur(&mut b.img, room, 4. * open);
+                    }
+                }
+                lay(&mut g.img, Drawn::whole(&b.img), out * (1. - open), None);
+            }
+            pause(g, k, n.shine, (cx, cy), out, n.md.can_toggle);
             if let Some(said) = &l.said {
                 let tone = if k.dark {
                     Color::from_rgb8(241, 211, 198)
@@ -415,7 +478,7 @@ pub(super) fn compact_content(
             g.circle(mx, cy, 6.5, Color { a: 0.25, ..tone });
             g.circle(mx, cy, 4., tone);
         }
-        Mark::Moon => crescent(g, mx, cy, 5., k.secondary),
+        Mark::Moon => crescent(g, mx, cy, 5., lights.over(k.secondary, k)),
         Mark::Unseen => {
             let (s, ripple) = l.dot;
             if let Some(p) = ripple {
@@ -444,6 +507,9 @@ pub(super) fn compact_content(
     zones
 }
 
+/// How far left of the bars pause takes a click.
+const PAUSE_NEAR: f32 = 9.;
+
 /// How long the volume's line is, in the bars' place.
 const LEVEL_W: f32 = 30.;
 
@@ -457,17 +523,22 @@ fn song_name(
     (from, room): (f32, f32),
     cy: f32,
 ) {
-    const GAP: f32 = 8.;
     const LEAST: f32 = 36.;
     g.bold = true;
     let title = fit(g, title, 14, room);
     let w = g.width(&title, 14);
     g.text(&title, from as i32, cy as i32, 14, k.text);
     g.bold = false;
-    let left = room - w - GAP;
-    if !artist.is_empty() && left >= LEAST {
+    let left = room - w - WORDS_GAP;
+    if !artist.is_empty() && (left >= LEAST || left >= g.width(artist, 12)) {
         let artist = fit(g, artist, 12, left);
-        g.text(&artist, (from + w + GAP) as i32, cy as i32, 12, k.text);
+        g.text(
+            &artist,
+            (from + w + WORDS_GAP) as i32,
+            cy as i32,
+            12,
+            k.text,
+        );
     }
 }
 
@@ -537,7 +608,7 @@ pub(super) fn alert_content(g: &mut Canvas, k: &Colors, l: &Look, cx: f32, cy: f
 
 /// The capsule: its picture, its shape, and where its zones are in the
 /// pill window (none while it isn't drawn). `shine` is how the music on it
-/// looks, its arrows too: they widen it.
+/// looks, its arrows too: they widen it; `lights`, what else lights it.
 #[allow(clippy::too_many_arguments)]
 pub fn pill(
     m: &Clock,
@@ -547,6 +618,7 @@ pub fn pill(
     island: &mut Island,
     media: Option<&Playing>,
     shine: &Shine,
+    lights: Lights,
     show_capsule: bool,
     hover: Option<Zone>,
     now: Instant,
@@ -620,13 +692,23 @@ pub fn pill(
             .as_secs_f32(),
         motion: p.motion,
     });
-    let zones = compact_content(&mut layer, &k, l, x0, iw, h / 2., phase, playing, hover);
+    let zones = compact_content(
+        &mut layer,
+        &k,
+        l,
+        x0,
+        iw,
+        h / 2.,
+        phase,
+        playing,
+        lights,
+        hover,
+    );
     let mask = rounded_mask(PILL_W, height, x0, 0., iw, h, r);
     lay(&mut g.img, Drawn::whole(&layer.img), 1., mask.as_ref());
-    let line = if l.marks.media {
-        lit_edge(line, &k, shine)
-    } else {
-        line
+    let line = match lights.moment.or(l.marks.media.then_some(shine)) {
+        Some(s) => lit_edge(line, &k, s),
+        None => line,
     };
     g.ring(x0, 0., iw, h, r, 1., line);
     (g.img, shape, Some(zones))
@@ -659,10 +741,22 @@ mod tests {
             percent: 50,
         };
         let clock = docked.then(|| "Dec 16  15:30".to_owned());
-        let l = look(&m, fonts, &t, island, docked, clock, marks, at);
+        let l = look(&m, fonts, &t, island, docked, clock, marks, None, at);
         assert!(l.arrows_fit());
         let h = if docked { 28 } else { 38 };
-        let (img, shape, zones) = pill(&m, fonts, &l, h, island, Some(md), shine, true, None, at);
+        let (img, shape, zones) = pill(
+            &m,
+            fonts,
+            &l,
+            h,
+            island,
+            Some(md),
+            shine,
+            Lights::default(),
+            true,
+            None,
+            at,
+        );
         (img, shape, zones.unwrap())
     }
 
@@ -705,7 +799,14 @@ mod tests {
                 assert!((middle - rest).abs() <= 1., "{docked} {count} {i}");
                 assert!(shape.x.abs() <= 1., "{docked} {count} {i}: {}", shape.x);
                 assert_eq!(z.back.is_some(), z.next.is_some());
+                assert_eq!(z.back.is_some(), z.pause.is_some());
                 if let (Some(back), Some(now), Some(next)) = (z.back, z.now, z.next) {
+                    // Pause is the music's right part; its cover stays.
+                    let pause = z.pause.unwrap();
+                    assert!(pause.1 == now.1 && pause.1 - pause.0 >= 34, "{pause:?}");
+                    assert!(pause.0 - now.0 >= 20, "{pause:?} {now:?}");
+                    assert_eq!(z.at(pause.0), Some(Zone::Pause));
+                    assert_eq!(z.at(pause.0 - 1), Some(Zone::Now));
                     // No gap between them (a pixel they share is the arrow's).
                     let shared = (back.1 - now.0, now.1 - next.0);
                     assert!((0..=1).contains(&shared.0), "{shared:?}");
@@ -781,6 +882,71 @@ mod tests {
                 for x in music - 6..music {
                     let i = (y * w + x) as usize;
                     assert_eq!(a.0.pixels()[i], b.0.pixels()[i], "{title}: {x},{y}");
+                }
+            }
+        }
+    }
+
+    /// A moment's words are whole on the pill, docked or not, with a timer
+    /// or music by them; and it's as wide as it was once they're gone.
+    #[test]
+    fn a_moment_s_words_have_room() {
+        let now = Instant::now();
+        let mut fonts = Fonts::new();
+        let t = Totals {
+            active: 3 * 3600 + 42 * 60 + 17,
+            left: 3600,
+            week: Default::default(),
+            percent: 50,
+        };
+        let says = [
+            ("Focus done", "25 minutes"),
+            ("Focus done", "5 min break"),
+            ("Back to focus", "round 2 of 4"),
+            ("Today's target done", "4h 18m"),
+            ("Weekly goal reached", "30h 0m"),
+        ];
+        for docked in [true, false] {
+            for media in [true, false] {
+                let mut m = Clock::new();
+                m.frame.prefs.seconds = true;
+                if !media {
+                    m.frame.focus = Some(crate::app::desktop_clock::model::FocusNow {
+                        length_secs: Some(300),
+                        ..Default::default()
+                    });
+                }
+                let marks = Marks {
+                    media,
+                    bell: true,
+                    count: 3,
+                    ..Marks::default()
+                };
+                let mut look_of = |words| {
+                    let clock = docked.then(|| "Wed Dec 16  15:30:42".to_owned());
+                    let mut island = Island::new(now);
+                    look(
+                        &m,
+                        &mut fonts,
+                        &t,
+                        &mut island,
+                        docked,
+                        clock,
+                        marks,
+                        words,
+                        now,
+                    )
+                };
+                let before = look_of(None);
+                for (title, detail) in says {
+                    let l = look_of(Some((title, detail)));
+                    assert!(l.compact_w <= WIDEST && l.compact_w >= before.compact_w);
+                    let mut fonts = Fonts::new();
+                    let mut g = Canvas::new(&mut fonts, 1, 1);
+                    let small = g.width(detail, 12);
+                    g.bold = true;
+                    let whole = g.width(title, 14) + WORDS_GAP + small;
+                    assert!(l.words_w >= whole, "{title} {detail}: cut, docked {docked}");
                 }
             }
         }

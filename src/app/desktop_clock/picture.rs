@@ -42,6 +42,9 @@ pub(super) fn fits(w: i32, h: i32) -> bool {
 pub struct Picture {
     pub side: u32,
     pub rgba: Vec<u8>,
+    /// The colours of its light, the most telling first; none when it has
+    /// next to no colour.
+    pub tones: Option<[[u8; 3]; 3]>,
 }
 
 impl std::fmt::Debug for Picture {
@@ -170,13 +173,28 @@ fn square(image: image::RgbaImage) -> Picture {
         image::imageops::resize(&*cropped, side, side, image::imageops::FilterType::Triangle)
     };
     let mut rgba = small.into_raw();
+    let tones = light_of(&rgba);
     for p in rgba.as_chunks_mut::<4>().0 {
         let a = u16::from(p[3]);
         for c in &mut p[..3] {
             *c = ((u16::from(*c) * a + 127) / 255) as u8;
         }
     }
-    Picture { side, rgba }
+    Picture { side, rgba, tones }
+}
+
+/// The colours of a picture's light, from its solid pixels.
+fn light_of(rgba: &[u8]) -> Option<[[u8; 3]; 3]> {
+    let pixels = rgba.as_chunks::<4>().0.iter();
+    let solid: Vec<[u8; 3]> = pixels
+        .filter(|p| p[3] > 128)
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
+    let colourful = |p: &&[u8; 3]| p.iter().max().unwrap() - p.iter().min().unwrap() > 40;
+    if solid.iter().filter(colourful).count() * 12 < solid.len().max(12) {
+        return None;
+    }
+    super::covers::tones(solid.into_iter())
 }
 
 #[cfg(test)]

@@ -45,6 +45,7 @@ impl App {
         self.update_depth -= 1;
         // Before the popup's picture: a window shown again has its page back.
         let shown = self.follow_window();
+        self.follow_vault_lights(Instant::now());
         super::view::set_calm(self.calm());
         let backdrop = self.sync_backdrop();
         let desk = self.sync_on_screen();
@@ -321,6 +322,8 @@ impl App {
                 // The button may come up outside the window, unseen: let go
                 // of anything being carried instead of leaving it stuck.
                 if !v {
+                    self.vault_lights.settle();
+                    self.focus.settle_lights();
                     // A task card goes back, as with Esc; a held press is
                     // no click; a moved widget lands where it is.
                     self.focus.drag = None;

@@ -8,10 +8,11 @@ use super::super::{
     },
     media::{Player, Playing},
     model::{Ask, Clock, Sample, Totals},
-    notify::Notice,
+    notify::{BannerLight, Notice},
 };
 use super::{
     banner::{ask_content, ask_tone, full_content, peek_content, peek_layout, BannerHit},
+    bloom::{banner_light, over_banner_light, Lights},
     calendar::{cal_left, cal_rows, day_left, day_size, Calendar, Here},
     canvas::{rounded_mask, Canvas, Fonts},
     card_left,
@@ -194,7 +195,7 @@ pub fn grown(
         .max(asking);
     let note_tone = match cards.ask.filter(|_| asking > 0.) {
         Some(a) => ask_tone(&k, a.kind),
-        None => notes.banner.map_or(k.accent, |n| rgb(n.tone)),
+        None => notes.banner.map_or(k.accent, |n| rgb(n.tones()[0])),
     };
     let glass_color = Color {
         a: glass_color.a,
@@ -266,7 +267,18 @@ pub fn grown(
             &mut out,
             g.fonts,
             |c| {
-                let at = compact_content(c, &k, l, x, sw, centre.1, None, playing, None);
+                let at = compact_content(
+                    c,
+                    &k,
+                    l,
+                    x,
+                    sw,
+                    centre.1,
+                    None,
+                    playing,
+                    Lights::default(),
+                    None,
+                );
                 zones = Some(at);
             },
             |out, layer| lay_soft(out, layer, compact, centre, 0., true, mask.as_ref()),
@@ -286,6 +298,24 @@ pub fn grown(
             if a <= 0. {
                 continue;
             }
+            // Its light, under its words: from its icon.
+            if let Some(l) = notes.light {
+                let (w, icon, reach) = match (mode, &peek) {
+                    (Mode::Notice, Some(p)) => (p.w, (18., PEEK_H / 2.), 90.),
+                    _ => (NOTICE.0, (31., 31.), 130.),
+                };
+                let at = (card_left(capsule, w) + icon.0, content_top(mode) + icon.1);
+                banner_light(
+                    &mut out,
+                    &k,
+                    &l,
+                    (at, reach),
+                    (x, y, sw, sh),
+                    a,
+                    mask.as_ref(),
+                );
+            }
+            let k = over_banner_light(&k, notes.light);
             layered(
                 &mut out,
                 g.fonts,
@@ -481,6 +511,8 @@ fn now_card_w(page: Mode, w: f32, playing: bool, focusing: bool) -> f32 {
 pub struct Notes<'a> {
     /// The banner on show (or folding away).
     pub banner: Option<&'a Notice>,
+    /// The light it comes with.
+    pub light: Option<BannerLight>,
     /// How many wait behind it.
     pub waiting: usize,
     /// Its app has a window to bring up.

@@ -1011,7 +1011,8 @@ pub struct VaultState {
     pub count: Result<usize, String>,
     pub legacy: bool,
     pub phone: bool,
-    pub open_dirs: BTreeSet<PathBuf>,
+    /// `None` when they couldn't be read.
+    pub open_dirs: Option<BTreeSet<PathBuf>>,
     /// Folders open, but not at their own path (moved while open).
     pub moved_open: BTreeSet<PathBuf>,
     pub backups: Vec<(PathBuf, PathBuf)>,

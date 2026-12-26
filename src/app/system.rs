@@ -207,6 +207,12 @@ fn monitor() -> std::process::Command {
 }
 
 pub(super) fn notify(notifications: Vec<String>) -> Task<Msg> {
+    notify_told(notifications, None)
+}
+
+/// The same, of something the island tells in a `moment` of its own: the
+/// hint lets it keep this off the pill, on its list only.
+pub(super) fn notify_told(notifications: Vec<String>, moment: Option<u64>) -> Task<Msg> {
     if notifications.is_empty() {
         return Task::none();
     }
@@ -218,7 +224,12 @@ pub(super) fn notify(notifications: Vec<String>) -> Task<Msg> {
         .replace('>', "&gt;");
     Task::perform(
         off_runtime("notification", move || {
+            let hint = moment.map(|id| {
+                let name = super::desktop_clock::MOMENT_HINT;
+                format!("--hint=string:{name}:{id}")
+            });
             sauron::tools::command("notify-send")
+                .args(hint)
                 .args(["--", "Sauron", &body])
                 .status()
                 .map(|status| !status.success())

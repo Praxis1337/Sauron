@@ -4,8 +4,6 @@
 //! the windows in `x11`.
 use std::time::{Duration, Instant};
 
-/// How long a short alert stays before the island folds back.
-pub const ALERT_FOR: Duration = Duration::from_millis(2600);
 /// How tall an alert grows.
 pub const ALERT_H: f32 = 38.;
 /// The card the island grows into on a click: the notifications beside the
@@ -66,10 +64,6 @@ const SETTLED: Duration = Duration::from_secs(5);
 pub enum Alert {
     /// The idle reminder is counting down (stays while it lasts).
     Idle,
-    /// The week's goal was just reached.
-    Goal,
-    /// Today's share of the goal was just reached.
-    Today,
 }
 
 /// What the island is grown into.
@@ -245,9 +239,6 @@ pub struct Island {
     /// When the island started: the gauge's surface and the pulse keep
     /// time from here.
     pub content_at: Instant,
-    alert: Option<(Alert, Instant)>,
-    /// The last week left and whether today's target was met, to see a change.
-    last: Option<(u64, bool)>,
     /// The grown shape: what it is now, what it was, from which shape, since when.
     pub mode: Mode,
     pub was: Mode,
@@ -269,8 +260,6 @@ impl Island {
         Self {
             width: (0., 0., now),
             content_at: now,
-            alert: None,
-            last: None,
             mode: Mode::Compact,
             was: Mode::Compact,
             from: Shape::default(),
@@ -304,27 +293,9 @@ impl Island {
         self.width = (from, to, now);
     }
 
-    /// Look at the latest totals: an alert starts when the week's goal or
-    /// today's target is newly met. The first look only remembers.
-    pub fn notice(&mut self, left: u64, today_done: bool, now: Instant) {
-        if let Some((was_left, was_done)) = self.last {
-            if was_left > 0 && left == 0 {
-                self.alert = Some((Alert::Goal, now));
-            } else if !was_done && today_done {
-                self.alert = Some((Alert::Today, now));
-            }
-        }
-        self.last = Some((left, today_done));
-    }
-
-    /// The alert to show now, if any. The idle countdown wins over the rest.
-    pub fn alert(&self, idle: bool, now: Instant) -> Option<Alert> {
-        if idle {
-            return Some(Alert::Idle);
-        }
-        self.alert
-            .filter(|(_, at)| now.saturating_duration_since(*at) < ALERT_FOR)
-            .map(|(a, _)| a)
+    /// The alert to show now, if any.
+    pub fn alert(&self, idle: bool) -> Option<Alert> {
+        idle.then_some(Alert::Idle)
     }
 
     /// Bring out or tuck away the music bars as something starts or stops
@@ -571,7 +542,7 @@ impl Island {
     }
 
     /// Whether anything is still moving: the width, the music bars, the
-    /// unread dot and its ripple, the grown shape, or an alert running out.
+    /// unread dot and its ripple, or the grown shape.
     pub fn moving(&self, now: Instant, motion: bool) -> bool {
         motion
             && (secs(now, self.width.2) < WIDTH_SPRING + 0.05
@@ -580,9 +551,6 @@ impl Island {
                 || self.dot.0 && secs(now, self.dot.1) < RIPPLE.0 + 2. * RIPPLE.1 + 0.1
                 || secs(now, self.away.2) < DIMS + 0.05
                 || self.morphing(now, motion))
-            || self
-                .alert
-                .is_some_and(|(_, at)| secs(now, at) < ALERT_FOR.as_secs_f32() + 0.1)
     }
 }
 
@@ -650,23 +618,6 @@ mod tests {
     }
 
     #[test]
-    fn alerts_start_on_a_change_and_fold_back() {
-        let now = Instant::now();
-        let mut i = Island::new(now);
-        // Already met when the clock starts: nothing to announce.
-        i.notice(0, true, now);
-        assert_eq!(i.alert(false, now), None);
-        let mut i = Island::new(now);
-        i.notice(600, false, now);
-        i.notice(600, true, now);
-        assert_eq!(i.alert(false, now), Some(Alert::Today));
-        i.notice(0, true, now);
-        assert_eq!(i.alert(false, now), Some(Alert::Goal));
-        assert_eq!(i.alert(true, now), Some(Alert::Idle), "idle wins");
-        assert_eq!(i.alert(false, now + ALERT_FOR), None);
-    }
-
-    #[test]
     fn an_alert_grows_from_the_capsule_and_folds_back() {
         let now = Instant::now();
         let mut i = Island::new(now);
@@ -683,7 +634,7 @@ mod tests {
             r: ALERT_H / 2.,
         };
         assert!(!i.grown(now, true));
-        i.set_mode(Mode::Alert(Alert::Goal), capsule, now);
+        i.set_mode(Mode::Alert(Alert::Idle), capsule, now);
         assert!(i.grown(now, true));
         assert_eq!(
             i.shape(banner, now, true),
@@ -694,7 +645,7 @@ mod tests {
         assert!(early.h < capsule.h + 1., "the height follows a beat later");
         let later = now + Duration::from_secs(1);
         assert_eq!(i.shape(banner, later, true), banner);
-        assert_eq!(i.layer(Mode::Alert(Alert::Goal), later, true), 1.);
+        assert_eq!(i.layer(Mode::Alert(Alert::Idle), later, true), 1.);
         // Folding back, then gone.
         i.set_mode(Mode::Compact, banner, later);
         assert!(i.grown(later + Duration::from_millis(300), true));

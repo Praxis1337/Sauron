@@ -79,6 +79,8 @@ pub struct Playing {
     pub length: Option<Duration>,
     pub can_prev: bool,
     pub can_next: bool,
+    /// Whether it can be paused (a live stream can't), or played again.
+    pub can_toggle: bool,
     pub can_seek: bool,
     /// The cover, if the player gives one we can read.
     pub art: Option<Pixmap>,
@@ -160,6 +162,7 @@ impl Playing {
             playing: true,
             length: Some(Duration::from_secs(223)),
             can_prev: true,
+            can_toggle: true,
             can_next: true,
             can_seek: true,
             art: None,
@@ -1260,6 +1263,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                     playing: r.playing,
                     length: r.length,
                     can_prev: r.can_prev,
+                    can_toggle: !(r.playing && r.no_pause),
                     can_next: r.can_next,
                     can_seek: r.can_seek && r.length.is_some(),
                     art,

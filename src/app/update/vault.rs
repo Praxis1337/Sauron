@@ -89,6 +89,7 @@ impl App {
                     return Task::none();
                 }
                 self.busy = true;
+                self.locking = self.open_dirs.union(&self.moved_open).cloned().collect();
                 let p = self.p.clone();
                 let dirs: Vec<PathBuf> = self
                     .c
@@ -1028,6 +1029,7 @@ impl App {
             }
             Msg::Done(result) => {
                 self.busy = false;
+                self.locking.clear();
                 let attempted_how = self.unlock_pending_how.take();
                 self.refresh_vault();
                 self.sync_launchers();

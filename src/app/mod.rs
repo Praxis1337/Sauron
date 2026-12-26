@@ -11,6 +11,7 @@ mod face_phone;
 mod focus;
 mod focus_graph;
 mod glass;
+mod glow;
 mod halo;
 mod helpers;
 mod home;
@@ -33,7 +34,7 @@ mod welcome;
 /// `--no-default-features` for the classic sidebar.
 pub(crate) const NEW_SIDEBAR: bool = cfg!(feature = "new-sidebar");
 
-use system::{hide_window, notify, on_window, show_window, system_calm, system_theme};
+use system::{hide_window, notify, notify_told, on_window, show_window, system_calm, system_theme};
 
 use crate::theme::Colors;
 use banner::{check_updates, prepare_banner};
@@ -354,6 +355,8 @@ pub struct App {
     banner: Option<Banner>,
     /// Folders being locked right now (their "Locking…" badges).
     locking: Vec<PathBuf>,
+    /// The light on folders that just opened or locked.
+    vault_lights: glow::VaultLights,
     /// The "in use" sheet: who uses the item, and since when Sauron has
     /// been closing them (`None` until "Close … and lock").
     lock_busy_users: Vec<(u32, String)>,
@@ -597,6 +600,7 @@ impl App {
             close_pids: Vec::new(),
             banner: None,
             locking: Vec::new(),
+            vault_lights: glow::VaultLights::default(),
             lock_busy_users: Vec::new(),
             lock_busy_closing: None,
             lock_busy_gen: 0,

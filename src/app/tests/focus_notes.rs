@@ -1,11 +1,11 @@
 //! Focus and Notes: tasks, the timer, notes, folders and the trash.
 
 use super::*;
+use crate::app::{focus::Part, update::focus::FocusMsg};
+use sauron::focus::Section;
 
 #[test]
 fn focus_tasks_notes_and_timer_work_and_save_as_markdown() {
-    use crate::app::update::focus::FocusMsg;
-    use sauron::focus::Section;
     let (mut app, home) = home_app("focus");
     let _ = app.update(Msg::Tab(Tab::Focus));
     // A first visit has one task to try things on.
@@ -98,7 +98,6 @@ fn focus_editor_archive_lists_attach_custom_lengths_and_read_checkboxes() {
         focus::{Mode, Pane, Part, TimerEvent},
         update::focus::{timer_alert_text, FocusMsg},
     };
-    use sauron::focus::Section;
 
     let (mut app, home) = home_app("focus-full");
     let _ = app.update(Msg::Tab(Tab::Focus));
@@ -379,7 +378,6 @@ fn focus_inspector_follows_the_selected_task_and_folds_to_a_rail() {
         focus::{Pane, Part},
         update::focus::FocusMsg,
     };
-    use sauron::focus::Section;
 
     let (mut app, home) = home_app("focus-inspector");
     let _ = app.update(Msg::Tab(Tab::Focus));
@@ -1006,7 +1004,6 @@ fn folders_can_be_dragged_renamed_moved_and_undone() {
 
 #[test]
 fn notes_trash_markdown_and_shortcuts_in_the_app() {
-    use crate::app::update::focus::FocusMsg;
     let (mut app, home) = home_app("trash-view");
     let _ = app.update(Msg::Tab(Tab::Notes));
     let _ = app.update(Msg::Flow(FocusMsg::NewNoteIn(String::new())));
@@ -1064,7 +1061,6 @@ fn notes_trash_markdown_and_shortcuts_in_the_app() {
 
 #[test]
 fn trash_exits_on_mode_or_note_actions_and_esc() {
-    use crate::app::update::focus::FocusMsg;
     let (mut app, home) = home_app("trash-stuck");
     let _ = app.update(Msg::Tab(Tab::Notes));
     std::fs::write(app.focus.dir.join("Alpha.md"), "# Heading\nBody").unwrap();
@@ -1119,7 +1115,6 @@ fn trash_exits_on_mode_or_note_actions_and_esc() {
 
 #[test]
 fn f2_does_not_delete_new_note_or_fire_in_trash_and_graph() {
-    use crate::app::update::focus::FocusMsg;
     let (mut app, home) = home_app("f2-naming");
     let _ = app.update(Msg::Tab(Tab::Notes));
     std::fs::write(app.focus.dir.join("Existing.md"), "keep").unwrap();
@@ -1158,7 +1153,6 @@ fn f2_does_not_delete_new_note_or_fire_in_trash_and_graph() {
 
 #[test]
 fn restore_preserves_read_only_records_folder_and_clears_graph_hover() {
-    use crate::app::update::focus::FocusMsg;
     let (mut app, home) = home_app("restore-ro");
     let _ = app.update(Msg::Tab(Tab::Notes));
     std::fs::create_dir_all(app.focus.dir.join("Binary")).unwrap();
@@ -1192,5 +1186,109 @@ fn restore_preserves_read_only_records_folder_and_clears_graph_hover() {
         "RestoreNote left stale graph_hover indices"
     );
 
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// A board with these tasks to do, on screen, motion on.
+fn board(name: &str, titles: &[&str]) -> (App, std::path::PathBuf) {
+    let (mut app, home) = calm_app(name);
+    app.c.reduce_motion = Some(false);
+    app.tab = Tab::Focus;
+    app.focused = true;
+    app.focus.part = Part::Tasks;
+    app.focus.tasks.clear();
+    for t in titles {
+        app.focus.new_task = (*t).into();
+        let _ = app.update(Msg::Flow(FocusMsg::AddTask));
+    }
+    (app, home)
+}
+
+#[test]
+fn a_ticked_card_stays_a_moment_and_ticked_again_is_back_in_its_place() {
+    let (mut app, home) = board("tick-hold", &["a", "b", "c"]);
+    let ids = |app: &App, s| -> Vec<u64> { app.focus.column(s).iter().map(|t| t.id).collect() };
+    let before = ids(&app, Section::Now);
+    assert_eq!(before.len(), 3);
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(before[1])));
+    // Done at once in Tasks.md; its card is still where it was.
+    assert_eq!(app.focus.task(before[1]).unwrap().section, Section::Done);
+    assert_eq!(ids(&app, Section::Now), before);
+    assert!(ids(&app, Section::Done).is_empty());
+    assert!(app.focus_animating());
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(before[1])));
+    assert_eq!(ids(&app, Section::Now), before);
+    assert!(app.focus.leaving.is_empty());
+    let order: Vec<u64> = app.focus.now().map(|t| t.id).collect();
+    assert_eq!(order, before, "and in the file");
+    // The first one too.
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(before[0])));
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(before[0])));
+    assert_eq!(ids(&app, Section::Now), before);
+    // Neighbours ticked together, in either order: each stays where it was,
+    // the second also once the first has gone; unticked, it's back there.
+    for (first, second) in [(1, 2), (2, 1), (0, 1)] {
+        let (mut app, home) = board(&format!("tick-two-{first}{second}"), &["a", "b", "c"]);
+        let mut all = ids(&app, Section::Now);
+        let two = [all[first], all[second]];
+        for id in two {
+            let _ = app.update(Msg::Flow(FocusMsg::Tick(id)));
+        }
+        assert_eq!(ids(&app, Section::Now), all);
+        app.focus.leaving.retain(|l| l.id != two[0]);
+        all.remove(first);
+        assert_eq!(ids(&app, Section::Now), all);
+        let _ = app.update(Msg::Flow(FocusMsg::Tick(two[1])));
+        let order: Vec<u64> = app.focus.now().map(|t| t.id).collect();
+        assert_eq!(order, all, "and in the file");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+    // With the window behind another, nothing waits.
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(before[2])));
+    let _ = app.update(Msg::WindowFocus(false));
+    assert_eq!(ids(&app, Section::Now), before[..2]);
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(before[1])));
+    assert_eq!(ids(&app, Section::Now), before[..1]);
+    // Nor with Reduce motion.
+    app.focused = true;
+    app.c.reduce_motion = Some(true);
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(before[0])));
+    assert!(ids(&app, Section::Now).is_empty());
+    assert_eq!(ids(&app, Section::Done).len(), 3);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn the_board_lights_up_once_a_day_when_nothing_is_left_to_do() {
+    let (mut app, home) = board("board-light", &["a", "b"]);
+    let ids: Vec<u64> = app.focus.tasks.iter().map(|t| t.id).collect();
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(ids[0])));
+    assert!(app.focus.board_light.is_none(), "one left");
+    // A card with no title yet is nothing to do.
+    let _ = app.update(Msg::Flow(FocusMsg::CreateTask(None)));
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+    let now = std::time::Instant::now();
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(ids[1])));
+    assert!(app.focus.all_done() && app.focus.board_light.is_some());
+    // Unticked before it began: not done, and it may still light up today.
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(ids[1])));
+    assert!(app.focus.board_light.is_none());
+    let _ = app.update(Msg::Flow(FocusMsg::Tick(ids[1])));
+    assert!(app.focus.board_light.is_some());
+    // That day it did already; the next one it may again.
+    app.board_done(now, day);
+    app.focus.board_light = None;
+    app.board_done(now, day);
+    assert!(app.focus.board_light.is_none());
+    app.board_done(now, day.succ_opt().unwrap());
+    assert!(app.focus.board_light.is_some());
+    // Not on another page, nor with Reduce motion.
+    app.focus.board_light = None;
+    app.tab = Tab::Home;
+    app.board_done(now, day);
+    app.tab = Tab::Focus;
+    app.c.reduce_motion = Some(true);
+    app.board_done(now, day);
+    assert!(app.focus.board_light.is_none());
     std::fs::remove_dir_all(home).unwrap();
 }

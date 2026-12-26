@@ -1,8 +1,12 @@
-use super::super::{glass, App, Modal, Msg, UnlockHow, VaultPick};
+use super::super::{
+    glass,
+    glow::{Light, Opened, Side},
+    App, Modal, Msg, UnlockHow, VaultPick,
+};
 use super::{widgets::*, El};
 use crate::{
     icons::{icon, Icon},
-    theme::{alpha, button_paint, fill, pad, rgb, ui_font, Btn, Colors},
+    theme::{alpha, button_paint, fill, mix, pad, rgb, ui_font, Btn, Colors},
 };
 use iced::{
     alignment,
@@ -17,7 +21,7 @@ impl App {
     // ------------------------------------------------------------------ Vault
 
     /// Browsers and standalone folders shown on the Vault split view.
-    pub(super) fn vault_lists(&self) -> (Vec<VaultBrowserSpec>, Vec<(usize, PathBuf)>) {
+    pub(in crate::app) fn vault_lists(&self) -> (Vec<VaultBrowserSpec>, Vec<(usize, PathBuf)>) {
         let mut browsers = Vec::new();
         for b in sauron::browsers::BROWSERS {
             let measured = self.browsers.iter().find(|info| info.browser.id == b.id);
@@ -135,6 +139,7 @@ impl App {
     }
 
     pub(super) fn vault(&self, k: Colors) -> El<'_> {
+        let now = std::time::Instant::now();
         let (browsers, folders) = self.vault_lists();
         let active = self.active_vault_pick(&browsers, &folders);
         let op = match &self.modal {
@@ -212,9 +217,11 @@ impl App {
             page = page.push(container(caption(k, "Browsers")).padding(pad(10., 0., 0., 0.)));
             for (browser, b_folders, whole, protected, size) in &browsers {
                 let selected = active.as_ref() == Some(&VaultPick::Browser(browser.id));
-                let open = *protected
-                    && !b_folders.is_empty()
-                    && b_folders.iter().all(|f| self.shows_open(f));
+                let opened = self.opened(b_folders);
+                let open = *protected && opened == Opened::All;
+                let partly = *protected && opened == Opened::Some;
+                let (light, come) = self.vault_light(b_folders, now);
+                let lit = light.lifted(k);
                 let icon_box = self.browser_badge(k, browser, 40., 20., 12.);
 
                 let missing = !self.orphans(b_folders).is_empty();
@@ -231,6 +238,8 @@ impl App {
                     "Partly protected · only part of its profile is encrypted".to_string()
                 } else if open {
                     "Open now".to_string()
+                } else if partly {
+                    "Part of its data is still open".to_string()
                 } else {
                     "Locks when you close it".to_string()
                 };
@@ -245,6 +254,7 @@ impl App {
                     }
                     _ if !protected => (BadgeState::Neutral, "Unprotected"),
                     _ if open => (BadgeState::Unlocked, "Unlocked"),
+                    _ if partly => (BadgeState::Unlocked, "Partly open"),
                     _ => (BadgeState::Locked, "Locked"),
                 };
 
@@ -252,11 +262,11 @@ impl App {
                     icon_box,
                     column![
                         strong(browser_title(browser), 15, k.text),
-                        label(sub, 12, k.secondary),
+                        label(sub, 12, lit.secondary),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
-                    vault_badge(k, pill_state, pill_text),
+                    vault_badge(k, pill_state, pill_text, come),
                 ]
                 .spacing(14)
                 .align_y(Alignment::Center);
@@ -265,6 +275,7 @@ impl App {
                     k,
                     selected,
                     [13, 16],
+                    light,
                     content,
                     Some(Msg::SelectVault(VaultPick::Browser(browser.id))),
                 ));
@@ -277,6 +288,8 @@ impl App {
                 let selected = active.as_ref() == Some(&VaultPick::Folder(dir.clone()));
                 let is_managed = vault::managed(&self.p, dir);
                 let open = self.shows_open(dir);
+                let (light, come) = self.vault_light(std::slice::from_ref(dir), now);
+                let lit = light.lifted(k);
                 let missing = is_managed && !open && !dir.exists();
                 let (badge_bg, badge_fg) = folder_palette(k);
                 let icon_box = container(
@@ -303,7 +316,7 @@ impl App {
                 let sub_el: El = if missing {
                     label("Deleted while locked · unlock to restore", 12, k.warning).into()
                 } else {
-                    mono(tilde_path(&self.p.home_dir, dir), k.secondary).into()
+                    mono(tilde_path(&self.p.home_dir, dir), lit.secondary).into()
                 };
 
                 let locking = self.locking.contains(dir);
@@ -326,7 +339,7 @@ impl App {
                     column![strong(title_str, 15, k.text), sub_el]
                         .spacing(2)
                         .width(Length::Fill),
-                    vault_badge(k, pill_state, pill_text),
+                    vault_badge(k, pill_state, pill_text, come),
                 ]
                 .spacing(14)
                 .align_y(Alignment::Center);
@@ -335,6 +348,7 @@ impl App {
                     k,
                     selected,
                     [13, 16],
+                    light,
                     content,
                     Some(Msg::SelectVault(VaultPick::Folder(dir.clone()))),
                 ));
@@ -1041,14 +1055,22 @@ fn glass_card_button<'a>(
     k: Colors,
     selected: bool,
     pad_xy: [u16; 2],
+    light: Light,
     content: impl Into<El<'a>>,
     msg: Option<Msg>,
 ) -> El<'a> {
+    let paint = button_paint(k, Btn::Card(selected));
     button(content)
         .width(Length::Fill)
         .padding(pad_xy)
         .on_press_maybe(msg)
-        .style(button_paint(k, Btn::Card(selected)))
+        .style(move |theme, status| {
+            let mut style = paint(theme, status);
+            if let Some(iced::Background::Color(card)) = style.background {
+                style.background = Some(light.on(card, k.accent, Side::Right));
+            }
+            style
+        })
         .into()
 }
 
@@ -1087,7 +1109,8 @@ enum BadgeState {
     Neutral,
 }
 
-fn vault_badge<'a>(k: Colors, state: BadgeState, label_str: &str) -> El<'a> {
+/// Its words fade in (`come`, 0 to 1) when they've just changed.
+fn vault_badge<'a>(k: Colors, state: BadgeState, label_str: &str, come: f32) -> El<'a> {
     let (fg, bg) = match state {
         BadgeState::Locked => {
             if k.dark {
@@ -1105,9 +1128,24 @@ fn vault_badge<'a>(k: Colors, state: BadgeState, label_str: &str) -> El<'a> {
         }
         BadgeState::Neutral => (k.secondary, alpha(k.secondary, 0.14)),
     };
-    container(strong(label_str, 11, fg))
+    let fg = alpha(fg, come);
+    let words = strong(label_str, 11, fg);
+    let content: El = match state {
+        BadgeState::Neutral => words.into(),
+        BadgeState::Locked => lock_and(Icon::Lock, words, fg),
+        BadgeState::Unlocked => lock_and(Icon::LockOpen, words, fg),
+    };
+    // On the card's own colour, whatever light is behind it.
+    container(content)
         .padding([3, 9])
-        .style(fill(bg, 999.))
+        .style(fill(mix(k.card, Color { a: 1., ..bg }, bg.a), 999.))
+        .into()
+}
+
+fn lock_and<'a>(lock: Icon, words: iced::widget::Text<'a>, fg: Color) -> El<'a> {
+    row![icon(lock, 11).color(fg), words]
+        .spacing(4)
+        .align_y(Alignment::Center)
         .into()
 }
 

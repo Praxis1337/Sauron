@@ -7,6 +7,7 @@ mod banner;
 #[cfg(test)]
 mod bench;
 mod bloom;
+pub use bloom::Lights;
 mod calendar;
 mod canvas;
 mod compose;

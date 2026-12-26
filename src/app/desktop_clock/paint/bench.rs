@@ -9,7 +9,7 @@ use super::super::{
     island::{Alert, Grow, Island, Mode, Shape, FOCUS, GROWN_H, GROWN_W, MEDIA},
     media::Playing,
     model::{Ask, AskKind, Clock, FocusNow, Privacy, Sample, Totals, FLOAT_H},
-    notify::{Notice, Tray},
+    notify::{BannerLight, Notice, Tray},
     picture,
 };
 use super::{grown, list_layout, look, pill, Calendar, Cards, Fonts, List, Marks, NoteHit, Notes};
@@ -133,6 +133,7 @@ fn world_with(mut fonts: Fonts) -> World {
         elapsed_ms: 600_000,
         length_secs: Some(25 * 60),
         running: false,
+        rest: false,
         at: None,
         label: "Sprint".into(),
         task: Some("Write the report".into()),
@@ -154,6 +155,7 @@ fn world_with(mut fonts: Fonts) -> World {
         false,
         None,
         Marks::default(),
+        None,
         t0,
     );
     let (_, capsule, _) = pill(
@@ -164,6 +166,7 @@ fn world_with(mut fonts: Fonts) -> World {
         &mut island,
         None,
         &Shine::still(&Playing::example(t0)),
+        super::Lights::default(),
         false,
         None,
         t0,
@@ -278,6 +281,10 @@ fn draw_settled(w: &mut World, s: &Shot) -> (Pixmap, Shape, (f32, f32, f32, f32)
     let banner = s.banner.map(|i| w.tray.list[i].clone());
     let notes = Notes {
         banner: banner.as_deref(),
+        light: banner.as_deref().map(|n| BannerLight {
+            tones: n.tones(),
+            level: 0.8,
+        }),
         waiting: 1,
         can_open: true,
         banner_hover: None,
@@ -550,7 +557,7 @@ fn runs(w: &World) -> Vec<Run> {
         frames(ms(20_000), 50, &asking, |_, _| {}),
     ));
     steps.extend(with(
-        Some(Change::Mode(Mode::Alert(Alert::Goal))),
+        Some(Change::Mode(Mode::Alert(Alert::Idle))),
         frames(ms(22_000), 50, &glass, |_, _| {}),
     ));
     runs.push(Run {
@@ -885,7 +892,7 @@ fn grown_up_the_now_card_s_tabs_stay_under_the_pointer() {
 fn off_the_window_s_middle_shapes_grow_under_the_capsule_and_stay_in() {
     let mut w = world();
     w.capsule.x = 150.;
-    w.island.set_mode(Mode::Alert(Alert::Goal), w.capsule, w.t0);
+    w.island.set_mode(Mode::Alert(Alert::Idle), w.capsule, w.t0);
     let (_, shape) = draw(
         &mut w,
         &Shot {
