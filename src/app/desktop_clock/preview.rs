@@ -10,6 +10,7 @@ use super::{
     model::{Ask, Clock, FocusNow, Frame, Live, Privacy, Sample, Totals, FLOAT_H, PILL_W},
     notify::Notice,
     paint::{self, Calendar, Cards, Fonts, List, Marks, Notes},
+    turning::CalNow,
     x11::GnomeClock,
 };
 use chrono::{DateTime, Local, Timelike};
@@ -307,7 +308,7 @@ impl Painter {
             ask: asks.as_ref(),
             ask_hover: None,
         };
-        let cal = Calendar::today(sample.date);
+        let cal = CalNow::still(Calendar::today(sample.date), sample.date);
         let (img, _, (_, _, w, h), _) = paint::grown(
             &clock,
             fonts,
@@ -318,7 +319,7 @@ impl Painter {
             None,
             &notes,
             &cards,
-            cal,
+            &cal,
             None,
             capsule,
             Grow::DOWN,

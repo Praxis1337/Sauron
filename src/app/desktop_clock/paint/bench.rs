@@ -11,8 +11,11 @@ use super::super::{
     model::{Ask, AskKind, Clock, FocusNow, Privacy, Sample, Totals, FLOAT_H},
     notify::{BannerLight, Notice, Tray},
     picture,
+    turning::CalNow,
 };
-use super::{grown, list_layout, look, pill, Calendar, Cards, Fonts, List, Marks, NoteHit, Notes};
+use super::{
+    grown, list_layout, look, pill, CalHit, Calendar, Cards, Fonts, List, Marks, NoteHit, Notes,
+};
 use chrono::{Datelike, Local, TimeZone};
 use sauron::logtime::{DayTimeline, Snapshot};
 use std::{
@@ -48,7 +51,8 @@ struct Shot {
     glass: bool,
     scroll: f32,
     hover: Option<NoteHit>,
-    cal_hover: i8,
+    cal_hover: Option<CalHit>,
+    cal: Option<Calendar>,
     going: Vec<(u64, f32)>,
     coming: Vec<(u64, f32)>,
     leaving: Vec<(String, f32)>,
@@ -63,6 +67,8 @@ struct Shot {
     stir: bool,
     /// Grown up from a pill low on the screen.
     up: bool,
+    /// Grown from elsewhere: a pill on a small display.
+    grow: Option<Grow>,
 }
 
 /// A picture `side` across, a soft gradient: a sender's face.
@@ -83,7 +89,7 @@ fn face_png(side: u32, hue: u8) -> Vec<u8> {
 /// The blurred screen behind, as `behind::frosted` hands it over: a third
 /// of the grown window, opaque.
 fn backdrop() -> Pixmap {
-    let (w, h) = (226u32, 146u32);
+    let (w, h) = (246u32, 160u32);
     let mut p = Pixmap::new(w, h).unwrap();
     for (i, px) in p.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = ((i as u32 % w) as f32, (i as u32 / w) as f32);
@@ -259,6 +265,15 @@ fn draw(w: &mut World, s: &Shot) -> (Pixmap, Shape) {
 /// The same, with where the shape will be once settled (x, y, width,
 /// height in the window), which the pointer's hits are measured from.
 fn draw_settled(w: &mut World, s: &Shot) -> (Pixmap, Shape, (f32, f32, f32, f32)) {
+    let mut cal = s.cal.unwrap_or(Calendar::today(w.sample.date));
+    cal.hover = s.cal_hover;
+    let cal = CalNow::still(cal.learn(&w.clock.frame), w.sample.date);
+    draw_look(w, s, &cal)
+}
+
+/// The same, with the calendar as it looks part way to another month, day
+/// or page.
+fn draw_look(w: &mut World, s: &Shot, cal: &CalNow) -> (Pixmap, Shape, (f32, f32, f32, f32)) {
     let groups = w.tray.groups();
     let privacy = Privacy::default();
     let list = List {
@@ -301,8 +316,6 @@ fn draw_settled(w: &mut World, s: &Shot) -> (Pixmap, Shape, (f32, f32, f32, f32)
         ask: s.ask.then_some(&w.ask),
         ask_hover: None,
     };
-    let mut cal = Calendar::today(w.sample.date);
-    cal.hover = s.cal_hover;
     let (img, (rx, _, rw, rh, rr), settled, _) = grown(
         &w.clock,
         &mut w.fonts,
@@ -316,7 +329,7 @@ fn draw_settled(w: &mut World, s: &Shot) -> (Pixmap, Shape, (f32, f32, f32, f32)
         cal,
         s.glass.then_some(&w.glass),
         w.capsule,
-        if s.up { Grow::UP } else { Grow::DOWN },
+        s.grow.unwrap_or(if s.up { Grow::UP } else { Grow::DOWN }),
         w.t0 + s.at,
     );
     let shape = Shape {
@@ -438,7 +451,7 @@ fn runs(w: &World) -> Vec<Run> {
         })
         .collect();
     shots.push(Shot {
-        cal_hover: -1,
+        cal_hover: Some(CalHit::Previous),
         ..settled.clone()
     });
     shots.push(Shot {
@@ -774,6 +787,28 @@ fn without_motion_a_switched_page_is_drawn_alone() {
     assert!(switched.data() == alone.data(), "only the Media page shows");
 }
 
+/// Over GNOME's overview nothing blends, so a shadow would come out as a
+/// solid block: there's none, though the glass drawn just before had one.
+#[test]
+fn over_the_overview_there_s_no_shadow() {
+    let mut w = world();
+    w.island.set_mode(Mode::Card, w.capsule, w.t0);
+    let shot = Shot {
+        at: ms(3000),
+        glass: true,
+        ..Shot::default()
+    };
+    let (_, _, (x, y, wide, high)) = draw_settled(&mut w, &shot);
+    let mut under = |in_overview| {
+        w.clock.in_overview = in_overview;
+        let (img, ..) = draw_settled(&mut w, &shot);
+        let at = ((x + wide / 2.) as u32, (y + high + 6.) as u32);
+        img.pixel(at.0, at.1).unwrap().alpha()
+    };
+    assert!(under(false) > 20);
+    assert_eq!(under(true), 0);
+}
+
 /// Grown up from a pill low on the screen, every card, banner and ask is
 /// the same picture as grown down from it, only moved to the window's
 /// bottom (where the pill's bottom edge is): its content too, so what's
@@ -830,12 +865,28 @@ fn grown_up_each_shape_sits_on_the_window_s_bottom() {
         let dy = GROWN_H as usize - shape.h as usize;
         assert_eq!(shape.h.fract(), 0., "{mode:?}: whole pixels to compare");
         for y in 0..GROWN_H as usize {
-            let want = if y < dy {
-                vec![0; up.width() as usize * 4]
-            } else {
-                row(&down, y - dy)
-            };
-            assert!(row(&up, y) == want, "{mode:?}: row {y}");
+            let up = row(&up, y);
+            if y < dy {
+                // Only its shadow, which is black (its edge may round a
+                // shade over).
+                let light = up
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| p[0].max(p[1]).max(p[2]));
+                assert!(light.max() <= Some(2), "{mode:?}: row {y}, above it");
+                continue;
+            }
+            // Its shadow fades by the window's sides, so what shows through
+            // its edges differs; its light, laid from another height, may
+            // round a shade away.
+            let down = row(&down, y - dy);
+            let pixels = up.as_chunks::<4>().0.iter().zip(down.as_chunks::<4>().0);
+            for (x, (a, b)) in pixels.enumerate() {
+                let edge = a[3] < 255 || b[3] < 255;
+                let same = a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 2);
+                assert!(edge || same, "{mode:?}: ({x}, {y}) {a:?} {b:?}");
+            }
         }
     }
     // Folded back, the capsule's shape is on the window's bottom too, as
@@ -883,6 +934,96 @@ fn grown_up_the_now_card_s_tabs_stay_under_the_pointer() {
         let hit = tab_hit(capsule, page, true, true, x, y - sy);
         assert_eq!(hit, Some(Mode::Focus), "{page:?}: on the same tab");
     }
+}
+
+/// Do not disturb's switch, off, shows on dark glass and on light, over a
+/// white window too.
+#[test]
+fn the_do_not_disturb_switch_shows_on_light_glass() {
+    for light in [false, true] {
+        let mut w = world();
+        w.clock.frame.light = light;
+        if light {
+            w.glass.fill(tiny_skia::Color::WHITE);
+        }
+        w.island.set_mode(Mode::Card, w.capsule, w.t0);
+        let shot = Shot {
+            at: ms(3000),
+            glass: true,
+            ..Shot::default()
+        };
+        let (img, _, (x, y, _, _)) = draw_settled(&mut w, &shot);
+        // The toolbar's middle; its pill ends in the switch, 24 wide.
+        let (left, wide) = {
+            let (groups, privacy) = (w.tray.groups(), Privacy::default());
+            let list = List {
+                items: &w.tray.list,
+                groups: &groups,
+                open: &w.tray.open,
+                unfold: &[],
+                leaving: &[],
+                going: &[],
+                coming: &[],
+                full: &w.tray.full,
+                swipe: None,
+                scroll: 0.,
+                dnd_line: 0.,
+                hover: None,
+                wall: w.wall,
+                privacy: &privacy,
+            };
+            list_layout(&mut w.fonts, &list).dnd
+        };
+        let cy = (y + super::list::TOOLS.0 - super::LIST_SHIFT + super::list::TOOLS.1 / 2.) as u32;
+        let at = |px: f32| {
+            let c = img.pixel((x + px) as u32, cy).unwrap().demultiply();
+            (i32::from(c.red()) + i32::from(c.green()) + i32::from(c.blue())) / 3
+        };
+        let switch = left + wide - 8. - 24.;
+        let (card, pill) = (at(left - 3.), at(switch - 4.));
+        let (knob, track) = (at(switch + 7.), at(switch + 18.));
+        let seen = |a: i32, b: i32| (a - b).abs();
+        assert!(seen(pill, card) >= 10, "light {light}: {pill} on {card}");
+        assert!(seen(track, pill) >= 20, "light {light}: {track} on {pill}");
+        assert!(seen(knob, track) >= 40, "light {light}: {knob} on {track}");
+    }
+}
+
+/// So do the Today card's arrows, whatever the month's number of weeks;
+/// and where a small display has no room for all of it below the pill.
+#[test]
+fn the_calendar_s_arrows_stay_under_the_pointer() {
+    let small = Grow {
+        up: false,
+        edge: 77.,
+    };
+    for grow in [Grow::UP, small, Grow::DOWN] {
+        arrows_stay(grow);
+    }
+}
+
+fn arrows_stay(grow: Grow) {
+    let mut w = world();
+    w.clock.frame.prefs.notifications = false;
+    w.island.set_mode(Mode::Card, w.capsule, w.t0);
+    let today = w.sample.date;
+    let mut cal = Calendar::today(today);
+    let mut heights = Vec::new();
+    let mut tops = Vec::new();
+    for _ in 0..5 {
+        let shot = Shot {
+            at: ms(3000),
+            grow: Some(grow),
+            cal: Some(cal),
+            ..Shot::default()
+        };
+        let (_, _, (_, y, _, _)) = draw_settled(&mut w, &shot);
+        tops.push(y);
+        heights.push(super::cal_height(cal));
+        cal = cal.click(CalHit::Previous, today);
+    }
+    assert!(heights.iter().any(|h| *h != heights[0]), "{heights:?}");
+    assert!(tops.iter().all(|y| *y == tops[0]), "{grow:?}: {tops:?}");
 }
 
 /// By a monitor's side the window stays on the monitor and the capsule is

@@ -19,11 +19,58 @@ use x11rb::{
 /// The fraction of full size the picture is blurred at: a third, fine
 /// enough that the glass never looks blotchy once stretched back.
 const SHRINK: u32 = 3;
-/// The blur, at that size (about 15 px at full size).
-const SIGMA: f32 = 5.;
-/// How much richer and brighter the frosted picture is made.
-const SATURATE: f32 = 1.35;
-const BRIGHTEN: f32 = 1.06;
+
+/// How glass frosts what's behind it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frosting {
+    /// The blur, at that size.
+    sigma: f32,
+    /// How much richer and brighter the picture is made.
+    saturate: f32,
+    brighten: f32,
+    /// How bright white behind it may come through, of 255: brighter parts
+    /// are held back more, dark ones hardly at all, so words stay readable
+    /// over a white window.
+    white: f32,
+}
+
+impl Frosting {
+    /// The glass of Sauron's own cards and windows (a blur of about 15 px
+    /// at full size).
+    pub const SOFT: Self = Self {
+        sigma: 5.,
+        saturate: 1.35,
+        brighten: 1.06,
+        white: 255.,
+    };
+    /// The island's dark glass: a wider blur (about 27 px), more colour,
+    /// and dark whatever is behind it.
+    pub const DARK: Self = Self {
+        sigma: 9.,
+        saturate: 1.8,
+        brighten: 1.,
+        white: 110.,
+    };
+
+    /// How far from a card a change behind it can still move the card's
+    /// glass, in full-size pixels. The picture is shrunk to a third (each
+    /// small pixel reads a little past its three), blurred (image's
+    /// Gaussian keeps `(sigma - 0.8) / 0.3 + 1` small pixels each side, 15
+    /// at sigma 5), then stretched back (each pixel mixes two small ones):
+    /// a change any farther leaves the card's pixels exactly as they were.
+    pub fn reach(self) -> i32 {
+        let taps = (((self.sigma - 0.8) / 0.3 + 1.) * 2. + 1.).max(3.) as i32 | 1;
+        SHRINK as i32 * (taps / 2 + 3)
+    }
+
+    /// One pixel, richer, brighter and held back.
+    fn tint(self, rgb: [f32; 3]) -> [u8; 3] {
+        let [r, g, b] = rgb;
+        let grey = 0.299 * r + 0.587 * g + 0.114 * b;
+        let hold = self.brighten / (1. + grey * (1. / self.white - 1. / 255.));
+        rgb.map(|v| ((grey + (v - grey) * self.saturate) * hold).clamp(0., 255.) as u8)
+    }
+}
 /// A region narrower or shorter than this isn't frosted.
 const SMALLEST: i32 = 12;
 /// How many values of a window property are read.
@@ -69,6 +116,8 @@ pub struct Behind {
     /// in the window, out of the blur's reach, is let be.
     watched: Vec<(Window, damage::Damage)>,
     can_watch: bool,
+    /// How its glass looks.
+    pub frosting: Frosting,
 }
 
 impl Behind {
@@ -94,6 +143,7 @@ impl Behind {
             size: (w.max(1) as u32, h.max(1) as u32),
             watched: Vec::new(),
             can_watch,
+            frosting: Frosting::SOFT,
         })
     }
 
@@ -186,7 +236,7 @@ impl Behind {
             let colour = bar_colour(c, root, monitor, bar).unwrap_or([0, 0, 0]);
             fill_bar(&mut out, bar_rows, w, colour);
         }
-        frosted(&out, w as u32, h as u32)
+        frosted(&out, w as u32, h as u32, self.frosting)
     }
 
     /// The windows showing under the region, bottom to top.
@@ -442,20 +492,14 @@ fn bar_colour(c: &RustConnection, root: Window, monitor: (i32, i32), bar: i32) -
     seen.into_iter().max_by_key(|(_, n)| *n).map(|(p, _)| p)
 }
 
-/// How far from a card a change behind it can still move the card's
-/// glass, in full-size pixels. The picture is shrunk to a third (each small
-/// pixel reads a little past its three), blurred (image's Gaussian keeps
-/// `(SIGMA - 0.8) / 0.3 + 1` small pixels each side, 15 at sigma 5), then
-/// stretched back (each pixel mixes two small ones): a change any farther
-/// leaves the card's pixels exactly as they were.
+/// [`Frosting::reach`] of Sauron's own cards.
 pub fn reach() -> i32 {
-    let taps = (((SIGMA - 0.8) / 0.3 + 1.) * 2. + 1.).max(3.) as i32 | 1;
-    SHRINK as i32 * (taps / 2 + 3)
+    Frosting::SOFT.reach()
 }
 
-/// The picture (blue, green, red, opaque) shrunk, blurred and a little
-/// richer and brighter, as frosted glass shows what's behind it.
-fn frosted(bgra: &[u8], w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
+/// The picture (blue, green, red, opaque) shrunk, blurred and tinted, as
+/// frosted glass shows what's behind it.
+fn frosted(bgra: &[u8], w: u32, h: u32, how: Frosting) -> Option<tiny_skia::Pixmap> {
     let rgba: Vec<u8> = bgra
         .as_chunks::<4>()
         .0
@@ -469,13 +513,11 @@ fn frosted(bgra: &[u8], w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
         (h / SHRINK).max(2),
         image::imageops::FilterType::Triangle,
     );
-    let mut soft = image::imageops::blur(&small, SIGMA);
+    let mut soft = image::imageops::blur(&small, how.sigma);
     for p in soft.pixels_mut() {
-        let [r, g, b, _] = p.0.map(f32::from);
-        let grey = 0.299 * r + 0.587 * g + 0.114 * b;
-        for (c, v) in p.0.iter_mut().zip([r, g, b]) {
-            *c = ((grey + (v - grey) * SATURATE) * BRIGHTEN).clamp(0., 255.) as u8;
-        }
+        let [r, g, b, a] = p.0;
+        let [r, g, b] = how.tint([r, g, b].map(f32::from));
+        p.0 = [r, g, b, a];
     }
     let mut out = tiny_skia::Pixmap::new(soft.width(), soft.height())?;
     out.data_mut().copy_from_slice(soft.as_raw());
@@ -1021,18 +1063,37 @@ mod tests {
                 }
             })
             .collect();
-        let glass = frosted(&bgra, w, h).unwrap();
+        let glass = frosted(&bgra, w, h, Frosting::SOFT).unwrap();
         assert_eq!((glass.width(), glass.height()), (30, 10));
         let mid = glass.pixel(15, 5).unwrap();
         assert!((60..200).contains(&mid.red()), "{mid:?}");
         assert!(glass.pixel(0, 5).unwrap().red() < 40);
     }
 
+    /// White behind the island stays dark enough for its words; what's
+    /// dark already hardly changes, and Sauron's own cards stay as bright.
+    #[test]
+    fn the_island_s_glass_holds_back_white() {
+        let grey = |how: Frosting, v: f32| how.tint([v; 3])[0];
+        assert!((108..=112).contains(&grey(Frosting::DARK, 255.)));
+        assert!((24..=30).contains(&grey(Frosting::DARK, 30.)));
+        let steps: Vec<u8> = (0..=255).map(|v| grey(Frosting::DARK, v as f32)).collect();
+        assert!(steps.is_sorted(), "brighter never comes out darker");
+        assert!((105..=106).contains(&grey(Frosting::SOFT, 100.)));
+        assert_eq!(grey(Frosting::SOFT, 255.), 255);
+    }
+
     #[test]
     fn a_change_beyond_the_reach_leaves_the_glass_as_it_was() {
         assert_eq!(reach(), 54);
-        // Two pictures alike up to column 200, different from there on.
-        let (w, h, from) = (270u32, 90u32, 200);
+        for how in [Frosting::SOFT, Frosting::DARK] {
+            change_beyond_the_reach(how);
+        }
+    }
+
+    fn change_beyond_the_reach(how: Frosting) {
+        // Two pictures alike up to a column, different from there on.
+        let (w, h, from) = (360u32, 90u32, 270);
         let noise = |i: u32, seed: u32| (i.wrapping_mul(2_654_435_761) ^ seed) as u8;
         let picture = |seed| -> Vec<u8> {
             (0..w * h)
@@ -1043,12 +1104,12 @@ mod tests {
                 .collect()
         };
         let (a, b) = (
-            frosted(&picture(0), w, h).unwrap(),
-            frosted(&picture(0x5a5a_5a5a), w, h).unwrap(),
+            frosted(&picture(0), w, h, how).unwrap(),
+            frosted(&picture(0x5a5a_5a5a), w, h, how).unwrap(),
         );
         // Stretched back, a pixel short of the reach reads small columns
         // up to this one: they're the same in both.
-        let safe = (from as i32 - reach()) / SHRINK as i32 + 1;
+        let safe = (from as i32 - how.reach()) / SHRINK as i32 + 1;
         let column = |p: &tiny_skia::Pixmap, x: i32| -> Vec<_> {
             (0..p.height()).map(|y| p.pixel(x as u32, y)).collect()
         };

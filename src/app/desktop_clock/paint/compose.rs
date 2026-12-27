@@ -7,7 +7,7 @@
 //! pixel laid over another leaves it exactly as it was, so the picture is
 //! the same to the byte as laying the whole layer, for far less work.
 use super::super::island::spring;
-use super::canvas::{round_path, Canvas, Fonts};
+use super::canvas::{round_path, smooth_path, Canvas, Fonts};
 use super::kept::{mask_part, part};
 use tiny_skia::{
     FillRule, FilterQuality, IntRect, Mask, Paint, PathBuilder, Pattern, Pixmap, PixmapPaint, Rect,
@@ -343,6 +343,119 @@ pub(super) fn sheen(img: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, am
     }
 }
 
+/// The dark glass's edge as a card: light from above on its top, less along
+/// its sides, a little under it, at `amount` (0 to 1).
+pub(super) fn rim(img: &mut Pixmap, (x, y, w, h, r): (f32, f32, f32, f32, f32), amount: f32) {
+    use tiny_skia::{GradientStop, LinearGradient, Point};
+    if amount <= 0. {
+        return;
+    }
+    let stop = |at: f32, a: f32| {
+        let a = (a * amount).clamp(0., 1.);
+        GradientStop::new(at, tiny_skia::Color::from_rgba(1., 1., 1., a).unwrap())
+    };
+    let shader = LinearGradient::new(
+        Point::from_xy(0., y),
+        Point::from_xy(0., y + h),
+        vec![
+            stop(0., 0.42),
+            stop(0.28, 0.1),
+            stop(0.7, 0.07),
+            stop(1., 0.2),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    );
+    let edge = smooth_path(x + 0.5, y + 0.5, w - 1., h - 1., r - 0.5);
+    if let (Some(path), Some(shader)) = (edge, shader) {
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Default::default()
+        };
+        let stroke = Stroke {
+            width: 1.,
+            ..Default::default()
+        };
+        img.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+}
+
+/// A hairline `h` tall down from `(x, y)`, fading out at both ends.
+pub(super) fn fading_line(img: &mut Pixmap, x: f32, y: f32, h: f32, color: iced::Color) {
+    use tiny_skia::{GradientStop, LinearGradient, Point};
+    let stop = |at: f32, a: f32| {
+        let c = tiny_skia::Color::from_rgba(color.r, color.g, color.b, color.a * a);
+        GradientStop::new(at, c.unwrap())
+    };
+    let shader = LinearGradient::new(
+        Point::from_xy(0., y),
+        Point::from_xy(0., y + h),
+        vec![stop(0., 0.), stop(0.12, 1.), stop(0.88, 1.), stop(1., 0.)],
+        SpreadMode::Pad,
+        Transform::identity(),
+    );
+    if let (Some(shader), Some(rect)) = (shader, Rect::from_xywh(x.round(), y, 1., h)) {
+        let paint = Paint {
+            shader,
+            ..Default::default()
+        };
+        img.fill_rect(rect, &paint, Transform::identity(), None);
+    }
+}
+
+/// The shadow under a card: a wide soft one, and a tight one that marks its
+/// edge. Each is how far down, how soft, how dark.
+const SHADOWS: [(f32, f32, f32); 2] = [(12., 17., 0.34), (1., 1.5, 0.3)];
+/// A shape shorter than this casts a lighter one.
+const FULL_SHADOW: f32 = 120.;
+/// It fades out this near the window's sides, where the window has no room
+/// for all of it, rather than being cut off.
+const SHADOW_FADES: f32 = 14.;
+
+/// Lay a card's shadow round what's already drawn of it in `img`, at
+/// `amount` (0 to 1): under its edge, never through it.
+pub(super) fn shadow(img: &mut Pixmap, (x, y, w, h, r): (f32, f32, f32, f32, f32), amount: f32) {
+    let amount = amount.min(1.) * (h / FULL_SHADOW).clamp(0.5, 1.);
+    if amount <= 0. {
+        return;
+    }
+    let (iw, ih) = (img.width() as usize, img.height() as usize);
+    let (cx, cy) = (x + w / 2., y + h / 2.);
+    let (ix, iy) = (w / 2. - r, h / 2. - r);
+    // How far out of the shape a point is.
+    let away = |px: f32, py: f32| {
+        let (qx, qy) = ((px - cx).abs() - ix, (py - cy).abs() - iy);
+        qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.) - r
+    };
+    let far = SHADOWS[0].0 + SHADOWS[0].1 * 3.;
+    let rows = ((y - far).max(0.) as usize)..((y + h + far).ceil().max(0.) as usize).min(ih);
+    let columns = ((x - far).max(0.) as usize)..((x + w + far).ceil().max(0.) as usize).min(iw);
+    let data = img.data_mut();
+    for row in rows {
+        let py = row as f32 + 0.5;
+        for column in columns.clone() {
+            let under = &mut data[(row * iw + column) * 4 + 3];
+            let px = column as f32 + 0.5;
+            // Inside it, the glass is all there is to see.
+            if *under == 255 || away(px, py) < -1. {
+                continue;
+            }
+            let mut light = 1.;
+            for (down, soft, dark) in SHADOWS {
+                let d = away(px, py - down) / soft;
+                if d < 4. {
+                    light *= 1. - dark / (1. + (1.7 * d).exp());
+                }
+            }
+            let side = px.min(iw as f32 - px).min(py).min(ih as f32 - py);
+            let a = (1. - light) * amount * (side / SHADOW_FADES).min(1.);
+            // Black, under what's there.
+            *under += ((255 - *under) as f32 * a) as u8;
+        }
+    }
+}
+
 /// Lay `layer` in as it slides sideways by `dx`, at opacity `a` (from 0 to
 /// 1): blurred while it's on its way, sharp once it's there.
 pub(super) fn lay_slide(img: &mut Pixmap, layer: Drawn, a: f32, dx: f32, mask: Option<&Mask>) {
@@ -554,5 +667,45 @@ mod tests {
         let place = Transform::from_scale(w as f32 / 23., h as f32 / 15.);
         whole.draw_pixmap(0, 0, backdrop.as_ref(), &paint, place, card.as_ref());
         assert!(frost(&backdrop, w, h, card.as_ref(), 1.).data() == whole.data());
+    }
+
+    /// On whole pixels, as the drawing library wants a line this thin: it
+    /// stops a debug build otherwise.
+    #[test]
+    fn a_fading_line_is_one_sharp_column_wherever_it_lands() {
+        for x in [5., 5.25, 5.6, 6.49] {
+            let mut img = Pixmap::new(12, 40).unwrap();
+            fading_line(&mut img, x, 2.3, 30.7, Color::WHITE);
+            let lit = |x| (0..40).any(|y| img.pixel(x, y).unwrap().alpha() > 0);
+            let columns: Vec<u32> = (0..12).filter(|x| lit(*x)).collect();
+            assert_eq!(columns, [x.round() as u32]);
+        }
+    }
+
+    #[test]
+    fn a_card_s_shadow_is_round_it_never_in_it_and_never_cut_off() {
+        let shape = (60., 0., 200., 150., 26.);
+        let mut img = Pixmap::new(320, 220).unwrap();
+        // Glass that lets a little through, as without a screen behind.
+        let path = smooth_path(60., 0., 200., 150., 26.).unwrap();
+        let fill = paint(Color::from_rgba(0.1, 0.1, 0.1, 0.95));
+        let still = Transform::identity();
+        img.fill_path(&path, &fill, FillRule::Winding, still, None);
+        let before = img.clone();
+        shadow(&mut img, shape, 1.);
+        let at = |p: &Pixmap, x: u32, y: u32| p.pixel(x, y).unwrap().alpha();
+        assert_eq!(at(&img, 160, 75), at(&before, 160, 75), "not in it");
+        let below: Vec<u8> = (152..220).map(|y| at(&img, 160, y)).collect();
+        assert!(below[0] > 60, "{}", below[0]);
+        assert!(below.is_sorted_by(|a, b| a >= b), "fades away: {below:?}");
+        assert!(below[67] <= 2, "gone by the window's bottom");
+        let top: Vec<u8> = (0..320).map(|x| at(&img, x, 0)).collect();
+        assert!(
+            top[..55].iter().all(|&a| a < 12),
+            "faded at the window's top"
+        );
+        let mut none = before.clone();
+        shadow(&mut none, shape, 0.);
+        assert!(none.data() == before.data());
     }
 }

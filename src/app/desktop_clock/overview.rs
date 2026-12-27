@@ -76,6 +76,10 @@ impl State {
 pub(super) struct Overview {
     state: Arc<State>,
     woken: UnixStream,
+    /// The end the thread writes to, kept here too: were it closed when the
+    /// thread ends (no bus, or it went), `woken` would be readable for good
+    /// and the island would never sleep again.
+    _wake: Arc<UnixStream>,
     stop: Arc<Notify>,
 }
 
@@ -86,8 +90,9 @@ impl Overview {
         woken.set_nonblocking(true)?;
         wake.set_nonblocking(true)?;
         let (state, stop) = (Arc::new(State::default()), Arc::new(Notify::new()));
+        let wake = Arc::new(wake);
         if !cfg!(test) {
-            let (state, stop) = (state.clone(), stop.clone());
+            let (state, stop, wake) = (state.clone(), stop.clone(), wake.clone());
             std::thread::Builder::new()
                 .name("overview-watch".into())
                 .spawn(move || {
@@ -102,12 +107,18 @@ impl Overview {
                         if let Either::Right(_) = select(pin!(stop.notified()), work).await {
                             // The bus went: nothing would say it closed.
                             state.hear(Said::Restarted);
+                            let _ = (&*wake).write(&[1]);
                         }
                     });
                     rt.shutdown_background();
                 })?;
         }
-        Ok(Self { state, woken, stop })
+        Ok(Self {
+            state,
+            woken,
+            _wake: wake,
+            stop,
+        })
     }
 
     /// Whether the overview is open now, on an unlocked screen.
@@ -229,6 +240,30 @@ mod tests {
         for rule in RULES {
             assert!(zbus::MatchRule::try_from(rule).is_ok(), "{rule}");
         }
+    }
+
+    /// The island waits on it: were it readable for good once nothing
+    /// listens (no bus, or it went), the island would never sleep again.
+    #[test]
+    fn with_no_one_listening_it_stays_quiet() {
+        let readable = |o: &Overview| {
+            let mut fd = libc::pollfd {
+                fd: o.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: the descriptor stays open for this poll.
+            unsafe { libc::poll(&mut fd, 1, 0) > 0 }
+        };
+        // In tests it never listens, as when there's no bus.
+        let overview = Overview::start().unwrap();
+        assert!(!overview.open());
+        assert!(!readable(&overview), "nothing changed");
+        // Woken, it's heard once.
+        (&*overview._wake).write_all(&[1]).unwrap();
+        assert!(readable(&overview));
+        assert!(!overview.open());
+        assert!(!readable(&overview), "heard already");
     }
 
     #[test]

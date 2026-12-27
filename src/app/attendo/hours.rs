@@ -22,6 +22,9 @@ pub(in crate::app) struct Hours {
     /// When following Attendo: the period's first counted day and the day
     /// its last bar falls on.
     pub period_range: Option<(NaiveDate, NaiveDate)>,
+    /// When following Attendo: the day its period began, and how many of the
+    /// period's days Attendo counted (not those it hasn't read yet).
+    pub so_far: Option<(NaiveDate, usize)>,
     /// When following Attendo on Log time: the period before, as days ago
     /// of its counted days, oldest first (`None` where it reaches past the
     /// days kept here).
@@ -47,7 +50,7 @@ fn in_total_on(report: &Report, date: NaiveDate) -> Option<u64> {
 
 /// Whether `report.as_of`'s own row counts it as one of the period's days:
 /// `None` while the portal hasn't published the row.
-fn counted_on_as_of(report: &Report) -> Option<bool> {
+pub(in crate::app) fn counted_on_as_of(report: &Report) -> Option<bool> {
     match report.today_row {
         TodayRow::Row { counted, .. } => Some(counted == Some(true)),
         TodayRow::Absent => None,
@@ -95,6 +98,8 @@ struct PeriodWeek {
     slot_ago: [Option<u8>; 7],
     /// First day of the period and the day its 7th bar falls on.
     range: (NaiveDate, NaiveDate),
+    /// The day the period began, and its days Attendo counted.
+    so_far: (NaiveDate, usize),
     /// The period's days Attendo didn't count, and their hours (in the total).
     not_counted: (u8, u64),
 }
@@ -184,11 +189,10 @@ fn period_week(
     // dates beyond it (oldest first) and, should the history miss some, put
     // stand-ins first.
     let published = |e: &Entry| e.kind == Kind::Counted;
+    let today_counted = report.as_of == today && counted_on_as_of(report) == Some(true);
     let past_counted = report
         .counted
-        .saturating_sub(usize::from(
-            report.as_of == today && counted_on_as_of(report) == Some(true),
-        ))
+        .saturating_sub(usize::from(today_counted))
         .min(7);
     let mut extra = past
         .iter()
@@ -289,6 +293,13 @@ fn period_week(
     } + days[0];
     let tracked_days = (today_idx + not_counted + usize::from(today_tracked || days[0] > 0)) as u64;
     let first = current.first().map_or(today, |e| e.date);
+    let counted = current.iter().filter(|e| published(e)).count() + usize::from(today_counted);
+    // A stand-in's date is made up: Attendo's own start is the real one.
+    let began = if !closed && missing > 0 {
+        report.start
+    } else {
+        first
+    };
     PeriodWeek {
         week: WeekView {
             slots,
@@ -299,6 +310,7 @@ fn period_week(
         slot_dates,
         slot_ago,
         range: (first, slot_dates[6]),
+        so_far: (began, counted.min(7)),
         not_counted: (not_counted.min(255) as u8, secs_of(Kind::NotCounted)),
     }
 }
@@ -499,6 +511,7 @@ impl Hours {
             slot_ago,
             week_start: start,
             period_range: None,
+            so_far: None,
             previous: None,
             not_counted: (0, 0),
         }
@@ -523,6 +536,7 @@ impl Hours {
             slot_ago: period.slot_ago,
             week_start: period.week.slots[0].weekday,
             period_range: Some(period.range),
+            so_far: Some(period.so_far),
             previous,
             not_counted: period.not_counted,
         }
@@ -701,6 +715,7 @@ mod tests {
         assert_eq!(hours.week.slots[4].status, DayStatus::Today);
         assert_eq!(hours.week.slots[5].status, DayStatus::Upcoming);
         assert_eq!(hours.not_counted, (1, 7200));
+        assert_eq!(hours.so_far, Some((r.start, 4)));
         // Attendo's total (the counted days and Dec 6), then today.
         assert_eq!(hours.week.total_secs, 23 * 3600);
         // Dec 6 keeps its hours for the month and history.
@@ -729,6 +744,46 @@ mod tests {
         let hours = Hours::resolve(&snap, r.as_of, 0, Some(&r));
         assert_eq!(hours.week.slots[0].status, DayStatus::Today);
         assert_eq!(hours.week.total_secs, 1800);
+        assert_eq!(hours.so_far, Some((r.as_of, 0)));
+    }
+
+    #[test]
+    fn a_period_s_count_and_start_are_attendo_s_own() {
+        let mut snap = Snapshot {
+            today_weekday: 1,
+            today_secs: 1800,
+            ..Default::default()
+        };
+        // Connected late, on Jan 5: the portal's rows only go back to Dec
+        // 22, though the period's first three days are from before.
+        let mut r = report_with(
+            "2026-12-18",
+            "2027-01-08",
+            4 * 3600,
+            4,
+            [3600, 3600, 3600, 3600, 0, 0, 0],
+            "2027-01-05\n2027-01-04 3600 1 0 0 —",
+        );
+        let of =
+            |snap: &Snapshot, r: &Report, today| Hours::resolve(snap, today, 0, Some(r)).so_far;
+        assert_eq!(of(&snap, &r, r.as_of), Some((r.start, 4)));
+        // Today's own row counted: it's one of them.
+        r.counted = 5;
+        r.today_row = TodayRow::Row {
+            seconds: Some(1800),
+            counted: Some(true),
+        };
+        assert_eq!(of(&snap, &r, r.as_of), Some((r.start, 5)));
+        // Two days on, not read since: a day only this PC knows of has a
+        // bar, but Attendo hasn't counted it.
+        snap.timelines[1].active_secs = 7200;
+        let later = r.as_of + chrono::Duration::days(2);
+        let hours = Hours::resolve(&snap, later, 0, Some(&r));
+        assert_eq!(hours.week.slots[6].status, DayStatus::Today);
+        assert_eq!(hours.so_far, Some((r.start, 5)));
+        // Not followed: nothing to say.
+        let own = Hours::resolve_saved(&snap, later, 0, Some(&r), false);
+        assert_eq!(own.so_far, None);
     }
 
     #[test]

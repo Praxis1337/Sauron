@@ -11,12 +11,22 @@ mod hours;
 mod report;
 mod status;
 use super::{off_runtime, App, Msg};
+#[cfg(test)]
+pub(super) use days::Saved;
 pub(super) use days::SavedDays;
 use helper::{fetch, first_sign_in, first_sign_in_left, load_summary, WEBKIT_DIR};
-pub(super) use hours::Hours;
+pub(super) use hours::{counted_on_as_of, Hours};
 use iced::Task;
+#[cfg(test)]
+pub use report::Day;
 pub use report::{Report, TodayRow};
 pub use status::{Command, Failure, Status, View};
+
+/// A report for tests of what's drawn from one.
+#[cfg(test)]
+pub fn sample_report() -> Report {
+    Report::parse(report::SAMPLE).expect("the sample is whole")
+}
 use std::{
     path::Path,
     sync::Arc,
@@ -39,7 +49,7 @@ pub struct State {
     /// context: a cancelled sign-in isn't a cancelled review.
     pending: Option<Command>,
     /// Completed days Attendo reported, kept locally across disconnects.
-    pub days: SavedDays,
+    pub days: Arc<SavedDays>,
     /// The Disconnect running was asked to erase `days` too.
     pub erase_days: bool,
     /// The person has been told that this session ran out: once, until a
@@ -88,7 +98,7 @@ impl State {
             },
             last_attempt: None,
             pending: None,
-            days: saved,
+            days: Arc::new(saved),
             erase_days: false,
             told: false,
             window_shown: !sauron::cli::started_at_login(),
@@ -216,7 +226,7 @@ impl App {
     pub(super) fn attendo_result(&mut self, result: Reply) {
         let pending = self.attendo.pending.take();
         if let Ok(Some(report)) = &result {
-            days::merge(&mut self.attendo.days, report);
+            days::merge(Arc::make_mut(&mut self.attendo.days), report);
         }
         let v = &mut self.attendo.view;
         match result {
@@ -269,7 +279,7 @@ impl App {
         if pending == Some(Command::Disconnect) && !v.linked && self.attendo.erase_days {
             self.attendo.erase_days = false;
             match days::erase(&self.p.data_dir) {
-                Ok(()) => self.attendo.days.clear(),
+                Ok(()) => self.attendo.days = Arc::default(),
                 Err(_) => v.status = Status::Storage,
             }
         }

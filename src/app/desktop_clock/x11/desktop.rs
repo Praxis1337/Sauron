@@ -3,10 +3,10 @@
 //! shows it there, and the screen behind the cards, frosted.
 use super::{permanent, Result};
 use crate::app::desktop_clock::{
-    behind::Behind,
+    behind::{Behind, Frosting},
     dconf::{Changed, UNHEARD_LOOK},
     gsettings,
-    island::{GROWN_H, GROWN_W},
+    island::{CAL, GROWN_H},
     model::{FLOAT_H, PILL_W},
     Ran,
 };
@@ -376,18 +376,21 @@ pub(super) fn glass(
     d: &Desktop,
     skip: &[Window],
     (x, y, w, h): (i32, i32, i32, i32),
+    how: Frosting,
 ) -> Option<tiny_skia::Pixmap> {
     let area = (x + d.x, y + d.y, w, h);
-    behind
-        .as_mut()?
-        .frost(&d.c, d.root, skip, area, d.y + d.top, (d.x, d.y))
+    let behind = behind.as_mut()?;
+    behind.frosting = how;
+    behind.frost(&d.c, d.root, skip, area, d.y + d.top, (d.x, d.y))
 }
 
 /// The smallest display the clock fits on: room for the pill to move
 /// (`place` clamps it between 8 px margins) and for the card it grows into.
 fn min_display() -> (i32, i32) {
-    let (card_w, card_h) = (GROWN_W, GROWN_H);
-    ((PILL_W + 17).max(card_w), (card_h + 120).max(590))
+    // The grown window hangs past the sides of the narrowest: only the
+    // shadow round its card does.
+    let card_w = CAL.0 as i32 + 36;
+    ((PILL_W + 17).max(card_w), (GROWN_H + 110).max(590))
 }
 
 #[cfg(test)]
@@ -399,7 +402,7 @@ mod tests {
         let (w, _) = min_display();
         // `place` clamps the pill's x to 8..=w - PILL_W - 8: never empty.
         assert!(8 <= w - PILL_W - 8);
-        assert!(w >= GROWN_W);
+        assert!(w as f32 >= CAL.0 + 2.);
     }
 
     #[test]

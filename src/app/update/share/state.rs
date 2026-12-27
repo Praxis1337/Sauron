@@ -254,6 +254,12 @@ impl ShareState {
         ) && !self.texts_copied.contains(&t.id)
     }
 
+    /// Whether a restart would lose what can't be had again: a transfer
+    /// cut off, or a text received and not copied.
+    pub fn would_lose(&self) -> bool {
+        self.is_transferring() || self.transfers.iter().any(|t| self.text_to_copy(t))
+    }
+
     /// Whether a restart would take something away: a transfer, waiting to
     /// receive (with the code just given out), a chooser open, what's typed
     /// or staged to send, or a text received and not copied.

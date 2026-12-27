@@ -1,7 +1,7 @@
 //! The notification list: what it shows, its layout, and what a click
 //! lands on.
 use super::super::{
-    island::{ease, spring, Shape, GROWN_H, LIST_W},
+    island::{ease, spring, Shape, CARD_MOST, LIST_W},
     model::Privacy,
     notify::{Group, Notice},
 };
@@ -357,7 +357,7 @@ pub fn list_layout(fonts: &mut Fonts, l: &List) -> Laid {
     }
     let content = y + 4.;
     // On the card it's moved up by `LIST_SHIFT`.
-    let most = GROWN_H as f32 - 8. + LIST_SHIFT - top - FOOT_H;
+    let most = CARD_MOST + LIST_SHIFT - top - FOOT_H;
     let view = if any { content.min(most) } else { EMPTY_H };
     let h = top + view + if any { FOOT_H } else { 0. };
     let bottom = l.scroll + view - 6.;
@@ -471,7 +471,7 @@ pub fn notes_hit(
 mod tests {
     use super::super::{
         ago,
-        calendar::{day_size, Calendar},
+        calendar::{cal_height, day_size, Calendar},
     };
     use super::*;
     use crate::app::desktop_clock::{island, notify};
@@ -616,9 +616,9 @@ mod tests {
         // Taller than the card can be: it scrolls, and says how many wait.
         assert!(laid.content > laid.view);
         let month = Calendar::today(NaiveDate::from_ymd_opt(2026, 12, 15).unwrap());
-        let (_, card_h) = day_size(true, &laid, month, 0);
+        let (_, card_h) = day_size(true, &laid, cal_height(month));
         assert!(laid.h - LIST_SHIFT <= card_h);
-        assert!(card_h <= island::GROWN_H as f32 - 8.);
+        assert!(card_h <= island::CARD_MOST);
         assert!(laid.below > 0);
         let (bx, by, bw, _) = below_chip(&laid);
         assert_eq!(hit(&laid, 0., bx + bw / 2., by + 5.), Some(NoteHit::Below));

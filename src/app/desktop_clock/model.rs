@@ -132,6 +132,8 @@ pub struct Sample {
     pub uncounted: [bool; 7],
     /// Active Attendo period bounds when following Attendo's period.
     pub period_range: Option<(NaiveDate, NaiveDate)>,
+    /// The day that period began, and its days Attendo counted.
+    pub so_far: Option<(NaiveDate, usize)>,
     /// The last 31 days, by days ago (`0` is today), for the calendar.
     pub days: [DayLog; 31],
 }
@@ -165,6 +167,7 @@ impl Sample {
             slot_ago,
             uncounted: [false; 7],
             period_range: None,
+            so_far: None,
             days: std::array::from_fn(|ago| {
                 let day = &snap.timelines[ago];
                 if ago == 0 {
@@ -200,11 +203,13 @@ impl Sample {
         slot_ago: [Option<u8>; 7],
         uncounted: [bool; 7],
         period_range: Option<(NaiveDate, NaiveDate)>,
+        so_far: Option<(NaiveDate, usize)>,
     ) -> Self {
         self.slot_dates = slot_dates;
         self.slot_ago = slot_ago;
         self.uncounted = uncounted;
         self.period_range = period_range;
+        self.so_far = so_far;
         self
     }
     pub fn project(
@@ -392,6 +397,8 @@ pub struct Frame {
     pub moments: Vec<super::moment::Moment>,
     pub privacy: Privacy,
     pub attendo: crate::app::attendo::View,
+    /// Every completed day Attendo reported, further back than its report.
+    pub days: std::sync::Arc<crate::app::attendo::SavedDays>,
     pub prefs: ClockPrefs,
     /// Sauron's theme is light.
     pub light: bool,
@@ -426,11 +433,6 @@ impl Frame {
     pub fn target_guessed(&self, today: NaiveDate) -> bool {
         self.prefs.follow_attendo && self.attendo.outdated(today)
     }
-
-    /// The weekday the week starts on, as Log time has it (0 without one).
-    pub fn week_start(&self) -> u8 {
-        self.sample.map_or(0, |s| s.week.slots[0].weekday)
-    }
 }
 /// A `Sample` counted on to now: today's and the week's time, what's left
 /// of the goal and how much of it is done.
@@ -450,6 +452,8 @@ pub struct Clock {
     /// What Sauron just did to the music by itself, said a moment by its
     /// bars.
     pub said: Option<String>,
+    /// GNOME's overview is open, where nothing blends with what's behind.
+    pub in_overview: bool,
 }
 impl Clock {
     pub fn new() -> Self {
@@ -460,6 +464,7 @@ impl Clock {
             testing: false,
             can_dock: true,
             said: None,
+            in_overview: false,
         }
     }
     pub fn set_warning(&mut self, now: Instant, remaining: Option<u64>) -> bool {

@@ -35,9 +35,6 @@ const SECTIONS: [(Icon, &str, &str); 8] = [
     (Icon::Keyboard, "Keyboard", "Keys"),
 ];
 
-/// Where "Update channel" is in General's rows.
-const GENERAL_CHANNEL_ROW: usize = 4;
-
 /// The Settings sections with something this version added: their new rows
 /// carry a "New" mark until the section has been seen once.
 const NEW_IN: [usize; 4] = {
@@ -1088,11 +1085,7 @@ impl App {
                     k.secondary
                 ),
                 label(
-                    if self.c.auto_update {
-                        "New ones install by themselves when you're not using Sauron. You can turn that off."
-                    } else {
-                        "New ones are offered as they come out."
-                    },
+                    "New ones install by themselves, without asking.",
                     12,
                     k.secondary
                 ),
@@ -1138,7 +1131,7 @@ impl App {
         } else {
             channel_row
         };
-        let mut general: Vec<El> = vec![
+        let general: Vec<El> = vec![
                 setting_wide(k, "Appearance", None, appearance, stack_theme),
                 setting_wide(
                     k,
@@ -1231,20 +1224,6 @@ impl App {
                     btn(k, Btn::Push, Some(Icon::List), "Open…", Some(Msg::BugReport)).into(),
                 ),
             ];
-        if released && dev_channel {
-            // Right under the channel it belongs to.
-            let at = GENERAL_CHANNEL_ROW + 1;
-            general.insert(
-                at,
-                self.toggle_row(
-                    k,
-                    "Update automatically",
-                    "Installs new Dev builds when you're not using Sauron.".into(),
-                    self.c.auto_update,
-                    Switch::AutoUpdate,
-                ),
-            );
-        }
         let detectors = vec![
             self.toggle_row(
                 k,

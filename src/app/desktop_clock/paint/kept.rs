@@ -33,7 +33,7 @@ struct Glass {
 }
 
 /// How the glass looks, every number it's drawn from, as bits.
-pub(super) type Look = [u32; 16];
+pub(super) type Look = [u32; 20];
 
 /// A notification's picture cut round at one size, with the room for its
 /// app's tile taken out.
@@ -237,7 +237,7 @@ mod tests {
         let mut kept = Kept::default();
         let mut backdrop = Pixmap::new(4, 3).unwrap();
         backdrop.fill(tiny_skia::Color::from_rgba8(10, 20, 30, 255));
-        let look = [7; 16];
+        let look = [7; 20];
         let out = Pixmap::new(30, 12).unwrap();
         assert!(kept.glass(Some(&backdrop), &look).is_none());
         kept.keep_glass(Some(&backdrop), look, &out);

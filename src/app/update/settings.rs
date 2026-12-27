@@ -145,6 +145,8 @@ impl App {
                         self.update_release = None;
                         self.update_banner = None;
                         self.update_skipped = None;
+                        self.update_retry_at = None;
+                        self.update_by = None;
                         self.update_status.clear();
                         self.update_checked_at = None;
                         self.update_prompt = false;
@@ -156,11 +158,6 @@ impl App {
                         if sauron::updates::is_released() {
                             return self.update(Msg::CheckUpdates);
                         }
-                        return Task::none();
-                    }
-                    Switch::AutoUpdate => {
-                        self.c.auto_update = v;
-                        self.save();
                         return Task::none();
                     }
                     Switch::ReduceMotion => {

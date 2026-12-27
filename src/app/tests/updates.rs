@@ -256,11 +256,10 @@ fn a_check_by_hand_hands_its_find_to_the_card() {
 }
 
 #[test]
-fn dev_builds_install_on_their_own_unless_in_use_or_switched_off() {
+fn dev_builds_install_on_their_own_and_never_ask() {
     use sauron::updates::Channel;
     let (mut app, home) = calm_app("update-auto");
     // Never on Beta.
-    assert!(app.c.auto_update);
     app.hidden = true;
     told(&mut app, 70);
     assert!(!app.update_busy);
@@ -320,20 +319,145 @@ fn dev_builds_install_on_their_own_unless_in_use_or_switched_off() {
     let _ = app.update(Msg::Tick);
     assert!(app.update_busy);
 
-    // It failed: this build is offered, not downloaded over and over.
-    let _ = app.update(Msg::UpdateDownloaded(Err("No network.".into())));
-    assert_eq!(app.update_card, UpdateCard::Open);
+    // It failed: nothing is asked, and it's not downloaded over and over.
+    let failed = |app: &mut App, why: &str| {
+        let _ = app.update(Msg::UpdateDownloaded(Err(why.into())));
+        assert!(!app.update_busy && !app.update_prompt);
+        assert_eq!(app.update_card, UpdateCard::Closed);
+        assert_eq!(app.update_failed.as_deref(), Some(why));
+    };
+    failed(&mut app, "Download failed: no network.");
+    assert_eq!(app.update_told, None, "a lost connection isn't told");
     told(&mut app, 71);
-    assert!(!app.update_busy);
-    let _ = app.update(Msg::UpdateCard(crate::update_card::link::Heard::Closed(
-        Ok(()),
-    )));
-
-    // Switched off: a new build is offered as on Beta.
-    app.c.auto_update = false;
+    assert!(app.update_failed.is_some(), "still says why");
+    long_free(&mut app);
+    let _ = app.update(Msg::Tick);
+    assert!(!app.update_busy, "not yet");
+    // Later it's tried again by itself.
+    app.update_retry_at = Some(std::time::Instant::now());
+    long_free(&mut app);
+    let _ = app.update(Msg::Tick);
+    assert!(app.update_busy && app.update_failed.is_none());
+    // What only the person can mend is told, once.
+    failed(&mut app, "It needs 75.0 MB free.");
+    assert_eq!(app.update_told, Some(71));
+    // A newer build doesn't wait for that, nor for a "Later" of before.
+    app.update_skipped = Some(72);
     told(&mut app, 72);
-    assert!(!app.update_busy);
-    assert_eq!(app.update_card, UpdateCard::Open);
+    assert_eq!(app.update_card, UpdateCard::Closed);
+    long_free(&mut app);
+    let _ = app.update(Msg::Tick);
+    assert!(app.update_busy);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn what_is_left_open_holds_a_dev_build_only_for_a_while() {
+    use crate::app::update::updates::{Restart, WAIT_MOST};
+    let (mut app, home) = updating_by_itself("update-while");
+    let by = app.update_by.expect("waits from now on");
+    assert!(by <= std::time::Instant::now() + WAIT_MOST);
+    // Everything that can be left lying there at once.
+    app.share.receiving = true;
+    app.share.text_input = "half a message".into();
+    app.focus.timer.elapsed = 300.;
+    app.focus.new_task = "Buy".into();
+    app.modal = Some(Modal::Pass(Mode::Decrypt));
+    app.hidden = false;
+    app.focused = true;
+    crate::app::update::updates::used();
+    let _ = app.update(Msg::Tick);
+    assert_eq!(app.update_door.now(), Restart::No);
+    // A newer build doesn't start the wait over.
+    app.update_release = Some(release(91));
+    let _ = app.update(Msg::Tick);
+    assert_eq!(app.update_by, Some(by));
+    app.update_by = Some(std::time::Instant::now());
+    // Being typed right now, it isn't lost; left there, it is.
+    let _ = app.update(Msg::Tick);
+    assert_eq!(app.update_door.now(), Restart::No);
+    app.focused = false;
+    let restarts = |app: &mut App, what: &str, yes: bool| {
+        let _ = app.update(Msg::Tick);
+        let now = matches!(app.update_door.now(), Restart::Yes(_));
+        assert_eq!(now, yes, "{what}");
+    };
+    restarts(&mut app, "waited long enough", true);
+    // But running work is never cut off, however long it takes.
+    app.busy = true;
+    restarts(&mut app, "locking a folder", false);
+    app.busy = false;
+    app.focus.timer.running = true;
+    restarts(&mut app, "a focus session", false);
+    app.focus.timer.running = false;
+    // An alert has its time to be seen, then it no longer holds it.
+    app.alert = Some(Modal::Session("tty7".into()));
+    restarts(&mut app, "an alert", false);
+    app.update_alert_until = Some(std::time::Instant::now());
+    restarts(&mut app, "an alert nobody answers", true);
+    app.pending.push_back(Modal::Session("tty8".into()));
+    restarts(&mut app, "one more, just come", false);
+    app.pending.clear();
+    app.alert = None;
+    let _ = app.update(Msg::Tick);
+    assert_eq!(app.update_alert_until, None, "the next has its own time");
+    app.choosing_folder = true;
+    restarts(&mut app, "a folder chooser forgotten somewhere", true);
+    app.choosing_folder = false;
+    app.focused = true;
+    crate::app::update::updates::used();
+    app.pass = "secret".to_owned().into();
+    restarts(&mut app, "typing a password", false);
+    app.pass = Default::default();
+    app.focused = false;
+    restarts(&mut app, "nothing runs", true);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn looked_for_by_hand_a_dev_build_installs_right_away() {
+    let (mut app, home) = calm_app("update-dev-by-hand");
+    app.c.update_channel = sauron::updates::Channel::Dev;
+    let found = |app: &mut App, build: u64| {
+        let channel = app.c.update_channel;
+        let _ = app.update(Msg::UpdatesChecked(
+            false,
+            channel,
+            Ok(Some(release(build))),
+        ));
+    };
+    found(&mut app, 60);
+    assert!(app.update_busy);
+    assert_eq!(app.update_card, UpdateCard::Closed);
+    // It restarts Sauron at once, but not in the middle of work; looking at
+    // how far it is changes nothing.
+    use crate::app::update::updates::Restart;
+    let _ = app.update(Msg::ShowUpdates);
+    assert!(matches!(app.update_door.now(), Restart::Yes(_)));
+    app.focus.timer.running = true;
+    let _ = app.update(Msg::Tick);
+    assert_eq!(app.update_door.now(), Restart::No);
+    // Pressing Update meanwhile doesn't end the session either.
+    let _ = app.update(Msg::UpdateDownloaded(Err(sauron::updates::NOT_NOW.into())));
+    app.update_card = UpdateCard::Closed;
+    let _ = app.update(Msg::DownloadUpdate);
+    assert!(app.update_busy);
+    assert_eq!(app.update_door.now(), Restart::No);
+    app.focus.timer = Default::default();
+    let _ = app.update(Msg::Tick);
+    assert!(matches!(app.update_door.now(), Restart::Yes(_)));
+    // Asked for, a failure is told, even a lost connection; then not again.
+    assert!(app.update_asked);
+    let _ = app.update(Msg::UpdateDownloaded(Err("Download failed: x".into())));
+    assert!(!app.update_asked && app.update_told == Some(60));
+    // Something else runs: it installs by itself after.
+    app.update_busy = false;
+    app.modal = None;
+    app.busy = true;
+    found(&mut app, 61);
+    assert!(!app.update_busy && !app.update_prompt);
+    assert_eq!(app.update_card, UpdateCard::Closed);
+    assert!(app.update_by.is_some() && !app.update_on_its_own);
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -557,18 +681,9 @@ fn a_restart_never_crosses_a_message_or_a_quit() {
 }
 
 #[test]
-fn switching_updates_off_or_the_channel_stops_one_on_its_way() {
+fn switching_the_channel_stops_one_on_its_way() {
     use crate::app::update::updates::Restart;
     use sauron::updates::NOT_NOW;
-    // Off: it doesn't install, and is offered instead.
-    let (mut app, home) = updating_by_itself("update-switch-off");
-    app.c.auto_update = false;
-    let _ = app.update(Msg::Tick);
-    assert_eq!(app.update_door.now(), Restart::No);
-    let _ = app.update(Msg::UpdateDownloaded(Err(NOT_NOW.into())));
-    assert!(!app.update_busy);
-    assert_eq!(app.update_card, UpdateCard::Open);
-    std::fs::remove_dir_all(home).unwrap();
     // The other channel: this build isn't offered any more.
     let (mut app, home) = updating_by_itself("update-switch-channel");
     let _ = app.update(Msg::Toggle(Switch::DevBuilds, false));
@@ -593,15 +708,21 @@ fn switching_updates_off_or_the_channel_stops_one_on_its_way() {
 #[test]
 fn an_open_card_moves_on_to_the_build_it_would_install() {
     let (mut app, home) = calm_app("update-newer");
-    // Offered on Dev after it failed to install by itself.
+    // On Dev the card opens only when asked for: What's new.
     app.c.update_channel = sauron::updates::Channel::Dev;
-    app.update_auto_failed = Some(95);
     told(&mut app, 95);
+    assert_eq!(app.update_card, UpdateCard::Closed);
+    let _ = app.update(Msg::ShowUpdates);
     assert_eq!(app.update_card, UpdateCard::Open);
     told(&mut app, 96);
     assert_eq!(app.update_release.as_ref().map(|r| r.build), Some(96));
     assert!(!app.update_prompt, "the card was given the new one");
     assert_eq!(app.update_card, UpdateCard::Open);
+    // An install that had to wait doesn't leave it showing its progress.
+    app.update_busy = true;
+    app.update_on_its_own = true;
+    let _ = app.update(Msg::UpdateDownloaded(Err(sauron::updates::NOT_NOW.into())));
+    assert_eq!(app.update_card, UpdateCard::Closing);
     std::fs::remove_dir_all(home).unwrap();
 }
 

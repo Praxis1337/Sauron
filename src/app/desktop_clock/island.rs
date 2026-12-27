@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 pub const ALERT_H: f32 = 38.;
 /// The card the island grows into on a click: the notifications beside the
 /// month's calendar and the day's time, as in GNOME's own.
-pub const CAL: (f32, f32) = (LIST_W + CAL_COL, 384.);
+pub const CAL: (f32, f32) = (LIST_W + CAL_COL, 427.);
 /// The calendar's column, on the card's right.
 pub const CAL_COL: f32 = 284.;
 /// The card for what's playing, grown out of the capsule's Now zone (with
@@ -24,10 +24,13 @@ pub const PEEK_MOST: f32 = 440.;
 pub const NOTICE: (f32, f32) = (400., 104.);
 /// The width of the notifications' column, on the card's left.
 pub const LIST_W: f32 = 360.;
-/// The grown window's size: room for the calendar's card, the biggest. It
-/// is a little bigger than the card, so the spring can overshoot.
-pub const GROWN_H: i32 = 440;
-pub const GROWN_W: i32 = 680;
+/// The tallest a card gets, and how far one may spring past that.
+pub const CARD_MOST: f32 = 432.;
+pub const CARD_ROOM: f32 = 440.;
+/// The grown window's size: room for the biggest card, and for its shadow
+/// round it.
+pub const GROWN_H: i32 = 480;
+pub const GROWN_W: i32 = 740;
 /// The idle reminder's window, above the bottom of the screen: its pill,
 /// and room for it to spring open.
 pub const REMINDER: (i32, i32) = (370, 100);
@@ -164,10 +167,22 @@ impl Grow {
 /// monitor.
 pub fn spot((x, y, w, h): (i32, i32, i32, i32), (mw, mh): (i32, i32)) -> Spot {
     let middle = x + w / 2 - GROWN_W / 2;
-    let gx = middle.min(mw - GROWN_W).max(0);
+    let gx = if mw < GROWN_W {
+        // Narrower than the window: its card fits, the shadow doesn't. The
+        // window is on the side of the monitor the pill is nearer to, so the
+        // card, kept in the window, is kept on the monitor too.
+        if middle < (mw - GROWN_W) / 2 {
+            0
+        } else {
+            mw - GROWN_W
+        }
+    } else {
+        middle.min(mw - GROWN_W).max(0)
+    };
     let shift = (middle - gx) as f32;
     let (below, above) = (mh - y, y + h);
-    let up = below < GROWN_H && (above >= GROWN_H || above > below);
+    let room = CARD_ROOM as i32;
+    let up = below < room && (above >= room || above > below);
     let (gy, edge) = if up {
         let gy = (y + h - GROWN_H).max(0).min(mh - GROWN_H);
         (gy, y + h - gy)
@@ -799,16 +814,16 @@ mod tests {
         let monitor = (1920, 1080);
         // In the middle: over the pill's middle, down from its top, as ever.
         let s = spot((730, 300, pw, ph), monitor);
-        assert_eq!((s.x, s.y, s.shift), (730 + 230 - 340, 300, 0.));
+        assert_eq!((s.x, s.y, s.shift), (730 + 230 - GROWN_W / 2, 300, 0.));
         assert_eq!(s.grow, Grow::DOWN);
         // By the right edge: the window stays on the monitor, and the pill
         // is right of its middle by as much as it moved.
         let s = spot((1920 - pw - 8, 300, pw, ph), monitor);
         assert_eq!(s.x + GROWN_W, 1920);
-        assert_eq!(s.shift, (1920 - 8 - 230 - 1920 + 340) as f32);
+        assert_eq!(s.shift, (1920 - 8 - 230 - 1920 + GROWN_W / 2) as f32);
         // By the left edge, the other way.
         let s = spot((8, 300, pw, ph), monitor);
-        assert_eq!((s.x, s.shift), (0, (8 + 230 - 340) as f32));
+        assert_eq!((s.x, s.shift), (0, (8 + 230 - GROWN_W / 2) as f32));
         // Low on the screen: it grows up, its bottom on the pill's bottom.
         let s = spot((730, 1080 - 48, pw, ph), monitor);
         assert_eq!(s.grow, Grow::UP);
@@ -816,13 +831,26 @@ mod tests {
         // Just room below: still down.
         let s = spot((730, 1080 - GROWN_H, pw, ph), monitor);
         assert_eq!((s.y, s.grow), (1080 - GROWN_H, Grow::DOWN));
+        // Room for the card but not all its shadow: still down, the window
+        // moved up a little.
+        let s = spot((730, 1080 - 450, pw, ph), monitor);
+        assert_eq!((s.y, s.grow.up), (1080 - GROWN_H, false));
+        assert_eq!(s.y as f32 + s.grow.top(400.), 630., "on the pill's top");
         // Room neither way, more above: up from the pill's bottom, the
         // window kept on the monitor.
         let s = spot((730, 300, pw, ph), (1920, 590));
         assert_eq!((s.y, s.grow.up, s.grow.edge), (0, true, 338.));
+        // A monitor narrower than the window: its card is still all on it.
+        for x in [8, 60, (700 - pw) / 2, 180, 700 - pw - 8] {
+            let s = spot((x, 0, pw, ph), (700, 900));
+            let w = GROWN_W as f32;
+            let in_window = ((w - CAL.0) / 2. + s.shift).clamp(1., w - 1. - CAL.0);
+            let left = s.x as f32 + in_window;
+            assert!(left >= 0. && left + CAL.0 <= 700., "{x}: {left}");
+        }
         // More below: down from the pill's top.
         let s = spot((730, 200, pw, ph), (1920, 590));
-        assert_eq!((s.y, s.grow.up, s.grow.edge), (150, false, 50.));
+        assert_eq!((s.y, s.grow.up, s.grow.edge), (590 - GROWN_H, false, 90.));
     }
 
     #[test]

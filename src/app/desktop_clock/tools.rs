@@ -424,6 +424,15 @@ impl App {
         self.update(Msg::Attendo(crate::app::attendo::Command::SignIn))
     }
 
+    /// Attendo's own window on the days it left out, asked for from the
+    /// island.
+    pub(super) fn attendo_count_day(&mut self) -> Task<Msg> {
+        if self.attendo.view.needs_sign_in() {
+            return Task::none();
+        }
+        self.update(Msg::Attendo(crate::app::attendo::Command::Profile))
+    }
+
     /// The island asking about the alert `m`, with `waiting` more behind it.
     fn alert_ask(&self, id: u64, m: &crate::app::Modal, waiting: usize) -> Option<model::Ask> {
         let (title, detail) = self.alert_text(m)?;

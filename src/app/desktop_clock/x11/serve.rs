@@ -15,7 +15,7 @@ use super::{
     Beat, Output, Result, Served,
 };
 use crate::app::desktop_clock::{
-    behind::{reach, Behind, Wallpaper},
+    behind::{Behind, Frosting, Wallpaper},
     bloom::{Bloom, Click, Side},
     dconf::Changed,
     island::{spot, Island, Mode, Shape, GROWN_H, GROWN_W, REMINDER},
@@ -24,6 +24,7 @@ use crate::app::desktop_clock::{
     moment::{Moments, Way},
     notify::{self, GnomeBanners, Notice, Notices, Tray},
     overview::Overview,
+    turning::Turning,
     turns::Rules,
 };
 use std::{
@@ -137,7 +138,9 @@ pub(super) fn serve(
     let mut dnd_pref: Option<bool> = None;
     let mut dnd_told: Option<bool> = None;
     // The calendar card: the month shown and the day picked.
-    let mut cal = paint::Calendar::today(chrono::Local::now().date_naive());
+    let today = chrono::Local::now().date_naive();
+    let mut cal = paint::Calendar::today(today);
+    let mut turning = Turning::new(cal, today, Instant::now());
     // The capsule as the grown window has it (off the window's middle by
     // a monitor's side), and the top of the grown shape's place in the
     // window once there (grown up from a low pill, it's near the bottom).
@@ -312,7 +315,7 @@ pub(super) fn serve(
                     let on_root = |(x, y, w, h): Rect| (x + d.x, y + d.y, w, h);
                     let region = on_root((grown.at.0, grown.at.1, grown.w, grown.h));
                     let cards = [on_root(grown_rect), on_root(grown_goal)];
-                    if shows_through(damage, region, &cards, reach()) {
+                    if shows_through(damage, region, &cards, Frosting::DARK.reach()) {
                         glass_pace.damaged();
                     } else {
                         // Remembered: if the card grows over it, its next
@@ -619,16 +622,21 @@ pub(super) fn serve(
                             // The calendar: its arrows turn the month, a day
                             // up to today is picked.
                             let today = chrono::Local::now().date_naive();
-                            let start = clock.frame.week_start();
                             let list = clock.frame.prefs.notifications;
-                            match paint::cal_hit(capsule_shape, cal, start, list, ex, py) {
-                                Some(paint::CalHit::Previous) => cal = cal.turn(-1, today),
-                                Some(paint::CalHit::Next) => cal = cal.turn(1, today),
-                                Some(paint::CalHit::Day(day)) if day <= today => cal.pick = day,
-                                Some(paint::CalHit::SignIn) => {
-                                    send(Output::SignIn);
+                            if let Some(hit) = paint::cal_hit(capsule_shape, cal, list, ex, py) {
+                                match hit {
+                                    paint::CalHit::SignIn => {
+                                        send(Output::SignIn);
+                                    }
+                                    paint::CalHit::Count => {
+                                        send(Output::CountDay);
+                                    }
+                                    _ => {}
                                 }
-                                _ => {}
+                                let next = cal.click(hit, today).learn(&clock.frame);
+                                let motion = clock.frame.prefs.motion;
+                                turning.turn(cal, next, today, Instant::now(), motion);
+                                cal = next;
                             }
                         } else if e.detail == 1 && island.mode == Mode::Ask {
                             // A button on what the island asks: the app
@@ -819,6 +827,7 @@ pub(super) fn serve(
         // GNOME's overview takes every click: an open card folds, and the
         // island dims until it closes. The idle countdown stays lit.
         let in_overview = overview.open();
+        clock.in_overview = in_overview;
         if in_overview && open_card.take().is_some() {
             dirty = true;
         }
@@ -919,24 +928,16 @@ pub(super) fn serve(
                 tab_hover = tab;
                 dirty = true;
             }
-            // So do the calendar's month arrows, and its button.
+            // So does what's under it on the calendar.
             if island.mode == Mode::Card {
-                let start = clock.frame.week_start();
+                let today = chrono::Local::now().date_naive();
                 let list = clock.frame.prefs.notifications;
-                let hit = paint::cal_hit(capsule_shape, cal, start, list, ex, ly);
-                let hover = match hit {
-                    Some(paint::CalHit::Previous) => -1,
-                    Some(paint::CalHit::Next) => 1,
-                    _ => 0,
-                };
-                if hover != cal.hover {
-                    cal.hover = hover;
-                    dirty = true;
-                }
-                let expired = clock.frame.attendo.needs_sign_in();
-                let sign_in = expired.then_some(hit == Some(paint::CalHit::SignIn));
-                if sign_in != cal.sign_in {
-                    cal.sign_in = sign_in;
+                let next = cal.learn(&clock.frame);
+                let hit = paint::cal_hit(capsule_shape, next, list, ex, ly);
+                let next = next.over(hit, today);
+                if next != cal {
+                    turning.turn(cal, next, today, now, clock.frame.prefs.motion);
+                    cal = next;
                     dirty = true;
                 }
             }
@@ -1295,6 +1296,7 @@ pub(super) fn serve(
             || notice.as_ref().is_some_and(paint::Notice::is_going)
             || island.moving(now, motion)
             || moves.moving()
+            || island.mode == Mode::Card && turning.moving(now)
             || scrolling
             || banner_light.is_some() && island.mode.is_banner()
             // Under any other card nothing shows of it.
@@ -1302,7 +1304,8 @@ pub(super) fn serve(
             || !island.grown(now, motion) && (bloom.moving(now) || moments.moving());
         // The liquid's surface moves gently while time counts, and the
         // music bars dance while something plays.
-        let wave = motion && data.is_some() && clock.warning.is_none() && now >= next_wave;
+        let waves = motion && data.is_some() && clock.warning.is_none();
+        let wave = waves && now >= next_wave;
         if wave {
             let dancing = playing.as_ref().is_some_and(|p| p.playing);
             next_wave = now + Duration::from_millis(if dancing { 50 } else { 125 });
@@ -1363,6 +1366,12 @@ pub(super) fn serve(
             };
             let (x, y, ph) = d.place(pos, prefs.docked && clock.can_dock);
             let docked = ph != FLOAT_H;
+            // On the bar, or with the dark theme, its glass is dark.
+            let frosting = if docked || !clock.frame.light {
+                Frosting::DARK
+            } else {
+                Frosting::SOFT
+            };
             // Docked, the island sits over the desktop's own clock: it
             // shows it, as GNOME would.
             let bar_clock = docked.then(|| gnome_clock.format(wall));
@@ -1380,7 +1389,7 @@ pub(super) fn serve(
             let glass_new = match glass_read {
                 Some(why) => {
                     let skip = [pill.id, grown.id];
-                    let read = glass(&mut behind, &d, &skip, (gx, gy, grown_w, grown_h));
+                    let read = glass(&mut behind, &d, &skip, (gx, gy, grown_w, grown_h), frosting);
                     let new = read.is_some() && read != grown_frost;
                     if new {
                         grown_frost = read;
@@ -1396,7 +1405,7 @@ pub(super) fn serve(
             // its next look.
             if std::mem::take(&mut refrost) && grown.visible && glass_read.is_none() {
                 let skip = [pill.id, grown.id];
-                let read = glass(&mut behind, &d, &skip, (gx, gy, grown_w, grown_h));
+                let read = glass(&mut behind, &d, &skip, (gx, gy, grown_w, grown_h), frosting);
                 let new = read.is_some() && read != grown_frost;
                 if new {
                     grown_frost = read;
@@ -1423,6 +1432,7 @@ pub(super) fn serve(
                 || was_animating
                 || shown_changed
                 || island.moving(now, motion)
+                || turning.moving(now)
                 || glass_new
                 || dance
                 || banner_light.is_some()
@@ -1504,8 +1514,9 @@ pub(super) fn serve(
                         }
                         // The calendar opens on today; the notifications
                         // beside it are all seen, from the top.
-                        cal = paint::Calendar::today(wall.date_naive());
-                        cal.sign_in = clock.frame.attendo.needs_sign_in().then_some(false);
+                        let today = wall.date_naive();
+                        cal = paint::Calendar::today(today).learn(&clock.frame);
+                        turning = Turning::new(cal, today, now);
                         tray.seen();
                         scroll = 0.;
                         scroll_to = 0.;
@@ -1519,7 +1530,8 @@ pub(super) fn serve(
                     if !grown.visible {
                         // The screen behind it, frosted.
                         let skip = [pill.id, grown.id];
-                        grown_frost = glass(&mut behind, &d, &skip, (gx, gy, grown_w, grown_h));
+                        grown_frost =
+                            glass(&mut behind, &d, &skip, (gx, gy, grown_w, grown_h), frosting);
                         glass_pace.read(now, GlassRead::Poll, true);
                     }
                     island.set_mode(target, from, now);
@@ -1631,7 +1643,7 @@ pub(super) fn serve(
                                 ask_hover,
                                 shine: &shine,
                             },
-                            cal,
+                            &turning.now(cal, now),
                             grown_frost.as_ref(),
                             capsule_shape,
                             spot.grow,
@@ -1755,7 +1767,7 @@ pub(super) fn serve(
                     let mut skip = vec![pill.id, grown.id, reminder_card.id];
                     skip.extend(edges.iter().map(|s| s.id));
                     let area = (at.0, at.1, REMINDER.0, REMINDER.1);
-                    notice_frost = glass(&mut notice_behind, &d, &skip, area);
+                    notice_frost = glass(&mut notice_behind, &d, &skip, area, Frosting::SOFT);
                 }
                 let img = paint::notice(fonts, n, notice_frost.as_ref(), now, &clock);
                 reminder_card.show(&d, at.0, at.1, img)?;
@@ -1791,7 +1803,8 @@ pub(super) fn serve(
             if let Some(until) = tray.until().filter(|_| !quiet || dim) {
                 soonest = soonest.min(until);
             }
-            if motion && clock.frame.sample.is_some() && clock.warning.is_none() {
+            // Nothing moves under a fullscreen window (`data` is none).
+            if waves {
                 soonest = soonest.min(next_wave);
             }
             if let Some(a) = &above {

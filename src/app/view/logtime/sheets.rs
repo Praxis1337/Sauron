@@ -105,16 +105,10 @@ impl App {
                 .push(action)
                 .into();
         };
-        // The same numbers as the bars: what Attendo counted, plus the days
-        // it hasn't read yet.
+        // The same hours as the bars, the days Attendo hasn't read yet with
+        // them; the count is its own.
         let hours = self.log_time_hours();
-        let summary = if hours.period_range.is_some() {
-            let counted = hours
-                .week
-                .slots
-                .iter()
-                .filter(|s| s.status == sauron::logtime::DayStatus::Counted)
-                .count();
+        let summary = if let Some((_, counted)) = hours.so_far {
             format!(
                 "This period · {} · {counted} of 7 days counted",
                 format_hm(hours.week.total_secs, true)

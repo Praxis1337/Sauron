@@ -209,7 +209,9 @@ fn home_shows_the_same_week_total_as_the_log_time_page() {
         .timestamp();
     app.logtime.snap.today_weekday = 2;
     let tuesday = chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
-    let kept = app.attendo.days.entry(tuesday).or_default();
+    let kept = std::sync::Arc::make_mut(&mut app.attendo.days)
+        .entry(tuesday)
+        .or_default();
     kept.seconds = Some(3 * 3600);
     kept.counted = Some(true);
     let week = app.log_time_hours().week.total_secs;

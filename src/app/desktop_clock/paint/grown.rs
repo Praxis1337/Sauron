@@ -3,20 +3,21 @@
 use super::super::{
     bloom::Shine,
     island::{
-        Alert, Grow, Island, Mode, Shape, ALERT_H, FOCUS, GROWN_H, GROWN_W, MEDIA, NOTICE, PEEK_H,
-        PEEK_MOST,
+        Alert, Grow, Island, Mode, Shape, ALERT_H, CAL, CARD_ROOM, FOCUS, GROWN_H, GROWN_W, MEDIA,
+        NOTICE, PEEK_H, PEEK_MOST,
     },
     media::{Player, Playing},
     model::{Ask, Clock, Sample, Totals},
     notify::{BannerLight, Notice},
+    turning::CalNow,
 };
 use super::{
     banner::{ask_content, ask_tone, full_content, peek_content, peek_layout, BannerHit},
     bloom::{banner_light, over_banner_light, Lights},
-    calendar::{cal_left, cal_rows, day_left, day_size, Calendar, Here},
-    canvas::{rounded_mask, Canvas, Fonts},
+    calendar::{cal_left, cal_rows, day_left, day_size, Here},
+    canvas::{path_mask, smooth_path, Canvas, Fonts},
     card_left,
-    compose::{frost, lay, lay_slide, lay_soft, layered, sheen, Drawn},
+    compose::{frost, lay, lay_slide, lay_soft, layered, rim, shadow, sheen, Drawn},
     focus_card::{focus_rows, FocusHit},
     glass, island_palette,
     list::{Laid, List, LIST_SHIFT},
@@ -75,7 +76,7 @@ pub fn grown(
     media: Option<&Playing>,
     notes: &Notes,
     cards: &Cards,
-    cal: Calendar,
+    cal: &CalNow,
     backdrop: Option<&Pixmap>,
     capsule: Shape,
     grow: Grow,
@@ -96,7 +97,7 @@ pub fn grown(
         x: capsule.x,
         w: now_card_w(page, w, playing, focusing),
         h: now_card_h(page, h, grow.up, playing, focusing),
-        r: 24.,
+        r: 26.,
     };
     let target_of = |mode: Mode| match mode {
         Mode::Compact => capsule,
@@ -123,7 +124,15 @@ pub fn grown(
         Mode::Focus => card(Mode::Focus, FOCUS.0, FOCUS.1),
         // Under the capsule's middle: the notifications and the calendar.
         Mode::Card => {
-            let (w, h) = day_size(with_list, notes.laid, cal, t.week.slots[0].weekday);
+            // Where a taller card would start higher (it sits on the pill,
+            // or on the bottom of a small display) it's as tall for every
+            // month, so the arrows stay under the pointer that turns them.
+            let cal_h = if grow.up || grow.edge + CAL.1 > GROWN_H as f32 {
+                CAL.1
+            } else {
+                cal.height
+            };
+            let (w, h) = day_size(with_list, notes.laid, cal_h);
             card(Mode::Card, w, h)
         }
         Mode::Ask => Shape {
@@ -136,7 +145,7 @@ pub fn grown(
     let target = target_of(island.mode);
     let s = island.shape(target, now, motion);
     let place = |s: Shape| {
-        let (w, h) = (s.w.clamp(8., ew as f32 - 2.), s.h.clamp(8., eh as f32));
+        let (w, h) = (s.w.clamp(8., ew as f32 - 2.), s.h.clamp(8., CARD_ROOM));
         (
             (ew as f32 / 2. + s.x - w / 2.).clamp(1., ew as f32 - 1. - w),
             w,
@@ -156,7 +165,8 @@ pub fn grown(
     // it stays still as the shape springs round it.
     let content_top = |mode: Mode| top(place(target_of(mode)).2);
     let r = s.r.min(sh / 2.);
-    let mask = rounded_mask(ew, eh, x, y, sw, sh, r);
+    let outline = smooth_path(x, y, sw, sh, r);
+    let mask = outline.as_ref().and_then(|p| path_mask(ew, eh, p));
 
     // How much of each look is showing: the capsule's and an alert's.
     let compact = island.layer(Mode::Compact, now, motion);
@@ -168,7 +178,17 @@ pub fn grown(
         });
     let open = if backdrop.is_some() { 0.58 } else { 0.95 };
     let closed = if docked { 1. } else { 0.92 };
-    let (base, line) = glass(&k);
+    let (base, mut line) = glass(&k);
+    // Dark glass over the screen: as it opens, its edge is lit from above
+    // instead of all round, and it casts a shadow.
+    let lifted = if k.dark && backdrop.is_some() {
+        1. - compact
+    } else {
+        0.
+    };
+    // Over the overview it would come out as a solid block.
+    let cast = if m.in_overview { 0. } else { lifted };
+    line.a *= 1. - lifted;
     let tint = alert.map_or(0., |(_, a)| a * 0.16);
     let glass_color = Color {
         a: open + (closed - open) * compact,
@@ -218,6 +238,7 @@ pub fn grown(
     let look = [
         [ew as u32, eh as u32, x.to_bits(), y.to_bits()],
         [sw.to_bits(), sh.to_bits(), r.to_bits(), compact.to_bits()],
+        [cast.to_bits(), 0, 0, 0],
         c4(glass_color),
         c4(edge),
     ]
@@ -235,16 +256,23 @@ pub fn grown(
                 &mut out,
                 g.fonts,
                 |c| {
-                    c.rect(x, y, sw, sh, r, glass_color);
-                    c.ring(x, y, sw, sh, r, 1., edge);
-                    if backdrop.is_some() {
-                        // Lit like glass as a card: a bright top edge and a
-                        // soft sheen fading down it.
+                    if let Some(p) = &outline {
+                        c.fill(p, glass_color);
+                    }
+                    if let Some(p) = smooth_path(x + 0.5, y + 0.5, sw - 1., sh - 1., r - 0.5) {
+                        c.stroke(&p, 1., edge);
+                    }
+                    if k.dark {
+                        rim(&mut c.img, (x, y, sw, sh, r), lifted);
+                    } else if backdrop.is_some() {
+                        // Light glass: a bright top edge and a soft sheen
+                        // fading down it.
                         sheen(&mut c.img, x, y, sw, sh, r, 1. - compact);
                     }
                 },
                 |out, layer| lay(out, layer, 1., None),
             );
+            shadow(&mut out, (x, y, sw, sh, r), cast);
             g.fonts.kept.keep_glass(backdrop, look, &out);
             out
         }
@@ -406,12 +434,12 @@ pub fn grown(
                     let here = Here {
                         m,
                         k: &k,
-                        l,
                         t,
                         sample,
                         island,
-                        cal,
+                        look: cal,
                         list: with_list,
+                        card_h: place(target_of(Mode::Card)).2,
                         at: (cal_left(capsule, with_list), page_y),
                         now,
                     };

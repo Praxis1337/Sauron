@@ -5,7 +5,10 @@ use crate::{
     icons::{self, Icon},
     theme,
 };
-use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
+use cosmic_text::{
+    Attrs, Buffer, Family, FeatureTag, FontFeatures, FontSystem, Metrics, Shaping, SwashCache,
+    Weight,
+};
 use iced::Color;
 use std::f32::consts::TAU;
 use tiny_skia::{FillRule, LineCap, Mask, Paint, PathBuilder, Pixmap, Stroke, Transform};
@@ -138,6 +141,23 @@ impl<'a> Canvas<'a> {
             )
         }
     }
+    pub(super) fn fill(&mut self, path: &tiny_skia::Path, color: Color) {
+        self.img.fill_path(
+            path,
+            &paint(color),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        )
+    }
+    pub(super) fn stroke(&mut self, path: &tiny_skia::Path, width: f32, color: Color) {
+        let stroke = Stroke {
+            width,
+            ..Default::default()
+        };
+        self.img
+            .stroke_path(path, &paint(color), &stroke, Transform::identity(), None)
+    }
     /// A rounded rectangle's edge, drawn just inside it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn ring(
@@ -241,12 +261,13 @@ impl<'a> Canvas<'a> {
         let height = (size * 1.4).ceil();
         let mut buf = Buffer::new(&mut self.fonts.system, Metrics::new(size, height));
         let mut b = buf.borrow_with(&mut self.fonts.system);
-        b.set_text(
-            s,
-            &Attrs::new().family(Family::Name(family)).weight(weight),
-            Shaping::Advanced,
-            None,
-        );
+        let mut attrs = Attrs::new().family(Family::Name(family)).weight(weight);
+        if counts(s) {
+            let mut features = FontFeatures::new();
+            features.enable(FeatureTag::new(b"tnum"));
+            attrs = attrs.font_features(features);
+        }
+        b.set_text(s, &attrs, Shaping::Advanced, None);
         b.shape_until_scroll(true);
         (buf, height)
     }
@@ -292,6 +313,79 @@ impl<'a> Canvas<'a> {
         });
     }
 }
+/// Whether `s` is a time or an amount that counts on the screen ("4:12:09",
+/// "3h 27m", "of 30h", "62%"): its digits are then all as wide as each
+/// other, so nothing round it moves as it counts.
+fn counts(s: &str) -> bool {
+    if s.len() > 32 {
+        return false;
+    }
+    let digit = |c: Option<&char>| c.is_some_and(char::is_ascii_digit);
+    let chars: Vec<char> = s.chars().collect();
+    let clock = chars
+        .windows(3)
+        .any(|w| w[1] == ':' && digit(w.first()) && digit(w.last()));
+    let amount = || {
+        let rest = s.strip_prefix("of ").unwrap_or(s);
+        let known = |c: char| c.is_ascii_digit() || " :.~+-/%hms".contains(c);
+        rest.chars().all(known)
+            && chars
+                .windows(2)
+                .any(|w| digit(w.first()) && matches!(w[1], 'h' | 'm' | 's' | '%'))
+    };
+    clock || amount()
+}
+
+/// How much of a corner's curve eases into its sides, where there's room.
+const EASED: f32 = 0.6;
+
+/// A rounded rectangle whose corners ease into its sides instead of
+/// starting all at once. As its sides run out of room for that (a pill),
+/// they turn into plain round ones.
+pub(super) fn smooth_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    let room = (w / 2.).min(h / 2.);
+    let r = r.min(room).max(0.);
+    if r <= 0. {
+        return round_path(x, y, w, h, r);
+    }
+    let ease = (room / r - 1.).clamp(0., EASED);
+    // Each corner: a curve off the side, an arc of `arc`, and the first
+    // curve the other way round. All of it takes `p` of each side.
+    let p = (1. + ease) * r;
+    let turn = std::f32::consts::FRAC_PI_4 * ease;
+    let arc = std::f32::consts::FRAC_PI_2 * (1. - ease);
+    let chord = (arc / 2.).sin() * r * std::f32::consts::SQRT_2;
+    let c = r * (turn / 2.).tan() * turn.cos();
+    let d = c * turn.tan();
+    let b = (p - chord - c - d) / 3.;
+    let a = 2. * b;
+    let k = 4. / 3. * (arc / 4.).tan() * r;
+    let (kc, ks) = (k * turn.cos(), k * turn.sin());
+    let mut path = PathBuilder::new();
+    path.move_to(x + p, y);
+    let corners = [
+        ((x + w - p, y), (1., 0.), (0., 1.)),
+        ((x + w, y + h - p), (0., 1.), (-1., 0.)),
+        ((x + p, y + h), (-1., 0.), (0., -1.)),
+        ((x, y + p), (0., -1.), (1., 0.)),
+    ];
+    for ((fx, fy), u, v) in corners {
+        // `s` on along the side, `t` in from it.
+        let at = |s: f32, t: f32| (fx + u.0 * s + v.0 * t, fy + u.1 * s + v.1 * t);
+        path.line_to(fx, fy);
+        let mut curve = |c1: (f32, f32), c2: (f32, f32), to: (f32, f32)| {
+            path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1)
+        };
+        let on = a + b + c;
+        let (s, t) = (on + chord, d + chord);
+        curve(at(a, 0.), at(a + b, 0.), at(on, d));
+        curve(at(on + kc, d + ks), at(s - ks, t - kc), at(s, t));
+        curve(at(p, t + c), at(p, t + c + b), at(p, p));
+    }
+    path.close();
+    path.finish()
+}
+
 /// A rounded rectangle with circular corners.
 pub(super) fn round_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     let r = r.min(w / 2.).min(h / 2.).max(0.);
@@ -344,13 +438,13 @@ pub(super) fn rounded_mask(
     rh: f32,
     r: f32,
 ) -> Option<Mask> {
+    path_mask(w, h, &round_path(x, y, rw, rh, r)?)
+}
+
+/// A mask `w × h` that lets through what's inside `path`.
+pub(super) fn path_mask(w: i32, h: i32, path: &tiny_skia::Path) -> Option<Mask> {
     let mut mask = Mask::new(w as u32, h as u32)?;
-    mask.fill_path(
-        &round_path(x, y, rw, rh, r)?,
-        FillRule::Winding,
-        true,
-        Transform::identity(),
-    );
+    mask.fill_path(path, FillRule::Winding, true, Transform::identity());
     Some(mask)
 }
 
@@ -439,5 +533,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn what_counts_keeps_its_width() {
+        for s in [
+            "04:12:09",
+            "3h 27m",
+            "of 30h",
+            "62%",
+            "of ~4h 17m",
+            "5m",
+            "Sun 27 Dec 14:05",
+        ] {
+            assert!(counts(s), "{s}");
+        }
+        for s in [
+            "27",
+            "December",
+            "Room 2",
+            "of",
+            "",
+            "1337",
+            "Thu 24 Dec",
+            "a:b",
+        ] {
+            assert!(!counts(s), "{s}");
+        }
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut fonts, 1, 1);
+        for bold in [false, true] {
+            c.bold = bold;
+            let wide = c.width("08:48:00", 14);
+            assert!((c.width("01:11:11", 14) - wide).abs() < 0.01, "{bold}");
+        }
+    }
+
+    /// The eased corners stay in the box, reach each side, and are plain
+    /// round ones on a pill.
+    #[test]
+    fn corners_ease_into_the_sides_and_a_pill_stays_round() {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+        for (w, h, r) in [
+            (644., 395., 26.),
+            (300., 28., 14.),
+            (120., 60., 24.),
+            (50., 50., 25.),
+        ] {
+            let b = smooth_path(10., 20., w, h, r).unwrap().bounds();
+            assert!(near(b.left(), 10.) && near(b.top(), 20.), "{w}x{h}");
+            assert!(near(b.width(), w) && near(b.height(), h), "{w}x{h}");
+        }
+        let fill = |p: &tiny_skia::Path| path_mask(320, 40, p).unwrap();
+        let pill = fill(&smooth_path(5., 5., 300., 28., 14.).unwrap());
+        let round = fill(&round_path(5., 5., 300., 28., 14.).unwrap());
+        let off = pill.data().iter().zip(round.data());
+        assert!(off.into_iter().all(|(a, b)| a.abs_diff(*b) <= 2));
     }
 }

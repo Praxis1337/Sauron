@@ -207,10 +207,21 @@ pub struct App {
     /// Whether an update may restart Sauron now, for the thread that
     /// installs it.
     update_door: update::updates::Door,
-    /// The install under way wasn't asked for (Update automatically), and
-    /// the last build such an install failed for: that one is offered.
+    /// The install under way wasn't asked for (a Dev build).
     update_on_its_own: bool,
-    update_auto_failed: Option<u64>,
+    /// When one that failed is tried again by itself.
+    update_retry_at: Option<Instant>,
+    /// The build whose failure to install by itself was told.
+    update_told: Option<u64>,
+    /// Until when an update that installs by itself waits for things merely
+    /// left open or half done.
+    update_by: Option<Instant>,
+    /// Until when an alert nobody answered holds that restart.
+    update_alert_until: Option<Instant>,
+    /// How many there were when that was noted.
+    update_alerts: usize,
+    /// The install was asked for, so a failure is always told.
+    update_asked: bool,
     /// Since when nothing is in the way of an update that waits.
     update_free_since: Option<Instant>,
     /// Build the person chose "Later" for; background checks don't ask again.
@@ -461,7 +472,12 @@ impl App {
             update_link: Default::default(),
             update_door: Default::default(),
             update_on_its_own: false,
-            update_auto_failed: None,
+            update_retry_at: None,
+            update_told: None,
+            update_by: None,
+            update_alert_until: None,
+            update_alerts: 0,
+            update_asked: false,
             update_free_since: None,
             update_skipped: None,
             helper_status,
@@ -644,7 +660,12 @@ impl App {
         let remind = Task::perform(async {}, |_| Msg::BackupReminder);
         let updated = if sauron::updates::just_updated() {
             let version = sauron::updates::installed();
-            system::notify(vec![format!("Updated to {version}")])
+            let mut say = vec![format!("Updated to {version}")];
+            // It may have waited for an answer long enough to restart.
+            if let Some(alerts) = sauron::updates::alerts_before() {
+                say.push(format!("Not answered before the update: {alerts}"));
+            }
+            system::notify(say)
         } else {
             Task::none()
         };

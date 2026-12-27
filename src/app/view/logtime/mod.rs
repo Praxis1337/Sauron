@@ -561,7 +561,8 @@ impl App {
 
     fn month_calendar(&self, k: Colors, today: NaiveDate, height: f32, hours: &Hours) -> El<'_> {
         let first = today.with_day(1).unwrap();
-        let lead = offset(first, self.c.week_start);
+        // Monday first, whichever day the week starts on.
+        let lead = offset(first, 0);
         let next = (first + Duration::days(32)).with_day(1).unwrap();
         let count = (next - first).num_days() as u32;
         let rows = (lead + count).div_ceil(7);
@@ -584,8 +585,7 @@ impl App {
         .spacing(6);
         let mut grid = Column::new().spacing(2).width(Length::FillPortion(3));
         let mut names = Row::new().spacing(3);
-        for i in 0..7 {
-            let name = WEEKDAY_NAMES[(i + self.c.week_start as usize) % 7];
+        for name in WEEKDAY_NAMES {
             names = names.push(
                 container(label(&name[..1], 11, k.secondary))
                     .center_x(Length::Fill)

@@ -58,7 +58,7 @@ const FLASHES: f32 = 0.8;
 /// How long the light takes to calm as the music pauses.
 const CALMS: f32 = 0.35;
 /// How long everything that melts, turns or flashes moves at most.
-const SETTLES: Duration = ms(850);
+pub(super) const SETTLES: Duration = ms(850);
 
 /// One of the arrows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

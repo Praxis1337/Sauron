@@ -32,6 +32,7 @@ mod paint;
 mod picture;
 mod preview;
 mod tools;
+mod turning;
 mod turns;
 mod x11;
 use super::{App, Msg};
@@ -178,8 +179,11 @@ pub enum Event {
     /// The Today card opened: Attendo's hours, if old, are brought up to
     /// date.
     TodayOpened,
-    /// "Sign in again" on the Today card: Attendo's window.
+    /// "Sign in to Attendo" on the Today card: its window.
     SignIn,
+    /// "Count in Attendo" on the Today card: a day left out can still be
+    /// counted, in Attendo's own window.
+    CountDay,
     Test,
     Failed(String),
 }
@@ -263,6 +267,7 @@ impl App {
                 hours.clock_slot_ago(),
                 hours.week_uncounted(),
                 hours.period_range,
+                hours.so_far,
             )
             .with_days(hours.days, hours.uncounted)
         });
@@ -281,6 +286,7 @@ impl App {
             prefs,
             light: self.appearance() == ThemeMode::Light,
             attendo: self.attendo.view.clone(),
+            days: self.attendo.days.clone(),
             accent: self.c.accent,
             focus: (!hidden && prefs.tools.focus)
                 .then(|| self.focus_for_island())
@@ -359,6 +365,7 @@ impl App {
             Event::Shown(shown) => self.desktop_clock.shown = shown,
             Event::TodayOpened => return self.attendo_card_opened(),
             Event::SignIn => return self.attendo_sign_in(),
+            Event::CountDay => return self.attendo_count_day(),
         }
         // Gone, or a tool's switch turned off: its own window again.
         self.settle_island()

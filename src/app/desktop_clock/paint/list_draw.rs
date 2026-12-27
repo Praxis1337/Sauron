@@ -7,13 +7,12 @@ use super::{
     ago,
     canvas::{fit, Canvas},
     compose::{lay_slide, layered, put},
-    faint,
     glyphs::{bell, chevron, crescent, cross, face, tile},
     list::{
         below_chip, Laid, LaidGroup, LaidNote, List, NoteHit, BUTTON_H, DND_ROOM, G_HEAD, ICON,
         LINE_H, MORE_H, N_PAD, PRIV_ROOM, ROW_W, SIDE, TEXT_X, TITLE_H, TOOLS, VIEW_TOP,
     },
-    rgb, CAMERA_TONE, SCREEN_TONE,
+    rgb, veil, CAMERA_TONE, SCREEN_TONE,
 };
 use crate::theme::{mix, Colors};
 use iced::Color;
@@ -74,7 +73,14 @@ fn draw_note(
 ) {
     let hover = l.hover.and_then(|h| h.note()) == Some((i, ln.j));
     let h = ln.h.max(1.);
-    c.rect(x, y, ROW_W, h, 14., faint(if hover { 0.085 } else { 0.05 }));
+    c.rect(
+        x,
+        y,
+        ROW_W,
+        h,
+        14.,
+        veil(k, if hover { 0.085 } else { 0.05 }),
+    );
     if ln.glow > 0. {
         c.ring(
             x,
@@ -102,7 +108,7 @@ fn draw_note(
     if hover {
         let lit = l.hover == Some(NoteHit::Dismiss(i, ln.j));
         let (cx, cy) = (x + ROW_W - 19., y + 19.);
-        c.circle(cx, cy, 11., faint(if lit { 0.22 } else { 0.1 }));
+        c.circle(cx, cy, 11., veil(k, if lit { 0.22 } else { 0.1 }));
         cross(c, cx, cy, 3., if lit { k.text } else { k.secondary });
     } else {
         c.text(
@@ -138,8 +144,8 @@ fn draw_note(
                     a: 0.28,
                     ..k.accent
                 },
-                (_, true) => faint(0.2),
-                _ => faint(0.09),
+                (_, true) => veil(k, 0.2),
+                _ => veil(k, 0.09),
             };
             let by = y + ln.buttons_y;
             c.button(x + bx, by, *bw, BUTTON_H, label, fill, k.text);
@@ -148,7 +154,7 @@ fn draw_note(
     if hover && ln.more_text {
         let lit = l.hover == Some(NoteHit::Expand(i, ln.j));
         let (cx, cy) = (x + ROW_W - 19., y + h - 19.);
-        c.circle(cx, cy, 11., faint(if lit { 0.22 } else { 0.1 }));
+        c.circle(cx, cy, 11., veil(k, if lit { 0.22 } else { 0.1 }));
         let full = l.full.contains(&ln.key);
         chevron(c, cx, cy, full, if lit { k.text } else { k.secondary });
     }
@@ -222,7 +228,7 @@ fn group_head(
             w,
             22.,
             11.,
-            faint(if lit { 0.2 } else { 0.08 }),
+            veil(k, if lit { 0.2 } else { 0.08 }),
         );
         c.center(
             "Clear",
@@ -247,7 +253,7 @@ fn show_more(
         let my = y + my - lg.y;
         let lit = l.hover == Some(NoteHit::More(lg.i));
         if lit {
-            c.rect(x, my + 1., ROW_W, MORE_H - 4., 13., faint(0.05));
+            c.rect(x, my + 1., ROW_W, MORE_H - 4., 13., veil(k, 0.05));
         }
         let cy = my + MORE_H / 2. - 1.;
         // A little stack of the app's tiles, for what's tucked away.
@@ -317,7 +323,7 @@ pub(super) fn notice_rows(
             dw,
             th,
             th / 2.,
-            faint(if hot { 0.16 } else { 0.08 }),
+            veil(k, if hot { 0.16 } else { 0.08 }),
         );
         crescent(c, ox + dx + 16., cy, 5., k.text);
         c.text(
@@ -329,7 +335,7 @@ pub(super) fn notice_rows(
         );
         let on = ease(l.dnd_line);
         let sx = ox + dx + dw - 8. - 24.;
-        let off = faint(0.18);
+        let off = veil(k, 0.18);
         let track = Color {
             r: off.r + (k.accent.r - off.r) * on,
             g: off.g + (k.accent.g - off.g) * on,
@@ -341,7 +347,7 @@ pub(super) fn notice_rows(
         // Clear all: faint when there's nothing to clear.
         let (cx, cw) = laid.clear;
         let hot = any && l.hover == Some(NoteHit::Clear);
-        let fill = faint(if hot { 0.16 } else { 0.08 });
+        let fill = veil(k, if hot { 0.16 } else { 0.08 });
         let ink = if any { k.text } else { k.secondary };
         c.button(ox + cx, oy + top, cw, th, "Clear all", fill, ink);
     });
@@ -365,7 +371,7 @@ pub(super) fn notice_rows(
     if !any {
         put(out, g, (row(2), 0.), centre, mask, &mut |c| {
             let (cx, cy) = (ox + LIST_W / 2., oy + laid.top + 32.);
-            c.circle(cx, cy, 20., faint(0.07));
+            c.circle(cx, cy, 20., veil(k, 0.07));
             bell(c, cx, cy - 1., k.secondary);
             c.bold = true;
             c.center(
@@ -445,7 +451,8 @@ pub(super) fn notice_rows(
                 Color::from_rgba8(58, 56, 52, 0.95)
             };
             let label = format!("↓ {} more", laid.below);
-            c.button(ox + bx, oy + by, bw, bh, &label, fill, k.text);
+            // Dark in both themes, and so is its text light.
+            c.button(ox + bx, oy + by, bw, bh, &label, fill, k.tooltip_text);
         });
     }
 }
@@ -480,7 +487,7 @@ fn privacy_line(c: &mut Canvas, k: &Colors, l: &List, (bx, bw): (f32, f32), (x, 
         bw,
         22.,
         11.,
-        faint(if hot { 0.2 } else { 0.1 }),
+        veil(k, if hot { 0.2 } else { 0.1 }),
     );
     c.center("Review", (x + bx + bw / 2.) as i32, cy as i32, 12, k.text);
 }

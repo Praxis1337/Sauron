@@ -24,7 +24,7 @@ mod pill;
 mod tabs;
 
 pub use banner::{ask_hit, banner_hit, BannerHit};
-pub use calendar::{cal_hit, on_list, CalHit, Calendar};
+pub use calendar::{cal_height, cal_hit, on_list, picked_at, CalHit, Calendar};
 pub use canvas::Fonts;
 pub(crate) use compose::lay_part;
 pub use focus_card::{focus_hit, FocusHit};
@@ -106,6 +106,13 @@ const SHARE_TONE: [u8; 3] = [243, 192, 172];
 /// White at alpha `a`, for fills on dark glass.
 fn faint(a: f32) -> Color {
     Color { a, ..Color::WHITE }
+}
+
+/// The same on glass either way: black on light glass, where white
+/// wouldn't show.
+fn veil(k: &Colors, a: f32) -> Color {
+    let of = if k.dark { Color::WHITE } else { Color::BLACK };
+    Color { a, ..of }
 }
 
 /// A colour from its red, green and blue bytes.

@@ -320,6 +320,16 @@ fn parse_signed(text: &str) -> Result<Signed> {
     })
 }
 
+/// Why a release's signed record couldn't be had: it isn't signed only when
+/// the server says there's no such file, not when the connection is lost.
+fn unsigned(error: String) -> String {
+    if error.contains("error: 404") {
+        format!("This release is not signed, so it cannot be installed. {error}")
+    } else {
+        error
+    }
+}
+
 /// Fetch and verify the signed record for the release the channel points at.
 fn signed_release(
     key: &str,
@@ -330,10 +340,8 @@ fn signed_release(
     let fetch = |url: &str, output, limit| fetch_with(&[], url, output, limit, stop);
     let base = build_base(release);
     let (record, signature) = (temp.0.join(RECORD), temp.0.join(SIGNATURE));
-    fetch(&format!("{base}/{RECORD}"), file(&record)?, 4096)
-        .map_err(|e| format!("This release is not signed, so it cannot be installed. {e}"))?;
-    fetch(&format!("{base}/{SIGNATURE}"), file(&signature)?, 4096)
-        .map_err(|e| format!("This release is not signed, so it cannot be installed. {e}"))?;
+    fetch(&format!("{base}/{RECORD}"), file(&record)?, 4096).map_err(unsigned)?;
+    fetch(&format!("{base}/{SIGNATURE}"), file(&signature)?, 4096).map_err(unsigned)?;
     let message = fs::read(&record).map_err(|e| e.to_string())?;
     verify_signature(
         key,
@@ -640,6 +648,20 @@ fn install_destination(target: &Path) -> PathBuf {
     target.to_path_buf()
 }
 
+/// Check that the installed program is still the one running.
+fn still_there(target: &Path, running: &fs::Metadata) -> Result<()> {
+    let existing = fs::symlink_metadata(target)
+        .map_err(|_| "The installation has changed. Start Sauron again.".to_owned())?;
+    if !existing.is_file()
+        || existing.dev() != running.dev()
+        || existing.ino() != running.ino()
+        || existing.uid() != unsafe { libc::geteuid() }
+    {
+        return Err("The installation has changed or belongs to another user.".into());
+    }
+    Ok(())
+}
+
 fn replace_and_start(
     target: &Path,
     staged: &Path,
@@ -660,14 +682,7 @@ fn replace_and_start(
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let existing = fs::symlink_metadata(target).map_err(|e| e.to_string())?;
-    if !existing.is_file()
-        || existing.dev() != running.dev()
-        || existing.ino() != running.ino()
-        || existing.uid() != unsafe { libc::geteuid() }
-    {
-        return Err("The installation has changed or belongs to another user.".into());
-    }
+    still_there(target, running)?;
     let probe = while_busy(|| crate::tools::hardened(staged).arg("--version").output())
         .map_err(|e| format!("Update cannot run: {e}"))?;
     // The test copy is named `next`, so a current build answers "screenguard"
@@ -707,6 +722,10 @@ fn replace_and_start(
         }
         if let Some(open) = browsers_to_say(&open_browsers()) {
             next.env(BROWSERS, open);
+        }
+        let alerts = alerts_now().clone();
+        if back.says_so && !alerts.is_empty() {
+            next.env(ALERTS, alerts);
         }
         next.spawn()
     }) {
@@ -771,6 +790,24 @@ pub struct Back {
 const UPDATED: &str = "SAURON_UPDATED";
 static SAYS_SO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The titles of the alerts nobody had answered, told to the new copy.
+const ALERTS: &str = "SAURON_ALERTS";
+static UNANSWERED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn alerts_now() -> std::sync::MutexGuard<'static, String> {
+    UNANSWERED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the new copy says still waited for an answer; empty for nothing.
+pub fn unanswered_alerts(titles: String) {
+    *alerts_now() = titles;
+}
+
+/// What waited for an answer in the copy before this one, once.
+pub fn alerts_before() -> Option<String> {
+    Some(std::mem::take(&mut *alerts_now())).filter(|t| !t.is_empty())
+}
+
 /// The protected browsers' folders to lock once their browser closes, told
 /// to the new copy: one that closes during the restart is locked by it.
 const BROWSERS: &str = "SAURON_BROWSERS";
@@ -807,13 +844,17 @@ pub fn unlocked_now(folders: &BTreeSet<PathBuf>) {
     open_browsers().retain(|p| folders.contains(p) || !crate::vault::surely_locked(p));
 }
 
-/// Read [`UPDATED`] and [`BROWSERS`], and take them out of the environment,
+/// Read [`UPDATED`], [`BROWSERS`] and [`ALERTS`], and take them out of the environment,
 /// so what Sauron starts later doesn't get them. Only while there's a single
 /// thread.
 pub fn hear_updated() {
     if let Some(list) = std::env::var_os(BROWSERS) {
         std::env::remove_var(BROWSERS);
         open_browsers().extend(std::env::split_paths(&list));
+    }
+    if let Ok(titles) = std::env::var(ALERTS) {
+        std::env::remove_var(ALERTS);
+        unanswered_alerts(titles);
     }
     if std::env::var_os(UPDATED).is_some() {
         std::env::remove_var(UPDATED);
@@ -873,6 +914,23 @@ impl Ready {
     }
 }
 
+/// Whether an update fits in `free` bytes at `at`, when the program running
+/// takes `size`: the download (about a third of it), and the new program
+/// beside this one until it takes its place.
+fn room(size: u64, free: u64, at: &Path) -> Result<()> {
+    let needs = size + size / 2;
+    if free >= needs {
+        return Ok(());
+    }
+    use crate::share::format_bytes;
+    Err(format!(
+        "It needs {} free in {}, which has {}.",
+        format_bytes(needs),
+        at.display(),
+        format_bytes(free)
+    ))
+}
+
 /// Drop the build kept for a later restart, and its files.
 pub fn forget_ready() {
     READY.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -929,6 +987,16 @@ pub fn install_and_restart(
     let temp = match Ready::take(release, parent) {
         Some(temp) => temp,
         None => {
+            // Known before a download that would be for nothing.
+            still_there(&target, &running)?;
+            // What an earlier one left behind makes room first.
+            sweep(
+                parent,
+                chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+            );
+            if let Some(free) = crate::share::transfer::free_space_bytes(parent) {
+                room(running.len(), free, parent)?;
+            }
             let temp = work(parent)?;
             let archive = verified_archive(release, &temp, &got, &stop)?;
             stage(INSTALLING);
@@ -959,6 +1027,14 @@ pub fn install_and_restart(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_lost_connection_is_not_called_unsigned() {
+        let offline = "Download failed: curl: (6) Could not resolve host: x.dev";
+        assert_eq!(unsigned(offline.into()), offline);
+        let missing = "Download failed: curl: (22) The requested URL returned error: 404";
+        assert!(unsigned(missing.into()).starts_with("This release is not signed"));
+    }
+
     #[test]
     fn a_build_that_waits_is_used_again_only_whole_and_for_itself() {
         let home = std::env::temp_dir().join(format!("sauron-ready-{}", std::process::id()));
@@ -1006,6 +1082,18 @@ mod tests {
         assert!(!working().contains(&folder));
         assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn an_update_is_only_downloaded_where_it_fits() {
+        const MB: u64 = 1024 * 1024;
+        let at = Path::new("/home/a/.local/bin");
+        assert!(room(50 * MB, 75 * MB, at).is_ok());
+        assert!(room(50 * MB, 900 * MB, at).is_ok());
+        let no = room(50 * MB, 12 * MB, at).unwrap_err();
+        assert!(no.contains("/home/a/.local/bin"), "{no}");
+        assert!(no.contains("75") && no.contains("12"), "{no}");
+        assert!(room(50 * MB, 0, at).is_err());
     }
 
     #[test]

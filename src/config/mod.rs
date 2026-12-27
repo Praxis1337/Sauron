@@ -133,9 +133,6 @@ pub struct Config {
     /// Which releases this copy updates to: stable (from `main`) or dev
     /// builds (from `dev`). Defaults to Stable on every build.
     pub update_channel: crate::updates::Channel,
-    /// Install new builds without asking, when Sauron isn't in use.
-    /// On unless switched off, but it only counts on the Dev channel.
-    pub auto_update: bool,
     /// Custom folder where received Cluster Share files are saved (`None` uses default).
     pub share_save_dir: Option<PathBuf>,
     /// Focus & Flow keeps its notes and tasks in this Obsidian vault (in
@@ -202,7 +199,6 @@ impl Default for Config {
             start_at_login: true,
             favorite_added: false,
             update_channel: crate::updates::Channel::Stable,
-            auto_update: true,
             share_save_dir: None,
             focus_vault: None,
             focus_sprint_min: crate::focus::DEFAULT_SPRINT_MIN,
