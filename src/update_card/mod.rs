@@ -17,13 +17,13 @@ use crate::{
     },
     icons::{icon, Icon},
     popup::{at_most, wrap},
-    theme::{fill, pad, rail, serif_font, ui_font, Colors},
+    theme::{fill, pad, serif_font, ui_font, Colors},
 };
 use iced::{
     alignment,
     font::Weight,
     futures::channel::mpsc::{unbounded, UnboundedSender},
-    widget::{column, container, image, row, scrollable, text, Column, Space},
+    widget::{column, container, image, row, text, Column, Space},
     Alignment, Color, Element, Length, Subscription, Task,
 };
 use link::{Offer, Say};
@@ -496,15 +496,7 @@ impl Card {
             list = list.push(row![container(dot).padding(pad(6., 0., 0., 0.)), words].spacing(10));
         }
         if scrolls {
-            crate::wheel::glide(
-                scrollable(list)
-                    .id(notes_id())
-                    .on_scroll(|at| Msg::Scrolled(at.absolute_offset().y))
-                    .style(rail(k))
-                    .height(room)
-                    .width(Length::Fill),
-                self.stage.calm,
-            )
+            glass_card::scroller(k, notes_id(), list, room, Msg::Scrolled, self.stage.calm)
         } else {
             list.into()
         }

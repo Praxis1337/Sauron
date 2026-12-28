@@ -73,8 +73,38 @@ pub struct Answered {
     asked: ask::Asked,
 }
 
-/// Both ends of a connection: this machine's, then the other.
-type Ends = (IpAddr, u16, IpAddr, u16);
+/// Both ends of a connection: this machine's, then the other. `remote` is 0
+/// when the kernel had already forgotten it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Ends {
+    local_ip: IpAddr,
+    local: u16,
+    ip: IpAddr,
+    remote: u16,
+}
+
+impl Ends {
+    /// The same connection, as its other end sees it.
+    fn reversed(self) -> Self {
+        Self {
+            local_ip: self.ip,
+            local: self.remote,
+            ip: self.local_ip,
+            remote: self.local,
+        }
+    }
+
+    /// Whether they differ at most by the other end's port.
+    fn same_but_remote_port(&self, other: &Self) -> bool {
+        (self.local_ip, self.local, self.ip) == (other.local_ip, other.local, other.ip)
+    }
+}
+
+/// Whether `protocol` is a name viewers of this machine's screen are
+/// reported under: a VNC server's, or what may be one.
+fn is_vnc_name(protocol: &str) -> bool {
+    matches!(protocol, "VNC" | POSSIBLE_VNC)
+}
 
 /// Who runs the server a viewer connected to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +152,15 @@ impl Peer {
             self.local,
             self.outbound,
         )
+    }
+
+    fn ends(&self) -> Ends {
+        Ends {
+            local_ip: self.local_ip,
+            local: self.local,
+            ip: self.ip,
+            remote: self.remote,
+        }
     }
 
     /// Known from a line of the x11vnc log alone, with no connection seen.
@@ -497,7 +536,7 @@ pub struct Watch {
     /// was asked for, the inner one where the kernel doesn't give it.
     notices: Option<Option<ended::Notices>>,
     /// Connections that ended since the last poll.
-    ended: Vec<ended::Ended>,
+    ended: Vec<Ends>,
     /// Reported connections that left the tables, and when: their end may
     /// be announced later, and is no news.
     gone: BTreeMap<Ends, Instant>,
@@ -570,12 +609,12 @@ impl Watch {
         );
         if let Some(from) = asked.from {
             let to = asked.to.unwrap_or(ask.at);
-            let ends = (
-                normalize_ip(from.ip()),
-                from.port(),
-                normalize_ip(to.ip()),
-                to.port(),
-            );
+            let ends = Ends {
+                local_ip: normalize_ip(from.ip()),
+                local: from.port(),
+                ip: normalize_ip(to.ip()),
+                remote: to.port(),
+            };
             self.asking.push(Asking {
                 ends,
                 at: now,
@@ -697,29 +736,30 @@ impl Watch {
             .asking
             .iter()
             .map(|asking| asking.ends)
-            .flat_map(|ends| [ends, (ends.2, ends.3, ends.0, ends.1)])
+            .flat_map(|ends| [ends, ends.reversed()])
             .collect();
         // A connection keeps the name it was first reported under while it
         // lasts: what is known about the server's port changes, and a new
         // name would read as one connection closing and another opening.
-        let held: BTreeMap<(IpAddr, u16, IpAddr, u16), &'static str> = self
+        let held: BTreeMap<Ends, &'static str> = self
             .seen
             .iter()
             .chain(self.ignored_seen.keys())
-            .filter(|p| c.watch_vnc && !p.outbound && matches!(p.protocol, "VNC" | POSSIBLE_VNC))
-            .map(|p| ((p.ip, p.remote, p.local_ip, p.local), p.protocol))
+            .filter(|p| c.watch_vnc && !p.outbound && is_vnc_name(p.protocol))
+            .map(|p| (p.ends(), p.protocol))
             .collect();
 
         // What a connection is, by its ends, and whether this machine made it.
-        let classify = |(local_ip, local, ip, remote): Ends| -> Option<(&'static str, bool)> {
-            if asking.contains(&(local_ip, local, ip, remote)) {
+        let classify = |ends: Ends| -> Option<(&'static str, bool)> {
+            if asking.contains(&ends) {
                 return None;
             }
+            let Ends {
+                local, ip, remote, ..
+            } = ends;
             Some(match (inbound(c, local), outbound(c, remote)) {
                 (Some(name), _) => (name, false),
-                (None, _) if held.contains_key(&(ip, remote, local_ip, local)) => {
-                    (held[&(ip, remote, local_ip, local)], false)
-                }
+                (None, _) if held.contains_key(&ends) => (held[&ends], false),
                 (None, _) if vnc.found.contains(&local) => ("VNC", false),
                 (None, Some(name)) => (name, true),
                 // A guess: not for this machine's own traffic, nor
@@ -738,8 +778,6 @@ impl Watch {
         let ignore_reason = |protocol: &str, ip: IpAddr, outbound: bool| -> Option<String> {
             if c.allow_crc_telemetry && protocol == "42-CRC" && ip == CRC_TELEMETRY {
                 Some("42-CRC telemetry".to_string())
-            } else if c.allow_bocal && Config::is_bocal_ip(ip) {
-                Some("Bocal (10.23.0.0/16)".to_string())
             } else if c.allow_github_ssh
                 && protocol == "SSH"
                 && outbound
@@ -750,14 +788,14 @@ impl Watch {
             {
                 Some("GitHub SSH".to_string())
             } else {
-                c.matching_ignore_label(ip)
+                c.ignored_label(ip)
             }
         };
         let finder = &self.vnc;
         let names = &mut self.names;
         // Who runs the server a viewer reached.
         let mut owner = |protocol: &str, outbound: bool, at: (IpAddr, u16)| -> Option<Box<Owner>> {
-            (!outbound && matches!(protocol, "VNC" | POSSIBLE_VNC))
+            (!outbound && is_vnc_name(protocol))
                 .then(|| server_owner(&listeners, finder, names, own_uid, at))
                 .flatten()
         };
@@ -785,7 +823,12 @@ impl Watch {
                     if state_hex == "0A" || ip.is_unspecified() {
                         continue;
                     }
-                    let Some((protocol, outbound)) = classify((local_ip, local, ip, remote)) else {
+                    let Some((protocol, outbound)) = classify(Ends {
+                        local_ip,
+                        local,
+                        ip,
+                        remote,
+                    }) else {
                         continue;
                     };
                     let peer = Peer {
@@ -816,15 +859,14 @@ impl Watch {
         // A connection the kernel says has ended, that no look at the tables
         // ever showed: it came and went in between, and is reported once.
         let mut brief: BTreeMap<Peer, Option<String>> = BTreeMap::new();
-        for end in std::mem::take(&mut self.ended) {
-            let ends = (end.local_ip, end.local, end.ip, end.remote);
-            if end.remote == 0 {
+        for ends in std::mem::take(&mut self.ended) {
+            if ends.remote == 0 {
                 // Closed abruptly, the kernel no longer knows the other
                 // end's port: any connection between the same addresses on
                 // this port may be the one. Sauron's own asking, one that
                 // was reported and has left the tables, or one still shown.
-                let same = |e: &Ends| (e.0, e.1, e.2) == (ends.0, ends.1, ends.2);
-                let shown = |p: &Peer| same(&(p.local_ip, p.local, p.ip, p.remote));
+                let same = |e: &Ends| e.same_but_remote_port(&ends);
+                let shown = |p: &Peer| same(&p.ends());
                 if asking.iter().any(same) {
                     continue;
                 }
@@ -848,13 +890,13 @@ impl Watch {
             };
             let peer = Peer {
                 protocol,
-                ip: end.ip,
-                remote: end.remote,
-                local_ip: end.local_ip,
-                local: end.local,
+                ip: ends.ip,
+                remote: ends.remote,
+                local_ip: ends.local_ip,
+                local: ends.local,
                 outbound,
                 state: "ENDED",
-                owner: owner(protocol, outbound, (end.local_ip, end.local)),
+                owner: owner(protocol, outbound, (ends.local_ip, ends.local)),
             };
             if self.seen.contains(&peer)
                 || current_sockets.contains(&peer)
@@ -864,7 +906,7 @@ impl Watch {
                 self.announced.insert(ends);
                 continue;
             }
-            let reason = ignore_reason(protocol, end.ip, outbound);
+            let reason = ignore_reason(protocol, ends.ip, outbound);
             brief.insert(peer, reason);
         }
         self.ignored = current_ignored
@@ -892,7 +934,7 @@ impl Watch {
             .iter()
             .chain(self.ignored_closed.iter().map(|(p, _)| p))
         {
-            let ends = (peer.local_ip, peer.local, peer.ip, peer.remote);
+            let ends = peer.ends();
             // Not one whose end was announced while the tables still
             // showed it: nothing more will be heard of that one.
             if self.announced.contains(&ends) {
@@ -907,7 +949,7 @@ impl Watch {
             self.gone.insert(ends, now);
         }
         self.announced.retain(|ends| {
-            let shown = |p: &Peer| (p.local_ip, p.local, p.ip, p.remote) == *ends;
+            let shown = |p: &Peer| p.ends() == *ends;
             current_sockets.iter().any(shown) || current_ignored.keys().any(shown)
         });
         self.vnc_events.clear();
@@ -949,7 +991,7 @@ impl Watch {
                                 if let Some(own) = log_viewer(&line).and_then(|ip| {
                                     self.asking.iter_mut().find(|asking| {
                                         asking.lines > 0
-                                            && asking.ends.0 == ip
+                                            && asking.ends.local_ip == ip
                                             && now.saturating_duration_since(asking.at) < OWN_LINES
                                     })
                                 }) {
@@ -986,8 +1028,7 @@ impl Watch {
 
         // On a custom port that turned out to be the server's, too.
         let is_vnc = |peer: &Peer| {
-            matches!(peer.protocol, "VNC" | POSSIBLE_VNC)
-                || (!peer.outbound && vnc.found.contains(&peer.local))
+            is_vnc_name(peer.protocol) || (!peer.outbound && vnc.found.contains(&peer.local))
         };
         // Ignored ones pair with their log line as well, to count once.
         for (peer, reason) in std::mem::take(&mut self.ignored) {
@@ -1041,11 +1082,7 @@ impl Watch {
                 ),
             };
             // The same rules as for the connections themselves.
-            let reason = if c.allow_bocal && Config::is_bocal_ip(ip) {
-                Some("Bocal (10.23.0.0/16)".to_string())
-            } else {
-                c.matching_ignore_label(ip)
-            };
+            let reason = c.ignored_label(ip);
             self.unpaired_logs.entry(ip).or_default().push_back(now);
             if let Some(reason) = reason {
                 self.ignored.push((peer, reason));

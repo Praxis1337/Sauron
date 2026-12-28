@@ -127,7 +127,7 @@ impl App {
             // under it. At its own size: in a preview too narrow for it,
             // all of it is made smaller instead of being cut.
             let top = if p.docked {
-                (BAR_H - docked_height(BAR_H)) as f32 / 2.
+                (BAR_H - docked_height(BAR_H, 1.)) as f32 / 2.
             } else {
                 BAR_H as f32 + FLOATS
             };

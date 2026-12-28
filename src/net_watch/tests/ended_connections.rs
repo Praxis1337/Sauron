@@ -82,7 +82,7 @@ fn unit_reports_a_viewer_that_came_and_went_between_two_polls() {
     let mut m3 = Machine::new("vnc_abrupt");
     m3.rows(std::slice::from_ref(&listen));
     let abrupt = |m: &mut Machine| {
-        m.watch.ended.push(ended::Ended {
+        m.watch.ended.push(Ends {
             local_ip: [10, 0, 0, 5].into(),
             local: 5900,
             ip: [192, 0, 2, 42].into(),
@@ -219,7 +219,7 @@ fn live_hears_the_kernel_about_a_real_connection_ending() {
     let mut found = Vec::new();
     for _ in 0..200 {
         notices.take(&mut found);
-        if found.iter().any(|end: &ended::Ended| end.local == port) {
+        if found.iter().any(|end: &Ends| end.local == port) {
             return;
         }
         std::thread::sleep(Duration::from_millis(10));

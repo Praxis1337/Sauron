@@ -7,7 +7,9 @@ use super::{
     bloom::{Button, Shine},
     island::{ease, Grow, Island, Mode, GROWN_W, MORPH_FOR},
     media::Playing,
-    model::{Ask, Clock, FocusNow, Frame, Live, Privacy, Sample, Totals, FLOAT_H, PILL_W},
+    model::{
+        docked_height, Ask, Clock, FocusNow, Frame, Live, Privacy, Sample, Totals, FLOAT_H, PILL_W,
+    },
     notify::Notice,
     paint::{self, Calendar, Cards, Fonts, List, Marks, Notes},
     turning::CalNow,
@@ -27,17 +29,6 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use tiny_skia::Pixmap;
-
-/// The pill's height in a top bar `bar` tall, as `Desktop::place` makes it
-/// on an unscaled display.
-pub const fn docked_height(bar: i32) -> i32 {
-    let h = bar - 4;
-    if h < 30 {
-        h
-    } else {
-        30
-    }
-}
 
 /// How long the island takes to grow into a banner or what it asks: the
 /// preview needs frames for as long.
@@ -284,7 +275,7 @@ impl Painter {
             ..Marks::default()
         };
         let height = if p.docked {
-            docked_height(scene.bar)
+            docked_height(scene.bar, 1.)
         } else {
             FLOAT_H
         };

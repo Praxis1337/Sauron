@@ -6,11 +6,6 @@ use sauron::config::Config;
 /// The account Bocal's staff sign in with.
 const BOCAL: &str = "bocal";
 
-/// How ignored Bocal activity is labelled in the audit log.
-pub(super) fn bocal_label() -> String {
-    format!("Bocal ({})", Config::BOCAL_SUBNET)
-}
-
 /// Extract the remote IP following `" from "` in a session or login line, if any.
 fn remote_ip_in(text: &str) -> Option<std::net::IpAddr> {
     let (_, rest) = text.split_once(" from ")?;
@@ -20,14 +15,7 @@ fn remote_ip_in(text: &str) -> Option<std::net::IpAddr> {
 
 /// True when `text` references an IP ignored by `allow_bocal` or `ignored_hosts`.
 pub(super) fn ignored_remote_label(c: &Config, text: &str) -> Option<String> {
-    ignored_label(c, remote_ip_in(text)?)
-}
-
-fn ignored_label(c: &Config, ip: std::net::IpAddr) -> Option<String> {
-    if c.allow_bocal && Config::is_bocal_ip(ip) {
-        return Some(bocal_label());
-    }
-    c.matching_ignore_label(ip)
+    c.ignored_label(remote_ip_in(text)?)
 }
 
 /// True when a line of the x11vnc log says that a viewer from an ignored
@@ -40,7 +28,7 @@ pub(super) fn ignored_viewer_left(c: &Config, line: &str) -> bool {
                 .all(|b| b.is_ascii_digit() || b"/: ".contains(&b))
         })
         .and_then(|(_, rest)| rest.strip_suffix(" gone")?.parse().ok())
-        .is_some_and(|ip: std::net::IpAddr| ignored_label(c, ip.to_canonical()).is_some())
+        .is_some_and(|ip: std::net::IpAddr| c.ignored_label(ip.to_canonical()).is_some())
 }
 
 /// True for anything Bocal runs: the `bocal` account's own processes on a

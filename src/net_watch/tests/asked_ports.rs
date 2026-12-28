@@ -93,7 +93,7 @@ fn unit_asks_a_port_nothing_explains_and_only_once() {
     with_own.extend(own.clone());
     m.rows(&with_own);
     assert!(m.peers(41).is_empty());
-    m.watch.ended.push(ended::Ended {
+    m.watch.ended.push(Ends {
         local_ip: [127, 0, 0, 1].into(),
         local: 7000,
         ip: [127, 0, 0, 1].into(),

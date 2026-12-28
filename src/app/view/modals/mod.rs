@@ -28,7 +28,26 @@ use iced::{
     Alignment, Color, Length,
 };
 
+/// How wide a form popup is, and what's left inside its padding.
+const FORM_WIDTH: f32 = 460.;
+const FORM_PAD: u16 = 22;
+const FORM_INSIDE: f32 = FORM_WIDTH - 2. * FORM_PAD as f32;
+/// The room between the title bar and a popup, and a popup's corners.
+const TOP_GAP: f32 = 24.;
+const CORNER: f32 = 20.;
+
 impl App {
+    /// How dark the page gets behind a popup. Without its picture (hidden
+    /// window, software renderer) the tint alone stands in, as dark as
+    /// popups always were.
+    fn backdrop_tint(&self) -> f32 {
+        if self.backdrop.image.is_some() {
+            0.3
+        } else {
+            0.35
+        }
+    }
+
     /// How far the blurred page behind popups and the palette has faded in.
     /// It waits a moment first, so the window's picture is taken without
     /// what floats over it.
@@ -116,17 +135,19 @@ impl App {
         } else if task_sheet {
             680
         } else if update {
-            460
+            FORM_WIDTH as u32
         } else if face_setup {
             super::face_setup::SETUP_WIDTH as u32
-        } else if status || face_alone {
+        } else if face_alone {
+            face::FACE_WIDTH as u32
+        } else if status {
             440
         } else if log || matches!(m, Modal::LogTimeDay) {
             580
         } else if phone_sheet {
             500
         } else {
-            460
+            FORM_WIDTH as u32
         };
         let pad: u16 = if alert {
             20
@@ -135,7 +156,7 @@ impl App {
         } else if update || face_alone || face_setup {
             0
         } else {
-            22
+            FORM_PAD
         };
         let scroll = scrollable(body).style(rail(k));
         // Tall popups keep their close row under the scrolling body, so it
@@ -143,7 +164,7 @@ impl App {
         let content: El<'_> = match self.sheet_footer(k, m) {
             Some((footer, footer_h)) => {
                 // The window less the popup's margins, padding and footer.
-                let room = self.window_size.height - BAR - 24. - 20. - 2. * f32::from(pad);
+                let room = self.window_size.height - BAR - TOP_GAP - 20. - 2. * f32::from(pad);
                 column![
                     container(scroll).max_height((room - footer_h).max(120.)),
                     footer
@@ -155,7 +176,7 @@ impl App {
         // The island's glass, over the blurred page.
         let panel = container(glass::float(
             k,
-            20.,
+            CORNER,
             alert.then_some(alpha(k.danger, 0.18)),
             self.backdrop.image.is_some(),
             container(content).padding(pad),
@@ -181,13 +202,6 @@ impl App {
         if let Some(image) = self.backdrop_image(behind) {
             layers = layers.push(image);
         }
-        // Without a picture (hidden window, software renderer) the tint
-        // alone stands in, as dark as popups always were.
-        let tint = if self.backdrop.image.is_some() {
-            0.3
-        } else {
-            0.35
-        };
         let place = container(panel).width(Length::Fill).height(Length::Fill);
         let place = if detail {
             place.center(Length::Fill).padding(crate::theme::pad(
@@ -199,10 +213,15 @@ impl App {
         } else {
             place
                 .align_x(iced::alignment::Horizontal::Center)
-                .padding(crate::theme::pad(BAR + 24. + (1. - t) * 24., 20., 20., 20.))
+                .padding(crate::theme::pad(
+                    BAR + TOP_GAP + (1. - t) * 24.,
+                    20.,
+                    20.,
+                    20.,
+                ))
         };
         layers = layers.push(if t > 0. {
-            place.style(fill(alpha(Color::BLACK, tint * behind), 0.))
+            place.style(fill(alpha(Color::BLACK, self.backdrop_tint() * behind), 0.))
         } else {
             // Not drawn yet, but still in front: the page can't be clicked.
             container(Space::new())

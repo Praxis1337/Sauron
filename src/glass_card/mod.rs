@@ -464,6 +464,16 @@ pub fn run<C: Card>(card: C, heard: UnboundedReceiver<C::Msg>) -> iced::Result {
     .run()
 }
 
+/// `program`, about to open a card: it's told the accent and Reduce motion
+/// ([`from_app`] reads them), and how to draw.
+pub fn command(program: &std::path::Path, calm: bool) -> std::process::Command {
+    let mut card = std::process::Command::new(program);
+    card.env("SAURON_ACCENT", crate::theme::accent().as_ini_str())
+        .env("SAURON_REDUCE_MOTION", if calm { "1" } else { "0" })
+        .env("ICED_BACKEND", BACKEND);
+    card
+}
+
 /// The accent and Reduce motion, as the main app passes them; gives whether
 /// to hold still.
 pub fn from_app() -> bool {
@@ -478,6 +488,25 @@ pub fn from_app() -> bool {
 
 fn card_font() -> iced::Font {
     iced::Font::with_name(crate::theme::choose_fonts())
+}
+
+/// `content` in a card, `room` tall, scrolled by the wheel or its thin bar.
+/// `moved` says how far down it is.
+pub fn scroller<'a, M: 'a>(
+    k: Colors,
+    id: iced::widget::Id,
+    content: impl Into<Element<'a, M>>,
+    room: f32,
+    moved: impl Fn(f32) -> M + 'a,
+    calm: bool,
+) -> Element<'a, M> {
+    let list = iced::widget::scrollable(content)
+        .id(id)
+        .on_scroll(move |at| moved(at.absolute_offset().y))
+        .style(crate::theme::rail(k))
+        .height(room)
+        .width(Length::Fill);
+    crate::wheel::glide(list, calm)
 }
 
 /// The softer words on the glass: stronger than the app's grey, as the glass

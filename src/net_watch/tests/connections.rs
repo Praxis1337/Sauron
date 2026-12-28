@@ -330,6 +330,49 @@ fn unit_ignored_connections_are_captured_for_silent_logging_without_alerting() {
     assert_eq!(watch.ignored_closed.len(), 3);
 }
 
+/// The audit log names the rule that fits best, not the first that fits.
+#[test]
+fn unit_a_connection_two_rules_ignore_is_named_by_the_closer_one() {
+    let tmp = UnitTempDir::new("two-rules");
+    let [tcp, tcp6, log] = ["tcp", "tcp6", "log"].map(|name| tmp.path.join(name));
+    let header = "sl  local_address rem_address   st\n";
+    let rows = [
+        // 10.23.1.31, the 42 network's telemetry, inside Bocal's network.
+        "0: 0500000A:0539 1F01170A:D000 01",
+        // Out to GitHub, whose address is on the person's own list too.
+        "1: 0500000A:C739 0479528C:0016 01",
+        // Bocal's network, and on the list.
+        "2: 0500000A:0016 0301170A:C738 01",
+    ];
+    fs::write(&tcp, format!("{header}{}\n", rows.join("\n"))).unwrap();
+    fs::write(&tcp6, header).unwrap();
+    fs::write(&log, "").unwrap();
+    let mut cfg = Config {
+        allow_github_ssh: true,
+        allow_crc_telemetry: true,
+        allow_bocal: true,
+        ..Config::default()
+    };
+    for ip in ["140.82.121.4", "10.23.1.31", "10.23.1.3"] {
+        cfg.ignored_hosts.insert(ip.into(), "Mine".into());
+    }
+    let reasons = |cfg: &Config| {
+        let mut watch = Watch::default();
+        let alerts = watch.poll_paths(cfg, &tcp, &tcp6, &log, Instant::now());
+        assert!(alerts.is_empty());
+        watch.ignored.sort_by_key(|(peer, _)| peer.ip);
+        let found = watch.ignored.into_iter();
+        found.map(|(_, reason)| reason).collect::<Vec<_>>()
+    };
+    let best = ["Bocal (10.23.0.0/16)", "42-CRC telemetry", "GitHub SSH"];
+    assert_eq!(reasons(&cfg), best);
+    // With the switches off, the person's own list says why.
+    cfg.allow_github_ssh = false;
+    cfg.allow_crc_telemetry = false;
+    cfg.allow_bocal = false;
+    assert_eq!(reasons(&cfg), ["Mine"; 3]);
+}
+
 /// Watches this machine for a quarter of a minute as the app does, asking
 /// ports included, and prints what it reports:
 /// `cargo test --lib live_watch -- --ignored --nocapture`

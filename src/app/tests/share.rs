@@ -1,6 +1,7 @@
 //! Cluster Share: the Home card, the PIN prompt, lookups and vault saves.
 
 use super::*;
+use crate::app::update::share::SendPayload;
 use iced::widget::text_editor::{Action, Edit};
 use sauron::share::{PeerInfo, ShareCmd, ShareEvent};
 use std::fs;
@@ -475,6 +476,30 @@ fn another_send_during_a_send_to_several_posts_skips_none() {
     ];
     let all = all.map(|(n, file)| (format!("c2r9p{n}"), file.to_string()));
     assert_eq!(sent(&mut cmds), all);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn trying_again_a_send_whose_code_isnt_known_asks_for_it() {
+    let (mut app, mut cmds, home) = share_app("share-retry-code", Tab::Share);
+    send_to_three(&mut app, &home);
+    let _ = app.update(Msg::SharePinChanged("99".into()));
+    app.share.pin_error = Some("Wrong code.".into());
+    let old = home.join("old.pdf");
+    std::fs::write(&old, "old").unwrap();
+    let files = SendPayload::Files(vec![old]);
+    app.share.retry_specs.insert(7, (post(4, true), files));
+    let _ = app.update(Msg::ShareRetry(7));
+    // Its own box, empty, naming the old file.
+    assert_eq!(code_box(&app), Some("c2r9p4"));
+    assert_eq!(app.share.asked_payload_name().as_deref(), Some("old.pdf"));
+    assert!(app.share.pin_input.is_empty() && app.share.pin_error.is_none());
+    enter_code(&mut app);
+    // The one that was open comes back, with its own file.
+    assert_eq!(code_box(&app), Some("c2r9p1"));
+    assert_eq!(app.share.asked_payload_name().as_deref(), Some("batch.pdf"));
+    let gone = [("c2r9p4".to_string(), "old.pdf".to_string())];
+    assert_eq!(sent(&mut cmds), gone);
     std::fs::remove_dir_all(home).unwrap();
 }
 

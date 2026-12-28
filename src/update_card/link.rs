@@ -5,7 +5,7 @@ use crate::popup::{escape, unescape};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     path::Path,
-    process::{ChildStdin, Command as Process, Stdio},
+    process::{ChildStdin, Stdio},
     sync::{Arc, Mutex},
 };
 
@@ -145,13 +145,10 @@ pub fn show(
     link: &Link,
     mut heard: impl FnMut(Heard),
 ) {
-    let opened = Process::new(program)
+    let opened = crate::glass_card::command(program, calm)
         .args(["--update-card", if dark { "dark" } else { "light" }])
         .env_remove("SAURON_LOGIN")
         .env_remove("SCREENGUARD_LOGIN")
-        .env("SAURON_ACCENT", crate::theme::accent().as_ini_str())
-        .env("SAURON_REDUCE_MOTION", if calm { "1" } else { "0" })
-        .env("ICED_BACKEND", crate::glass_card::BACKEND)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn();

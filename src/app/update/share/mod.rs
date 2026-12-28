@@ -140,9 +140,7 @@ impl App {
                 if i < self.share.staged.len() {
                     self.share.staged.remove(i);
                     if self.share.staged.is_empty() && self.share.pending_payload.is_none() {
-                        self.share.pin_target = None;
-                        self.share.pin_input.clear();
-                        self.share.pin_error = None;
+                        self.share.close_code_box();
                         self.advance_batch_pin_prompt();
                     }
                 }
@@ -150,11 +148,8 @@ impl App {
             Msg::ShareClearStaged => {
                 self.share.staged.clear();
                 self.share.set_text(String::new());
-                self.share.pin_target = None;
-                self.share.pending_payload = None;
+                self.share.close_code_box();
                 self.share.batch_queue.clear();
-                self.share.pin_input.clear();
-                self.share.pin_error = None;
             }
             Msg::ShareFileHovered(on) => {
                 let target = self.tab == sauron::cli::Tab::Share
@@ -296,11 +291,8 @@ impl App {
                     return Task::none();
                 }
                 self.put_batch_prompt_back();
-                self.share.pin_input.clear();
-                self.share.pin_error = None;
-                self.share.pin_target = Some(peer);
                 // Single sends follow the editable composer until the code is submitted.
-                self.share.pending_payload = None;
+                self.share.ask_code(peer, None);
                 self.share.banner = None;
             }
             Msg::ShareRetry(id) => {
@@ -323,10 +315,7 @@ impl App {
                     self.start_share_payload(peer, pin, payload);
                 } else {
                     self.put_batch_prompt_back();
-                    self.share.pin_target = Some(peer);
-                    self.share.pending_payload = Some(payload);
-                    self.share.pin_input.clear();
-                    self.share.pin_error = None;
+                    self.share.ask_code(peer, Some(payload));
                     self.share.banner = None;
                 }
             }
@@ -339,10 +328,7 @@ impl App {
                 self.share.pin_error = None;
             }
             Msg::SharePinCancel => {
-                self.share.pin_target = None;
-                self.share.pending_payload = None;
-                self.share.pin_input.clear();
-                self.share.pin_error = None;
+                self.share.close_code_box();
                 self.advance_batch_pin_prompt();
             }
             Msg::ShareConfirmSend => {
@@ -490,10 +476,7 @@ impl App {
             return;
         }
         if let Some((peer, payload)) = self.share.batch_queue.pop_front() {
-            self.share.pin_target = Some(peer);
-            self.share.pending_payload = Some(payload);
-            self.share.pin_input.clear();
-            self.share.pin_error = None;
+            self.share.ask_code(peer, Some(payload));
         }
     }
 

@@ -162,7 +162,7 @@ impl Machine {
     }
     /// The kernel announces that a connection from `from` to `port` ended.
     fn ends(&mut self, from: [u8; 4], port: u16) {
-        self.watch.ended.push(ended::Ended {
+        self.watch.ended.push(Ends {
             local_ip: [10, 0, 0, 5].into(),
             local: port,
             ip: from.into(),

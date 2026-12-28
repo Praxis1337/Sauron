@@ -7,7 +7,7 @@ use crate::app::desktop_clock::{
     dconf::{Changed, UNHEARD_LOOK},
     gsettings,
     island::{CAL, GROWN_H},
-    model::{FLOAT_H, PILL_W},
+    model::{docked_height, FLOAT_H, PILL_W},
     Ran,
 };
 use std::{
@@ -55,12 +55,6 @@ pub(super) struct Desktop {
 /// its usual size.
 pub(super) fn bar_heights(scale: f32) -> std::ops::RangeInclusive<i32> {
     24..=(56. * scale).round() as i32
-}
-/// How tall the docked pill is on a bar `top` tall: 30 at most, or what
-/// hides the desktop's clock under it when its text is larger.
-fn docked_height(top: i32, scale: f32) -> i32 {
-    let hides = (16. * scale).ceil() as i32 + 2;
-    (top - 4).min(hides.max(30))
 }
 /// Where the work area starts on the monitor at `(x, y)`, `w × h`, from its
 /// top. `each` has a work area for each monitor (GNOME's own property);
@@ -538,7 +532,9 @@ mod tests {
         assert!(bar_heights(2.5).contains(&68));
         assert!(!bar_heights(1.).contains(&68));
         // The usual pill where it hides the clock; taller where it must be.
-        assert_eq!(docked_height(27, 1.), 23);
+        for (bar, pill) in [(24, 20), (27, 23), (32, 28), (34, 30), (48, 30)] {
+            assert_eq!(docked_height(bar, 1.), pill);
+        }
         assert_eq!(docked_height(41, 1.5), 30);
         assert_eq!(docked_height(54, 2.), 34);
         assert_eq!(docked_height(68, 2.5), 42);

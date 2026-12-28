@@ -72,10 +72,7 @@ impl App {
                         }
                     } else {
                         skipped.push(target.host.clone());
-                        self.share.pin_target = None;
-                        self.share.pin_input.clear();
-                        self.share.pin_error = None;
-                        self.share.pending_payload = None;
+                        self.share.close_code_box();
                     }
                 }
                 self.share.batch_queue.retain(|(p, _)| {
@@ -412,9 +409,7 @@ impl App {
                             } else {
                                 error.clone()
                             };
-                            self.share.pin_target = Some(peer);
-                            self.share.pending_payload = None;
-                            self.share.pin_input.clear();
+                            self.share.ask_code(peer, None);
                             self.share.pin_error = Some(prompt_msg);
                         }
                     }

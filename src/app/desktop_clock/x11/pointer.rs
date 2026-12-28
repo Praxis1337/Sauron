@@ -18,8 +18,7 @@ impl Drag {
         let dy = i32::from(y) - self.start.1;
         // Docked, the island has its place on the top bar: a click there is
         // just a click.
-        let docked = m.frame.prefs.docked && m.can_dock;
-        if docked {
+        if m.docked() {
             return;
         }
         self.moved |= dx.abs().max(dy.abs()) >= 5;

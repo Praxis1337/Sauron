@@ -6,6 +6,7 @@
 //! groups, open to ordinary accounts and covering every account's sockets),
 //! with both ends' addresses. Those notices are collected here and looked at
 //! with the next read.
+use super::Ends;
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
@@ -27,15 +28,6 @@ const LISTEN: u8 = 10;
 const MOST: usize = 4096;
 /// The most datagrams read in one go.
 const READS: usize = 256;
-
-/// A connection the kernel has torn down.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Ended {
-    pub local_ip: IpAddr,
-    pub local: u16,
-    pub ip: IpAddr,
-    pub remote: u16,
-}
 
 /// The kernel's notices, while this is kept.
 pub(super) struct Notices {
@@ -81,7 +73,7 @@ impl Notices {
 
     /// What has ended since the last call. Never waits. Notices the kernel
     /// dropped because nobody read them in time are simply missing.
-    pub(super) fn take(&mut self, into: &mut Vec<Ended>) {
+    pub(super) fn take(&mut self, into: &mut Vec<Ends>) {
         let mut buffer = [0u8; 16 * 1024];
         for _ in 0..READS {
             // SAFETY: the buffer is ours and its length is given.
@@ -112,7 +104,7 @@ impl Notices {
 }
 
 /// The connections one datagram of notices tells of.
-pub(super) fn parse(datagram: &[u8]) -> Vec<Ended> {
+pub(super) fn parse(datagram: &[u8]) -> Vec<Ends> {
     let mut ended = Vec::new();
     let mut rest = datagram;
     while rest.len() >= HEADER {
@@ -133,7 +125,7 @@ pub(super) fn parse(datagram: &[u8]) -> Vec<Ended> {
 
 /// family, state, timer, retrans; sport, dport (network order); source and
 /// destination, sixteen bytes each; the rest isn't needed.
-fn connection(body: &[u8]) -> Option<Ended> {
+fn connection(body: &[u8]) -> Option<Ends> {
     let (family, state) = (i32::from(body[0]), body[1]);
     if state == LISTEN {
         return None;
@@ -156,7 +148,7 @@ fn connection(body: &[u8]) -> Option<Ended> {
     let ip = address(&body[24..40])?;
     // The other end's port reads 0 when this end was closed abruptly (the
     // kernel forgets it first): still a connection, from that address.
-    (!ip.is_unspecified()).then_some(Ended {
+    (!ip.is_unspecified()).then_some(Ends {
         local_ip,
         local,
         ip,

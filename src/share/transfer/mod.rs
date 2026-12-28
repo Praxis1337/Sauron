@@ -14,7 +14,10 @@ mod protocol;
 mod receiver;
 mod sender;
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 
@@ -40,6 +43,13 @@ pub(super) const STAGING_LOCK_FILE: &str = ".lock";
 /// read those again first, without a word, at 25 MB/s or more.
 pub(super) fn resume_wait(limit: Duration, already: u64) -> Duration {
     limit + Duration::from_secs(already / 25_000_000).min(RESUME_WAIT_MOST)
+}
+
+/// Waits until Cancel is pressed, looking often enough to feel at once.
+async fn cancelled(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
 }
 
 pub use fs::{

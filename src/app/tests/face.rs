@@ -369,6 +369,44 @@ fn every_face_step_draws_in_every_state() {
     }
 }
 
+/// The unlock sheet and the same sheet leaving darken the page as much, with
+/// its picture and without: no jump between them.
+#[test]
+fn a_leaving_face_sheet_keeps_the_page_as_dark_as_the_sheet_did() {
+    let (mut app, home) = calm_app("face-tint");
+    app.window_size = WINDOW;
+    app.tab = Tab::Vault;
+    app.face_enrolled = true;
+    let mut renderer = headless_renderer();
+    let mut corner = |app: &App| {
+        let pixels = window_pixels(app, &mut renderer, WINDOW);
+        // Away from the window's rounded corner and the sheet.
+        let at = (600 * WINDOW.width as usize + 60) * 4;
+        [pixels[at], pixels[at + 1], pixels[at + 2]]
+    };
+    let mut seen = Vec::new();
+    for picture in [true, false] {
+        app.open(Modal::Pass(Mode::Decrypt));
+        app.set_halo(halo::Kind::Looking, FaceCheck::Unlock);
+        app.opened = Instant::now() - Duration::from_secs(5);
+        app.backdrop.since = Some(app.opened);
+        let white = || iced::widget::image::Handle::from_rgba(1, 1, vec![255; 4]);
+        app.backdrop.image = picture.then(white);
+        let sheet = corner(&app);
+        app.modal = None;
+        app.halo = None;
+        let now = Instant::now() + Duration::from_secs(60);
+        app.face_done = Some(halo::Leaving::new(now, None, None, now));
+        assert_eq!(corner(&app), sheet, "picture: {picture}");
+        app.face_done = None;
+        seen.push(sheet);
+    }
+    // The white page under 30% of black.
+    assert!(seen[0].iter().all(|c| (176..=181).contains(c)), "{seen:?}");
+    assert_ne!(seen[0], seen[1]);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
 /// The camera isn't really started here: only what the window says.
 #[test]
 fn looking_at_the_camera_starts_the_same_way_for_every_purpose() {

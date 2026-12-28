@@ -1,6 +1,7 @@
 //! Pipelined TCP receiver tasks, SHA-256 manifest verification, and staged disk writes.
 
 use super::{
+    cancelled,
     fs::{
         acquire_staging_dir, ensure_private_dir, ensure_safe_subdirs, free_space_bytes,
         move_staging_to_final, prune_stale_staging, scan_staging_for_resume, validate_rel_path,
@@ -314,13 +315,8 @@ async fn receive_text_snippet(
         return;
     }
 
-    let cancel_poll = async {
-        while !cancel.load(Ordering::Relaxed) {
-            tokio::time::sleep(Duration::from_millis(120)).await;
-        }
-    };
     let text_bytes = tokio::select! {
-        _ = cancel_poll => {
+        _ = cancelled(cancel) => {
             let _ = ch.send_frame(FRAME_CANCEL, &[]).await;
             let _ = tx_events.send(ShareEvent::TransferCancelled { id });
             return;
@@ -467,11 +463,6 @@ async fn receive_payload(
             let _ = writer_handle.await;
             return Err(ReceiveAbort::Cancelled);
         }
-        let cancel_poll = async {
-            while !cancel.load(Ordering::Relaxed) {
-                tokio::time::sleep(Duration::from_millis(120)).await;
-            }
-        };
         // Before a file's header, the sender may be reading again what is
         // already here.
         let idle = match current_rem {
@@ -479,7 +470,7 @@ async fn receive_payload(
             None => resume_wait(FRAME_IDLE_TIMEOUT, resumable),
         };
         let (kind, data) = tokio::select! {
-            _ = cancel_poll => {
+            _ = cancelled(cancel) => {
                 drop(w_tx);
                 let _ = writer_handle.await;
                 return Err(ReceiveAbort::Cancelled);

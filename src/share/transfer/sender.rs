@@ -1,6 +1,7 @@
 //! Pipelined TCP sender tasks for encrypted file/folder and text transfers.
 
 use super::{
+    cancelled,
     fs::{collect_entries, open_staged_file, Collected},
     protocol::{
         compute_resume_id, decode_resume_entries, encode_file_header, encode_offer,
@@ -270,16 +271,14 @@ async fn send_or_stop(
     peer_host: &str,
     cancel: &AtomicBool,
 ) -> Result<(), Unsent> {
-    let cancelled = async {
-        while !cancel.load(Ordering::Relaxed) {
-            tokio::time::sleep(Duration::from_millis(120)).await;
-        }
+    let given_up = async {
+        cancelled(cancel).await;
         tokio::time::sleep(CANCEL_GRACE).await;
     };
     tokio::select! {
         biased;
         sent = ch.send_frame(kind, payload) => sent.map_err(Unsent::Failed),
-        _ = cancelled => Err(Unsent::Cancelled),
+        _ = given_up => Err(Unsent::Cancelled),
         _ = tokio::time::sleep(idle) => Err(Unsent::Failed(format!(
             "{peer_host} stalled for over {} seconds during transfer.",
             idle.as_secs()
@@ -575,13 +574,8 @@ async fn wait_for_accept(
     cancel: &Arc<AtomicBool>,
     tx_events: &mpsc::UnboundedSender<ShareEvent>,
 ) -> Option<Vec<u8>> {
-    let cancel_poll = async {
-        while !cancel.load(Ordering::Relaxed) {
-            tokio::time::sleep(Duration::from_millis(120)).await;
-        }
-    };
     tokio::select! {
-        _ = cancel_poll => {
+        _ = cancelled(cancel) => {
             let _ = ch.send_frame(FRAME_CANCEL, &[]).await;
             let _ = ch.flush().await;
             let _ = tx_events.send(ShareEvent::TransferCancelled { id });
@@ -645,15 +639,10 @@ async fn wait_for_final_ack(
     tx_events: &mpsc::UnboundedSender<ShareEvent>,
 ) {
     let limit = resume_wait(Duration::from_secs(30), resumed_bytes);
-    let cancelled = async {
-        while !cancel.load(Ordering::Relaxed) {
-            tokio::time::sleep(Duration::from_millis(120)).await;
-        }
-    };
     let reply = tokio::select! {
         biased;
         reply = tokio::time::timeout(limit, ch.recv_frame()) => reply,
-        _ = cancelled => {
+        _ = cancelled(cancel) => {
             let _ = tx_events.send(ShareEvent::TransferCancelled { id });
             return;
         }

@@ -168,7 +168,7 @@ impl App {
         // As it is out of the box: in the top bar, taking messages.
         (prefs.docked, prefs.notifications, prefs.dnd) = (true, true, false);
         let wall = chrono::Local::now();
-        let top = (BAR_H - docked_height(BAR_H)) as f32 / 2. * scale;
+        let top = (BAR_H - docked_height(BAR_H, 1.)) as f32 / 2. * scale;
         let place = |shown: El<'static>| {
             container(shown)
                 .width(wide)

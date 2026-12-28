@@ -18,21 +18,19 @@
 use crate::{
     glass_card::{self, pill, soft, At, Band, Card as _, Event, Room, Stage, BUTTON_H},
     icons::{icon, Icon},
-    theme::{alpha, fill, mix, pad, rail, serif_font, ui_font},
+    theme::{alpha, fill, mix, pad, serif_font, ui_font},
 };
 use iced::{
     alignment,
     font::Weight,
     futures::channel::mpsc::{unbounded, UnboundedSender},
-    widget::{
-        button, canvas, column, container, mouse_area, row, scrollable, stack, text, Column, Space,
-    },
+    widget::{button, canvas, column, container, mouse_area, row, stack, text, Column, Space},
     Alignment, Color, Element, Length, Point, Rectangle, Size, Subscription, Task, Theme,
 };
 use std::{
     io::{BufRead, Read, Write},
     path::Path,
-    process::{ChildStdin, Command as Process, ExitCode, Stdio},
+    process::{ChildStdin, ExitCode, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -617,15 +615,7 @@ impl glass_card::Card for Popup {
             );
         }
         let detail: Element<'_, Msg> = if scrolls {
-            crate::wheel::glide(
-                scrollable(detail)
-                    .id(detail_id())
-                    .on_scroll(|at| Msg::Scrolled(at.absolute_offset().y))
-                    .style(rail(k))
-                    .height(room)
-                    .width(Length::Fill),
-                self.stage.calm,
-            )
+            glass_card::scroller(k, detail_id(), detail, room, Msg::Scrolled, self.stage.calm)
         } else {
             detail.into()
         };
@@ -828,7 +818,7 @@ pub fn show(
     alert: &Alert,
     feed: &Feed,
 ) -> Result<(Choice, Option<Vec<usize>>), String> {
-    let mut child = Process::new(program)
+    let mut child = glass_card::command(program, calm)
         .args([
             "--alert",
             if dark { "dark" } else { "light" },
@@ -837,9 +827,6 @@ pub fn show(
         ])
         .env_remove("SAURON_LOGIN")
         .env_remove("SCREENGUARD_LOGIN")
-        .env("SAURON_ACCENT", crate::theme::accent().as_ini_str())
-        .env("SAURON_REDUCE_MOTION", if calm { "1" } else { "0" })
-        .env("ICED_BACKEND", glass_card::BACKEND)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

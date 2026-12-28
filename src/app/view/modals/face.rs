@@ -218,7 +218,7 @@ impl App {
             return Some(self.scan_block(&face));
         }
         let place = halo::Place {
-            width: 416.,
+            width: super::FORM_INSIDE,
             height: 150.,
             cy: 75.,
             spread: 0.5,
@@ -335,7 +335,7 @@ impl App {
         let face = self.face_at(k.faded(left), halo::Kind::Matched, leaving.at, leaving.from);
         let panel = container(glass::float(
             k.faded(left),
-            20.,
+            super::CORNER,
             None,
             self.backdrop.image.is_some(),
             self.face_card(&face, FaceCheck::Unlock, left, Space::new().into()),
@@ -345,17 +345,13 @@ impl App {
         if let Some(page) = self.backdrop_image(left) {
             layers = layers.push(page);
         }
-        let tint = if self.backdrop.image.is_some() {
-            0.3
-        } else {
-            0.35
-        };
+        let tint = self.backdrop_tint();
         layers = layers.push(
             container(panel)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(alignment::Horizontal::Center)
-                .padding(pad(BAR + 24. - 10. * (1. - left), 20., 20., 20.))
+                .padding(pad(BAR + super::TOP_GAP - 10. * (1. - left), 20., 20., 20.))
                 .style(fill(alpha(Color::BLACK, tint * left), 0.)),
         );
         iced::widget::opaque(iced::widget::mouse_area(layers).on_press(Msg::Close))
@@ -366,7 +362,7 @@ impl App {
     /// its own where the sheet has none (see `face_setup`).
     pub(in crate::app::view) fn scan_block<'a>(&self, face: &halo::Face) -> El<'a> {
         let place = halo::Place {
-            width: 416.,
+            width: super::FORM_INSIDE,
             height: 280.,
             cy: 140.,
             spread: 0.8,

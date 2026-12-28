@@ -442,6 +442,14 @@ pub struct Totals {
     pub week: WeekView,
     pub percent: u64,
 }
+/// How tall the docked pill is on a bar `top` tall, on a display whose text
+/// is `scale` times the usual size: 30 at most, or what hides the desktop's
+/// clock under it when its text is larger.
+pub fn docked_height(top: i32, scale: f32) -> i32 {
+    let hides = (16. * scale).ceil() as i32 + 2;
+    (top - 4).min(hides.max(30))
+}
+
 /// The worker's view: the latest `Frame`, and the idle warning's state.
 pub struct Clock {
     pub frame: Frame,
@@ -470,6 +478,10 @@ impl Clock {
             said: None,
             in_overview: false,
         }
+    }
+    /// The island sits on the top bar: it's set to, and there is one.
+    pub fn docked(&self) -> bool {
+        self.frame.prefs.docked && self.can_dock
     }
     pub fn set_warning(&mut self, now: Instant, remaining: Option<u64>) -> bool {
         let old = (self.warning, self.remaining);

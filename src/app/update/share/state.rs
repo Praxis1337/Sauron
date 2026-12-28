@@ -89,7 +89,9 @@ pub(in crate::app) struct ShareState {
     pub pin_target: Option<PeerInfo>,
     pub pin_input: String,
     pub pin_error: Option<String>,
-    /// Fixed payload for retries and batches. Single sends use the live composer.
+    /// What the open code box sends, when that's fixed: a retry, or one of
+    /// several posts. `None` for a single send, which sends what's in the
+    /// composer when the code is entered.
     pub(super) pending_payload: Option<SendPayload>,
     /// Remaining unpaired peers in a multi-post send.
     pub(super) batch_queue: VecDeque<(PeerInfo, SendPayload)>,
@@ -430,6 +432,22 @@ impl ShareState {
                 self.staged.iter().map(|s| s.path.clone()).collect(),
             ))
         }
+    }
+
+    /// Opens the code box for `peer`, empty, over any open now. `own` is
+    /// what it sends, unless that's what's in the composer.
+    pub(super) fn ask_code(&mut self, peer: PeerInfo, own: Option<SendPayload>) {
+        self.pin_target = Some(peer);
+        self.pending_payload = own;
+        self.pin_input.clear();
+        self.pin_error = None;
+    }
+
+    pub(super) fn close_code_box(&mut self) {
+        self.pin_target = None;
+        self.pending_payload = None;
+        self.pin_input.clear();
+        self.pin_error = None;
     }
 
     /// What the open code box sends, by name.

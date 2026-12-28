@@ -827,7 +827,7 @@ pub(super) fn serve(
                                 _ => Some(want),
                             };
                         } else if g.moved {
-                            let docked = clock.frame.prefs.docked && clock.can_dock;
+                            let docked = clock.docked();
                             let (x, y, _) = d.place(pos, docked);
                             let (rx, ry) = d.relative(x, y);
                             let ry = if docked {
@@ -1416,7 +1416,7 @@ pub(super) fn serve(
                 t.active / 60
             };
             // `can_dock` says there's a bar: `place` never floats it then.
-            let docked = prefs.docked && clock.can_dock;
+            let docked = clock.docked();
             let (x, y, ph) = d.place(pos, docked);
             // On the bar, or with the dark theme, its glass is dark.
             let frosting = if docked || !clock.frame.light {

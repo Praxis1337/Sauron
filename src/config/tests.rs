@@ -414,6 +414,21 @@ fn unit_ignore_rules_cidr_matching_and_roundtrip() {
         None
     );
 
+    // Bocal's switch names its own network first; the list covers the rest.
+    let ip = |last| std::net::IpAddr::from([10, 23, 1, last]);
+    assert_eq!(cfg.ignored_label(ip(3)).as_deref(), Some("School SSH"));
+    assert_eq!(cfg.ignored_label(ip(4)), None);
+    let with_bocal = Config {
+        allow_bocal: true,
+        ..cfg.clone()
+    };
+    for last in [3, 4] {
+        let label = with_bocal.ignored_label(ip(last));
+        assert_eq!(label.as_deref(), Some("Bocal (10.23.0.0/16)"));
+    }
+    let elsewhere = std::net::IpAddr::from([192, 0, 2, 7]);
+    assert_eq!(with_bocal.ignored_label(elsewhere), None);
+
     let saved = cfg.serialize_ini_bytes().unwrap();
     let loaded = Config::parse_ini_bytes(&saved).unwrap();
     assert!(!loaded.allow_crc_telemetry);

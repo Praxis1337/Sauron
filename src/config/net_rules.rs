@@ -106,6 +106,20 @@ impl Config {
         Self::ip_matches_target(ip, Self::BOCAL_SUBNET)
     }
 
+    /// How ignored Bocal activity is labelled in the audit log.
+    pub fn bocal_label() -> String {
+        format!("Bocal ({})", Self::BOCAL_SUBNET)
+    }
+
+    /// Why `ip` is left alone, if it is: Bocal's while `allow_bocal` is on,
+    /// or one of `ignored_hosts`.
+    pub fn ignored_label(&self, ip: std::net::IpAddr) -> Option<String> {
+        if self.allow_bocal && Self::is_bocal_ip(ip) {
+            return Some(Self::bocal_label());
+        }
+        self.matching_ignore_label(ip)
+    }
+
     /// Return the ignore rule label if `ip` matches any entry in `ignored_hosts`.
     pub fn matching_ignore_label(&self, ip: std::net::IpAddr) -> Option<String> {
         self.ignored_hosts.iter().find_map(|(target, label)| {

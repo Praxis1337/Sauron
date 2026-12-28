@@ -3,7 +3,7 @@
 
 use super::super::{halo, App, Detector, Modal, Msg};
 use iced::Task;
-use sauron::{cli::Tab, net_watch::Peer, procs::Sharer, vault};
+use sauron::{cli::Tab, config::Config, net_watch::Peer, procs::Sharer, vault};
 use std::{
     collections::BTreeSet,
     time::{Duration, Instant},
@@ -12,7 +12,7 @@ use std::{
 mod filters;
 mod ignored;
 
-use filters::{bocal_label, ignored_remote_label, ignored_viewer_left, is_routine_bocal_ssh};
+use filters::{ignored_remote_label, ignored_viewer_left, is_routine_bocal_ssh};
 pub(in crate::app) use ignored::IgnoredTally;
 #[cfg(test)]
 pub(in crate::app) use ignored::{SUMMARY_EVENT, SUMMARY_EVERY};
@@ -85,7 +85,7 @@ impl App {
                 if self.c.allow_bocal && is_routine_bocal_ssh(&activity) {
                     self.log(
                         "ignored_foreign_activity",
-                        &format!("[ignored: {}] {record}", bocal_label()),
+                        &format!("[ignored: {}] {record}", Config::bocal_label()),
                     );
                     return Task::none();
                 }

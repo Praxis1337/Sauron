@@ -29,7 +29,7 @@ use iced::{
 use sauron::eye_comfort::{BREAK_DURATION_SECS, WARNING_SECS};
 use std::{
     path::Path,
-    process::{Command as Process, ExitCode, Stdio},
+    process::{ExitCode, Stdio},
     sync::atomic::{AtomicI32, Ordering},
     time::{Duration, Instant},
 };
@@ -74,11 +74,8 @@ fn wait_for(mut card: std::process::Child) -> std::io::Result<std::process::Exit
 /// Spawn `sauron --eye-break dark|light warn` and wait for it.
 pub fn show_warning(program: &Path, dark: bool, calm: bool) -> Result<WarningChoice, String> {
     let mode = if dark { "dark" } else { "light" };
-    let status = Process::new(program)
+    let status = glass_card::command(program, calm)
         .args(["--eye-break", mode, "warn"])
-        .env("SAURON_ACCENT", crate::theme::accent().as_ini_str())
-        .env("SAURON_REDUCE_MOTION", if calm { "1" } else { "0" })
-        .env("ICED_BACKEND", glass_card::BACKEND)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -95,11 +92,8 @@ pub fn show_warning(program: &Path, dark: bool, calm: bool) -> Result<WarningCho
 /// Spawn `sauron --eye-break dark|light` and wait for the user's choice.
 pub fn show(program: &Path, dark: bool, calm: bool) -> Result<EyeBreakChoice, String> {
     let mode = if dark { "dark" } else { "light" };
-    let status = Process::new(program)
+    let status = glass_card::command(program, calm)
         .args(["--eye-break", mode])
-        .env("SAURON_ACCENT", crate::theme::accent().as_ini_str())
-        .env("SAURON_REDUCE_MOTION", if calm { "1" } else { "0" })
-        .env("ICED_BACKEND", glass_card::BACKEND)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

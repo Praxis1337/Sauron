@@ -86,3 +86,19 @@ pub fn as_tall_as_said<C: Card>(c: &C) {
     let end = c.bands().iter().map(|b| b.y + b.h).fold(0., f32::max);
     assert!(end <= c.height());
 }
+
+#[test]
+fn every_card_is_told_how_to_look() {
+    for calm in [true, false] {
+        let card = command(std::path::Path::new("sauron"), calm);
+        let told = |name: &str| {
+            let mut all = card.get_envs();
+            let (_, value) = all.find(|(key, _)| *key == name).expect(name);
+            value.unwrap().to_str().unwrap().to_owned()
+        };
+        let motion = if calm { "1" } else { "0" };
+        assert_eq!(told("SAURON_REDUCE_MOTION"), motion);
+        assert_eq!(told("ICED_BACKEND"), BACKEND);
+        assert!(sauron::config::Accent::from_name(&told("SAURON_ACCENT")).is_some());
+    }
+}
