@@ -6,25 +6,27 @@
 //! the session ends first. Files changed elsewhere (in Obsidian) are read
 //! again when nothing here is waiting to be saved.
 //!
-//! This file holds the messages, loading and saving, the tick and the
-//! dispatcher; the timer, the task board and the notes have their own files.
+//! This file holds the messages, loading, the tick and the dispatcher; the
+//! timer, the task board, the notes and saving have their own files.
 
 use crate::app::{
     focus::{FocusUi, Mode, NoteTarget, Pane, Part, TaskDraft},
     notify_told, App, Msg,
 };
 use iced::{widget::text_editor, Task as Cmd};
-use sauron::focus::{self as files, Note, Section, Task, TasksDoc};
+use sauron::focus::{self as files, Note, Section, Task};
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
 };
 
 mod notes;
+mod saving;
 mod tasks;
 mod timer;
 mod unsaved;
 
+use saving::{conflict_notice, note_unsaved};
 use tasks::synced_steps;
 pub(in crate::app) use tasks::welcome_task;
 use timer::play_soft_chime;
@@ -310,125 +312,6 @@ impl App {
         self.focus.tasks_revision == files::Revision::Unreadable
     }
 
-    /// Writes `Tasks.md`. Changed elsewhere meanwhile: these tasks go to a
-    /// conflict copy and the other version is loaded. `Err` (also shown in
-    /// Focus) when nothing could be saved, and while task editing is paused:
-    /// edits then stay waiting until `Tasks.md` can be read again.
-    fn focus_save_tasks(&mut self) -> Result<(), String> {
-        if self.tasks_paused() {
-            return Err(TASKS_PAUSED.into());
-        }
-        self.write_tasks()
-    }
-
-    /// Saves the tasks as `focus_save_tasks` does, even while paused: from
-    /// a paused `Tasks.md` they always go to a conflict copy, never over it.
-    fn write_tasks(&mut self) -> Result<(), String> {
-        let f = &mut self.focus;
-        let text = tasks_text(f);
-        let saved = {
-            let mut waiting = f.unsaved.lock();
-            if waiting.stopped {
-                return Err("Sauron is closing.".into());
-            }
-            let saved = f.tasks_revision.save(&f.dir, files::TASKS_FILE, &text);
-            if saved.is_ok() {
-                waiting.files.remove(files::TASKS_FILE);
-            }
-            saved
-        };
-        match saved {
-            Ok(files::Saved::Written(m)) => {
-                f.tasks_dirty = None;
-                f.unsaved_time.clear();
-                f.tasks_seen = m;
-                f.saved_at = Some(Instant::now());
-                Ok(())
-            }
-            Ok(files::Saved::Conflict { copy }) => {
-                f.tasks_dirty = None;
-                // The reload says where the edits went, now or, if that
-                // version can't be read, again once it can.
-                f.tasks_conflict_copy = Some(copy);
-                // Timer seconds not yet saved are added to the other version.
-                self.reload_tasks_preserving_selection();
-                Ok(())
-            }
-            Err(e) => {
-                f.error = format!("Couldn't save your tasks: {e}");
-                Err(f.error.clone())
-            }
-        }
-    }
-
-    /// Writes every note with edits. One changed elsewhere meanwhile keeps
-    /// the other version, and the edits go to a conflict copy beside it.
-    /// `false` when anything didn't save as it was, so a rename, move or
-    /// delete waiting on this stops (the user sees why).
-    fn focus_save_notes(&mut self) -> bool {
-        let f = &mut self.focus;
-        let mut err: Option<String> = None;
-        let mut copies: Vec<(String, String)> = Vec::new();
-        let mut waiting = f.unsaved.lock();
-        if waiting.stopped {
-            return false;
-        }
-        waiting.files.retain(|file, _| file == files::TASKS_FILE);
-        for n in f.notes.iter_mut() {
-            if n.read_only {
-                if !n.text.is_empty() {
-                    err = Some(read_only_note_error(n));
-                }
-                continue;
-            }
-            // An untouched note may have been edited or deleted externally.
-            if !note_unsaved(n) {
-                continue;
-            }
-            match n.revision.save(&f.dir, &n.file(), &n.text) {
-                Ok(files::Saved::Written(m)) => {
-                    n.modified = m;
-                    record_disk_folder(&mut f.disk_folders, &n.folder);
-                }
-                Ok(files::Saved::Conflict { copy }) => {
-                    // Its edits are in the copy: let the reload replace it.
-                    n.revision = files::Revision::of(&n.text);
-                    copies.push((n.file(), copy));
-                }
-                Err(e) => {
-                    err = Some(format!("Couldn't save {}: {e}", n.file()));
-                    waiting.files.insert(n.file(), (n.text.clone(), n.revision));
-                }
-            }
-        }
-        drop(waiting);
-        if !copies.is_empty() {
-            self.refresh_notes();
-        }
-        let f = &mut self.focus;
-        let mut notice: Vec<String> = copies
-            .iter()
-            .map(|(file, copy)| conflict_notice(file, copy))
-            .collect();
-        match err {
-            Some(msg) => {
-                notice.push(msg);
-                f.error = notice.join(" ");
-                f.notes_dirty = Some(Instant::now());
-                false
-            }
-            None => {
-                f.notes_dirty = None;
-                f.saved_at = Some(Instant::now());
-                if notice.is_empty() {
-                    return true;
-                }
-                f.error = notice.join(" ");
-                false
-            }
-        }
-    }
-
     /// Reads the notes again, keeping edits not saved yet (and notes not on
     /// disk yet) as they are, and the open note open. The editor is only
     /// reset when the open note's text changed.
@@ -494,56 +377,6 @@ impl App {
         }
     }
 
-    /// Leaves the edits not saved yet where a stop from outside writes them
-    /// from (see `unsaved.rs`). The other notes with edits are there already.
-    fn share_unsaved(&self) {
-        let f = &self.focus;
-        let mut waiting = f.unsaved.lock();
-        waiting.dir.clone_from(&f.dir);
-        // A note renamed or trashed must not come back.
-        waiting.files.retain(|file, _| {
-            file == files::TASKS_FILE || f.notes.iter().any(|n| n.file() == *file)
-        });
-        if f.tasks_dirty.is_some() || !f.unsaved_time.is_empty() {
-            waiting
-                .files
-                .insert(files::TASKS_FILE.into(), (tasks_text(f), f.tasks_revision));
-        } else {
-            waiting.files.remove(files::TASKS_FILE);
-        }
-        if let Some(n) = f.notes_dirty.and(f.notes.get(f.note)) {
-            if note_unsaved(n) {
-                waiting.files.insert(n.file(), (n.text.clone(), n.revision));
-            } else {
-                waiting.files.remove(&n.file());
-            }
-        }
-    }
-
-    /// Writes Focus edits still waiting out their 700 ms pause, so quitting
-    /// or restarting right after typing loses nothing.
-    pub(in crate::app) fn focus_flush_now(&mut self) {
-        if !self.focus.loaded {
-            return;
-        }
-        self.focus_end_naming();
-        self.flush_pending_subtask();
-        let waiting = self.focus.tasks_dirty.is_some() || !self.focus.unsaved_time.is_empty();
-        if self.tasks_paused() {
-            // Edits still waiting go to a conflict copy rather than be lost,
-            // and so do the timer's seconds: while paused, the tick never
-            // marks them as edits, yet they exist nowhere else on disk.
-            if waiting {
-                let _ = self.write_tasks();
-            }
-        } else if waiting {
-            let _ = self.focus_save_tasks();
-        }
-        if self.focus.notes_dirty.is_some() {
-            self.focus_save_notes();
-        }
-    }
-
     /// Commit any typed-but-not-yet-entered subtask in `draft.new_step`.
     fn flush_pending_subtask(&mut self) {
         // Paused: the step already shows on the card; nothing new to save.
@@ -576,7 +409,26 @@ impl App {
     /// fire when a Sprint or Pomodoro round finishes, edits are saved once
     /// typing stops, and files changed in Obsidian are read.
     pub(in crate::app) fn focus_tick(&mut self) -> Cmd<Msg> {
-        let now = Instant::now();
+        self.focus_tick_at(Instant::now())
+    }
+
+    /// The tick at `now`: tests say when it is, so a slow PC changes nothing.
+    pub(in crate::app) fn focus_tick_at(&mut self, now: Instant) -> Cmd<Msg> {
+        let alert_cmd = self.advance_timer(now);
+        // Nothing read yet, so nothing to save, and nothing to share: that
+        // would take out what waits.
+        if !self.focus.loaded {
+            return alert_cmd;
+        }
+        self.save_what_is_due(now);
+        self.read_outside_changes();
+        self.share_unsaved();
+        alert_cmd
+    }
+
+    /// Moves the timer to `now`, and the time spent on its task. Alerts when
+    /// a Sprint or Pomodoro round finishes.
+    fn advance_timer(&mut self, now: Instant) -> Cmd<Msg> {
         let locked = self.logtime.snap.currently_locked;
         let f = &mut self.focus;
         let passed = f
@@ -616,24 +468,11 @@ impl App {
                 alert_cmd = Cmd::batch([notify_told(messages, told), play_soft_chime()]);
             }
         }
-        let f = &mut self.focus;
-        if !f.loaded {
-            return alert_cmd;
-        }
-        f.tasks_waiting = f.tasks_dirty.and(f.tasks_waiting.or(Some(now)));
-        f.notes_waiting = f.notes_dirty.and(f.notes_waiting.or(Some(now)));
-        let due = |last: Option<Instant>, first: Option<Instant>| {
-            last.is_some_and(|t| t.elapsed() >= Duration::from_millis(700))
-                || first.is_some_and(|t| t.elapsed() >= SAVE_AT_LEAST_EVERY)
-        };
-        if due(f.tasks_dirty, f.tasks_waiting) {
-            self.focus.tasks_waiting = None;
-            let _ = self.focus_save_tasks();
-        }
-        if due(self.focus.notes_dirty, self.focus.notes_waiting) {
-            self.focus.notes_waiting = None;
-            self.focus_save_notes();
-        }
+        alert_cmd
+    }
+
+    /// Every third second, reads what another app changed.
+    fn read_outside_changes(&mut self) {
         // Changed in Obsidian (or elsewhere)? Read again. Tasks waiting to be
         // saved aren't read over; notes with edits are kept while the others
         // refresh.
@@ -677,8 +516,6 @@ impl App {
                 }
             }
         }
-        self.share_unsaved();
-        alert_cmd
     }
 
     /// Task editing paused: once `Tasks.md` reads again, it loads and editing
@@ -904,19 +741,6 @@ impl App {
     }
 }
 
-/// The longest edits wait to be saved while typing goes on.
-const SAVE_AT_LEAST_EVERY: Duration = Duration::from_secs(5);
-
-/// What `Tasks.md` is to hold now.
-fn tasks_text(f: &FocusUi) -> String {
-    files::format_tasks_doc(&TasksDoc {
-        tasks: f.tasks.clone(),
-        lists: f.custom_lists.clone(),
-        archive: f.archive.clone(),
-        own: f.own_text.clone(),
-    })
-}
-
 /// The start of the notice shown while `Tasks.md` can't be read.
 const TASKS_READ_ERROR: &str = "Couldn't read Tasks.md:";
 
@@ -978,21 +802,6 @@ fn slide_part(f: &mut FocusUi, p: Part) {
         f.part = p;
         f.part_at = Instant::now();
     }
-}
-
-/// Edits in a note that aren't on disk yet.
-fn note_unsaved(n: &Note) -> bool {
-    !n.read_only
-        && n.revision != files::Revision::of(&n.text)
-        && !(n.revision == files::Revision::Missing && n.text.is_empty())
-}
-
-/// Where edits went when `file` changed in another app meanwhile.
-fn conflict_notice(file: &str, copy: &str) -> String {
-    format!(
-        "{file} was changed in another app, so Sauron loaded that version. {}",
-        edits_saved_in(copy)
-    )
 }
 
 /// Names the conflict copy that holds the edits.

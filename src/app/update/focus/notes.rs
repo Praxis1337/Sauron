@@ -2,8 +2,8 @@
 //! the graph, links and the trash.
 
 use super::{
-    conflict_notice, read_only_note_error, record_disk_folder, slide_part, FocusMsg, FOLDER_FIELD,
-    LIST_FOLDER_NAME_FIELD, LIST_NAME_FIELD, NOTE_READ_SCROLL,
+    conflict_notice, read_only_note_error, record_disk_folder, saving::save_note, slide_part,
+    FocusMsg, FOLDER_FIELD, LIST_FOLDER_NAME_FIELD, LIST_NAME_FIELD, NOTE_READ_SCROLL,
 };
 use crate::app::{
     focus::{NoteDrag, NoteMoved, Part},
@@ -1144,17 +1144,12 @@ impl App {
                 // A brand-new note that the user explicitly named
                 // stays on disk even before body text is typed.
                 if !n.read_only && !f.dir.join(n.file()).exists() {
-                    match n.revision.save(&f.dir, &n.file(), &n.text) {
-                        Ok(files::Saved::Written(m)) => {
-                            n.modified = m;
-                            record_disk_folder(&mut f.disk_folders, &n.folder);
-                            f.saved_at = Some(Instant::now());
-                        }
+                    match save_note(n, &f.dir, &mut f.disk_folders) {
+                        Ok(files::Saved::Written(_)) => f.saved_at = Some(Instant::now()),
                         Ok(files::Saved::Conflict { copy }) => {
-                            n.revision = files::Revision::of(&n.text);
                             conflict = Some(conflict_notice(&n.file(), &copy));
                         }
-                        Err(e) => f.error = format!("Couldn't save {}: {e}", n.file()),
+                        Err(why) => f.error = why,
                     }
                 }
             }

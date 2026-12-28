@@ -37,7 +37,7 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
   - [`face.rs`](../src/app/update/face.rs) — Face unlock setup, enrollment, verification, forget
   - [`phone.rs`](../src/app/update/phone.rs) — Phone passkey pairing, QR/BLE events, password autofill
   - [`logtime.rs`](../src/app/update/logtime.rs) — Active session time state, school Intra calibration reference, and log export
-  - [`focus/`](../src/app/update/focus/) — Focus timer (`timer.rs`), tasks (`tasks.rs`), notes (`notes.rs`), and what waits to be saved when the session ends (`unsaved.rs`)
+  - [`focus/`](../src/app/update/focus/) — Focus timer (`timer.rs`), tasks (`tasks.rs`), notes (`notes.rs`), saving them (`saving.rs`), and what waits to be saved when the session ends (`unsaved.rs`)
   - [`palette.rs`](../src/app/update/palette.rs), [`sidebar.rs`](../src/app/update/sidebar.rs), [`home.rs`](../src/app/update/home.rs), [`eyes.rs`](../src/app/update/eyes.rs) — Ctrl+P palette, sidebar, Home layout, Eyes Comfort
   - [`share/`](../src/app/update/share/) — Cluster Share state, events, peer/transfer commands, and Vault destination link
   - [`tours.rs`](../src/app/update/tours.rs) — The intro and What's new: their buttons, when What's new opens by itself, and how each one ends

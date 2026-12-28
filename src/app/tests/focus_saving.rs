@@ -122,17 +122,46 @@ fn steady_typing_is_saved_every_few_seconds() {
     flow(&mut app, F::NamingDone);
     let file = app.focus.dir.join("Lecture.md");
     let saved = || fs::read_to_string(&file).unwrap();
+    // Ticks a tenth of a second after the last key, however slow this PC is.
+    let tick = |app: &mut App| {
+        let typed = app.focus.notes_dirty.unwrap();
+        let _ = app.focus_tick_at(typed + Duration::from_millis(100));
+    };
     paste(&mut app, "one ");
-    let _ = app.focus_tick();
+    tick(&mut app);
     assert_eq!(saved(), "", "typing hasn't paused yet");
     app.focus.notes_waiting = Some(Instant::now() - Duration::from_secs(5));
     paste(&mut app, "two ");
-    let _ = app.focus_tick();
+    tick(&mut app);
     assert!(saved().contains("one two"));
     // The wait starts over.
     paste(&mut app, "three ");
-    let _ = app.focus_tick();
+    tick(&mut app);
     assert!(!saved().contains("three"));
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn edits_are_saved_once_typing_pauses() {
+    let (mut app, home) = home_app("pause");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    name_a_note(&mut app, "Lecture");
+    flow(&mut app, F::NamingDone);
+    let (note, tasks) = (
+        app.focus.dir.join("Lecture.md"),
+        app.focus.dir.join("Tasks.md"),
+    );
+    flow(&mut app, F::NewTask("Study".into()));
+    flow(&mut app, F::AddTask);
+    paste(&mut app, "typed ");
+    let typed = Instant::now();
+    (app.focus.tasks_dirty, app.focus.notes_dirty) = (Some(typed), Some(typed));
+    let _ = app.focus_tick_at(typed + Duration::from_millis(699));
+    assert_eq!(fs::read_to_string(&note).unwrap(), "");
+    assert!(!tasks.exists());
+    let _ = app.focus_tick_at(typed + Duration::from_millis(700));
+    assert!(fs::read_to_string(&note).unwrap().contains("typed"));
+    assert!(fs::read_to_string(&tasks).unwrap().contains("Study"));
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -166,4 +195,73 @@ fn trashing_another_note_leaves_the_open_one_as_it_is() {
         assert!(text.contains("mine next "), "{other} trashed: {text:?}");
         fs::remove_dir_all(home).unwrap();
     }
+}
+
+/// The window can live a moment longer than the session: what's done in it
+/// then is no longer written, as the stop saved everything.
+#[test]
+fn nothing_is_written_after_a_stop_saved_what_waited() {
+    let (mut app, home) = home_app("stopped");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    let files = || {
+        let mut files: Vec<(String, String)> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .map(|p| {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                (name, fs::read_to_string(&p).unwrap())
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    name_a_note(&mut app, "Lecture");
+    flow(&mut app, F::NamingDone);
+    let add_task = |app: &mut App, title: &str| {
+        flow(app, F::NewTask(title.into()));
+        flow(app, F::AddTask);
+    };
+    add_task(&mut app, "Study");
+    paste(&mut app, "typed ");
+    app.focus.unsaved.stop_now();
+    let saved = files();
+    let holds = |file: &str, text: &str| saved.iter().any(|(f, t)| f == file && t.contains(text));
+    assert!(holds("Lecture.md", "typed") && holds("Tasks.md", "Study"));
+
+    add_task(&mut app, "Too late");
+    paste(&mut app, "too late ");
+    second_later(&mut app);
+    assert_eq!(files(), saved);
+    app.focus_flush_now();
+    assert_eq!(files(), saved);
+    // Still shown as not saved.
+    assert!(app.focus.tasks_dirty.is_some() && app.focus.notes_dirty.is_some());
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_note_that_couldnt_be_saved_still_waits_for_a_stop() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut app, home) = home_app("save-fails");
+    let dir = app.focus.dir.clone();
+    for name in ["One.md", "Two.md"] {
+        write_note(&dir, name, "original");
+    }
+    app.focus_load();
+    // Not the open note: that one is shared anew after every message.
+    click_note(&mut app, "One");
+    paste(&mut app, "typed ");
+    click_note(&mut app, "Two");
+    let mode = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    second_later(&mut app);
+    mode(0o755);
+    assert!(app.focus.error.contains("Couldn't save One.md"));
+    assert!(app.focus.notes_dirty.is_some());
+    app.focus.unsaved.stop_now();
+    let text = fs::read_to_string(dir.join("One.md")).unwrap();
+    assert!(text.contains("typed"), "{text:?}");
+    fs::remove_dir_all(home).unwrap();
 }
