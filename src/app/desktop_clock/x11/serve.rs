@@ -6,14 +6,14 @@ use super::{
     above::Above,
     apps::{app_window, open_notice, open_player, press_button, started, Opening},
     desktop::{glass, ClockLook, Desktop},
+    dock::Dock,
     list::{laid_list, list_of, note_at, ListMoves, Press, SWIPE_AWAY, SWIPE_START, WHEEL},
     media_ctl::{folding_zone, now_is_music, pill_card, MediaCtl, Pressed},
     pace::{shows_through, GlassPace, GlassRead, RING},
     paint,
     pointer::{over_any, Drag, Hold, Rect},
-    redock::Redock,
     surface::{draw_edge, Rounded, Surface, EDGE},
-    trace::{no_bar, placed, Placed},
+    trace::{no_bar, placed},
     Beat, Output, Result, Served,
 };
 use crate::app::desktop_clock::{
@@ -207,14 +207,9 @@ pub(super) fn serve(
     let mut clock = Clock::new();
     clock.frame = updates.borrow().clone();
     clock.can_dock = d.gap().is_some();
-    // Why it can't dock, and where it last was, for the bug report.
-    let mut no_dock = (!clock.can_dock).then(|| no_bar(d.found, d.scale));
-    let mut placed_told: Option<Placed> = None;
-    // Whether the pill's window is the docked one.
-    let mut pill_docked = false;
+    let no_dock = (!clock.can_dock).then(|| no_bar(d.found, d.scale));
+    let mut dock = Dock::new(no_dock, Instant::now());
     clock.bar_scale = d.scale;
-    // After docking failed: when it's tried again.
-    let mut redock: Option<Redock> = None;
     let mut pos = d.position(clock.frame.prefs.position);
     let mut drag: Option<Drag> = None;
     // The right button went down on its own, with nothing pressed since.
@@ -222,8 +217,6 @@ pub(super) fn serve(
     let mut dirty = true;
     let mut was_animating = false;
     let mut next_tick = Instant::now();
-    // When the docked pill's hit area on the top bar is next looked at.
-    let mut next_dock_look = Instant::now();
     let mut fullscreen = false;
     let mut last_value = None;
     let mut next_idle = Instant::now();
@@ -1401,13 +1394,10 @@ pub(super) fn serve(
         // It couldn't dock: tried again once the bar is free, but never from
         // under an open card or a drag.
         let held = grown.visible || open_card.is_some() || drag.is_some();
-        if pill.visible && !held && clock.frame.prefs.docked {
-            if let Some(r) = &mut redock {
-                if r.due(now, || d.over_bar()) {
-                    clock.can_dock = true;
-                    dirty = true;
-                }
-            }
+        if pill.visible && !held && clock.frame.prefs.docked && dock.try_again(now, || d.over_bar())
+        {
+            clock.can_dock = true;
+            dirty = true;
         }
         gnome_clock.update(now);
         if let Some((sample, t)) = data {
@@ -1495,9 +1485,9 @@ pub(super) fn serve(
                 last_clock.clone_from(&bar_clock);
                 last_now = now_says;
                 // Docked, it may be as tall as a floating one.
-                let resized = ph != pill.h || docked != pill_docked;
+                let resized = ph != pill.h || docked != dock.window_docked;
                 if resized {
-                    pill_docked = docked;
+                    dock.window_docked = docked;
                     pill.free(&d)?;
                     pill = Surface::new(&d, "Sauron desktop clock", PILL_W, ph, true)?;
                 }
@@ -1631,21 +1621,13 @@ pub(super) fn serve(
                     if let Err(e) = pill.attach_dock_input(&d) {
                         // Preserve the preference, but never leave an unclickable timer.
                         clock.can_dock = false;
-                        no_dock = Some(e.to_string());
-                        redock = Redock::after(redock.take(), d.over_bar(), now);
+                        dock.failed(e.to_string(), d.over_bar(), now);
                         dirty = true;
                         continue;
                     }
-                    redock = None;
-                    no_dock = None;
+                    dock.attached();
                 }
-                let at = if docked {
-                    Placed::TopBar
-                } else {
-                    Placed::Floating(no_dock.clone())
-                };
-                if placed_told.as_ref() != Some(&at) {
-                    placed_told = Some(at.clone());
+                if let Some(at) = dock.placed(docked) {
                     placed(at);
                 }
                 // Clicks land only on the capsule, as wide as it is now. Over
@@ -1790,8 +1772,7 @@ pub(super) fn serve(
         }
         // Docked, the pill takes the top bar's clicks through its hit area
         // there: kept there once a second, whatever GNOME did since.
-        if pill.visible && pill_docked && now >= next_dock_look {
-            next_dock_look = now + Duration::from_secs(1);
+        if pill.visible && dock.look_due(now) {
             pill.keep_dock_input(&d)?;
             if grown.visible {
                 grown.keep_dock_input(&d)?;

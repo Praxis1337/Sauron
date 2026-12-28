@@ -13,7 +13,8 @@
 //! - `media_ctl`: the pointer on the music: the bars held and dragged, the
 //!   wheel, mute.
 //! - `apps`: bringing up the app a notification came from.
-//! - `redock`: when the top bar is tried again after docking failed.
+//! - `dock`: whether the island is on the top bar, why not, and when the bar
+//!   is tried again.
 //! - `trace`: where the island sits and on what, for the bug report.
 //! - `serve`: the event loop. Each pass: X events, then the tick and idle
 //!   checks, the pointer over an open card, media, asks and notifications,
@@ -21,11 +22,11 @@
 mod above;
 mod apps;
 mod desktop;
+mod dock;
 mod list;
 mod media_ctl;
 mod pace;
 mod pointer;
-mod redock;
 mod serve;
 mod surface;
 mod trace;
