@@ -394,3 +394,57 @@ fn the_setup_never_starts_the_camera_with_nobody_looking() {
     assert!(!app.busy && app.halo.is_none(), "it waits for Start");
     std::fs::remove_dir_all(home).unwrap();
 }
+
+/// A face enrolled by an earlier version, with the models it uses in place.
+fn older_face(app: &mut App) {
+    use sauron::face::{models, Engine};
+    let dir = app.p.face_dir.join("models");
+    std::fs::create_dir_all(&dir).unwrap();
+    let list = include_str!("../../../assets/face-models.tsv");
+    for name in models::files(Engine::SFace) {
+        let line = list.lines().find(|l| l.starts_with(name)).unwrap();
+        let size = line.split('\t').nth(2).unwrap().parse().unwrap();
+        // Empty inside: only the size says whether a model is missing.
+        let file = std::fs::File::create(dir.join(name)).unwrap();
+        file.set_len(size).unwrap();
+    }
+    std::fs::write(app.p.face_dir.join("enrolled"), "").unwrap();
+    app.refresh_face();
+    assert!(app.face_enrolled && app.face_old);
+}
+
+#[test]
+fn an_older_face_is_checked_without_a_word_about_downloading() {
+    let (mut app, home) = home_app("face-older");
+    // Nobody enrolled and no models: those really are to come.
+    assert!(app.camera_prompt("Look.").starts_with("Downloading"));
+    older_face(&mut app);
+    assert_eq!(app.camera_prompt("Look."), "Look.");
+    app.open(Modal::FaceSettings);
+    let _ = app.update(Msg::Pass("folder".into()));
+    let _ = app.update(Msg::Confirm);
+    assert!(app.busy);
+    let (_, says) = app.face_words(halo::Kind::Looking, FaceCheck::Enable);
+    assert_eq!(says, "One quick look to be sure it's you.");
+    // Enrolling again does get the new ones.
+    app.face_again = true;
+    assert!(app.camera_prompt("Look.").starts_with("Downloading"));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn finishing_the_setup_of_an_older_face_asks_for_the_password() {
+    let (mut app, home) = home_app("face-older-finish");
+    older_face(&mut app);
+    app.open(Modal::Pass(Mode::Decrypt));
+    app.busy = true;
+    let _ = app.update(Msg::Done(Err(vault::face::PASSWORD_NOT_SAVED.into())));
+    let _ = app.update(Msg::FinishFaceSetup);
+    assert!(matches!(app.modal, Some(Modal::FaceSetup(Setup::Password))));
+    assert!(!app.busy, "nothing downloads");
+    // One of its own models went missing: that one is fetched.
+    let model = sauron::face::models::files(sauron::face::Engine::SFace)[0];
+    std::fs::remove_file(app.p.face_dir.join("models").join(model)).unwrap();
+    assert!(app.setup_after(Setup::Intro) == Setup::Download);
+    std::fs::remove_dir_all(home).unwrap();
+}

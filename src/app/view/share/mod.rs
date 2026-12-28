@@ -13,7 +13,10 @@ use crate::{
 };
 use iced::{
     alignment,
-    widget::{button, canvas, column, container, row, scrollable, text_input, Column, Row, Stack},
+    widget::{
+        button, canvas, column, container, row, scrollable, text_editor, text_input, Column, Row,
+        Stack,
+    },
     Alignment, Color, Length, Point, Rectangle, Renderer, Theme,
 };
 use sauron::share::format_bytes;
@@ -69,6 +72,26 @@ impl canvas::Program<Msg> for DashedBorder {
             },
         );
         vec![frame.into_geometry()]
+    }
+}
+
+/// The snippet's field, painted like the one-line ones.
+fn snippet_paint(k: Colors) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+    move |theme, status| {
+        let status = match status {
+            text_editor::Status::Focused { is_hovered } => {
+                text_input::Status::Focused { is_hovered }
+            }
+            _ => text_input::Status::Active,
+        };
+        let entry = entry_paint(k)(theme, status);
+        text_editor::Style {
+            background: entry.background,
+            border: entry.border,
+            placeholder: entry.placeholder,
+            value: entry.value,
+            selection: entry.selection,
+        }
     }
 }
 
@@ -273,15 +296,14 @@ impl App {
             .align_y(Alignment::Center);
 
             let input_row = row![
-                text_input(
-                    "Paste a command, URL, or note to send encrypted…",
-                    &self.share.text_input
-                )
-                .on_input(Msg::ShareTextChanged)
-                .size(13)
-                .padding([8, 12])
-                .style(entry_paint(k))
-                .width(Length::Fill),
+                // Three lines; more scrolls.
+                text_editor(&self.share.text_editor)
+                    .placeholder("Paste a command, URL, or note to send encrypted…")
+                    .on_action(Msg::ShareTextEdit)
+                    .size(13)
+                    .padding([8, 12])
+                    .height(Length::Fixed(68.))
+                    .style(snippet_paint(k)),
                 btn(
                     k,
                     Btn::Push,

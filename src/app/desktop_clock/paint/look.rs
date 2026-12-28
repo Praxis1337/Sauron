@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{icons::Icon, theme::mix};
 use iced::Color;
-use sauron::config::TimerShows;
+use sauron::config::{ClockPrefs, TimerShows};
 use std::time::Instant;
 
 /// Everything the island says, worked out once a frame.
@@ -343,7 +343,7 @@ pub fn look(
         (None, TimerShows::Week) => "week",
         _ => "",
     };
-    let warn = u64::from(p.warn_secs.max(1));
+    let warn = u64::from(ClockPrefs::warns_for(p.idle_mins, p.warn_secs).max(1));
     let fill = match (m.warning.is_some(), to_go, need) {
         (true, ..) => m.remaining as f32 / warn as f32,
         (false, Some(_), Some(n)) if n > 0 => t.active as f32 / n as f32,
@@ -352,7 +352,7 @@ pub fn look(
     let alert_text = (
         Icon::AlertCircle,
         "Still there?".to_owned(),
-        format!("Idle in 0:{:02}", m.remaining),
+        format!("Idle in {}:{:02}", m.remaining / 60, m.remaining % 60),
     );
     let clock_w = clock.as_ref().map_or(0., |c| g.width(c, 14));
     let (_, day_w) = day_span(&mut g, clock.is_some().then_some(clock_w), &timer, note);
@@ -577,5 +577,39 @@ mod tests {
         );
         frame.live = Some(Live::Alert("Remote login".into()));
         assert!(matches!(NowShow::of(&frame, now), Some(NowShow::Alert(_))));
+    }
+
+    #[test]
+    fn a_minute_left_before_idle_reads_as_one() {
+        let mut fonts = Fonts::new();
+        let now = Instant::now();
+        let totals = Totals {
+            active: 3600,
+            left: 3600,
+            week: Default::default(),
+            percent: 50,
+        };
+        let mut says = |left| {
+            let mut m = Clock::new();
+            m.set_warning(now, Some(left));
+            let mut island = Island::new(now);
+            let marks = Marks::default();
+            let l = look(
+                &m,
+                &mut fonts,
+                &totals,
+                &mut island,
+                true,
+                None,
+                marks,
+                None,
+                now,
+            );
+            assert_eq!(l.alert, Some(Alert::Idle));
+            l.alert_text.2
+        };
+        assert_eq!(says(60), "Idle in 1:00");
+        assert_eq!(says(59), "Idle in 0:59");
+        assert_eq!(says(5), "Idle in 0:05");
     }
 }

@@ -478,7 +478,12 @@ impl App {
             return line.into();
         }
 
-        let mut pin_box = Column::new().spacing(6).push(
+        let mut pin_box = Column::new().spacing(6);
+        if let Some(name) = self.share.asked_payload_name() {
+            let name = truncate_middle(&name, 36);
+            pin_box = pin_box.push(label(format!("To send: {name}"), 11, k.secondary));
+        }
+        pin_box = pin_box.push(
             row![
                 text_input("6-digit code", &self.share.pin_input)
                     .on_input(Msg::SharePinChanged)

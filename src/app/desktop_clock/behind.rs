@@ -534,17 +534,17 @@ const WALLPAPER_DECODE_MOST: u64 = 128 << 20;
 /// third and blurs it anyway. Read on a thread of its own the first time
 /// the pointer comes onto the island (or the glass shows it), not before:
 /// started there, it's usually in by the time a card opens. Looked at
-/// again at most every
-/// [`WALLPAPER_RECHECK`] while the glass is in use: read again only when
-/// GNOME's settings for it, or the monitor's size, changed. One is kept for
-/// the island's whole run, across rebuilds of its windows.
+/// again at most every [`WALLPAPER_RECHECK`] while the glass is in use:
+/// read again only when GNOME's settings for it, its file, or the
+/// monitor's size, changed. One is kept for the island's whole run, across
+/// rebuilds of its windows.
 #[derive(Clone, Default)]
 pub struct Wallpaper(Arc<Mutex<Kept>>);
 
 #[derive(Default)]
 struct Kept {
     /// What it was read from.
-    from: Option<Source>,
+    from: Option<DeskFrom>,
     fitted: Option<Arc<Fitted>>,
     /// When the settings were last looked at, and whether a look is under
     /// way.
@@ -563,6 +563,26 @@ struct Source {
     colour: String,
     size: (u32, u32),
 }
+
+impl Source {
+    /// The picture's file, when one shows.
+    fn path(&self) -> Option<std::path::PathBuf> {
+        (self.options != "none")
+            .then(|| wallpaper_path(&self.uri))
+            .flatten()
+    }
+}
+
+impl Kept {
+    /// Whether one is in for a monitor `size` across.
+    fn sized(&self, size: (u32, u32)) -> bool {
+        self.from.as_ref().is_some_and(|f| f.source.size == size)
+    }
+}
+
+/// Reads GNOME's wallpaper settings for a monitor this size: None when they
+/// didn't answer.
+type ReadSettings = fn((u32, u32)) -> Option<Source>;
 
 impl Wallpaper {
     fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
@@ -590,22 +610,17 @@ impl Wallpaper {
     }
 
     /// [`Wallpaper::ready`], reading the settings with `read`.
-    fn ready_with(&self, size: (u32, u32), now: Instant, read: fn((u32, u32)) -> Source) {
-        let sized = self.kept().from.as_ref().is_some_and(|f| f.size == size);
+    fn ready_with(&self, size: (u32, u32), now: Instant, read: ReadSettings) {
+        let sized = self.kept().sized(size);
         if !sized {
             let _ = self.get_with(size, now, read);
         }
     }
 
     /// [`Wallpaper::get`], reading the settings with `read`.
-    fn get_with(
-        &self,
-        size: (u32, u32),
-        now: Instant,
-        read: fn((u32, u32)) -> Source,
-    ) -> Option<Arc<Fitted>> {
+    fn get_with(&self, size: (u32, u32), now: Instant, read: ReadSettings) -> Option<Arc<Fitted>> {
         let mut k = self.kept();
-        let sized = k.from.as_ref().is_some_and(|f| f.size == size);
+        let sized = k.sized(size);
         let due = k
             .looked
             .is_none_or(|at| now.saturating_duration_since(at) >= WALLPAPER_RECHECK);
@@ -622,23 +637,33 @@ impl Wallpaper {
         k.fitted.clone().filter(|_| sized)
     }
 
-    /// Read the settings, and the wallpaper again if they changed.
-    fn look(&self, size: (u32, u32), read: fn((u32, u32)) -> Source) {
+    /// Read the settings, and the wallpaper again if they, or its file,
+    /// changed.
+    fn look(&self, size: (u32, u32), read: ReadSettings) {
         // Settings that crash their reading count as none (black), until
         // the next look half a minute on.
-        let from = std::panic::catch_unwind(|| read(size)).unwrap_or_else(|_| Source {
-            size,
-            ..Source::default()
+        let source = std::panic::catch_unwind(|| read(size)).unwrap_or_else(|_| {
+            Some(Source {
+                size,
+                ..Source::default()
+            })
         });
+        // Settings that didn't answer: the last picture stays.
+        let Some(source) = source else {
+            self.kept().looking = false;
+            return;
+        };
+        let from = DeskFrom::of(source);
         let stale = self.kept().from.as_ref() != Some(&from);
         // A picture that crashes its reading shows the colour alone, kept
         // as if read: tried again only once the settings change, not at
         // each read of the glass (each would start a thread to crash).
         let fitted = stale.then(|| {
             std::panic::catch_unwind(|| {
-                fit_wallpaper(&from.uri, &from.options, &from.colour, from.size)
+                let s = &from.source;
+                fit_wallpaper(&s.uri, &s.options, &s.colour, s.size)
             })
-            .unwrap_or_else(|_| Fitted::plain(&from.colour, from.size))
+            .unwrap_or_else(|_| Fitted::plain(&from.source.colour, size))
         });
         let mut k = self.kept();
         k.looking = false;
@@ -651,14 +676,13 @@ impl Wallpaper {
 }
 
 /// GNOME's wallpaper settings, for a monitor `size` across.
-fn settings(size: (u32, u32)) -> Source {
-    settings_with(size, super::gsettings).0
+fn settings(size: (u32, u32)) -> Option<Source> {
+    settings_with(size, super::gsettings)
 }
 
-/// [`settings`], running gsettings with `run`; and whether every setting
-/// answered. One that stalled reads as empty: the rest is no settings to
-/// keep.
-fn settings_with(size: (u32, u32), run: impl Fn(&[&str]) -> super::Ran) -> (Source, bool) {
+/// [`settings`], running gsettings with `run`. None when one of them
+/// stalled: the rest is no settings to keep.
+fn settings_with(size: (u32, u32), run: impl Fn(&[&str]) -> super::Ran) -> Option<Source> {
     let answered = std::cell::Cell::new(true);
     let ask = |schema: &str, key: &str| {
         let ran = run(&["get", schema, key]);
@@ -688,7 +712,16 @@ fn settings_with(size: (u32, u32), run: impl Fn(&[&str]) -> super::Ran) -> (Sour
         colour: get("primary-color"),
         size,
     };
-    (source, answered.get())
+    answered.get().then_some(source)
+}
+
+/// The file a wallpaper setting names: GNOME writes a `file://` address,
+/// some of its versions a plain path.
+fn wallpaper_path(uri: &str) -> Option<std::path::PathBuf> {
+    if uri.starts_with('/') {
+        return Some(uri.into());
+    }
+    super::media::file_path(uri)
 }
 
 /// The wallpaper fitted to a monitor as GNOME fits it, kept small: the
@@ -737,7 +770,7 @@ fn fit_wallpaper(uri: &str, options: &str, colour: &str, size: (u32, u32)) -> Fi
     if options == "none" {
         return plain;
     }
-    let Some(img) = super::media::file_path(uri).and_then(|p| decode_wallpaper(&p)) else {
+    let Some(img) = wallpaper_path(uri).and_then(|p| decode_wallpaper(&p)) else {
         return plain;
     };
     let (iw, ih) = (img.width().max(1), img.height().max(1));
@@ -800,13 +833,23 @@ fn shown_span(o: i64, size: u32, src: u32, monitor: u32) -> (u32, u32, f32, f32)
     (from, to, start as f32, (f64::from(to - from) * per) as f32)
 }
 
-/// What the wallpaper under the island in Settings' preview was read
-/// from, to tell when it changed: GNOME's settings for it, and the
-/// picture's file as it was (when changed, its size).
+/// What the wallpaper was read from, to tell when it changed: GNOME's
+/// settings for it, and the picture's file as it was (when changed, its
+/// size).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeskFrom {
     source: Source,
     file: Option<(std::time::SystemTime, u64)>,
+}
+
+impl DeskFrom {
+    fn of(source: Source) -> Self {
+        let file = source
+            .path()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| Some((m.modified().ok()?, m.len())));
+        Self { source, file }
+    }
 }
 
 /// What a look at the wallpaper for Settings' preview gave.
@@ -839,19 +882,12 @@ fn desk_with(
     run: impl Fn(&[&str]) -> super::Ran,
     decode: impl FnOnce(&std::path::Path) -> Option<image::DynamicImage>,
 ) -> Desk {
-    let (source, answered) = settings_with(size, run);
-    if !answered {
+    let Some(source) = settings_with(size, run) else {
         return Desk::Failed;
-    }
-    let path = (source.options != "none")
-        .then(|| super::media::file_path(&source.uri))
-        .flatten();
-    let file = path
-        .as_ref()
-        .and_then(|p| std::fs::metadata(p).ok())
-        .and_then(|m| Some((m.modified().ok()?, m.len())));
+    };
+    let path = source.path();
     let under = parse_colour(&source.colour).unwrap_or([0, 0, 0]);
-    let from = DeskFrom { source, file };
+    let from = DeskFrom::of(source);
     if had == Some(&from) {
         return Desk::Same;
     }
@@ -1236,13 +1272,13 @@ mod tests {
     }
 
     /// Settings with no picture: the colour alone, read at once.
-    fn plain(size: (u32, u32)) -> Source {
-        Source {
+    fn plain(size: (u32, u32)) -> Option<Source> {
+        Some(Source {
             options: "zoom".into(),
             colour: "#102030".into(),
             size,
             ..Default::default()
-        }
+        })
     }
 
     /// Wait (a few seconds at most) for the wallpaper's look to end.
@@ -1305,7 +1341,7 @@ mod tests {
     }
 
     /// Settings whose reading crashes.
-    fn crashes(_: (u32, u32)) -> Source {
+    fn crashes(_: (u32, u32)) -> Option<Source> {
         panic!("the settings can't be read")
     }
 
@@ -1321,5 +1357,76 @@ mod tests {
         assert!(fitted.picture.is_none());
         assert!(!wall.kept().looking);
         assert_eq!(wall.version(), 1);
+    }
+
+    /// GNOME's settings naming the picture `file`.
+    fn picture_at(size: (u32, u32), file: &str) -> Option<Source> {
+        plain(size).map(|s| Source {
+            uri: std::env::temp_dir()
+                .join(format!("sauron-{file}-{}.png", std::process::id()))
+                .display()
+                .to_string(),
+            ..s
+        })
+    }
+
+    /// Save a picture of one colour where [`picture_at`] says.
+    fn save_picture(file: &str, side: u32, colour: [u8; 3]) -> std::path::PathBuf {
+        let path = picture_at((1, 1), file).unwrap().path().unwrap();
+        let picture = image::RgbImage::from_pixel(side, side, image::Rgb(colour));
+        picture.save(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn another_picture_saved_over_the_wallpaper_s_file_is_read() {
+        let (size, t) = ((30, 30), Instant::now());
+        let read = |size| picture_at(size, "wall-again");
+        let wall = Wallpaper::default();
+        let look = |at| {
+            wall.get_with(size, at, read);
+            settled(&wall);
+            shown(&wall.get_with(size, at, read).unwrap())(15, 15)
+        };
+        save_picture("wall-again", 60, [255, 0, 0]);
+        assert_eq!(look(t), [255, 0, 0]);
+        let file = save_picture("wall-again", 90, [0, 0, 255]);
+        assert_eq!(look(t + WALLPAPER_RECHECK), [0, 0, 255]);
+        // The same file: not read again.
+        assert_eq!(look(t + 2 * WALLPAPER_RECHECK), [0, 0, 255]);
+        assert_eq!(wall.version(), 2);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn settings_that_do_not_answer_keep_the_last_wallpaper() {
+        use crate::app::desktop_clock::Ran;
+        let stalls = |size| settings_with(size, |_: &[&str]| Ran::Stalled);
+        let (size, t) = ((30, 30), Instant::now());
+        let wall = Wallpaper::default();
+        wall.get_with(size, t, plain);
+        settled(&wall);
+        let later = t + WALLPAPER_RECHECK;
+        wall.get_with(size, later, stalls);
+        settled(&wall);
+        let kept = wall.get_with(size, later, stalls).unwrap();
+        assert_eq!(shown(&kept)(15, 15), [16, 32, 48]);
+        assert_eq!(wall.version(), 1);
+        // None in yet: nothing is made up, and the next look reads it.
+        let wall = Wallpaper::default();
+        wall.get_with(size, t, stalls);
+        settled(&wall);
+        assert!(wall.get_with(size, t, plain).is_none());
+        settled(&wall);
+        assert!(wall.get_with(size, t, plain).is_some());
+    }
+
+    /// Some versions of GNOME's portal write a plain path, no `file://`.
+    #[test]
+    fn a_wallpaper_set_as_a_plain_path_shows() {
+        let file = save_picture("wall-100%25", 60, [255, 0, 0]);
+        let fitted = fit_wallpaper(file.to_str().unwrap(), "zoom", "#102030", (30, 30));
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(shown(&fitted)(15, 15), [255, 0, 0]);
     }
 }

@@ -125,6 +125,38 @@ impl App {
         f.tasks_dirty = Some(Instant::now());
     }
 
+    /// The new card's title is done: without one the card goes away, else
+    /// it's a task like the others.
+    fn finish_new_card(&mut self) {
+        let Some(id) = self.focus.inline_editing.take() else {
+            return;
+        };
+        let f = &mut self.focus;
+        let title = f.task(id).map(|t| t.title.clone()).unwrap_or_default();
+        if title.is_empty() {
+            self.drop_new_card(id);
+            return;
+        }
+        if let Some(d) = f.task_editor.as_mut().filter(|d| d.id == id) {
+            d.title_was = title;
+        }
+    }
+
+    /// Takes a card just made off the board, and out of `Tasks.md` if it was
+    /// saved meanwhile.
+    fn drop_new_card(&mut self, id: u64) {
+        let paused = self.tasks_paused();
+        let f = &mut self.focus;
+        f.remove_task(id);
+        f.task_editor = f.task_editor.take().filter(|d| d.id != id);
+        if f.attached == Some(id) {
+            f.attached = None;
+        }
+        if !paused {
+            f.tasks_dirty = Some(Instant::now());
+        }
+    }
+
     /// Task board and task editor messages, routed here by `handle_focus`.
     pub(super) fn focus_task_msg(&mut self, msg: FocusMsg) -> Cmd<Msg> {
         match msg {
@@ -352,16 +384,7 @@ impl App {
                 }
             }
             FocusMsg::CreateTask(sec) => {
-                // Clean up any previous untitled inline draft before creating a new one.
-                if let Some(prev_id) = self.focus.inline_editing.take() {
-                    if self
-                        .focus
-                        .task(prev_id)
-                        .is_some_and(|t| t.title.trim().is_empty())
-                    {
-                        self.focus.remove_task(prev_id);
-                    }
-                }
+                self.finish_new_card();
                 let f = &mut self.focus;
                 let id = f.next_id;
                 f.next_id += 1;
@@ -393,56 +416,35 @@ impl App {
                 self.focus_pane(Pane::Task);
                 return iced::widget::operation::focus(INLINE_TASK_TITLE_FIELD);
             }
-            FocusMsg::FinishInlineTitle => {
-                if let Some(id) = self.focus.inline_editing.take() {
-                    let empty = self
-                        .focus
-                        .task(id)
-                        .is_some_and(|t| t.title.trim().is_empty());
-                    if empty {
-                        self.focus.remove_task(id);
-                        if self.focus.task_editor.as_ref().is_some_and(|d| d.id == id) {
-                            self.focus.task_editor = None;
-                        }
-                    } else {
-                        self.focus.tasks_dirty = Some(Instant::now());
-                    }
-                }
-            }
+            FocusMsg::FinishInlineTitle => self.finish_new_card(),
             FocusMsg::CancelInlineTitle => {
                 if let Some(id) = self.focus.inline_editing.take() {
-                    let empty = self
-                        .focus
-                        .task(id)
-                        .is_some_and(|t| t.title.trim().is_empty());
-                    if empty {
-                        self.focus.remove_task(id);
-                        if self.focus.task_editor.as_ref().is_some_and(|d| d.id == id) {
-                            self.focus.task_editor = None;
-                        }
-                    }
+                    self.drop_new_card(id);
                 }
             }
             FocusMsg::EditTask(id) => {
                 if self.focus.task_editor.as_ref().is_some_and(|d| d.id != id) {
                     self.flush_pending_subtask();
                 }
-                if let Some(prev_id) = self.focus.inline_editing.take() {
-                    if prev_id != id
-                        && self
-                            .focus
-                            .task(prev_id)
-                            .is_some_and(|t| t.title.trim().is_empty())
-                    {
-                        self.focus.remove_task(prev_id);
-                    }
+                // Picking the new card itself, still without a title, keeps it.
+                if self.focus.inline_editing != Some(id)
+                    || self.focus.task(id).is_some_and(|t| !t.title.is_empty())
+                {
+                    self.finish_new_card();
                 }
                 let f = &mut self.focus;
                 if let Some(t) = f.task(id).cloned() {
                     f.clear_done_armed = None;
                     // Picking the same task again keeps what's being typed.
-                    if f.task_editor.as_ref().is_none_or(|d| d.id != id) {
-                        f.task_editor = Some(TaskDraft::from_task(&t));
+                    match f.task_editor.as_mut().filter(|d| d.id == id) {
+                        Some(d) => {
+                            if d.title.trim().is_empty() && !t.title.is_empty() {
+                                d.title = t.title.clone();
+                                d.error.clear();
+                            }
+                            d.title_was = t.title;
+                        }
+                        None => f.task_editor = Some(TaskDraft::from_task(&t)),
                     }
                     if !f.inspector {
                         f.inspector = true;
@@ -453,15 +455,7 @@ impl App {
             }
             FocusMsg::CloseTaskEditor => {
                 self.flush_pending_subtask();
-                if let Some(id) = self.focus.inline_editing.take() {
-                    if self
-                        .focus
-                        .task(id)
-                        .is_some_and(|t| t.title.trim().is_empty())
-                    {
-                        self.focus.remove_task(id);
-                    }
-                }
+                self.finish_new_card();
                 self.focus.task_editor = None;
             }
             FocusMsg::TaskTitle(s) => {
@@ -471,14 +465,16 @@ impl App {
                     draft.popup_dirty = true;
                     draft.delete_armed = None;
                     let cleaned = draft.title.trim();
-                    if cleaned.is_empty() {
+                    let title = if cleaned.is_empty() {
                         draft.error = "A task needs a title.".into();
+                        draft.title_was.clone()
                     } else {
                         draft.error.clear();
-                        if let Some(t) = f.tasks.iter_mut().find(|t| t.id == draft.id) {
-                            t.title = cleaned.to_string();
-                            f.tasks_dirty = Some(Instant::now());
-                        }
+                        cleaned.to_string()
+                    };
+                    if let Some(t) = f.tasks.iter_mut().find(|t| t.id == draft.id) {
+                        t.title = title;
+                        f.tasks_dirty = Some(Instant::now());
                     }
                 }
             }

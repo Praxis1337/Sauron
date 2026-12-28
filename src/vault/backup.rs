@@ -93,6 +93,11 @@ pub(super) fn plan(p: &AppPaths, dirs: &[&Path], allow_no_backup: bool) -> Resul
     for &dir in dirs {
         let original = space::sizes(dir, &p.vault_dir)?;
         let needed = if let Some(kept) = overlay::pending_backup(p, dir)? {
+            // Deleted when the import is taken up again.
+            for copy in overlay::leftover_copies(p, dir, &kept) {
+                let left = space::sizes(&copy.join("cipher"), &p.vault_dir);
+                reclaimed = reclaimed.saturating_add(left.map_or(0, |left| left.reclaimable));
+            }
             space::sizes(&kept, &p.vault_dir)?.bytes
         } else {
             new_backup = true;

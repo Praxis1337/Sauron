@@ -154,3 +154,37 @@ fn names_camera_and_capture_device_files() {
     assert!(is_capture_node("pcmC0D0c") && !is_capture_node("pcmC0D0p"));
     assert!(!is_capture_node("controlC0"));
 }
+
+#[test]
+fn each_program_that_records_is_reported_once() {
+    let user = |pid, program: &str| User {
+        pid,
+        uid: Some(1000),
+        program: program.into(),
+    };
+    let mut microphone = State::default();
+    let start = Instant::now();
+    // Who is news when `users` record, `secs` after the start.
+    let mut news = |users: &[User], secs| -> Vec<String> {
+        let new = microphone.newcomers(users, start + Duration::from_secs(secs));
+        new.into_iter().map(|u| u.program).collect()
+    };
+    let call = [user(41, "Discord")];
+    let both = [user(41, "Discord"), user(42, "parec")];
+    assert_eq!(news(&call, 0), ["Discord"]);
+    // Another joins: only that one is news, and only once.
+    assert_eq!(news(&both, 1), ["parec"]);
+    assert!(news(&both, 2).is_empty());
+    // After a short gap it's the same recording, after a long one a new one.
+    for secs in 3..8 {
+        assert!(news(&call, secs).is_empty());
+    }
+    assert!(news(&both, 8).is_empty());
+    for secs in 9..20 {
+        assert!(news(&call, secs).is_empty());
+    }
+    assert_eq!(news(&both, 20), ["parec"]);
+    // Those that give no process ID are told apart by name.
+    assert_eq!(news(&[user(0, "a")], 21), ["a"]);
+    assert_eq!(news(&[user(0, "a"), user(0, "b")], 22), ["b"]);
+}

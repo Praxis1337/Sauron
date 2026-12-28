@@ -437,7 +437,8 @@ impl App {
                     ),
                     self.stack(175.),
                 ));
-                let starts = u32::from(p.idle_mins) * 60 - u32::from(p.warn_secs);
+                let starts = u32::from(p.idle_mins) * 60
+                    - u32::from(ClockPrefs::warns_for(p.idle_mins, p.warn_secs));
                 let warn = ClockPrefs::WARN_CHOICES
                     .into_iter()
                     .map(|v| {

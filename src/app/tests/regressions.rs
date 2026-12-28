@@ -574,9 +574,13 @@ fn share_code_confirmation_uses_the_visible_selection() {
     assert!(app.share.pin_target.is_none());
 
     let _ = app.update(Msg::ShareToggleTextMode(true));
-    let _ = app.update(Msg::ShareTextChanged("old".into()));
+    let paste = |text: &str| {
+        Msg::ShareTextEdit(Action::Edit(Edit::Paste(std::sync::Arc::new(text.into()))))
+    };
+    let _ = app.update(paste("old"));
     let _ = app.update(Msg::ShareAskSend(peer));
-    let _ = app.update(Msg::ShareTextChanged("corrected".into()));
+    let _ = app.update(Msg::ShareTextEdit(Action::SelectAll));
+    let _ = app.update(paste("corrected"));
     let _ = app.update(Msg::SharePinChanged("123456".into()));
     let _ = app.update(Msg::ShareConfirmSend);
     assert!(matches!(
@@ -729,4 +733,659 @@ fn gnome_s_banners_are_put_back_however_sauron_stops() {
     let (code, ran) = child::stop_child(test, "armed-panic", |_| ());
     assert_ne!(code, Some(0));
     assert_eq!(ran, ["banners"]);
+}
+
+fn write_note(dir: &std::path::Path, file: &str, text: &str) {
+    let p = dir.join(file);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+/// Another app writes `file`, at a time of its own.
+fn write_outside(dir: &std::path::Path, file: &str, text: &str) {
+    write_note(dir, file, text);
+    let later = std::time::SystemTime::now() + Duration::from_secs(2);
+    let f = fs::File::options().write(true).open(dir.join(file));
+    f.unwrap().set_modified(later).unwrap();
+}
+
+fn at(app: &App, path: &str) -> usize {
+    app.focus
+        .notes
+        .iter()
+        .position(|n| n.path() == path)
+        .unwrap_or_else(|| panic!("no note {path}"))
+}
+
+fn open_path(app: &App) -> String {
+    app.focus.notes[app.focus.note].path()
+}
+
+/// A click on a note's row: press, then let go.
+fn click_note(app: &mut App, path: &str) {
+    let i = at(app, path);
+    flow(app, F::NotePress(i));
+    flow(app, F::NoteRelease);
+}
+
+/// A click in the open note's text.
+fn click_text(app: &mut App) {
+    flow(app, F::Edit(Action::Click(iced::Point::new(5., 5.))));
+}
+
+/// New note in the list, `name` typed for it but not entered.
+fn name_a_note(app: &mut App, name: &str) {
+    flow(app, F::NewNoteIn(String::new()));
+    flow(app, F::NamingDraft(name.into()));
+}
+
+/// The once-a-second tick, a second after the last edit.
+fn second_later(app: &mut App) {
+    let ago = Instant::now() - Duration::from_secs(1);
+    if app.focus.tasks_dirty.is_some() {
+        app.focus.tasks_dirty = Some(ago);
+    }
+    if app.focus.notes_dirty.is_some() {
+        app.focus.notes_dirty = Some(ago);
+    }
+    app.ticks = 3;
+    let _ = app.focus_tick();
+}
+
+#[test]
+fn a_name_typed_in_the_list_is_taken_by_going_on_to_something_else() {
+    let (mut app, home) = home_app("name-taken");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    write_note(&dir, "Other.md", "other");
+    app.focus_load();
+
+    // Clicking into the text, not scrolling it.
+    name_a_note(&mut app, "Exam plan");
+    flow(&mut app, F::Edit(Action::Scroll { lines: 2 }));
+    assert!(app.focus.naming);
+    click_text(&mut app);
+    assert!(!app.focus.naming && dir.join("Exam plan.md").is_file());
+    paste(&mut app, "chapter 1");
+    second_later(&mut app);
+    let text = fs::read_to_string(dir.join("Exam plan.md")).unwrap();
+    assert_eq!(text.trim(), "chapter 1");
+
+    // Opening another note, and leaving the page.
+    name_a_note(&mut app, "Maths");
+    click_note(&mut app, "Other");
+    assert_eq!(open_path(&app), "Other");
+    assert!(dir.join("Maths.md").is_file());
+    name_a_note(&mut app, "Physics");
+    let _ = app.update(Msg::Tab(Tab::Home));
+    assert!(!app.focus.naming && dir.join("Physics.md").is_file());
+    // Quitting.
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    name_a_note(&mut app, "Chemistry");
+    app.focus_flush_now();
+    assert!(dir.join("Chemistry.md").is_file());
+    assert!(!dir.join("Untitled.md").exists());
+
+    // The name it was given counts once writing starts; untouched, the note
+    // goes away.
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let count = app.focus.notes.len();
+    flow(&mut app, F::NewNoteIn(String::new()));
+    click_note(&mut app, "Other");
+    assert_eq!(app.focus.notes.len(), count);
+    flow(&mut app, F::NewNoteIn(String::new()));
+    click_text(&mut app);
+    assert!(!app.focus.naming && open_path(&app) == "Untitled");
+
+    // Esc drops the name typed, never the text.
+    flow(&mut app, F::RenameOpen);
+    flow(&mut app, F::NamingDraft("Dropped".into()));
+    let _ = app.update(Msg::Close);
+    assert!(!app.focus.naming && open_path(&app) == "Untitled");
+    fs::remove_dir_all(home).unwrap();
+}
+
+/// The menu of the row being named: the name typed is taken first, and it's
+/// still that note that's meant.
+#[test]
+fn a_note_being_named_can_be_trashed_or_moved_from_its_menu() {
+    let (mut app, home) = home_app("name-menu");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    write_note(&dir, "Other.md", "other");
+    app.focus_load();
+    name_a_note(&mut app, "Exam plan");
+    flow(&mut app, F::MoveNote("Untitled".into(), "School".into()));
+    assert!(dir.join("School/Exam plan.md").is_file());
+    flow(&mut app, F::RenameOpen);
+    flow(&mut app, F::NamingDraft("Maths".into()));
+    flow(&mut app, F::TrashNote("School/Exam plan".into()));
+    assert!(!dir.join("School/Exam plan.md").exists() && !dir.join("School/Maths.md").exists());
+    // A new note without a name goes away, and nothing else with it.
+    flow(&mut app, F::NewNoteIn(String::new()));
+    flow(&mut app, F::TrashNote("Untitled".into()));
+    assert_eq!(app.focus.notes.len(), 1);
+    assert!(dir.join("Other.md").is_file());
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_name_a_note_cant_have_is_refused_with_the_reason_and_the_text_stays() {
+    let (mut app, home) = home_app("name-refused");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    write_note(&dir, "Other.md", "other");
+    app.focus_load();
+    let told = |why: &str, name: &str| {
+        assert!(why.contains("Untitled") && why.contains(name), "{why}");
+        assert!(why.contains("Names can't have"), "{why}");
+    };
+
+    name_a_note(&mut app, "Maths: 1");
+    click_text(&mut app);
+    paste(&mut app, "chapter 1");
+    told(&app.focus.error, "Maths: 1");
+    assert_eq!(open_path(&app), "Untitled");
+    // Renaming it, then opening another note, says why there too.
+    flow(&mut app, F::RenameOpen);
+    flow(&mut app, F::NamingDraft("Maths: 2".into()));
+    click_note(&mut app, "Other");
+    told(&app.focus.error, "Maths: 2");
+    assert_eq!(open_path(&app), "Other");
+    second_later(&mut app);
+    let text = fs::read_to_string(dir.join("Untitled.md")).unwrap();
+    assert_eq!(text.trim(), "chapter 1");
+    // And leaving the page, at the bottom of the next one.
+    click_note(&mut app, "Untitled");
+    flow(&mut app, F::RenameOpen);
+    flow(&mut app, F::NamingDraft("Maths: 3".into()));
+    let _ = app.update(Msg::Tab(Tab::Home));
+    told(&app.notice, "Maths: 3");
+    // Another note with that name: neither is touched.
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    flow(&mut app, F::RenameOpen);
+    flow(&mut app, F::NamingDraft("Other".into()));
+    click_text(&mut app);
+    assert!(app.focus.error.contains("Another note has that name."));
+    assert_eq!(fs::read_to_string(dir.join("Other.md")).unwrap(), "other");
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn renaming_a_note_leaves_the_cursor_where_it_was() {
+    let (mut app, home) = home_app("name-cursor");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    write_note(&app.focus.dir.clone(), "One.md", "first\nsecond");
+    app.focus_load();
+    flow(
+        &mut app,
+        F::Edit(Action::Move(iced::widget::text_editor::Motion::DocumentEnd)),
+    );
+    let cursor = app.focus.editor.cursor();
+    flow(&mut app, F::Name("Two".into()));
+    flow(&mut app, F::Rename);
+    paste(&mut app, "!");
+    assert_eq!(open_path(&app), "Two");
+    assert_ne!(cursor.position.line, 0);
+    let text = &app.focus.notes[app.focus.note].text;
+    let line = text.lines().nth(cursor.position.line).unwrap();
+    assert!(line.contains("second") && line.contains('!'), "{text:?}");
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn outside_changes_are_read_while_a_name_is_typed() {
+    let (mut app, home) = home_app("name-refresh");
+    let dir = app.focus.dir.clone();
+    write_note(&dir, "Other.md", "other");
+    write_note(&dir, "Tasks.md", "- [ ] One\n");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    app.focus_load();
+    name_a_note(&mut app, "Exam plan");
+    let place = app.focus.note;
+    write_outside(&dir, "Tasks.md", "- [ ] One\n- [ ] Outside\n");
+    write_outside(&dir, "Other.md", "changed outside");
+    write_outside(&dir, "New.md", "made outside");
+    second_later(&mut app);
+    assert!(app.focus.tasks.iter().any(|t| t.title == "Outside"));
+    assert_eq!(app.focus.notes[at(&app, "Other")].text, "changed outside");
+    assert_eq!(app.focus.notes[at(&app, "New")].text, "made outside");
+    // The name goes on being typed, at the same place in the list.
+    assert!(app.focus.naming && app.focus.naming_draft == "Exam plan");
+    assert_eq!(
+        (app.focus.note, open_path(&app).as_str()),
+        (place, "Untitled")
+    );
+    // The next task edit is saved to Tasks.md itself.
+    flow(&mut app, F::NewTask("From Sauron".into()));
+    flow(&mut app, F::AddTask);
+    second_later(&mut app);
+    let md = fs::read_to_string(dir.join("Tasks.md")).unwrap();
+    assert!(md.contains("From Sauron") && md.contains("Outside"));
+    assert!(!dir.join("Tasks (Sauron conflict).md").exists());
+
+    // A file made meanwhile with the new note's first name isn't renamed.
+    write_outside(&dir, "Untitled.md", "not mine");
+    second_later(&mut app);
+    flow(&mut app, F::NamingDone);
+    assert_eq!(open_path(&app), "Exam plan");
+    let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap();
+    assert_eq!(
+        (read("Untitled.md"), read("Exam plan.md")),
+        ("not mine".into(), String::new())
+    );
+
+    // The note being renamed is deleted: no other note takes the name.
+    flow(&mut app, F::RenameOpen);
+    flow(&mut app, F::NamingDraft("Lost".into()));
+    fs::remove_file(dir.join("Exam plan.md")).unwrap();
+    second_later(&mut app);
+    assert!(!app.focus.naming && app.focus.error.contains("Exam plan"));
+    flow(&mut app, F::NamingDone);
+    assert!(!dir.join("Lost.md").exists());
+    fs::remove_dir_all(home).unwrap();
+}
+
+/// The list's rows shift when files come and go outside: the name field
+/// keeps the cursor all the same.
+#[test]
+fn the_name_field_keeps_the_cursor_when_the_list_changes() {
+    use super::palette::{headless_renderer, lay_out, text_fields};
+    let (mut app, home) = home_app("name-field");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    write_note(&dir, "Other.md", "other");
+    write_note(&dir, "School/Pipes.md", "pipes");
+    app.focus_load();
+    let i = at(&app, "School/Pipes");
+    flow(&mut app, F::Note(i));
+    flow(&mut app, F::RenameOpen);
+    assert!(app.focus.naming);
+    let renderer = headless_renderer();
+    let mut view = app.view();
+    let mut tree = iced::advanced::widget::Tree::new(&view);
+    let node = lay_out(&mut view, &mut tree, &renderer);
+    let field = crate::app::update::focus::LIST_NAME_FIELD;
+    let mut focus = iced::advanced::widget::operation::focusable::focus::<()>(field.into());
+    view.as_widget_mut().operate(
+        &mut tree,
+        iced::advanced::Layout::new(&node),
+        &renderer,
+        &mut focus,
+    );
+    drop(view);
+    let focused = |tree: &mut _| text_fields(tree).iter().filter(|f| f.is_focused()).count();
+    assert_eq!(focused(&mut tree), 1);
+    // A row more above it, then two fewer.
+    write_note(&dir, "Above.md", "new");
+    second_later(&mut app);
+    assert!(app.focus.notes.iter().any(|n| n.name == "Above"));
+    tree.diff(app.view());
+    assert_eq!(focused(&mut tree), 1);
+    fs::remove_file(dir.join("Above.md")).unwrap();
+    fs::remove_file(dir.join("Other.md")).unwrap();
+    second_later(&mut app);
+    assert_eq!(app.focus.notes.len(), 1);
+    tree.diff(app.view());
+    assert_eq!(focused(&mut tree), 1);
+    fs::remove_dir_all(home).unwrap();
+}
+
+/// Renames top-level "Notes" to `to`, a third note linking to it and a
+/// folder holding another "Notes". Gives the link's text and what it opens.
+fn rename_top_note(name: &str, to: &str) -> (String, String) {
+    let (mut app, home) = home_app(name);
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    write_note(&dir, "Notes.md", "top level");
+    write_note(&dir, "Links.md", "see [[Notes]]");
+    write_note(&dir, "School/Notes.md", "in school");
+    app.focus_load();
+    flow(&mut app, F::OpenLink("Notes".into()));
+    assert_eq!(open_path(&app), "Notes");
+    flow(&mut app, F::Name(to.into()));
+    flow(&mut app, F::Rename);
+    assert_eq!(open_path(&app), to);
+    let text = app.focus.notes[at(&app, "Links")].text.clone();
+    let link = sauron::focus::links(&text).remove(0);
+    flow(&mut app, F::OpenLink(link));
+    let opens = open_path(&app);
+    fs::remove_dir_all(home).unwrap();
+    (text, opens)
+}
+
+#[test]
+fn a_renamed_top_level_note_takes_its_links_even_with_a_namesake_in_a_folder() {
+    for (name, to, link) in [
+        ("links-rename", "Plans", "see [[Plans]]"),
+        ("links-move", "Archive/Notes", "see [[Archive/Notes]]"),
+        ("links-both", "Archive/Plans", "see [[Plans]]"),
+    ] {
+        assert_eq!(rename_top_note(name, to), (link.into(), to.into()));
+    }
+}
+
+/// New task, `typed` into its title key by key, then `end`: the titles on
+/// the board and in Tasks.md. `saved`: it was saved before the end.
+fn new_task(name: &str, typed: &[&str], saved: bool, end: Msg) -> (Vec<String>, Vec<String>) {
+    let (mut app, home) = home_app(name);
+    let dir = app.focus.dir.clone();
+    write_note(&dir, "Tasks.md", "- [ ] Old\n");
+    app.focus_load();
+    let _ = app.update(Msg::Tab(Tab::Focus));
+    flow(&mut app, F::CreateTask(None));
+    for t in typed {
+        flow(&mut app, F::TaskTitle((*t).into()));
+    }
+    if saved {
+        second_later(&mut app);
+    }
+    let _ = app.update(end);
+    assert!(app.focus.inline_editing.is_none());
+    let titles = |t: &[sauron::focus::Task]| {
+        t.iter()
+            .map(|t| t.title.clone())
+            .filter(|t| t != "Old")
+            .collect::<Vec<_>>()
+    };
+    let board = titles(&app.focus.tasks);
+    second_later(&mut app);
+    let md = fs::read_to_string(dir.join("Tasks.md")).unwrap();
+    fs::remove_dir_all(home).unwrap();
+    (board, titles(&sauron::focus::parse_tasks(&md)))
+}
+
+#[test]
+fn a_new_card_cancelled_or_left_without_a_title_goes_away() {
+    let cancel = || Msg::Flow(F::CancelInlineTitle);
+    let enter = || Msg::Flow(F::FinishInlineTitle);
+    let cleared = &["B", "Bu", "Buy", "Bu", "B", ""][..];
+    let none = (vec![], vec![]);
+    for (i, (typed, end)) in [
+        (&[][..], cancel()),
+        (cleared, cancel()),
+        (cleared, enter()),
+        (cleared, Msg::Close),
+        (cleared, Msg::Flow(F::CloseTaskEditor)),
+        (&["Buy"], cancel()),
+        (&["Buy"], Msg::Close),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for saved in [false, true] {
+            let got = new_task(&format!("card-{i}-{saved}"), typed, saved, end.clone());
+            assert_eq!(got, none, "case {i}, saved before: {saved}");
+        }
+    }
+    let kept = (vec!["Buy".to_owned()], vec!["Buy".to_owned()]);
+    assert_eq!(new_task("card-enter", &["Buy"], false, enter()), kept);
+}
+
+/// Esc drops a card just begun, not what was written in it.
+#[test]
+fn esc_keeps_a_new_card_with_a_description() {
+    let (mut app, home) = home_app("card-described");
+    let _ = app.update(Msg::Tab(Tab::Focus));
+    flow(&mut app, F::CreateTask(None));
+    flow(&mut app, F::TaskTitle("Buy".into()));
+    flow(&mut app, F::TaskDescription("Milk and bread".into()));
+    let _ = app.update(Msg::Close);
+    assert!(app.focus.inline_editing.is_none() && app.focus.task_editor.is_none());
+    let kept = app.focus.tasks.iter().find(|t| t.title == "Buy").unwrap();
+    assert_eq!(kept.description, "Milk and bread");
+    fs::remove_dir_all(home).unwrap();
+}
+
+/// Closing the editor while Tasks.md can't be read isn't an edit: nothing
+/// goes to a conflict copy once it can.
+#[test]
+fn closing_a_new_card_while_tasks_are_paused_leaves_no_conflict_copy() {
+    let (mut app, home) = home_app("card-paused");
+    let dir = app.focus.dir.clone();
+    let _ = app.update(Msg::Tab(Tab::Focus));
+    flow(&mut app, F::CreateTask(None));
+    flow(&mut app, F::TaskTitle("Buy".into()));
+    second_later(&mut app);
+    let saved = fs::read_to_string(dir.join("Tasks.md")).unwrap();
+    fs::write(dir.join("Tasks.md"), [0xff, 0xfe]).unwrap();
+    second_later(&mut app);
+    assert!(app.tasks_paused());
+    flow(&mut app, F::CloseTaskEditor);
+    let repaired = saved.replace("Buy", "Buy milk");
+    fs::write(dir.join("Tasks.md"), repaired).unwrap();
+    second_later(&mut app);
+    assert!(app.focus.tasks.iter().any(|t| t.title == "Buy milk"));
+    assert!(!dir.join("Tasks (Sauron conflict).md").exists());
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn esc_on_another_page_leaves_a_new_card_and_its_title() {
+    let (mut app, home) = home_app("card-elsewhere");
+    let _ = app.update(Msg::Tab(Tab::Focus));
+    flow(&mut app, F::CreateTask(None));
+    flow(&mut app, F::TaskTitle("Buy".into()));
+    let _ = app.update(Msg::Tab(Tab::Home));
+    let _ = app.update(Msg::Close);
+    assert!(app.focus.tasks.iter().any(|t| t.title == "Buy"));
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_task_whose_title_is_cleared_gets_back_the_one_it_had() {
+    let (mut app, home) = home_app("title-cleared");
+    let dir = app.focus.dir.clone();
+    write_note(&dir, "Tasks.md", "- [ ] Exam\n");
+    app.focus_load();
+    let _ = app.update(Msg::Tab(Tab::Focus));
+    let id = app.focus.tasks[0].id;
+    let clear = |app: &mut App| {
+        for t in ["Exa", "E", ""] {
+            flow(app, F::TaskTitle(t.into()));
+            second_later(app);
+        }
+        flow(app, F::CloseTaskEditor);
+        second_later(app);
+    };
+    let saved = || fs::read_to_string(dir.join("Tasks.md")).unwrap();
+    flow(&mut app, F::EditTask(id));
+    clear(&mut app);
+    assert!(saved().contains("- [ ] Exam\n"), "{}", saved());
+    // Renamed and picked again, that's the title it goes back to.
+    flow(&mut app, F::EditTask(id));
+    flow(&mut app, F::TaskTitle("Exam 2".into()));
+    flow(&mut app, F::EditTask(id));
+    clear(&mut app);
+    assert!(saved().contains("- [ ] Exam 2\n"), "{}", saved());
+    // A card just added is a task like the others.
+    flow(&mut app, F::CreateTask(None));
+    flow(&mut app, F::TaskTitle("Buy".into()));
+    flow(&mut app, F::FinishInlineTitle);
+    clear(&mut app);
+    assert!(saved().contains("- [ ] Buy\n"), "{}", saved());
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn enter_keeps_the_name_offered_while_an_older_message_shows() {
+    let (mut app, home) = home_app("name-message");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let old = "In Progress holds three tasks: finish or move one first.";
+    app.focus.error = old.into();
+    flow(&mut app, F::NewNoteIn(String::new()));
+    flow(&mut app, F::NamingDone);
+    assert!(!app.focus.naming && app.focus.dir.join("Untitled.md").is_file());
+    // F2, then Enter without a change.
+    app.focus.error = old.into();
+    flow(&mut app, F::RenameOpen);
+    assert!(app.focus.naming);
+    flow(&mut app, F::NamingDone);
+    assert!(!app.focus.naming && app.focus.error.is_empty());
+    fs::remove_dir_all(home).unwrap();
+}
+
+/// The home folder of the copy below.
+const EDITS_HOME: &str = "SAURON_TEST_EDITS_HOME";
+
+/// Not a test of its own: a copy of this program, armed as `main` arms
+/// Sauron, that has edits waiting when the test below stops it.
+#[test]
+fn child_with_focus_edits_waiting() {
+    let Some((_, out)) = child::child_mode() else {
+        return;
+    };
+    let _undo = arm_shutdown();
+    let home = std::path::PathBuf::from(std::env::var_os(EDITS_HOME).unwrap());
+    let (mut app, _) = App::new((AppPaths::from_home(home), Config::default(), Tab::Notes));
+    flow(&mut app, F::NewTask("Study".into()));
+    flow(&mut app, F::AddTask);
+    let id = app
+        .focus
+        .tasks
+        .iter()
+        .find(|t| t.title == "Study")
+        .unwrap()
+        .id;
+    flow(&mut app, F::Attach(id));
+    flow(&mut app, F::Toggle);
+    for _ in 0..119 {
+        // One second goes by between two ticks.
+        let ago = Instant::now() - Duration::from_secs(1);
+        app.focus.last_tick = Some(ago);
+        app.focus.tasks_dirty = app.focus.tasks_dirty.map(|_| ago);
+        let _ = app.focus_tick();
+    }
+    assert_eq!(app.focus.task(id).unwrap().spent, 119);
+    // Two notes: the one typed in before the open one waits too.
+    for name in ["Lecture", "Lab"] {
+        name_a_note(&mut app, name);
+        flow(&mut app, F::NamingDone);
+    }
+    for name in ["Lecture", "Lab"] {
+        click_note(&mut app, name);
+        paste(&mut app, "just typed");
+    }
+    child::ready_then_wait(&out);
+}
+
+#[test]
+fn a_logout_saves_what_was_just_typed_and_the_task_s_last_seconds() {
+    let home = std::env::temp_dir().join(format!("sg-edits-{}", std::process::id()));
+    fs::create_dir_all(&home).unwrap();
+    let test = "app::tests::regressions::child_with_focus_edits_waiting";
+    let env = [(EDITS_HOME, home.as_path())];
+    let stop = child::send_when_ready("edits-signal", libc::SIGTERM);
+    let (code, _) = child::stop_child_with(test, "edits-signal", child::NO_DISPLAY, &env, stop);
+    assert_eq!(code, Some(0));
+    let dir = sauron::focus::folder(&AppPaths::from_home(home.clone()).data_dir, None);
+    let read = |file: &str| fs::read_to_string(dir.join(file)).unwrap();
+    assert_eq!(read("Lecture.md").trim(), "just typed");
+    assert_eq!(read("Lab.md").trim(), "just typed");
+    let tasks = sauron::focus::parse_tasks(&read("Tasks.md"));
+    let study = tasks.iter().find(|t| t.title == "Study").unwrap();
+    assert_eq!(study.spent, 119);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn steady_typing_is_saved_every_few_seconds() {
+    let (mut app, home) = home_app("steady");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    name_a_note(&mut app, "Lecture");
+    flow(&mut app, F::NamingDone);
+    let file = app.focus.dir.join("Lecture.md");
+    let saved = || fs::read_to_string(&file).unwrap();
+    paste(&mut app, "one ");
+    let _ = app.focus_tick();
+    assert_eq!(saved(), "", "typing hasn't paused yet");
+    app.focus.notes_waiting = Some(Instant::now() - Duration::from_secs(5));
+    paste(&mut app, "two ");
+    let _ = app.focus_tick();
+    assert!(saved().contains("one two"));
+    // The wait starts over.
+    paste(&mut app, "three ");
+    let _ = app.focus_tick();
+    assert!(!saved().contains("three"));
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn trashing_another_note_leaves_the_open_one_as_it_is() {
+    for other in ["A", "B", "D", "E"] {
+        let (mut app, home) = home_app(&format!("trash-{other}"));
+        let _ = app.update(Msg::Tab(Tab::Notes));
+        let dir = app.focus.dir.clone();
+        let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+        for n in ["A", "B", "C", "D", "E"] {
+            write_note(&dir, &format!("{n}.md"), n);
+            // The same time, so the list is A to E.
+            let file = fs::File::options()
+                .write(true)
+                .open(dir.join(format!("{n}.md")));
+            file.unwrap().set_modified(then).unwrap();
+        }
+        app.focus_load();
+        click_note(&mut app, "C");
+        paste(&mut app, "mine ");
+        let cursor = app.focus.editor.cursor();
+        flow(&mut app, F::TrashNote(other.into()));
+        assert!(!dir.join(format!("{other}.md")).exists());
+        assert_eq!(open_path(&app), "C", "{other} trashed");
+        assert_eq!(app.focus.editor.cursor(), cursor);
+        // What's typed next goes where it did.
+        paste(&mut app, "next ");
+        second_later(&mut app);
+        let text = fs::read_to_string(dir.join("C.md")).unwrap();
+        assert!(text.contains("mine next "), "{other} trashed: {text:?}");
+        fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[test]
+fn the_kept_backlinks_follow_edits_renames_and_deletions() {
+    let (mut app, home) = home_app("backlinks");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    write_note(&dir, "Plan.md", "the plan");
+    write_note(&dir, "One.md", "see [[Plan]]");
+    write_note(&dir, "Two.md", "nothing");
+    write_note(&dir, "School/Plan.md", "another");
+    app.focus_load();
+    // The notes linking to the open one, as the page shows them.
+    let linking = |app: &App| -> Vec<String> {
+        let f = &app.focus;
+        let kept = f.backlinks.borrow_mut().refresh(&f.notes, f.note);
+        assert_eq!(
+            kept,
+            sauron::focus::backlink_notes(&f.notes, &open_path(app))
+        );
+        let mut names: Vec<String> = kept.iter().map(|&i| f.notes[i].path()).collect();
+        names.sort();
+        names
+    };
+    click_note(&mut app, "Plan");
+    assert_eq!(linking(&app), ["One"]);
+    // Redraws, and typing that changes no link, don't work them out again.
+    let runs = app.focus.backlinks.borrow().runs;
+    let _ = app.view();
+    paste(&mut app, "more words ");
+    assert_eq!(linking(&app), ["One"]);
+    assert_eq!(app.focus.backlinks.borrow().runs, runs);
+    // A link typed in another note.
+    click_note(&mut app, "Two");
+    assert!(linking(&app).is_empty());
+    paste(&mut app, "[[Plan]] ");
+    click_note(&mut app, "Plan");
+    assert_eq!(linking(&app), ["One", "Two"]);
+    // The open note renamed, another one moved, and one trashed.
+    flow(&mut app, F::Name("Goals".into()));
+    flow(&mut app, F::Rename);
+    assert_eq!(linking(&app), ["One", "Two"]);
+    flow(&mut app, F::MoveNote("One".into(), "School".into()));
+    click_note(&mut app, "Goals");
+    assert_eq!(linking(&app), ["School/One", "Two"]);
+    flow(&mut app, F::TrashNote("Two".into()));
+    assert_eq!(linking(&app), ["School/One"]);
+    fs::remove_dir_all(home).unwrap();
 }

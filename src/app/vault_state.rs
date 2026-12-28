@@ -90,11 +90,31 @@ impl App {
                 known.chain(&open).chain(&state.moved_open),
             );
             self.vault_lights.changed(changed, Instant::now());
+            for f in open.difference(&self.open_dirs) {
+                // Opened outside this window: how isn't known.
+                match self.unlock_pending_how {
+                    Some(how) => self.opened_how.insert(f.clone(), how),
+                    None => self.opened_how.remove(f),
+                };
+            }
             self.open_dirs = open;
             self.moved_open = state.moved_open;
         }
         sauron::updates::unlocked_now(&self.open_dirs);
-        self.backups = state.backups;
+        if let Some(unfinished) = state.unfinished {
+            self.unfinished = unfinished;
+        }
+        // One whose encryption didn't finish says where it is itself.
+        let backups = state.backups.into_iter();
+        self.backups = backups
+            .filter(|(dir, _)| !self.is_unfinished(dir))
+            .collect();
+    }
+    /// Whether `dir` was moved to the local disk and never encrypted.
+    pub(super) fn is_unfinished(&self, dir: &Path) -> bool {
+        self.unfinished
+            .iter()
+            .any(|left| left.folder.as_deref() == Some(dir))
     }
     /// Whether any folder is open, so there's something to lock: at its own
     /// path, or moved away while open.
@@ -386,6 +406,7 @@ fn read_vault(p: &sauron::config::AppPaths, dirs: &[PathBuf], heal: bool) -> Vau
             .iter()
             .filter_map(|dir| vault::retained_backup(p, dir).map(|b| (dir.clone(), b)))
             .collect(),
+        unfinished: heal.then(|| vault::unfinished_moves(p, dirs)),
     }
 }
 

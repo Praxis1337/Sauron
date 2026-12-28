@@ -12,7 +12,7 @@ use tokio::net::UdpSocket;
 
 const BEACON_PREFIX: &str = "BCSH1";
 const PROBE_PREFIX: &str = "BCSH1Q";
-const PEER_TTL: Duration = Duration::from_secs(7);
+pub const PEER_TTL: Duration = Duration::from_secs(7);
 const MAX_PEERS: usize = 128;
 const MAX_MANUAL_PEERS: usize = 32;
 

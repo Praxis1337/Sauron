@@ -176,6 +176,11 @@ jobs:
     needs: [fmt, build, test]
     # "Run workflow" can start this on any branch; only main and dev are signed.
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
+    # main and dev pushed at the same commit publish one after the other, so
+    # the second sees what the first uploaded.
+    concurrency:
+      group: publish-${{ github.sha }}
+      cancel-in-progress: false
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -221,6 +226,33 @@ jobs:
           echo "UPDATE_PUBLIC_KEY_HEX=$key" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "CHANNEL=$CHANNEL" >> "$GITHUB_ENV"
+      # R2 keeps one signed release per commit. Publishing the same commit on
+      # the other branch would replace it, and copies on the first channel
+      # would refuse to update. Running the same channel again is fine.
+      - name: Refuse a commit the other channel published
+        if: ${{ env.BRIDGE_TO_R2 == 'true' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_EC2_METADATA_DISABLED: 'true'
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          r2() { aws "$@" --endpoint-url "$R2_ENDPOINT"; }
+          record="$RUNNER_TEMP/published.v4"
+          if r2 s3 cp "s3://${R2_BUCKET}/builds/${GITHUB_SHA}/RELEASE.v4" "$record" >/dev/null 2>"$RUNNER_TEMP/r2-error.txt"; then
+            published=$(sed -n 's/^channel //p' "$record")
+            if [[ "$published" != "$CHANNEL" ]]; then
+              echo "::error::This commit is already published on the ${published:-unknown} channel. Push a new commit to publish it on $CHANNEL."
+              exit 1
+            fi
+          elif ! grep -qE '\(404\)|NoSuchKey' "$RUNNER_TEMP/r2-error.txt"; then
+            cat "$RUNNER_TEMP/r2-error.txt"
+            echo "::error::Couldn't check whether this commit is already published on another channel."
+            exit 1
+          fi
       - name: Checksums
         run: |
           set -euo pipefail

@@ -1329,7 +1329,7 @@ fn live_clear_locked_folder_safety() {
     fs::create_dir(&ro).unwrap();
     fs::write(ro.join("junk.txt"), b"junk").unwrap();
     fs::set_permissions(&ro, fs::Permissions::from_mode(0o500)).unwrap();
-    // Simulate OCCUPIED unlock leaving `docs` guarded (0o000).
+    // They keep `docs` from unlocking.
     let occupied_err = vault::unlock_only(&p, std::slice::from_ref(&docs), pw("test"), None)
         .expect_err("occupied mount point must fail to unlock");
     assert_eq!(vault::occupied_path(&occupied_err), Some(docs.clone()));

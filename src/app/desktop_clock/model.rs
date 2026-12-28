@@ -488,9 +488,10 @@ impl Clock {
 }
 
 /// The seconds left in the last `warn_secs` before a user-chosen idle
-/// reminder, independent of lock policy.
+/// reminder ([`ClockPrefs::warns_for`]), independent of lock policy.
 pub fn reminder(idle: Option<u32>, minutes: u16, warn_secs: u16) -> Option<u64> {
     let left = (u32::from(minutes) * 60_000).checked_sub(idle?)?;
+    let warn_secs = ClockPrefs::warns_for(minutes, warn_secs);
     (1..=u32::from(warn_secs) * 1000)
         .contains(&left)
         .then(|| u64::from(left.div_ceil(1000)))
@@ -686,5 +687,26 @@ mod tests {
             ..sprint
         };
         assert_eq!(flow.clock(at), "1:05:09");
+    }
+
+    #[test]
+    fn the_idle_warning_never_shows_while_someone_types() {
+        for mins in 1..=60 {
+            for warn in ClockPrefs::WARN_CHOICES {
+                for idle in (0..=2_000).step_by(100) {
+                    assert_eq!(
+                        reminder(Some(idle), mins, warn),
+                        None,
+                        "{mins} min, {warn} s"
+                    );
+                }
+            }
+        }
+        // One minute with 60 s: the last half of it.
+        assert_eq!(reminder(Some(29_999), 1, 60), None);
+        assert_eq!(reminder(Some(30_000), 1, 60), Some(30));
+        // Any longer has its 60 s.
+        assert_eq!(reminder(Some(60_000), 2, 60), Some(60));
+        assert_eq!(ClockPrefs::warns_for(5, 15), 15);
     }
 }

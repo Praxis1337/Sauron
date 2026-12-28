@@ -218,8 +218,6 @@ impl App {
             "Break in progress".to_string()
         } else if self.eyes.timer.paused_by_lock() {
             "Paused · locked".to_string()
-        } else if self.eyes.timer.away() {
-            "Away · counts as a break".to_string()
         } else {
             format_countdown(self.eyes.timer.remaining_secs())
         };

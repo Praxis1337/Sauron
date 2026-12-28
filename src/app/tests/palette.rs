@@ -329,11 +329,11 @@ fn palette_rename_closes_trash_view() {
 }
 
 /// A text field's state in the widget tree.
-type FieldState =
+pub(super) type FieldState =
     iced::widget::text_input::State<<iced::Renderer as iced::advanced::text::Renderer>::Paragraph>;
 
 /// The text fields' states in `tree`, in order.
-fn text_fields(tree: &mut iced::advanced::widget::Tree) -> Vec<&mut FieldState> {
+pub(super) fn text_fields(tree: &mut iced::advanced::widget::Tree) -> Vec<&mut FieldState> {
     if tree.tag == iced::advanced::widget::tree::Tag::of::<FieldState>() {
         return vec![tree.state.downcast_mut::<FieldState>()];
     }

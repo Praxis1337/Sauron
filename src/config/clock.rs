@@ -129,6 +129,12 @@ impl ClockPrefs {
     pub const MAX_WEEKLY_GOAL_MINS: u16 = 7 * 24 * 60;
     pub const WARN_CHOICES: [u16; 4] = [10, 15, 30, 60];
 
+    /// How long the idle warning runs, in seconds: as chosen, but never
+    /// more than half the idle time, so it can't show while someone types.
+    pub fn warns_for(idle_mins: u16, warn_secs: u16) -> u16 {
+        warn_secs.min(idle_mins.saturating_mul(30))
+    }
+
     pub fn weekly_goal_secs(&self) -> u64 {
         u64::from(self.weekly_goal_mins) * 60
     }

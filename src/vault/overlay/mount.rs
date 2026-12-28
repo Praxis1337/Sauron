@@ -186,9 +186,8 @@ where
         );
     }
     verify_pass(p, path)?;
-    // A failed OCCUPIED unlock may have re-guarded the mount point to 0o000;
-    // open it long enough to inspect and clear, then guard it again.
-    let was_guarded = meta.mode() & 0o777 == 0;
+    // It may be closed (mode 000): opened to look inside and clear it, then
+    // closed again once it's empty.
     guard(path, false)?;
     let cleared = (|| -> Result<usize> {
         removable_tree(path)?;
@@ -212,11 +211,7 @@ where
             Ok(removed)
         }
         Err(e) => {
-            if was_guarded {
-                let _ = guard(path, true);
-            } else {
-                reguard_locked(p);
-            }
+            reguard_locked(p);
             Err(e)
         }
     }
@@ -242,10 +237,16 @@ pub(in crate::vault) fn guard(path: &Path, closed: bool) -> Result<()> {
     Ok(())
 }
 
+/// Whether a folder is closed to everyone, as a locked one is.
+pub(super) fn closed(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.mode() & 0o777 == 0)
+}
+
 /// Atomically seal an unmounted vault folder (`0o000`) while verifying it is
 /// empty: opens a directory fd (never following symlinks), verifies ownership,
 /// immediately `fchmod(fd, 0o000)` to close the post-unmount write window,
-/// then reads directory entries from that already-open fd.
+/// then reads directory entries from that already-open fd. One with files in
+/// it is opened again (`0o700`), so they can still be reached.
 pub(in crate::vault) fn seal_and_verify_empty(path: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(path).map_err(err)?;
     if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } {
@@ -282,6 +283,8 @@ pub(in crate::vault) fn seal_and_verify_empty(path: &Path) -> Result<()> {
         unsafe { libc::close(fd) };
         return Err(err(e));
     }
+    // SAFETY: `dir` is a valid DIR*, open until it's closed below.
+    let reopen = || unsafe { libc::fchmod(libc::dirfd(dir), 0o700) };
     let mut non_empty = false;
     loop {
         // SAFETY: `dir` is a valid DIR*; clear errno before each readdir call.
@@ -289,8 +292,12 @@ pub(in crate::vault) fn seal_and_verify_empty(path: &Path) -> Result<()> {
         let entry = unsafe { libc::readdir(dir) };
         if entry.is_null() {
             let e = io::Error::last_os_error();
+            let failed = e.raw_os_error().unwrap_or(0) != 0;
+            if failed {
+                reopen();
+            }
             unsafe { libc::closedir(dir) };
-            if e.raw_os_error().unwrap_or(0) != 0 {
+            if failed {
                 return Err(err(e));
             }
             break;
@@ -299,6 +306,7 @@ pub(in crate::vault) fn seal_and_verify_empty(path: &Path) -> Result<()> {
         let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
         if name.to_bytes() != b"." && name.to_bytes() != b".." {
             non_empty = true;
+            reopen();
             unsafe { libc::closedir(dir) };
             break;
         }
@@ -501,8 +509,8 @@ pub(in crate::vault) fn locked_count(p: &AppPaths) -> Result<usize> {
 }
 /// Open the encrypted folders, or only those in `only` when given (the
 /// others stay as they are). Every folder opened here is closed again if
-/// one fails. One that can't be used where it is now keeps only itself
-/// closed; returns what to say about those.
+/// one fails. One that can't be used where it is now, or whose import can't
+/// be finished, keeps only itself closed; returns what to say about those.
 pub(in crate::vault) fn unlock(
     p: &AppPaths,
     pass: &str,
@@ -532,25 +540,25 @@ pub(in crate::vault) fn unlock(
         }
         return Ok(Vec::new());
     }
+    let mut unfinished = None;
     for path in usable {
         let tag = id(&path);
-        let result = close_moved(p, &path)
+        let ready = close_moved(p, &path)
             .and_then(|_| ensure_mount_point(p, &path))
-            .and_then(|_| guard(&path, false))
-            .and_then(|_| finish_import(p, &path, pass))
-            .and_then(|_| {
-                if !mounted(&path, &tag)? {
-                    if let Err(e) =
-                        crypt(p, &store(p, &path).join("cipher"), Some(&path), &tag, pass)
-                    {
-                        let _ = guard(&path, true);
-                        return Err(e);
-                    }
-                    caches_outside(p, &path);
-                    opened.push(path.clone());
-                }
-                Ok(())
-            });
+            .map(|_| finish_import(p, &path, pass));
+        if let (Ok(Err(why)), None) = (&ready, only) {
+            notes.push(format!("{} wasn't opened. {why}", path.display()));
+            unfinished.get_or_insert(why.clone());
+            continue;
+        }
+        let result = ready.and_then(|finished| finished).and_then(|_| {
+            if !mounted(&path, &tag)? {
+                crypt(p, &store(p, &path).join("cipher"), Some(&path), &tag, pass)?;
+                caches_outside(p, &path);
+                opened.push(path.clone());
+            }
+            Ok(())
+        });
         if let Err(mut reason) = result {
             for mounted_path in opened.iter().rev() {
                 // Caches moved outside go as at every lock.
@@ -565,7 +573,11 @@ pub(in crate::vault) fn unlock(
             return Err(reason);
         }
     }
-    Ok(notes)
+    match unfinished {
+        // Nothing opened: a wrong password can be all it was.
+        Some(why) if opened.is_empty() => Err(why),
+        _ => Ok(notes),
+    }
 }
 
 fn stays_locked(path: &Path, why: &str) -> String {
@@ -712,7 +724,6 @@ fn close(p: &AppPaths, path: &Path, pass: &str) -> Result<()> {
         return Ok(());
     }
     ensure_mount_point(p, path)?;
-    guard(path, false)?;
     finish_import(p, path, pass)?;
     unmount_view(&store(p, path).join("view"), &id(path))?;
     // Its caches outside the profile too, the first time included.
@@ -771,13 +782,9 @@ pub(in crate::vault) fn enroll_and_unlock(
     if all.contains(&path) {
         close_moved(p, &path)?;
         ensure_mount_point(p, &path)?;
-        guard(&path, false)?;
         finish_import(p, &path, pass)?;
         if !mounted(&path, &tag)? {
-            if let Err(e) = crypt(p, &store(p, &path).join("cipher"), Some(&path), &tag, pass) {
-                let _ = guard(&path, true);
-                return Err(e);
-            }
+            crypt(p, &store(p, &path).join("cipher"), Some(&path), &tag, pass)?;
             caches_outside(p, &path);
         }
         return Ok(warnings);
@@ -811,14 +818,10 @@ pub(in crate::vault) fn enroll_and_unlock(
     }
 
     ensure_mount_point(p, &path)?;
-    guard(&path, false)?;
     finish_import(p, &path, pass)?;
     unmount_view(&store(p, &path).join("view"), &tag)?;
     if !mounted(&path, &tag)? {
-        if let Err(e) = crypt(p, &store(p, &path).join("cipher"), Some(&path), &tag, pass) {
-            let _ = guard(&path, true);
-            return Err(e);
-        }
+        crypt(p, &store(p, &path).join("cipher"), Some(&path), &tag, pass)?;
     }
     // A browser's caches go, as when it's locked for the first time.
     if let Some(browser) = crate::browsers::for_profile(&p.home_dir, &path) {
@@ -873,6 +876,11 @@ pub fn lock_folder(p: &AppPaths, path: &Path) -> Result<()> {
             browser.clear_caches(&p.home_dir);
         }
         unmount(path, &tag)?;
+    } else if sync::original_in_place(p, path) {
+        return Err(format!(
+            "{} isn't encrypted yet: that stopped part way. Unlock it to finish.",
+            path.display()
+        ));
     } else if folder.problem.is_some() || !path.try_exists().map_err(err)? {
         // Deleted or replaced while locked: its files are safe in the vault.
         return Ok(());

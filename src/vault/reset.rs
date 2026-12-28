@@ -108,8 +108,22 @@ pub fn remove_all_with_skip(
 /// Refuses while any folder is unlocked: its files are readable right now and
 /// erasing would destroy them. Original backups from setup are left alone.
 pub fn erase(p: &AppPaths) -> Result<String> {
-    erase_with(p, our_mounts)?;
-    Ok("Vault erased. Folders that were encrypted are now empty; any original backups from setup are still in place.".into())
+    erase_and_say(p, our_mounts)
+}
+
+fn erase_and_say(
+    p: &AppPaths,
+    mounts: impl FnOnce() -> Result<Vec<(PathBuf, String)>>,
+) -> Result<String> {
+    // The notes of where their files are go with the vault.
+    let unfinished = overlay::unfinished_moves(p, &[]);
+    erase_with(p, mounts)?;
+    let mut said = "Vault erased. Folders that were encrypted are now empty; any original backups from setup are still in place.".to_string();
+    for left in unfinished {
+        said.push(' ');
+        said.push_str(&left.place());
+    }
+    Ok(said)
 }
 
 /// `mounts` is asked only once the vault lock is held, so a folder unlocked
@@ -143,19 +157,26 @@ fn erase_with(p: &AppPaths, mounts: impl FnOnce() -> Result<Vec<(PathBuf, String
     for (point, tag) in internal {
         overlay::unmount(point, tag)?;
     }
-    // The locked folders' empty mount points are closed (mode 000): open
-    // them again, so the folders (a browser's profile, say) work as new.
-    for path in overlay::usable(p) {
-        if fs::read_dir(&path).is_ok_and(|mut d| d.next().is_none())
-            || fs::symlink_metadata(&path).is_ok_and(|m| m.mode() & 0o777 == 0)
-        {
-            overlay::guard(&path, false)?;
-        }
-    }
-    removable_tree(vault)?;
-    // Move the whole store aside first, so an interruption never leaves a half-deleted vault.
+    nothing_mounted_in(vault)?;
     let doomed = p.data_dir.join(format!(".vault-erased-{}", unique()));
-    move_new(vault, &doomed)?;
+    let aside = || -> Result<()> {
+        // The locked folders' empty mount points are closed (mode 000): open
+        // them again, so the folders (a browser's profile, say) work as new.
+        for path in overlay::usable(p) {
+            if fs::read_dir(&path).is_ok_and(|mut d| d.next().is_none())
+                || fs::symlink_metadata(&path).is_ok_and(|m| m.mode() & 0o777 == 0)
+            {
+                overlay::guard(&path, false)?;
+            }
+        }
+        // Move the whole store aside first, so an interruption never leaves a half-deleted vault.
+        move_new(vault, &doomed)
+    };
+    if let Err(e) = aside() {
+        // Nothing was erased: the folders are locked as before.
+        overlay::reguard_locked(p);
+        return Err(e);
+    }
     sync_dir(&p.data_dir)?;
     forget_folders(p)?;
     drop(lock);
@@ -249,6 +270,48 @@ mod tests {
         let e = erase_with(&p, || Ok(open)).unwrap_err();
         assert!(e.contains("Lock your folders first"), "{e}");
         assert!(p.vault_dir.join("keep").exists());
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
+    fn erase_takes_a_vault_with_a_pipe_and_locks_the_folders_again_when_it_cant() {
+        let p = home("pipe");
+        let folder = p.home_dir.join("Private");
+        fs::create_dir(&folder).unwrap();
+        private_tree(&p).unwrap();
+        let store = overlay::store(&p, &folder);
+        fs::create_dir_all(store.join("cipher")).unwrap();
+        fs::write(store.join("path"), folder.as_os_str().as_bytes()).unwrap();
+        let pipe = CString::new(store.join("cipher/pipe").as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let mode = |dir: &Path| fs::metadata(dir).unwrap().mode() & 0o777;
+        overlay::guard(&folder, true).unwrap();
+        // The vault can't be moved aside.
+        fs::set_permissions(&p.data_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = erase_with(&p, || Ok(Vec::new()));
+        fs::set_permissions(&p.data_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.is_err() && store.exists());
+        assert_eq!(mode(&folder), 0);
+        erase_with(&p, || Ok(Vec::new())).unwrap();
+        assert!(!p.vault_dir.exists());
+        assert_eq!(mode(&folder), 0o700);
+        fs::remove_dir_all(&p.home_dir).unwrap();
+    }
+
+    #[test]
+    fn erase_says_where_the_files_of_an_unfinished_folder_are() {
+        let p = home("unfinished");
+        private_tree(&p).unwrap();
+        let note = p.vault_dir.join(".move-sg-1234");
+        fs::create_dir(&note).unwrap();
+        fs::write(note.join(backup::RECORD), b"/goinfre/me/Notes-1").unwrap();
+        fs::write(note.join("computer"), b"c1r2p3").unwrap();
+        let said = erase_and_say(&p, || Ok(Vec::new())).unwrap();
+        assert!(
+            said.contains("/goinfre/me/Notes-1 on the computer c1r2p3"),
+            "{said}"
+        );
+        assert!(!p.vault_dir.exists());
         fs::remove_dir_all(&p.home_dir).unwrap();
     }
 

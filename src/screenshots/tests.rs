@@ -180,9 +180,34 @@ fn the_portal_relay_is_not_a_second_screenshot() {
         Some(portal),
         Some("org.freedesktop.portal.Screenshot")
     ));
-    for rule in SCREENSHOT_CALLS {
-        assert!(zbus::MatchRule::try_from(rule).is_ok(), "{rule}");
+}
+
+#[test]
+fn only_calls_that_start_a_capture_are_watched() {
+    let watched = |interface: &str, member: &str| {
+        let call = zbus::Message::method("/", member)
+            .and_then(|m| m.interface(interface.to_owned()))
+            .and_then(|m| m.build(&()))
+            .unwrap();
+        SCREENSHOT_CALLS.iter().any(|rule| {
+            let rule = zbus::MatchRule::try_from(*rule).unwrap();
+            rule.matches(&call).unwrap()
+        })
+    };
+    let (shot, cast) = ("org.gnome.Shell.Screenshot", "org.gnome.Shell.Screencast");
+    for member in [
+        "Screenshot",
+        "ScreenshotArea",
+        "ScreenshotWindow",
+        "InteractiveScreenshot",
+    ] {
+        assert!(watched(shot, member), "{member}");
     }
+    assert!(watched(cast, "Screencast") && watched(cast, "ScreencastArea"));
+    assert!(!watched(cast, "StopScreencast"), "stopping isn't recording");
+    assert!(!watched(shot, "SelectArea") && !watched(shot, "FlashArea"));
+    assert!(watched("org.freedesktop.portal.Screenshot", "Screenshot"));
+    assert!(watched("org.freedesktop.portal.ScreenCast", "Start"));
 }
 
 /// Ask GNOME for screenshots while this runs:
@@ -312,4 +337,106 @@ fn only_cards_sauron_opened_are_its_own() {
         child.wait().unwrap();
     }
     assert!(!is_own_card(card.id()));
+}
+
+#[test]
+fn gnomes_time_stamp_is_recognised_in_any_language() {
+    let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 27)
+        .and_then(|d| d.and_hms_opt(10, 0, 5))
+        .unwrap();
+    let counts = |name: &str| stamped_capture(name, now);
+    assert!(counts("Снимок экрана от 2026-12-27 10-00-00.png"));
+    assert!(counts("스크린샷 2026-12-27 10-00-00.png"));
+    assert!(counts("Screenshot from 2026-12-27 10-00-00-1.png"));
+    assert!(counts("2026-12-27 10-00-00 のスクリーンショット.png"));
+    for ordinary in [
+        "holiday.png",
+        "2026-12-27 10-00-00.png",
+        "Photo 2026-12-27.png",
+        "IMG_20261227_100000.png",
+        "WhatsApp 2026-12-27 at 10.00.00.png",
+        "Photo 2026-12-27 10-00-00.jpg",
+        "Photo 2026-13-27 10-00-00.png",
+        // An old screenshot, copied somewhere.
+        "Снимок экрана от 2025-12-27 10-00-00.png",
+        ".Снимок экрана от 2026-12-27 10-00-00.png",
+    ] {
+        assert!(!counts(ordinary), "{ordinary}");
+    }
+}
+
+/// A home with a Pictures folder, watched, and what the watcher finds.
+fn watched_home(
+    name: &str,
+) -> (
+    std::path::PathBuf,
+    SavedWatcher,
+    std::sync::mpsc::Receiver<std::path::PathBuf>,
+) {
+    let home = std::env::temp_dir().join(format!("sauron-saved-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(home.join("Pictures")).unwrap();
+    let (tx, found) = std::sync::mpsc::channel();
+    let watcher = watch_saved(&home, move |event| {
+        if let Event::Saved(saved) = event {
+            let _ = tx.send(saved.path);
+        }
+    })
+    .unwrap();
+    (home, watcher, found)
+}
+
+const SOON: Duration = Duration::from_secs(20);
+
+#[test]
+fn a_screenshot_that_makes_its_folder_is_reported_once() {
+    let (home, watcher, found) = watched_home("first");
+    let folder = home.join("Pictures/Screenshots");
+    // As GNOME does it: the folder, then the file straight after. Twice,
+    // the folder deleted in between.
+    for n in 1..=2 {
+        fs::create_dir_all(&folder).unwrap();
+        let shot = |m: u32| folder.join(format!("Screenshot from 2026-12-27 10-0{n}-0{m}.png"));
+        fs::write(shot(1), b"png").unwrap();
+        assert_eq!(found.recv_timeout(SOON).unwrap(), shot(1));
+        fs::write(shot(2), b"png").unwrap();
+        assert_eq!(found.recv_timeout(SOON).unwrap(), shot(2), "only once");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+    drop(watcher);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn screenshots_are_noticed_in_other_languages_but_ordinary_pictures_are_not() {
+    let (home, watcher, found) = watched_home("languages");
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+    // The names in GNOME Shell's own translations.
+    for (folder, words) in [
+        ("Снимки экрана", "Снимок экрана от"),
+        ("스크린샷", "스크린샷"),
+        ("スクリーンショット", "Screenshot from"),
+    ] {
+        let folder = home.join("Pictures").join(folder);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("holiday.png"), b"png").unwrap();
+        fs::write(
+            folder.join("Screenshot from 2020-01-01 10-00-00.png"),
+            b"png",
+        )
+        .unwrap();
+        let shot = folder.join(format!("{words} {stamp}.png"));
+        fs::write(&shot, b"png").unwrap();
+        assert_eq!(found.recv_timeout(SOON).unwrap(), shot);
+        // One moved there isn't new, once the folder has been looked through.
+        std::thread::sleep(Duration::from_millis(200));
+        let elsewhere = home.join(format!("{words} {stamp}-1.png"));
+        fs::write(&elsewhere, b"png").unwrap();
+        fs::rename(&elsewhere, folder.join(elsewhere.file_name().unwrap())).unwrap();
+        let next = folder.join(format!("{words} {stamp}-2.png"));
+        fs::write(&next, b"png").unwrap();
+        assert_eq!(found.recv_timeout(SOON).unwrap(), next);
+    }
+    drop(watcher);
+    fs::remove_dir_all(home).unwrap();
 }

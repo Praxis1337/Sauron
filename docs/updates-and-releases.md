@@ -50,6 +50,8 @@ Pushes to `main` and `dev` run a four-stage GitHub Actions pipeline designed so 
 
 Pushes to `main` publish Beta builds, and pushes to `dev` publish Dev builds: the `publish` job runs only on those two branches. Other branches run only when started by hand (**Run workflow**), and are built and tested, never published.
 
+A commit is published on one channel only. R2 keeps one signed release per commit, so before anything is uploaded the `publish` job stops with an error when the other channel already has this commit (running the same channel again is fine). To publish on both, push a new commit to the second branch: after a release, `dev` needs a commit of its own on top of `main`.
+
 ---
 
 ## Code Map

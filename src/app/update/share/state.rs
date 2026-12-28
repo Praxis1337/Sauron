@@ -1,6 +1,7 @@
 //! In-memory UI state for Cluster Share (discovery peers, staged items,
 //! verified PIN cache, active transfers, and Home card status helpers).
 
+use iced::widget::text_editor;
 use sauron::{
     config::Config,
     share::{
@@ -58,6 +59,8 @@ pub(in crate::app) struct ShareTransfer {
 
 pub(in crate::app) struct ShareState {
     pub cmd: Option<std::sync::Arc<tokio::sync::mpsc::UnboundedSender<ShareCmd>>>,
+    /// Since when the service knows that the Share page is on screen, if it is.
+    pub told_visible: Option<Instant>,
     pub local_host: String,
     pub local_user: String,
     pub receiving: bool,
@@ -66,7 +69,10 @@ pub(in crate::app) struct ShareState {
     pub save_dir: PathBuf,
     pub staged: Vec<StagedEntry>,
     pub text_mode: bool,
+    /// The snippet typed, as sent. Change it with `set_text`.
     pub text_input: String,
+    /// The same text in its field on the page.
+    pub text_editor: text_editor::Content,
     pub copied_text: Option<(u64, Instant)>,
     /// The received texts copied so far, by transfer.
     pub texts_copied: HashSet<u64>,
@@ -124,6 +130,7 @@ impl ShareState {
         };
         Self {
             cmd: None,
+            told_visible: None,
             local_host: sauron::share::discovery::local_hostname(),
             local_user: sauron::logins::own_user(),
             receiving: false,
@@ -133,6 +140,7 @@ impl ShareState {
             staged: Vec::new(),
             text_mode: false,
             text_input: String::new(),
+            text_editor: text_editor::Content::new(),
             copied_text: None,
             texts_copied: HashSet::new(),
             drag_hover: false,
@@ -166,6 +174,25 @@ impl ShareState {
             tx.send(cmd).is_ok()
         } else {
             false
+        }
+    }
+
+    pub fn set_text(&mut self, text: String) {
+        self.text_editor = text_editor::Content::with_text(&text);
+        self.text_input = text;
+    }
+
+    /// Takes an offer. Its row moves on once the service was told, unless the
+    /// offer ended meanwhile (while the Vault was being unlocked, say).
+    pub(super) fn accept_offer(&mut self, id: u64, save_dir: PathBuf, require_gocryptfs: bool) {
+        let told = self.send_cmd(ShareCmd::Accept {
+            id,
+            save_dir,
+            require_gocryptfs,
+        });
+        let offer = self.transfers.iter_mut().find(|t| t.id == id);
+        if let Some(t) = offer.filter(|t| told && t.state == TransferState::PendingAccept) {
+            t.state = TransferState::Connecting;
         }
     }
 
@@ -403,6 +430,18 @@ impl ShareState {
                 self.staged.iter().map(|s| s.path.clone()).collect(),
             ))
         }
+    }
+
+    /// What the open code box sends, by name.
+    pub fn asked_payload_name(&self) -> Option<String> {
+        let payload = self.pending_payload.clone();
+        Some(match payload.or_else(|| self.current_payload())? {
+            SendPayload::Text(text) => snippet_preview(&text),
+            SendPayload::Files(paths) if paths.len() == 1 => {
+                paths[0].file_name()?.to_string_lossy().into_owned()
+            }
+            SendPayload::Files(paths) => format!("{} items", paths.len()),
+        })
     }
 
     pub(super) fn summarize_payload(payload: &SendPayload) -> (String, bool, bool, u64, u64) {

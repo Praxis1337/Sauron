@@ -12,7 +12,7 @@ use std::{
 mod filters;
 mod ignored;
 
-use filters::{bocal_label, ignored_remote_label, is_routine_bocal_ssh};
+use filters::{bocal_label, ignored_remote_label, ignored_viewer_left, is_routine_bocal_ssh};
 pub(in crate::app) use ignored::IgnoredTally;
 #[cfg(test)]
 pub(in crate::app) use ignored::{SUMMARY_EVENT, SUMMARY_EVERY};
@@ -90,11 +90,13 @@ impl App {
                     return Task::none();
                 }
                 self.log("foreign_activity", &record);
-                // Console (tty) activity goes to the audit log only, with no
-                // alert or activity line.
+                // Console (tty) activity, and sudo or passwd in the person's
+                // own terminal, go to the audit log only, with no alert or
+                // activity line.
                 let console = activity.reason == sauron::foreign::Reason::Terminal
                     && activity.tty.starts_with("tty");
-                if console {
+                let own = activity.maybe_normal == Some(sauron::foreign::OWN_TERMINAL);
+                if console || own {
                     return Task::none();
                 }
                 let detail = activity.summary();
@@ -116,14 +118,14 @@ impl App {
                     return Task::none();
                 }
                 self.log(
-                    if login.here {
+                    if login.here || login.own_tmux {
                         "local_login"
                     } else {
                         "remote_login"
                     },
                     &words,
                 );
-                if self.already_reported(&words) {
+                if login.own_tmux || self.already_reported(&words) {
                     return Task::none();
                 }
                 let detail = format!(
@@ -303,7 +305,10 @@ impl App {
                 for line in vnc_events {
                     // A viewer connecting is already reported with its
                     // connection; failed passwords and departures are new.
-                    if line.contains("Got connection from client") {
+                    // From an ignored address, only the passwords are.
+                    if line.contains("Got connection from client")
+                        || ignored_viewer_left(&self.c, &line)
+                    {
                         self.log("x11vnc", &line);
                         continue;
                     }
@@ -351,9 +356,8 @@ impl App {
                 self.review = [0; 3];
             }
             Msg::ShowActivity => {
-                self.tab = Tab::Monitor;
-                self.tab_changed = Instant::now();
-                return self.update(Msg::Close);
+                let go = self.update(Msg::Tab(Tab::Monitor));
+                return Task::batch([go, self.update(Msg::Close)]);
             }
             Msg::Screenshot(event) => {
                 use sauron::screenshots::Event;
@@ -546,8 +550,7 @@ impl App {
                         }
                         if choice == crate::popup::Choice::Activity {
                             self.end_news();
-                            self.tab = Tab::Monitor;
-                            self.tab_changed = Instant::now();
+                            commands.push(self.update(Msg::Tab(Tab::Monitor)));
                             self.focused = true;
                             commands.push(crate::app::show_window());
                         }

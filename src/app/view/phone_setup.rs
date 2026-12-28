@@ -199,7 +199,7 @@ impl App {
                 } else {
                     body = body
                         .push(label(
-                            "Enter your current folder password. Sauron checks it against every encrypted folder, then seals it with the key your phone gives back.",
+                            "Enter your current folder password. Sauron checks it against every encrypted folder, then asks your phone for the key that seals it.",
                             12,
                             k.secondary,
                         ))
@@ -211,7 +211,11 @@ impl App {
                         k,
                         ("Back", Msg::PhoneStepBack),
                         (
-                            if self.busy { "Saving…" } else { "Pair phone" },
+                            match (self.busy, self.pass.is_empty()) {
+                                (true, true) => "Saving…",
+                                (true, false) => "Checking…",
+                                (false, _) => "Pair phone",
+                            },
                             Btn::Primary,
                             Msg::Confirm,
                         ),

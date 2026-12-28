@@ -4,7 +4,7 @@ use super::{
     seat::{current_unix_secs, LocalSession},
     seat::{parse_seat42_json, seat42_matches_session, wtmp_latest_login},
     store::{decode_session, encode_session, Store},
-    watcher::{open_session, sync_locks, StartOver, Started, Stop},
+    watcher::{lock_for_sleep, open_session, slept, sync_locks, StartOver, Started, Stop},
     DayStatus, LogoutKind, SegmentKind, SessionRecord, Source,
 };
 use chrono::{Local, NaiveDate, TimeZone};
@@ -309,7 +309,9 @@ fn a_reused_session_number_does_not_bridge_a_reboot() {
     };
     store.save_open(&old).unwrap();
     let closed = store.reconcile_stale("host", "c1", "user", 15_000, &wtmp);
-    assert_eq!(closed[0].logout_at, Some(12_345));
+    assert_eq!(closed[0].logout_kind, Some(LogoutKind::Wtmp));
+    // When it was last seen, not when the computer came back on.
+    assert_eq!(closed[0].logout_at, Some(12_320));
     assert!(store.load_resumable("host", "c1").is_none());
     assert!(store.reopen_if_same_session("host", "c1", 14_900).is_none());
     assert!(store.reopen_if_same_session("host", "c1", 10_000).is_none());
@@ -844,4 +846,100 @@ fn saving_says_when_room_runs_out_and_when_it_fails() {
     assert_eq!(Saving::of(true, mb(500), Fine), Failed);
     assert_eq!(Saving::of(true, None, Fine), Failed);
     assert!(Full.losing() && Failed.losing() && !Low.losing() && !Fine.losing());
+}
+
+#[test]
+fn time_the_computer_was_off_after_a_power_cut_is_not_active() {
+    let record = |kind: i16, line: &str, t: i64| {
+        let mut r = [0u8; 384];
+        r[..2].copy_from_slice(&kind.to_le_bytes());
+        r[8..8 + line.len()].copy_from_slice(line.as_bytes());
+        r[340..344].copy_from_slice(&(t as i32).to_le_bytes());
+        r
+    };
+    // Four hours of use, then on again 14 hours later.
+    let (login, seen) = (1_797_256_800, 1_797_271_200);
+    let boot = seen + 14 * 3600;
+    let run = |wtmp: &[[u8; 384]], locked: Option<i64>| {
+        let tmp = temp_dir("power-cut");
+        let store = Store::open(&tmp).unwrap();
+        let old = SessionRecord {
+            id: "c2r3p1-c4".into(),
+            host: "c2r3p1".into(),
+            session: "c4".into(),
+            tty: "tty7".into(),
+            source: Source::Campus42Lock,
+            login_at: login,
+            last_seen_at: seen,
+            logout_at: None,
+            logout_kind: None,
+            locks: locked.map(|at| (at, None)).into_iter().collect(),
+        };
+        store.save_open(&old).unwrap();
+        let path = tmp.join("wtmp");
+        fs::write(&path, wtmp.concat()).unwrap();
+        let closed = store.reconcile_stale("c2r3p1", "c2", "me", boot + 120, &path);
+        fs::remove_dir_all(tmp).unwrap();
+        let end = closed[0].logout_at.unwrap();
+        assert_eq!(closed[0].logout_kind, Some(LogoutKind::Wtmp));
+        (end, session_totals(&closed[0], end).0)
+    };
+    let four_hours = 4 * 3600;
+    let on_again = record(2, "~", boot);
+    assert_eq!(run(&[on_again], None), (seen, four_hours));
+    // Locked for the last hour.
+    assert_eq!(run(&[on_again], Some(seen - 3600)).1, four_hours - 3600);
+    // A logout that was recorded keeps its own time.
+    let logout = record(8, "tty7", seen + 9);
+    assert_eq!(run(&[logout, on_again], None), (seen + 9, four_hours + 9));
+}
+
+#[test]
+fn time_asleep_is_not_active_without_the_campus_lock_file() {
+    use std::time::{Duration, Instant};
+    let tmp = temp_dir("asleep");
+    let store = Store::open(&tmp).unwrap();
+    // An hour of use, then eight asleep.
+    let (login, last, woke) = (100_000, 103_600, 132_400);
+    let fresh = |source| SessionRecord {
+        id: "laptop-c4".into(),
+        host: "laptop".into(),
+        session: "c4".into(),
+        tty: "tty2".into(),
+        source,
+        login_at: login,
+        last_seen_at: last,
+        logout_at: None,
+        logout_kind: None,
+        locks: vec![],
+    };
+    for (locked, lock) in [(true, (last, None)), (false, (last, Some(woke)))] {
+        let mut rec = fresh(Source::LogindDbus);
+        assert!(lock_for_sleep(&store, &mut rec, Source::LogindDbus, last));
+        sync_locks(&store, &mut rec, Source::LogindDbus, locked, &[], woke);
+        assert_eq!(rec.locks, [lock]);
+        assert_eq!(session_totals(&rec, woke).0, 3600);
+    }
+    // Locked before it slept, that lock goes on; the campus file knows best.
+    let mut rec = fresh(Source::LogindDbus);
+    rec.locks.push((last - 60, None));
+    assert!(!lock_for_sleep(&store, &mut rec, Source::LogindDbus, last));
+    let mut campus = fresh(Source::Campus42Lock);
+    assert!(!lock_for_sleep(
+        &store,
+        &mut campus,
+        Source::Campus42Lock,
+        last
+    ));
+    fs::remove_dir_all(tmp).unwrap();
+
+    // Asleep is what the boot clock counts and the other one doesn't.
+    let (at, booted) = (Instant::now(), Duration::from_secs(500));
+    let after = |awake, asleep| {
+        let awake = Duration::from_secs(awake);
+        (0, at + awake, booted + awake + Duration::from_secs(asleep))
+    };
+    assert!(!slept(&(0, at, booted), &after(2, 0)));
+    assert!(!slept(&(0, at, booted), &after(60, 0)), "only slow");
+    assert!(slept(&(0, at, booted), &after(2, 28_800)));
 }

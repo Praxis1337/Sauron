@@ -57,6 +57,31 @@ const LAUNCHERS: &[&str] = &[
     "pkexec",
 ];
 
+/// Where a program named in an entry really is, to tell that two names mean
+/// the same one: a bare name is looked up in the `PATH`, links are
+/// followed. One leading to a program that starts many others (snap's all
+/// do) keeps its own name.
+fn real_program(program: &str) -> PathBuf {
+    let path = if program.contains('/') {
+        PathBuf::from(program)
+    } else {
+        std::env::var_os("PATH")
+            .and_then(|dirs| {
+                std::env::split_paths(&dirs)
+                    .map(|dir| dir.join(program))
+                    .find(|path| path.is_file())
+            })
+            .unwrap_or_else(|| program.into())
+    };
+    fs::canonicalize(&path)
+        .ok()
+        .filter(|real| {
+            let name = real.file_name().and_then(|n| n.to_str());
+            !name.is_some_and(|n| LAUNCHERS.contains(&n))
+        })
+        .unwrap_or_else(|| program.into())
+}
+
 /// An argument for an app menu entry's `Exec=` line. Only quoted when the
 /// path contains whitespace or desktop-entry reserved characters, so GLib's
 /// `GDesktopAppInfo.get_executable()` sees the plain path without literal
@@ -337,9 +362,15 @@ impl Browser {
                 Ok(())
             });
         }
-        cmd.spawn()
-            .map(|_| ())
-            .map_err(|e| format!("Couldn't open {}: {e}", self.name))
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Couldn't open {}: {e}", self.name))?;
+        // Waited for: a closed browser nobody waits for keeps its process
+        // number, and a lock it left then looks as if it still ran.
+        let _ = std::thread::Builder::new()
+            .name(crate::THREAD_NAME.into())
+            .spawn(move || child.wait());
+        Ok(())
     }
 }
 
@@ -411,7 +442,7 @@ pub fn sync_launchers(home: &Path, program: &Path, protected: impl Fn(&Browser) 
             })
         })
         .collect();
-    let programs_of = |original: &str| -> Vec<String> {
+    let programs_of = |original: &str| -> Vec<PathBuf> {
         original
             .lines()
             .filter_map(|l| l.strip_prefix("Exec="))
@@ -424,6 +455,7 @@ pub fn sync_launchers(home: &Path, program: &Path, protected: impl Fn(&Browser) 
                     .unwrap_or(program);
                 !LAUNCHERS.contains(&name)
             })
+            .map(|program| real_program(&program))
             .collect()
     };
     for browser in BROWSERS {
@@ -441,7 +473,7 @@ pub fn sync_launchers(home: &Path, program: &Path, protected: impl Fn(&Browser) 
         };
         // ...or starting the same program as those (hidden "open with"
         // entries, which links from other apps go through).
-        let mut programs: Vec<String> = own
+        let mut programs: Vec<PathBuf> = own
             .iter()
             .filter(|(path, _, original)| named(path, original))
             .flat_map(|(_, _, original)| programs_of(original))
@@ -449,7 +481,8 @@ pub fn sync_launchers(home: &Path, program: &Path, protected: impl Fn(&Browser) 
         programs.extend(
             browser
                 .system_launcher()
-                .and_then(|_| browser.program(home)),
+                .and_then(|_| browser.program(home))
+                .map(|program| real_program(&program)),
         );
         for (path, text, original) in &own {
             let wrapped_here = wrapped_for(text, Some(browser.id));

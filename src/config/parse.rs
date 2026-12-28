@@ -62,6 +62,7 @@ impl Config {
         let mut parsed_window_width: Option<u32> = None;
         let mut parsed_window_height: Option<u32> = None;
         let mut parsed_home_layout: Option<crate::home_layout::Layout> = None;
+        let mut parsed_home_large: Option<(u8, crate::home_layout::Layout)> = None;
         let mut parsed_sidebar_pins: Option<Vec<crate::cli::Tab>> = None;
         let mut parsed_sidebar_collapsed: Option<Vec<crate::sidebar::Section>> = None;
         let mut parsed_sidebar_icons: Option<bool> = None;
@@ -474,6 +475,16 @@ impl Config {
                         });
                     }
                 }
+                // Unreadable, Home is the same in every window.
+                "home_layout_large" => {
+                    parsed_home_large = std::str::from_utf8(val_bytes)
+                        .ok()
+                        .and_then(|v| v.trim().split_once(' '))
+                        .and_then(|(cols, l)| {
+                            let l = crate::home_layout::Layout::from_ini(l)?;
+                            Some((cols.parse().ok()?, l))
+                        });
+                }
                 "home_layout" => {
                     match std::str::from_utf8(val_bytes)
                         .ok()
@@ -735,6 +746,7 @@ impl Config {
         }
         if let Some(l) = parsed_home_layout {
             cfg.ui.home = Some(l);
+            cfg.ui.home_large = parsed_home_large;
         }
         if let Some(pins) = parsed_sidebar_pins {
             cfg.ui.sidebar_pins = Some(pins);

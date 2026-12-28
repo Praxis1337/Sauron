@@ -233,6 +233,20 @@ fn exchange_keeps_original_inode_and_bytes() {
 }
 
 #[test]
+fn a_read_only_folder_is_swapped_and_stays_read_only() {
+    let work = Temp::new(&std::env::temp_dir()).unwrap();
+    let original = work.0.join("Private");
+    let saved = work.0.join("holder/saved");
+    fs::create_dir_all(&saved).unwrap();
+    mkdir(&original).unwrap();
+    fs::write(original.join("note"), b"original").unwrap();
+    fs::set_permissions(&original, fs::Permissions::from_mode(0o555)).unwrap();
+    exchange(&original, &saved).unwrap();
+    assert_eq!(fs::read(saved.join("note")).unwrap(), b"original");
+    assert_eq!(mode(&saved), 0o555);
+}
+
+#[test]
 fn unlocking_one_item_refuses_a_folder_that_isnt_encrypted() {
     let (p, folder) = enrolled_but_deleted("only");
     let other = folder.with_file_name("not_in_the_vault");
@@ -872,12 +886,12 @@ fn seal_and_verify_empty_locks_permissions_and_catches_stray_files() {
         0o000
     );
 
-    // Non-empty dir seals to 0000 (preventing further writes) and reports plaintext files.
+    // Non-empty dir is reported, and opened again so its files can be reached.
     let err = seal_and_verify_empty(&occupied_dir).unwrap_err();
     assert!(err.contains("Plaintext files remain"), "{err}");
     assert_eq!(
         fs::symlink_metadata(&occupied_dir).unwrap().mode() & 0o777,
-        0o000
+        0o700
     );
 
     // Symlink is refused.
@@ -885,7 +899,6 @@ fn seal_and_verify_empty_locks_permissions_and_catches_stray_files() {
 
     // Restore perms before cleanup.
     guard(&empty_dir, false).unwrap();
-    guard(&occupied_dir, false).unwrap();
     fs::remove_dir_all(&base).unwrap();
 }
 
@@ -1440,5 +1453,435 @@ fn live_a_folder_left_open_by_a_crash_takes_no_plain_files() {
     seal_left_open(&p);
     assert_eq!(fs::read(b.join("old")).unwrap(), b"old");
     lock_everything(&p).unwrap();
+    remove_home(&p);
+}
+
+/// Everything in the vault, unlocked together.
+fn open_everything(p: &AppPaths) -> Result<Vec<String>> {
+    crate::vault::execute(p, Mode::Decrypt, &[], test_pass(), None).map(|done| done.warnings)
+}
+
+fn new_project(p: &AppPaths) -> PathBuf {
+    let project = p.home_dir.join("Project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("work"), b"work").unwrap();
+    fs::write(project.join("draft"), b"draft").unwrap();
+    fs::set_permissions(&project, fs::Permissions::from_mode(0o755)).unwrap();
+    project
+}
+
+/// ~/Project as it's left when its import stops just before the swap.
+fn stopped_before_the_swap(p: &AppPaths) -> PathBuf {
+    let project = new_project(p);
+    sync::enroll(p, &project, "test", &project, false).unwrap();
+    exchange(&project, &backup(&project).join("original")).unwrap();
+    fs::remove_file(store(p, &project).join(sync::IMPORTED)).unwrap();
+    project
+}
+
+/// The same folder seen from a computer where the disk has another number.
+fn other_device(file: &Path) {
+    let was = fs::read_to_string(file).unwrap();
+    fs::write(file, format!("1:{}", was.split_once(':').unwrap().1)).unwrap();
+}
+
+fn fifo(at: &Path) {
+    let at = CString::new(at.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(at.as_ptr(), 0o600) }, 0);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_an_import_stopped_before_its_swap_takes_in_what_changed_since() {
+    for elsewhere in [false, true] {
+        let (p, ..) = live_pair("behind");
+        let project = stopped_before_the_swap(&p);
+        let root = store(&p, &project);
+        if elsewhere {
+            other_device(&root.join("mount-id"));
+            other_device(&root.join("source-id"));
+        }
+        // Same size and date: only its contents tell.
+        let made = fs::metadata(project.join("work")).unwrap().modified();
+        fs::write(project.join("work"), b"more").unwrap();
+        let work = File::options().write(true).open(project.join("work"));
+        work.unwrap().set_modified(made.unwrap()).unwrap();
+        fs::write(project.join("new"), b"new").unwrap();
+        fs::remove_file(project.join("draft")).unwrap();
+        // Locking needs no password, so it can't finish it, nor close it.
+        assert!(lock_everything(&p).unwrap_err().contains("Unlock it"));
+        assert!(lock_folder(&p, &project).is_err());
+        assert_eq!(mode(&project), 0o755);
+
+        let one = [project.clone()];
+        crate::vault::unlock_only(&p, &one, test_pass(), None).unwrap();
+        let original = retained_backup(&p, &project).unwrap();
+        for dir in [&project, &original] {
+            assert_eq!(fs::read(dir.join("work")).unwrap(), b"more");
+            assert_eq!(fs::read(dir.join("new")).unwrap(), b"new");
+            assert!(!dir.join("draft").exists());
+            assert_eq!(mode(dir), 0o755);
+        }
+        lock_everything(&p).unwrap();
+        let _ = guard(&project, false);
+        remove_home(&p);
+    }
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_an_original_emptied_before_the_swap_leaves_its_encrypted_copy_alone() {
+    let (p, ..) = live_pair("emptied");
+    let project = stopped_before_the_swap(&p);
+    backup::empty(&project).unwrap();
+    reguard_locked(&p);
+    open_everything(&p).unwrap();
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"work");
+    lock_everything(&p).unwrap();
+    let _ = guard(&project, false);
+    remove_home(&p);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_folder_that_cant_finish_encrypting_keeps_only_itself_closed() {
+    let (p, a, b) = live_pair("cant-finish");
+    let project = stopped_before_the_swap(&p);
+    // Changed since, with something in it that can't be encrypted.
+    fifo(&project.join("pipe"));
+    let notes = open_everything(&p).unwrap();
+    assert!(notes[0].contains("Project wasn't opened"), "{notes:?}");
+    assert_eq!(unlocked_dirs(&p).unwrap(), [a, b].into());
+    let one = [project.clone()];
+    let error = crate::vault::unlock_only(&p, &one, test_pass(), None).unwrap_err();
+    assert!(error.contains("isn't encrypted yet"), "{error}");
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"work");
+    assert_eq!(mode(&project), 0o755);
+    lock_everything(&p).unwrap_err();
+    assert!(unlocked_dirs(&p).unwrap().is_empty(), "the others close");
+    // A wrong password is never only a note.
+    let wrong = Zeroizing::new("wrong".to_string());
+    assert!(crate::vault::execute(&p, Mode::Decrypt, &[], wrong, None).is_err());
+    fs::remove_file(project.join("pipe")).unwrap();
+    assert_eq!(open_everything(&p), Ok(Vec::new()));
+    lock_everything(&p).unwrap();
+    let _ = guard(&project, false);
+    remove_home(&p);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_another_folder_in_the_originals_place_is_never_copied_over_it() {
+    let (p, ..) = live_pair("replaced");
+    let project = stopped_before_the_swap(&p);
+    let away = p.home_dir.join("Away");
+    fs::rename(&project, &away).unwrap();
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("other"), b"other").unwrap();
+    let one = [project.clone()];
+    let error = crate::vault::unlock_only(&p, &one, test_pass(), None).unwrap_err();
+    assert!(error.contains("identity changed"), "{error}");
+    assert_eq!(fs::read(project.join("other")).unwrap(), b"other");
+    // Out of the way, the encrypted copy is as it was.
+    fs::remove_dir_all(&project).unwrap();
+    crate::vault::unlock_only(&p, &one, test_pass(), None).unwrap();
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"work");
+    assert!(!project.join("other").exists());
+    lock_everything(&p).unwrap();
+    let _ = guard(&project, false);
+    remove_home(&p);
+}
+
+#[test]
+fn a_folder_known_by_its_inode_alone_is_a_mount_point_only_when_empty() {
+    let (p, folder) = enrolled_but_deleted("inode");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("mine"), b"x").unwrap();
+    let root = store(&p, &folder);
+    fs::write(root.join("mount-id"), identity(&folder).unwrap()).unwrap();
+    other_device(&root.join("mount-id"));
+    fs::write(root.join("source-id"), b"1:1").unwrap();
+    fs::create_dir_all(backup(&folder).join("original")).unwrap();
+    assert!(finish_import(&p, &folder, "pw").is_err());
+    assert!(!root.join(sync::IMPORTED).exists());
+    fs::remove_file(folder.join("mine")).unwrap();
+    finish_import(&p, &folder, "pw").unwrap();
+    assert!(root.join(sync::IMPORTED).exists());
+    remove_home(&p);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_backup_beside_the_folder_is_known_where_the_disk_has_another_number() {
+    let (p, ..) = live_pair("beside");
+    let project = new_project(&p);
+    sync::enroll(&p, &project, "test", &project, false).unwrap();
+    let root = store(&p, &project);
+    other_device(&root.join("source-id"));
+    let saved = retained_backup(&p, &project).unwrap();
+    assert_eq!(fs::read(saved.join("work")).unwrap(), b"work");
+    // Never deleted before the encrypted copy is known to be complete.
+    fs::remove_file(root.join(sync::IMPORTED)).unwrap();
+    assert!(delete_backup(&p, &project, "test").is_err());
+    assert!(saved.exists());
+    sync::mark_imported(&root).unwrap();
+    delete_backup(&p, &project, "test").unwrap();
+    assert!(!saved.exists());
+    remove_home(&p);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_removal_stopped_after_its_swap_finishes_with_a_pipe_and_a_socket_inside() {
+    for elsewhere in [false, true] {
+        let (p, a, _) = live_pair("swapped");
+        open_one(&p, &a);
+        fifo(&a.join("pipe"));
+        // Socket addresses are short: through the open folder.
+        let dir = File::open(&a).unwrap();
+        let short = format!("/proc/self/fd/{}/socket", dir.as_raw_fd());
+        drop(std::os::unix::net::UnixListener::bind(short).unwrap());
+        drop(dir);
+        // The folder it's in can't be read: it stops right after the swap.
+        let docs = a.parent().unwrap();
+        fs::set_permissions(docs, fs::Permissions::from_mode(0o300)).unwrap();
+        let stopped = remove_encryption(&p, &a, "test");
+        fs::set_permissions(docs, fs::Permissions::from_mode(0o755)).unwrap();
+        stopped.unwrap_err();
+        assert_eq!(removal_paths(&p).unwrap(), std::slice::from_ref(&a));
+        assert_eq!(fs::read(a.join("old")).unwrap(), b"old", "swapped");
+        if elsewhere {
+            for name in ["mount-id", "restore-record", "source-id"] {
+                other_device(&store(&p, &a).join(name));
+            }
+        }
+        remove_encryption(&p, &a, "test").unwrap();
+        assert!(!managed(&p, &a));
+        assert_eq!(fs::read(a.join("old")).unwrap(), b"old");
+        remove_home(&p);
+    }
+}
+
+/// gocryptfs that can't open anything, and does `also` first.
+fn break_gocryptfs(p: &AppPaths, also: &str) -> impl FnOnce() {
+    let bin = p.data_dir.join("bin/gocryptfs");
+    let real = p.data_dir.join("bin/real");
+    fs::rename(&bin, &real).unwrap();
+    let init = format!(
+        "case \"$*\" in *-init*) exec '{}' \"$@\";; esac",
+        real.display()
+    );
+    fs::write(&bin, format!("#!/bin/sh\n{init}\n{also}\nexit 19\n")).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    move || fs::rename(real, bin).unwrap()
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_files_put_back_after_a_failed_move_can_be_used_then_encrypted() {
+    let (p, ..) = live_pair("put-back");
+    let project = new_project(&p);
+    let mend = break_gocryptfs(&p, "");
+    let error = import(&p, &project, "test", backup::Plan::MoveFirst).unwrap_err();
+    mend();
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"work");
+    assert!(!move_journal(&p, &project).exists());
+    // The backup stays, and the message says where.
+    let mut backups = fs::read_dir(p.local_disk.join("sauron-backups")).unwrap();
+    let kept = backups.find_map(|e| {
+        let path = e.unwrap().path();
+        error.contains(path.to_str().unwrap()).then_some(path)
+    });
+    assert_eq!(fs::read(kept.unwrap().join("work")).unwrap(), b"work");
+    fs::write(project.join("work"), b"more work").unwrap();
+    fs::remove_file(project.join("draft")).unwrap();
+    let one = std::slice::from_ref(&project);
+    crate::vault::add_folders(&p, one, test_pass(), None, false).unwrap();
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"more work");
+    lock_everything(&p).unwrap();
+    let _ = guard(&project, false);
+    remove_home(&p);
+}
+
+/// The files of a noted move back in their folder, `work` changed since.
+fn put_back_and_used(p: &AppPaths, project: &Path) -> PathBuf {
+    let kept = backup::to_local_disk(p, project, project).unwrap();
+    note_move(p, project, &kept).unwrap();
+    fs::write(project.join("work"), b"more work").unwrap();
+    let later = SystemTime::now() + std::time::Duration::from_secs(60);
+    let work = File::options().write(true).open(project.join("work"));
+    work.unwrap().set_modified(later).unwrap();
+    kept
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_an_old_note_starts_over_when_the_folder_has_everything() {
+    let (p, ..) = live_pair("old-note");
+    let project = new_project(&p);
+    let kept = put_back_and_used(&p, &project);
+    let one = std::slice::from_ref(&project);
+    let done = crate::vault::add_folders(&p, one, test_pass(), None, false).unwrap();
+    assert!(done
+        .warnings
+        .iter()
+        .any(|w| w.contains(kept.to_str().unwrap())));
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"more work");
+    assert_eq!(fs::read(kept.join("work")).unwrap(), b"work");
+    lock_everything(&p).unwrap();
+    let _ = guard(&project, false);
+    remove_home(&p);
+}
+
+fn plain_home(label: &str) -> AppPaths {
+    let home = std::env::temp_dir().join(format!("bc-{label}-{}", unique()));
+    fs::create_dir_all(home.join("goinfre")).unwrap();
+    let mut p = AppPaths::from_home(home.clone());
+    p.local_disk = home.join("goinfre");
+    private_tree(&p).unwrap();
+    p
+}
+
+#[test]
+fn a_noted_backup_is_deleted_only_when_the_folder_has_all_of_it() {
+    let p = plain_home("noted");
+    let project = new_project(&p);
+    let kept = put_back_and_used(&p, &project);
+    fs::rename(project.join("draft"), p.home_dir.join("draft")).unwrap();
+    let error = delete_backup(&p, &project, "").unwrap_err();
+    assert!(error.contains(kept.to_str().unwrap()), "{error}");
+    assert_eq!(fs::read(kept.join("draft")).unwrap(), b"draft");
+    assert!(move_journal(&p, &project).exists());
+    fs::rename(p.home_dir.join("draft"), project.join("draft")).unwrap();
+    delete_backup(&p, &project, "").unwrap();
+    assert!(!kept.exists() && !move_journal(&p, &project).exists());
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"more work");
+    // With neither an encrypted copy nor a note.
+    let error = delete_backup(&p, &project, "").unwrap_err();
+    assert!(error.contains("no longer at the recorded path"), "{error}");
+    fs::remove_dir_all(&p.home_dir).unwrap();
+}
+
+#[test]
+fn a_half_made_copy_goes_only_while_the_backup_is_whole() {
+    let p = plain_home("half-made");
+    let project = new_project(&p);
+    let kept = backup::to_local_disk(&p, &project, &project).unwrap();
+    note_move(&p, &project, &kept).unwrap();
+    for (name, tag) in [
+        (".import-1", id(&project)),
+        (".import-2", "sg-other".into()),
+    ] {
+        let stage = p.vault_dir.join(name);
+        mkdir(&stage).unwrap();
+        fs::write(stage.join("tag"), tag).unwrap();
+    }
+    let found = || leftover_copies(&p, &project, &kept);
+    assert_eq!(found(), [p.vault_dir.join(".import-1")]);
+    // Part of the backup was cleared: the copy could have what's missing.
+    fs::remove_file(kept.join("draft")).unwrap();
+    assert!(found().is_empty());
+    fs::remove_dir_all(&p.home_dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_a_move_cut_short_says_where_the_files_are_until_its_finished() {
+    let (mut p, ..) = live_pair("cut-short");
+    let project = new_project(&p);
+    // Something written into the emptied folder keeps the files from being
+    // put back, as a session that ends there does.
+    let mend = break_gocryptfs(&p, &format!("touch '{}'", project.join("x").display()));
+    import(&p, &project, "test", backup::Plan::MoveFirst).unwrap_err();
+    mend();
+    fs::remove_file(project.join("x")).unwrap();
+    let half = p.vault_dir.join(".import-half");
+    mkdir(&half).unwrap();
+    fs::write(half.join("tag"), id(&project)).unwrap();
+
+    let found = unfinished_moves(&p, &[]);
+    let [left] = found.as_slice() else {
+        panic!("{found:?}")
+    };
+    assert_eq!(left.folder.as_ref(), Some(&project));
+    assert!(left.here && left.emptied);
+    assert_eq!(fs::read(left.backup.join("work")).unwrap(), b"work");
+    assert!(left.says().contains(left.backup.to_str().unwrap()));
+    // On another computer, which has a local disk of its own.
+    let local = std::mem::replace(&mut p.local_disk, p.home_dir.join("other-disk"));
+    fs::create_dir(&p.local_disk).unwrap();
+    fs::write(move_journal(&p, &project).join("computer"), "c1r2p3").unwrap();
+    let there = unfinished_moves(&p, &[]).remove(0).says();
+    assert!(there.contains("on the computer c1r2p3"), "{there}");
+    let one = std::slice::from_ref(&project);
+    let add = || crate::vault::add_folders(&p, one, test_pass(), None, false).map(|_| ());
+    assert_eq!(add(), Err(there));
+    // An older version's note says neither the folder nor the computer.
+    fs::remove_file(move_journal(&p, &project).join("computer")).unwrap();
+    fs::remove_file(move_journal(&p, &project).join("path")).unwrap();
+    assert_eq!(unfinished_moves(&p, &[])[0].folder, None);
+    assert_eq!(unfinished_moves(&p, one)[0].folder.as_ref(), Some(&project));
+
+    p.local_disk = local;
+    crate::vault::add_folders(&p, one, test_pass(), None, false).unwrap();
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"work");
+    assert!(unfinished_moves(&p, one).is_empty());
+    assert!(!half.exists());
+    lock_everything(&p).unwrap();
+    let _ = guard(&project, false);
+    remove_home(&p);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_files_saved_into_a_locked_folder_stay_in_reach() {
+    let (p, _, b) = live_pair("saved");
+    // The session ends without Sauron, and a file is saved into the folder.
+    open_one(&p, &b);
+    unmount_once(&b, false).unwrap();
+    fs::write(b.join("thesis"), b"today").unwrap();
+    let one = std::slice::from_ref(&b);
+    let tries: [(&str, &dyn Fn() -> Result<()>); 5] = [
+        ("unlock it", &|| {
+            crate::vault::unlock_only(&p, one, test_pass(), None).map(|_| ())
+        }),
+        ("unlock all", &|| open_everything(&p).map(|_| ())),
+        ("add it", &|| {
+            crate::vault::add_folders(&p, one, test_pass(), None, false).map(|_| ())
+        }),
+        ("lock it", &|| lock_folder(&p, &b)),
+        ("lock all", &|| lock_everything(&p)),
+    ];
+    for (what, refused) in tries {
+        // Open, or closed by an earlier version.
+        for closed in [false, true] {
+            guard(&b, closed).unwrap();
+            assert!(refused().is_err(), "{what}");
+            assert_eq!(mode(&b), 0o700, "{what}");
+            assert_eq!(fs::read(b.join("thesis")).unwrap(), b"today");
+            assert_eq!(occupied_entries(&b), 1);
+        }
+    }
+    assert_eq!(clear_locked_folder(&p, &b, "test"), Ok(1));
+    open_one(&p, &b);
+    lock_everything(&p).unwrap();
+    remove_home(&p);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn live_removing_encryption_drops_the_note_of_a_move_stopped_at_its_very_end() {
+    let (p, ..) = live_pair("late-note");
+    let project = new_project(&p);
+    let kept = backup::to_local_disk(&p, &project, &project).unwrap();
+    note_move(&p, &project, &kept).unwrap();
+    backup::empty(&project).unwrap();
+    sync::enroll(&p, &project, "test", &kept, true).unwrap();
+    assert!(unfinished_moves(&p, &[]).is_empty(), "it's encrypted");
+    let said = remove_encryption(&p, &project, "test").unwrap();
+    assert!(said.contains(kept.to_str().unwrap()), "{said}");
+    assert_eq!(fs::read(project.join("work")).unwrap(), b"work");
+    assert_eq!(fs::read(kept.join("work")).unwrap(), b"work");
+    assert_eq!(unfinished_moves(&p, &[]), []);
     remove_home(&p);
 }

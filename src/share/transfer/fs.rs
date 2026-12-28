@@ -119,8 +119,8 @@ pub struct Collected {
     pub is_dir: bool,
     pub files: Vec<StagedFile>,
     pub total_bytes: u64,
-    /// In a chosen folder but not sent: what can't be read, links, and
-    /// names that aren't text.
+    /// Chosen but not sent: what can't be read in a folder, links, and names
+    /// that aren't text or that the other post would refuse.
     pub left_out: Vec<String>,
 }
 
@@ -152,7 +152,16 @@ pub fn collect_entries(paths: &[PathBuf]) -> Result<Collected, String> {
         }
 
         if meta.is_file() {
-            validate_rel_path(&unique_root)?;
+            if validate_rel_path(&unique_root).is_err() {
+                let shown = shown_name("", &unique_root);
+                if paths.len() == 1 {
+                    return Err(format!(
+                        "{shown} can't be sent with this name. Rename it, then try again."
+                    ));
+                }
+                left_out.push(shown);
+                continue;
+            }
             let parent = root
                 .parent()
                 .filter(|path| !path.as_os_str().is_empty())
@@ -368,7 +377,11 @@ fn walk_dir(
             left_out.push(shown_name(prefix, &name));
             continue;
         }
-        validate_rel_path(&rel)?;
+        // The other post would refuse this name, and the whole folder with it.
+        if validate_rel_path(&rel).is_err() {
+            left_out.push(shown_name(prefix, &name));
+            continue;
+        }
         let size = meta.len();
         let executable = (meta.permissions().mode() & 0o111) != 0;
         *total_bytes = total_bytes

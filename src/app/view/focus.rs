@@ -2044,6 +2044,11 @@ impl App {
             .into()
         };
         let mut list = Column::new().spacing(2);
+        // While a note is named, the rows above its field are a column of
+        // their own: rows that come and go then never move the field, which
+        // would lose the cursor.
+        let mut above_field: Option<(Column<'_, Msg>, El<'_>)> = None;
+        let naming = |i: usize| fo.naming && !fo.trash_open && fo.note == i;
         // Carrying a note or nested folder out of a folder: a place to drop it at the top.
         let from_folder = carrying.is_some_and(|d| {
             if d.is_folder {
@@ -2084,7 +2089,13 @@ impl App {
         // Notes at the top of the vault first, then each folder's.
         for (i, n) in fo.notes.iter().enumerate() {
             if n.folder.is_empty() && shown(n) {
-                list = list.push(note_row(i, n, 0., k));
+                let row = note_row(i, n, 0., k);
+                if naming(i) {
+                    above_field =
+                        Some((std::mem::replace(&mut list, Column::new()).spacing(2), row));
+                } else {
+                    list = list.push(row);
+                }
             }
         }
         let folder_list = fo.folder_list();
@@ -2256,17 +2267,26 @@ impl App {
             // Still shown while folding, fading out; fading in on unfold.
             if !folded || open > 0. {
                 for i in inside {
-                    list = list.push(note_row(
+                    let row = note_row(
                         i,
                         &fo.notes[i],
                         12. + 12. * depth + 6. * (1. - open),
                         k.faded(open),
-                    ));
+                    );
+                    if naming(i) {
+                        above_field =
+                            Some((std::mem::replace(&mut list, Column::new()).spacing(2), row));
+                    } else {
+                        list = list.push(row);
+                    }
                 }
             }
         }
         if fo.notes.is_empty() && !fo.adding_folder {
             list = list.push(container(label("No notes yet.", 12, k.tertiary)).padding([8, 10]));
+        }
+        if let Some((above, field)) = above_field {
+            list = column![above, field, list.spacing(2)].spacing(2);
         }
         let note = fo.notes.get(fo.note);
         // After switching Edit, Read or Graph, the new view fades in.
@@ -2381,8 +2401,7 @@ impl App {
         let backlink_ids: Vec<usize> = if no_note_chrome {
             Vec::new()
         } else {
-            note.map(|n| files::backlink_notes(&fo.notes, &n.path()))
-                .unwrap_or_default()
+            fo.backlinks.borrow_mut().refresh(&fo.notes, fo.note)
         };
         // How open the backlinks panel is, 0 to 1: it slides open and shut.
         let bl_open = {

@@ -362,7 +362,14 @@ fn share_watch() -> Subscription<Msg> {
     })
 }
 
-fn logtime_watch(paths: sauron::config::AppPaths, user: String) -> Subscription<Msg> {
+/// How often Log time tries again when it couldn't start (a full disk).
+const LOGTIME_RETRY: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(30)
+};
+
+pub(super) fn logtime_watch(paths: sauron::config::AppPaths, user: String) -> Subscription<Msg> {
     use iced::futures::SinkExt;
     Subscription::run_with(
         Keyed(
@@ -373,13 +380,21 @@ fn logtime_watch(paths: sauron::config::AppPaths, user: String) -> Subscription<
             let paths = paths.clone();
             let user = user.clone();
             iced::stream::channel(32, async move |mut output| {
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-                let watcher = sauron::logtime::watcher::watch(paths, user, move |snap, handle| {
-                    let _ = tx.send((snap, handle));
-                });
-                if watcher.is_err() {
-                    let _ = output.send(Msg::LogTimeNotKept).await;
-                }
+                let (_watcher, mut rx) = loop {
+                    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                    let send = move |snap, handle| {
+                        let _ = tx.send((snap, handle));
+                    };
+                    // One that failed leaves no thread behind, and the next
+                    // takes the place of its shutdown hook.
+                    match sauron::logtime::watcher::watch(paths.clone(), user.clone(), send) {
+                        Ok(watcher) => break (watcher, rx),
+                        Err(_) => {
+                            let _ = output.send(Msg::LogTimeNotKept).await;
+                            tokio::time::sleep(LOGTIME_RETRY).await;
+                        }
+                    }
+                };
                 loop {
                     match rx.recv().await {
                         Some((snap, handle)) => {
@@ -595,7 +610,8 @@ fn phone_watch(id: u64, job: sauron::phone::Job) -> Subscription<Msg> {
         let (id, job) = (keyed.0 .1, keyed.1.clone());
         iced::stream::channel(16, async move |mut out| {
             let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
-            sauron::phone::start(job, move |event| {
+            // Dropped with this stream, on Cancel: that ends the request.
+            let _running = sauron::phone::start(job, move |event| {
                 let _ = send.send(event);
             });
             while let Some(event) = events.recv().await {

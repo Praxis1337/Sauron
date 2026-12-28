@@ -129,6 +129,14 @@ impl App {
                                 self.current_password = password;
                                 self.log("phone_used", "Your phone gave the folder password.");
                             }
+                            // That sheet has several buttons for it: which
+                            // one is the person's choice.
+                            (Ok(password), _)
+                                if matches!(self.modal, Some(Modal::FaceSettings)) =>
+                            {
+                                self.pass = password;
+                                self.log("phone_used", "Your phone gave the folder password.");
+                            }
                             (Ok(password), _) => {
                                 if matches!(self.modal, Some(Modal::Pass(Mode::Encrypt))) {
                                     self.again.zeroize();
@@ -155,6 +163,22 @@ impl App {
                     }
                 }
             }
+            Msg::PhonePassChecked(result) => {
+                self.busy = false;
+                if !matches!(self.modal, Some(Modal::PhoneSetup(PhoneStep::Password))) {
+                    return Task::none();
+                }
+                match result.and_then(|()| vault::phone::new_salt()) {
+                    Ok(salt) => {
+                        let user = self.user_name.clone();
+                        self.start_phone(sauron::phone::Job::Pair { salt, user }, None, salt);
+                    }
+                    Err(e) => {
+                        self.pass.zeroize();
+                        self.error = e;
+                    }
+                }
+            }
             Msg::PhoneSaved(result) => {
                 self.busy = false;
                 self.phone_enrolled = vault::phone::enrolled(&self.p);
@@ -168,7 +192,11 @@ impl App {
                         self.opened = Instant::now();
                         self.modal = Some(Modal::PhoneSetup(PhoneStep::Done));
                     }
-                    Err(e) => self.error = e,
+                    Err(e) => {
+                        self.error = format!(
+                            "{e} Delete the new Sauron passkey from your phone, then try again."
+                        );
+                    }
                 }
             }
             Msg::PhoneForgotten(result) => {

@@ -2,11 +2,11 @@
 //! background Cluster Share service.
 
 use super::{RecentShareDone, SendPayload, ShareTransfer};
-use crate::app::{notify, notify_told, App, Msg};
+use crate::app::{notify, notify_told, notify_urgent, App, Msg};
 use iced::Task;
 use sauron::share::{
-    crypto::is_wrong_code, left_out_text, transfer::free_space_bytes, PeerLookupStatus, ShareCmd,
-    ShareEvent, TransferDirection, TransferState,
+    crypto::is_wrong_code, discovery::PEER_TTL, left_out_text, transfer::free_space_bytes,
+    PeerLookupStatus, ShareEvent, TransferDirection, TransferState,
 };
 use std::time::Instant;
 
@@ -56,19 +56,42 @@ impl App {
                 self.share
                     .selected_peers
                     .retain(|ip| peers.iter().any(|p| p.ip == *ip && p.receiving));
+                // Posts asked for a code, or next in line, that turned
+                // Receive off or left: their send is dropped, and said so.
+                let mut skipped = Vec::new();
+                // Posts in other clusters answer only while the page is on
+                // screen: one missing after a look elsewhere may still come.
+                let looked = self.share.told_visible;
+                let looked = looked.is_some_and(|since| since.elapsed() > PEER_TTL);
+                let now = |ip| peers.iter().find(|p| p.ip == ip);
+                let stopped = |ip| now(ip).map_or(looked, |p| !p.receiving);
                 if let Some(target) = &self.share.pin_target {
-                    if let Some(updated) = peers.iter().find(|p| p.ip == target.ip) {
-                        if !updated.receiving {
-                            self.share.pin_target = None;
-                            self.share.pin_input.clear();
-                            self.share.pin_error = None;
-                            self.share.pending_payload = None;
-                        } else {
+                    if !stopped(target.ip) {
+                        if let Some(updated) = now(target.ip) {
                             self.share.pin_target = Some(updated.clone());
                         }
+                    } else {
+                        skipped.push(target.host.clone());
+                        self.share.pin_target = None;
+                        self.share.pin_input.clear();
+                        self.share.pin_error = None;
+                        self.share.pending_payload = None;
                     }
                 }
+                self.share.batch_queue.retain(|(p, _)| {
+                    let stopped = stopped(p.ip);
+                    if stopped {
+                        skipped.push(p.host.clone());
+                    }
+                    !stopped
+                });
                 self.share.peers = peers;
+                if !skipped.is_empty() {
+                    let posts = skipped.join(", ");
+                    self.share.banner =
+                        Some((format!("Not sent to {posts}: no longer receiving."), true));
+                    self.advance_batch_pin_prompt();
+                }
                 if let Some(target) = self.share.looking_host.as_deref() {
                     let target_short = sauron::share::discovery::short_host(target);
                     let looking_ip = self.share.looking_ip;
@@ -221,11 +244,8 @@ impl App {
                     && taken_files.saturating_add(file_count) <= MAX_AUTO_ACCEPT_SESSION_FILES;
                 if self.c.share_auto_accept && paired {
                     if is_text {
-                        self.share.send_cmd(ShareCmd::Accept {
-                            id,
-                            save_dir: self.share_effective_save_dir(),
-                            require_gocryptfs: false,
-                        });
+                        let save_dir = self.share_effective_save_dir();
+                        self.share.accept_offer(id, save_dir, false);
                         return Task::none();
                     }
                     self.sync_share_save_dir();
@@ -249,17 +269,17 @@ impl App {
                                 taken_bytes.saturating_add(total_bytes),
                                 taken_files.saturating_add(file_count),
                             );
-                            self.share.send_cmd(ShareCmd::Accept {
-                                id,
-                                save_dir,
-                                require_gocryptfs,
-                            });
+                            self.share.accept_offer(id, save_dir, require_gocryptfs);
                             return Task::none();
                         }
                     }
                 }
                 // The island asks while it can be seen; else a notification.
                 if !self.focused && !self.island_takes_offers() {
+                    // Behind an alert the island holds its banners back too.
+                    if self.island_alerting() && self.c.desktop_clock.notifications {
+                        return notify_urgent(vec![summary]);
+                    }
                     return notify(vec![summary]);
                 }
             }
@@ -374,7 +394,7 @@ impl App {
                                 SendPayload::Files(paths) => self.share.add_paths(paths),
                                 SendPayload::Text(text) => {
                                     self.share.text_mode = true;
-                                    self.share.text_input = text;
+                                    self.share.set_text(text);
                                 }
                             }
                         }

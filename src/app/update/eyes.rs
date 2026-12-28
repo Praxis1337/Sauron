@@ -74,7 +74,8 @@ impl App {
             return Task::none();
         }
         self.eyes.timer.break_active = true;
-        // The island asks, when it can be seen; else the note's own window.
+        // The island asks, when it can be seen and no alert has it; else the
+        // note's own window.
         if self.island_note() {
             return Task::none();
         }
@@ -220,15 +221,17 @@ impl App {
 
     /// The break window closed with the person's choice.
     fn eye_break_closed(&mut self, res: Result<EyeBreakChoice, String>) -> Task<Msg> {
+        // Postponed from the main window during the break: that choice wins,
+        // unless the window itself was asked for a later one.
+        if self.eyes.timer.break_active && !matches!(res, Ok(EyeBreakChoice::Postpone(_))) {
+            self.eyes.timer.reset(Instant::now());
+        }
         match res {
-            Ok(EyeBreakChoice::Done) => {
-                self.eyes.timer.reset(Instant::now());
-            }
+            Ok(EyeBreakChoice::Done) => {}
             Ok(EyeBreakChoice::Postpone(mins)) => {
                 self.eyes.timer.postpone_mins(mins, Instant::now());
             }
             Err(_) => {
-                self.eyes.timer.reset(Instant::now());
                 return notify(vec![
                     "20-20-20 Eye Break: look at something ~20 feet away for 20 seconds.".into(),
                 ]);

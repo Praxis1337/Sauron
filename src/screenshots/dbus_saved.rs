@@ -1,19 +1,26 @@
 use super::{program, Event, Saved, Shot};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
+    os::unix::fs::MetadataExt,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 /// Requests that make GNOME take a screenshot for the caller.
-pub(super) const SCREENSHOT_CALLS: [&str; 4] = [
+pub(super) const SCREENSHOT_CALLS: [&str; 8] = [
     "type='method_call',interface='org.freedesktop.portal.Screenshot',member='Screenshot'",
-    "type='method_call',interface='org.gnome.Shell.Screenshot'",
+    // Only the calls that take a picture, not those that pick an area, say.
+    "type='method_call',interface='org.gnome.Shell.Screenshot',member='Screenshot'",
+    "type='method_call',interface='org.gnome.Shell.Screenshot',member='ScreenshotArea'",
+    "type='method_call',interface='org.gnome.Shell.Screenshot',member='ScreenshotWindow'",
+    "type='method_call',interface='org.gnome.Shell.Screenshot',member='InteractiveScreenshot'",
     // Screen recordings: GNOME's own (which can save anywhere, not only to
-    // the Videos folder watched for new files), and the portal's.
-    "type='method_call',interface='org.gnome.Shell.Screencast'",
+    // the Videos folder watched for new files), and the portal's. Starting
+    // one, not stopping it.
+    "type='method_call',interface='org.gnome.Shell.Screencast',member='Screencast'",
+    "type='method_call',interface='org.gnome.Shell.Screencast',member='ScreencastArea'",
     "type='method_call',interface='org.freedesktop.portal.ScreenCast',member='Start'",
 ];
 
@@ -124,9 +131,48 @@ pub fn gnome_capture(name: &str) -> Option<bool> {
     }
 }
 
+/// Whether a new picture is named as GNOME names a screenshot in any
+/// language, such as "Снимок экрана от 2026-12-27 10-00-00.png": the words are
+/// translated, the time stamp never is. The stamp must be from around `now`
+/// (a day either way, whatever the time zone), so an old one that is copied
+/// isn't taken for a new screenshot.
+pub(super) fn stamped_capture(name: &str, now: chrono::NaiveDateTime) -> bool {
+    let Some(stem) = name.strip_suffix(".png") else {
+        return false;
+    };
+    const STAMP: usize = "2026-12-27 10-00-00".len();
+    !name.starts_with('.')
+        && stem.contains(char::is_alphabetic)
+        && (0..stem.len())
+            .filter_map(|at| stem.get(at..at + STAMP))
+            .filter_map(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H-%M-%S").ok())
+            .any(|at| (now - at).abs() < chrono::TimeDelta::days(1))
+}
+
+/// Whether the new file `name` in `folder` is a capture by GNOME, and
+/// whether a recording. `known` are the [`capture_folders`]; elsewhere, and
+/// in other languages, only a file `created` there with a fresh time stamp.
+fn new_capture(
+    folder: &Path,
+    name: &str,
+    created: bool,
+    known: &[std::path::PathBuf],
+) -> Option<bool> {
+    known
+        .iter()
+        .any(|k| k == folder)
+        .then(|| gnome_capture(name))
+        .flatten()
+        .or_else(|| {
+            (created && stamped_capture(name, chrono::Local::now().naive_local())).then_some(false)
+        })
+}
+
 /// The folders GNOME saves screenshots and recordings in: the Pictures and
 /// Videos folders (from `user-dirs.dirs`) and their `Screenshots` and
 /// `Screencasts` subfolders.
+///
+/// Pictures comes second, at [`PICTURES`].
 pub(super) fn capture_folders(home: &Path) -> Vec<std::path::PathBuf> {
     let dirs = fs::read_to_string(home.join(".config/user-dirs.dirs")).unwrap_or_default();
     let dir = |key: &str, fallback: &str| {
@@ -148,6 +194,38 @@ pub(super) fn capture_folders(home: &Path) -> Vec<std::path::PathBuf> {
         videos.join("Screencasts"),
         videos,
     ]
+}
+
+/// Where Pictures is among the [`capture_folders`].
+const PICTURES: usize = 1;
+
+fn unix_secs() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// Whether to watch the folder `path` that is in `parent`: one of the
+/// `known` ones, or any in Pictures, as "Screenshots" is translated too.
+fn may_hold_captures(parent: &Path, path: &Path, known: &[std::path::PathBuf]) -> bool {
+    let hidden = path
+        .file_name()
+        .is_none_or(|n| n.as_encoded_bytes().starts_with(b"."));
+    known.iter().any(|k| k == path) || (!hidden && known.get(PICTURES).is_some_and(|p| p == parent))
+}
+
+/// Watch `folder` for new files. True when it wasn't watched yet.
+fn watch_folder(fd: i32, folder: &Path, watched: &mut HashMap<i32, std::path::PathBuf>) -> bool {
+    let Ok(c) = std::ffi::CString::new(folder.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    let mask = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_ONLYDIR;
+    // SAFETY: valid descriptor and NUL-terminated path.
+    let wd = unsafe { libc::inotify_add_watch(fd, c.as_ptr(), mask) };
+    // The same folder always gets the same number.
+    if wd < 0 || watched.contains_key(&wd) {
+        return false;
+    }
+    watched.insert(wd, folder.to_owned());
+    true
 }
 
 /// Stops [`watch_saved`] when dropped.
@@ -175,34 +253,50 @@ pub fn watch_saved(
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopped = Arc::clone(&stop);
     let home = home.to_path_buf();
+    // When the folders were last looked for: a file in a new one is news if
+    // it was made since.
+    let mut looked = unix_secs();
     std::thread::Builder::new()
         .name("sauron-saved".into())
         .spawn(move || {
             let mut watched: HashMap<i32, std::path::PathBuf> = HashMap::new();
+            let mut known = Vec::new();
+            // Folders that just appeared, to watch at once: GNOME makes its
+            // own with the first screenshot, and saves in it straight away.
+            let mut appeared: Vec<std::path::PathBuf> = Vec::new();
+            // Files found in those, which their new watch may report too.
+            let mut listed = HashSet::new();
             let mut next_refresh = Instant::now();
             let mut buffer = [0u8; 4096];
             while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
-                // The subfolders appear with the first screenshot or recording.
+                let since = looked;
                 if Instant::now() >= next_refresh {
                     next_refresh = Instant::now() + Duration::from_secs(5);
-                    for folder in capture_folders(&home) {
-                        if watched.values().any(|w| *w == folder) || !folder.is_dir() {
-                            continue;
-                        }
-                        let Ok(c) = std::ffi::CString::new(folder.as_os_str().as_encoded_bytes())
-                        else {
-                            continue;
-                        };
-                        // SAFETY: valid descriptor and NUL-terminated path.
-                        let wd = unsafe {
-                            libc::inotify_add_watch(
-                                fd,
-                                c.as_ptr(),
-                                libc::IN_CREATE | libc::IN_MOVED_TO,
-                            )
-                        };
-                        if wd >= 0 {
-                            watched.insert(wd, folder);
+                    looked = unix_secs();
+                    known = capture_folders(&home);
+                    // Those watched already too: unlocking an encrypted
+                    // folder puts another one in its place.
+                    appeared.extend(known.iter().chain(watched.values()).cloned());
+                }
+                while let Some(folder) = appeared.pop() {
+                    if !watch_folder(fd, &folder, &mut watched) {
+                        continue;
+                    }
+                    for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                        let path = entry.path();
+                        let name = entry.file_name();
+                        if entry.file_type().is_ok_and(|t| !t.is_file()) {
+                            if may_hold_captures(&folder, &path, &known) {
+                                appeared.push(path);
+                            }
+                        } else if let Some(recording) =
+                            new_capture(&folder, &name.to_string_lossy(), true, &known)
+                        {
+                            // Not what was there before the folder was.
+                            if entry.metadata().is_ok_and(|m| m.ctime() >= since) {
+                                listed.insert(path.clone());
+                                send(Event::Saved(Saved { path, recording }));
+                            }
                         }
                     }
                 }
@@ -232,19 +326,26 @@ pub fn watch_saved(
                         let name = name.trim_end_matches('\0');
                         if mask & libc::IN_IGNORED != 0 {
                             watched.remove(&wd);
-                        } else if mask & libc::IN_ISDIR == 0 {
-                            if let (Some(folder), Some(recording)) =
-                                (watched.get(&wd), gnome_capture(name))
+                        } else if let Some(folder) = watched.get(&wd) {
+                            let path = folder.join(name);
+                            let created = mask & libc::IN_CREATE != 0;
+                            if mask & libc::IN_ISDIR != 0 {
+                                if may_hold_captures(folder, &path, &known) {
+                                    appeared.push(path);
+                                }
+                            } else if let Some(recording) =
+                                new_capture(folder, name, created, &known)
                             {
-                                send(Event::Saved(Saved {
-                                    path: folder.join(name),
-                                    recording,
-                                }));
+                                if !listed.contains(&path) {
+                                    send(Event::Saved(Saved { path, recording }));
+                                }
                             }
                         }
                         at += 16 + len;
                     }
                 }
+                // Whatever a new watch had to say of them has been read.
+                listed.clear();
             }
             // SAFETY: closing the descriptor this thread owns.
             unsafe { libc::close(fd) };

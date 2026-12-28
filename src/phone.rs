@@ -30,6 +30,7 @@ use libwebauthn::transport::{Channel as _, ChannelSettings, Device};
 use libwebauthn::webauthn::WebAuthn;
 use libwebauthn::UvUpdate;
 use serde_bytes::ByteBuf;
+use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
 /// The name the passkey is saved under on the phone.
@@ -103,8 +104,11 @@ impl std::fmt::Debug for Event {
 }
 
 /// Run `job` on its own thread, reporting through `send`; the last event is
-/// its result. Returns at once.
-pub fn start(job: Job, send: impl Fn(Event) + Send + Sync + 'static) {
+/// its result. Returns at once. Dropping what it returns ends the job: the
+/// connection to the phone closes, so approving there later does nothing.
+#[must_use]
+pub fn start(job: Job, send: impl Fn(Event) + Send + Sync + 'static) -> oneshot::Sender<()> {
+    let (running, dropped) = oneshot::channel();
     let send = std::sync::Arc::new(send);
     let _ = std::thread::Builder::new()
         .name("sauron-phone".into())
@@ -124,7 +128,7 @@ pub fn start(job: Job, send: impl Fn(Event) + Send + Sync + 'static) {
                     });
                 }
             };
-            runtime.block_on(async {
+            runtime.block_on(until_dropped(dropped, async {
                 let report = send.clone();
                 let status = move |s: &str| report(Event::Status(s.into()));
                 match job {
@@ -137,10 +141,16 @@ pub fn start(job: Job, send: impl Fn(Event) + Send + Sync + 'static) {
                         send(Event::Secret(result));
                     }
                 }
-            });
+            }));
             // Don't wait for a tunnel that is still closing.
             runtime.shutdown_background();
         });
+    running
+}
+
+/// `job`, given up as soon as the other end of `dropped` is.
+async fn until_dropped(dropped: oneshot::Receiver<()>, job: impl std::future::Future<Output = ()>) {
+    futures_util::future::select(std::pin::pin!(job), dropped).await;
 }
 
 /// `job`, given up after a while so a phone that never answers doesn't hang
@@ -351,5 +361,29 @@ mod tests {
         let (width, modules) = qr_modules("FIDO:/1234567890").unwrap();
         assert_eq!(modules.len(), width * width);
         assert!(modules.iter().any(|m| *m) && modules.iter().any(|m| !m));
+    }
+
+    #[test]
+    fn a_request_ends_when_it_is_cancelled() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (running, dropped) = oneshot::channel();
+        // Held by the request, as its connection to the phone is.
+        let (connection, closed) = oneshot::channel::<()>();
+        let phone_never_answers = async move {
+            let _connection = connection;
+            std::future::pending::<()>().await
+        };
+        runtime.block_on(async {
+            let request = tokio::spawn(until_dropped(dropped, phone_never_answers));
+            tokio::task::yield_now().await;
+            assert!(!request.is_finished(), "it waits for the phone");
+            drop(running);
+            let ended = tokio::time::timeout(Duration::from_secs(5), request).await;
+            ended.expect("it ends at once").unwrap();
+            assert!(closed.await.is_err(), "the connection went with it");
+        });
     }
 }

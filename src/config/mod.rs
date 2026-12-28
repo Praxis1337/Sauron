@@ -184,6 +184,9 @@ pub struct Config {
     /// Eyes Comfort dimming coat, color tint, and 20-20-20 reminder settings.
     pub eye_comfort: crate::eye_comfort::EyeComfortConfig,
     pub encrypt_dirs: Vec<PathBuf>,
+    /// Never saved: the file that couldn't be read at start. These are then
+    /// not the person's settings, and must not be written over theirs.
+    pub unread: Option<PathBuf>,
 }
 
 /// The settings file format; see `parse_ini_bytes_inner` (in parse.rs) for
@@ -238,6 +241,7 @@ impl Default for Config {
             ui: UiPrefs::default(),
             eye_comfort: crate::eye_comfort::EyeComfortConfig::default(),
             encrypt_dirs: Vec::new(),
+            unread: None,
         }
     }
 }
@@ -250,8 +254,16 @@ pub enum ConfigError {
     NotADirectory(PathBuf),
     NotARegularFile(PathBuf),
     InvalidPath(String),
-    Parse { line: usize, message: String },
-    Io { path: PathBuf, source: io::Error },
+    /// Not saved: this file couldn't be read at start.
+    Unread(PathBuf),
+    Parse {
+        line: usize,
+        message: String,
+    },
+    Io {
+        path: PathBuf,
+        source: io::Error,
+    },
 }
 
 impl fmt::Display for ConfigError {
@@ -271,6 +283,13 @@ impl fmt::Display for ConfigError {
                 write!(f, "Expected regular file at {}", path.display())
             }
             ConfigError::InvalidPath(msg) => write!(f, "Invalid path in configuration: {msg}"),
+            ConfigError::Unread(path) => {
+                write!(
+                    f,
+                    "Not saved: {} couldn't be read when Sauron started",
+                    path.display()
+                )
+            }
             ConfigError::Parse { line, message } => {
                 write!(f, "Config parse error at line {line}: {message}")
             }
@@ -359,7 +378,48 @@ impl Config {
         }
     }
 
+    /// [`Config::load_with_migration`] for a start. A read can fail for a
+    /// moment (a home folder on the network), so it's tried again; when the
+    /// file is there and still can't be read, the defaults stand in for it.
+    pub fn load_at_start(paths: &AppPaths) -> Result<(Self, Vec<String>, bool), ConfigError> {
+        for _ in 0..5 {
+            match Self::load_with_migration(paths) {
+                Err(ConfigError::Io { .. }) => {
+                    std::thread::sleep(std::time::Duration::from_millis(200))
+                }
+                loaded => return loaded,
+            }
+        }
+        match Self::load_with_migration(paths) {
+            Err(ConfigError::Io { path, source }) => {
+                let warning = format!("{}: {source}; using default settings", path.display());
+                Ok((Self::standing_in(path), vec![warning], false))
+            }
+            loaded => loaded,
+        }
+    }
+
+    /// The defaults, for settings in a `file` that can't be read: nothing of
+    /// a first start shows, since this most likely isn't one.
+    fn standing_in(file: PathBuf) -> Self {
+        let mut c = Self {
+            welcome_seen: true,
+            notice_accepted: true,
+            beta_intro_revision: BETA_INTRO_REVISION,
+            news_revision: NEWS_REVISION,
+            logtime_setup_seen: true,
+            credits_seen: true,
+            unread: Some(file),
+            ..Self::default()
+        };
+        c.see_all_new_marks();
+        c
+    }
+
     pub fn save_atomic(&self, paths: &AppPaths) -> Result<(), ConfigError> {
+        if let Some(file) = &self.unread {
+            return Err(ConfigError::Unread(file.clone()));
+        }
         let serialized = self.serialize_ini_bytes()?;
         let dir_file = ensure_secure_config_dir(paths)?;
 

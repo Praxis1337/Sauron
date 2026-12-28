@@ -86,6 +86,9 @@ const LINGER: Duration = Duration::from_millis(300);
 pub const HELD: Duration = Duration::from_secs(2);
 /// How long a device must stay off before it counts as off.
 const OFF_GRACE: Duration = Duration::from_millis(500);
+/// How long a program must have stopped recording, while another goes on,
+/// before its next recording counts as a new one.
+const RECORDER_GONE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Device {
@@ -220,6 +223,32 @@ struct State {
     on: bool,
     /// When it last looked in use (for the off grace).
     last_used: Option<Instant>,
+    /// Who was reported since it turned on, and when each last used it.
+    told: Vec<(User, Instant)>,
+}
+
+/// The same program: by process ID, or by name for those that gave none.
+fn same_user(a: &User, b: &User) -> bool {
+    a.pid == b.pid && (a.pid != 0 || a.program == b.program)
+}
+
+impl State {
+    /// Those of `users` not reported yet, who count as reported from now on.
+    fn newcomers(&mut self, users: &[User], now: Instant) -> Vec<User> {
+        self.told
+            .retain(|(_, seen)| now.duration_since(*seen) < RECORDER_GONE);
+        let mut new = Vec::new();
+        for user in users {
+            match self.told.iter_mut().find(|(told, _)| same_user(told, user)) {
+                Some((_, seen)) => *seen = now,
+                None => {
+                    self.told.push((user.clone(), now));
+                    new.push(user.clone());
+                }
+            }
+        }
+        new
+    }
 }
 
 /// Watch the camera and microphone until the returned [`Watcher`] is
@@ -305,8 +334,8 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                     } else if is_capture_node(&name) {
                         capture_open = (capture_open + change).max(0);
                         if change > 0 {
-                            let users = direct_recorders(proc);
-                            if !users.is_empty() && !microphone.on {
+                            let users = microphone.newcomers(&direct_recorders(proc), now);
+                            if !users.is_empty() {
                                 microphone.on = true;
                                 microphone.last_used = Some(now);
                                 send(Event::On {
@@ -463,11 +492,13 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                             users.extend(hidden_recorders());
                         }
                     }
-                    users.sort_by_key(|u| u.pid);
-                    users.dedup_by_key(|u| u.pid);
+                    users.sort_by(|a, b| (a.pid, &a.program).cmp(&(b.pid, &b.program)));
+                    users.dedup_by(|a, b| same_user(a, b));
                     if !users.is_empty() {
                         microphone.last_used = Some(now);
-                        if !microphone.on {
+                        // The first one, then each that joins it.
+                        let users = microphone.newcomers(&users, now);
+                        if !users.is_empty() {
                             microphone.on = true;
                             send(Event::On {
                                 device: Device::Microphone,
@@ -481,6 +512,7 @@ pub fn watch(send: impl Fn(Event) + Send + 'static) -> Result<Watcher, String> {
                             .is_none_or(|t| now.duration_since(t) >= OFF_GRACE)
                     {
                         microphone.on = false;
+                        microphone.told.clear();
                         send(Event::Off(Device::Microphone));
                     }
                 }

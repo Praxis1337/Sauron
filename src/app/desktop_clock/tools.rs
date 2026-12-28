@@ -288,10 +288,16 @@ impl App {
         Ok(())
     }
 
+    /// Whether an alert has the island: nothing else it asks can be seen
+    /// until that one is answered.
+    pub(in crate::app) fn island_alerting(&self) -> bool {
+        self.desktop_clock.alert.is_some() && self.island_shows(self.c.desktop_clock.tools.alerts)
+    }
+
     /// The note before an eye break, in the island if it can show it:
     /// the break starts in 30 seconds unless it's snoozed.
     pub(in crate::app) fn island_note(&mut self) -> bool {
-        if !self.island_shows(self.c.desktop_clock.tools.breaks) {
+        if !self.island_shows(self.c.desktop_clock.tools.breaks) || self.island_alerting() {
             return false;
         }
         self.desktop_clock.asks += 1;
@@ -304,7 +310,7 @@ impl App {
 
     /// Whether Share's offers are answered in the island.
     pub(in crate::app) fn island_takes_offers(&self) -> bool {
-        self.island_shows(self.c.desktop_clock.tools.share)
+        self.island_shows(self.c.desktop_clock.tools.share) && !self.island_alerting()
     }
 
     /// What the island asks: an alert first, then the eye break's note,
@@ -598,14 +604,34 @@ impl App {
         }
     }
 
+    /// What waited to be said in an island that failed, or was turned off:
+    /// notifications say it.
+    fn say_without_island(&mut self) -> Task<Msg> {
+        if self.c.desktop_clock.enabled && self.desktop_clock.error.is_none() {
+            return Task::none();
+        }
+        let space = match self.desktop_clock.space.take() {
+            Some(_) => self.island_space(),
+            None => Task::none(),
+        };
+        match self.desktop_clock.sign_in.take() {
+            Some(_) if self.attendo.view.needs_sign_in() => {
+                Task::batch([space, self.island_sign_in()])
+            }
+            _ => space,
+        }
+    }
+
     /// The island came on screen or went: what it was asking goes to
     /// Sauron's own windows while it can't be seen, or its tool's switch
     /// is off.
     pub(in crate::app) fn settle_island(&mut self) -> Task<Msg> {
-        // The note before an eye break: its own window, unless the screen
-        // is locked (the break then waits anyway).
+        let said = self.say_without_island();
+        // The note before an eye break: its own window, also once an alert
+        // has the island, unless the screen is locked (the break then waits
+        // anyway).
         let note = if self.desktop_clock.note.is_some()
-            && !self.island_shows(self.c.desktop_clock.tools.breaks)
+            && (!self.island_shows(self.c.desktop_clock.tools.breaks) || self.island_alerting())
             && !self.logtime.snap.currently_locked
         {
             self.desktop_clock.note = None;
@@ -613,6 +639,7 @@ impl App {
         } else {
             Task::none()
         };
+        let note = Task::batch([said, note]);
         if self.island_shows(self.c.desktop_clock.tools.alerts) {
             return note;
         }

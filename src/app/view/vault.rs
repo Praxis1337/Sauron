@@ -528,6 +528,63 @@ impl App {
             ));
         }
 
+        for left in &self.unfinished {
+            let name = left
+                .folder
+                .as_deref()
+                .map_or("a folder".into(), |dir| tilde_path(&self.p.home_dir, dir));
+            let mut actions = Column::new().spacing(6);
+            if left.here {
+                if let Some(dir) = &left.folder {
+                    actions = actions.push(btn(
+                        k,
+                        Btn::Primary,
+                        None,
+                        "Finish encrypting…",
+                        (!self.busy).then_some(Msg::BrowserGuide(None)),
+                    ));
+                    // Refused unless the folder has all of it.
+                    if !left.emptied {
+                        actions = actions.push(btn(
+                            k,
+                            Btn::Destructive,
+                            None,
+                            "Delete backup",
+                            Some(Msg::DeleteBackup(dir.clone())),
+                        ));
+                    }
+                }
+                actions = actions.push(btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::ExternalLink),
+                    "Show in Files",
+                    Some(Msg::OpenFolder(left.backup.clone())),
+                ));
+            }
+            page = page.push(glass::tile(
+                k,
+                16.,
+                Some(k.tint(k.warning)),
+                container(
+                    row![
+                        icon(Icon::AlertCircle, 18).color(k.warning),
+                        column![
+                            strong(format!("Encrypting {name} didn't finish"), 13, k.text),
+                            label(left.advice(), 12, k.secondary),
+                        ]
+                        .spacing(3)
+                        .width(Length::Fill),
+                        actions,
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .padding(14)
+                .width(Length::Fill),
+            ));
+        }
+
         for (dir, backup) in &self.backups {
             page = page.push(glass::tile(
                 k,
@@ -609,13 +666,13 @@ impl App {
             .into()
         };
 
-        let last_opened = |open: bool| -> String {
-            match self.last_opened_how {
+        let last_opened = |folders: &[PathBuf], open: bool| -> String {
+            match folders.iter().find_map(|f| self.opened_how.get(f)) {
                 Some(UnlockHow::Phone) => "With your phone".into(),
                 Some(UnlockHow::Face) => "With your face".into(),
                 Some(UnlockHow::Password) => "With password".into(),
                 None if open => "Open now".into(),
-                None => "Not yet".into(),
+                None => "Not since Sauron started".into(),
             }
         };
 
@@ -784,7 +841,8 @@ impl App {
                 } else {
                     "Locked".into()
                 };
-                let profile_str = short_meta_path(&format!("~/{}", browser.profile), 28);
+                let profile = browser.profile_dir(&self.p.home_dir);
+                let profile_str = short_meta_path(&tilde_path(&self.p.home_dir, &profile), 28);
                 let grid = column![
                     row![
                         meta_tile("Status", status_val),
@@ -796,7 +854,7 @@ impl App {
                         meta_tile(
                             "Last opened",
                             if protected {
-                                last_opened(open)
+                                last_opened(&b_folders, open)
                             } else {
                                 "Not protected".into()
                             }
@@ -935,7 +993,7 @@ impl App {
                         meta_tile(
                             "Last opened",
                             if is_managed {
-                                last_opened(open)
+                                last_opened(std::slice::from_ref(&dir), open)
                             } else {
                                 "Not yet".into()
                             }

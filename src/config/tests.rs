@@ -696,3 +696,41 @@ fn desktop_clock_round_trip_and_validation() {
         assert_eq!(partial.desktop_clock, ClockPrefs::default());
     }
 }
+
+#[test]
+fn a_read_that_fails_for_a_moment_is_tried_again_at_start() {
+    let home = std::env::temp_dir().join(format!("sg-retry-{}", std::process::id()));
+    fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    // No file yet: a normal first start.
+    let (first, ..) = Config::load_at_start(&paths).unwrap();
+    assert_eq!(first, Config::default());
+    let mine = Config {
+        welcome_seen: true,
+        ..Config::default()
+    };
+    mine.save_atomic(&paths).unwrap();
+    let file = paths.settings_file.clone();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let back = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    });
+    let (c, warnings, _) = Config::load_at_start(&paths).unwrap();
+    back.join().unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(c, mine);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_share_folder_that_cant_be_written_down_is_left_out() {
+    let cfg = Config {
+        theme: ThemeMode::Dark,
+        share_save_dir: Some("/home/me/My files ".into()),
+        ..Config::default()
+    };
+    let saved = Config::parse_ini_bytes(&cfg.serialize_ini_bytes().unwrap()).unwrap();
+    assert_eq!(saved.theme, ThemeMode::Dark);
+    assert_eq!(saved.share_save_dir, None);
+}

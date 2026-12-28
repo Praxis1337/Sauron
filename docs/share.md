@@ -8,7 +8,7 @@ Cluster Share lets two workstations on a 42/1337 campus send files, folders, or 
 
 ## 1. Peer Discovery (`src/share/discovery.rs`)
 
-- **Same-cluster auto-discovery**: Broadcasts lightweight UDP beacons (`BCSH1 <host> <port> <receiving> [user]`) on port `41337` within the `/16` cluster subnet, expiring stale peers after `PEER_TTL` (`7s`). Users can hide their login username in Settings.
+- **Same-cluster auto-discovery**: Broadcasts lightweight UDP beacons (`BCSH1 <host> <port> <receiving> [user]`) on port `41337` within the `/16` cluster subnet, expiring stale peers after `PEER_TTL` (`7s`). A post is announced, and answers others, only while its Share page is on screen or Receive is on: not on another page, nor with the window closed. Users can hide their login username in Settings.
 - **Cross-cluster discovery**: Posts in other clusters (different `/16` subnets) can be added by campus hostname (e.g. `c1r4p7`), resolved via campus DNS, and queried directly via UDP unicast probes (`BCSH1Q`).
 - **Proximity labels**: Classifies discovered posts into `"same row"`, `"cluster <N>"`, or `"local network"` based on campus hostname conventions.
 
@@ -27,11 +27,14 @@ Every connection is authenticated and encrypted before any metadata (even filena
 
 ## 3. Transfer Protocol, Resumption & Vault Integration (`src/share/transfer/`)
 
-- **Supported payloads** ([`src/share/transfer/protocol.rs`](../src/share/transfer/protocol.rs)): Single files, recursive directory trees (symlink-free, validated depth and path components), and text snippets (`FRAME_TEXT_BODY`). What a folder has that can't be sent (files or folders you can't read, links, names that aren't text, a chosen folder with nothing in it) is left out, and the sender is told: under the finished transfer, on Home and in the notification (`left_out_text`).
+- **Supported payloads** ([`src/share/transfer/protocol.rs`](../src/share/transfer/protocol.rs)): Single files, recursive directory trees (symlink-free, validated depth and path components), and text snippets (`FRAME_TEXT_BODY`). What a folder has that can't be sent (files or folders you can't read, links, names that aren't text or that the receiver refuses, such as `.lock` or one with a backslash, a chosen folder with nothing in it) is left out, and the sender is told: under the finished transfer, on Home and in the notification (`left_out_text`).
 - **Safe staging & resume** ([`src/share/transfer/fs.rs`](../src/share/transfer/fs.rs), [`src/share/transfer/receiver.rs`](../src/share/transfer/receiver.rs)):
   - Incoming files stream into a locked `.sauron-part-<resume_id>` staging directory (`0700`) and finalize into the destination folder using `renameat2(..., RENAME_NOREPLACE)` so existing files are never silently overwritten.
-  - A deterministic 16-byte `resume_id` allows interrupted multi-file transfers to verify already-received chunks and resume cleanly on retry.
+  - A deterministic 16-byte `resume_id` allows interrupted multi-file transfers to verify already-received chunks and resume cleanly on retry. Both posts first read again what was already received, so their time limits grow with its size, by 30 minutes at most (`resume_wait`).
+- **Cancel and stalled posts** ([`src/share/transfer/sender.rs`](../src/share/transfer/sender.rs)): A send ends within seconds of Cancel, even when the other post has stopped reading, and by itself after 60 seconds in which it took nothing (`FRAME_IDLE_TIMEOUT`).
+- **Several posts at once**: Posts without a saved code are asked for one by one. When one stops receiving or leaves the network meanwhile, a banner names it and the next one is asked for. Posts in other clusters answer only while the Share page is on screen, so one missing just after coming back to the page is still waited for.
 - **When a transfer ends**: while Sauron's window isn't in front, a notification says whether it was sent, received or failed, and why. When the island is on, its pill says **Sent** or **Received** instead, and the notification waits on its list; one that failed or left files out always notifies. Cancelled transfers stay quiet.
+- **Save folder**: one whose path ends with a space or holds a control character is refused with a message, since `settings.ini` can't keep it.
 - **Vault integration** ([`src/app/update/share/vault_link.rs`](../src/app/update/share/vault_link.rs)): When `share_encrypt_vault` is enabled, received files land directly inside a `gocryptfs`-mounted Vault folder (defaulting to `~/Sauron-Share`), prompting to unlock the Vault first if locked.
 
 ---

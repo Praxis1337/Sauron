@@ -13,7 +13,10 @@ pub(in crate::app) use events::ended_text;
 pub(in crate::app) use state::{RecentShareDone, SendPayload, ShareState, ShareTransfer};
 
 use crate::app::{off_runtime_result, App, Msg};
-use iced::Task;
+use iced::{
+    widget::text_editor::{Action, Motion},
+    Task,
+};
 use sauron::share::{
     crypto::normalize_pin,
     transfer::{free_space_bytes, MAX_TEXT_BYTES},
@@ -27,8 +30,8 @@ impl App {
             Msg::ShareService(tx) => {
                 self.share.cmd = Some(tx);
                 self.sync_share_save_dir();
-                self.share
-                    .send_cmd(ShareCmd::SetVisible(self.tab == sauron::cli::Tab::Share));
+                // A new service counts the page as hidden until it's told.
+                self.share.told_visible = None;
                 self.share
                     .send_cmd(ShareCmd::SetHideUser(self.c.share_hide_user));
                 if self.share.receiving {
@@ -77,16 +80,24 @@ impl App {
                 self.share.text_mode = on;
                 self.share.banner = None;
             }
-            Msg::ShareTextChanged(s) => {
-                if s.len() <= MAX_TEXT_BYTES {
-                    self.share.text_input = s;
-                } else {
-                    // Truncate cleanly on a UTF-8 char boundary.
-                    let mut end = MAX_TEXT_BYTES;
-                    while !s.is_char_boundary(end) {
-                        end -= 1;
+            Msg::ShareTextEdit(action) => {
+                let edited = action.is_edit();
+                self.share.text_editor.perform(action);
+                if edited {
+                    let s = self.share.text_editor.text();
+                    if s.len() <= MAX_TEXT_BYTES {
+                        self.share.text_input = s;
+                    } else {
+                        // Truncate cleanly on a UTF-8 char boundary.
+                        let mut end = MAX_TEXT_BYTES;
+                        while !s.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        self.share.set_text(s[..end].to_owned());
+                        self.share
+                            .text_editor
+                            .perform(Action::Move(Motion::DocumentEnd));
                     }
-                    self.share.text_input = s[..end].to_owned();
                 }
             }
             Msg::ShareChooseFiles => {
@@ -132,12 +143,13 @@ impl App {
                         self.share.pin_target = None;
                         self.share.pin_input.clear();
                         self.share.pin_error = None;
+                        self.advance_batch_pin_prompt();
                     }
                 }
             }
             Msg::ShareClearStaged => {
                 self.share.staged.clear();
-                self.share.text_input.clear();
+                self.share.set_text(String::new());
                 self.share.pin_target = None;
                 self.share.pending_payload = None;
                 self.share.batch_queue.clear();
@@ -220,7 +232,7 @@ impl App {
                     ));
                     return Task::none();
                 };
-                let targets: Vec<PeerInfo> = self
+                let mut targets: Vec<PeerInfo> = self
                     .share
                     .peers
                     .iter()
@@ -232,11 +244,18 @@ impl App {
                     return Task::none();
                 }
 
+                // A code box open for the same files: its post is one of them.
+                if self.share.pending_payload.is_none() {
+                    if let Some(asked) = self.share.pin_target.take() {
+                        targets.retain(|p| p.ip != asked.ip);
+                        targets.insert(0, asked);
+                    }
+                }
+
                 // Reset staged drop zone / text composer once the multi-send starts.
                 self.share.staged.clear();
-                self.share.text_input.clear();
+                self.share.set_text(String::new());
                 self.share.selected_peers.clear();
-                self.share.batch_queue.clear();
 
                 let mut started = 0usize;
                 for peer in targets {
@@ -272,10 +291,11 @@ impl App {
                 };
                 if let Some(pin) = self.share.verified_pins.get(&peer.ip).cloned() {
                     self.share.staged.clear();
-                    self.share.text_input.clear();
+                    self.share.set_text(String::new());
                     self.start_share_payload(peer, pin, payload);
                     return Task::none();
                 }
+                self.put_batch_prompt_back();
                 self.share.pin_input.clear();
                 self.share.pin_error = None;
                 self.share.pin_target = Some(peer);
@@ -302,6 +322,7 @@ impl App {
                 if let Some(pin) = self.share.verified_pins.get(&peer.ip).cloned() {
                     self.start_share_payload(peer, pin, payload);
                 } else {
+                    self.put_batch_prompt_back();
                     self.share.pin_target = Some(peer);
                     self.share.pending_payload = Some(payload);
                     self.share.pin_input.clear();
@@ -347,7 +368,7 @@ impl App {
                     }
                 };
                 self.share.staged.clear();
-                self.share.text_input.clear();
+                self.share.set_text(String::new());
                 self.share.pin_target = None;
                 self.share.pin_input.clear();
                 self.share.pin_error = None;
@@ -390,11 +411,7 @@ impl App {
                 }
                 let require_gocryptfs = !is_text && self.share_uses_vault();
                 self.share.banner = None;
-                self.share.send_cmd(ShareCmd::Accept {
-                    id,
-                    save_dir,
-                    require_gocryptfs,
-                });
+                self.share.accept_offer(id, save_dir, require_gocryptfs);
             }
             Msg::ShareDecline(id) => {
                 if self.share.pending_vault_accept == Some(id) {
@@ -456,6 +473,16 @@ impl App {
             _ => (),
         }
         Task::none()
+    }
+
+    /// Another code box is about to open: the one open now, with files of its
+    /// own, comes back after it.
+    fn put_batch_prompt_back(&mut self) {
+        if let Some(payload) = self.share.pending_payload.take() {
+            if let Some(peer) = self.share.pin_target.take() {
+                self.share.batch_queue.push_front((peer, payload));
+            }
+        }
     }
 
     fn advance_batch_pin_prompt(&mut self) {

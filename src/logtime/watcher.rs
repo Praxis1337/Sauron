@@ -11,6 +11,7 @@ use super::{
     store::{month_key, Store},
     LogoutKind, Saving, SessionRecord, Snapshot, Source, HEARTBEAT_SECS,
 };
+use crate::face::session::since_boot;
 use std::{
     ffi::CString,
     path::{Path, PathBuf},
@@ -26,6 +27,9 @@ use std::{
 /// session: a first probe of about two seconds at most, and on a slow bus
 /// a second of about four.
 const STARTUP_WAIT: Duration = Duration::from_secs(10);
+
+/// Asleep at least this long between two polls: the person wasn't there.
+const ASLEEP: Duration = Duration::from_secs(5);
 
 /// Shared handle allowing the GUI (`Msg::Quit`) to flush an immediate graceful
 /// logout checkpoint before closing the window.
@@ -181,6 +185,7 @@ pub fn watch(
     let store = Store::open(&data_dir).map_err(|e| format!("logtime storage: {e}"))?;
     let own_uid = unsafe { libc::getuid() };
     let start_epoch = current_unix_secs();
+    let mut polled = (start_epoch, Instant::now(), since_boot());
 
     let inotify_fd = open_seat42_inotify();
     // SAFETY: the fd was just opened by us and nothing else holds it; the
@@ -271,6 +276,9 @@ pub fn watch(
                     break;
                 }
                 let now = current_unix_secs();
+                let last = std::mem::replace(&mut polled, (now, Instant::now(), since_boot()));
+                let slept = slept(&last, &polled)
+                    && lock_for_sleep(&store, &mut current, next_probe.source, last.0);
                 let locks_changed = sync_locks(
                     &store,
                     &mut current,
@@ -278,7 +286,7 @@ pub fn watch(
                     next_probe.locked,
                     &next_probe.intervals,
                     now,
-                );
+                ) || slept;
 
                 let is_locked = current.is_locked();
                 // A save that failed is tried again, locked or not.
@@ -441,6 +449,34 @@ fn flush_on_stop_signal(
         // safe.
         handle.started.wait(STARTUP_WAIT);
     });
+}
+
+/// When a poll was, by the wall clock, by the clock that stops while the
+/// computer sleeps, and by the one that doesn't.
+type Polled = (i64, Instant, Duration);
+
+/// Whether the computer slept between two polls.
+pub(super) fn slept(last: &Polled, now: &Polled) -> bool {
+    let awake = now.1.saturating_duration_since(last.1);
+    now.2.saturating_sub(last.2).saturating_sub(awake) >= ASLEEP
+}
+
+/// The computer slept after the poll at `from`: a lock starts there, which
+/// [`sync_locks`] then ends or leaves open, as the screen is now. Not with the
+/// campus lock file, which has the true times. Returns `true` if one was added.
+pub(super) fn lock_for_sleep(
+    store: &Store,
+    rec: &mut SessionRecord,
+    source: Source,
+    from: i64,
+) -> bool {
+    if source == Source::Campus42Lock || rec.is_locked() {
+        return false;
+    }
+    let from = from.max(rec.login_at);
+    rec.locks.push((from, None));
+    let _ = store.log_lock(from, &rec.host, &rec.session);
+    true
 }
 
 /// Synchronize `rec.locks` with the latest probe (`42-lock` exact intervals or

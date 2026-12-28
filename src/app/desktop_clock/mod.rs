@@ -867,6 +867,53 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
+    /// Accept pressed on the island, with Sauron's window hidden on Home.
+    /// Returns whether the offer was taken, the page and whether the window
+    /// is still hidden.
+    fn accept_on_the_island(name: &str, is_text: bool, vault_locked: bool) -> (bool, Tab, bool) {
+        use sauron::share::{ShareCmd, ShareEvent};
+        let (mut app, rx, home) = island_app(name);
+        app.c.share_save_dir = Some(home.clone());
+        app.c.share_encrypt_vault = vault_locked;
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let _ = app.update(Msg::ShareService(std::sync::Arc::new(cmd_tx)));
+        let _ = app.update(Msg::ShareToggleReceive(true));
+        let _ = app.update(Msg::Background);
+        let _ = app.update(Msg::WindowHidden);
+        let _ = app.update(Msg::ShareEvent(ShareEvent::IncomingOffer {
+            id: 4,
+            peer_host: "e1r3p2".into(),
+            peer_ip: std::net::IpAddr::from([10, 11, 1, 2]),
+            name: "report.pdf".into(),
+            is_dir: false,
+            is_text,
+            file_count: 1,
+            total_bytes: 2_400,
+            paired: false,
+        }));
+        assert!(app.hidden && app.tab == Tab::Home);
+        let ask = rx.borrow().ask.clone().expect("the island asks");
+        answer(&mut app, ask.id, 0);
+        let mut taken = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            taken |= matches!(cmd, ShareCmd::Accept { id: 4, .. });
+        }
+        // Taken, it's no longer offered.
+        assert_eq!(app.share.pending_offers(), usize::from(!taken));
+        let end = (taken, app.tab, app.hidden);
+        std::fs::remove_dir_all(home).unwrap();
+        end
+    }
+
+    #[test]
+    fn accepting_on_the_island_opens_share_only_when_the_offer_cant_be_taken() {
+        let in_place = (true, Tab::Home, true);
+        assert_eq!(accept_on_the_island("island-file", false, false), in_place);
+        assert_eq!(accept_on_the_island("island-text", true, false), in_place);
+        let locked = accept_on_the_island("island-locked", false, true);
+        assert_eq!(locked, (false, Tab::Share, false));
+    }
+
     #[test]
     fn an_expired_attendo_session_asks_once_in_the_island() {
         use crate::app::attendo::{Command, Failure, Status};
@@ -995,5 +1042,137 @@ mod tests {
         assert_eq!(app.c.reduce_motion, Some(false));
         assert!(rx.borrow().prefs.motion);
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// A Monitor alert that waits for an answer, on the island.
+    fn mic_alert(app: &mut App) {
+        let mic = sauron::devices::Device::Microphone;
+        let _ = app.raise(crate::app::Modal::Device(mic, "firefox is using it".into()));
+        app.sync_clock();
+    }
+
+    #[test]
+    fn the_eye_break_note_has_its_own_window_while_an_alert_has_the_island() {
+        use crate::eye_popup::WarningChoice;
+        let (mut app, rx, home) = island_app("island-alert-eyes");
+        app.c.eye_comfort.reminder_enabled = true;
+        app.logtime.snap.currently_locked = false;
+        let kind = || rx.borrow().ask.as_ref().map(|a| a.kind);
+        // The alert is there before the note, or comes while it's up.
+        for note_first in [false, true] {
+            if !note_first {
+                mic_alert(&mut app);
+            }
+            let soon = Instant::now() - Duration::from_secs(35);
+            app.eyes.timer.postpone_mins(1, soon);
+            let _ = app.update(Msg::Tick);
+            assert_eq!(app.eyes.popup_open, !note_first);
+            if note_first {
+                assert_eq!(kind(), Some(model::AskKind::Break));
+                mic_alert(&mut app);
+                assert_eq!(kind(), Some(model::AskKind::Alert));
+                let _ = app.update(Msg::Tick);
+            }
+            assert!(app.eyes.popup_open, "the note's own window");
+            assert!(app.desktop_clock.note.is_none(), "asked once");
+            // The window closed, the island is back with the alert alone.
+            let _ = app.update(Msg::EyeWarningClosed(Ok(WarningChoice::Snooze(10))));
+            assert_eq!(app.eyes.timer.remaining_secs(), 600);
+            assert_eq!(kind(), Some(model::AskKind::Alert));
+            let id = rx.borrow().ask.as_ref().unwrap().id;
+            answer(&mut app, id, 0);
+            assert_eq!(kind(), None);
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_share_offer_is_notified_while_an_alert_has_the_island() {
+        use sauron::share::{ShareEvent, TransferState};
+        let (mut app, rx, home) = island_app("island-alert-share");
+        let _ = app.update(Msg::ShareToggleReceive(true));
+        app.focused = false;
+        let offer = |app: &mut App, id| {
+            app.update(Msg::ShareEvent(ShareEvent::IncomingOffer {
+                id,
+                peer_host: "e1r3p2".into(),
+                peer_ip: std::net::IpAddr::from([10, 11, 1, 2]),
+                name: "report.pdf".into(),
+                is_dir: false,
+                is_text: false,
+                file_count: 1,
+                total_bytes: 2_400_000,
+                paired: false,
+            }))
+            .units()
+        };
+        assert_eq!(offer(&mut app, 1), 0, "the island asks");
+        let _ = app.update(Msg::ShareEvent(ShareEvent::TransferState {
+            id: 1,
+            state: TransferState::Cancelled,
+        }));
+        mic_alert(&mut app);
+        // Whether the island or GNOME shows the notifications.
+        for (id, notes) in [(2, true), (3, false)] {
+            app.c.desktop_clock.notifications = notes;
+            assert_eq!(offer(&mut app, id), 1, "a notification");
+        }
+        // The alert answered: the island takes the offer's answer.
+        let alert = rx.borrow().ask.as_ref().unwrap().id;
+        answer(&mut app, alert, 0);
+        assert_eq!(
+            rx.borrow().ask.as_ref().unwrap().kind,
+            model::AskKind::Share
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn what_the_island_never_got_to_say_is_notified_once() {
+        use crate::app::attendo::{Failure, Status};
+        use sauron::logtime::Saving;
+        let low = |app: &mut App| {
+            let mut snap = app.logtime.snap.clone();
+            snap.saving = Saving::Low;
+            let handle = ShutdownHandle::noop_for_tests();
+            app.update(Msg::LogTimeUpdated(Box::new(snap), handle))
+                .units()
+        };
+        let expired = |app: &mut App| {
+            app.attendo.view.linked = true;
+            let _ = app.update(Msg::AttendoResult(Err(Failure {
+                status: Status::Login,
+                detail: None,
+            })));
+        };
+        let failed = |app: &mut App| {
+            let why = Event::Failed("no X11".into());
+            app.update(Msg::ClockEvent(app.desktop_clock.generation, why))
+                .units()
+        };
+        // Its thread fails before it was up.
+        let (mut app, home) = test_app("island-unsaid-start", |c| c.desktop_clock.enabled = true);
+        assert_eq!(low(&mut app), 0, "kept for the island");
+        assert_eq!(failed(&mut app), 1);
+        assert_eq!(low(&mut app), 0, "said once");
+        std::fs::remove_dir_all(home).unwrap();
+        // It fails, or is turned off, with both unanswered.
+        for off in [false, true] {
+            let (mut app, _rx, home) = island_app(&format!("island-unsaid-{off}"));
+            low(&mut app);
+            expired(&mut app);
+            assert!(app.desktop_clock.space.is_some() && app.desktop_clock.sign_in.is_some());
+            let told = if off {
+                app.update(Msg::Clock(Change::Enable(false))).units()
+            } else {
+                failed(&mut app)
+            };
+            assert_eq!(told, 2);
+            assert_eq!(low(&mut app), 0, "said once");
+            // Nor does the island say it again, back on.
+            let rx = link(&mut app);
+            assert!(rx.borrow().ask.is_none());
+            std::fs::remove_dir_all(home).unwrap();
+        }
     }
 }

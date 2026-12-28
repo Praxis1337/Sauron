@@ -37,8 +37,8 @@ mod stale_temps;
 pub use overlay::{
     change_password, clear_locked_folder, delete_backup, heal_missing, in_use, in_use_in,
     lock_folder, managed, occupied_entries, occupied_path, open_elsewhere, orphaned, removal_paths,
-    remove_encryption, retained_backup, seal_left_open, surely_locked, unlocked_dirs, DamagedFiles,
-    RemoveError, OCCUPIED, STILL_OPEN,
+    remove_encryption, retained_backup, seal_left_open, surely_locked, unfinished_moves,
+    unlocked_dirs, DamagedFiles, RemoveError, Unfinished, OCCUPIED, STILL_OPEN,
 };
 pub use stale_temps::remove_stale_data_temps;
 
@@ -624,7 +624,8 @@ fn move_new(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn removable_tree(root: &Path) -> Result<()> {
+/// Nothing else is mounted inside `root`: deleting it would delete that too.
+fn nothing_mounted_in(root: &Path) -> Result<()> {
     let mount_root = root.canonicalize().map_err(err)?;
     let mounts = fs::read_to_string("/proc/self/mountinfo").map_err(err)?;
     for mount in mounts
@@ -640,6 +641,13 @@ fn removable_tree(root: &Path) -> Result<()> {
             return Err("A selected directory contains a mount point.".into());
         }
     }
+    Ok(())
+}
+
+/// Whether `root` can be encrypted, then deleted: no mounts, and nothing but
+/// files, folders and links.
+fn removable_tree(root: &Path) -> Result<()> {
+    nothing_mounted_in(root)?;
     let mut dirs = vec![root.to_owned()];
     while let Some(dir) = dirs.pop() {
         for entry in fs::read_dir(dir).map_err(err)? {
@@ -978,8 +986,27 @@ pub fn remove_all_with_skip(
     pass: &str,
     skip_damaged: &[(PathBuf, Vec<String>)],
 ) -> std::result::Result<String, RemoveError> {
-    let message = reset::remove_all_with_skip(p, pass, skip_damaged)?;
-    Ok(clear_face_password(p, message))
+    let count = || registered_folders(p).map(|folders| folders.len());
+    let before = count();
+    match reset::remove_all_with_skip(p, pass, skip_damaged) {
+        Ok(message) => Ok(clear_face_password(p, message)),
+        Err(mut e) => {
+            // Stopped part way: the folders already restored count as removed.
+            match (before, count()) {
+                (Ok(before), Ok(0)) if before > 0 => {
+                    e.message = clear_face_password(p, e.message);
+                }
+                (Ok(before), Ok(left)) if left < before => {
+                    for note in update_unlock_methods_after_folder_change(p, pass) {
+                        e.message.push(' ');
+                        e.message.push_str(&note);
+                    }
+                }
+                _ => (),
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Permanently delete all encrypted storage, for a forgotten password.
@@ -1051,6 +1078,12 @@ fn operation_lock_now(p: &AppPaths) -> Option<File> {
     taken.then_some(lock)
 }
 
+/// Whether an operation on the vault runs right now (locking a folder,
+/// say), whichever program runs it.
+pub fn at_work(p: &AppPaths) -> bool {
+    p.vault_dir.is_dir() && operation_lock_now(p).is_none()
+}
+
 pub use backup::{reminder as backup_reminder, Plan as SpacePlan, NO_BACKUP, NO_SPACE};
 
 /// Open folders again whose encrypted data was deleted ([`orphaned`]), so
@@ -1099,7 +1132,7 @@ pub fn browser_folders_in(
     home: &Path,
     browser: &crate::browsers::Browser,
 ) -> Vec<PathBuf> {
-    let profile = browser.profile_dir(home);
+    let profile = browser.profile_dir_in(home, registered);
     registered
         .iter()
         .filter(|folder| folder.starts_with(&profile) || profile.starts_with(folder))
@@ -1114,7 +1147,7 @@ pub fn covers_profile(
     home: &Path,
     browser: &crate::browsers::Browser,
 ) -> bool {
-    let profile = browser.profile_dir(home);
+    let profile = browser.profile_dir_in(home, folders);
     folders.iter().any(|folder| profile.starts_with(folder))
 }
 

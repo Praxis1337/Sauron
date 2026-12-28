@@ -8,7 +8,7 @@ Sauron includes a guided workflow to protect Linux browser profiles (passwords, 
 
 ## 1. Supported Browsers & Cache Handling
 
-The static browser registry `BROWSERS` in [`src/browsers/mod.rs`](../src/browsers/mod.rs) defines each browser's ID, display name, profile directory, cache directories, and `.desktop` launcher filenames:
+The static browser registry `BROWSERS` in [`src/browsers/mod.rs`](../src/browsers/mod.rs) defines each browser's ID, display name, profile directory, cache directories, and `.desktop` launcher filenames. Firefox's profile directory is found when it's needed (`Browser::profile_dir`): the one Sauron already encrypted, else `~/.mozilla` when it holds `firefox/profiles.ini` (accounts from before Firefox moved keep using it), else `~/.config/mozilla`:
 
 - **Gecko-based**: Firefox, Zen, LibreWolf, Floorp, Waterfox
 - **Chromium-based**: Google Chrome, Chromium, Brave, Microsoft Edge, Opera, Vivaldi
@@ -25,12 +25,12 @@ To keep encrypted profiles small and fast:
 When a browser is protected, [`src/browsers/launchers.rs`](../src/browsers/launchers.rs) synchronizes user `.desktop` entries in `~/.local/share/applications`:
 
 - **System-installed browsers**: Creates a user override `.desktop` entry tagged with `X-Sauron-Launcher=true` whose `Exec=` invokes `sauron --browser <id> %U`.
-- **User-installed browsers** (already in `~/.local/share/applications`): Wraps the existing `.desktop` file in place, storing the original `Exec=` and `DBusActivatable=` values in `X-Sauron-Original-*` headers so unprotecting restores the file byte-for-byte.
+- **User-installed browsers** (already in `~/.local/share/applications`): Wraps the existing `.desktop` file in place, storing the original `Exec=` and `DBusActivatable=` values in `X-Sauron-Original-*` headers so unprotecting restores the file byte-for-byte. Other entries that start the same program (web apps, "open with") are wrapped too; programs are compared by where they really are, since Chrome's web apps name the file its menu entry's link leads to.
 - **Launch flow** ([`src/main.rs`](../src/main.rs) → `open_browser`):
-  1. If the browser's encrypted folder(s) are already unlocked, launches the browser immediately.
+  1. If the browser's encrypted folder(s) are already unlocked, launches the browser immediately, unless a vault operation is running (`vault::at_work`): the running Sauron then opens it once that's done, or, with no Sauron running, the launcher waits for it.
   2. If locked and Sauron is running, forwards the request over the single-instance socket (`Msg::OpenBrowser`) so Sauron prompts to unlock **that browser only** ("Unlock <Browser>") and then starts it. Your other folders and browsers stay locked.
   3. If Sauron is not running, starts Sauron with `SAURON_OPEN_BROWSER` set so it unlocks and opens the browser right away.
-  - A browser asked for while another unlock runs waits, and launches only once its own folders are open.
+  - A browser asked for while Sauron is busy waits: the status line says so ("… opens once its data is locked"), and as soon as Sauron is free and no popup is on screen, it's opened, or its unlock is asked for (`App::open_waiting_browser`).
 - **Chromium's lock** (`SingletonLock`, a link to `<computer>-<pid>`): one left on this computer by a browser that's gone is removed at launch and when the browser list refreshes, unless a program here has the profile open. The link is read again right before each removal (the lock itself last), so a browser starting meanwhile keeps the lock it just took. On the 1337 clusters (both computers' full names end in `.1337.ma`), a lock naming another computer is removed the same way, without asking: nobody can be logged in on two of them at once, so it was left by a browser killed at logout. A lock naming any other computer is never removed on its own: Sauron asks whether to open the browser here anyway (it may still be open there). That question waits until the popup on screen, if any, closes, like Sauron's other prompts; when it's finally shown, the lock is read again, and the question is dropped if the lock no longer names another computer. A second click on the browser while the question is on screen asks it once, not twice.
 
 ---
@@ -39,7 +39,7 @@ When a browser is protected, [`src/browsers/launchers.rs`](../src/browsers/launc
 
 - While a protected browser's profile is unlocked, [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) runs `browser_watch` for that profile directory.
 - `browser_watch` checks `sauron::browsers::users_of("/proc", &profile)` every 2 seconds, on one long-lived thread shared by all watched profiles (no new thread per check).
-- When the browser transitions from running → no open file descriptors in its profile, `Msg::BrowserClosed` fires ([`src/app/update/browsers.rs`](../src/app/update/browsers.rs)) and automatically locks that browser's folder via `vault::lock_folder`. Sauron is busy while it locks, so reopening the browser at that moment waits for the lock (and its cache cleanup) to finish instead of racing it.
+- When the browser transitions from running → no open file descriptors in its profile, `Msg::BrowserClosed` fires ([`src/app/update/browsers.rs`](../src/app/update/browsers.rs)) and automatically locks that browser's folder via `vault::lock_folder`. Sauron is busy while it locks, so reopening the browser at that moment waits for the lock (and its cache cleanup) to finish instead of racing it, then asks to unlock it. If it did open again just as the lock began, it simply stays unlocked until it next closes.
 
 ---
 

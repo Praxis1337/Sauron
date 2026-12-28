@@ -118,7 +118,12 @@ impl App {
                     .style(bar_paint(k.track, alpha(k.accent, 0.65))),
                 row![
                     label(
-                        format!("Connecting to {} · verifying code…", tr.peer_host),
+                        match tr.direction {
+                            TransferDirection::Send => {
+                                format!("Connecting to {} · verifying code…", tr.peer_host)
+                            }
+                            TransferDirection::Receive => "Getting ready to receive…".into(),
+                        },
                         11,
                         k.accent,
                     ),

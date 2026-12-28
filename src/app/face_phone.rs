@@ -5,7 +5,7 @@ use super::{halo, off_runtime_result, App, FaceCheck, Modal, Msg, PhoneFill, Pho
 use iced::advanced::graphics::core::Bytes;
 use iced::widget::image::Handle;
 use iced::Task;
-use sauron::face::preview::Preview;
+use sauron::face::{preview::Preview, Engine};
 use sauron::vault;
 use std::time::Instant;
 
@@ -44,10 +44,19 @@ impl App {
             self.look_picture = None;
         }
     }
+    /// The models the next face job uses: a face enrolled with older ones
+    /// keeps them until it's enrolled again.
+    pub(super) fn face_engine(&self) -> Engine {
+        if self.face_again {
+            Engine::NEWEST
+        } else {
+            vault::face::engine(&self.p)
+        }
+    }
     /// What to show while the camera runs; the first time, the face models
     /// download before the camera starts.
     pub(super) fn camera_prompt(&self, look: &str) -> String {
-        match vault::face::download_mb(&self.p) {
+        match vault::face::download_mb(&self.p, self.face_engine()) {
             0 => look.to_string(),
             mb => format!("Downloading the face models ({mb} MB, once), then: {look}"),
         }
@@ -187,7 +196,9 @@ impl App {
     /// The setup step after `step`, skipping what is already done.
     pub(super) fn setup_after(&self, step: Setup) -> Setup {
         match step {
-            Setup::Intro if vault::face::download_mb(&self.p) > 0 => Setup::Download,
+            Setup::Intro if vault::face::download_mb(&self.p, self.face_engine()) > 0 => {
+                Setup::Download
+            }
             Setup::Intro | Setup::Download if !self.face_enrolled => Setup::Enroll,
             Setup::Intro | Setup::Download | Setup::Enroll => Setup::Password,
             Setup::Password | Setup::Done => Setup::Done,
@@ -207,10 +218,10 @@ impl App {
             _ => return Task::none(),
         }
         self.busy = true;
-        let paths = self.p.clone();
+        let (paths, engine) = (self.p.clone(), self.face_engine());
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(move || vault::face::prepare_models(&paths))
+                tokio::task::spawn_blocking(move || vault::face::prepare_models(&paths, engine))
                     .await
                     .map_err(|e| e.to_string())?
             },

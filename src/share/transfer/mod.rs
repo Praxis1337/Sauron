@@ -32,7 +32,15 @@ pub(super) const STALE_PART_AGE: Duration = Duration::from_secs(24 * 3600);
 pub(super) const OFFER_DECISION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Maximum idle gap between encrypted data frames during an active transfer.
 pub(super) const FRAME_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Longest extra wait for a resumed transfer, whatever its size.
+pub(super) const RESUME_WAIT_MOST: Duration = Duration::from_secs(30 * 60);
 pub(super) const STAGING_LOCK_FILE: &str = ".lock";
+
+/// `limit`, and more when `already` bytes were received before: both posts
+/// read those again first, without a word, at 25 MB/s or more.
+pub(super) fn resume_wait(limit: Duration, already: u64) -> Duration {
+    limit + Duration::from_secs(already / 25_000_000).min(RESUME_WAIT_MOST)
+}
 
 pub use fs::{
     collect_entries, default_save_dir, free_space_bytes, is_on_gocryptfs_mount_in,

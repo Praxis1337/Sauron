@@ -207,12 +207,27 @@ fn monitor() -> std::process::Command {
 }
 
 pub(super) fn notify(notifications: Vec<String>) -> Task<Msg> {
-    notify_told(notifications, None)
+    notify_with(notifications, None)
+}
+
+/// The same, for what can't wait until the island is free: a critical one,
+/// whose banner GNOME shows itself.
+pub(super) fn notify_urgent(notifications: Vec<String>) -> Task<Msg> {
+    notify_with(notifications, Some("--urgency=critical".into()))
 }
 
 /// The same, of something the island tells in a `moment` of its own: the
 /// hint lets it keep this off the pill, on its list only.
 pub(super) fn notify_told(notifications: Vec<String>, moment: Option<u64>) -> Task<Msg> {
+    let hint = moment.map(|id| {
+        let name = super::desktop_clock::MOMENT_HINT;
+        format!("--hint=string:{name}:{id}")
+    });
+    notify_with(notifications, hint)
+}
+
+/// `notify-send`, with `option` if any.
+fn notify_with(notifications: Vec<String>, option: Option<String>) -> Task<Msg> {
     if notifications.is_empty() {
         return Task::none();
     }
@@ -224,12 +239,8 @@ pub(super) fn notify_told(notifications: Vec<String>, moment: Option<u64>) -> Ta
         .replace('>', "&gt;");
     Task::perform(
         off_runtime("notification", move || {
-            let hint = moment.map(|id| {
-                let name = super::desktop_clock::MOMENT_HINT;
-                format!("--hint=string:{name}:{id}")
-            });
             sauron::tools::command("notify-send")
-                .args(hint)
+                .args(option)
                 .args(["--", "Sauron", &body])
                 .status()
                 .map(|status| !status.success())

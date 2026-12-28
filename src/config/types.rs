@@ -15,6 +15,9 @@ pub struct UiPrefs {
     /// Home's widgets: which are shown, their shapes and places. `None`
     /// until customized: the default then follows the window's width.
     pub home: Option<crate::home_layout::Layout>,
+    /// Home for windows with more columns than this, when `home` was last
+    /// changed in one too small to show it as arranged.
+    pub home_large: Option<(u8, crate::home_layout::Layout)>,
     /// Pages pinned to the top of the sidebar, in order. `None` until the
     /// person pins or unpins one: then `crate::sidebar::DEFAULT_PINS`.
     pub sidebar_pins: Option<Vec<crate::cli::Tab>>,
@@ -32,6 +35,7 @@ impl Default for UiPrefs {
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
             home: None,
+            home_large: None,
             sidebar_pins: None,
             sidebar_collapsed: Vec::new(),
             sidebar_icons: false,

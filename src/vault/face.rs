@@ -107,16 +107,16 @@ pub fn camera_trace() -> Option<String> {
     session::camera_trace()
 }
 
-/// Bytes of the face models for new profiles downloaded so far, and in all.
-pub fn download_progress(p: &AppPaths) -> (u64, u64) {
-    models::progress(&models_dir(p), Engine::NEWEST)
+/// Bytes of `engine`'s models downloaded so far, and in all.
+pub fn download_progress(p: &AppPaths, engine: Engine) -> (u64, u64) {
+    models::progress(&models_dir(p), engine)
 }
 
 /// Download and check the face models now, so later steps start at once.
-pub fn prepare_models(p: &AppPaths) -> Result<()> {
+pub fn prepare_models(p: &AppPaths, engine: Engine) -> Result<()> {
     // Checking means reading and hashing about 90 MB of model files.
     let _trim = GiveBack;
-    models::load(&models_dir(p), Engine::NEWEST)?;
+    models::load(&models_dir(p), engine)?;
     Ok(())
 }
 
@@ -126,9 +126,9 @@ pub fn cancel_download() {
     models::cancel();
 }
 
-/// Megabytes of face models still to download (0 when ready).
-pub fn download_mb(p: &AppPaths) -> u64 {
-    models::missing_mb(&models_dir(p), Engine::NEWEST)
+/// Megabytes of `engine`'s models still to download (0 when ready).
+pub fn download_mb(p: &AppPaths, engine: Engine) -> u64 {
+    models::missing_mb(&models_dir(p), engine)
 }
 
 /// Where face profiles used to be saved, unencrypted. Only read to move an
@@ -235,6 +235,18 @@ pub fn enrolled_with_old_models(p: &AppPaths) -> bool {
         Ok(tag) => Engine::from_tag(&tag) != Some(Engine::NEWEST),
         Err(_) => false,
     }
+}
+
+/// The models the enrolled face is checked with; the newest, which a new
+/// face gets, when none is enrolled.
+pub fn engine(p: &AppPaths) -> Engine {
+    if legacy_profile(p).is_file() {
+        return Engine::SFace;
+    }
+    fs::read_to_string(marker(p))
+        .ok()
+        .and_then(|tag| Engine::from_tag(&tag))
+        .unwrap_or(Engine::NEWEST)
 }
 
 fn invalid() -> String {
@@ -2193,7 +2205,37 @@ mod tests {
         assert_eq!(fs::read(alpha.join("note")).unwrap(), b"a");
         execute(&p, Mode::Encrypt, &[], pw(""), None).unwrap();
 
-        // 4. Password change + forget_after_password_change clears face password.
+        // 4. Remove all, stopped by a damaged file after the first folder:
+        // the same for the one left.
+        remove_items(&p, std::slice::from_ref(&share_dir), "test").unwrap();
+        pair_phone("test");
+        let order = overlay::registered(&p).unwrap();
+        for e in fs::read_dir(overlay::store(&p, &order[1]).join("cipher")).unwrap() {
+            let file = e.unwrap().path();
+            if !file
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("gocryptfs.")
+            {
+                let mut bytes = fs::read(&file).unwrap();
+                *bytes.last_mut().unwrap() ^= 0xff;
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+                fs::write(&file, bytes).unwrap();
+            }
+        }
+        let msg = remove_all(&p, "test").unwrap_err();
+        assert!(
+            msg.contains("1 of 2 folders were already restored"),
+            "{msg}"
+        );
+        assert!(msg.contains("pair your phone again in Settings"), "{msg}");
+        assert_eq!(overlay::registered(&p).unwrap(), order[1..]);
+        assert!(!phone::enrolled(&p));
+        assert!(unlock_with(&p, None, &seen, None).unwrap().decrypted);
+        execute(&p, Mode::Encrypt, &[], pw(""), None).unwrap();
+
+        // 5. Password change + forget_after_password_change clears face password.
         change_password(&p, "test", "newpass").unwrap();
         forget_after_password_change(&p).unwrap();
         assert!(enrolled(&p));

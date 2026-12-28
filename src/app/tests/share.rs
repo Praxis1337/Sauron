@@ -286,3 +286,426 @@ fn esc_cancels_the_share_pin_prompt_only_on_the_share_page() {
     assert!(app.share.pin_input.is_empty());
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn a_share_folder_that_cant_be_kept_is_refused_and_settings_still_save() {
+    let (mut app, home) = calm_app("share-folder-name");
+    let good = home.join("Received");
+    std::fs::create_dir(&good).unwrap();
+    let choose =
+        |dir: &std::path::Path| Msg::ShareSaveDirChosen(Ok(Some(dir.display().to_string())));
+    let _ = app.update(choose(&good));
+    for name in ["My files ", "My\tfiles"] {
+        let _ = app.update(choose(&home.join(name)));
+        assert_eq!(app.c.share_save_dir, Some(good.clone()), "{name:?}");
+        assert!(matches!(&app.share.banner, Some((why, true)) if why.contains("Rename it")));
+    }
+    let _ = app.update(Msg::SetTheme(ThemeMode::Dark));
+    let saved = Config::load(&app.p).unwrap();
+    assert_eq!(saved.theme, ThemeMode::Dark);
+    assert_eq!(saved.share_save_dir, Some(good.clone()));
+    // Choosing one that works takes the message away.
+    let _ = app.update(choose(&good));
+    assert!(app.share.banner.is_none());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+fn post(n: u8, receiving: bool) -> sauron::share::PeerInfo {
+    sauron::share::PeerInfo {
+        host: format!("c2r9p{n}"),
+        user: "peer".into(),
+        ip: std::net::IpAddr::from([10, 12, 9, n]),
+        tcp_port: 41337,
+        relation: "same row".into(),
+        receiving,
+    }
+}
+
+type Cmds = tokio::sync::mpsc::UnboundedReceiver<sauron::share::ShareCmd>;
+
+/// An app on `tab` with a Share service whose commands the test reads.
+fn share_app(name: &str, tab: Tab) -> (App, Cmds, PathBuf) {
+    let (mut app, home) = calm_app(name);
+    app.tab = tab;
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = app.update(Msg::ShareService(std::sync::Arc::new(cmd_tx)));
+    (app, cmd_rx, home)
+}
+
+/// The four posts around, those in `off` with Receive off.
+fn posts_around(app: &mut App, off: &[u8]) {
+    let peers = (1..=4).map(|n| post(n, !off.contains(&n))).collect();
+    let _ = app.update(Msg::ShareEvent(sauron::share::ShareEvent::PeersUpdated(
+        peers,
+    )));
+}
+
+/// The posts sent to since the last call, with the file's name.
+fn sent(cmds: &mut Cmds) -> Vec<(String, String)> {
+    let mut sent = Vec::new();
+    while let Ok(cmd) = cmds.try_recv() {
+        if let sauron::share::ShareCmd::Send { peer, paths, .. } = cmd {
+            let name = paths[0].file_name().unwrap().to_string_lossy();
+            sent.push((peer.host, name.into_owned()));
+        }
+    }
+    sent
+}
+
+fn code_box(app: &App) -> Option<&str> {
+    app.share.pin_target.as_ref().map(|p| p.host.as_str())
+}
+
+fn stage(app: &mut App, home: &std::path::Path, name: &str) {
+    let file = home.join(name);
+    std::fs::write(&file, name).unwrap();
+    let _ = app.update(Msg::ShareFilesChosen(Ok(Some(vec![file]))));
+}
+
+fn enter_code(app: &mut App) {
+    let _ = app.update(Msg::SharePinChanged("123456".into()));
+    let _ = app.update(Msg::ShareConfirmSend);
+}
+
+/// batch.pdf on its way to the first three posts, none paired: the code box
+/// is open for the first.
+fn send_to_three(app: &mut App, home: &std::path::Path) {
+    posts_around(app, &[]);
+    stage(app, home, "batch.pdf");
+    for n in 1..=3 {
+        let _ = app.update(Msg::ShareTogglePeerSelect(post(n, true).ip));
+    }
+    let _ = app.update(Msg::ShareSendSelected);
+    assert_eq!(code_box(app), Some("c2r9p1"));
+}
+
+/// Every text on the page as laid out in the test window.
+fn texts_on_page(app: &App) -> Vec<String> {
+    use iced::advanced::{widget, widget::operation::Operation, Layout};
+    struct Texts(Vec<String>);
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&widget::Id>, _: iced::Rectangle, text: &str) {
+            self.0.push(text.to_string());
+        }
+    }
+    let renderer = super::palette::headless_renderer();
+    let mut view = app.render();
+    let mut tree = widget::Tree::new(&view);
+    let node = super::palette::lay_out(&mut view, &mut tree, &renderer);
+    let mut texts = Texts(Vec::new());
+    view.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
+    texts.0
+}
+
+#[test]
+fn a_send_to_several_posts_goes_on_when_one_stops_receiving() {
+    let (mut app, mut cmds, home) = share_app("share-batch", Tab::Share);
+    send_to_three(&mut app, &home);
+    // The code box names what it sends.
+    let named = |app: &App| texts_on_page(app).iter().any(|t| t.contains("batch.pdf"));
+    assert!(named(&app));
+    let _ = app.update(Msg::SharePinChanged("12".into()));
+    posts_around(&mut app, &[1]);
+    assert_eq!(code_box(&app), Some("c2r9p2"));
+    assert!(named(&app) && app.share.pin_input.is_empty());
+    let (said, _) = app.share.banner.clone().expect("the banner says so");
+    assert!(
+        said.contains("c2r9p1") && !said.contains("c2r9p2"),
+        "{said}"
+    );
+    // One that waits its turn stops too: named, and never asked for.
+    posts_around(&mut app, &[1, 3]);
+    assert_eq!(code_box(&app), Some("c2r9p2"));
+    let (said, _) = app.share.banner.clone().unwrap();
+    assert!(said.contains("c2r9p3"), "{said}");
+    enter_code(&mut app);
+    assert_eq!(code_box(&app), None);
+    assert_eq!(sent(&mut cmds), [("c2r9p2".into(), "batch.pdf".into())]);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_dropped_send_to_several_posts_never_comes_back() {
+    let (mut app, mut cmds, home) = share_app("share-batch-dropped", Tab::Share);
+    send_to_three(&mut app, &home);
+    let others = |app: &mut App, peers| {
+        let _ = app.update(Msg::ShareEvent(sauron::share::ShareEvent::PeersUpdated(
+            peers,
+        )));
+    };
+    // Back from another page, where posts in other clusters weren't asked:
+    // none is given up before it could answer.
+    let _ = app.update(Msg::Tab(Tab::Home));
+    others(&mut app, vec![post(4, true)]);
+    let _ = app.update(Msg::Tab(Tab::Share));
+    others(&mut app, vec![post(2, true), post(4, true)]);
+    assert_eq!(code_box(&app), Some("c2r9p1"));
+    // Two stop receiving, the last one leaves the network.
+    let long_ago = sauron::share::discovery::PEER_TTL + Duration::from_secs(1);
+    app.share.told_visible = Instant::now().checked_sub(long_ago);
+    others(
+        &mut app,
+        vec![post(1, false), post(2, false), post(4, true)],
+    );
+    assert_eq!(code_box(&app), None);
+    let (said, _) = app.share.banner.clone().unwrap();
+    assert!(said.contains("c2r9p1, c2r9p2, c2r9p3"), "{said}");
+    posts_around(&mut app, &[]);
+    stage(&mut app, &home, "new.txt");
+    let _ = app.update(Msg::ShareAskSend(post(4, true)));
+    enter_code(&mut app);
+    assert_eq!(code_box(&app), None);
+    assert_eq!(sent(&mut cmds), [("c2r9p4".into(), "new.txt".into())]);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn another_send_during_a_send_to_several_posts_skips_none() {
+    let (mut app, mut cmds, home) = share_app("share-batch-mid", Tab::Share);
+    send_to_three(&mut app, &home);
+    // Nothing staged: Send on another post only asks for files.
+    let _ = app.update(Msg::ShareAskSend(post(4, true)));
+    assert_eq!(code_box(&app), Some("c2r9p1"));
+    stage(&mut app, &home, "new.txt");
+    let _ = app.update(Msg::ShareAskSend(post(4, true)));
+    assert_eq!(code_box(&app), Some("c2r9p4"));
+    // Its file taken away again: the others' turn.
+    let _ = app.update(Msg::ShareRemoveStaged(0));
+    assert_eq!(code_box(&app), Some("c2r9p1"));
+    stage(&mut app, &home, "new.txt");
+    let _ = app.update(Msg::ShareAskSend(post(4, true)));
+    for _ in 0..4 {
+        enter_code(&mut app);
+    }
+    assert_eq!(code_box(&app), None);
+    let all = [
+        ("4", "new.txt"),
+        ("1", "batch.pdf"),
+        ("2", "batch.pdf"),
+        ("3", "batch.pdf"),
+    ];
+    let all = all.map(|(n, file)| (format!("c2r9p{n}"), file.to_string()));
+    assert_eq!(sent(&mut cmds), all);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_post_already_asked_for_a_code_joins_the_send_to_several() {
+    let (mut app, mut cmds, home) = share_app("share-batch-joins", Tab::Share);
+    posts_around(&mut app, &[]);
+    stage(&mut app, &home, "batch.pdf");
+    let _ = app.update(Msg::ShareAskSend(post(4, true)));
+    for n in [1, 4] {
+        let _ = app.update(Msg::ShareTogglePeerSelect(post(n, true).ip));
+    }
+    let _ = app.update(Msg::ShareSendSelected);
+    assert_eq!(code_box(&app), Some("c2r9p4"));
+    enter_code(&mut app);
+    enter_code(&mut app);
+    assert_eq!(code_box(&app), None);
+    let all = [4, 1].map(|n| (format!("c2r9p{n}"), "batch.pdf".to_string()));
+    assert_eq!(sent(&mut cmds), all);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// The page's text field in `app`, pasted `clip` with Ctrl+V through the
+/// real widget; every message it gave goes to the app.
+fn paste_on_page(app: &mut App, clip: &str) {
+    use iced::advanced::{clipboard, widget, widget::operation, Layout, Shell};
+    use iced::keyboard::{key, Event as Key, Location, Modifiers};
+    struct Clip(String);
+    impl clipboard::Clipboard for Clip {
+        fn read(&self, _: clipboard::Kind) -> Option<String> {
+            Some(self.0.clone())
+        }
+        fn write(&mut self, _: clipboard::Kind, _: String) {}
+    }
+    /// Focuses the field at `at`, unfocuses the others, counts them.
+    struct Focus {
+        at: usize,
+        seen: usize,
+    }
+    impl operation::Operation for Focus {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn operation::Operation)) {
+            operate(self);
+        }
+        fn focusable(
+            &mut self,
+            _: Option<&widget::Id>,
+            _: iced::Rectangle,
+            state: &mut dyn operation::Focusable,
+        ) {
+            if self.seen == self.at {
+                state.focus();
+            } else {
+                state.unfocus();
+            }
+            self.seen += 1;
+        }
+    }
+    let renderer = super::palette::headless_renderer();
+    let mut messages = Vec::new();
+    {
+        let mut view = app.render();
+        let mut tree = widget::Tree::new(&view);
+        let node = super::palette::lay_out(&mut view, &mut tree, &renderer);
+        let mut at = 0;
+        loop {
+            let mut focus = Focus { at, seen: 0 };
+            view.as_widget_mut()
+                .operate(&mut tree, Layout::new(&node), &renderer, &mut focus);
+            if at >= focus.seen {
+                break;
+            }
+            at += 1;
+            let ctrl = Modifiers::CTRL;
+            for event in [
+                Key::ModifiersChanged(ctrl),
+                Key::KeyPressed {
+                    key: key::Key::Character("v".into()),
+                    modified_key: key::Key::Character("v".into()),
+                    physical_key: key::Physical::Code(key::Code::KeyV),
+                    location: Location::Standard,
+                    modifiers: ctrl,
+                    text: None,
+                    repeat: false,
+                },
+            ] {
+                view.as_widget_mut().update(
+                    &mut tree,
+                    &iced::Event::Keyboard(event),
+                    Layout::new(&node),
+                    iced::mouse::Cursor::Unavailable,
+                    &renderer,
+                    &mut Clip(clip.into()),
+                    &mut Shell::new(&mut messages),
+                    &iced::Rectangle::with_size(iced::Size::new(1000., 700.)),
+                );
+            }
+        }
+    }
+    for m in messages {
+        if matches!(m, Msg::ShareTextEdit(_)) {
+            let _ = app.update(m);
+        }
+    }
+}
+
+#[test]
+fn a_pasted_snippet_keeps_its_lines() {
+    use iced::widget::text_editor::{Action, Edit};
+    use sauron::share::{transfer::MAX_TEXT_BYTES, ShareCmd, ShareEvent};
+    let (mut app, mut cmds, home) = share_app("share-lines", Tab::Share);
+    posts_around(&mut app, &[]);
+    let _ = app.update(Msg::ShareToggleTextMode(true));
+    let pasted = "cd project\nmake\n\tindented\n";
+    paste_on_page(&mut app, pasted);
+    assert_eq!(app.share.text_input, pasted);
+    let _ = app.update(Msg::ShareTextEdit(Action::Edit(Edit::Enter)));
+    let _ = app.update(Msg::ShareTextEdit(Action::Edit(Edit::Insert('x'))));
+    let typed = format!("{pasted}\nx");
+    let _ = app.update(Msg::ShareAskSend(post(1, true)));
+    enter_code(&mut app);
+    let mut sent = None;
+    while let Ok(cmd) = cmds.try_recv() {
+        if let ShareCmd::SendText { id, text, .. } = cmd {
+            sent = Some((id, text));
+        }
+    }
+    let (id, text) = sent.expect("sent");
+    assert_eq!(text, typed);
+    let in_field = |app: &App| app.share.text_editor.text();
+    assert!(app.share.text_input.is_empty() && in_field(&app).is_empty());
+
+    // A wrong code brings it back, in its field too.
+    let error = "Wrong code or interrupted handshake.".to_string();
+    let _ = app.update(Msg::ShareEvent(ShareEvent::TransferFailed { id, error }));
+    assert_eq!(
+        (&app.share.text_input, in_field(&app)),
+        (&typed, typed.clone())
+    );
+
+    // Too much: cut at the limit.
+    let _ = app.update(Msg::ShareClearStaged);
+    paste_on_page(&mut app, &"é\n".repeat(MAX_TEXT_BYTES));
+    let kept = app.share.text_input.len();
+    assert!(
+        kept <= MAX_TEXT_BYTES && kept > MAX_TEXT_BYTES - 4,
+        "{kept}"
+    );
+    assert_eq!(in_field(&app), app.share.text_input);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn accepting_an_offer_that_ended_doesnt_bring_it_back() {
+    use sauron::share::{ShareEvent, TransferState};
+    let (mut app, _cmds, home) = share_app("share-offer-ended", Tab::Share);
+    let _ = app.update(Msg::ShareEvent(ShareEvent::IncomingOffer {
+        id: 4,
+        peer_host: "c2r9p1".into(),
+        peer_ip: post(1, true).ip,
+        name: "note".into(),
+        is_dir: false,
+        is_text: true,
+        file_count: 1,
+        total_bytes: 4,
+        paired: false,
+    }));
+    let _ = app.update(Msg::ShareEvent(ShareEvent::TransferCancelled { id: 4 }));
+    // As when the Vault it waited for is unlocked at last.
+    let _ = app.update(Msg::ShareAccept(4));
+    assert_eq!(app.share.transfers[0].state, TransferState::Cancelled);
+    assert!(!app.share.has_active_receive());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// What Share's service was told about its page since the last call.
+fn told_visible(cmds: &mut Cmds) -> Vec<bool> {
+    let mut told = Vec::new();
+    while let Ok(cmd) = cmds.try_recv() {
+        if let sauron::share::ShareCmd::SetVisible(v) = cmd {
+            told.push(v);
+        }
+    }
+    told
+}
+
+#[test]
+fn share_is_announced_only_while_its_page_is_on_screen() {
+    let (mut app, mut cmds, home) = share_app("share-visible", Tab::Home);
+    app.c.auto_alert_modal = true;
+    assert!(told_visible(&mut cmds).is_empty());
+    let _ = app.update(Msg::Tab(Tab::Share));
+    let _ = app.update(Msg::Tab(Tab::Share));
+    assert_eq!(told_visible(&mut cmds), [true]);
+    let _ = app.update(Msg::Tab(Tab::Monitor));
+    assert_eq!(told_visible(&mut cmds), [false]);
+
+    // Left with Show activity, in an alert's own window.
+    let _ = app.update(Msg::Tab(Tab::Share));
+    let _ = app.update(Msg::Simulate);
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Activity, None))));
+    assert!(app.tab == Tab::Monitor);
+    assert_eq!(told_visible(&mut cmds), [true, false]);
+    // And in an alert inside Sauron.
+    let _ = app.update(Msg::Tab(Tab::Share));
+    let _ = app.update(Msg::Simulate);
+    let _ = app.update(Msg::AlertClosed(Err("no display".into())));
+    let _ = app.update(Msg::ShowActivity);
+    assert!(app.tab == Tab::Monitor);
+    assert_eq!(told_visible(&mut cmds), [true, false]);
+
+    // Its window closed, then shown again.
+    let _ = app.update(Msg::Tab(Tab::Share));
+    let _ = app.update(Msg::Background);
+    let _ = app.update(Msg::WindowHidden);
+    assert_eq!(told_visible(&mut cmds), [true, false]);
+    let _ = app.update(Msg::ShowWindow);
+    assert_eq!(told_visible(&mut cmds), [true]);
+    std::fs::remove_dir_all(home).unwrap();
+}

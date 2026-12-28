@@ -93,8 +93,9 @@ pub fn left_out_text(names: &[String]) -> Option<String> {
 /// Commands sent from the UI into the background Share service.
 #[derive(Debug)]
 pub enum ShareCmd {
-    /// Whether the Share tab is currently open (drives discovery beaconing even
-    /// while Receive is OFF so you can see nearby posts).
+    /// Whether the Share page is on screen, its window not hidden (drives
+    /// discovery beaconing even while Receive is OFF so you can see nearby
+    /// posts).
     SetVisible(bool),
     /// Turn receiving ON/OFF. Turning ON binds the TCP listener and generates a
     /// fresh 6-digit PIN; turning OFF refuses all incoming connections.

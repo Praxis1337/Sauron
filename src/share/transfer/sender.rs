@@ -8,7 +8,8 @@ use super::{
         FRAME_CANCEL, FRAME_DONE, FRAME_FILE_CHUNK, FRAME_FILE_HEADER, FRAME_OFFER, FRAME_REJECT,
         FRAME_TEXT_BODY,
     },
-    CHUNK_SIZE, IO_QUEUE_DEPTH, MAX_TEXT_BYTES, OFFER_DECISION_TIMEOUT, PROGRESS_INTERVAL,
+    resume_wait, CHUNK_SIZE, FRAME_IDLE_TIMEOUT, IO_QUEUE_DEPTH, MAX_TEXT_BYTES,
+    OFFER_DECISION_TIMEOUT, PROGRESS_INTERVAL,
 };
 use crate::share::{
     crypto::{sanitize_peer_text, EncryptedChannel},
@@ -27,6 +28,25 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{net::TcpStream, sync::mpsc};
+
+/// How long a cancelled send may take to finish the frame it is on.
+const CANCEL_GRACE: Duration = Duration::from_secs(2);
+
+/// Why a frame wasn't sent. Part of it may have gone, so nothing more can be
+/// written on that connection.
+enum Unsent {
+    Cancelled,
+    Failed(String),
+}
+
+impl Unsent {
+    fn report(self, id: u64, tx_events: &mpsc::UnboundedSender<ShareEvent>) {
+        let _ = tx_events.send(match self {
+            Self::Cancelled => ShareEvent::TransferCancelled { id },
+            Self::Failed(error) => ShareEvent::TransferFailed { id, error },
+        });
+    }
+}
 
 enum SenderItem {
     Header {
@@ -134,6 +154,7 @@ pub async fn run_sender(
     let mut last_tick = Instant::now();
     let mut done_bytes = 0u64;
     let mut wire_bytes = 0u64;
+    let mut resumed_bytes = 0u64;
 
     let _ = tx_events.send(ShareEvent::TransferProgress {
         id,
@@ -143,6 +164,12 @@ pub async fn run_sender(
 
     let mut final_digest: Option<[u8; 32]> = None;
     while let Some(item) = io_rx.recv().await {
+        // What was read before Cancel isn't sent any more.
+        let item = if cancel.load(Ordering::Relaxed) {
+            SenderItem::Cancelled
+        } else {
+            item
+        };
         match item {
             SenderItem::Header {
                 rel_path,
@@ -151,9 +178,12 @@ pub async fn run_sender(
                 resume_offset,
             } => {
                 let hdr = encode_file_header(&rel_path, size, executable, resume_offset);
-                if let Err(e) = ch.send_frame(FRAME_FILE_HEADER, &hdr).await {
+                resumed_bytes = resumed_bytes.saturating_add(resume_offset);
+                let idle = resume_wait(FRAME_IDLE_TIMEOUT, resumed_bytes);
+                let frame = (FRAME_FILE_HEADER, hdr.as_slice());
+                if let Err(e) = send_or_stop(&mut ch, frame, idle, &peer_host, &cancel).await {
                     cancel.store(true, Ordering::Relaxed);
-                    let _ = tx_events.send(ShareEvent::TransferFailed { id, error: e });
+                    e.report(id, &tx_events);
                     return;
                 }
                 if resume_offset > 0 {
@@ -167,9 +197,12 @@ pub async fn run_sender(
             }
             SenderItem::Chunk(bytes) => {
                 let n = bytes.len() as u64;
-                if let Err(e) = ch.send_frame(FRAME_FILE_CHUNK, &bytes).await {
+                // The other post may still be reading what it already had.
+                let idle = resume_wait(FRAME_IDLE_TIMEOUT, resumed_bytes);
+                let frame = (FRAME_FILE_CHUNK, bytes.as_slice());
+                if let Err(e) = send_or_stop(&mut ch, frame, idle, &peer_host, &cancel).await {
                     cancel.store(true, Ordering::Relaxed);
-                    let _ = tx_events.send(ShareEvent::TransferFailed { id, error: e });
+                    e.report(id, &tx_events);
                     return;
                 }
                 done_bytes = done_bytes.saturating_add(n);
@@ -189,14 +222,12 @@ pub async fn run_sender(
                 break;
             }
             SenderItem::Cancelled => {
-                let _ = ch.send_frame(FRAME_CANCEL, &[]).await;
-                let _ = ch.flush().await;
+                say_cancel(&mut ch).await;
                 let _ = tx_events.send(ShareEvent::TransferCancelled { id });
                 return;
             }
             SenderItem::Error(error) => {
-                let _ = ch.send_frame(FRAME_CANCEL, &[]).await;
-                let _ = ch.flush().await;
+                say_cancel(&mut ch).await;
                 let _ = tx_events.send(ShareEvent::TransferFailed { id, error });
                 return;
             }
@@ -216,8 +247,10 @@ pub async fn run_sender(
         return;
     };
 
-    if let Err(e) = ch.send_frame(FRAME_DONE, &digest).await {
-        let _ = tx_events.send(ShareEvent::TransferFailed { id, error: e });
+    let idle = resume_wait(FRAME_IDLE_TIMEOUT, resumed_bytes);
+    let frame = (FRAME_DONE, digest.as_slice());
+    if let Err(e) = send_or_stop(&mut ch, frame, idle, &peer_host, &cancel).await {
+        e.report(id, &tx_events);
         return;
     }
     if let Err(e) = ch.flush().await {
@@ -225,7 +258,42 @@ pub async fn run_sender(
         return;
     }
 
-    wait_for_final_ack(id, &mut ch, &tx_events).await;
+    wait_for_final_ack(id, &mut ch, resumed_bytes, &cancel, &tx_events).await;
+}
+
+/// Sends one frame, unless the peer takes nothing for `idle` or Cancel is
+/// pressed (a frame already moving may still finish).
+async fn send_or_stop(
+    ch: &mut EncryptedChannel<TcpStream>,
+    (kind, payload): (u8, &[u8]),
+    idle: Duration,
+    peer_host: &str,
+    cancel: &AtomicBool,
+) -> Result<(), Unsent> {
+    let cancelled = async {
+        while !cancel.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        tokio::time::sleep(CANCEL_GRACE).await;
+    };
+    tokio::select! {
+        biased;
+        sent = ch.send_frame(kind, payload) => sent.map_err(Unsent::Failed),
+        _ = cancelled => Err(Unsent::Cancelled),
+        _ = tokio::time::sleep(idle) => Err(Unsent::Failed(format!(
+            "{peer_host} stalled for over {} seconds during transfer.",
+            idle.as_secs()
+        ))),
+    }
+}
+
+/// Tells the peer the send is over, unless it no longer takes anything.
+async fn say_cancel(ch: &mut EncryptedChannel<TcpStream>) {
+    let _ = tokio::time::timeout(CANCEL_GRACE, async {
+        let _ = ch.send_frame(FRAME_CANCEL, &[]).await;
+        let _ = ch.flush().await;
+    })
+    .await;
 }
 
 /// Blocking disk reader for `run_sender`. Verifies resume prefixes in a single
@@ -426,20 +494,19 @@ pub async fn run_sender_text(
     }
 
     let digest = Sha256::digest(bytes);
-    if let Err(e) = ch.send_frame(FRAME_TEXT_BODY, bytes).await {
-        let _ = tx_events.send(ShareEvent::TransferFailed { id, error: e });
-        return;
-    }
-    if let Err(e) = ch.send_frame(FRAME_DONE, &digest).await {
-        let _ = tx_events.send(ShareEvent::TransferFailed { id, error: e });
-        return;
+    for frame in [(FRAME_TEXT_BODY, bytes), (FRAME_DONE, digest.as_slice())] {
+        let sent = send_or_stop(&mut ch, frame, FRAME_IDLE_TIMEOUT, &peer_host, &cancel).await;
+        if let Err(e) = sent {
+            e.report(id, &tx_events);
+            return;
+        }
     }
     if let Err(e) = ch.flush().await {
         let _ = tx_events.send(ShareEvent::TransferFailed { id, error: e });
         return;
     }
 
-    wait_for_final_ack(id, &mut ch, &tx_events).await;
+    wait_for_final_ack(id, &mut ch, 0, &cancel, &tx_events).await;
 }
 
 async fn connect_and_handshake(
@@ -573,9 +640,25 @@ async fn wait_for_accept(
 async fn wait_for_final_ack(
     id: u64,
     ch: &mut EncryptedChannel<TcpStream>,
+    resumed_bytes: u64,
+    cancel: &AtomicBool,
     tx_events: &mpsc::UnboundedSender<ShareEvent>,
 ) {
-    match tokio::time::timeout(Duration::from_secs(30), ch.recv_frame()).await {
+    let limit = resume_wait(Duration::from_secs(30), resumed_bytes);
+    let cancelled = async {
+        while !cancel.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+    };
+    let reply = tokio::select! {
+        biased;
+        reply = tokio::time::timeout(limit, ch.recv_frame()) => reply,
+        _ = cancelled => {
+            let _ = tx_events.send(ShareEvent::TransferCancelled { id });
+            return;
+        }
+    };
+    match reply {
         Ok(Ok((FRAME_ACK, _))) => {
             let _ = tx_events.send(ShareEvent::TransferDone {
                 id,

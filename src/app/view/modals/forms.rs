@@ -534,13 +534,20 @@ impl App {
 
     /// Deleting the unencrypted backup kept from setup.
     fn delete_backup_form(&self, k: Colors, path: &Path) -> El<'_> {
+        let what = if self.is_unfinished(path) {
+            "This permanently deletes the copy Sauron made before encrypting this folder, which didn't finish. It's only deleted if the folder has everything that's in it."
+        } else {
+            "This permanently deletes the unencrypted copy Sauron kept when you set up encryption. Your encrypted folder is not touched. Unlock it first and check your files are all there."
+        };
         let mut body = Column::new().spacing(12);
         body = body
             .push(sheet_title(k, "Delete the original backup?"))
             .push(mono(path.display(), k.text))
-            .push(para(k, "This permanently deletes the unencrypted copy Sauron kept when you set up encryption. Your encrypted folder is not touched. Unlock it first and check your files are all there."))
-            .push(para(k, "Files deleted from a shared disk can sometimes still be recovered, and copies made before encryption may remain in your school's server backups."))
-            .push(self.secret(k, "Current folder password", &self.pass, Msg::Pass));
+            .push(para(k, what))
+            .push(para(k, "Files deleted from a shared disk can sometimes still be recovered, and copies made before encryption may remain in your school's server backups."));
+        if self.has_encrypted_folders() {
+            body = body.push(self.secret(k, "Current folder password", &self.pass, Msg::Pass));
+        }
         body = self.push_error(k, body);
         body = body.push(self.buttons(
             k,
@@ -990,16 +997,29 @@ impl App {
         if !keyring_locked {
             body = self.push_error(k, body);
         }
-        // A locked folder with files in it can't be unlocked: offer
-        // to clear it (after a warning, and only if it's locked).
+        // A locked folder with files in it can't be unlocked: offer to look
+        // at them, to move them out, or to clear it (after a warning, and
+        // only if it's locked).
         if let Some(path) = vault::occupied_path(&self.error) {
-            body = body.push(btn(
-                k,
-                Btn::Destructive,
-                Some(Icon::Trash),
-                "Clear folder…",
-                (!self.busy).then_some(Msg::ClearFolderAsk(path)),
-            ));
+            body = body.push(
+                row![
+                    btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::ExternalLink),
+                        "Show in Files",
+                        Some(Msg::OpenFolder(path.clone())),
+                    ),
+                    btn(
+                        k,
+                        Btn::Destructive,
+                        Some(Icon::Trash),
+                        "Clear folder…",
+                        (!self.busy).then_some(Msg::ClearFolderAsk(path)),
+                    ),
+                ]
+                .spacing(8),
+            );
         }
         // Programs keep folders from locking: offer to close them.
         if let Some(close) = self.close_users_button(k) {

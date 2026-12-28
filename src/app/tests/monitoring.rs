@@ -240,6 +240,7 @@ fn a_login_already_over_still_alerts_once() {
         host: "10.23.1.3".into(),
         time: 1_795_000_000,
         here: false,
+        own_tmux: false,
     };
     let before = app.unseen;
     let _ = app.update(Msg::Login(login.clone()));
@@ -265,12 +266,26 @@ fn a_login_already_over_still_alerts_once() {
         user: "me".into(),
         host: ":3".into(),
         here: true,
-        ..login
+        ..login.clone()
     }));
     assert_eq!(app.unseen, before + 3);
     let log = std::fs::read_to_string(&app.p.audit_log).unwrap();
     let last = log.lines().last().unwrap();
     assert!(last.contains("local_login: your account"), "{last}");
+    // A pane of one's own tmux is only logged.
+    let _ = app.update(Msg::Login(sauron::logins::Login {
+        user: "me".into(),
+        host: "tmux(1234).%0".into(),
+        own_tmux: true,
+        ..login
+    }));
+    assert_eq!(app.unseen, before + 3);
+    let log = std::fs::read_to_string(&app.p.audit_log).unwrap();
+    let last = log.lines().last().unwrap();
+    assert!(
+        last.contains("local_login: your account signed in from tmux(1234).%0"),
+        "{last}"
+    );
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -542,5 +557,178 @@ fn ignored_connections_counted_so_far_are_written_before_exit() {
         ),
         "{audit_txt}"
     );
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// `Watch` on fake connection tables and an x11vnc log, its news handed to
+/// the app as `network_watch` does.
+struct VncDesk {
+    app: App,
+    home: PathBuf,
+    watch: sauron::net_watch::Watch,
+    now: Instant,
+}
+
+impl VncDesk {
+    fn new(name: &str) -> Self {
+        let (app, home) = home_app(name);
+        let mut desk = Self {
+            app,
+            home,
+            watch: Default::default(),
+            now: Instant::now(),
+        };
+        desk.rows("");
+        desk.poll();
+        desk
+    }
+
+    fn rows(&self, row: &str) {
+        let head = "sl  local_address rem_address   st\n";
+        std::fs::write(self.home.join("tcp"), format!("{head}{row}\n")).unwrap();
+        std::fs::write(self.home.join("tcp6"), head).unwrap();
+    }
+
+    /// Add to the log, and look half a second after the last time.
+    fn log(&mut self, text: &str) {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.home.join("x11vnc.log"))
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        self.poll();
+    }
+
+    fn poll(&mut self) {
+        self.now += Duration::from_millis(500);
+        let previous = self.watch.unavailable;
+        let peers = self.watch.poll_paths(
+            &self.app.c,
+            &self.home.join("tcp"),
+            &self.home.join("tcp6"),
+            &self.home.join("x11vnc.log"),
+            self.now,
+        );
+        let _ = self.app.update(Msg::Network {
+            previous,
+            peers,
+            closed: std::mem::take(&mut self.watch.closed),
+            ignored: std::mem::take(&mut self.watch.ignored),
+            vnc_events: std::mem::take(&mut self.watch.vnc_events),
+        });
+    }
+
+    fn audit(&self) -> String {
+        std::fs::read_to_string(&self.app.p.audit_log).unwrap_or_default()
+    }
+}
+
+#[test]
+fn x11vnc_starting_is_not_viewer_activity() {
+    let mut desk = VncDesk::new("vnc-start");
+    // The end of what x11vnc writes when it starts.
+    desk.log(
+        "18/11/2026 21:07:53 screen setup finished.\n\n\
+         The VNC desktop is:      c2r3p13:0\n\n\
+         The scheme stores pixel data offscreen on the VNC viewer side for faster\n\
+         retrieval.  It should work with any VNC viewer.  Try it by running:\n\n\
+         \x20   x11vnc -ncache 10 ...\n",
+    );
+    assert_eq!(desk.app.unseen, 0, "{:?}", desk.app.last_alert);
+    desk.log("18/11/2026 21:09:00 Client 203.0.113.9 gone\n");
+    assert_eq!(desk.app.unseen, 1, "a viewer leaving is told");
+    std::fs::remove_dir_all(&desk.home).unwrap();
+}
+
+/// 10.23.1.3 (Bocal) connected to port 5900 here.
+const BOCAL_VNC: &str = "0: 0500000A:170C 0301170A:C738 01";
+
+#[test]
+fn an_ignored_viewer_leaves_in_silence_but_a_wrong_password_alerts() {
+    let mut desk = VncDesk::new("vnc-ignored");
+    assert!(desk.app.c.allow_bocal, "the default");
+    desk.app
+        .c
+        .ignored_hosts
+        .insert("192.0.2.7".into(), "my laptop".into());
+    desk.rows(BOCAL_VNC);
+    desk.log("22/11/2026 10:00:00 Got connection from client 10.23.1.3\n");
+    desk.rows("");
+    desk.log("22/11/2026 10:00:10 Client 10.23.1.3 gone\n");
+    desk.log("22/11/2026 10:00:20 Got connection from client 192.0.2.7\n");
+    desk.log("22/11/2026 10:00:30 Client 192.0.2.7 gone\n");
+    assert_eq!((desk.app.unseen, desk.app.feed.len()), (0, 0));
+    assert!(desk
+        .audit()
+        .contains("x11vnc: 22/11/2026 10:00:10 Client 10.23.1.3 gone"));
+    // The Bocal range is the whole campus network: guessing at the password
+    // from it is news.
+    desk.log(
+        "22/11/2026 10:01:00 authProcessClientMessage: authentication failed from 10.23.1.3\n",
+    );
+    assert_eq!(desk.app.unseen, 1);
+    // Only the plain line is passed over, and only for ignored addresses.
+    desk.log("22/11/2026 10:02:00 x: Client 10.23.1.3 gone\n");
+    desk.log("22/11/2026 10:02:01 Client 10.23.1.3 gone wrong\n");
+    desk.log("22/11/2026 10:02:02 Client 203.0.113.9 gone\n");
+    assert_eq!(desk.app.unseen, 4);
+    std::fs::remove_dir_all(&desk.home).unwrap();
+}
+
+#[test]
+fn an_ignored_viewer_counts_once() {
+    let mut desk = VncDesk::new("vnc-count");
+    let connected = "22/11/2026 10:00:00 Got connection from client 10.23.1.3\n";
+    // Its socket and its log line together, then the line first, then the
+    // socket first.
+    desk.rows(BOCAL_VNC);
+    desk.log(connected);
+    desk.rows("");
+    desk.log(connected);
+    desk.rows("0: 0500000A:170C 0301170A:C739 01");
+    desk.poll();
+    desk.rows("0: 0500000A:170C 0301170A:C73A 01");
+    desk.poll();
+    desk.log(connected);
+    desk.app.ignored.write(&desk.app.audit).unwrap();
+    let audit = desk.audit();
+    assert!(
+        audit.contains("[ignored: Bocal (10.23.0.0/16)] 3 connections"),
+        "{audit}"
+    );
+    std::fs::remove_dir_all(&desk.home).unwrap();
+}
+
+#[test]
+fn sudo_in_your_own_terminal_is_logged_without_an_alert() {
+    let (mut app, home) = home_app("own-sudo");
+    app.c.auto_alert_modal = true;
+    let sudo = sauron::foreign::Activity {
+        user: "root".into(),
+        uid: 0,
+        pid: 4242,
+        tty: "pts/0".into(),
+        command: "sudo apt install vim".into(),
+        reason: sauron::foreign::Reason::Terminal,
+        maybe_normal: Some(sauron::foreign::OWN_TERMINAL),
+        parents: vec![app.user_name.clone()],
+    };
+    let _ = app.update(Msg::Foreign(sudo.clone()));
+    assert!(app.unseen == 0 && app.feed.is_empty() && app.alert.is_none());
+    let audit = std::fs::read_to_string(&app.p.audit_log).unwrap();
+    assert!(
+        audit.contains("foreign_activity: process on a terminal; user=root")
+            && audit.contains("cmd='sudo apt install vim'"),
+        "{audit}"
+    );
+    // From anywhere else it alerts.
+    let _ = app.update(Msg::Foreign(sauron::foreign::Activity {
+        maybe_normal: None,
+        ..sudo
+    }));
+    assert!(app.unseen == 1 && matches!(app.alert, Some(Modal::Foreign(_))));
     std::fs::remove_dir_all(home).unwrap();
 }

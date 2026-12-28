@@ -219,6 +219,8 @@ const DISPLAY_SERVERS: &[&str] = &["Xorg", "X", "Xwayland"];
 const DESKTOP_CONSOLE: &str =
     "this console runs the desktop's display server (normally Xorg as root), not a text login";
 const LOGIN_SCREEN: &str = "this account runs the login screen";
+/// `sudo`, `su` or `passwd` typed by the person: logged, not alerted.
+pub const OWN_TERMINAL: &str = "it was started in your own terminal";
 
 /// Accounts that run the login screen.
 const DISPLAY_MANAGERS: &[&str] = &["lightdm", "gdm", "gdm3", "Debian-gdm", "sddm"];
@@ -226,12 +228,13 @@ const DISPLAY_MANAGERS: &[&str] = &["lightdm", "gdm", "gdm3", "Debian-gdm", "sdd
 /// Process names of the OpenSSH server / per-session worker.
 const SSH_DAEMONS: &[&str] = &["sshd", "sshd-session"];
 
-/// One process in the tree: its parent, whether it is `sshd`, and its owner
-/// when known.
+/// One process in the tree: its parent, whether it is `sshd` or on a
+/// terminal (pts), and its owner when known.
 #[derive(Clone, Copy)]
 struct Node {
     ppid: u32,
     sshd: bool,
+    pts: bool,
     uid: Option<u32>,
 }
 
@@ -291,6 +294,35 @@ fn parent_uids(pid: u32, tree: &HashMap<u32, Node>) -> Vec<u32> {
         cur = node.ppid;
     }
     uids
+}
+
+/// Whether root's process `pid` was started by `own` in a terminal here:
+/// up to the first process that isn't root's, which must be `own`'s and on a
+/// terminal, and with no SSH login or other account anywhere above. Anything
+/// unsure counts as no.
+fn from_own_terminal(pid: u32, own: u32, tree: &HashMap<u32, Node>) -> bool {
+    let mut cur = tree.get(&pid).map_or(0, |n| n.ppid);
+    let mut found = false;
+    for _ in 0..64 {
+        if cur <= 1 {
+            return found;
+        }
+        let Some(node) = tree.get(&cur).filter(|n| !n.sshd) else {
+            return false;
+        };
+        match node.uid {
+            Some(uid) if uid == own => {
+                if !found && !node.pts {
+                    return false;
+                }
+                found = true;
+            }
+            Some(0) => {}
+            _ => return false,
+        }
+        cur = node.ppid;
+    }
+    false
 }
 
 /// Cached benign process identity `(starttime, ppid, comm, uid)` so unchanged
@@ -369,6 +401,7 @@ fn scan_with_cache(
             Node {
                 ppid,
                 sshd: is_sshd,
+                pts: tty_name(tty_nr).starts_with("pts/"),
                 uid: None,
             },
         );
@@ -474,6 +507,10 @@ fn scan_with_cache(
             .into_iter()
             .map(|uid| names.get(uid))
             .collect();
+        let own_terminal = reason == Reason::Terminal
+            && entry.uid == 0
+            && entry.tty.starts_with("pts/")
+            && from_own_terminal(entry.pid, own_uid, &tree);
         found.push(Activity {
             user: names.get(entry.uid),
             uid: entry.uid,
@@ -481,7 +518,9 @@ fn scan_with_cache(
             tty: entry.tty,
             command,
             reason,
-            maybe_normal: login_screen.then_some(LOGIN_SCREEN),
+            maybe_normal: login_screen
+                .then_some(LOGIN_SCREEN)
+                .or(own_terminal.then_some(OWN_TERMINAL)),
             parents,
         });
     }
@@ -713,6 +752,7 @@ mod tests {
                     Node {
                         ppid,
                         sshd: false,
+                        pts: true,
                         uid: Some(uid),
                     },
                 )
@@ -728,5 +768,46 @@ mod tests {
         let sudo = found.iter().find(|a| a.pid == 302).unwrap();
         assert_eq!(sudo.parents, [names.get(me)]);
         fs::remove_dir_all(&proc).unwrap();
+    }
+
+    #[test]
+    fn only_a_command_from_your_own_terminal_here_counts_as_yours() {
+        const ME: u32 = 1500;
+        let node = |pid, ppid, uid, pts, sshd| {
+            let node = Node {
+                ppid,
+                sshd,
+                pts,
+                uid,
+            };
+            (pid, node)
+        };
+        let from = |shell: (u32, Node), above: (u32, Node)| {
+            let tree = HashMap::from([
+                node(1, 0, Some(0), false, false),
+                above,
+                shell,
+                node(301, 300, Some(0), true, false), // sudo
+                node(302, 301, Some(0), true, false), // what it runs
+            ]);
+            let sudo = from_own_terminal(301, ME, &tree);
+            assert_eq!(sudo, from_own_terminal(302, ME, &tree));
+            sudo
+        };
+        let shell = node(300, 200, Some(ME), true, false);
+        let terminal = node(200, 1, Some(ME), false, false);
+        assert!(from(shell, terminal));
+        // Over SSH, even into your own account.
+        assert!(!from(shell, node(200, 1, Some(ME), false, true)));
+        // From another account's shell, or below one (`su` to yours).
+        assert!(!from(node(300, 200, Some(1600), true, false), terminal));
+        assert!(!from(shell, node(200, 1, Some(1600), true, false)));
+        // From a program of yours that isn't on a terminal, or from root.
+        assert!(!from(node(300, 200, Some(ME), false, false), terminal));
+        let root = node(200, 1, Some(0), false, false);
+        assert!(!from(node(300, 200, Some(0), true, false), root));
+        // Owner unknown, or a parent that is gone.
+        assert!(!from(node(300, 200, None, true, false), terminal));
+        assert!(!from(shell, node(999, 1, Some(ME), false, false)));
     }
 }

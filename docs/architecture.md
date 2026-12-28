@@ -37,7 +37,7 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
   - [`face.rs`](../src/app/update/face.rs) — Face unlock setup, enrollment, verification, forget
   - [`phone.rs`](../src/app/update/phone.rs) — Phone passkey pairing, QR/BLE events, password autofill
   - [`logtime.rs`](../src/app/update/logtime.rs) — Active session time state, school Intra calibration reference, and log export
-  - [`focus/`](../src/app/update/focus/) — Focus timer (`timer.rs`), tasks (`tasks.rs`) and notes (`notes.rs`)
+  - [`focus/`](../src/app/update/focus/) — Focus timer (`timer.rs`), tasks (`tasks.rs`), notes (`notes.rs`), and what waits to be saved when the session ends (`unsaved.rs`)
   - [`palette.rs`](../src/app/update/palette.rs), [`sidebar.rs`](../src/app/update/sidebar.rs), [`home.rs`](../src/app/update/home.rs), [`eyes.rs`](../src/app/update/eyes.rs) — Ctrl+P palette, sidebar, Home layout, Eyes Comfort
   - [`share/`](../src/app/update/share/) — Cluster Share state, events, peer/transfer commands, and Vault destination link
   - [`logs.rs`](../src/app/update/logs.rs) — Audit log, bug reports, removal of the old detailed log
@@ -64,7 +64,7 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
 - [`src/app/glass.rs`](../src/app/glass.rs) — Ambient backdrop and frosted glass surfaces (GPU `wgpu` with `tiny-skia` software fallback). Popups and the Ctrl+P palette use the same tint and hairline as the island.
 - [`src/app/halo.rs`](../src/app/halo.rs) — What a face check looks like: the face icon coming into focus over its light, and the band of light round the enrollment mirror.
 - [`src/app/glow.rs`](../src/app/glow.rs) — The light in the main window: Vault rows opening and locking, a ticked task, the board with nothing left to do.
-- [`src/app/credits.rs`](../src/app/credits.rs) — The people in Settings › General ("By Praxis Club"): their rows coming out of a blur over their own light, the glow under the pointer and the snow in the sponsor's title. Laid out in [`src/app/view/credits.rs`](../src/app/view/credits.rs). The arrival plays once, the first time the rows are seen (`credits_seen` in `settings.ini`); after that they're simply there, with their glow and the snow.
+- [`src/app/credits.rs`](../src/app/credits.rs) — The people in Settings › General ("By Praxis Club"): their rows coming out of a blur over their own light, the glow under the pointer and the snow in the sponsor's title. Laid out in [`src/app/view/credits.rs`](../src/app/view/credits.rs). The arrival plays once, the first time the rows are seen (`credits_seen` in `settings.ini`); after that they're simply there. The glow and the snow move for a few seconds when the rows come into view, then rest until the pointer is on one, so the page isn't redrawn all the time.
 - [`src/app/qr.rs`](../src/app/qr.rs) — In-app QR code canvas for phone passkey pairing/unlock.
 - [`src/app/story.rs`](../src/app/story.rs) — Animated illustrations for guided setup flows.
 - [`src/app/welcome.rs`](../src/app/welcome.rs) — The tours' steps, live background and fade-out blur. The intro is kept in `settings.ini` as `welcome_seen`, `beta_intro_revision` and `notice_accepted`: it plays on first launch, and again when `BETA_INTRO_REVISION` goes up. **What's new** is kept as `news_revision`: people who had Sauron already see it once each time `NEWS_REVISION` goes up.
@@ -78,7 +78,7 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
 Configuration is persisted atomically in `~/.config/sauron/settings.ini` (migrated automatically from legacy `~/.config/screenguard` when no vault is currently mounted):
 
 - **Hardened storage** — Refuses symlinks on both the directory and file, enforces `0700` directory and `0600` file permissions, and writes atomically via temp file + rename.
-- **Fallback recovery** — `Config::load_with_fallback` preserves valid keys and reports warnings if individual values are corrupted.
+- **Fallback recovery** — `Config::load_with_fallback` preserves valid keys and reports warnings if individual values are corrupted. When the file is there but can't be read, `Config::load_at_start` tries again for a second, then Sauron runs on the default settings and says which file it is; nothing is saved over it, and the next start reads it again.
 - **Single-instance IPC** — [`src/instance.rs`](../src/instance.rs) uses a per-user Unix domain socket so launching Sauron a second time raises the existing window or forwards `--browser` unlock requests.
 - **External tool isolation** — [`src/tools.rs`](../src/tools.rs) launches external binaries with a fixed `PATH` and sanitized environment, and enforces download size limits.
 
@@ -97,7 +97,7 @@ Configuration is persisted atomically in `~/.config/sauron/settings.ini` (migrat
 | [`src/config/storage.rs`](../src/config/storage.rs) | Symlink-safe directory/file checks and INI field parsers |
 | [`src/config/tests.rs`](../src/config/tests.rs) | Config unit tests |
 | [`src/instance.rs`](../src/instance.rs) | Single-instance lock and Unix socket IPC (`Show`, `Browser`) |
-| [`src/shutdown.rs`](../src/shutdown.rs) | Shutdown hooks: catches `SIGTERM`/`SIGHUP`, an `exit` (Xlib's, when the display goes away) and the end of the window's loop (a quit, an update's restart, a panic, or the display going away). A stop signal, or a display that no longer answers (asked within 3 s, [`src/shutdown/display.rs`](../src/shutdown/display.rs)), means the session is ending, unless Sauron was asked to quit (Turn off and an update's restart say so themselves, before anything closes). Undoing for any exit (GNOME's banners, within 10 s) runs alongside the flushes for the session ending (Log time's logout, encrypted folders, within 60 s), so neither waits on the other |
+| [`src/shutdown.rs`](../src/shutdown.rs) | Shutdown hooks: catches `SIGTERM`/`SIGHUP`, an `exit` (Xlib's, when the display goes away) and the end of the window's loop (a quit, an update's restart, a panic, or the display going away). A stop signal, or a display that no longer answers (asked within 3 s, [`src/shutdown/display.rs`](../src/shutdown/display.rs)), means the session is ending, unless Sauron was asked to quit (Turn off and an update's restart say so themselves, before anything closes). Undoing for any exit (GNOME's banners, within 10 s) runs alongside the flushes for the session ending (notes and tasks not saved yet, Log time's logout, encrypted folders, within 60 s), so neither waits on the other |
 | [`src/desktop.rs`](../src/desktop.rs) | Desktop entry and file-manager icon registration |
 | [`src/picker.rs`](../src/picker.rs) | Native folder chooser dialog wrapper |
 | [`src/tools.rs`](../src/tools.rs) | Sanitized `Command` builder and bounded HTTP downloader |

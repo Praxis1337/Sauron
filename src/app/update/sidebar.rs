@@ -404,6 +404,9 @@ impl App {
                     self.side.ctrl_at = Some(Instant::now());
                 }
             }
+            // The page behind a popup or a tour stays as it is.
+            Msg::SideJump(_) | Msg::SideBack | Msg::SideForward
+                if self.modal.is_some() || self.welcome.is_some() || self.palette.is_some() => {}
             Msg::SideJump(n) => {
                 if let Some(tab) = n
                     .checked_sub(1)
@@ -416,14 +419,18 @@ impl App {
                 if let Some(tab) = self.side.back.pop() {
                     self.side.forward.push(self.tab);
                     self.side.jumping = true;
-                    return self.update(Msg::Tab(tab));
+                    let go = self.update(Msg::Tab(tab));
+                    self.side.jumping = false;
+                    return go;
                 }
             }
             Msg::SideForward => {
                 if let Some(tab) = self.side.forward.pop() {
                     self.side.back.push(self.tab);
                     self.side.jumping = true;
-                    return self.update(Msg::Tab(tab));
+                    let go = self.update(Msg::Tab(tab));
+                    self.side.jumping = false;
+                    return go;
                 }
             }
             Msg::SideDragStart(tab) => {

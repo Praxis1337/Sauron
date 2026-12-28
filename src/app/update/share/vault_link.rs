@@ -3,6 +3,7 @@
 use crate::app::{App, Modal, Msg};
 use iced::Task;
 use sauron::{
+    config::Config,
     share::transfer::{default_save_dir, vault_share_dir},
     vault::{self, VaultOutcome},
 };
@@ -106,6 +107,13 @@ impl App {
     pub(super) fn handle_share_save_dir_chosen(&mut self, res: Result<Option<String>, String>) {
         self.share.choosing = false;
         match res {
+            Ok(Some(path)) if Config::valid_abs_path(&path).is_err() => {
+                self.share.banner = Some((
+                    "Sauron can't use this folder: its path ends with a space or holds a character it can't save. Rename it, or choose another."
+                        .into(),
+                    true,
+                ));
+            }
             Ok(Some(path)) => {
                 let chosen = PathBuf::from(path);
                 let inside_vault = self.vault_mount_for(&chosen).is_some();

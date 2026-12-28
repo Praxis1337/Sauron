@@ -6,6 +6,7 @@ use super::super::{
 };
 use iced::Task;
 use sauron::vault::{self, Mode};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -28,7 +29,21 @@ impl App {
         self.guide_picked = picked.into_iter().collect();
         self.guide_folders.clear();
         let home = self.p.home_dir.clone();
-        for dir in self.c.encrypt_dirs.clone() {
+        let mut waiting = self.c.encrypt_dirs.clone();
+        for left in self.unfinished.iter().filter(|left| left.here) {
+            let Some(dir) = left.folder.clone() else {
+                continue;
+            };
+            // Deleted since, looking empty: its files go back there.
+            let _ = std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir);
+            if !waiting.contains(&dir) {
+                waiting.push(dir);
+            }
+        }
+        for dir in waiting {
             if vault::managed(&self.p, &dir) {
                 continue;
             }
@@ -108,6 +123,16 @@ impl App {
                 .any(|d| !vault::managed(&self.p, d))
     }
 
+    /// After every message: a browser asked for while Sauron was busy is
+    /// asked for again, once nothing runs and no popup is on screen.
+    pub(super) fn open_waiting_browser(&mut self) -> Option<Task<Msg>> {
+        if self.busy || self.modal.is_some() {
+            return None;
+        }
+        let (id, args) = self.waiting_browser.take()?;
+        Some(self.update(Msg::OpenBrowser(id, args)))
+    }
+
     pub(super) fn handle_browsers(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::GuideAddTyped => {
@@ -150,6 +175,28 @@ impl App {
                         return Task::none();
                     }
                 };
+                // Its data is being locked, or the vault is busy with
+                // something else: opened once that ends (see
+                // `App::open_waiting_browser`).
+                if self.busy {
+                    let asked = (id, args);
+                    // Clicked twice: its unlock already runs, once is enough.
+                    if self.unlock_only.is_some() && self.pending_browser.as_ref() == Some(&asked) {
+                        self.focused = true;
+                        return crate::app::show_window();
+                    }
+                    self.notice = if self.locking.iter().any(|f| folders.contains(f)) {
+                        format!("{} opens once its data is locked.", browser.name)
+                    } else {
+                        format!(
+                            "{} opens once Sauron has finished what it's doing.",
+                            browser.name
+                        )
+                    };
+                    self.waiting_browser = Some(asked);
+                    self.focused = true;
+                    return crate::app::show_window();
+                }
                 // Its encrypted data was deleted: it can't start on the closed
                 // folder that's left, so offer to start fresh.
                 let orphans = self.orphans(&vault::browser_folders_in(
@@ -157,7 +204,7 @@ impl App {
                     &self.p.home_dir,
                     browser,
                 ));
-                if !orphans.is_empty() && !self.busy {
+                if !orphans.is_empty() {
                     self.open(Modal::StartFresh(
                         browser_title(browser).to_string(),
                         orphans,
@@ -179,16 +226,12 @@ impl App {
                 // Locked: unlock only this browser's folders first, then it opens by itself.
                 self.pending_browser = Some((id, args));
                 self.focused = true;
+                let title = browser_title(browser);
+                let task = self.unlock_scoped(title.to_string(), folders, Msg::Open(Mode::Decrypt));
                 if !self.busy {
-                    let title = browser_title(browser);
-                    let task =
-                        self.unlock_scoped(title.to_string(), folders, Msg::Open(Mode::Decrypt));
-                    if !self.busy {
-                        self.notice = format!("Unlock to open {}.", browser.name);
-                    }
-                    return Task::batch([crate::app::show_window(), task]);
+                    self.notice = format!("Unlock to open {}.", browser.name);
                 }
-                return crate::app::show_window();
+                return Task::batch([crate::app::show_window(), task]);
             }
             Msg::OpenBrowserAnyway(id, args) => {
                 let Some(browser) = sauron::browsers::BROWSERS.iter().find(|b| b.id == id) else {
@@ -239,7 +282,11 @@ impl App {
             }
             // Opened again before it was locked: it stays open, and is
             // locked when it closes next.
-            Msg::BrowserLocked(_, Err(e)) if e == vault::STILL_OPEN => {
+            Msg::BrowserLocked(path, Err(e))
+                if e == vault::STILL_OPEN
+                    || vault::is_busy_error(&e)
+                        && !self.users_in(std::slice::from_ref(&path)).is_empty() =>
+            {
                 self.busy = false;
                 self.locking.clear();
                 self.refresh_vault();
@@ -469,15 +516,13 @@ impl App {
                 let due = self
                     .backup_reminded
                     .is_none_or(|t| t.elapsed() >= Duration::from_secs(24 * 3600));
-                let notes: Vec<String> = self
-                    .c
-                    .encrypt_dirs
-                    .iter()
-                    .filter_map(|dir| {
-                        vault::retained_backup(&self.p, dir)
-                            .map(|b| vault::backup_reminder(dir, &b))
-                    })
-                    .collect();
+                let backups = self.c.encrypt_dirs.iter().filter_map(|dir| {
+                    vault::retained_backup(&self.p, dir)
+                        .filter(|_| !self.is_unfinished(dir))
+                        .map(|b| vault::backup_reminder(dir, &b))
+                });
+                let unfinished = self.unfinished.iter().map(vault::Unfinished::says);
+                let notes: Vec<String> = unfinished.chain(backups).collect();
                 if due && !notes.is_empty() {
                     self.backup_reminded = Some(Instant::now());
                     for note in &notes {

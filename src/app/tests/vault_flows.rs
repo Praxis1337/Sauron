@@ -578,6 +578,15 @@ fn phone_unlock_flow_ignores_stale_events_cancels_on_close_and_fills_passwords()
     assert!(app.phone.is_none() && app.error == "Enter your folder password.");
     let _ = app.update(Msg::Pass("correct horse".into()));
     let _ = app.update(Msg::Confirm);
+    // Checked against the folders before the phone saves anything.
+    assert!(app.busy && app.phone.is_none());
+    let _ = app.update(Msg::PhonePassChecked(Err("Wrong password.".into())));
+    assert!(!app.busy && app.phone.is_none() && app.pass.is_empty());
+    assert_eq!(app.error, "Wrong password.");
+    let _ = app.update(Msg::Pass("correct horse".into()));
+    let _ = app.update(Msg::Confirm);
+    let _ = app.update(Msg::PhonePassChecked(Ok(())));
+    assert!(!app.busy);
     let run_id = app.phone.as_ref().expect("phone pairing started").id;
     assert_eq!(
         app.phone.as_ref().unwrap().stage,
@@ -1124,9 +1133,11 @@ fn browser_and_share_unlocks_scope_to_their_own_folders() {
     app.clear_pass_grace();
     app.unlock_only = None;
 
-    // A pending browser waiting while another operation finishes re-prompts
-    // scoped only to that browser's folders (without opening everything).
-    app.pending_browser = Some(("zen".into(), Vec::new()));
+    // A browser asked for while another operation runs waits for its end,
+    // then prompts for its own folders only (without opening everything).
+    app.pending_browser = None;
+    app.busy = true;
+    let _ = app.update(Msg::OpenBrowser("zen".into(), Vec::new()));
     app.unlock_only = Some(("Documents".into(), vec![docs.clone()]));
     let _ = app.update(Msg::Done(Ok(VaultOutcome {
         decrypted: true,
@@ -1844,5 +1855,325 @@ fn esc_on_forget_face_and_folder_warning_goes_back_like_cancel() {
         app.modal,
         Some(Modal::BrowserSetup(Guide::Choose))
     ));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_folder_emptied_by_a_move_cut_short_is_named_at_the_start_with_its_backup() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::DirBuilderExt;
+    let private = |dir: &std::path::Path| {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .unwrap();
+    };
+    let home = std::env::temp_dir().join(format!("sg-cut-short-{}", std::process::id()));
+    let mut p = AppPaths::from_home(home.clone());
+    p.local_disk = home.join("goinfre");
+    let kept = p.local_disk.join("sauron-backups/Notes-1");
+    private(&kept);
+    std::fs::write(kept.join("thesis"), b"two years of work").unwrap();
+    // Deleted too, as it looked empty.
+    let notes = home.join("Notes");
+    let name = notes.as_os_str().as_encoded_bytes();
+    let note = p
+        .vault_dir
+        .join(format!(".move-sg-{:x}", Sha256::digest(name)));
+    private(&note);
+    std::fs::write(note.join("path"), name).unwrap();
+    std::fs::write(
+        note.join("backup-path"),
+        kept.as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+
+    let start = |listed: &[PathBuf]| {
+        let config = Config {
+            encrypt_dirs: listed.to_vec(),
+            ..Config::default()
+        };
+        App::new((p.clone(), config, Tab::Home)).0
+    };
+    let mut app = start(&[]);
+    let place = kept.to_str().unwrap();
+    assert!(app.notice.contains(place) && app.notice.contains("Notes"));
+    let _ = app.update(Msg::BackupReminder);
+    assert!(app.feed[0].text.contains(place));
+    // The setup has it chosen already, and back in its place.
+    let _ = app.update(Msg::BrowserGuide(None));
+    assert_eq!(app.guide_folders, std::slice::from_ref(&notes));
+    assert!(notes.is_dir());
+    assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 1);
+    // The same when it's on the list already.
+    std::fs::remove_dir(&notes).unwrap();
+    let mut app = start(std::slice::from_ref(&notes));
+    let _ = app.update(Msg::BrowserGuide(None));
+    assert_eq!(app.guide_folders, std::slice::from_ref(&notes));
+    assert!(notes.is_dir());
+
+    // On another computer: only where to go.
+    std::fs::rename(&p.local_disk, home.join("elsewhere")).unwrap();
+    std::fs::write(note.join("computer"), "c1r2p3").unwrap();
+    let mut app = start(&[]);
+    assert!(app.notice.contains("Log in there") && app.notice.contains("c1r2p3"));
+    let _ = app.update(Msg::BrowserGuide(None));
+    assert!(app.guide_folders.is_empty());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_browser_asked_for_while_sauron_is_busy_is_asked_about_after() {
+    use sha2::Digest;
+    use std::os::unix::fs::PermissionsExt;
+    let (mut app, home) = calm_app("browser-waits");
+    let (zen, docs) = (home.join(".zen"), home.join("Documents"));
+    let private = std::fs::Permissions::from_mode(0o700);
+    std::fs::create_dir_all(&app.p.vault_dir).unwrap();
+    std::fs::set_permissions(&app.p.vault_dir, private).unwrap();
+    std::fs::create_dir(&zen).unwrap();
+    let path = zen.as_os_str().as_encoded_bytes();
+    let store = format!("sg-{:x}", sha2::Sha256::digest(path));
+    let store = app.p.vault_dir.join(store);
+    std::fs::create_dir_all(store.join("cipher")).unwrap();
+    std::fs::write(store.join("path"), path).unwrap();
+    std::fs::write(store.join("mount-id"), "1:1").unwrap();
+    std::fs::write(store.join("cipher/gocryptfs.conf"), b"{}").unwrap();
+
+    let asked = |app: &App| {
+        matches!(app.modal, Some(Modal::Pass(Mode::Decrypt)))
+            && app.unlock_only == Some(("Zen".into(), vec![zen.clone()]))
+    };
+    let link = vec!["https://intra.42.fr".to_string()];
+    let click = || Msg::OpenBrowser("zen".into(), link.clone());
+    // Whatever was running, and however it ended.
+    for ended in [
+        Msg::BrowserLocked(zen.clone(), Ok(())),
+        Msg::ItemLocked("Documents".into(), vec![docs.clone()], Ok(())),
+        Msg::Done(Err("No".into())),
+        Msg::PhoneForgotten(Err("No".into())),
+    ] {
+        let said = format!("{ended:?}");
+        app.busy = true;
+        app.locking = vec![zen.clone()];
+        let _ = app.update(click());
+        assert!(app.modal.is_none(), "{said}");
+        assert_eq!(app.notice, "Zen Browser opens once its data is locked.");
+        let _ = app.update(ended);
+        assert!(asked(&app), "{said}");
+        assert_eq!(app.pending_browser, Some(("zen".into(), link.clone())));
+        // Asked once: Cancel is the end of it.
+        let _ = app.update(Msg::Close);
+        assert!(app.modal.is_none() && app.pending_browser.is_none());
+        let _ = app.update(Msg::Tick);
+        assert!(app.modal.is_none(), "{said}");
+    }
+    // Clicked twice while its unlock runs: that's one request. Another link
+    // waits for it, and goes with it on Cancel.
+    let _ = app.update(click());
+    assert!(asked(&app));
+    app.busy = true;
+    let _ = app.update(click());
+    assert!(app.waiting_browser.is_none());
+    let _ = app.update(Msg::OpenBrowser("zen".into(), Vec::new()));
+    assert!(app.waiting_browser.is_some());
+    app.busy = false;
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none() && app.waiting_browser.is_none());
+    // One left over from an unlock that never started doesn't count as asked.
+    app.pending_browser = Some(("zen".into(), link.clone()));
+    app.busy = true;
+    let _ = app.update(click());
+    assert!(app.waiting_browser.take().is_some());
+    app.pending_browser = None;
+    app.busy = false;
+    // A popup on screen isn't pushed aside: once it closes.
+    app.open(Modal::RemoveAll);
+    app.busy = true;
+    let _ = app.update(click());
+    let _ = app.update(Msg::BrowserLocked(zen.clone(), Ok(())));
+    assert!(matches!(app.modal, Some(Modal::RemoveAll)));
+    let _ = app.update(Msg::Close);
+    assert!(asked(&app));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn a_browser_never_starts_while_the_vault_locks_it() {
+    use std::{cell::Cell, os::fd::AsRawFd};
+    let v = RealVault::new("locking", &[".zen"]);
+    let zen = v.home.join(".zen");
+    let started = v.home.join("started");
+    v.fake_zen(&format!(
+        "exec 9>>'{}/p/places.sqlite'\ntouch '{}'\nexec sleep 30",
+        zen.display(),
+        started.display()
+    ));
+    let browser = sauron::browsers::BROWSERS
+        .iter()
+        .find(|b| b.id == "zen")
+        .unwrap();
+    let asked = Cell::new(0);
+    let click = |running: bool| {
+        crate::open_browser_with(&v.p, browser, &[], || {
+            asked.set(asked.get() + 1);
+            running
+        })
+    };
+    // Its data is open, but a vault operation holds the lock.
+    let work = std::fs::File::open(&v.p.vault_dir).unwrap();
+    // SAFETY: a plain lock on a file this test holds open.
+    let locked = unsafe { libc::flock(work.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_eq!(locked, 0);
+    assert!(click(true).is_some());
+    assert_eq!(asked.get(), 1, "the running Sauron takes it");
+    assert!(!started.exists());
+    // No Sauron to ask: it waits for the end, then opens it.
+    let work = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(work);
+    });
+    assert!(click(false).is_some());
+    assert!(work.is_finished(), "it waited");
+    let users = || sauron::browsers::users_of(std::path::Path::new("/proc"), &zen);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !(started.exists() && !users().is_empty()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(started.exists());
+
+    // Opened again just as its lock began: nothing went wrong, so no banner.
+    let mut app = v.app();
+    app.busy = true;
+    let busy = "failed to unmount: Device or resource busy".to_string();
+    let _ = app.update(Msg::BrowserLocked(zen.clone(), Err(busy)));
+    assert!(!app.busy && app.banner.is_none());
+    sauron::browsers::close(&users());
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn the_phone_only_fills_the_password_in_face_unlock_settings() {
+    use sauron::phone::Event;
+    let v = RealVault::new("phone-fills", &["Docs"]);
+    let (salt, secret) = ([3u8; 32], [7u8; 32]);
+    vault::phone::set_up(&v.p, "right", b"cred", salt, &secret).unwrap();
+    std::fs::create_dir_all(&v.p.face_dir).unwrap();
+    std::fs::write(v.p.face_dir.join("enrolled"), "").unwrap();
+    let mut app = v.app();
+    let _ = app.update(Msg::FaceSettings);
+    let _ = app.update(Msg::FaceForget);
+    assert!(!app.busy && app.error.contains("to forget the saved password"));
+    let _ = app.update(Msg::PhoneUse(PhoneFill::Pass));
+    let id = app.phone.as_ref().expect("asked the phone").id;
+    let answer = Event::Secret(Ok(Zeroizing::new(secret)));
+    let _ = app.update(Msg::PhoneEvent(id, answer));
+    assert!(!app.busy && app.halo.is_none(), "the camera stays off");
+    assert_eq!(*app.pass, *"right");
+    // The person's own button then does what it says.
+    let _ = app.update(Msg::FaceForget);
+    assert!(app.busy && app.halo.is_none() && app.pass.is_empty());
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn the_password_is_checked_before_a_phone_is_paired() {
+    let v = RealVault::new("phone-check", &["Docs"]);
+    let wrong = vault::phone::check_password(&v.p, "wrong").unwrap_err();
+    assert!(wrong.contains("password"), "{wrong}");
+    assert_eq!(vault::phone::check_password(&v.p, "right"), Ok(()));
+    assert!(!vault::phone::enrolled(&v.p), "nothing is saved yet");
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn each_folder_says_how_it_was_opened_itself() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = std::env::temp_dir().join(format!("sg-opened-how-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let mut paths = AppPaths::from_home(home.clone());
+    paths.local_disk = home.join("goinfre");
+    std::fs::create_dir(&paths.local_disk).unwrap();
+    let bin = paths.data_dir.join("bin");
+    for dir in [
+        home.join(".local"),
+        home.join(".local/share"),
+        paths.data_dir.clone(),
+        bin.clone(),
+    ] {
+        let _ = std::fs::create_dir(&dir);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let gocryptfs = std::env::var_os("SAURON_TEST_GOCRYPTFS").expect("SAURON_TEST_GOCRYPTFS");
+    std::fs::copy(gocryptfs, bin.join("gocryptfs")).unwrap();
+    let (alpha, beta) = (home.join("Alpha"), home.join("Beta"));
+    let dirs = vec![alpha.clone(), beta.clone()];
+    for d in &dirs {
+        std::fs::create_dir(d).unwrap();
+        std::fs::write(d.join("note"), "x").unwrap();
+    }
+    let pw = || Zeroizing::new("test".to_owned());
+    let lock = || vault::execute(&paths, Mode::Encrypt, &dirs, pw(), None).unwrap();
+    lock();
+    let cfg = Config {
+        encrypt_dirs: dirs.clone(),
+        ..Config::default()
+    };
+    cfg.save_atomic(&paths).unwrap();
+    let start = || {
+        let (mut app, _) = App::new((paths.clone(), cfg.clone(), Tab::Vault));
+        app.modal = None;
+        app.welcome = None;
+        app.helper_ready = true;
+        app.refresh_vault();
+        app
+    };
+    let said = |app: &mut App, dir: &PathBuf| {
+        let _ = app.update(Msg::SelectVault(VaultPick::Folder(dir.clone())));
+        let texts = super::logtime::window_texts(app);
+        let i = texts.iter().position(|t| t == "Last opened").unwrap();
+        texts[i + 1].clone()
+    };
+    let never = "Not since Sauron started";
+    let mut app = start();
+    assert_eq!(said(&mut app, &alpha), never);
+    // Alpha alone, by each way in: Beta was never opened.
+    for (how, words) in [
+        (UnlockHow::Password, "With password"),
+        (UnlockHow::Phone, "With your phone"),
+    ] {
+        app.unlock_pending_how = Some(how);
+        let done = vault::unlock_only(&paths, std::slice::from_ref(&alpha), pw(), None);
+        let _ = app.update(Msg::Done(done.map_err(|e| e.to_string())));
+        assert_eq!(said(&mut app, &alpha), words);
+        assert_eq!(said(&mut app, &beta), never);
+        if how == UnlockHow::Password {
+            lock();
+            app.refresh_vault();
+            assert_eq!(said(&mut app, &alpha), words, "locked again");
+        }
+    }
+    // Then everything, with the face: Alpha was open already.
+    app.unlock_pending_how = Some(UnlockHow::Face);
+    let done = vault::execute(&paths, Mode::Decrypt, &dirs, pw(), None);
+    let _ = app.update(Msg::Done(done.map_err(|e| e.to_string())));
+    assert_eq!(said(&mut app, &alpha), "With your phone");
+    assert_eq!(said(&mut app, &beta), "With your face");
+    assert_eq!(app.last_opened_how, Some(UnlockHow::Face), "Home's own");
+    // Locked, then opened outside this window: the last way in isn't said.
+    lock();
+    app.refresh_vault();
+    vault::unlock_only(&paths, std::slice::from_ref(&alpha), pw(), None).unwrap();
+    app.refresh_vault();
+    assert_eq!(said(&mut app, &alpha), "Open now");
+    lock();
+    // Started anew, it doesn't know.
+    let mut app = start();
+    assert_eq!(said(&mut app, &alpha), never);
+    for d in &dirs {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     std::fs::remove_dir_all(home).unwrap();
 }

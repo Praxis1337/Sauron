@@ -37,6 +37,9 @@ pub struct Login {
     /// `host` is another display of this computer (a nested or second
     /// desktop), as far as [`shown_here`] can tell, not somewhere else.
     pub here: bool,
+    /// A pane of this account's own tmux, which tmux records as a login
+    /// though nobody signed in: logged, not alerted.
+    pub own_tmux: bool,
 }
 
 /// The display number of a display name (`:0` → 0, `:1.0` → 1), as
@@ -44,10 +47,34 @@ pub struct Login {
 fn display_number(host: &str) -> Option<u32> {
     let rest = host.strip_prefix(':')?;
     let (display, screen) = rest.split_once('.').unwrap_or((rest, "0"));
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     (digits(display) && digits(screen))
         .then(|| display.parse().ok())
         .flatten()
+}
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The process ID in the host tmux gives a pane: `tmux(1234).%0`.
+fn tmux_pid(host: &str) -> Option<u32> {
+    let (pid, pane) = host.strip_prefix("tmux(")?.split_once(").%")?;
+    (digits(pid) && digits(pane))
+        .then(|| pid.parse().ok())
+        .flatten()
+}
+
+/// Whether `pid` is a tmux this account is running now. A host name could be
+/// made up, so one that is gone, or can't be checked, counts as no.
+fn runs_tmux(pid: u32) -> bool {
+    let dir = format!("/proc/{pid}");
+    // SAFETY: only reads this process's user.
+    let own = std::fs::metadata(&dir).is_ok_and(|m| m.uid() == unsafe { libc::getuid() });
+    // "(deleted)" once an update has replaced the file.
+    own && std::fs::read_link(format!("{dir}/exe")).is_ok_and(|exe| {
+        exe.file_name()
+            .is_some_and(|name| name == "tmux" || name == "tmux (deleted)")
+    })
 }
 
 /// This computer's own screen, the one Sauron runs on (`$DISPLAY`).
@@ -143,6 +170,14 @@ impl Login {
         !own_desktop
     }
 
+    /// Whether this is a pane of the tmux this account runs: its own user,
+    /// on a terminal window, from a tmux that is really there.
+    fn is_own_tmux(&self, own_user: &str) -> bool {
+        self.user == own_user
+            && self.line.strip_prefix("pts/").is_some_and(digits)
+            && tmux_pid(&self.host).is_some_and(runs_tmux)
+    }
+
     /// In words, for the alert.
     pub fn describe(&self, own_user: &str) -> String {
         let who = if self.user == own_user {
@@ -195,6 +230,7 @@ pub fn parse(data: &[u8]) -> Vec<Login> {
             host: field(&r[76..332]),
             time: i64::from(i32::from_le_bytes([r[340], r[341], r[342], r[343]])),
             here: false,
+            own_tmux: false,
         })
         .filter(|l| !l.user.is_empty())
         .collect()
@@ -301,8 +337,9 @@ pub fn watch(own_user: String, send: impl Fn(Login) + Send + 'static) -> Result<
             while !stopped.load(Ordering::Acquire) {
                 for mut login in follower.read() {
                     if login.reportable(&own_user) {
-                        // Asked now: the display may be gone in a moment.
+                        // Asked now: the display or tmux may be gone in a moment.
                         login.here = display_number(&login.host).is_some_and(shown_here);
+                        login.own_tmux = login.is_own_tmux(&own_user);
                         send(login);
                     }
                 }
@@ -370,6 +407,7 @@ mod tests {
             host: host.into(),
             time: 0,
             here: false,
+            own_tmux: false,
         };
         // An administrator's SSH login, however short.
         assert!(login("bocal", "pts/0", "10.23.1.3").reportable_on("me", 0));
@@ -423,6 +461,66 @@ mod tests {
         assert!(!server_shows_here("Xorg", xrdp));
         // Nobody there: unsure, so not local.
         assert!(!shown_here(u32::MAX));
+    }
+
+    #[test]
+    fn a_pane_counts_as_your_own_only_from_a_tmux_you_run_now() {
+        use std::os::unix::process::CommandExt;
+        assert_eq!(tmux_pid("tmux(1234).%0"), Some(1234));
+        for host in [
+            "tmux(1234).%",
+            "tmux(1234)",
+            "tmux().%0",
+            "tmux(+12).%0",
+            "tmux(1234).%0.example.org",
+            "xtmux(1234).%0",
+            "10.1.2.3",
+            "",
+        ] {
+            assert_eq!(tmux_pid(host), None, "{host}");
+        }
+        // Stands in for tmux: only the program's file name counts.
+        let dir = std::env::temp_dir().join(format!("sauron-tmux-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy("/usr/bin/sleep", dir.join("tmux")).unwrap();
+        let start = || {
+            std::process::Command::new(dir.join("tmux"))
+                .arg0("sleep")
+                .arg("60")
+                .spawn()
+        };
+        let mut tries = 0;
+        let mut tmux = loop {
+            match start() {
+                // Another test starting a program still holds the copy open.
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && tries < 50 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                other => break other.unwrap(),
+            }
+        };
+        let pane = |user: &str, line: &str, pid: u32| {
+            Login {
+                user: user.into(),
+                line: line.into(),
+                host: format!("tmux({pid}).%0"),
+                time: 0,
+                here: false,
+                own_tmux: false,
+            }
+            .is_own_tmux("me")
+        };
+        let own = pane("me", "pts/3", tmux.id());
+        let other_user = pane("other", "pts/3", tmux.id());
+        let console = pane("me", "tty3", tmux.id());
+        let other_program = pane("me", "pts/3", std::process::id());
+        tmux.kill().unwrap();
+        tmux.wait().unwrap();
+        let gone = pane("me", "pts/3", tmux.id());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(own);
+        assert!(!other_user && !console && !other_program && !gone);
     }
 
     #[test]

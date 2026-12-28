@@ -197,6 +197,13 @@ pub fn rename_folder_links(text: &str, old_folder: &str, new_folder: &str) -> St
 /// Indices of other notes that link to `target` (a note's path or name).
 pub fn backlink_notes(notes: &[Note], target: &str) -> Vec<usize> {
     if let Some(me) = find_note(notes, target) {
+        let (path, name) = (notes[me].path(), &notes[me].name);
+        // Only a link with its name can lead to it: the others needn't be
+        // looked up among every note.
+        let named = |l: &str| {
+            let l = l.trim().trim_end_matches(".md");
+            l.eq_ignore_ascii_case(&path) || l.eq_ignore_ascii_case(name)
+        };
         return notes
             .iter()
             .enumerate()
@@ -204,7 +211,7 @@ pub fn backlink_notes(notes: &[Note], target: &str) -> Vec<usize> {
                 *idx != me
                     && links(&n.text)
                         .iter()
-                        .any(|l| find_note(notes, l) == Some(me))
+                        .any(|l| named(l) && find_note(notes, l) == Some(me))
             })
             .map(|(idx, _)| idx)
             .collect();

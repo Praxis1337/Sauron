@@ -157,7 +157,7 @@ fn run_gui(initial_tab: Tab, foreground: bool) -> ExitCode {
         eprintln!("{note}");
         let _ = AuditLogger::new(paths.audit_log.clone()).log_event("FOLDER_MIGRATION", note);
     }
-    let config = match Config::load_with_migration(&paths) {
+    let config = match Config::load_at_start(&paths) {
         Ok((c, warnings, channel_migrated)) => {
             if !warnings.is_empty() {
                 for w in &warnings {
@@ -311,22 +311,56 @@ fn open_browser(args: &[String]) -> Option<ExitCode> {
             return Some(ExitCode::FAILURE);
         }
     };
+    let opened = open_browser_with(&paths, browser, rest, || {
+        sauron::instance::ask_to_open_browser(id, rest)
+    });
+    if opened.is_none() {
+        std::env::set_var(
+            "SAURON_OPEN_BROWSER",
+            sauron::instance::encode_browser(id, rest),
+        );
+    }
+    opened
+}
+
+/// [`open_browser`] for one browser; `ask` hands it to the running Sauron,
+/// and is false when there is none.
+fn open_browser_with(
+    paths: &AppPaths,
+    browser: &sauron::browsers::Browser,
+    rest: &[String],
+    ask: impl Fn() -> bool,
+) -> Option<ExitCode> {
     // Its data: the whole profile, or parts of it encrypted by hand.
     // Unreadable: never take the browser for unprotected; Sauron handles
     // it (and says what's wrong).
-    let folders = sauron::vault::browser_folders(&paths, browser);
+    let folders = sauron::vault::browser_folders(paths, browser);
+    // The vault is at work, maybe locking this browser's data: it never
+    // starts meanwhile. The running Sauron opens it once that's done; with
+    // none to ask (it's closing), this waits for it.
+    let protected = folders.as_ref().is_ok_and(|f| !f.is_empty());
+    let at_work = || protected && sauron::vault::at_work(paths);
+    if at_work() {
+        if ask() {
+            return Some(ExitCode::SUCCESS);
+        }
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while at_work() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
     let open = match &folders {
         Ok(folders) => {
             folders.is_empty()
-                || sauron::vault::unlocked_dirs(&paths)
+                || sauron::vault::unlocked_dirs(paths)
                     .is_ok_and(|dirs| folders.iter().all(|f| dirs.contains(f)))
         }
         Err(_) => false,
     };
     // A lock naming another computer: Sauron asks before opening it.
     // One whose encrypted data was deleted can't start: Sauron says so.
-    let orphaned = sauron::vault::orphaned(&paths, &browser.profile_dir(&paths.home_dir));
-    if open && !orphaned && browser.locked_elsewhere(&paths.home_dir).is_none() {
+    let orphaned = sauron::vault::orphaned(paths, &browser.profile_dir(&paths.home_dir));
+    if open && !at_work() && !orphaned && browser.locked_elsewhere(&paths.home_dir).is_none() {
         return Some(match browser.launch(&paths.home_dir, rest) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -335,12 +369,5 @@ fn open_browser(args: &[String]) -> Option<ExitCode> {
             }
         });
     }
-    if sauron::instance::ask_to_open_browser(id, rest) {
-        return Some(ExitCode::SUCCESS);
-    }
-    std::env::set_var(
-        "SAURON_OPEN_BROWSER",
-        sauron::instance::encode_browser(id, rest),
-    );
-    None
+    ask().then_some(ExitCode::SUCCESS)
 }

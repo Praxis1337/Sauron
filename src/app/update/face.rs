@@ -3,7 +3,7 @@
 use super::super::{halo, App, FaceCheck, Modal, Msg, Setup, UnlockHow};
 use iced::Task;
 use sauron::{
-    face::keyring,
+    face::{keyring, Engine},
     vault::{self, Mode},
 };
 use zeroize::Zeroize;
@@ -62,7 +62,7 @@ impl App {
                     return Task::none();
                 }
                 self.banner = None;
-                if vault::face::download_mb(&self.p) > 0 {
+                if vault::face::download_mb(&self.p, Engine::NEWEST) > 0 {
                     self.face_again = true;
                     return self.setup_step(Setup::Download);
                 }

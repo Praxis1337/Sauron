@@ -174,7 +174,6 @@ fn other_service(port: u16) -> bool {
 pub fn vnc_event(line: &str) -> bool {
     line.contains("Got connection from client")
         || line.contains("authentication failed")
-        || line.contains("viewer")
         || line
             .find("Client ")
             .is_some_and(|at| line[at..].contains("gone"))
@@ -584,12 +583,28 @@ impl Watch {
         prune_expired(&mut self.unpaired_sockets, now);
         prune_expired(&mut self.unpaired_logs, now);
 
+        // On a custom port that turned out to be the server's, too.
+        let is_vnc = |peer: &Peer| {
+            matches!(peer.protocol, "VNC" | POSSIBLE_VNC)
+                || (!peer.outbound && vnc.found.contains(&peer.local))
+        };
+        // Ignored ones pair with their log line as well, to count once.
+        for (peer, reason) in std::mem::take(&mut self.ignored) {
+            if is_vnc(&peer) {
+                if pop_valid(&mut self.unpaired_logs, peer.ip, now) {
+                    continue;
+                }
+                self.unpaired_sockets
+                    .entry(peer.ip)
+                    .or_default()
+                    .push_back(now);
+            }
+            self.ignored.push((peer, reason));
+        }
+
         let mut events = Vec::new();
         for peer in new_sockets {
-            // On a custom port that turned out to be the server's, too.
-            if matches!(peer.protocol, "VNC" | POSSIBLE_VNC)
-                || (!peer.outbound && vnc.found.contains(&peer.local))
-            {
+            if is_vnc(&peer) {
                 if pop_valid(&mut self.unpaired_logs, peer.ip, now) {
                     continue;
                 }
@@ -620,11 +635,11 @@ impl Watch {
             } else {
                 c.matching_ignore_label(ip)
             };
+            self.unpaired_logs.entry(ip).or_default().push_back(now);
             if let Some(reason) = reason {
                 self.ignored.push((peer, reason));
                 continue;
             }
-            self.unpaired_logs.entry(ip).or_default().push_back(now);
             events.push(peer);
         }
 

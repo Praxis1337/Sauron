@@ -1121,49 +1121,54 @@ fn the_people_in_general_move_only_while_they_show() {
         app.credits.hear(Event::Shown(i), since, far);
     };
     // Nothing of them in view yet: nothing moves.
-    assert!(!app.credits_moving() && !app.credits_arriving(far));
+    assert!(!app.credits_moving(Instant::now()) && !app.credits_arriving(far));
     let _ = app.view();
     // A row scrolls into view: it arrives, then its snow keeps falling.
     see(&mut app, 2);
-    assert!(app.credits_arriving(far) && app.credits_moving());
+    assert!(app.credits_arriving(far) && app.credits_moving(Instant::now()));
     assert!(app.animating());
-    assert!(!app.credits_arriving(far + Duration::from_secs(30)) && app.credits_moving());
+    assert!(
+        !app.credits_arriving(far + Duration::from_secs(30)) && app.credits_moving(Instant::now())
+    );
     let _ = app.update(Msg::Credits(Event::Over(2, true)));
     let _ = app.view();
     // Behind other windows it still finishes arriving, then rests.
     app.focused = false;
     assert!(app.animating(), "it finishes arriving");
-    assert!(app.credits_arriving(far) && !app.credits_moving());
+    assert!(app.credits_arriving(far) && !app.credits_moving(Instant::now()));
     app.focused = true;
     // A sheet or the palette over the page: the snow waits.
     app.open(Modal::Discord);
-    assert!(!app.credits_moving());
+    assert!(!app.credits_moving(Instant::now()));
     app.modal = None;
     let _ = app.update(Msg::PaletteOpen);
-    assert!(app.palette.is_some() && !app.credits_moving());
+    assert!(app.palette.is_some() && !app.credits_moving(Instant::now()));
     let _ = app.update(Msg::PaletteClose);
     app.palette_closing = None;
-    assert!(app.credits_moving());
+    assert!(app.credits_moving(Instant::now()));
     // Reduce motion: all of it is there, and still.
     app.c.reduce_motion = Some(true);
-    assert!(!app.credits_moving() && !app.credits_arriving(far));
+    assert!(!app.credits_moving(Instant::now()) && !app.credits_arriving(far));
     let _ = app.view();
     app.c.reduce_motion = Some(false);
     // Scrolled out of view again.
     let _ = app.update(Msg::Credits(Event::Hidden(2)));
-    assert!(!app.credits_moving());
+    assert!(!app.credits_moving(Instant::now()));
     // Seen, then the section was left: on coming back it has to be seen
     // again before it moves.
     let _ = app.update(Msg::Credits(Event::Shown(0)));
-    assert!(app.credits_moving());
+    assert!(app.credits_moving(Instant::now()));
     let _ = app.update(Msg::SettingsSection(SHARE));
-    assert!(!app.credits_moving());
+    assert!(!app.credits_moving(Instant::now()));
     let _ = app.update(Msg::SettingsSection(GENERAL));
-    assert!(!app.credits_moving(), "seen on the earlier visit");
+    assert!(
+        !app.credits_moving(Instant::now()),
+        "seen on the earlier visit"
+    );
     let _ = app.update(Msg::Credits(Event::Shown(0)));
-    assert!(app.credits_moving());
+    assert!(app.credits_moving(Instant::now()));
     // Every layout draws, in both themes: the button under the words
-    // (920), the titles under the names (980), all on a line (1240),
+    // (920), beside them (980, 1240),
     // and the sections as tabs (780).
     for theme in [
         sauron::config::ThemeMode::Dark,
@@ -1175,9 +1180,18 @@ fn the_people_in_general_move_only_while_they_show() {
             let _ = app.view();
         }
     }
+    // Left alone they come to rest, and the page asks for no more frames
+    // until the pointer is on one of them.
+    let since = app.credits_since();
+    let late = Instant::now() + Duration::from_secs(20);
+    app.pace_credits_at(late);
+    assert!(app.credits.showing(since) && !app.credits_moving(late));
+    app.credits.hear(Event::Over(0, true), since, late);
+    app.pace_credits_at(late);
+    assert!(app.credits_moving(late));
     // Another page: nothing of them moves there.
     let _ = app.update(Msg::Tab(Tab::Home));
-    assert!(!app.credits_moving());
+    assert!(!app.credits_moving(Instant::now()));
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -1202,19 +1216,35 @@ fn the_people_arrive_once_and_it_is_remembered() {
     assert!(app.credits_arriving(since));
     app.pace_credits_at(since);
     assert!(!app.c.credits_seen);
-    // Arrived: remembered, on disk too.
+    // One row arrived, the others never looked at: not remembered.
     app.pace_credits_at(after(10));
+    assert!(!app.c.credits_seen);
+    // Under a sheet the arrival waits, and nothing is remembered there.
+    app.credits.pace(true, after(10));
+    app.credits.hear(Event::Shown(1), since, after(10));
+    app.credits.hear(Event::Shown(2), since, after(10));
+    app.open(Modal::Discord);
+    app.pace_credits_at(after(10));
+    assert!(!app.credits_arriving(after(10)));
+    app.pace_credits_at(after(30));
+    assert!(!app.c.credits_seen);
+    app.modal = None;
+    // All three arrived, in sight: remembered, on disk too.
+    app.pace_credits_at(after(30));
+    assert!(app.credits_arriving(after(30)) && !app.c.credits_seen);
+    app.pace_credits_at(after(40));
     assert!(app.c.credits_seen);
     assert!(Config::load(&app.p).unwrap().credits_seen);
-    // A row scrolled to later on the same visit still arrives.
-    app.credits.hear(Event::Shown(2), since, after(20));
-    assert!(app.credits_arriving(after(20)));
+    // A row scrolled out and back on the same visit still arrives.
+    app.credits.hear(Event::Hidden(2), since, after(50));
+    app.credits.hear(Event::Shown(2), since, after(50));
+    assert!(app.credits_arriving(after(50)));
     // The next visit: nothing arrives, the rows are there and the snow
     // still falls.
     let _ = app.update(Msg::Tab(Tab::Home));
     show_settings(&mut app);
     let _ = app.update(Msg::Credits(Event::Shown(2)));
-    assert!(!app.credits_arriving(app.credits_since()) && app.credits_moving());
+    assert!(!app.credits_arriving(app.credits_since()) && app.credits_moving(Instant::now()));
     let _ = app.view();
     // After a restart it's the same.
     let config = Config::load(&app.p).unwrap();
@@ -1225,7 +1255,201 @@ fn the_people_arrive_once_and_it_is_remembered() {
     again.c.reduce_motion = Some(false);
     again.settings_section = GENERAL;
     let _ = again.update(Msg::Credits(Event::Shown(0)));
-    assert!(!again.credits_arriving(again.credits_since()) && again.credits_moving());
+    assert!(!again.credits_arriving(again.credits_since()) && again.credits_moving(Instant::now()));
     let _ = again.view();
     std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn settings_that_cant_be_read_are_never_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = std::env::temp_dir().join(format!("sg-unread-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let mine = Config {
+        theme: ThemeMode::Light,
+        focus_vault: Some(home.join("Notes")),
+        ..Config::default()
+    };
+    mine.save_atomic(&paths).unwrap();
+    let allow = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&paths.settings_file, mode).unwrap()
+    };
+    allow(0o000);
+    let (c, warnings, _) = Config::load_at_start(&paths).unwrap();
+    assert_eq!(warnings.len(), 1);
+    // Someone who had settings isn't new here.
+    assert!(c.welcome_seen && c.notice_accepted && !c.news_unseen());
+    let (mut app, _) = App::new((paths.clone(), c, Tab::Home));
+    let file = paths.settings_file.display().to_string();
+    assert!(app.notice.contains(&file), "{}", app.notice);
+    // Not saved, even once the file could be: these aren't its settings.
+    allow(0o600);
+    app.notice.clear();
+    let _ = app.update(Msg::SetTheme(ThemeMode::Dark));
+    assert_eq!(app.c.theme, ThemeMode::Dark, "for now");
+    assert!(app.notice.starts_with("Not saved") && app.notice.contains(&file));
+    // The next start has them all.
+    let (again, ..) = Config::load_at_start(&paths).unwrap();
+    assert_eq!(again, mine);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+fn go(app: &mut App, tabs: &[Tab]) {
+    for t in tabs {
+        let _ = app.update(Msg::Tab(*t));
+    }
+}
+
+/// An alert, and Show activity in its own window.
+fn activity_from_the_window(app: &mut App) {
+    app.c.auto_alert_modal = true;
+    let _ = app.update(Msg::Simulate);
+    assert!(app.alert.is_some());
+    let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Activity, None))));
+}
+
+/// The same with no window for it: the alert shows inside Sauron.
+fn activity_from_the_sheet(app: &mut App) {
+    app.c.auto_alert_modal = true;
+    let _ = app.update(Msg::Simulate);
+    let _ = app.update(Msg::AlertClosed(Err("no display".into())));
+    assert!(matches!(app.modal, Some(Modal::Threat(..))));
+    let _ = app.update(Msg::ShowActivity);
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn an_alert_s_show_activity_is_a_page_change_like_any_other() {
+    for (name, show) in [
+        ("activity-window", activity_from_the_window as fn(&mut App)),
+        ("activity-sheet", activity_from_the_sheet),
+    ] {
+        let (mut app, home) = updated_app(name);
+        app.c.news_revision = u32::MAX as _;
+        // Back goes to the page it came from, and the next page counts.
+        go(&mut app, &[Tab::Monitor, Tab::Home]);
+        show(&mut app);
+        assert_eq!(app.tab, Tab::Monitor);
+        let _ = app.update(Msg::SideBack);
+        assert_eq!(app.tab, Tab::Home, "{name}");
+        go(&mut app, &[Tab::Monitor, Tab::Vault]);
+        let _ = app.update(Msg::SideBack);
+        assert_eq!(app.tab, Tab::Monitor, "{name}");
+        // It ends Home's Customize.
+        app.alert_window_failed = false;
+        go(&mut app, &[Tab::Home]);
+        let _ = app.update(Msg::HomeCustomize(true));
+        show(&mut app);
+        assert!(!app.home.editing, "{name}");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[test]
+fn back_after_a_tasks_link_returns_to_the_note() {
+    use crate::app::update::focus::FocusMsg;
+    let (mut app, home) = updated_app("tasks-link");
+    app.c.news_revision = u32::MAX as _;
+    go(&mut app, &[Tab::Notes]);
+    let _ = app.update(Msg::Flow(FocusMsg::OpenLink("Tasks".into())));
+    assert_eq!(app.tab, Tab::Focus);
+    let _ = app.update(Msg::SideBack);
+    assert_eq!(app.tab, Tab::Notes);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn page_shortcuts_wait_for_popups_and_tours_to_close() {
+    let (mut app, home) = updated_app("shortcuts-wait");
+    app.c.logtime_setup_seen = false;
+    app.c.news_revision = u32::MAX as _;
+    go(&mut app, &[Tab::Settings, Tab::Home, Tab::Vault, Tab::Home]);
+    let _ = app.update(Msg::SideBack);
+    assert_eq!(app.tab, Tab::Vault);
+    let listed = app.side_listed();
+    let logtime = listed.iter().position(|t| *t == Tab::LogTime).unwrap() + 1;
+    // Each would go to another page.
+    let stays = |app: &mut App, what: &str| {
+        for msg in [Msg::SideJump(logtime), Msg::SideBack, Msg::SideForward] {
+            let _ = app.update(msg);
+            assert_eq!(app.tab, Tab::Vault, "{what}");
+        }
+    };
+    let _ = app.update(Msg::ShowDiscord);
+    assert!(app.modal.is_some());
+    stays(&mut app, "a popup");
+    let _ = app.update(Msg::Close);
+    let _ = app.update(Msg::PaletteOpen);
+    assert!(app.palette.is_some());
+    stays(&mut app, "the palette");
+    let _ = app.update(Msg::Close);
+    // What's new stays at its step, and the intro gets no popup under it.
+    app.c.news_revision = 0;
+    let _ = app.update(Msg::Frame);
+    let _ = app.update(Msg::WelcomeNext);
+    stays(&mut app, "What's new");
+    assert!(app.welcome.as_ref().is_some_and(|w| w.news && w.step == 1));
+    app.welcome = Some(super::welcome::Welcome::intro(true));
+    stays(&mut app, "the intro");
+    assert!(app.modal.is_none() && app.welcome.is_some());
+    // Nothing over the page: they work again.
+    app.welcome = None;
+    app.c.news_revision = u32::MAX as _;
+    let _ = app.update(Msg::SideBack);
+    assert_eq!(app.tab, Tab::Home);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// Leaving the page before the people have all arrived doesn't use the
+/// arrival up: it plays again on the next visit, and is remembered then.
+#[test]
+fn an_arrival_left_early_plays_again() {
+    use crate::app::{credits::Event, types::section::GENERAL};
+    let (mut app, home) = home_app("credits-early");
+    app.welcome = None;
+    app.modal = None;
+    app.focused = true;
+    app.c.reduce_motion = Some(false);
+    show_settings(&mut app);
+    let _ = app.update(Msg::SettingsSection(GENERAL));
+    for i in 0..3 {
+        let _ = app.update(Msg::Credits(Event::Shown(i)));
+    }
+    // Left at once, then back.
+    let _ = app.update(Msg::Tab(Tab::Home));
+    assert!(!app.c.credits_seen);
+    show_settings(&mut app);
+    let since = app.credits_since();
+    assert!(
+        !app.credits_moving(Instant::now()),
+        "not there before they're seen again"
+    );
+    app.credits.pace(true, since);
+    for i in 0..3 {
+        app.credits.hear(Event::Shown(i), since, since);
+    }
+    assert!(app.credits_arriving(since), "it plays again");
+    app.pace_credits_at(since + Duration::from_secs(10));
+    assert!(app.c.credits_seen && Config::load(&app.p).unwrap().credits_seen);
+    // With Reduce motion the rows are there without arriving, and that
+    // isn't remembered as the arrival: it still plays once motion is on.
+    let (mut calm, calm_home) = calm_app("credits-calm");
+    calm.focused = true;
+    show_settings(&mut calm);
+    let _ = calm.update(Msg::SettingsSection(GENERAL));
+    for i in 0..3 {
+        let _ = calm.update(Msg::Credits(Event::Shown(i)));
+    }
+    let _ = calm.update(Msg::Tab(Tab::Home));
+    assert!(!calm.c.credits_seen);
+    calm.c.reduce_motion = Some(false);
+    show_settings(&mut calm);
+    let since = calm.credits_since();
+    calm.credits.pace(true, since);
+    calm.credits.hear(Event::Shown(0), since, since);
+    assert!(calm.credits_arriving(since));
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(calm_home).unwrap();
 }

@@ -1710,4 +1710,51 @@ mod tests {
         drop(other);
         drop(listener);
     }
+
+    #[test]
+    fn an_update_to_one_whose_banner_is_over_comes_back_as_new() {
+        use super::super::Tray;
+        for read in [false, true] {
+            let (mut heed, now) = (heed(), Instant::now());
+            let mut tray = Tray::default();
+            tray.add(
+                new_one(heed.taken(notify("one", 0), Some(40), now)),
+                now,
+                false,
+            );
+            tray.add(
+                new_one(heed.taken(notify("other", 0), Some(41), now)),
+                now,
+                true,
+            );
+            assert_eq!(tray.banner(now, false).unwrap().title, "one");
+            let later = now + Duration::from_secs(5);
+            assert!(tray.banner(later, false).is_none());
+            if read {
+                tray.seen();
+            }
+            let two = new_one(heed.taken(notify("two", 40), Some(40), later));
+            tray.add(two, later, false);
+            assert_eq!(tray.banner(later, false).unwrap().title, "two");
+            let titles: Vec<_> = tray.list.iter().map(|n| n.title.as_str()).collect();
+            assert_eq!(titles, ["two", "other"], "newest first");
+            assert_eq!(tray.unseen, if read { 1 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn a_gtk_app_using_its_id_again_after_it_was_read_shows_again() {
+        use super::super::Tray;
+        let (mut heed, now) = (heed(), Instant::now());
+        let mut tray = Tray::default();
+        let id = ("org.gnome.Chat".to_owned(), "room".to_owned());
+        let add = |title: &str| Call::Add(Box::new(Notice::example("Chat", title, "")), id.clone());
+        tray.add(new_one(heed.taken(add("one"), None, now)), now, false);
+        assert!(tray.banner(now, false).is_some());
+        tray.seen();
+        let later = now + Duration::from_secs(60);
+        tray.add(new_one(heed.taken(add("two"), None, later)), later, false);
+        assert_eq!(tray.banner(later, false).unwrap().title, "two");
+        assert_eq!((tray.list.len(), tray.unseen), (1, 1));
+    }
 }

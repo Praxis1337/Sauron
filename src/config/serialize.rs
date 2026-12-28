@@ -61,15 +61,14 @@ impl Config {
         let _ = writeln!(out, "start_at_login={}", self.start_at_login);
         let _ = writeln!(out, "favorite_added={}", self.favorite_added);
         let _ = writeln!(out, "update_channel={}", self.update_channel.name());
-        if let Some(dir) = &self.share_save_dir {
-            let s = dir
-                .to_str()
-                .filter(|v| Self::valid_abs_path(v).is_ok())
-                .ok_or_else(|| {
-                    ConfigError::InvalidPath(
-                        "share_save_dir must be an absolute path on one line".into(),
-                    )
-                })?;
+        // A folder that can't be written here is left out: it must not keep
+        // the other settings from being saved.
+        if let Some(s) = self
+            .share_save_dir
+            .as_ref()
+            .and_then(|v| v.to_str())
+            .filter(|v| Self::valid_abs_path(v).is_ok())
+        {
             let _ = writeln!(out, "share_save_dir={s}");
         }
         if let Some(s) = self
@@ -108,6 +107,9 @@ impl Config {
         let _ = writeln!(out, "window_height={}", win_h as u32);
         if let Some(home) = &self.ui.home {
             let _ = writeln!(out, "home_layout={}", home.to_ini());
+        }
+        if let Some((cols, home)) = &self.ui.home_large {
+            let _ = writeln!(out, "home_layout_large={cols} {}", home.to_ini());
         }
         if let Some(pins) = &self.ui.sidebar_pins {
             let _ = writeln!(out, "sidebar_pins={}", crate::sidebar::pins_to_ini(pins));

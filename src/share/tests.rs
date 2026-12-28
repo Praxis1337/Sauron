@@ -1383,3 +1383,172 @@ fn only_a_wrong_code_reads_as_one() {
         "Wrong answers.pdf changed size while sending."
     ));
 }
+
+#[test]
+fn a_name_the_other_post_refuses_leaves_out_only_that_file() {
+    let root = std::env::temp_dir().join(format!("bc-share-odd-names-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let work = root.join("work");
+    fs::create_dir_all(work.join(".venv")).unwrap();
+    fs::write(work.join("main.py"), b"print()").unwrap();
+    for odd in [
+        ".venv/.lock",
+        "a\\b.txt",
+        "\u{200f}ملف.txt",
+        "tab\there.txt",
+    ] {
+        fs::write(work.join(odd), b"").unwrap();
+    }
+    let sent = transfer::collect_entries(std::slice::from_ref(&work)).unwrap();
+    assert_eq!(sent.files.len(), 1);
+    assert_eq!(sent.files[0].rel_path, "work/main.py");
+    assert_eq!(
+        sent.left_out,
+        [
+            "work/.venv/.lock",
+            "work/a\\b.txt",
+            "work/tab\u{fffd}here.txt",
+            "work/\u{fffd}ملف.txt"
+        ]
+    );
+
+    // One of several files chosen: the others go.
+    let lock = work.join(".venv/.lock");
+    let sent = transfer::collect_entries(&[lock.clone(), work.join("main.py")]).unwrap();
+    assert_eq!((sent.files.len(), sent.left_out), (1, vec![".lock".into()]));
+
+    // Chosen by itself: the error names it.
+    let error = transfer::collect_entries(&[lock]).unwrap_err();
+    assert!(error.starts_with(".lock can't be sent"), "{error}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A send of a big file (no data on disk), its Cancel switch, and what it
+/// tells the app.
+fn big_send(
+    root: &Path,
+    addr: SocketAddr,
+) -> (
+    tokio::task::JoinHandle<()>,
+    Arc<AtomicBool>,
+    mpsc::UnboundedReceiver<ShareEvent>,
+) {
+    let file = root.join("big.iso");
+    fs::File::create(&file).unwrap().set_len(256 << 20).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let send = tokio::spawn(transfer::run_sender(
+        1,
+        "c2r9p4".into(),
+        "c2r9p3".into(),
+        addr,
+        "519283".into(),
+        vec![file],
+        Arc::clone(&cancel),
+        ev_tx,
+    ));
+    (send, cancel, ev_rx)
+}
+
+#[tokio::test]
+async fn cancel_ends_a_send_to_a_post_that_stopped_reading() {
+    let root = std::env::temp_dir().join(format!("bc-share-stalled-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (mut send, cancel, mut events) = big_send(&root, addr);
+    // Accepts the offer, then reads nothing more.
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut post = crypto::EncryptedChannel::handshake_receiver(stream, "519283")
+        .await
+        .unwrap();
+    let (offer, _) = post.recv_frame().await.unwrap();
+    assert_eq!(offer, 0x01);
+    post.send_frame(0x02, &[]).await.unwrap();
+    // Stuck once no more progress comes.
+    let mut sent = 0;
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(1), events.recv()).await {
+        if let ShareEvent::TransferProgress { done_bytes, .. } = ev {
+            sent = done_bytes;
+        }
+    }
+    assert!(sent > 0 && sent < 256 << 20 && !send.is_finished());
+
+    cancel.store(true, Ordering::Relaxed);
+    let ended = tokio::time::timeout(Duration::from_secs(10), &mut send).await;
+    assert!(ended.is_ok(), "still sending long after Cancel");
+    assert!(matches!(
+        events.recv().await,
+        Some(ShareEvent::TransferCancelled { id: 1 })
+    ));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn a_post_still_reading_is_told_of_the_cancel() {
+    let root = std::env::temp_dir().join(format!("bc-share-cancel-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let save_dir = root.join("dst");
+    fs::create_dir_all(&save_dir).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (send, cancel, mut events) = big_send(&root, addr);
+    let (stream, peer) = listener.accept().await.unwrap();
+    let (ev_tx, mut received) = mpsc::unbounded_channel();
+    let into = save_dir.clone();
+    let receive = tokio::spawn(transfer::run_receiver(
+        2,
+        peer.ip(),
+        false,
+        stream,
+        "519283".into(),
+        Arc::new(AtomicBool::new(false)),
+        || panic!("unexpected bad code"),
+        || {},
+        move |_id, dec_tx| {
+            dec_tx
+                .send(transfer::OfferDecision::Accept {
+                    save_dir: into,
+                    require_gocryptfs: false,
+                })
+                .is_ok()
+        },
+        ev_tx,
+    ));
+    while let Some(ev) = received.recv().await {
+        if matches!(ev, ShareEvent::TransferProgress { done_bytes, .. } if done_bytes > 0) {
+            break;
+        }
+    }
+    cancel.store(true, Ordering::Relaxed);
+    send.await.unwrap();
+    receive.await.unwrap();
+    for events in [&mut events, &mut received] {
+        let mut last = None;
+        while let Ok(ev) = events.try_recv() {
+            last = Some(ev);
+        }
+        assert!(
+            matches!(last, Some(ShareEvent::TransferCancelled { .. })),
+            "{last:?}"
+        );
+    }
+    // Nothing half received is kept.
+    assert_eq!(fs::read_dir(&save_dir).unwrap().count(), 0);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_resumed_transfer_may_wait_longer_the_more_was_received() {
+    let minute = Duration::from_secs(60);
+    assert_eq!(transfer::resume_wait(minute, 0), minute);
+    // 30 GB read again at 100 MB/s take five minutes.
+    let big = transfer::resume_wait(minute, 30_000_000_000);
+    assert!(big > Duration::from_secs(5 * 60));
+    // Never without end.
+    assert_eq!(
+        transfer::resume_wait(minute, u64::MAX),
+        minute + Duration::from_secs(30 * 60)
+    );
+}

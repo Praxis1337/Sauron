@@ -38,26 +38,51 @@ impl App {
         Geo::new(width, height)
     }
 
-    /// The saved layout, or the default for this width.
+    /// The saved layout for this window, or the default for this width.
     fn home_saved(&self, g: &Geo) -> Layout {
-        self.c
-            .ui
-            .home
-            .clone()
+        let ui = &self.c.ui;
+        let large = ui.home_large.as_ref();
+        large
+            .filter(|(cols, l)| g.cols > *cols || l.fits(g.cols, g.rows))
+            .map(|(_, l)| l)
+            .or(ui.home.as_ref())
+            .cloned()
             .unwrap_or_else(|| Layout::default_for(g.cols))
     }
 
-    /// Saves `l` as Home's layout (`None`: back to the default).
-    fn home_save(&mut self, g: &Geo, l: Option<Layout>) {
-        let changed = match &l {
-            Some(l) => *l != self.home_saved(g) || self.c.ui.home.is_none(),
-            None => self.c.ui.home.is_some(),
-        };
-        if changed {
-            self.c.ui.home = l;
+    /// Home as arranged with all the room it needs.
+    fn home_full(&self, g: &Geo) -> Layout {
+        let ui = &self.c.ui;
+        let large = ui.home_large.as_ref().map(|(_, l)| l);
+        large.or(ui.home.as_ref()).cloned().unwrap_or_else(|| {
+            // The default for fewer than four columns is a smaller one.
+            Layout::default_for(if g.cols < 4 { 31 } else { g.cols })
+        })
+    }
+
+    /// Saves `home`, and `large` for larger windows (`None` for both: back
+    /// to the default).
+    fn home_save(&mut self, home: Option<Layout>, large: Option<(u8, Layout)>) {
+        let ui = &mut self.c.ui;
+        if ui.home != home || ui.home_large != large {
+            (ui.home, ui.home_large) = (home, large);
             self.ui_dirty_at = Some(Instant::now());
             self.home.dirty = true;
         }
+    }
+
+    /// Saves `after`, in which `w` was changed (`None`: all of them were
+    /// tidied up). In a window too small to show Home as arranged, larger
+    /// ones get the change to `w` only: the rest is as it was there.
+    fn home_keep(&mut self, g: &Geo, w: Option<Widget>, before: &Layout, after: Layout) {
+        let mut full = self.home_full(g);
+        let large = (!full.fits(g.cols, g.rows)).then(|| {
+            if let Some(w) = w {
+                full = full.with_change(w, before, &after, (g.cols, g.rows));
+            }
+            (g.cols, full)
+        });
+        self.home_save(Some(after), large);
     }
 
     /// The layout as it shows now: the one being dragged, else the saved
@@ -144,12 +169,13 @@ impl App {
         }
     }
 
-    /// Makes `after` the saved layout, sliding widgets into place.
-    fn home_commit(&mut self, g: &Geo, after: Layout) {
+    /// Makes `after` the saved layout, sliding widgets into place. `w` is
+    /// the widget changed (see `home_keep`).
+    fn home_commit(&mut self, g: &Geo, w: Option<Widget>, after: Layout) {
         let before = self.home_shown(g);
         self.home_slide(g, &before, &after, None);
         if after != before {
-            self.home_save(g, Some(after));
+            self.home_keep(g, w, &before, after);
         }
     }
 
@@ -218,8 +244,8 @@ impl App {
                             ),
                         );
                     }
-                    if Some(&live) != drag_start(&drag) {
-                        self.home_save(&g, Some(live));
+                    if let Some(start) = drag_start(&drag).filter(|s| **s != live) {
+                        self.home_keep(&g, Some(w), start, live);
                     }
                 } else if let Some(p) = press {
                     let still = match (p.origin, p.last) {
@@ -241,7 +267,7 @@ impl App {
                     return Task::none();
                 }
                 match shown.reshaped(w, shape, g.cols, g.rows) {
-                    Some(l) => self.home_commit(&g, l),
+                    Some(l) => self.home_commit(&g, Some(w), l),
                     None => self.home_note(
                         w,
                         format!("No room for {} here", shape.name().to_lowercase()),
@@ -250,16 +276,16 @@ impl App {
             }
             Msg::HomeHide(w) => {
                 let after = self.home_shown(&g).without(w);
-                self.home_commit(&g, after);
+                self.home_commit(&g, Some(w), after);
             }
             Msg::HomeAdd(w) => {
                 if let Some(l) = self.home_shown(&g).with_added(w, g.cols, g.rows) {
-                    self.home_commit(&g, l);
+                    self.home_commit(&g, Some(w), l);
                 }
             }
             Msg::HomeTidy => {
                 if let Some(l) = self.home_shown(&g).tidy(g.cols, g.rows) {
-                    self.home_commit(&g, l);
+                    self.home_commit(&g, None, l);
                 }
             }
             Msg::HomeReset => {
@@ -267,7 +293,7 @@ impl App {
                 let before = self.home_shown(&g);
                 let after = Layout::default_for(g.cols).fit(g.cols, g.rows);
                 self.home_slide(&g, &before, &after, None);
-                self.home_save(&g, None);
+                self.home_save(None, None);
             }
             _ => {}
         }

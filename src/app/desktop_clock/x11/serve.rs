@@ -901,6 +901,10 @@ pub(super) fn serve(
                     .map(|totals| (sample, totals))
             });
         if data.is_none() {
+            // Off screen: an open card is closed, so it doesn't come back by
+            // itself and count what came meanwhile as seen.
+            open_card = None;
+            moves.press = None;
             drag = None;
             test_until = None;
             idle_left = None;

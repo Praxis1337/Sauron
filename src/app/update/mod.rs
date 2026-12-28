@@ -42,7 +42,12 @@ impl App {
         }
         // A handler may send messages of its own, through here again.
         self.update_depth += 1;
-        let task = self.update_inner(msg);
+        let mut task = self.update_inner(msg);
+        if self.update_depth == 1 {
+            if let Some(open) = self.open_waiting_browser() {
+                task = Task::batch([task, open]);
+            }
+        }
         self.update_depth -= 1;
         // Before the popup's picture: a window shown again has its page back.
         let shown = self.follow_window();
@@ -166,9 +171,23 @@ impl App {
         if self.update_depth > 0 {
             return None;
         }
+        self.sync_share_visible();
         self.sync_new_marks();
         self.pace_credits();
         self.sync_island_desk()
+    }
+
+    /// This post is announced for the Share page only while it's on screen,
+    /// however it was left (Receive on announces it by itself).
+    fn sync_share_visible(&mut self) {
+        let visible = self.tab == Tab::Share && !self.hidden;
+        if visible != self.share.told_visible.is_some()
+            && self
+                .share
+                .send_cmd(sauron::share::ShareCmd::SetVisible(visible))
+        {
+            self.share.told_visible = visible.then(Instant::now);
+        }
     }
 
     /// The Settings section on screen has its "New" marks seen, once it's
@@ -505,8 +524,6 @@ impl App {
                 self.notice.clear();
                 self.side_query.clear();
                 self.side_search_open = false;
-                self.share
-                    .send_cmd(sauron::share::ShareCmd::SetVisible(t == Tab::Share));
                 if t == Tab::LogTime && !self.c.logtime_setup_seen && self.modal.is_none() {
                     self.logtime.step_changed_at = Instant::now();
                     self.open(Modal::LogTimeSetup(LogTimeStep::HowItWorks));
@@ -516,6 +533,13 @@ impl App {
                     self.focus.part = super::focus::Part::Tasks;
                 }
                 if t != Tab::Notes {
+                    self.focus_end_naming();
+                    // Focus shows why a name was refused; elsewhere it's here.
+                    if let Some(why) = self.focus.name_refused.take() {
+                        if t != Tab::Focus {
+                            self.notice = why;
+                        }
+                    }
                     self.focus.context = None;
                     self.focus.new_menu = false;
                     self.focus.renaming_folder = None;
@@ -630,6 +654,14 @@ impl App {
             {
                 return self.update(Msg::SharePinCancel);
             }
+            // Esc on a new card is its Cancel. Only where it shows, and with
+            // no more than a title in it: from another page, or with a
+            // description typed, it stays.
+            Msg::Close
+                if self.modal.is_none() && self.tab == Tab::Focus && self.focus.only_a_title() =>
+            {
+                return self.update(Msg::Flow(focus::FocusMsg::CancelInlineTitle));
+            }
             // The same as the editor's own close: keep a step being typed,
             // drop a new task left without a title.
             Msg::Close if self.modal.is_none() && self.focus.task_editor.is_some() => {
@@ -657,7 +689,10 @@ impl App {
                         self.c.logtime_setup_seen = true;
                         self.save();
                     }
-                    self.pending_browser = None;
+                    // Not opened after all: nor is a second link for it.
+                    if let Some((id, _)) = self.pending_browser.take() {
+                        self.waiting_browser.take_if(|(waiting, _)| *waiting == id);
+                    }
                     // Closing "Was this you?" is a no; cancelling a face
                     // unlock drops what its check nearly matched.
                     if matches!(self.modal, Some(Modal::LearnLook))
@@ -898,6 +933,7 @@ impl App {
             | Msg::PhoneCancel
             | Msg::PhoneUse(..)
             | Msg::PhoneEvent(..)
+            | Msg::PhonePassChecked(..)
             | Msg::PhoneSaved(..)
             | Msg::PhoneForgotten(..) => return self.handle_phone(msg),
             Msg::OldLogRemoved(..)
@@ -933,7 +969,7 @@ impl App {
             | Msg::ShareVaultEnrolled(..)
             | Msg::ShareUnlockVault
             | Msg::ShareToggleTextMode(..)
-            | Msg::ShareTextChanged(..)
+            | Msg::ShareTextEdit(..)
             | Msg::ShareCopyText(..)
             | Msg::ShareRetry(..)
             | Msg::ShareTogglePeerSelect(..)

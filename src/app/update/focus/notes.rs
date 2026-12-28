@@ -62,7 +62,7 @@ impl App {
                 if folder.is_empty() {
                     return Cmd::none();
                 }
-                self.focus_cancel_naming();
+                self.focus_end_naming();
                 let f = &mut self.focus;
                 f.context = None;
                 f.renaming_folder = None;
@@ -159,7 +159,7 @@ impl App {
                 f.context = None;
             }
             FocusMsg::NewNoteIn(folder) => {
-                self.focus_cancel_naming();
+                self.focus_end_naming();
                 let f = &mut self.focus;
                 f.new_menu = false;
                 f.context = None;
@@ -199,7 +199,7 @@ impl App {
                 return iced::widget::operation::focus(LIST_NAME_FIELD);
             }
             FocusMsg::NewFolderIn(parent) => {
-                self.focus_cancel_naming();
+                self.focus_end_naming();
                 let f = &mut self.focus;
                 f.new_menu = false;
                 f.context = None;
@@ -221,52 +221,7 @@ impl App {
                 self.focus.naming_draft = s;
                 self.focus.error.clear();
             }
-            FocusMsg::NamingDone => {
-                let f = &mut self.focus;
-                let Some(folder) = f.notes.get(f.note).map(|n| n.folder.clone()) else {
-                    f.naming = false;
-                    return Cmd::none();
-                };
-                let name = f.naming_draft.trim().to_string();
-                if name.is_empty() {
-                    f.error = "A note needs a name.".into();
-                    return Cmd::none();
-                }
-                f.name_draft = if folder.is_empty() {
-                    name
-                } else {
-                    format!("{folder}/{name}")
-                };
-                let cmd = self.focus_rename();
-                let mut conflict = None;
-                if self.focus.error.is_empty() {
-                    self.focus.naming = false;
-                    let f = &mut self.focus;
-                    if let Some(n) = f.notes.get_mut(f.note) {
-                        // A brand-new note that the user explicitly named
-                        // stays on disk even before body text is typed.
-                        if !n.read_only && !f.dir.join(n.file()).exists() {
-                            match n.revision.save(&f.dir, &n.file(), &n.text) {
-                                Ok(files::Saved::Written(m)) => {
-                                    n.modified = m;
-                                    record_disk_folder(&mut f.disk_folders, &n.folder);
-                                    f.saved_at = Some(Instant::now());
-                                }
-                                Ok(files::Saved::Conflict { copy }) => {
-                                    n.revision = files::Revision::of(&n.text);
-                                    conflict = Some(conflict_notice(&n.file(), &copy));
-                                }
-                                Err(e) => f.error = format!("Couldn't save {}: {e}", n.file()),
-                            }
-                        }
-                    }
-                }
-                if let Some(notice) = conflict {
-                    self.refresh_notes();
-                    self.focus.error = notice;
-                }
-                return cmd;
-            }
+            FocusMsg::NamingDone => return self.focus_take_name(),
             FocusMsg::NamingCancel => self.focus_cancel_naming(),
             FocusMsg::Context(target) => {
                 let f = &mut self.focus;
@@ -295,7 +250,7 @@ impl App {
                 return self.focus_move_folder(&path, &target);
             }
             FocusMsg::RenameNote(path) => {
-                self.focus_cancel_naming();
+                let path = self.focus_end_naming_of(path);
                 let f = &mut self.focus;
                 f.context = None;
                 f.trash_open = false;
@@ -315,7 +270,7 @@ impl App {
                 }
             }
             FocusMsg::RenameFolder(folder) => {
-                self.focus_cancel_naming();
+                self.focus_end_naming();
                 let f = &mut self.focus;
                 f.new_menu = false;
                 f.context = None;
@@ -365,7 +320,7 @@ impl App {
                 self.focus.error.clear();
             }
             FocusMsg::TrashNote(path) => {
-                self.focus_cancel_naming();
+                let path = self.focus_end_naming_of(path);
                 let f = &mut self.focus;
                 f.context = None;
                 f.renaming_folder = None;
@@ -419,6 +374,11 @@ impl App {
             }
             FocusMsg::Delete => self.focus_delete(self.focus.note, false),
             FocusMsg::Edit(a) => {
+                // Writing starts: the name typed in the list is taken.
+                // Scrolling the text isn't writing.
+                if self.focus.naming && !matches!(a, text_editor::Action::Scroll { .. }) {
+                    self.focus_keep_name();
+                }
                 let f = &mut self.focus;
                 f.context = None;
                 let edit = a.is_edit();
@@ -595,7 +555,7 @@ impl App {
             }
             FocusMsg::ShowTrash(on) => {
                 if on {
-                    self.focus_cancel_naming();
+                    self.focus_end_naming();
                 }
                 let f = &mut self.focus;
                 f.trash_open = on;
@@ -725,7 +685,7 @@ impl App {
                 }
             }
             FocusMsg::OpenLink(name) => {
-                self.focus_cancel_naming();
+                self.focus_end_naming();
                 self.focus.context = None;
                 self.focus.renaming_folder = None;
                 self.focus.folder_rename_draft.clear();
@@ -736,17 +696,17 @@ impl App {
                 // `[[Tasks]]` means the task list, never a note over Tasks.md.
                 if name.eq_ignore_ascii_case(files::TASKS_FILE.trim_end_matches(".md")) {
                     slide_part(&mut self.focus, Part::Tasks);
-                    self.tab = sauron::cli::Tab::Focus;
-                    return Cmd::none();
+                    return self.update(Msg::Tab(sauron::cli::Tab::Focus));
                 }
                 // Switch to the Notes page.
+                let mut go = Cmd::none();
                 if self.focus.part != Part::Notes || self.tab != sauron::cli::Tab::Notes {
                     let f = &mut self.focus;
                     f.part_from = f.part;
                     f.part = Part::Notes;
                     f.part_at = Instant::now();
                     f.read = true;
-                    self.tab = sauron::cli::Tab::Notes;
+                    go = self.update(Msg::Tab(sauron::cli::Tab::Notes));
                 }
                 let f = &mut self.focus;
                 f.trash_open = false;
@@ -796,6 +756,7 @@ impl App {
                         f.notes_dirty = Some(Instant::now());
                     }
                 }
+                return go;
             }
             _ => unreachable!(),
         }
@@ -853,6 +814,10 @@ impl App {
             return Cmd::none();
         }
         let f = &mut self.focus;
+        // A conflict found while saving reads the list again.
+        let Some(i) = f.notes.iter().position(|n| n.path() == old_path) else {
+            return Cmd::none();
+        };
         if let Err(e) = files::rename(&f.dir, &old_path, &new_path) {
             f.error = format!("Couldn't rename the note: {e}");
             return Cmd::none();
@@ -877,6 +842,7 @@ impl App {
         } else {
             &new_name
         };
+        let text = f.notes[i].text.clone();
         for n in f.notes.iter_mut() {
             if n.read_only {
                 continue;
@@ -886,18 +852,20 @@ impl App {
             if !old_folder.is_empty() {
                 updated = files::rename_links(&updated, &old_path, &new_path);
             }
-            // Rewrite bare `[[Note]]` links when the note's name changed (or when
-            // moving a root note into a folder where another note shares its name).
-            if (!other_has_old_name && new_name != old_name)
-                || (old_folder.is_empty() && !folder.is_empty() && other_has_new_name)
-            {
+            // Rewrite bare `[[Note]]` links when the note's name changed. To a
+            // top-level note they're its path: they follow it even when a
+            // folder holds another note with that name.
+            if (old_folder.is_empty() || !other_has_old_name) && *bare_target != old_name {
                 updated = files::rename_links(&updated, &old_name, bare_target);
             }
             if updated != n.text {
                 n.text = updated;
             }
         }
-        f.editor = text_editor::Content::with_text(&f.notes[i].text);
+        // Untouched, the text keeps its cursor and its place.
+        if f.notes[i].text != text {
+            f.editor = text_editor::Content::with_text(&f.notes[i].text);
+        }
         f.name_draft = new_path;
         if f.note_moved
             .as_ref()
@@ -915,9 +883,9 @@ impl App {
     /// links to it working, and offers Undo. A note with that name already
     /// there: nothing moves, and the folder shakes.
     pub(in crate::app) fn focus_move_note(&mut self, path: &str, folder: &str) -> Cmd<Msg> {
-        self.focus_cancel_naming();
+        let path = &self.focus_end_naming_of(path.into());
         let f = &mut self.focus;
-        let Some(i) = f.notes.iter().position(|n| n.path() == path) else {
+        let Some(i) = f.notes.iter().position(|n| n.path() == *path) else {
             return Cmd::none();
         };
         let (name, from) = (f.notes[i].name.clone(), f.notes[i].folder.clone());
@@ -964,7 +932,7 @@ impl App {
     /// and subfolder structure intact, and offers Undo. A folder with that name
     /// already there: nothing moves, and the target folder shakes.
     pub(in crate::app) fn focus_move_folder(&mut self, old: &str, target: &str) -> Cmd<Msg> {
-        self.focus_cancel_naming();
+        self.focus_end_naming();
         if !self.focus.folder_list().iter().any(|f| f == old) {
             return Cmd::none();
         }
@@ -1136,12 +1104,123 @@ impl App {
         let Some(path) = self.focus.notes.get(i).map(Note::path) else {
             return i;
         };
-        self.focus_cancel_naming();
+        self.focus_end_naming();
         self.focus
             .notes
             .iter()
             .position(|n| n.path() == path)
             .unwrap_or(i)
+    }
+
+    /// Names the open note as typed in the list. A name it can't have stays
+    /// in its field, and the page says why.
+    fn focus_take_name(&mut self) -> Cmd<Msg> {
+        let f = &mut self.focus;
+        if !f.naming {
+            return Cmd::none();
+        }
+        let Some(folder) = f.notes.get(f.note).map(|n| n.folder.clone()) else {
+            f.naming = false;
+            return Cmd::none();
+        };
+        let name = f.naming_draft.trim().to_string();
+        if name.is_empty() {
+            f.error = "A note needs a name.".into();
+            return Cmd::none();
+        }
+        f.name_draft = if folder.is_empty() {
+            name
+        } else {
+            format!("{folder}/{name}")
+        };
+        // An older message isn't about this name.
+        f.error.clear();
+        let cmd = self.focus_rename();
+        let mut conflict = None;
+        if self.focus.error.is_empty() {
+            self.focus.naming = false;
+            let f = &mut self.focus;
+            if let Some(n) = f.notes.get_mut(f.note) {
+                // A brand-new note that the user explicitly named
+                // stays on disk even before body text is typed.
+                if !n.read_only && !f.dir.join(n.file()).exists() {
+                    match n.revision.save(&f.dir, &n.file(), &n.text) {
+                        Ok(files::Saved::Written(m)) => {
+                            n.modified = m;
+                            record_disk_folder(&mut f.disk_folders, &n.folder);
+                            f.saved_at = Some(Instant::now());
+                        }
+                        Ok(files::Saved::Conflict { copy }) => {
+                            n.revision = files::Revision::of(&n.text);
+                            conflict = Some(conflict_notice(&n.file(), &copy));
+                        }
+                        Err(e) => f.error = format!("Couldn't save {}: {e}", n.file()),
+                    }
+                }
+            }
+        }
+        if let Some(notice) = conflict {
+            self.refresh_notes();
+            self.focus.error = notice;
+        }
+        cmd
+    }
+
+    /// Ends naming by going on to something else. A name typed is taken like
+    /// with Enter; when the note can't have it, it keeps the one it had and
+    /// the page says why. Nothing typed is a cancel.
+    pub(in crate::app) fn focus_end_naming(&mut self) {
+        let f = &self.focus;
+        let typed = f.naming_draft.trim();
+        if typed.is_empty() || f.notes.get(f.note).is_none_or(|n| n.name == typed) {
+            self.focus_cancel_naming();
+        } else {
+            self.focus_keep_name();
+        }
+    }
+
+    /// Ends naming before something is done to the note at `path`. Gives its
+    /// path after: it may be the note just named.
+    fn focus_end_naming_of(&mut self, path: String) -> String {
+        let f = &self.focus;
+        let (count, open) = (f.notes.len(), f.notes.get(f.note).map(Note::path));
+        self.focus_end_naming();
+        let f = &self.focus;
+        match f.notes.get(f.note) {
+            // Fewer: it was a new note, which went away.
+            Some(n) if open.as_ref() == Some(&path) && f.notes.len() >= count => n.path(),
+            _ => path,
+        }
+    }
+
+    /// Takes the name typed for the open note, or keeps the one it had.
+    fn focus_keep_name(&mut self) {
+        let f = &mut self.focus;
+        let Some(had) = f.notes.get(f.note).map(|n| n.name.clone()) else {
+            f.naming = false;
+            return;
+        };
+        if !f.naming {
+            return;
+        }
+        let typed = f.naming_draft.trim().to_string();
+        let mut told = String::new();
+        if !typed.is_empty() {
+            let _ = self.focus_take_name();
+            told = std::mem::take(&mut self.focus.error);
+        }
+        if self.focus.naming {
+            if !typed.is_empty() {
+                told = format!("Still called {had}, not \u{201c}{typed}\u{201d}. {told}");
+            }
+            self.focus.naming_draft = had;
+            let _ = self.focus_take_name();
+            self.focus.naming = false;
+        }
+        if !told.is_empty() {
+            self.focus.error.clone_from(&told);
+            self.focus.name_refused = Some(told);
+        }
     }
 
     /// Stops naming a note in the list; a new note left empty goes away.
@@ -1179,19 +1258,28 @@ impl App {
             return;
         }
         f.delete_armed = None;
+        let path = f.notes[i].path();
         if f.notes_dirty.is_some() && !self.focus_save_notes() {
             return;
         }
         let f = &mut self.focus;
         f.naming = false;
-        let path = f.notes[i].path();
+        // A conflict found while saving reads the list again.
+        let Some(i) = f.notes.iter().position(|n| n.path() == path) else {
+            return;
+        };
         if let Err(e) = files::trash(&f.dir, &path) {
             f.error = format!("Couldn't delete the note: {e}");
             return;
         }
         f.trash = files::list_trash(&f.dir);
         f.notes.remove(i);
-        f.note = i.min(f.notes.len().saturating_sub(1));
+        let was_open = i == f.note;
+        if was_open {
+            f.note = i.min(f.notes.len().saturating_sub(1));
+        } else if i < f.note {
+            f.note -= 1;
+        }
         f.graph_hover = None;
         f.graph_hover_prev = None;
         if f.note_moved
@@ -1200,7 +1288,10 @@ impl App {
         {
             f.note_moved = None;
         }
-        f.open_note(f.note);
+        // Another note trashed leaves the open one as it is.
+        if was_open {
+            f.open_note(f.note);
+        }
         f.saved_at = Some(Instant::now());
     }
 }

@@ -35,7 +35,10 @@ mod welcome;
 /// `--no-default-features` for the classic sidebar.
 pub(crate) const NEW_SIDEBAR: bool = cfg!(feature = "new-sidebar");
 
-use system::{hide_window, notify, notify_told, on_window, show_window, system_calm, system_theme};
+use system::{
+    hide_window, notify, notify_told, notify_urgent, on_window, show_window, system_calm,
+    system_theme,
+};
 
 use crate::theme::Colors;
 use banner::{check_updates, prepare_banner};
@@ -78,12 +81,14 @@ const SELF_EXE: &str = "/proc/self/exe";
 /// an update's restart, the session ending, `pkill`, the display going
 /// away, a panic in the window's loop. GNOME's banners, which the island
 /// hides, come back; after `kill -9` or a hard crash they come back at the
-/// next start instead (`App::new`).
+/// next start instead (`App::new`). Focus edits still waiting are saved when
+/// it's stopped from outside, before Log time's slower flush.
 fn register_shutdown_hooks() {
     sauron::shutdown::on_exit(
         GNOME_BANNERS_HOOK,
         desktop_clock::restore_gnome_banners_before_exit,
     );
+    update::focus::save_on_stop();
 }
 const GNOME_BANNERS_HOOK: &str = "gnome-banners";
 
@@ -360,6 +365,8 @@ pub struct App {
     /// Unlock method currently running, and the last one that succeeded.
     unlock_pending_how: Option<UnlockHow>,
     last_opened_how: Option<UnlockHow>,
+    /// How each folder was last opened since Sauron started.
+    opened_how: HashMap<PathBuf, UnlockHow>,
     /// The one Vault item being unlocked (its name and folders), when
     /// unlocking from its inspector; `None` unlocks everything.
     unlock_only: Option<(String, Vec<PathBuf>)>,
@@ -377,6 +384,9 @@ pub struct App {
     /// Unencrypted backups still around, by folder; worked out with the
     /// vault state rather than on every redraw.
     backups: Vec<(PathBuf, PathBuf)>,
+    /// Folders moved to the local disk whose encryption didn't finish; read
+    /// with the backups.
+    unfinished: Vec<vault::Unfinished>,
     /// Programs found keeping folders from locking, to close on request.
     close_pids: Vec<u32>,
     /// The Vault page's banner (results of locking and other vault actions).
@@ -395,6 +405,9 @@ pub struct App {
     lock_busy_gen: u64,
     /// A browser to open once its profile is unlocked.
     pending_browser: Option<(String, Vec<String>)>,
+    /// A browser asked for while Sauron was busy (locking its data, say):
+    /// asked for again once that ends and no popup is in the way.
+    waiting_browser: Option<(String, Vec<String>)>,
     /// "Open it here anyway?" for a browser whose lock names another
     /// computer, asked once the popup that was open then closes.
     pending_lock_ask: Option<Modal>,
@@ -641,12 +654,14 @@ impl App {
             vault_selected: None,
             unlock_pending_how: None,
             last_opened_how: None,
+            opened_how: HashMap::new(),
             unlock_only: None,
             unlock_item_starting: false,
             legacy_vault: false,
             pass_grace: None,
             pending_grace_pass: None,
             backups: Vec::new(),
+            unfinished: Vec::new(),
             close_pids: Vec::new(),
             banner: None,
             locking: Vec::new(),
@@ -656,6 +671,7 @@ impl App {
             lock_busy_closing: None,
             lock_busy_gen: 0,
             pending_browser: None,
+            waiting_browser: None,
             pending_lock_ask: None,
             guide_picked: BTreeSet::new(),
             guide_plan: None,
@@ -672,6 +688,10 @@ impl App {
         };
         // Repair deleted folders before anything shows the vault state.
         app.refresh_vault();
+        // Such a folder can look empty: said on every page.
+        if let Some(left) = app.unfinished.first() {
+            app.notice = left.says();
+        }
         app.sync_share_save_dir();
         if let Err(e) = &app.count {
             app.error = e.clone();
@@ -704,10 +724,19 @@ impl App {
         } else {
             Task::none()
         };
+        let unread = match &app.c.unread {
+            Some(file) => {
+                let file = file.display();
+                app.notice = format!("Your settings can't be read ({file}). Sauron uses the standard ones for now, and won't save changes.");
+                system::notify(vec![app.notice.clone()])
+            }
+            None => Task::none(),
+        };
         app.sync_launchers();
         // Released builds join the desktop: GNOME's app list, start at
         // login and, once, the dock favourites. Local builds never do.
-        if !cfg!(test) && sauron::updates::is_released() {
+        // Not with settings that couldn't be read: what they say is unknown.
+        if !cfg!(test) && sauron::updates::is_released() && app.c.unread.is_none() {
             let pin = !app.c.favorite_added;
             if pin {
                 app.c.favorite_added = true;
@@ -756,7 +785,8 @@ impl App {
         (
             app,
             Task::batch([
-                startup, check, remind, updated, pending, gocryptfs, secure, preview, browsers,
+                startup, check, remind, updated, unread, pending, gocryptfs, secure, preview,
+                browsers,
             ]),
         )
     }

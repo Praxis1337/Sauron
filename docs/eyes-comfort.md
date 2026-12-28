@@ -39,7 +39,7 @@
 Every **20 minutes** (configurable to **20**, **30**, or **40 min**), look away from the screen for **20 seconds** at an object roughly **20 feet (~6+ meters) away** to relax your eye focusing muscles and restore blinking.
 
 - **A note 30 seconds before, in the island** ([`src/app/desktop_clock/tools.rs`](../src/app/desktop_clock/tools.rs)): while the [island](log-time.md#the-island) can be seen, the warning counts down in its pill, with **Start now** and **Snooze 10 min**. Turn this off under **Settings → Island → Also in the island → Eye breaks**. The break itself always keeps its own window, so it still pulls your eyes off the work.
-- **Otherwise, a note in its own window** (`sauron --eye-break dark|light warn` in [`src/eye_popup.rs`](../src/eye_popup.rs)), used when the island is off, hidden by a full-screen app, or has stopped drawing (a note already in the island then moves here): a pill at the top of the screen says "Eye break soon" beside a ring that counts the 30 seconds down, with **Snooze** (10 minutes) and **Start**. It is an override-redirect window, drawn over everything without the window manager, so it never takes the keyboard from what you're typing. The countdown waits on it; when the 30 s are up (or on **Start**) the break window opens.
+- **Otherwise, a note in its own window** (`sauron --eye-break dark|light warn` in [`src/eye_popup.rs`](../src/eye_popup.rs)), used when the island is off, hidden by a full-screen app, has stopped drawing, or is asking about a Monitor alert (a note already in the island then moves here): a pill at the top of the screen says "Eye break soon" beside a ring that counts the 30 seconds down, with **Snooze** (10 minutes) and **Start**. It is an override-redirect window, drawn over everything without the window manager, so it never takes the keyboard from what you're typing. The countdown waits on it; when the 30 s are up (or on **Start**) the break window opens.
 - **Always-on-top break popup** (`sauron --eye-break dark|light` in [`src/eye_popup.rs`](../src/eye_popup.rs)):
   - Runs as a separate lightweight centered window so reminders reach you even when Sauron is minimized or in the background.
   - Displays a live **20-second countdown** over soft colours that melt into the glass: they bloom as the card opens, drift and swell like slow breaths, and sink away at the end, while each new number rises in (all still with **Reduce motion**). It then auto-closes and resets the next cycle. The 20 seconds begin once the card can be seen.
@@ -47,8 +47,8 @@ Every **20 minutes** (configurable to **20**, **30**, or **40 min**), look away 
   - Never takes the keyboard, and can be dragged out of the way.
   - Falls back to `notify-send` if spawning the popup fails.
 - **Lock-aware auto-pause**: Reuses Sauron's `Log time` screen-lock state (`currently_locked`). Locking your workstation pauses the countdown; staying locked for 20+ seconds automatically resets the timer on unlock.
-- **Time away counts as a break** ([`src/eye_comfort/idle.rs`](../src/eye_comfort/idle.rs), `BreakTimer::note_idle`): 20 seconds or more with no keyboard or mouse input (from the X server's MIT-SCREEN-SAVER extension) was a 20-20-20 break already, so the countdown starts over and stays full while you're away; the Eyes tab shows "Away · counts as a break". Not during a call (camera or microphone in use), since you're still looking at the screen. Where the idle time can't be read, nothing changes.
-- **In-app controls**: Live countdown, full-width progress bar, **Take break now**, **Postpone 30m**, **Postpone 40m**, **Reset**, and a **How it works** info sheet explaining the 20-20-20 rule.
+- **Time away counts only when the screen is locked**: leaving the keyboard and mouse alone doesn't stop the countdown, since reading or watching still strains the eyes. Lock the screen when you walk away.
+- **In-app controls**: Live countdown, full-width progress bar, **Take break now**, **Postpone 30m**, **Postpone 40m** (pressed during a break, it's kept when the break window closes), **Reset**, and a **How it works** info sheet explaining the 20-20-20 rule.
 
 ---
 
@@ -70,7 +70,6 @@ All Eyes Comfort preferences are saved atomically in `~/.config/sauron/settings.
 | --- | --- |
 | [`src/eye_comfort/mod.rs`](../src/eye_comfort/mod.rs) | `EyeTint`, `EyeComfortConfig`, premultiplied ARGB safety clamping (`MAX_DIM_ALPHA`, `MAX_COMBINED_ALPHA`), `BreakTimer` state machine, unit tests |
 | [`src/eye_comfort/overlay.rs`](../src/eye_comfort/overlay.rs) | Dedicated X11 click-through 32-bit ARGB overlay thread (`OverlayHandle`) |
-| [`src/eye_comfort/idle.rs`](../src/eye_comfort/idle.rs) | Time since the last keyboard or mouse input (`IdleClock`) |
 | [`src/eye_popup.rs`](../src/eye_popup.rs) | Standalone `--eye-break` always-on-top 20-second break countdown window, and the `warn` note 30 seconds before |
 | [`src/app/update/eyes.rs`](../src/app/update/eyes.rs) | `EyesState`, dimming/tint/timer message handlers, and break popup lifecycle |
 | [`src/app/desktop_clock/tools.rs`](../src/app/desktop_clock/tools.rs) | The 30-second warning in the island, when the island can be seen |

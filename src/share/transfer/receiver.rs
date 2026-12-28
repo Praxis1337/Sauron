@@ -11,8 +11,8 @@ use super::{
         manifest_update_header, Offer, FRAME_ACCEPT, FRAME_ACK, FRAME_CANCEL, FRAME_DONE,
         FRAME_FILE_CHUNK, FRAME_FILE_HEADER, FRAME_OFFER, FRAME_REJECT, FRAME_TEXT_BODY,
     },
-    CHUNK_SIZE, FRAME_IDLE_TIMEOUT, FREE_SPACE_HEADROOM, IO_QUEUE_DEPTH, MAX_TEXT_BYTES,
-    OFFER_DECISION_TIMEOUT, PROGRESS_INTERVAL,
+    resume_wait, CHUNK_SIZE, FRAME_IDLE_TIMEOUT, FREE_SPACE_HEADROOM, IO_QUEUE_DEPTH,
+    MAX_TEXT_BYTES, OFFER_DECISION_TIMEOUT, PROGRESS_INTERVAL,
 };
 use crate::share::{
     crypto::{EncryptedChannel, HandshakeError, RecvError},
@@ -228,7 +228,12 @@ pub async fn run_receiver(
         return;
     }
 
-    let result = receive_payload(id, &mut ch, &offer, &staging, &cancel, &tx_events).await;
+    let resumable = resume_entries.iter().map(|(_, len, _)| *len).max();
+    let resumable = resumable.unwrap_or(0);
+    let result = receive_payload(
+        id, &mut ch, &offer, &staging, resumable, &cancel, &tx_events,
+    )
+    .await;
     match result {
         Ok(top_entries) => {
             let st = staging.clone();
@@ -430,6 +435,8 @@ async fn receive_payload(
     ch: &mut EncryptedChannel<TcpStream>,
     offer: &Offer,
     staging: &Path,
+    // The most already received of one file.
+    resumable: u64,
     cancel: &Arc<AtomicBool>,
     tx_events: &mpsc::UnboundedSender<ShareEvent>,
 ) -> Result<Vec<String>, ReceiveAbort> {
@@ -465,18 +472,25 @@ async fn receive_payload(
                 tokio::time::sleep(Duration::from_millis(120)).await;
             }
         };
+        // Before a file's header, the sender may be reading again what is
+        // already here.
+        let idle = match current_rem {
+            Some(_) => FRAME_IDLE_TIMEOUT,
+            None => resume_wait(FRAME_IDLE_TIMEOUT, resumable),
+        };
         let (kind, data) = tokio::select! {
             _ = cancel_poll => {
                 drop(w_tx);
                 let _ = writer_handle.await;
                 return Err(ReceiveAbort::Cancelled);
             }
-            _ = tokio::time::sleep(FRAME_IDLE_TIMEOUT) => {
+            _ = tokio::time::sleep(idle) => {
                 drop(w_tx);
                 let _ = writer_handle.await;
                 return Err(ReceiveAbort::Interrupted(format!(
-                    "{} stalled for over 60 seconds during transfer.",
-                    offer.sender_host
+                    "{} stalled for over {} seconds during transfer.",
+                    offer.sender_host,
+                    idle.as_secs()
                 )));
             }
             res = ch.recv_frame() => match res {

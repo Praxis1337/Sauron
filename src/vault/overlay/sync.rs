@@ -46,8 +46,13 @@ pub(in crate::vault) fn sync_excluding(
 pub(in crate::vault) enum SyncMode {
     CopyPlain,
     CopyEncrypted,
+    /// Bring an earlier copy up to date: what's gone from the source goes
+    /// from the copy too, but only once everything else has arrived.
+    Update,
     Verify,
     VerifyRemaining,
+    /// Everything there is in the copy too, the same or written since.
+    VerifyKept,
 }
 
 /// Encrypted files inside a folder that failed their cryptographic integrity
@@ -290,7 +295,13 @@ fn sync_files_checked(
         cmd.arg(format!("--exclude={pattern}"));
     }
     cmd.arg("-aHAX").arg("-8").arg("--numeric-ids");
-    let verify = matches!(mode, SyncMode::Verify | SyncMode::VerifyRemaining);
+    let verify = matches!(
+        mode,
+        SyncMode::Verify | SyncMode::VerifyRemaining | SyncMode::VerifyKept
+    );
+    if matches!(mode, SyncMode::Update) {
+        cmd.args(["--checksum", "--delete-after"]);
+    }
     if matches!(mode, SyncMode::CopyPlain) {
         cmd.arg("--sparse");
     }
@@ -300,6 +311,8 @@ fn sync_files_checked(
             // Deleting some entries changes directory timestamps. Every
             // surviving file must still match its counterpart in the backup.
             cmd.arg("--omit-dir-times");
+        } else if matches!(mode, SyncMode::VerifyKept) {
+            cmd.args(["--omit-dir-times", "--update"]);
         } else {
             cmd.arg("--delete");
         }
@@ -339,7 +352,25 @@ pub(in crate::vault) fn sync_files(
         SyncErr::Other(msg) => msg,
     })
 }
+/// Swap two folders in one step.
 pub(in crate::vault) fn exchange(a: &Path, b: &Path) -> Result<()> {
+    // One that can't be written to can't be moved: it can, just for this.
+    let mut read_only = Vec::new();
+    for (dir, to) in [(a, b), (b, a)] {
+        let was = fs::symlink_metadata(dir).map_err(err)?.permissions();
+        if was.mode() & 0o200 == 0 {
+            let writable = fs::Permissions::from_mode(was.mode() | 0o200);
+            fs::set_permissions(dir, writable).map_err(err)?;
+            read_only.push((dir, to, was));
+        }
+    }
+    let swapped = swap(a, b);
+    for (dir, to, was) in read_only {
+        let _ = fs::set_permissions(if swapped.is_ok() { to } else { dir }, was);
+    }
+    swapped
+}
+fn swap(a: &Path, b: &Path) -> Result<()> {
     let a = CString::new(a.as_os_str().as_bytes()).map_err(err)?;
     let b = CString::new(b.as_os_str().as_bytes()).map_err(err)?;
     if unsafe {
@@ -442,7 +473,7 @@ pub(in crate::vault) fn enroll(
     })();
     if let Err(error) = staged {
         let _ = unmount_view(&stage.join("view"), &tag);
-        if removable_tree(&stage).is_ok() {
+        if nothing_mounted_in(&stage).is_ok() {
             let _ = remove_staged_tree(&stage);
         }
         return Err(error);
@@ -463,8 +494,21 @@ pub(in crate::vault) fn finish_import(p: &AppPaths, path: &Path, pass: &str) -> 
         ));
     }
     let expected = fs::read_to_string(root.join("mount-id")).map_err(err)?;
-    let done = root.join(IMPORTED);
-    if mounted(path, &tag)? || done.try_exists().map_err(err)? || identity(path)? == expected {
+    if mounted(path, &tag)? {
+        return mark_imported(&root);
+    }
+    if root.join(IMPORTED).try_exists().map_err(err)? {
+        return guard(path, false);
+    }
+    let current = identity(path)?;
+    let swapped = same_inode(&current, &expected);
+    // While the original is still here it keeps its own mode, which the
+    // comparison below looks at too.
+    if swapped || closed(path) {
+        guard(path, false)?;
+    }
+    // By its inode alone (the disk has another number here), only when empty.
+    if current == expected || swapped && !has_entries(path)? {
         return mark_imported(&root);
     }
     let backup_dir = backup(path);
@@ -475,7 +519,7 @@ pub(in crate::vault) fn finish_import(p: &AppPaths, path: &Path, pass: &str) -> 
     // still sitting at `path` with files inside.
     if !saved.try_exists().map_err(err)? {
         let source_id = fs::read_to_string(root.join("source-id")).map_err(err)?;
-        if identity(path)? == source_id && fs::read_dir(path).map_err(err)?.next().is_some() {
+        if same_inode(&current, &source_id) && has_entries(path)? {
             return Err(format!(
                 "Import of {} didn't finish and its swap placeholder is missing. Your original files are still at {} — back them up or move them before continuing.",
                 path.display(),
@@ -484,25 +528,82 @@ pub(in crate::vault) fn finish_import(p: &AppPaths, path: &Path, pass: &str) -> 
         }
         return mark_imported(&root);
     }
-    if identity(&saved)? != expected
-        || identity(path)? != fs::read_to_string(root.join("source-id")).map_err(err)?
-    {
+    let source_id = fs::read_to_string(root.join("source-id")).map_err(err)?;
+    if !same_inode(&identity(&saved)?, &expected) || !same_inode(&current, &source_id) {
         return Err("Mount point identity changed. Original and encrypted data retained.".into());
     }
-    let view = root.join("view");
-    if !mounted(&view, &tag)? {
-        crypt(p, &root.join("cipher"), Some(&view), &tag, pass)?;
-    }
-    let verified = sync_excluding(path, &view, true, &excludes_for(p, path));
-    unmount_view(&view, &tag)?;
-    verified?;
-    if fs::read_dir(&saved).map_err(err)?.next().is_some() {
+    if has_entries(&saved)? {
         return Err("Import placeholder is occupied.".into());
     }
+    if pass.is_empty() {
+        return Err(format!(
+            "{} isn't encrypted yet: that stopped part way. Unlock it to finish.",
+            path.display()
+        ));
+    }
+    // Emptied since: the encrypted copy may be all that's left, so it stays
+    // as it is.
+    if has_entries(path)? {
+        match_copy(p, path, pass).map_err(|e| {
+            format!(
+                "{e} {} isn't encrypted yet: its files are still there, unchanged.",
+                path.display()
+            )
+        })?;
+    }
+    in_use_error(path)?;
     exchange(path, &saved)?;
     sync_dir(&backup_dir)?;
     sync_dir(path.parent().unwrap())?;
     mark_imported(&root)
+}
+/// Check the encrypted copy of `path`, the original still in its place. If
+/// it was written to since it was copied, the copy is brought up to date and
+/// checked again. The original is only read, so this can stop anywhere.
+fn match_copy(p: &AppPaths, path: &Path, pass: &str) -> Result<()> {
+    let root = store(p, path);
+    let (cipher, view, tag) = (root.join("cipher"), root.join("view"), id(path));
+    let skip = excludes_for(p, path);
+    let open = || match mounted(&view, &tag)? {
+        true => Ok(()),
+        false => crypt(p, &cipher, Some(&view), &tag, pass),
+    };
+    let mut not_copied = None;
+    for tries_left in (0..=3).rev() {
+        open()?;
+        let same = sync_excluding(path, &view, true, &skip);
+        unmount_view(&view, &tag)?;
+        let Err(e) = same else {
+            return Ok(());
+        };
+        if tries_left == 0 {
+            return Err(not_copied.unwrap_or(e));
+        }
+        removable_tree(path)?;
+        open()?;
+        let copied =
+            sync_files(path, &view, &skip, SyncMode::Update).and_then(|_| flush_filesystem(&view));
+        unmount_view(&view, &tag)?;
+        flush_filesystem(&cipher)?;
+        not_copied = copied.err();
+    }
+    unreachable!()
+}
+/// Whether `path` is still the original itself: its import stopped before
+/// the swap.
+pub(super) fn original_in_place(p: &AppPaths, path: &Path) -> bool {
+    let root = store(p, path);
+    let is = |name: &str| {
+        let recorded = fs::read_to_string(root.join(name)).unwrap_or_default();
+        identity(path).is_ok_and(|now| same_inode(&now, &recorded))
+    };
+    !root.join(IMPORTED).exists() && is("source-id") && !is("mount-id")
+}
+/// Whether `folder` has everything its backup `kept` has, each file the same
+/// or written since.
+pub(super) fn has_all_of(folder: &Path, kept: &Path) -> bool {
+    has_entries(folder).unwrap_or(false)
+        && sync_files(kept, folder, &[], SyncMode::VerifyKept).is_ok()
 }
 /// Noted in a folder's store once its import is complete.
 pub(in crate::vault) const IMPORTED: &str = "imported";
@@ -522,12 +623,12 @@ pub(in crate::vault) fn import(
     plan: backup::Plan,
 ) -> Result<Vec<String>> {
     let pending = pending_backup(p, path)?;
-    let plan = if pending.is_some() {
+    let how = if pending.is_some() {
         backup::Plan::MoveFirst
     } else {
         plan
     };
-    match plan {
+    match how {
         backup::Plan::MoveFirst => {
             // Not enough room at home for both: the original moves to the
             // local disk first (checked), and is encrypted from there.
@@ -537,21 +638,38 @@ pub(in crate::vault) fn import(
                     path.display()
                 ));
             }
-            let journal = move_journal(p, path);
             let kept = if let Some(kept) = pending {
                 removable_tree(&kept)?;
-                sync_files(path, &kept, &[], SyncMode::VerifyRemaining).map_err(|e| format!(
-                    "Recovery paused. Compare {} with its original backup at {} before retrying. {e}",
-                    path.display(), kept.display()
-                ))?;
+                if let Err(e) = sync_files(path, &kept, &[], SyncMode::VerifyRemaining) {
+                    if !has_all_of(path, &kept) {
+                        return Err(format!(
+                            "Recovery paused. Compare {} with its original backup at {} before retrying. {e}",
+                            path.display(), kept.display()
+                        ));
+                    }
+                    // Its files were put back by an earlier try, and used
+                    // since: this starts over, and the backup stays.
+                    forget_move(p, path)?;
+                    let still = backup::reminder(path, &kept);
+                    return match import(p, path, pass, plan) {
+                        Ok(mut notes) => {
+                            notes.push(still);
+                            Ok(notes)
+                        }
+                        Err(e) => Err(format!("{e} {still}")),
+                    };
+                }
+                for copy in leftover_copies(p, path, &kept) {
+                    unmount_view(&copy.join("view"), &id(path))?;
+                    nothing_mounted_in(&copy)?;
+                    remove_staged_tree(&copy).map_err(err)?;
+                }
                 kept
             } else {
                 let kept = backup::to_local_disk(p, path, path)?;
                 let noted = (|| -> Result<()> {
                     sync_contents(path, &kept, true)?;
-                    let stage = Temp::new(&p.vault_dir)?;
-                    backup::record(&stage.0, &kept)?;
-                    move_new(&stage.0, &journal)
+                    note_move(p, path, &kept)
                 })();
                 if let Err(e) = noted {
                     let _ = remove_staged_tree(&kept);
@@ -560,7 +678,13 @@ pub(in crate::vault) fn import(
                 kept
             };
             sync_dir(&p.vault_dir)?;
-            backup::empty(path)?;
+            backup::empty(path).map_err(|e| {
+                format!(
+                    "{e} The files of {} are safe in {}.",
+                    path.display(),
+                    kept.display()
+                )
+            })?;
             if let Err(e) = enroll(p, path, pass, &kept, true) {
                 // A published registration is resumed by finish_import. Keep
                 // newer files written into the mount point during the import.
@@ -574,11 +698,16 @@ pub(in crate::vault) fn import(
                 }
                 let restored = backup::copy_checked(&kept, path);
                 return Err(match restored {
-                    Ok(()) => format!(
-                        "{e} Your files are back in {}. The backup at {} is retained for retry.",
-                        path.display(),
-                        kept.display()
-                    ),
+                    Ok(()) => {
+                        // Proven back: the next try starts over, whatever
+                        // changes in the folder by then.
+                        let _ = forget_move(p, path);
+                        format!(
+                            "{e} Your files are back in {}. Their unencrypted backup is still at {}: delete it once you've checked them.",
+                            path.display(),
+                            kept.display()
+                        )
+                    }
                     Err(r) => format!(
                         "{e} Putting the files back failed too ({r}); they are safe in {}.",
                         kept.display()
@@ -586,7 +715,7 @@ pub(in crate::vault) fn import(
                 });
             }
             backup::record(&store(p, path), &kept)?;
-            let _ = remove_staged_tree(&journal);
+            let _ = forget_move(p, path);
             Ok(vec![backup::reminder(path, &kept)])
         }
         backup::Plan::BackupAfter => {
@@ -907,9 +1036,10 @@ pub(in crate::vault) fn remove_encryption_locked_skipping(
     } else {
         check_resuming_path(&path)?;
     }
-    guard(&path, false)?;
     let mut mount_id = read_mount_id(&root)?;
-    if !resuming {
+    if resuming {
+        guard(&path, false)?;
+    } else {
         finish_import(p, &path, pass)?;
     }
 
@@ -1017,7 +1147,7 @@ pub(in crate::vault) fn remove_encryption_locked_skipping(
                 .try_exists()
                 .map_err(|e| format!("Could not check {}: {e}", record.display()))?
         {
-            removable_tree(&stage)?;
+            nothing_mounted_in(&stage)?;
             remove_staged_tree(&stage)
                 .map_err(|e| format!("Could not clean up {}: {e}", stage.display()))?;
         }
@@ -1055,7 +1185,8 @@ pub(in crate::vault) fn remove_encryption_locked_skipping(
         {
             let files_id = identity(&files)
                 .map_err(|e| format!("Could not inspect {}: {e}", files.display()))?;
-            if files_id != mount_id {
+            // Only ever deleted when it's empty, just below.
+            if !same_inode(&files_id, &mount_id) {
                 return Err("Unexpected restore placeholder.".into());
             }
             fs::remove_dir(&files)
@@ -1073,7 +1204,12 @@ pub(in crate::vault) fn remove_encryption_locked_skipping(
         .save_atomic(p)
         .map_err(|e| format!("Could not save settings: {e}"))?;
     let backup = retained_backup(p, &path);
-    removable_tree(&root)?;
+    // Left by an import stopped at its very end: the files are back, so it
+    // would only say they're missing.
+    if move_journal(p, &path).try_exists().map_err(err)? {
+        forget_move(p, &path)?;
+    }
+    nothing_mounted_in(&root)?;
     let retired = p.vault_dir.join(format!(".removed-{tag}-{}", unique()));
     move_new(&root, &retired)?;
     let mut message = format!(

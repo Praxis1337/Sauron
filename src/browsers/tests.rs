@@ -645,3 +645,136 @@ fn a_lock_taken_over_by_a_starting_browser_is_never_removed() {
     );
     fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn firefox_is_protected_where_it_really_keeps_its_profile() {
+    use sha2::Digest;
+    let home = std::env::temp_dir().join(format!("sg-old-firefox-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let firefox = BROWSERS.iter().find(|b| b.id == "firefox").unwrap();
+    let (old, new) = (home.join(".mozilla"), home.join(".config/mozilla"));
+    // A new account, and one where something else made ~/.mozilla.
+    assert_eq!(firefox.profile_dir(&home), new);
+    fs::create_dir_all(old.join("extensions")).unwrap();
+    assert_eq!(firefox.profile_dir(&home), new);
+    // A profile from before Firefox moved: it stays in use, even with the
+    // new folder there too.
+    fs::create_dir_all(old.join("firefox")).unwrap();
+    fs::write(old.join("firefox/profiles.ini"), "[Profile0]\n").unwrap();
+    fs::create_dir_all(&new).unwrap();
+    assert_eq!(firefox.profile_dir(&home), old);
+    // Either is Firefox's, to lock it when it closes and clear its caches.
+    for place in [&old, &new, &old.join("firefox")] {
+        assert_eq!(for_profile(&home, place).unwrap().id, "firefox");
+    }
+    // Encrypting all of ~/.config doesn't protect a profile outside it.
+    let config = [home.join(".config")];
+    assert!(crate::vault::browser_folders_in(&config, &home, firefox).is_empty());
+    assert!(!crate::vault::covers_profile(&config, &home, firefox));
+
+    // The one Sauron encrypted counts first.
+    let vault = AppPaths::from_home(home.clone()).vault_dir;
+    fs::create_dir_all(&vault).unwrap();
+    fs::set_permissions(&vault, fs::Permissions::from_mode(0o700)).unwrap();
+    let encrypt = |folder: &Path| {
+        let path = folder.as_os_str().as_encoded_bytes();
+        let store = vault.join(format!("sg-{:x}", sha2::Sha256::digest(path)));
+        fs::create_dir_all(store.join("cipher")).unwrap();
+        fs::write(store.join("path"), path).unwrap();
+        fs::write(store.join("mount-id"), "1:1").unwrap();
+        fs::write(store.join("cipher/gocryptfs.conf"), "{}").unwrap();
+        store
+    };
+    let store = encrypt(&new);
+    assert_eq!(firefox.profile_dir(&home), new);
+    let registered = [new.clone()];
+    assert_eq!(
+        crate::vault::browser_folders_in(&registered, &home, firefox),
+        registered
+    );
+    assert!(crate::vault::covers_profile(&registered, &home, firefox));
+    fs::remove_dir_all(store).unwrap();
+    // Locked, its profile can't be looked at: still the same folder.
+    encrypt(&old);
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(firefox.profile_dir(&home), old);
+    fs::remove_dir_all(&vault).unwrap();
+    assert_eq!(firefox.profile_dir(&home), old, "closed, its data deleted");
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn a_web_app_naming_the_browser_by_its_real_path_is_wrapped_too() {
+    let home = std::env::temp_dir().join(format!("sg-web-app-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let apps = home.join(".local/share/applications");
+    fs::create_dir_all(&apps).unwrap();
+    // As Chrome installs itself: the menu names a link, and Chrome writes
+    // where that leads into its web apps' entries.
+    let program = |name: &str| {
+        let real = home.join(name);
+        fs::write(&real, "").unwrap();
+        real
+    };
+    let (chrome, other) = (program("google-chrome"), program("other"));
+    let link = home.join("google-chrome-stable");
+    std::os::unix::fs::symlink(&chrome, &link).unwrap();
+    let entry = |name: &str, exec: String| {
+        let path = apps.join(name);
+        fs::write(&path, format!("[Desktop Entry]\nExec={exec}\n")).unwrap();
+        path
+    };
+    entry("google-chrome.desktop", format!("{} %U", link.display()));
+    let web = entry(
+        "chrome-abc-Default.desktop",
+        format!("{} --app-id=abc", chrome.display()),
+    );
+    let unrelated = entry("other.desktop", other.display().to_string());
+    let read = |path: &Path| fs::read_to_string(path).unwrap();
+    let (before, untouched) = (read(&web), read(&unrelated));
+
+    sync_launchers(&home, Path::new("/opt/sauron"), |b| b.id == "chrome");
+    assert!(read(&web).contains("Exec=/opt/sauron --browser chrome --program"));
+    assert_eq!(read(&unrelated), untouched);
+    // Its program may then be started for Chrome.
+    let browser = BROWSERS.iter().find(|b| b.id == "chrome").unwrap();
+    assert!(browser
+        .programs(&home)
+        .contains(&chrome.display().to_string()));
+    sync_launchers(&home, Path::new("/opt/sauron"), |_| false);
+    assert_eq!(read(&web), before);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn a_browser_that_crashed_leaves_no_process_and_no_live_lock() {
+    let home = std::env::temp_dir().join(format!("sg-crashed-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let chrome = BROWSERS.iter().find(|b| b.id == "chrome").unwrap();
+    let lock = chrome.profile_dir(&home).join("SingletonLock");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let apps = home.join(".local/share/applications");
+    fs::create_dir_all(&apps).unwrap();
+    // Takes Chromium's lock as Chromium does, then crashes.
+    let script = home.join("crashing-chrome");
+    let text = format!(
+        "#!/bin/sh\nln -s \"{}-$$\" '{}'\nkill -9 $$\n",
+        hostname(),
+        lock.display()
+    );
+    fs::write(&script, text).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let entry = format!("[Desktop Entry]\nExec={} %U\n", script.display());
+    fs::write(apps.join("google-chrome.desktop"), entry).unwrap();
+    chrome.launch(&home, &[]).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !chrome.clear_stale_lock(&home) {
+        assert!(
+            std::time::Instant::now() < until,
+            "its lock looks as if it still ran"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    fs::remove_dir_all(&home).unwrap();
+}

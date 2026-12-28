@@ -72,9 +72,9 @@ impl App {
                 && self.vault_lights.moving(std::time::Instant::now()))
             || self.work_showing(calm)
             || self.feedback_showing(calm)
-            // The people in General, in view: their light drifts and the
-            // snow falls.
-            || self.credits_moving()
+            // The people in General, just come into view or under the
+            // pointer: their light drifts and the snow falls.
+            || self.credits_moving(std::time::Instant::now())
     }
     /// When the popup on screen began to show: when it opened, or later,
     /// when the page's picture was asked for (a window shown again draws

@@ -16,6 +16,9 @@ const STALE: Duration = Duration::from_secs(120);
 const HOLD: Duration = Duration::from_millis(4200);
 const NEXT_HOLD: Duration = Duration::from_millis(2600);
 const AFTER_HOVER: Duration = Duration::from_millis(1500);
+/// A notification updated again this soon after its last update gets no new
+/// banner (a download's progress, the volume).
+const UPDATES_APART: Duration = Duration::from_secs(10);
 
 /// What the island keeps: the notifications (newest first), how many
 /// haven't been seen, the banner on show and those waiting their turn.
@@ -43,6 +46,8 @@ pub struct Tray {
     lit: Option<(String, Instant)>,
     /// Moments whose notification has no banner as the pill says it.
     held: Vec<u64>,
+    /// The notifications updated lately, by key, and when.
+    updated: Vec<(u64, Instant)>,
     /// Changes whenever any of it does.
     pub version: u64,
 }
@@ -87,15 +92,26 @@ impl Tray {
     pub fn add(&mut self, n: Notice, now: Instant, quiet: bool) {
         self.version += 1;
         let n = Arc::new(n);
-        if n.replaces.is_some_and(|old| self.replace(old, &n, now)) {
-            return;
+        let (mut listed, mut silent) = (!n.transient, false);
+        if let Some(old) = n.replaces {
+            let again = self.updated_lately(old, n.key, now);
+            if self.replace(old, &n, now) {
+                return;
+            }
+            // Its banner is over: it comes back as a new one, on top.
+            let was = self.unlist(old);
+            let same = was
+                .as_ref()
+                .is_some_and(|o| (&o.title, &o.body) == (&n.title, &n.body));
+            listed |= was.is_some();
+            silent = again || same;
         }
-        if !n.transient {
+        if listed {
             self.list.insert(0, n.clone());
             self.list.truncate(KEEP);
             self.unseen = (self.unseen + 1).min(self.list.len());
         }
-        if self.dnd || quiet || !n.banner {
+        if self.dnd || quiet || silent || !n.banner {
             return;
         }
         if self.banner.is_some() {
@@ -176,34 +192,57 @@ impl Tray {
         }
     }
 
-    /// An update takes the place of the one with key `old`, wherever it is:
-    /// false when the island doesn't have it. One that shows no banner here
+    /// Whether the one with key `old` was updated just before `now`; its
+    /// update, `new`, is remembered in its place.
+    fn updated_lately(&mut self, old: u64, new: u64, now: Instant) -> bool {
+        self.updated
+            .retain(|(_, at)| now.saturating_duration_since(*at) < UPDATES_APART);
+        let before = self.updated.len();
+        self.updated.retain(|(k, _)| *k != old);
+        let lately = self.updated.len() < before;
+        self.updated.push((new, now));
+        lately
+    }
+
+    /// An update takes the place of the one with key `old` while its banner
+    /// shows or waits: false when it doesn't. One that shows no banner here
     /// (it turned critical, and GNOME shows it) takes the old one's away.
     fn replace(&mut self, old: u64, n: &Arc<Notice>, now: Instant) -> bool {
-        let mut found = false;
+        let shows = self
+            .banner
+            .as_ref()
+            .is_some_and(|(b, until, _)| b.key == old && now < *until);
+        if !shows && self.queue.iter().all(|(q, _)| q.key != old) {
+            return false;
+        }
         if let Some(o) = self.list.iter_mut().find(|o| o.key == old) {
             *o = n.clone();
-            found = true;
         }
         if !n.banner {
-            let waiting = self.queue.len();
             self.queue.retain(|(q, _)| q.key != old);
-            found |= self.queue.len() < waiting;
-            if self.banner.as_ref().is_some_and(|(b, ..)| b.key == old) {
+            if shows {
                 self.skip(now);
-                found = true;
             }
-            return found;
+            return true;
         }
-        if let Some((b, ..)) = self.banner.as_mut().filter(|(b, ..)| b.key == old) {
+        if let Some((b, ..)) = self.banner.as_mut().filter(|_| shows) {
             *b = n.clone();
-            found = true;
         }
         for (q, _) in self.queue.iter_mut().filter(|(q, _)| q.key == old) {
             *q = n.clone();
-            found = true;
         }
-        found
+        true
+    }
+
+    /// Off the list, no longer counted if it was unseen: the one with this
+    /// key, if it was there.
+    fn unlist(&mut self, key: u64) -> Option<Arc<Notice>> {
+        self.full.retain(|k| *k != key);
+        let i = self.list.iter().position(|o| o.key == key)?;
+        if i < self.unseen {
+            self.unseen -= 1;
+        }
+        Some(self.list.remove(i))
     }
 
     /// The next banner waiting that isn't too old to show.
@@ -302,14 +341,8 @@ impl Tray {
     /// The one with this key goes, wherever it is: read, dismissed, or
     /// taken back by its app.
     pub fn remove(&mut self, key: u64, now: Instant) {
-        if let Some(i) = self.list.iter().position(|o| o.key == key) {
-            self.list.remove(i);
-            if i < self.unseen {
-                self.unseen -= 1;
-            }
-        }
+        self.unlist(key);
         self.queue.retain(|(q, _)| q.key != key);
-        self.full.retain(|k| *k != key);
         if self.banner.as_ref().is_some_and(|(b, ..)| b.key == key) {
             self.skip(now);
         }
@@ -572,6 +605,83 @@ mod tests {
         n.replaces = Some(9_999_999);
         t.add(n, now, true);
         assert_eq!(t.list.len(), 3);
+    }
+
+    /// `title` in the place of the newest one, at `at`: its banner's title,
+    /// if it has one.
+    fn update(t: &mut Tray, title: &str, at: Instant, quiet: bool) -> Option<String> {
+        let mut n = Notice::example("Zen", title, "");
+        n.replaces = Some(t.list[0].key);
+        t.add(n, at, quiet);
+        t.banner(at, false).map(|b| b.title.clone())
+    }
+
+    #[test]
+    fn frequent_updates_do_not_bring_banner_after_banner() {
+        let secs = Duration::from_secs;
+        let now = Instant::now();
+        let mut t = Tray::default();
+        t.add(Notice::example("Zen", "0%", ""), now, false);
+        t.add(Notice::example("Mail", "One", ""), now, true);
+        t.list.swap(0, 1);
+        // A download, each second for a minute: its first banner alone.
+        for i in 1..=60 {
+            let shown = update(&mut t, &format!("{i}%"), now + secs(i), false);
+            assert_eq!(shown.is_some(), i < 5, "{i} s");
+        }
+        assert_eq!((t.list.len(), t.unseen), (2, 2));
+        assert_eq!(t.list[0].title, "60%");
+        // Quiet for a while, then again: a banner.
+        let shown = update(&mut t, "Unpacked", now + secs(80), false);
+        assert_eq!(shown.as_deref(), Some("Unpacked"));
+    }
+
+    #[test]
+    fn updates_of_one_never_listed_do_not_bring_banner_after_banner() {
+        let now = Instant::now();
+        let mut t = Tray::default();
+        // The volume, each second.
+        let (mut key, mut banners) = (None, 0);
+        for i in 0..30 {
+            let at = now + Duration::from_secs(i);
+            let mut n = Notice::example("Volume", &i.to_string(), "");
+            (n.transient, n.replaces) = (true, key);
+            key = Some(n.key);
+            let had = t.banner(at, false).is_some();
+            t.add(n, at, false);
+            banners += usize::from(!had && t.banner(at, false).is_some());
+        }
+        assert_eq!((banners, t.list.len(), t.unseen), (1, 0, 0));
+    }
+
+    #[test]
+    fn the_same_words_again_are_unseen_without_a_banner() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        let mut t = Tray::default();
+        t.add(Notice::example("Zen", "Saved", ""), now, false);
+        assert_eq!(t.banner(later, false), None);
+        t.seen();
+        assert_eq!(update(&mut t, "Saved", later, false), None);
+        assert_eq!((t.list.len(), t.unseen), (1, 1));
+    }
+
+    #[test]
+    fn an_update_that_comes_back_keeps_to_quiet_and_do_not_disturb() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        for dnd in [false, true] {
+            let mut t = Tray::default();
+            t.add(Notice::example("Zen", "One", ""), now, true);
+            t.seen();
+            t.set_dnd(dnd);
+            assert_eq!(update(&mut t, "Two", later, !dnd), None);
+            assert_eq!((t.list.len(), t.unseen), (1, 1));
+            // Still unseen, updated again: counted once.
+            let again = later + Duration::from_secs(60);
+            assert_eq!(update(&mut t, "Three", again, !dnd), None);
+            assert_eq!((t.list.len(), t.unseen), (1, 1));
+        }
     }
 
     #[test]

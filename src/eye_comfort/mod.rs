@@ -4,7 +4,6 @@
 //! - [`overlay`]: lightweight X11 click-through 32-bit ARGB overlay window
 //!   (no hardware gamma changes; automatically destroyed if Sauron exits).
 
-pub mod idle;
 pub mod overlay;
 
 use std::time::{Duration, Instant};
@@ -212,8 +211,6 @@ pub struct BreakTimer {
     locked_since: Option<Instant>,
     /// The note before this countdown's break was shown.
     warned: bool,
-    /// Away from the keyboard and mouse long enough: that counts as a break.
-    away: bool,
     /// True while a break reminder popup is open or waiting.
     pub break_active: bool,
 }
@@ -229,7 +226,6 @@ impl BreakTimer {
             paused_by_lock: false,
             locked_since: None,
             warned: false,
-            away: false,
             break_active: false,
         }
     }
@@ -244,25 +240,6 @@ impl BreakTimer {
 
     pub fn paused_by_lock(&self) -> bool {
         self.paused_by_lock
-    }
-
-    /// Away from the keyboard and mouse long enough to count as a break.
-    pub fn away(&self) -> bool {
-        self.away
-    }
-
-    /// No keyboard or mouse input for `idle`: 20 seconds or more of it was
-    /// a 20-20-20 break already, so the countdown starts again (and stays
-    /// full while you're away). Returns whether it counted as a break.
-    pub fn note_idle(&mut self, idle: Duration, now: Instant) -> bool {
-        let rested = idle >= Duration::from_secs(u64::from(BREAK_DURATION_SECS));
-        if !rested || self.break_active {
-            self.away = false;
-            return false;
-        }
-        self.away = true;
-        self.reset(now);
-        true
     }
 
     /// Whether to show the note before the break now: once per countdown,
@@ -466,45 +443,20 @@ mod tests {
     }
 
     #[test]
-    fn being_away_counts_as_a_break_and_the_note_comes_30_s_before() {
+    fn the_note_comes_once_30_s_before_each_break() {
         let t0 = Instant::now();
         let mut timer = BreakTimer::new(20, t0);
-        timer.advance(t0 + Duration::from_secs(600), true, false);
-        assert_eq!(timer.remaining_secs(), 600);
-        // A short pause (typing slowly, reading) isn't a break.
-        assert!(!timer.note_idle(Duration::from_secs(19), t0 + Duration::from_secs(600)));
-        assert!(!timer.away());
-        assert_eq!(timer.remaining_secs(), 600);
-        // 20 s with no keyboard or mouse was one: the countdown starts over,
-        // and stays full while you're away.
-        assert!(timer.note_idle(Duration::from_secs(20), t0 + Duration::from_secs(601)));
-        assert!(timer.away());
-        assert_eq!(timer.remaining_secs(), 1200);
-        timer.advance(t0 + Duration::from_secs(700), true, false);
-        assert!(timer.note_idle(Duration::from_secs(119), t0 + Duration::from_secs(700)));
-        assert_eq!(timer.remaining_secs(), 1200);
-        // Back at the keyboard: it counts down again from there.
-        assert!(!timer.note_idle(Duration::ZERO, t0 + Duration::from_secs(700)));
-        assert!(!timer.away());
-        timer.advance(t0 + Duration::from_secs(1700), true, false);
-        assert_eq!(timer.remaining_secs(), 200);
-
-        // The note: once, 30 s before the break, not again after that.
         assert!(!timer.warning_due());
-        timer.advance(t0 + Duration::from_secs(1869), true, false);
+        timer.advance(t0 + Duration::from_secs(1169), true, false);
         assert_eq!(timer.remaining_secs(), 31);
         assert!(!timer.warning_due());
-        timer.advance(t0 + Duration::from_secs(1870), true, false);
+        timer.advance(t0 + Duration::from_secs(1170), true, false);
         assert!(timer.warning_due());
         assert!(!timer.warning_due());
         // A postpone gives the next break its own note.
-        timer.postpone_mins(1, t0 + Duration::from_secs(1870));
-        timer.advance(t0 + Duration::from_secs(1900), true, false);
+        timer.postpone_mins(1, t0 + Duration::from_secs(1170));
+        timer.advance(t0 + Duration::from_secs(1200), true, false);
         assert!(timer.warning_due());
-        // While a break window is up, being away changes nothing.
-        timer.break_active = true;
-        assert!(!timer.note_idle(Duration::from_secs(60), t0 + Duration::from_secs(1900)));
-        assert!(timer.break_active);
     }
 
     #[test]

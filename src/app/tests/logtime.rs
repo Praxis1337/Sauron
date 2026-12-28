@@ -175,7 +175,7 @@ impl iced::advanced::widget::Operation for Texts {
 
 /// The texts of the window as it is drawn now, laid out by iced's
 /// headless software renderer.
-fn window_texts(app: &App) -> Vec<String> {
+pub(super) fn window_texts(app: &App) -> Vec<String> {
     use iced::advanced::{layout::Limits, renderer::Headless, widget::Tree, Layout};
     let renderer = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -225,5 +225,48 @@ fn home_shows_the_same_week_total_as_the_log_time_page() {
         assert_eq!(*total, expected);
     }
     drop(app);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn log_time_starts_once_its_folder_can_be_made() {
+    use iced::advanced::subscription::into_recipes;
+    use iced::futures::StreamExt;
+    use std::os::unix::fs::PermissionsExt;
+    let (mut app, home) = home_app("logtime-retry");
+    // The folder above Sauron's own, closed: nothing can be made in it, as
+    // on a full disk.
+    let closed = std::env::temp_dir().join(format!("sg-logtime-closed-{}", std::process::id()));
+    let paths = AppPaths::from_home(closed.clone());
+    let share = paths.data_dir.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&share).unwrap();
+    let mode = |m| std::fs::set_permissions(&share, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _in = runtime.enter();
+    let watch = super::super::subscriptions::logtime_watch(paths, sauron::logins::own_user());
+    let recipe = into_recipes(watch).pop().unwrap();
+    let mut messages = recipe.stream(iced::futures::stream::empty().boxed());
+    let mut next = || {
+        runtime
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(30), messages.next()).await
+            })
+            .expect("a message in time")
+            .unwrap()
+    };
+    let _ = app.update(next());
+    assert_eq!(app.logtime.snap.saving, sauron::logtime::Saving::Failed);
+    mode(0o700);
+    // It may have failed once more meanwhile.
+    while app.logtime.snap.saving == sauron::logtime::Saving::Failed {
+        let _ = app.update(next());
+    }
+    assert!(app.logtime.shutdown.is_some(), "it runs");
+    drop(messages);
+    std::fs::remove_dir_all(closed).unwrap();
     std::fs::remove_dir_all(home).unwrap();
 }

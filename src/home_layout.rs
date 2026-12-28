@@ -13,7 +13,8 @@
 //!
 //! The layout is saved in `settings.ini` as one line, e.g.
 //! `logtime:wide:0:0,session:square:2:0,vault:square:0:1`. Widgets missing
-//! from the line are hidden; `none` means every widget is hidden.
+//! from the line are hidden; `none` means every widget is hidden. Changed in
+//! a window too small for it, a second line keeps the layout for larger ones.
 
 use std::fmt::Write as _;
 
@@ -428,6 +429,64 @@ impl Layout {
         }
     }
 
+    /// Whether every widget keeps its shape and cell on a grid this size.
+    pub fn fits(&self, cols: u8, rows: u8) -> bool {
+        self.resolve(None, cols, rows)
+            .is_some_and(|l| self.items.iter().all(|p| l.get(p.widget) == Some(p)))
+    }
+
+    /// This layout with only what changed for `w` between `before` and
+    /// `after`, both on a smaller grid of `cols` × `rows`: it's gone, new, in
+    /// another shape or in another cell. The others keep their shapes and
+    /// cells, and `w` takes the free spot nearest to where it's wanted.
+    pub fn with_change(
+        &self,
+        w: Widget,
+        before: &Layout,
+        after: &Layout,
+        (cols, rows): (u8, u8),
+    ) -> Layout {
+        let mut l = self.without(w);
+        let Some(to) = after.get(w) else {
+            return l;
+        };
+        let mut p = *to;
+        match (before.get(w), self.get(w)) {
+            (Some(was), Some(mine)) if was.shape != to.shape => {
+                (p.col, p.row) = (mine.col, mine.row);
+            }
+            (Some(_), Some(mine)) => p.shape = mine.shape,
+            // Added back where there was no room for it: never gone here.
+            (None, Some(_)) => return self.clone(),
+            _ => {}
+        }
+        let free = |c: u8, r: u8| {
+            l.items.iter().all(|o| {
+                c + p.cols() <= o.col
+                    || o.col + o.cols() <= c
+                    || r + p.rows() <= o.row
+                    || o.row + o.rows() <= r
+            })
+        };
+        // Within the cells in use if it can: the larger window may have no
+        // more. Else below them, before beside them.
+        let right = l.items.iter().map(|o| o.col + o.cols()).fold(cols, u8::max);
+        let below = l.items.iter().map(|o| o.row + o.rows()).fold(rows, u8::max);
+        let spot = (0..=below)
+            .flat_map(|r| (0..=right).map(move |c| (c, r)))
+            .filter(|&(c, r)| free(c, r))
+            .min_by_key(|&(c, r)| {
+                let past = (c + p.cols() > right, r + p.rows() > below);
+                (past, c.abs_diff(p.col) + r.abs_diff(p.row), r, c)
+            });
+        if let Some((c, r)) = spot {
+            (p.col, p.row) = (c, r);
+        }
+        l.items.push(p);
+        l.items.sort_by_key(|p| (p.row, p.col));
+        l
+    }
+
     /// The `settings.ini` value.
     pub fn to_ini(&self) -> String {
         if self.items.is_empty() {
@@ -650,6 +709,43 @@ mod tests {
         // Too small for everything: some drop off rather than overflow.
         let tiny = l.fit(2, 2);
         assert!(tiny.items.len() <= 4 && inside(&tiny, 2, 2) && !overlaps(&tiny));
+    }
+
+    #[test]
+    fn one_change_leaves_the_rest_and_never_overlaps() {
+        let large =
+            Layout::from_ini("logtime:large:0:0,eyes:square:2:0,vault:large:3:0,focus:wide:0:2")
+                .unwrap();
+        let small = large.fit(3, 3);
+        for w in [Widget::Eyes, Widget::Vault, Widget::Focus, Widget::LogTime] {
+            let mut edits = vec![small.without(w)];
+            for shape in w.shapes() {
+                edits.extend(small.reshaped(w, *shape, 3, 3));
+            }
+            for (c, r) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
+                edits.extend(small.moved(w, c, r, 3, 3));
+            }
+            for after in edits {
+                let l = large.with_change(w, &small, &after, (3, 3));
+                assert!(!overlaps(&l) && inside(&l, 6, 5), "{l:?}");
+                assert_eq!(l.without(w), large.without(w));
+                assert_eq!(l.shows(w), after.shows(w));
+            }
+        }
+        // Left out for want of room and added back: as it was here.
+        let without = small.without(Widget::Vault);
+        let back = without.with_added(Widget::Vault, 3, 3).unwrap();
+        let l = large.with_change(Widget::Vault, &without, &back, (3, 3));
+        assert_eq!(l, large);
+        // Moved, it keeps the shape it has there; reshaped, its place.
+        let after = small.moved(Widget::Eyes, 2, 2, 3, 3).unwrap();
+        let l = large.with_change(Widget::Eyes, &small, &after, (3, 3));
+        assert_eq!(at(&l, Widget::Eyes), (2, 2));
+        let after = small.reshaped(Widget::Eyes, Shape::Tall, 3, 3);
+        if let Some(after) = after {
+            let l = large.with_change(Widget::Eyes, &small, &after, (3, 3));
+            assert_eq!(at(&l, Widget::Eyes), (2, 0));
+        }
     }
 
     #[test]

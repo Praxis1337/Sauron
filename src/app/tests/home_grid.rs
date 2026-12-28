@@ -171,3 +171,122 @@ fn home_widgets_stay_where_dropped_and_tidy_closes_gaps() {
     assert_eq!((v.col, v.row), (2, 1));
     std::fs::remove_dir_all(home).unwrap();
 }
+
+const BIG: iced::Size = iced::Size::new(1920., 1080.);
+const SMALL: iced::Size = iced::Size::new(980., 640.);
+const LEAST: iced::Size = iced::Size::new(780., 520.);
+
+/// Home as it shows, but for Eyes: each widget with its shape and cell.
+fn all_but_eyes(app: &App) -> Vec<sauron::home_layout::Placed> {
+    let shown = app.home_shown(&app.home_geo());
+    let mut l = shown.without(sauron::home_layout::Widget::Eyes).items;
+    l.sort_by_key(|p| p.widget);
+    l
+}
+
+#[test]
+fn a_change_in_a_small_window_leaves_the_other_widgets_as_arranged() {
+    use sauron::home_layout::{Shape, Widget};
+    type Change = fn(&mut App);
+    // Each changes Eyes only.
+    let edits: [(&str, Change); 4] = [
+        ("hide", |app| {
+            let _ = app.update(Msg::HomeHide(Widget::Eyes));
+        }),
+        ("reshape", |app| {
+            // The first other shape there's room for.
+            let before = app.home_shown(&app.home_geo());
+            for shape in Widget::Eyes.shapes() {
+                if app.home_shown(&app.home_geo()) == before {
+                    let _ = app.update(Msg::HomeShape(Widget::Eyes, *shape));
+                }
+            }
+        }),
+        ("move", |app| {
+            let g = app.home_geo();
+            let p = *app.home_shown(&g).get(Widget::Eyes).unwrap();
+            let _ = app.update(Msg::HomeMove(iced::Point::new(500., 200.)));
+            let _ = app.update(Msg::HomePress(Widget::Eyes));
+            let to = if p.col == 0 { 1. } else { -1. };
+            let _ = app.update(Msg::HomeMove(iced::Point::new(
+                500. + to * g.step_x(),
+                200.,
+            )));
+            let _ = app.update(Msg::HomeRelease);
+        }),
+        ("add", |app| {
+            let _ = app.update(Msg::HomeHide(Widget::Eyes));
+            let _ = app.update(Msg::HomeAdd(Widget::Eyes));
+        }),
+    ];
+    for (what, edit) in edits {
+        for (size, arranged) in [(SMALL, true), (LEAST, true), (SMALL, false)] {
+            let case = format!("{what} at {size:?}, arranged before: {arranged}");
+            let (mut app, home) = home_app(&format!("small-{what}-{}-{arranged}", size.width));
+            let _ = app.update(Msg::Resized(BIG));
+            let _ = app.update(Msg::HomeCustomize(true));
+            if arranged {
+                for w in [Widget::LogTime, Widget::Vault, Widget::Focus] {
+                    let _ = app.update(Msg::HomeShape(w, Shape::Large));
+                    let l = app.c.ui.home.as_ref().unwrap();
+                    assert_eq!(l.get(w).unwrap().shape, Shape::Large);
+                }
+            }
+            let before = all_but_eyes(&app);
+            let _ = app.update(Msg::Resized(size));
+            let was = app.home_shown(&app.home_geo());
+            edit(&mut app);
+            // There, it stays as it was left.
+            let small = app.home_shown(&app.home_geo());
+            if small == was && what == "reshape" && size == LEAST {
+                // No room there for another shape: nothing is saved.
+                assert!(app.c.ui.home_large.is_none());
+                std::fs::remove_dir_all(home).unwrap();
+                continue;
+            }
+            assert!(what == "add" || small != was, "{case}");
+            assert_eq!(app.c.ui.home.as_ref(), Some(&small), "{case}");
+            // As after a restart.
+            app.c.save_atomic(&app.p).unwrap();
+            let saved = Config::load(&app.p).unwrap();
+            assert_eq!(saved.ui.home_large, app.c.ui.home_large, "{case}");
+            app.c.ui = saved.ui;
+            let _ = app.update(Msg::Resized(BIG));
+            let g = app.home_geo();
+            assert_eq!(all_but_eyes(&app), before, "{case}");
+            let (_, large) = app.c.ui.home_large.clone().unwrap();
+            assert!(large.fits(g.cols, g.rows), "{case}: {large:?}");
+            assert_eq!(large.shows(Widget::Eyes), what != "hide", "{case}");
+            let _ = app.update(Msg::Resized(size));
+            assert_eq!(app.home_shown(&app.home_geo()), small, "{case}");
+            std::fs::remove_dir_all(home).unwrap();
+        }
+    }
+}
+
+#[test]
+fn tidy_up_in_a_small_window_and_reset_leave_nothing_odd_behind() {
+    use sauron::home_layout::{Shape, Widget};
+    let (mut app, home) = home_app("small-tidy");
+    let _ = app.update(Msg::Resized(BIG));
+    let _ = app.update(Msg::HomeCustomize(true));
+    let _ = app.update(Msg::HomeShape(Widget::Vault, Shape::Large));
+    let _ = app.update(Msg::HomeShape(Widget::Focus, Shape::Large));
+    let big = app.home_shown(&app.home_geo());
+    let _ = app.update(Msg::Resized(SMALL));
+    let _ = app.update(Msg::HomeHide(Widget::LogTime));
+    let _ = app.update(Msg::HomeTidy);
+    let _ = app.update(Msg::Resized(BIG));
+    assert_eq!(
+        app.home_shown(&app.home_geo()),
+        big.without(Widget::LogTime)
+    );
+    // Changed where it all fits, that's Home everywhere again.
+    let _ = app.update(Msg::HomeHide(Widget::Share));
+    assert!(app.c.ui.home_large.is_none());
+    let _ = app.update(Msg::Resized(SMALL));
+    let _ = app.update(Msg::HomeHide(Widget::Eyes));
+    let _ = app.update(Msg::HomeReset);
+    assert!(app.c.ui.home.is_none() && app.c.ui.home_large.is_none());
+    std::fs::remove_dir_all(home).unwrap();
+}

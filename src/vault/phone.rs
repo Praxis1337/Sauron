@@ -165,6 +165,12 @@ fn binding(p: &AppPaths) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+/// Whether `pass` is the folder password, asked before a phone is paired.
+pub fn check_password(p: &AppPaths, pass: &str) -> Result<()> {
+    let _lock = operation_lock(p)?;
+    face::check_password(p, &face::directories(p)?, pass)
+}
+
 /// Save `pass` (checked against every encrypted folder first) so that only
 /// the paired phone's `secret` opens it.
 pub fn set_up(

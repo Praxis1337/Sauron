@@ -14,6 +14,7 @@ use sauron::{
 };
 use std::{
     collections::HashMap,
+    hash::{Hash, Hasher},
     path::PathBuf,
     time::{Duration, Instant, SystemTime},
 };
@@ -350,6 +351,9 @@ pub enum NoteTarget {
 pub struct TaskDraft {
     pub id: u64,
     pub title: String,
+    /// The title when the editor opened (none for a new card): the task has
+    /// it again while the field is empty.
+    pub title_was: String,
     pub description: String,
     /// Multi-line editor buffer for the task description popup.
     pub desc_editor: iced::widget::text_editor::Content,
@@ -379,6 +383,7 @@ impl TaskDraft {
         Self {
             id: t.id,
             title: t.title.clone(),
+            title_was: t.title.clone(),
             description: t.description.clone(),
             desc_editor: iced::widget::text_editor::Content::with_text(&t.description),
             list: t.list.clone(),
@@ -408,6 +413,36 @@ pub const FOLDER_INPUT_SECS: f32 = 0.18;
 pub const MENU_SECS: f32 = 0.14;
 /// How long a folder shakes when it refuses a drop.
 pub const SHAKE_SECS: f32 = 0.36;
+
+/// The notes that link to the open one, kept between redraws: worked out
+/// again only when the open note, a note's path or a link changes.
+#[derive(Debug, Default)]
+pub struct Backlinks {
+    key: Option<u64>,
+    ids: Vec<usize>,
+    /// How many times they were worked out (for tests).
+    pub runs: u32,
+}
+
+impl Backlinks {
+    /// The indices in `notes` of those that link to note `open`.
+    pub fn refresh(&mut self, notes: &[Note], open: usize) -> Vec<usize> {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        open.hash(&mut h);
+        for n in notes {
+            (&n.folder, &n.name, sauron::focus::links(&n.text)).hash(&mut h);
+        }
+        let key = Some(h.finish());
+        if self.key != key {
+            self.ids = notes.get(open).map_or_else(Vec::new, |n| {
+                sauron::focus::backlink_notes(notes, &n.path())
+            });
+            self.key = key;
+            self.runs += 1;
+        }
+        self.ids.clone()
+    }
+}
 
 /// Focus & Flow's state.
 pub struct FocusUi {
@@ -444,6 +479,12 @@ pub struct FocusUi {
     /// Seconds since the last task checkpoint, indexed by task id.
     pub unsaved_time: HashMap<u64, u64>,
     pub tasks_dirty: Option<Instant>,
+    /// Since when edits to the tasks, and to the notes, have waited: steady
+    /// typing never pauses long enough to be saved otherwise.
+    pub tasks_waiting: Option<Instant>,
+    pub notes_waiting: Option<Instant>,
+    /// What isn't saved yet, for a stop from outside.
+    pub unsaved: super::update::focus::Unsaved,
     /// The conflict copy task edits went to while `Tasks.md` couldn't be
     /// read: the pause notice names it, and it's told again once the file
     /// loads (which replaces those edits on the board).
@@ -503,6 +544,7 @@ pub struct FocusUi {
     /// last changed (it slides open and shut).
     pub backlinks_open: bool,
     pub backlinks_at: Instant,
+    pub backlinks: std::cell::RefCell<Backlinks>,
     /// The Notes view before (0 Edit, 1 Read, 2 Graph) and when it changed:
     /// the switch's pill slides and the new view fades in.
     pub mode_from: usize,
@@ -538,6 +580,9 @@ pub struct FocusUi {
     /// name as typed.
     pub naming: bool,
     pub naming_draft: String,
+    /// Why a typed name wasn't taken, told once what ended the naming is
+    /// done.
+    pub name_refused: Option<String>,
     /// A folder currently being renamed right in the list (its full path), and
     /// the new leaf name as typed.
     pub renaming_folder: Option<String>,
@@ -656,6 +701,9 @@ impl Default for FocusUi {
             tasks_revision: Default::default(),
             unsaved_time: HashMap::new(),
             tasks_dirty: None,
+            tasks_waiting: None,
+            notes_waiting: None,
+            unsaved: super::update::focus::Unsaved::for_app(),
             tasks_conflict_copy: None,
             next_id: 0,
             moved: HashMap::new(),
@@ -690,6 +738,7 @@ impl Default for FocusUi {
             graph_cache: Default::default(),
             backlinks_open: false,
             backlinks_at: then,
+            backlinks: Default::default(),
             mode_from: 0,
             mode_at: then,
             fold_at: HashMap::new(),
@@ -709,6 +758,7 @@ impl Default for FocusUi {
             hover_folder: None,
             naming: false,
             naming_draft: String::new(),
+            name_refused: None,
             renaming_folder: None,
             folder_rename_draft: String::new(),
             context: None,
@@ -836,6 +886,14 @@ impl FocusUi {
 
     pub fn task(&self, id: u64) -> Option<&Task> {
         self.tasks.iter().find(|t| t.id == id)
+    }
+
+    /// A new card with nothing but its title: Esc drops it. More was put in
+    /// it, or it's gone: it doesn't.
+    pub fn only_a_title(&self) -> bool {
+        self.inline_editing
+            .and_then(|id| self.task(id))
+            .is_some_and(|t| t.description.is_empty() && t.steps.is_empty() && t.spent == 0)
     }
 
     pub fn now(&self) -> impl Iterator<Item = &Task> {

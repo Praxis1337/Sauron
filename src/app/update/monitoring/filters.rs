@@ -20,11 +20,27 @@ fn remote_ip_in(text: &str) -> Option<std::net::IpAddr> {
 
 /// True when `text` references an IP ignored by `allow_bocal` or `ignored_hosts`.
 pub(super) fn ignored_remote_label(c: &Config, text: &str) -> Option<String> {
-    let ip = remote_ip_in(text)?;
+    ignored_label(c, remote_ip_in(text)?)
+}
+
+fn ignored_label(c: &Config, ip: std::net::IpAddr) -> Option<String> {
     if c.allow_bocal && Config::is_bocal_ip(ip) {
         return Some(bocal_label());
     }
     c.matching_ignore_label(ip)
+}
+
+/// True when a line of the x11vnc log says that a viewer from an ignored
+/// address left, and nothing else: a time stamp, then "Client 10.23.1.3 gone".
+pub(super) fn ignored_viewer_left(c: &Config, line: &str) -> bool {
+    line.split_once("Client ")
+        .filter(|(stamp, _)| {
+            stamp
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b"/: ".contains(&b))
+        })
+        .and_then(|(_, rest)| rest.strip_suffix(" gone")?.parse().ok())
+        .is_some_and(|ip: std::net::IpAddr| ignored_label(c, ip.to_canonical()).is_some())
 }
 
 /// True for anything Bocal runs: the `bocal` account's own processes on a

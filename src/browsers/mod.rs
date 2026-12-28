@@ -10,6 +10,7 @@ use launchers::split_exec;
 use launchers::{has_line, read_entry, OURS};
 pub use launchers::{launcher_through, sync_launchers, unwrap_entry, wrap_entry};
 
+use crate::config::AppPaths;
 use std::{
     fs,
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
@@ -21,8 +22,9 @@ pub struct Browser {
     /// Short name, also used on the command line (`sauron --browser chrome`).
     pub id: &'static str,
     pub name: &'static str,
-    /// The profile folder, relative to the home folder.
-    pub profile: &'static str,
+    /// The profile folder, relative to the home folder (see
+    /// [`Browser::profile_dir`] for the one really used).
+    profile: &'static str,
     /// Cache folders outside the profile, relative to the home folder.
     pub caches: &'static [&'static str],
     /// Cache folders inside the profile (any depth): rebuilt by the browser,
@@ -189,8 +191,45 @@ pub(super) const SYSTEM_APPS: &[&str] = &[
 ];
 
 impl Browser {
+    /// Where an account that had Firefox before it moved to
+    /// `~/.config/mozilla` may still have its profile.
+    fn old_profile(&self, home: &Path) -> Option<PathBuf> {
+        (self.id == "firefox").then(|| home.join(".mozilla"))
+    }
+
+    /// The profile folder this browser uses.
     pub fn profile_dir(&self, home: &Path) -> PathBuf {
-        home.join(self.profile)
+        // The vault is only read when there may be a choice to make.
+        let encrypted = match self.old_profile(home) {
+            Some(old) if fs::symlink_metadata(&old).is_ok() => {
+                let vault = AppPaths::from_home(home.to_owned());
+                crate::vault::registered_folders(&vault).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        self.profile_dir_in(home, &encrypted)
+    }
+
+    /// [`Browser::profile_dir`] with the encrypted folders already read: the
+    /// one Sauron encrypted, else the old one when a profile is there
+    /// (Firefox then keeps using it), else the usual one.
+    pub fn profile_dir_in(&self, home: &Path, encrypted: &[PathBuf]) -> PathBuf {
+        let usual = home.join(self.profile);
+        let Some(old) = self.old_profile(home) else {
+            return usual;
+        };
+        let protected = |place: &Path| encrypted.iter().any(|f| f.starts_with(place));
+        // Other programs may make an empty ~/.mozilla: only the list of
+        // profiles says it's used. Not allowed to look: it's locked.
+        let has_profile = || match fs::metadata(old.join("firefox/profiles.ini")) {
+            Ok(m) => m.is_file(),
+            Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+        };
+        if protected(&old) || (!protected(&usual) && has_profile()) {
+            old
+        } else {
+            usual
+        }
     }
 
     /// Its app menu entry as installed for everyone, if it's installed.
@@ -747,9 +786,11 @@ pub fn size(dir: &Path) -> u64 {
 /// The browser whose profile is `folder`, or holds it (someone encrypted
 /// just a part of it by hand), if any.
 pub fn for_profile(home: &Path, folder: &Path) -> Option<&'static Browser> {
-    BROWSERS
-        .iter()
-        .find(|b| folder.starts_with(b.profile_dir(home)))
+    BROWSERS.iter().find(|b| {
+        folder.starts_with(home.join(b.profile))
+            || b.old_profile(home)
+                .is_some_and(|old| folder.starts_with(old))
+    })
 }
 
 /// This account's processes with a file open inside `folder`: the browser

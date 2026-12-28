@@ -31,7 +31,7 @@ mod tests;
 mod x11;
 
 #[cfg(test)]
-use dbus_saved::{capture_folders, SCREENSHOT_CALLS};
+use dbus_saved::{capture_folders, stamped_capture, SCREENSHOT_CALLS};
 pub use dbus_saved::{gnome_capture, reportable_caller, watch_dbus, watch_saved, SavedWatcher};
 use own::is_own_card;
 pub use own::{hand_over, own_card, take_over, OwnCard, HANDOVER};

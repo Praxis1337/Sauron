@@ -20,22 +20,11 @@ use iced::{
 use std::time::Instant;
 
 /// Between the picture and the words.
-const GAP: f32 = 17.;
+const GAP: f32 = 12.;
 /// How much taller a row is with its button under its words.
-const BUTTON_UNDER: f32 = 44.;
+const BUTTON_UNDER: f32 = 38.;
 /// About how wide the GitHub button is.
 const BUTTON: f32 = 96.;
-
-/// About how wide a person's name and title are, side by side: a little
-/// over, so that they're never squeezed.
-fn name_and_title(who: &Person) -> f32 {
-    let chars = |s: &str| s.chars().count() as f32;
-    let title = match who.look {
-        Title::Snow => chars(who.title) * 12. * 0.58 + 32.,
-        _ => chars(who.title) * 11. * 0.58 + 18.,
-    };
-    chars(who.name) * 17. * 0.58 + 9. + title
-}
 
 /// `c`, as much of it as `shows`.
 fn part(c: Color, shows: f32) -> Color {
@@ -67,8 +56,8 @@ fn title_colours(k: Colors, look: Title) -> (Color, Color, Color) {
 fn title<'a>(k: Colors, who: &Person, shows: f32, snow: f32) -> El<'a> {
     if who.look != Title::Snow {
         let (ink, fill, edge) = title_colours(k, who.look);
-        return container(strong(who.title, 11, part(ink, shows)).wrapping(Wrapping::None))
-            .padding([2, 8])
+        return container(strong(who.title, 10, part(ink, shows)).wrapping(Wrapping::None))
+            .padding([1, 7])
             .style(crate::theme::boxed(
                 part(fill, shows),
                 part(edge, shows),
@@ -82,12 +71,12 @@ fn title<'a>(k: Colors, who: &Person, shows: f32, snow: f32) -> El<'a> {
     let word = |ink: Color| {
         container(
             text(who.title)
-                .size(12)
+                .size(11)
                 .color(ink)
                 .font(ui_font(Weight::Semibold))
                 .wrapping(Wrapping::None),
         )
-        .padding(pad(2., 15., 3., 15.))
+        .padding(pad(1., 11., 2., 11.))
     };
     let winter = Linear::new(Radians(std::f32::consts::PI))
         .add_stop(0., part(rgb(0x4a7399), shows))
@@ -108,7 +97,7 @@ fn title<'a>(k: Colors, who: &Person, shows: f32, snow: f32) -> El<'a> {
                 ..rgb(0x9fd0ff)
             },
             offset: Vector::ZERO,
-            blur_radius: 16.,
+            blur_radius: 10.,
         },
         ..Default::default()
     });
@@ -124,21 +113,13 @@ fn title<'a>(k: Colors, who: &Person, shows: f32, snow: f32) -> El<'a> {
         .into()
 }
 
-/// The words need at least this much room beside the button; with less,
-/// the button goes under them.
-const TIGHT: f32 = 200.;
+/// The words need this much room beside the button, for the longest name
+/// and title on one line; with less, the button goes under them.
+const TIGHT: f32 = 248.;
 
-/// How the rows are laid out on a card this wide: whether the button goes
-/// under the words, and whether the titles go beside the names. The
-/// titles go beside only if every row has the room, so the rows stay
-/// alike.
-fn layout(width: f32) -> (bool, bool) {
-    let words = |under: bool| {
-        width - 2. * credits::PAD_X - credits::FACE - GAP - if under { 0. } else { GAP + BUTTON }
-    };
-    let under = words(false) < TIGHT;
-    let beside = PEOPLE.iter().all(|who| name_and_title(who) <= words(under));
-    (under, beside)
+/// The room for the words on a card this wide.
+fn room(width: f32, under: bool) -> f32 {
+    width - 2. * credits::PAD_X - credits::FACE - GAP - if under { 0. } else { GAP + BUTTON }
 }
 
 impl App {
@@ -150,7 +131,8 @@ impl App {
         // The card the rows are on is this wide, near enough: the light
         // is stretched over the row it's under.
         let width = self.settings_row_width() + 26.;
-        let layout = layout(width);
+        let under = room(width, false) < TIGHT;
+        let height = credits::ROW + if under { BUTTON_UNDER } else { 0. };
         let last = PEOPLE.len() - 1;
         PEOPLE
             .iter()
@@ -161,7 +143,10 @@ impl App {
                     bottom: i == last,
                 };
                 let moment = self.credits.moment(i, since, now, calm);
-                let row = credit(k, i, who, moment, layout, round, width);
+                let light = self
+                    .credits
+                    .light(i, moment, (width, height), round, k.dark);
+                let row = credit(k, i, who, moment, under, light);
                 // Told again on each visit to the page: `since` is its key.
                 crate::layers::watch(
                     row,
@@ -181,38 +166,29 @@ impl App {
 }
 
 /// One person's row: the picture, the words and the button, over the
-/// light. `under` puts the button under the words, in a narrow window;
-/// `beside` puts the title beside the name, where both fit on a line.
+/// light. `under` puts the button under the words, in a narrow window.
 fn credit<'a>(
     k: Colors,
     i: usize,
     who: &'static Person,
     m: Moment,
-    (under, beside): (bool, bool),
-    round: Round,
-    width: f32,
+    under: bool,
+    light: Option<iced::widget::image::Handle>,
 ) -> El<'a> {
     let words = m.words();
-    let name = strong(who.name, 17, part(k.text, words));
+    let name = strong(who.name, 14, part(k.text, words));
     let title = title(k, who, words, m.snow);
-    let head: El = if beside {
-        row![name, title]
-            .spacing(9)
-            .align_y(Alignment::Center)
-            .into()
-    } else {
-        column![name, title].spacing(4).into()
-    };
+    let head = row![name, title].spacing(8).align_y(Alignment::Center);
     let identity = column![
         head,
         // On the light, the quieter line comes forward to stay readable.
         label(
             who.handle,
-            12,
+            11,
             part(mix(k.secondary, k.text, m.lift()), words),
         ),
     ]
-    .spacing(if beside { 3 } else { 5 })
+    .spacing(2)
     .width(Length::Fill);
     // The picture has room round it for its blur, taken from the row's
     // own padding: the row is no bigger for it.
@@ -237,7 +213,7 @@ fn credit<'a>(
     );
     let gap = GAP - credits::MARGIN;
     let padding = pad(0., credits::PAD_X, 0., credits::PAD_X - credits::MARGIN);
-    let (body, height, face_y): (El, f32, f32) = if under {
+    let body: El = if under {
         let body = column![
             row![face, identity]
                 .spacing(gap)
@@ -247,7 +223,7 @@ fn credit<'a>(
         ]
         .padding(padding)
         .width(Length::Fill);
-        (body.into(), credits::ROW + BUTTON_UNDER, credits::ROW / 2.)
+        body.into()
     } else {
         let body = row![
             face,
@@ -257,11 +233,11 @@ fn credit<'a>(
         .spacing(gap)
         .align_y(Alignment::Center)
         .padding(padding);
-        (body.into(), credits::ROW, credits::ROW / 2.)
+        body.into()
     };
     let row = Stack::new().push(body);
     // The light is stretched over the row, whatever its size turns out.
-    match m.light(who, (width, height), face_y, round, k.dark) {
+    match light {
         Some(light) => row
             .push_under(
                 image(light)
@@ -278,27 +254,31 @@ fn credit<'a>(
 mod tests {
     use super::*;
 
+    /// About how wide a person's name and title are, side by side: a little
+    /// over, so that they're never squeezed.
+    fn name_and_title(who: &Person) -> f32 {
+        let chars = |s: &str| s.chars().count() as f32;
+        let title = match who.look {
+            Title::Snow => chars(who.title) * 11. * 0.58 + 24.,
+            _ => chars(who.title) * 10. * 0.58 + 16.,
+        };
+        chars(who.name) * 14. * 0.58 + 8. + title
+    }
+
     #[test]
     fn the_rows_fit_the_card_they_are_on() {
-        // A wide card, as drawn: the button beside the words, the titles
-        // beside the names.
-        assert_eq!(layout(700.), (false, true));
-        // The window as it first opens: the titles go under the names.
-        assert_eq!(layout(436.), (false, false));
+        let under = |width: f32| room(width, false) < TIGHT;
+        // The window as it first opens, and wider: the button beside the
+        // words.
+        assert!(!under(436.) && !under(700.));
         // The narrowest card there is (a 920 px window with its section
         // list): the button goes under the words.
-        assert_eq!(layout(377.), (true, false));
-        // The button goes under before the words are squeezed.
-        for width in 300..900 {
-            let (under, beside) = layout(width as f32);
-            let room = width as f32
-                - 2. * credits::PAD_X
-                - credits::FACE
-                - GAP
-                - if under { 0. } else { GAP + BUTTON };
-            assert!(room >= TIGHT || under, "{width}");
-            let widest = PEOPLE.iter().map(name_and_title).fold(0., f32::max);
-            assert_eq!(beside, widest <= room, "{width}");
+        assert!(under(377.));
+        // A name and its title always have the room to be on one line.
+        let widest = PEOPLE.iter().map(name_and_title).fold(0., f32::max);
+        for width in 377..900 {
+            let width = width as f32;
+            assert!(widest <= room(width, under(width)), "{width}");
         }
     }
 }

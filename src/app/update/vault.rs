@@ -1,7 +1,7 @@
 //! Vault page actions: lock/unlock items, removal, backups, and the
 //! Confirm/Done flow of the password sheet.
 
-use super::super::vault_state::{browser_title, LOCK_BUSY_RECHECK};
+use super::super::vault_state::LOCK_BUSY_RECHECK;
 use super::super::{
     halo, off_runtime, off_runtime_result, App, FaceCheck, Modal, Msg, PhoneStep, Setup, UnlockHow,
 };
@@ -698,15 +698,17 @@ impl App {
                         self.error = "Enter your folder password.".into();
                         return Task::none();
                     }
-                    match vault::phone::new_salt() {
-                        Ok(salt) => {
-                            self.error.clear();
-                            let user = self.user_name.clone();
-                            self.start_phone(sauron::phone::Job::Pair { salt, user }, None, salt);
-                        }
-                        Err(e) => self.error = e,
-                    }
-                    return Task::none();
+                    // Checked before the phone is asked: with a wrong
+                    // password, its new passkey would open nothing.
+                    self.busy = true;
+                    self.error.clear();
+                    let (paths, pass) = (self.p.clone(), self.pass.clone());
+                    return Task::perform(
+                        off_runtime_result("phone password check", move || {
+                            vault::phone::check_password(&paths, &pass)
+                        }),
+                        Msg::PhonePassChecked,
+                    );
                 }
                 if matches!(self.modal, Some(Modal::PhoneForget)) && !self.busy {
                     if self.has_encrypted_folders() && self.pass.is_empty() {
@@ -848,7 +850,7 @@ impl App {
                     if self.busy {
                         return Task::none();
                     }
-                    if self.pass.is_empty() {
+                    if self.pass.is_empty() && self.has_encrypted_folders() {
                         self.error = "Enter your current folder password.".into();
                         return Task::none();
                     }
@@ -1043,6 +1045,8 @@ impl App {
             Msg::Done(result) => {
                 self.busy = false;
                 self.locking.clear();
+                // Before its method is taken: each folder it opened keeps it.
+                self.refresh_vault();
                 let attempted_how = self.unlock_pending_how.take();
                 let given_up = std::mem::take(&mut self.face_stopping);
                 let seen = self
@@ -1053,7 +1057,6 @@ impl App {
                             && *kind != halo::Kind::Failed
                     })
                     .map(|(kind, since, _)| (kind, since));
-                self.refresh_vault();
                 self.sync_launchers();
                 let measure = self.refresh_browsers();
                 match result {
@@ -1116,41 +1119,10 @@ impl App {
                             self.pending_lock_ask = Some(ask);
                         }
                         self.next();
-                        // A browser asked for while something else was
-                        // running, and still locked: ask for it now, scoped to
-                        // that browser's folders alone.
-                        let mut browser_unlock = Task::none();
-                        if self.modal.is_none() {
-                            if let Some((id, _)) = &self.pending_browser {
-                                if let Some(b) =
-                                    sauron::browsers::BROWSERS.iter().find(|b| b.id == *id)
-                                {
-                                    let folders =
-                                        vault::browser_folders(&self.p, b).unwrap_or_default();
-                                    let title = browser_title(b);
-                                    if !folders.is_empty() {
-                                        browser_unlock = self.unlock_scoped(
-                                            title.to_string(),
-                                            folders,
-                                            Msg::Open(Mode::Decrypt),
-                                        );
-                                        if !self.busy {
-                                            self.notice = format!("Unlock to open {}.", b.name);
-                                        }
-                                    } else {
-                                        self.notice = format!("Unlock to open {}.", b.name);
-                                        self.open(Modal::Pass(Mode::Decrypt));
-                                    }
-                                } else {
-                                    self.notice = "Unlock to open the browser.".into();
-                                    self.open(Modal::Pass(Mode::Decrypt));
-                                }
-                            }
-                        }
                         if outcome.decrypted && outcome.warnings.is_empty() {
                             self.face_opened(seen, opened_item);
                         }
-                        return Task::batch([measure, share_accept, browser_unlock]);
+                        return Task::batch([measure, share_accept]);
                     }
                     // Given up for the password, which is being typed.
                     Err(e) if given_up => {
@@ -1177,6 +1149,7 @@ impl App {
                             // remembered password that failed is forgotten.
                             if !matches!(self.modal, Some(Modal::Pass(_))) {
                                 self.unlock_only = None;
+                                self.pending_browser = None;
                             }
                             if self.modal.is_none() {
                                 self.notice = e.clone();

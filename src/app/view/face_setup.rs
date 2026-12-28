@@ -150,7 +150,7 @@ impl App {
 
     /// How much of the models is here, 0 to 1.
     fn model_share(&self) -> f32 {
-        match vault::face::download_progress(&self.p) {
+        match vault::face::download_progress(&self.p, self.face_engine()) {
             (_, 0) => 0.,
             (done, total) => (done as f32 / total as f32).min(1.),
         }
@@ -190,7 +190,7 @@ impl App {
                 "Anyone in your open session could read that password. Run ft_lock when you get up.",
             ));
         if self.face_facts {
-            let mb = vault::face::download_mb(&self.p);
+            let mb = vault::face::download_mb(&self.p, self.face_engine());
             let size = if mb > 0 {
                 format!("about {mb} MB, downloaded once")
             } else {

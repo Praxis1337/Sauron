@@ -144,3 +144,30 @@ fn a_note_comes_30_s_before_the_break_and_can_snooze_or_start_it() {
     assert!(!app.eyes.popup_open && !app.eyes.timer.break_active);
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn a_postpone_from_the_page_outlives_the_break_window() {
+    use crate::eye_popup::EyeBreakChoice as C;
+    let (mut app, home) = home_app("eyes-postpone-in-break");
+    app.logtime.snap.currently_locked = false;
+    let _ = app.update(Msg::EyeReminderToggle(true));
+    // The page pressed during the break, how its window closes, and the
+    // minutes to the next one.
+    for (pressed, closes, next) in [
+        (Msg::Nothing, Ok(C::Done), 20),
+        (Msg::EyePostpone(30), Ok(C::Done), 30),
+        (Msg::EyePostpone(40), Err("it crashed".to_owned()), 40),
+        (Msg::EyeResetTimer, Ok(C::Done), 20),
+        // Later on the card itself, whatever the page said.
+        (Msg::Nothing, Ok(C::Postpone(40)), 40),
+        (Msg::EyePostpone(30), Ok(C::Postpone(10)), 10),
+    ] {
+        let _ = app.update(Msg::EyeTakeBreakNow);
+        assert!(app.eyes.popup_open && app.eyes.timer.break_active);
+        let _ = app.update(pressed);
+        let _ = app.update(Msg::EyeBreakClosed(closes));
+        assert!(!app.eyes.popup_open && !app.eyes.timer.break_active);
+        assert_eq!(app.eyes.timer.remaining_secs(), next * 60);
+    }
+    std::fs::remove_dir_all(home).unwrap();
+}

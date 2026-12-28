@@ -214,6 +214,8 @@ pub enum Msg {
     PhoneCancel,
     /// Progress and the result from the phone, for run `u64`.
     PhoneEvent(u64, sauron::phone::Event),
+    /// The password typed to pair a phone opens the folders (or why not).
+    PhonePassChecked(Result<(), String>),
     /// The password saved for phone unlock (or why not).
     PhoneSaved(Result<(), String>),
     /// Phone unlock stopped (or why not).
@@ -462,7 +464,7 @@ pub enum Msg {
     ShareVaultEnrolled(PathBuf, Result<VaultOutcome, String>),
     ShareUnlockVault,
     ShareToggleTextMode(bool),
-    ShareTextChanged(String),
+    ShareTextEdit(iced::widget::text_editor::Action),
     ShareCopyText(u64),
     ShareRetry(u64),
     ShareTogglePeerSelect(std::net::IpAddr),
@@ -1031,4 +1033,6 @@ pub struct VaultState {
     /// Folders open, but not at their own path (moved while open).
     pub moved_open: BTreeSet<PathBuf>,
     pub backups: Vec<(PathBuf, PathBuf)>,
+    /// `None` when they weren't looked for: a vault job is running.
+    pub unfinished: Option<Vec<vault::Unfinished>>,
 }

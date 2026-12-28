@@ -1,7 +1,9 @@
 //! The people behind Sauron, at the foot of Settings › General. Each row
 //! comes out of a blur over soft light in the colours of its picture, one
 //! after the other, then keeps a faint glow that wakes under the pointer.
-//! Snow falls in the sponsor's title.
+//! Snow falls in the sponsor's title. A few seconds after they come into
+//! view the rows come to rest, and move again only under the pointer: each
+//! frame draws the whole page, so they mustn't ask for them all the time.
 //!
 //! iced can blur nothing itself, so the pictures are drawn here at the blur
 //! asked for and the light is one small picture, scaled up (as for the face
@@ -22,6 +24,7 @@ use iced::{
 };
 use sauron::cli::Tab;
 use std::{
+    cell::RefCell,
     collections::HashMap,
     sync::{Mutex, OnceLock},
     time::Instant,
@@ -85,11 +88,11 @@ pub const PEOPLE: [Person; 3] = [
 
 /// A row's picture, the room round it for its blur, and the row's own
 /// padding: the view lays the rows out with these.
-pub const FACE: f32 = 58.;
-pub const MARGIN: f32 = 14.;
+pub const FACE: f32 = 38.;
+pub const MARGIN: f32 = 9.;
 pub const BOX: f32 = FACE + 2. * MARGIN;
-pub const PAD_X: f32 = 16.;
-pub const PAD_Y: f32 = 14.;
+pub const PAD_X: f32 = 12.;
+pub const PAD_Y: f32 = 9.;
 /// A row's height when nothing in it wraps.
 pub const ROW: f32 = FACE + 2. * PAD_Y;
 /// How far along its row the middle of the picture is: where the light
@@ -99,15 +102,29 @@ const FACE_X: f32 = PAD_X + FACE / 2.;
 const CORNER: f32 = 12.;
 
 /// Each row starts this long after the one above.
-const STEP: f32 = 0.32;
-/// Nothing of a row's arrival moves any more after this long.
-const ARRIVES: f32 = 3.;
+const STEP: f32 = 0.12;
+/// How many times faster than it was drawn the arrival plays.
+const PACE: f32 = 2.2;
+/// Nothing of a row's arrival moves any more after this long: 3 seconds as
+/// drawn.
+const ARRIVES: f32 = 3. / PACE;
+/// A row's light drifts and its snow falls for this long after it comes
+/// into view, slowing down over the last [`SLOWS`]; then it rests.
+const LIVELY: f32 = 4.;
+const SLOWS: f32 = 1.5;
 /// The picture's blur when it's fully out of focus.
-const SOFTEST: f32 = 9.;
+const SOFTEST: f32 = 6.;
 
 fn ease(x: f32) -> f32 {
     let x = x.clamp(0., 1.);
     x * x * (3. - 2. * x)
+}
+
+/// How far a row's light and snow have moved by themselves, `s` seconds
+/// after it came into view: they come to rest without a jolt.
+fn drifted(s: f32) -> f32 {
+    let slowing = (s - (LIVELY - SLOWS)).clamp(0., SLOWS);
+    s.min(LIVELY - SLOWS) + slowing - slowing * slowing / (2. * SLOWS)
 }
 
 /// The pointer coming over a row, or leaving it: the light follows
@@ -147,7 +164,13 @@ impl Hot {
         to + (self.from - to) * left
     }
 
-    /// Its level added up over time: what the snow falls faster by.
+    /// The pointer is on the row, or its light hasn't quite sunk back.
+    fn awake(&self, now: Instant) -> bool {
+        self.over || self.level(now) > 0.004
+    }
+
+    /// Its level added up over time: how far the pointer has moved the
+    /// light and the snow on.
     fn ran(&self, now: Instant) -> f32 {
         let (to, dt, left) = self.parts(now);
         self.ran + to * dt + (self.from - to) * (1. - left) / Self::QUICK
@@ -193,6 +216,17 @@ pub struct Credits {
     /// Since when the rows are held still (their window is behind others,
     /// or something is over them): their clock stops there.
     rest: Option<Instant>,
+    /// Each row's light as last painted, for a row that hasn't changed.
+    lights: RefCell<[Option<(Lit, Handle)>; PEOPLE.len()]>,
+}
+
+/// What a row's light was painted from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Lit {
+    moment: Moment,
+    size: (f32, f32),
+    round: Round,
+    dark: bool,
 }
 
 impl Credits {
@@ -214,10 +248,21 @@ impl Credits {
         }
     }
 
-    /// The arrival has played to its end for a row on this visit: it's
-    /// time to remember that it has.
+    /// The arrival has played to its end on this visit, for every row:
+    /// it's time to remember that it has. One row at the foot of the
+    /// page isn't enough, as the others may never have been looked at.
     pub fn just_played(&self, since: Instant, now: Instant) -> bool {
-        self.arrival == Arrival::On(since) && self.showing(since) && !self.arriving(since, now)
+        self.arrival == Arrival::On(since)
+            && self.seen(since).count() == self.rows.len()
+            && !self.arriving(since, now)
+    }
+
+    /// An arrival that began on an earlier visit and wasn't remembered
+    /// didn't play to its end: it's due again.
+    pub fn still_due(&mut self, since: Instant) {
+        if matches!(self.arrival, Arrival::On(visit) if visit != since) {
+            self.arrival = Arrival::Due;
+        }
     }
 
     /// The rows' own time: it stops while they're held still.
@@ -280,6 +325,7 @@ impl Credits {
             }
         }
         if self.rows.iter().all(|r| r.seen.is_none()) {
+            self.lights.take();
             forget();
         }
     }
@@ -308,11 +354,12 @@ impl Credits {
         };
         let hot = row.hot.filter(|h| h.at >= since);
         let s = now.saturating_duration_since(seen).as_secs_f32();
+        let moved = drifted(s) + hot.map_or(0., |h| h.ran(now));
         Moment {
             t: Some(if there { 60. } else { s - STEP * i as f32 }),
-            drift: s + 2. * i as f32,
+            drift: moved + 2. * i as f32,
             hot: hot.map_or(0., |h| h.level(now)),
-            snow: s + 0.9 * hot.map_or(0., |h| h.ran(now)),
+            snow: moved,
         }
     }
 
@@ -335,8 +382,49 @@ impl Credits {
     }
 
     /// A row is in view.
+    #[cfg(test)]
     pub fn showing(&self, since: Instant) -> bool {
         self.seen(since).next().is_some()
+    }
+
+    /// A row in view hasn't come to rest yet, or the pointer is on it.
+    pub fn lively(&self, since: Instant, now: Instant) -> bool {
+        let now = self.clock(now);
+        self.seen(since).any(|(i, at)| {
+            now.saturating_duration_since(at).as_secs_f32() < LIVELY
+                || self.rows[i]
+                    .hot
+                    .is_some_and(|h| h.at >= since && h.awake(now))
+        })
+    }
+
+    /// Row `i`'s light, as a picture to lay under it: the one from before
+    /// while nothing of it has changed.
+    pub fn light(
+        &self,
+        i: usize,
+        moment: Moment,
+        size: (f32, f32),
+        round: Round,
+        dark: bool,
+    ) -> Option<Handle> {
+        // The snow isn't in the light.
+        let moment = Moment { snow: 0., ..moment };
+        let lit = Lit {
+            moment,
+            size,
+            round,
+            dark,
+        };
+        let mut lights = self.lights.borrow_mut();
+        let kept = lights.get_mut(i)?;
+        if let Some((_, light)) = kept.as_ref().filter(|(was, _)| *was == lit) {
+            return Some(light.clone());
+        }
+        let (w, h, rgba) = moment.painted(&PEOPLE[i], size, ROW / 2., round, dark)?;
+        let light = Handle::from_rgba(w, h, rgba);
+        *kept = Some((lit, light.clone()));
+        Some(light)
     }
 }
 
@@ -375,8 +463,9 @@ impl Moment {
         ..Self::UNSEEN
     };
 
+    /// How far into its arrival it is, in seconds as drawn.
     fn since(&self) -> f32 {
-        self.t.unwrap_or(-1.)
+        self.t.map_or(-1., |t| t * PACE)
     }
 
     /// The picture's blur, and how much of it shows.
@@ -432,31 +521,31 @@ impl Moment {
         let breath = 1. + 0.06 * (c * 1.3).sin();
         let mut spots = vec![
             Spot::new(
-                x + 7. * (c * 0.8).sin(),
-                y + 4. * (c * 0.7).cos(),
-                86. + 17. * open,
+                x + 4.5 * (c * 0.8).sin(),
+                y + 2.5 * (c * 0.7).cos(),
+                56. + 11. * open,
                 a,
                 0.62 * near * breath,
             ),
             Spot::new(
-                x + 18. * (c * 0.6).cos(),
-                y - 8. * (c * 0.9).sin(),
-                70. + 19. * open,
+                x + 12. * (c * 0.6).cos(),
+                y - 5. * (c * 0.9).sin(),
+                46. + 12. * open,
                 b,
                 0.5 * near,
             ),
-            Spot::new(x - 10., y + 16. * (c * 0.5 + 1.).sin(), 62., d, 0.38 * near),
-            Spot::new(x + 26. + 8. * (c * 0.7).sin(), y + 22., 53., e, 0.42 * near),
+            Spot::new(x - 7., y + 10. * (c * 0.5 + 1.).sin(), 41., d, 0.38 * near),
+            Spot::new(x + 17. + 5. * (c * 0.7).sin(), y + 14., 35., e, 0.42 * near),
         ];
-        for (k, (reach, colour, level)) in [(170., a, 0.5), (300., b, 0.4), (430., d, 0.27)]
+        for (k, (reach, colour, level)) in [(120., a, 0.5), (220., b, 0.4), (320., d, 0.27)]
             .into_iter()
             .enumerate()
         {
             let k = k as f32;
             spots.push(Spot::new(
                 x + reach * open * (1. + 0.03 * (c * 0.7 + k).sin()),
-                y + (k - 1.) * 12.,
-                132. + 60. * open,
+                y + (k - 1.) * 8.,
+                92. + 42. * open,
                 colour,
                 level * far,
             ));
@@ -511,19 +600,6 @@ impl Moment {
             }
         }
         Some((w, h, rgba))
-    }
-
-    /// The row's light, as a picture to lay under it.
-    pub fn light(
-        &self,
-        who: &Person,
-        size: (f32, f32),
-        cy: f32,
-        round: Round,
-        dark: bool,
-    ) -> Option<Handle> {
-        let (w, h, rgba) = self.painted(who, size, cy, round, dark)?;
-        Some(Handle::from_rgba(w, h, rgba))
     }
 }
 
@@ -651,7 +727,7 @@ fn draw(face: &image::RgbaImage, blur: f32) -> Handle {
 }
 
 /// How many flakes fall in the sponsor's title.
-const FLAKES: u32 = 26;
+const FLAKES: u32 = 18;
 
 /// One snowflake: where it is, its size and how white it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -778,20 +854,24 @@ impl App {
     }
 
     /// A row in view is still arriving. It gets its frames with the window
-    /// behind others too, so it's never left half way.
+    /// behind others too, so it's never left half way; under a sheet or
+    /// the tour it waits, so it isn't played where nobody sees it.
     pub(super) fn credits_arriving(&self, now: Instant) -> bool {
-        self.credits_open() && self.credits.arriving(self.credits_since(), now)
+        self.credits_open()
+            && self.modal.is_none()
+            && self.welcome.is_none()
+            && self.credits.arriving(self.credits_since(), now)
     }
 
-    /// A row is in view in the window in front, with nothing over it: its
-    /// light drifts and the snow falls.
-    pub(super) fn credits_moving(&self) -> bool {
+    /// A row in view in the window in front, with nothing over it, hasn't
+    /// come to rest: its light drifts and the snow falls.
+    pub(super) fn credits_moving(&self, now: Instant) -> bool {
         self.credits_open()
             && self.focused
             && self.modal.is_none()
             && self.welcome.is_none()
             && !self.palette_showing()
-            && self.credits.showing(self.credits_since())
+            && self.credits.lively(self.credits_since(), now)
     }
 
     /// After every message: the rows' clock stops while they may not
@@ -801,11 +881,16 @@ impl App {
     }
 
     pub(super) fn pace_credits_at(&mut self, now: Instant) {
-        let may_move = self.credits_arriving(now) || self.credits_moving();
+        let may_move = self.credits_arriving(now) || self.credits_moving(now);
         self.credits.pace(may_move, now);
+        if self.c.credits_seen {
+            return;
+        }
+        // Left before it had played to its end: it plays again.
+        self.credits.still_due(self.credits_since());
         // The arrival has played once: from the next visit on, the rows
         // are simply there. Saved quietly; a write that fails shows.
-        if !self.c.credits_seen && self.credits.just_played(self.credits_since(), now) {
+        if self.credits.just_played(self.credits_since(), now) {
             self.c.credits_seen = true;
             if let Err(e) = self.c.save_atomic(&self.p) {
                 self.notice = e.to_string();
@@ -862,7 +947,7 @@ mod tests {
         let end = all.moment(0, t, t + secs(ARRIVES), false);
         assert_eq!((end.blur(), end.picture(), end.words()), (0., 1., 1.));
         // The picture is there before the words are.
-        let mid = all.moment(0, t, t + secs(0.7), false);
+        let mid = all.moment(0, t, t + secs(0.7 / PACE), false);
         assert!(mid.picture() > 0.99 && mid.words() < 0.01 && mid.blur() > 1.);
     }
 
@@ -870,7 +955,7 @@ mod tests {
     fn rows_arrive_one_after_the_other() {
         let t = Instant::now();
         let all = seen_at(t);
-        let at = t + secs(0.5);
+        let at = t + secs(0.3);
         let shows: Vec<f32> = (0..3)
             .map(|i| all.moment(i, t, at, false).picture())
             .collect();
@@ -972,9 +1057,9 @@ mod tests {
     fn held_still_the_rows_stay_as_they_were_and_go_on_from_there() {
         let t = Instant::now();
         let mut all = seen_at(t);
-        // Held 1 s in, for 30 s: nothing of them moves meanwhile.
-        all.pace(false, t + secs(1.));
-        let held = all.moment(1, t, t + secs(1.), false);
+        // Held 0.3 s in, for 30 s: nothing of them moves meanwhile.
+        all.pace(false, t + secs(0.3));
+        let held = all.moment(1, t, t + secs(0.3), false);
         assert!(held.picture() > 0. && held.picture() < 1.);
         assert_eq!(all.moment(1, t, t + secs(17.), false), held);
         assert!(all.arriving(t, t + secs(17.)), "still part way");
@@ -993,7 +1078,7 @@ mod tests {
         all.hear(Event::Shown(1), since, since + secs(0.1));
         assert!(all.showing(since) && all.arriving(since, since + secs(0.1)));
         all.pace(true, since + secs(0.2));
-        let m = all.moment(1, since, since + secs(0.2 + STEP + 0.3), false);
+        let m = all.moment(1, since, since + secs(0.2 + STEP + 0.2), false);
         assert!(m.picture() > 0.3 && m.picture() < 1., "{m:?}");
         // A row seen while held starts from the beginning once let go.
         let mut all = Credits::default();
@@ -1030,10 +1115,27 @@ mod tests {
         let mut all = Credits::default();
         all.hear(Event::Shown(0), t, t);
         assert!(all.arriving(t, t + secs(0.5)) && !all.just_played(t, t + secs(0.5)));
-        assert!(all.just_played(t, t + secs(ARRIVES + 0.1)));
+        // One row has arrived: the others haven't been seen, so it isn't
+        // remembered yet.
+        assert!(!all.arriving(t, t + secs(9.)) && !all.just_played(t, t + secs(9.)));
+        all.hear(Event::Shown(1), t, t + secs(20.));
         all.hear(Event::Shown(2), t, t + secs(20.));
         let late = all.moment(2, t, t + secs(20.1), false);
         assert!(late.picture() < 1. && all.arriving(t, t + secs(20.1)));
+        assert!(!all.just_played(t, t + secs(21.)));
+        assert!(all.just_played(t, t + secs(20.1 + ARRIVES + 2. * STEP)));
+        // Left before the end and not remembered: due again, from the
+        // start, on the next visit. Not on the visit it's playing on.
+        let mut early = Credits::default();
+        early.hear(Event::Shown(0), t, t);
+        early.still_due(t);
+        assert_eq!(early.arrival, Arrival::On(t));
+        let back = t + secs(50.);
+        early.still_due(back);
+        assert_eq!(early.arrival, Arrival::Due);
+        assert_eq!(early.moment(0, back, back, false), Moment::UNSEEN);
+        early.hear(Event::Shown(0), back, back);
+        assert!(early.arriving(back, back + secs(0.5)));
         // The next visit to the page: nothing arrives, it's all there,
         // with its glow, the pointer's light and the snow.
         let next = t + secs(100.);
@@ -1068,6 +1170,54 @@ mod tests {
         all.hear(Event::Shown(0), t, t);
         assert!(!all.arriving(t, t) && !all.just_played(t, t + secs(9.)));
         assert_eq!(all.moment(0, t, t + secs(0.3), false).words(), 1.);
+    }
+
+    #[test]
+    fn the_rows_come_to_rest_and_wake_under_the_pointer() {
+        let t = Instant::now();
+        let mut all = seen_at(t);
+        let end = t + secs(LIVELY + 0.01);
+        assert!(all.lively(t, t) && all.lively(t, t + secs(LIVELY - 0.1)));
+        assert!(!all.lively(t, end) && !all.arriving(t, end));
+        // It slows down to a stop: no jolt, and it never goes back.
+        let snow = |all: &Credits, s: f32| all.moment(2, t, t + secs(s), false).snow;
+        let mut step = 0.11;
+        for i in 0..50 {
+            let next = snow(&all, (i + 1) as f32 * 0.1) - snow(&all, i as f32 * 0.1);
+            assert!((-1e-4..=step + 1e-3).contains(&next), "{i}: {next}");
+            step = next.max(0.);
+        }
+        assert_eq!(snow(&all, LIVELY), snow(&all, 60.));
+        // Held at rest for a minute, then the pointer comes: it moves on
+        // from where it was, while the pointer is there and as it sinks.
+        all.pace(false, end);
+        let still = snow(&all, 60.);
+        all.hear(Event::Over(2, true), t, t + secs(60.));
+        assert!(all.lively(t, t + secs(60.)));
+        all.pace(true, t + secs(60.));
+        assert!((snow(&all, 60.) - still).abs() < 1e-3);
+        assert!(snow(&all, 62.) > still + 1.5 && all.lively(t, t + secs(62.)));
+        all.hear(Event::Over(2, false), t, t + secs(62.));
+        assert!(all.lively(t, t + secs(62.5)) && !all.lively(t, t + secs(64.)));
+    }
+
+    #[test]
+    fn a_row_at_rest_keeps_the_picture_of_its_light() {
+        let t = Instant::now();
+        let mut all = seen_at(t);
+        let light = |all: &Credits, s: f32, dark: bool| {
+            let m = all.moment(1, t, t + secs(s), false);
+            all.light(1, m, (640., ROW), Round::default(), dark)
+                .unwrap()
+        };
+        assert_ne!(light(&all, 1., true), light(&all, 1.1, true));
+        all.pace(false, t + secs(LIVELY));
+        let rests = light(&all, 5., true);
+        assert_eq!(rests, light(&all, 50., true), "not painted again");
+        assert_ne!(rests, light(&all, 50., false), "another theme is");
+        assert!(all
+            .light(9, Moment::STILL, (640., ROW), Round::default(), true)
+            .is_none());
     }
 
     #[test]
@@ -1144,10 +1294,10 @@ mod tests {
     #[test]
     fn words_stay_readable_on_the_light() {
         // Where the words start: past the picture and the gap after it.
-        let words_from = PAD_X + FACE + 17.;
+        let words_from = PAD_X + FACE + 12.;
         // From when the words begin to show, to at rest; with the pointer
         // on the row and without; wherever the light has drifted to.
-        let times = (4..=16).map(|i| i as f32 * 0.2).chain([60.]);
+        let times = (3..=16).map(|i| i as f32 * 0.1).chain([60.]);
         for (t, hot, drift) in times.flat_map(|t| {
             [0., 1.]
                 .into_iter()
@@ -1216,7 +1366,7 @@ mod tests {
                 .to_rgba8();
             assert_eq!(face.get_pixel(0, 0).0[..3], whole.get_pixel(0, 0).0[..3]);
             // Its middle is in the square's middle at every blur.
-            for step in 0..=18 {
+            for step in 0..=(SOFTEST / BLUR_STEP) as u32 {
                 let (side, px) = drawn(face, step as f32 * BLUR_STEP);
                 let across = |y: u32| {
                     let lit: Vec<u32> = (0..side).filter(|x| alpha(&px, side, *x, y) > 8).collect();
@@ -1241,7 +1391,7 @@ mod tests {
 
     #[test]
     fn snow_keeps_falling_inside_its_title() {
-        let (w, h) = (80., 21.);
+        let (w, h) = (67., 17.);
         let at = |t: f32| flakes(t, w, h).collect::<Vec<_>>();
         assert_eq!(at(3.), at(3.), "the same at the same moment");
         assert_ne!(at(3.), at(3.1));
@@ -1254,7 +1404,7 @@ mod tests {
             }
             // They're spread over the title, not all in one place.
             let left = all.iter().filter(|f| f.x < w / 2.).count();
-            assert!((5..=21).contains(&left), "{t}: {left}");
+            assert!((4..=14).contains(&left), "{t}: {left}");
         }
         // A flake falls, then starts again from the top.
         let (mut fell, mut again) = (0, 0);
@@ -1270,6 +1420,6 @@ mod tests {
         assert!(fell > 300 && again > 5, "{fell} {again}");
         // The title's round ends: its corners are outside, its middle in.
         assert!(in_pill(0.5, 0.5, w, h) < 0. && in_pill(w - 0.5, h - 0.5, w, h) < 0.);
-        assert!(in_pill(w / 2., h / 2., w, h) > 10. && in_pill(1., h / 2., w, h) > 0.);
+        assert!(in_pill(w / 2., h / 2., w, h) > 8. && in_pill(1., h / 2., w, h) > 0.);
     }
 }

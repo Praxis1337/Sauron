@@ -392,7 +392,9 @@ fn read_seat42_with_retry() -> Option<Seat42State> {
 
 /// Look up a session's logout (`DEAD_PROCESS` matching `tty`/`display` & `own_user`,
 /// or `BOOT_TIME` reboot) in local `/var/log/wtmp` when recovering an unclosed
-/// session on the **same** host.
+/// session on the **same** host, last known to be running at `login_at`. A
+/// boot only says when the computer came back on, after a power cut maybe a
+/// whole night later: the session then ends at `login_at`.
 pub fn wtmp_logout_time(
     wtmp_path: &Path,
     tty: &str,
@@ -414,7 +416,7 @@ pub fn wtmp_logout_time(
             continue;
         }
         if kind == BOOT_TIME {
-            return Some(t);
+            return Some(login_at);
         }
         let tty_matches = !tty.is_empty() && (line == tty || id == tty || host == tty);
         let user_matches = own_user.is_empty() || user.is_empty() || user == own_user;
