@@ -13,6 +13,9 @@ use std::{
 /// How long after the last edit it's saved.
 const TYPING_PAUSE: Duration = Duration::from_millis(700);
 
+/// Why nothing more is saved once the shutdown hook ran.
+pub(super) const CLOSING: &str = "Sauron is closing.";
+
 /// The longest edits wait to be saved while typing goes on.
 const SAVE_AT_LEAST_EVERY: Duration = Duration::from_secs(5);
 
@@ -36,7 +39,7 @@ impl App {
         let saved = {
             let mut waiting = f.unsaved.lock();
             if waiting.is_stopped() {
-                return Err("Sauron is closing.".into());
+                return Err(CLOSING.into());
             }
             let saved = f.tasks_revision.save(&f.dir, files::TASKS_FILE, &text);
             if saved.is_ok() {

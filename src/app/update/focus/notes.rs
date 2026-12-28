@@ -2,7 +2,7 @@
 //! the graph, links and the trash.
 
 use super::{
-    read_only_note_error, record_disk_folder, slide_part, FocusMsg, FOLDER_FIELD,
+    read_only_note_error, record_disk_folder, saving::CLOSING, slide_part, FocusMsg, FOLDER_FIELD,
     LIST_FOLDER_NAME_FIELD, LIST_NAME_FIELD, NOTE_READ_SCROLL,
 };
 use crate::app::{
@@ -873,6 +873,9 @@ impl App {
     fn save_notes_or_why(&mut self) -> Result<(), String> {
         if self.focus_save_notes() {
             Ok(())
+        } else if self.focus.unsaved.lock().is_stopped() {
+            // The one time the page isn't told by the save itself.
+            Err(CLOSING.into())
         } else {
             Err(self.focus.error.clone())
         }

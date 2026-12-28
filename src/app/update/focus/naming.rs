@@ -1,11 +1,14 @@
 //! Naming a note right in the list: a new one, or one being renamed (F2).
-//! However it ends, one of these is called:
+//! Ending it calls one of these:
 //! - Enter: [`App::focus_take_name`].
 //! - Esc: [`App::focus_cancel_naming`].
 //! - Writing in the note: [`App::focus_keep_name`].
 //! - Going on to something else: [`App::focus_end_naming`]; to another note
 //!   of the list, [`App::focus_leave_naming`]; to do something to a note, by
 //!   its path, [`App::focus_end_naming_of`].
+//!
+//! It also ends, dropping what's typed, when the open note is renamed from its
+//! title, is trashed, or is gone from the list read again (`refresh_notes`).
 
 use super::{conflict_notice, saving::save_note};
 use crate::app::App;
@@ -79,16 +82,14 @@ impl App {
 
     /// Ends naming by going on to something else. A name typed is taken like
     /// with Enter; when the note can't have it, it keeps the one it had and
-    /// the page says why. Nothing typed is a cancel. Returns whether a new
-    /// note, left empty, went away.
-    pub(in crate::app) fn focus_end_naming(&mut self) -> bool {
+    /// the page says why. Nothing typed is a cancel.
+    pub(in crate::app) fn focus_end_naming(&mut self) {
         let f = &self.focus;
         let typed = f.naming_draft.trim();
         if typed.is_empty() || f.notes.get(f.note).is_none_or(|n| n.name == typed) {
-            self.focus_cancel_naming()
+            self.focus_cancel_naming();
         } else {
             self.focus_keep_name();
-            false
         }
     }
 
@@ -97,10 +98,13 @@ impl App {
     pub(super) fn focus_end_naming_of(&mut self, path: String) -> String {
         let f = &self.focus;
         let open = f.notes.get(f.note).is_some_and(|n| n.path() == path);
-        let went_away = self.focus_end_naming();
+        let count = f.notes.len();
+        self.focus_end_naming();
         let f = &self.focus;
         match f.notes.get(f.note) {
-            Some(n) if open && !went_away => n.path(),
+            // Fewer: it went away, new and left empty or deleted in another
+            // app, and the open note is another one.
+            Some(n) if open && f.notes.len() >= count => n.path(),
             _ => path,
         }
     }
@@ -136,12 +140,11 @@ impl App {
         }
     }
 
-    /// Stops naming a note in the list. A new note left empty goes away:
-    /// returns whether one did.
-    pub(super) fn focus_cancel_naming(&mut self) -> bool {
+    /// Stops naming a note in the list; a new note left empty goes away.
+    pub(super) fn focus_cancel_naming(&mut self) {
         let f = &mut self.focus;
         if !f.naming {
-            return false;
+            return;
         }
         f.naming = false;
         f.error.clear();
@@ -156,6 +159,5 @@ impl App {
             f.graph_hover_prev = None;
             f.open_note(0);
         }
-        unsaved
     }
 }

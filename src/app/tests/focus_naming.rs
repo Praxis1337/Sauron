@@ -96,6 +96,57 @@ fn a_note_being_named_can_be_trashed_or_moved_from_its_menu() {
     fs::remove_dir_all(home).unwrap();
 }
 
+/// The note being named, and another whose edits wait, are deleted in another
+/// app: the menu's note is gone, and no other takes its place.
+#[test]
+fn trashing_a_named_note_deleted_elsewhere_leaves_the_others_alone() {
+    let (mut app, home) = home_app("name-deleted");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    for name in ["Biology", "Exam", "Lecture", "Other"] {
+        write_note(&dir, &format!("{name}.md"), "text");
+    }
+    app.focus_load();
+    click_note(&mut app, "Lecture");
+    paste(&mut app, "typed ");
+    click_note(&mut app, "Exam");
+    flow(&mut app, F::RenameOpen);
+    flow(&mut app, F::NamingDraft("Maths".into()));
+    fs::remove_file(dir.join("Exam.md")).unwrap();
+    fs::remove_file(dir.join("Lecture.md")).unwrap();
+    flow(&mut app, F::TrashNote("Exam".into()));
+    assert!(!app.focus.naming);
+    for name in ["Biology", "Other"] {
+        assert!(dir.join(format!("{name}.md")).is_file(), "{name}");
+        assert!(app.focus.notes.iter().any(|n| n.name == name), "{name}");
+    }
+    let kept = app.focus.notes.iter().any(|n| n.text.contains("typed"));
+    assert!(kept, "the edits are in a copy");
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_name_typed_while_sauron_closes_says_why_it_isnt_taken() {
+    let (mut app, home) = home_app("name-closing");
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    write_note(&dir, "Lecture.md", "text");
+    write_note(&dir, "Other.md", "text");
+    app.focus_load();
+    click_note(&mut app, "Lecture");
+    flow(&mut app, F::RenameOpen);
+    flow(&mut app, F::NamingDraft("Exam".into()));
+    app.focus.unsaved.stop_now();
+    click_note(&mut app, "Other");
+    let told = &app.focus.error;
+    assert!(
+        told.contains("Lecture") && told.ends_with("Sauron is closing."),
+        "{told}"
+    );
+    assert!(dir.join("Lecture.md").is_file() && !dir.join("Exam.md").exists());
+    fs::remove_dir_all(home).unwrap();
+}
+
 #[test]
 fn a_name_a_note_cant_have_is_refused_with_the_reason_and_the_text_stays() {
     let (mut app, home) = home_app("name-refused");
