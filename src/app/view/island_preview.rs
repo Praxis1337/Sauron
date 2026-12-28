@@ -38,13 +38,6 @@ pub(super) const CORNER: f32 = 14.;
 /// GNOME's top bar is dark whatever the theme: its labels are light.
 const BAR_INK: Color = Color::from_rgb(0.96, 0.955, 0.937);
 
-/// The picture under the island when there's no wallpaper to read: the
-/// warm washes of the intro, made once.
-pub(super) fn wash() -> image::Handle {
-    static WASH: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
-    WASH.get_or_init(|| welcome::frame(6.)).clone()
-}
-
 /// Whether GNOME's own clock shows in its top bar: only a docked island
 /// sits over it. Off, or floating under the bar, it leaves the clock be.
 fn gnome_clock_shows(island_on: bool, docked: bool) -> bool {
@@ -94,11 +87,16 @@ impl App {
         let (row, since_when) = self.island_preview;
         let p = self.c.desktop_clock;
         let (doing, says) = self.island_doing(row);
-        let desk = image(self.island_desk.picture.clone().unwrap_or_else(wash))
-            .width(Length::Fill)
-            .height(DESK_H)
-            .content_fit(iced::ContentFit::Cover)
-            .border_radius(CORNER);
+        let desk = image(
+            self.island_desk
+                .picture
+                .clone()
+                .unwrap_or_else(welcome::still),
+        )
+        .width(Length::Fill)
+        .height(DESK_H)
+        .content_fit(iced::ContentFit::Cover)
+        .border_radius(CORNER);
         let wall = chrono::Local::now();
         let gnome_s = gnome_clock_shows(doing.is_some(), p.docked).then(|| {
             text(self.island_desk.clock.format(wall))

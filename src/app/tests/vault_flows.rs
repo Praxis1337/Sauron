@@ -157,7 +157,7 @@ fn face_setup_walks_through_its_steps() {
     assert!(matches!(app.modal, Some(Modal::FaceSetup(Setup::Download))) && app.busy);
     let _ = app.update(Msg::ModelsReady(Ok(())));
     assert!(matches!(app.modal, Some(Modal::FaceSetup(Setup::Enroll))));
-    // Enrolling keeps the setup open and shows the result in the ring.
+    // Enrolling keeps the setup open and shows the result there.
     app.busy = true;
     app.halo = Some((halo::Kind::Looking, Instant::now(), FaceCheck::Enroll));
     let _ = app.update(Msg::FaceProfileChanged(Err("No clear face".into())));

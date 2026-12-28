@@ -73,7 +73,7 @@ When a detector fires:
 | [`src/net_watch/ended.rs`](../src/net_watch/ended.rs) | The kernel's notices of TCP connections ending, for viewers too brief for the tables |
 | [`src/net_watch/ask.rs`](../src/net_watch/ask.rs) | Reads a listening port's greeting to tell a VNC server by what it says |
 | [`src/net_watch/github.rs`](../src/net_watch/github.rs) | GitHub `git` SSH IPv4/IPv6 CIDR tables |
-| [`src/net_watch/tests.rs`](../src/net_watch/tests.rs) | Network watcher unit tests |
+| [`src/net_watch/tests.rs`](../src/net_watch/tests.rs) | Network watcher unit tests, one file per subject in `tests/` |
 | [`src/sessions.rs`](../src/sessions.rs) | Active remote session watcher |
 | [`src/logins.rs`](../src/logins.rs) | `/var/log/wtmp` login record watcher |
 | [`src/foreign.rs`](../src/foreign.rs) | Other-account terminal & watching-tool detector |

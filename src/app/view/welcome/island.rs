@@ -9,7 +9,7 @@ use super::{
             welcome::Step,
             App,
         },
-        island_preview::{top_bar, wash, BAR_H, CORNER},
+        island_preview::{top_bar, BAR_H, CORNER},
         widgets::ease_out,
         El,
     },
@@ -158,12 +158,17 @@ impl App {
         } else {
             layers(&script, lt)
         };
-        let desk = image(self.island_desk.picture.clone().unwrap_or_else(wash))
-            .width(wide)
-            .height(tall)
-            .content_fit(iced::ContentFit::Cover)
-            .border_radius(CORNER)
-            .opacity(there);
+        let desk = image(
+            self.island_desk
+                .picture
+                .clone()
+                .unwrap_or_else(crate::app::welcome::still),
+        )
+        .width(wide)
+        .height(tall)
+        .content_fit(iced::ContentFit::Cover)
+        .border_radius(CORNER)
+        .opacity(there);
         let mut prefs = self.c.desktop_clock;
         // As it is out of the box: in the top bar, taking messages.
         (prefs.docked, prefs.notifications, prefs.dnd) = (true, true, false);

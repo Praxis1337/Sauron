@@ -5,7 +5,8 @@
 //! - `model`: what the app sends the island, and the worker's own state.
 //! - `tools`: Sauron's tools in the island (alerts, eye breaks, Share,
 //!   Focus, privacy).
-//! - `x11`: the worker: the island's windows and their event loop.
+//! - `x11`: the worker: the island's windows and their event loop;
+//!   `overview`: whether GNOME's overview is open.
 //! - `island`: the island's shape and timing; `bloom`: the music's on the
 //!   pill, its arrows and a song's change; `paint`: their drawing;
 //!   `moment`: what the pill says for a moment (Focus over, a goal, a file)
@@ -13,8 +14,10 @@
 //!   `behind`: the frosted glass behind its cards; `wallpaper`: GNOME's
 //!   wallpaper, for that glass and for Settings' preview.
 //! - `preview`: the island drawn for Settings › Island's preview.
+//! - `turning`: how the Today card's calendar moves from one look to the next.
 //! - `notify`: notifications; `media`: what's playing (`covers`: its
-//!   covers); `picture`: images.
+//!   covers; `turns`: which player pauses for another; `browser_level`: a
+//!   browser's volume); `picture`: images.
 //! - `gsettings`: running `gsettings`, with a time limit; `dconf`: hearing
 //!   GNOME's settings change, so they're read again only then.
 mod behind;
@@ -292,7 +295,7 @@ impl App {
             return;
         };
         let mut prefs = self.c.desktop_clock;
-        // The island's motion follows Reduce motion; it isn't saved.
+        // The island's motion follows GNOME's animations; it isn't saved.
         prefs.motion = !self.calm();
         let hidden = self.island_hidden().is_some();
         let frame = Frame {

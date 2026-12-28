@@ -8,12 +8,13 @@ Sauron updates itself safely from Cloudflare R2 using **Ed25519 cryptographic si
 
 ## 1. Release Verification Model (`src/updates.rs`)
 
-1. **Baked-in public key**: Official CI builds bake `BEAUCOLD_UPDATE_PUBLIC_KEY` (a 32-byte Ed25519 public key) into the binary at compile time.
+1. **Baked-in public key**: Official CI builds bake a 32-byte Ed25519 public key into the binary at compile time (`SAURON_UPDATE_KEY`, from the repository variable `BEAUCOLD_UPDATE_PUBLIC_KEY`).
 2. **Signed release records**:
-   - `latest.txt` points to the latest build number, commit SHA, and version.
-   - `RELEASE.v2` (and `RELEASE.v2.sig`) signs the build number, commit SHA, version, archive filename (`sauron-linux-x86_64.tar.gz`), and its SHA-256 hash.
-   - `META.v1` (and `META.v1.sig`) separately signs optional release notes (`notes.txt`) and hero banner (`banner.{png,jpg,webp}`) so older updaters continue verifying `RELEASE.v2` cleanly.
-3. **Anti-downgrade protection**: Because the Ed25519 signature covers the build number (`SCREENGUARD_BUILD` / `github.run_number`), an attacker cannot replay an older signed release.
+   - `channels/stable.txt` and `channels/dev.txt` each name their channel's latest build number, commit SHA, and version.
+   - `RELEASE.v4` (and `RELEASE.v4.sig`) signs the channel, build number, commit SHA, version, archive filename (`sauron-linux-x86_64.tar.gz`), and its SHA-256 hash.
+   - `META.v1` (and `META.v1.sig`) separately signs optional release notes (`notes.txt`) and hero banner (`banner.{png,jpg,webp}`) so the release record keeps its fixed lines.
+   - Copies from before channels read `latest.txt` and older records instead (see [the bridge](../MAINTAINERS.md#the-bridge-067-beta)).
+3. **Anti-downgrade protection**: Because the Ed25519 signature covers the build number (`SAURON_BUILD`, from `github.run_number`), an attacker cannot replay an older signed release.
 4. **Atomic replacement & rollback**:
    - Downloads the archive with a strict size limit, verifies its SHA-256 against the signed record, extracts the new binary, and probes it (`--version`) before swapping.
    - Replaces the running executable atomically and launches the new copy with `SAURON_RESTART=1` (and in the background when Sauron's window was closed, or, for one that installed by itself, behind others). If the probe or launch fails, the previous binary stays intact.
@@ -46,7 +47,7 @@ Pushes to `main` and `dev` run a four-stage GitHub Actions pipeline designed so 
 1. **`fmt`** — Runs `cargo fmt --check` (gates the release).
 2. **`clippy`** — Runs `cargo clippy --locked --all-targets` alongside the build.
 3. **`build`** *(no secrets)* — Compiles `cargo build --profile dist --locked` with `BEAUCOLD_UPDATE_PUBLIC_KEY`, packages `target/dist/sauron` as `sauron-linux-x86_64.tar.gz` (plus legacy `beaucold-linux-x86_64.tar.gz` and `screenguard-linux-x86_64.tar.gz`), and uploads artifacts. The `dist` profile in `Cargo.toml` is the release profile optimised as one whole program (`lto = "fat"`, `codegen-units = 1`); local `--release` builds skip that and stay quicker. A separate `test` job runs `cargo test --locked` at the same time.
-4. **`publish`** *(no compilation, no cache)* — Downloads the built packages, verifies `BEAUCOLD_UPDATE_SIGNING_KEY` matches the public key, signs `RELEASE.v3`, `RELEASE.v2`, `RELEASE`, and `META.v1`, uploads to Cloudflare R2, mirrors pinned face models and `gocryptfs` tarballs by SHA-256, and creates a GitHub Release tagged `build-<run_number>`.
+4. **`publish`** *(no compilation, no cache)* — Downloads the built packages, verifies `BEAUCOLD_UPDATE_SIGNING_KEY` matches the public key, signs `RELEASE.v4` and `META.v1` (and the legacy `RELEASE.v3`, `RELEASE.v2` and `RELEASE` with stable releases, while `LEGACY_UPDATES` is on), uploads to Cloudflare R2, mirrors pinned face models and `gocryptfs` tarballs by SHA-256, and creates a GitHub Release tagged `build-<run_number>`.
 
 Pushes to `main` publish Beta builds, and pushes to `dev` publish Dev builds: the `publish` job runs only on those two branches. Other branches run only when started by hand (**Run workflow**), and are built and tested, never published.
 
@@ -58,7 +59,7 @@ A commit is published on one channel only. R2 keeps one signed release per commi
 
 | File | Responsibility |
 | --- | --- |
-| [`src/updates.rs`](../src/updates.rs) | R2 update check, Ed25519 signature & SHA-256 verification, `RELEASE.v2`/`META.v1` parsing, atomic self-replacement & rollback |
+| [`src/updates.rs`](../src/updates.rs) | R2 update check, Ed25519 signature & SHA-256 verification, `RELEASE.v4`/`META.v1` parsing, atomic self-replacement & rollback |
 | [`src/app/banner.rs`](../src/app/banner.rs) | Banner decoding, HiDPI center-cropping, rounded top-corner alpha masking, `check_updates`, `check_gocryptfs` |
 | [`src/app/update/updates.rs`](../src/app/update/updates.rs) | GUI handlers for manual/auto update checks, the update card, automatic Dev updates, downloading, and installing |
 | [`src/update_card/`](../src/update_card/) | The update card: what it shows (`mod.rs`), and the lines it trades with the main app (`link.rs`) |

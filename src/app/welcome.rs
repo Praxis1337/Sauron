@@ -250,8 +250,9 @@ pub fn frame(t: f32) -> Handle {
     Handle::from_rgba(W, H, rgba)
 }
 
-/// One still frame of the washes, made once: the update screen's hero, and
-/// the welcome background with Reduce motion.
+/// One still frame of the washes, made once: the tours' background with
+/// Reduce motion, and what's under the island in its previews when there's no
+/// wallpaper to read.
 pub fn still() -> Handle {
     static STILL: std::sync::OnceLock<Handle> = std::sync::OnceLock::new();
     STILL.get_or_init(|| frame(6.)).clone()

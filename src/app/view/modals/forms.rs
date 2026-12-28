@@ -822,8 +822,8 @@ impl App {
                 .spacing(8),
             );
         }
-        if let Some(ring) = self.halo_block(k) {
-            body = body.push(ring);
+        if let Some(check) = self.halo_block(k) {
+            body = body.push(check);
         } else if !self.camera_on {
             body = body.push(self.camera_warning(k));
         }
@@ -914,12 +914,12 @@ impl App {
         let keyring_locked =
             mode.decrypting() && self.face_enrolled && self.error == vault::face::KEYRING_LOCKED;
         if mode.decrypting() && self.face_enrolled {
-            if let Some(ring) = self.halo_block(k) {
-                body = body.push(ring);
+            if let Some(check) = self.halo_block(k) {
+                body = body.push(check);
             } else if !self.camera_on {
                 body = body.push(self.camera_warning(k));
             }
-            // While the camera looks, the ring says it all.
+            // While the camera looks, its light says it all.
             if self.error == vault::face::PASSWORD_NOT_SAVED {
                 // Retrying can't help; finishing setup can.
                 body = body.push(btn(

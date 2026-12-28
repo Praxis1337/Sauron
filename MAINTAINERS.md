@@ -19,16 +19,18 @@ Before pushing a release to `main`:
    cargo test --locked
    ```
    > `fmt` gates the publish workflow in CI, so always run `cargo fmt` before pushing.
-5. **Commit and push to `main`**:
+5. **Showing the What's new tour?** Only for a release worth it: raise `NEWS_REVISION` and change the tour's steps (see "After a big update" in [updates-and-releases.md](docs/updates-and-releases.md)).
+6. **Commit and push to `main`**:
    ```bash
    git add Cargo.toml Cargo.lock release/ ...
    git commit -m "Sauron 0.6.2-alpha: short summary"
    git push origin main
    ```
+7. **Give `dev` a commit of its own** on top of `main` before pushing it. A commit is published on one channel only, so CI refuses to publish the same one on both.
 
 CI will then run `fmt`, `clippy`, `build --release --locked`, `test --release --locked`, package and Ed25519-sign the release, upload it to Cloudflare R2, update `channels/stable.txt`, and create a GitHub Release tagged `build-<run_number>`.
 
-Pushing to **`dev`** does the same for the **dev channel** (`channels/dev.txt`), without a GitHub Release: testers who turned on *Settings → General → Dev builds* get it within hours. Protect the `dev` branch on GitHub (changes through pull requests, merged by maintainers only), since every push to it ships to testers. See [Update channels](#update-channels-the-bridge-and-cleanup).
+Pushing to **`dev`** does the same for the **dev channel** (`channels/dev.txt`), without a GitHub Release: testers who chose *Dev* under *Settings → General → Update channel* get it within hours. Protect the `dev` branch on GitHub (changes through pull requests, merged by maintainers only), since every push to it ships to testers. See [Update channels](#update-channels-the-bridge-and-cleanup).
 
 The work is split so the signing key is never on a machine that compiles code:
 
@@ -94,31 +96,31 @@ Delete `release/banner.*` (e.g. `git rm release/banner.png`) before pushing. Whe
 Sauron never trusts unsigned files from R2—even if someone gained write access to the bucket, they could not swap the executable or inject a spoofed banner or phishing text into users' update popups.
 
 ### Files published to R2 per build
-Every publish run uploads `dist/` to `s3://${R2_BUCKET}/builds/${GITHUB_SHA}/` and then updates `latest.txt`:
+Every publish run uploads `dist/` to `s3://${R2_BUCKET}/builds/${GITHUB_SHA}/` and then updates the channel's pointer, `channels/stable.txt` or `channels/dev.txt`. The files marked *legacy* are for copies from before channels, and only go out with stable releases while `LEGACY_UPDATES` is `"true"`:
 
 ```text
 s3://${R2_BUCKET}/
-├── latest.txt                                # "<build> <commit> <version>" (Cache-Control: no-store)
-├── models/<sha256>/<model>.onnx              # Mirrored YuNet/SFace models (immutable)
+├── channels/{stable,dev}.txt                 # "<build> <commit> <version>" (Cache-Control: no-store)
+├── latest.txt                                # Legacy pointer, the same line
+├── models/<sha256>/<model>.onnx              # Mirrored face models, listed in assets/face-models.tsv (immutable)
 └── builds/<commit>/
     ├── sauron-linux-x86_64.tar.gz          # Current release archive
     ├── sauron-linux-x86_64.tar.gz.sha256
-    ├── RELEASE.v2                            # Signed release record (format 2, 5 fixed lines)
-    ├── RELEASE.v2.sig                        # Ed25519 signature over RELEASE.v2
+    ├── RELEASE.v4                            # Signed release record (channel, build, commit, version, archive)
+    ├── RELEASE.v4.sig                        # Ed25519 signature over RELEASE.v4
     ├── META.v1                               # Signed metadata record (notes + optional banner hashes)
     ├── META.v1.sig                           # Ed25519 signature over META.v1
     ├── notes.txt                             # Cleaned release notes (SHA-256 pinned in META.v1)
     ├── banner.{png,jpg,webp}                 # Optional banner image (SHA-256 pinned in META.v1)
-    ├── screenguard-linux-x86_64.tar.gz       # Legacy pre-rename archive
+    ├── {beaucold,screenguard}-linux-x86_64.tar.gz  # Legacy pre-rename archives
     ├── SHA256SUMS                            # Legacy checksum
-    ├── RELEASE                               # Legacy format 1 record
-    └── RELEASE.sig                           # Legacy signature
+    └── RELEASE.v3, RELEASE.v2, RELEASE       # Legacy records, each with its .sig
 ```
 
-### Why `META.v1` is separate from `RELEASE.v2`
+### Why `META.v1` is separate from the release record
 Installed copies before `0.4.6-alpha` strictly expect `RELEASE.v2` to have **exactly 5 lines**. Keeping `RELEASE.v2` untouched and placing notes/banner hashes in `META.v1` + `META.v1.sig` guarantees:
 1. Older Sauron installations continue updating cleanly without errors.
-2. Newer installations verify `RELEASE.v2` first, then verify `META.v1.sig` with the same baked-in Ed25519 public key, check that `META.v1`'s `build` and `commit` match, and verify the SHA-256 of `notes.txt` and `banner.*` before displaying them.
+2. Newer installations verify `RELEASE.v4` first, then verify `META.v1.sig` with the same baked-in Ed25519 public key, check that `META.v1`'s `build` and `commit` match, and verify the SHA-256 of `notes.txt` and `banner.*` before displaying them.
 3. Missing or invalid `META.v1` degrades gracefully (the update is still offered with empty notes and the fallback hero).
 
 ### Format of `META.v1`
@@ -178,7 +180,7 @@ openssl pkey -in sauron-update.pem -pubout -outform DER | tail -c 32 | od -An -v
   ```bash
   cargo test --locked
   ```
-- **Verify a real CI `dist/` artifact locally** (checks `RELEASE.v2`, signature, SHA-256, unpack, and `--version` probe):
+- **Verify a real CI `dist/` artifact locally** (checks `RELEASE.v4`, signature, SHA-256, unpack, and `--version` probe):
   ```bash
   SAURON_DIST=./dist SAURON_TEST_KEY=<64-hex-public-key> \
     cargo test --lib accepts_publish_workflow_output -- --ignored --nocapture

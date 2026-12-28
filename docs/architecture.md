@@ -87,6 +87,8 @@ Configuration is persisted atomically in `~/.config/sauron/settings.ini` (migrat
 
 ## Code Map
 
+The files everything shares and the ways in. Each [feature guide](README.md) maps its own.
+
 | File | Responsibility |
 | --- | --- |
 | [`src/main.rs`](../src/main.rs) | Binary entry point, `PR_SET_DUMPABLE`, `--browser`/`--alert`/CLI dispatch, Iced startup |
@@ -95,9 +97,12 @@ Configuration is persisted atomically in `~/.config/sauron/settings.ini` (migrat
 | [`src/config/mod.rs`](../src/config/mod.rs) | `Config`, `ConfigError`, presets, custom port rules, load/save |
 | [`src/config/paths.rs`](../src/config/paths.rs) | `AppPaths` resolution and legacy `screenguard` → `sauron` folder migration |
 | [`src/config/types.rs`](../src/config/types.rs) | `ThemeMode`, `Accent`, `SecurityPreset`, `DEFAULT_VNC_LOG` |
+| [`src/config/clock.rs`](../src/config/clock.rs) | `ClockPrefs`: the island's and Log time's settings |
+| [`src/config/net_rules.rs`](../src/config/net_rules.rs) | Custom ports, ignored addresses, and which settings restart the network watcher |
+| [`src/config/parse.rs`](../src/config/parse.rs), [`src/config/serialize.rs`](../src/config/serialize.rs) | Reading and writing `settings.ini` |
 | [`src/config/storage.rs`](../src/config/storage.rs) | Symlink-safe directory/file checks and INI field parsers |
 | [`src/config/tests.rs`](../src/config/tests.rs) | Config unit tests |
-| [`src/instance.rs`](../src/instance.rs) | Single-instance lock and Unix socket IPC (`Show`, `Browser`) |
+| [`src/instance.rs`](../src/instance.rs) | Single-instance lock and Unix socket IPC (`Show`, `Settings`, `Browser`) |
 | [`src/shutdown.rs`](../src/shutdown.rs) | Shutdown hooks: catches `SIGTERM`/`SIGHUP`, an `exit` (Xlib's, when the display goes away) and the end of the window's loop (a quit, an update's restart, a panic, or the display going away). A stop signal, or a display that no longer answers (asked within 3 s, [`src/shutdown/display.rs`](../src/shutdown/display.rs)), means the session is ending, unless Sauron was asked to quit (Turn off and an update's restart say so themselves, before anything closes). Undoing for any exit (GNOME's banners, within 10 s) runs alongside the flushes for the session ending (notes and tasks not saved yet, Log time's logout, encrypted folders, within 60 s), so neither waits on the other |
 | [`src/desktop.rs`](../src/desktop.rs) | Desktop entry and file-manager icon registration |
 | [`src/picker.rs`](../src/picker.rs) | Native folder chooser dialog wrapper |
@@ -105,5 +110,8 @@ Configuration is persisted atomically in `~/.config/sauron/settings.ini` (migrat
 | [`src/theme.rs`](../src/theme.rs) | Light/dark/accent color palettes and Iced widget paint styles |
 | [`src/icons.rs`](../src/icons.rs) | Embedded Tabler icon font subset (`assets/icons/tabler-icons.ttf`) |
 | [`src/layers.rs`](../src/layers.rs) | Custom Iced overlay/layering container |
+| [`src/wheel.rs`](../src/wheel.rs) | Smooth scrolling for the mouse wheel |
+| [`src/inotify.rs`](../src/inotify.rs) | Reading the kernel's file events, for the camera, microphone and screenshot watchers |
 | [`src/app/tests.rs`](../src/app/tests.rs), [`src/app/tests/`](../src/app/tests/) | End-to-end GUI state-machine tests, one file per feature, with shared fixtures in `support.rs` and drawing the window without a screen in `headless.rs` |
 | [`tests/integration/m1_config_audit_cli.rs`](../tests/integration/m1_config_audit_cli.rs) | Integration tests for config, audit log, and CLI |
+| [`tests/integration/m1_net_watch.rs`](../tests/integration/m1_net_watch.rs), [`tests/integration/m1_vault.rs`](../tests/integration/m1_vault.rs) | Integration tests for the network watcher and the vault |

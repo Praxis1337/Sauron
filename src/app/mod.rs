@@ -129,7 +129,8 @@ pub struct App {
     processes_unavailable: bool,
     processes_hidden: bool,
     system_theme: ThemeMode,
-    /// GNOME's animations are off; read at start and on window focus.
+    /// GNOME's animations are off; followed in the background (see
+    /// `Msg::DesktopLook`).
     system_calm: bool,
     focused: bool,
     /// The window is hidden (in the background): nothing is drawn, and the
@@ -264,10 +265,11 @@ pub struct App {
     /// Programs that just set off a screenshot alert, so the running-program
     /// scan doesn't alert about the same capture again.
     recent_shots: HashMap<u32, Instant>,
-    /// The Halo ring shown in a face sheet: what it shows, since when, and
+    /// The face check shown in a face sheet: what it shows, since when, and
     /// what the face check is for.
     halo: Option<(halo::Kind, Instant, FaceCheck)>,
-    /// The guided enrollment's live preview and ring, while it runs.
+    /// The guided enrollment's round mirror of the camera and the band of
+    /// light around it, while it runs.
     scan: Option<halo::Scan>,
     /// What the face check showed before its state now, and for how many
     /// seconds: the one melts into the other.

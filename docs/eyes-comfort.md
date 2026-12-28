@@ -75,4 +75,4 @@ All Eyes Comfort preferences are saved atomically in `~/.config/sauron/settings.
 | [`src/app/desktop_clock/tools.rs`](../src/app/desktop_clock/tools.rs) | The 30-second warning in the island, when the island can be seen |
 | [`src/app/view/eyes.rs`](../src/app/view/eyes.rs) | `Eyes` tab UI, progress bar, tint swatches, and `Modal::EyeRuleInfo` ("How it works" sheet) |
 | [`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs) | Home dashboard quick Eyes Comfort strip with live dimming slider and toggle |
-| [`src/config/mod.rs`](../src/config/mod.rs) | INI parsing, clamping, and serialization for `eye_*` settings |
+| [`src/config/parse.rs`](../src/config/parse.rs), [`src/config/serialize.rs`](../src/config/serialize.rs) | INI parsing, clamping, and serialization for `eye_*` settings |
