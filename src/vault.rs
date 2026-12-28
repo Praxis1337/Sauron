@@ -42,6 +42,13 @@ pub use overlay::{
 };
 pub use stale_temps::remove_stale_data_temps;
 
+/// Whether `pass` could be a folder password at all: not empty, at most
+/// 1023 bytes, and without NUL or line breaks, as it's sent to gocryptfs as
+/// one line.
+fn password_shape_ok(pass: &str) -> bool {
+    !(pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|c| matches!(c, 0 | 10 | 13)))
+}
+
 type Result<T> = std::result::Result<T, String>;
 
 static UNIQUE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -822,7 +829,7 @@ pub fn remove_items_with_skip(
     pass: &str,
     skip_damaged: &[(PathBuf, Vec<String>)],
 ) -> std::result::Result<String, RemoveError> {
-    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+    if !password_shape_ok(pass) {
         return Err("Enter your current directory password.".into());
     }
     let mut targets = Vec::new();
@@ -1179,7 +1186,7 @@ pub fn enroll_and_unlock_folder(
         if legacy_count(p)? > 0 {
             return Err("Unlock the legacy vault before continuing.".into());
         }
-        if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+        if !password_shape_ok(&pass) {
             return Err("Enter your folder password.".into());
         }
         let mut before = overlay::registered(p)?;
@@ -1223,7 +1230,7 @@ pub fn add_folders(
         if legacy_count(p)? > 0 {
             return Err("Unlock the legacy vault before continuing.".into());
         }
-        if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+        if !password_shape_ok(&pass) {
             return Err("Enter your folder password.".into());
         }
         let mut validated = Vec::<PathBuf>::new();
@@ -1362,9 +1369,7 @@ fn execute_inner(
             validated.push(path);
         }
         if (mode.decrypting() || planned.iter().any(|dir| !managed(p, dir)))
-            && (pass.is_empty()
-                || pass.len() > 1023
-                || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)))
+            && !password_shape_ok(&pass)
         {
             return Err("Enter a single-line passphrase of up to 1023 bytes.".into());
         }

@@ -801,10 +801,7 @@ impl App {
                     }
                     let paths = self.p.clone();
                     let pass = std::mem::take(&mut self.pass);
-                    self.busy = true;
-                    self.error = self.camera_prompt("Look at your infrared camera.");
-                    vault::face::allow_looking();
-                    self.set_halo(halo::Kind::Looking, FaceCheck::Enable);
+                    self.start_looking("Look at your infrared camera.", FaceCheck::Enable);
                     return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || vault::face::enable(&paths, &pass))

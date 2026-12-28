@@ -33,3 +33,4 @@ mod tasks_md;
 mod tours;
 mod updates;
 mod vault_flows;
+mod vault_notices;

@@ -789,7 +789,7 @@ pub fn remove_encryption_skipping(
     pass: &str,
     skip_damaged: &[String],
 ) -> std::result::Result<String, RemoveError> {
-    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+    if !password_shape_ok(pass) {
         return Err("Enter your current directory password.".into());
     }
     let _lock = operation_lock(p)?;
@@ -984,7 +984,7 @@ pub(in crate::vault) fn remove_encryption_locked_skipping(
     pass: &str,
     skip_damaged: &[String],
 ) -> std::result::Result<String, RemoveError> {
-    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+    if !password_shape_ok(pass) {
         return Err("Enter your current directory password.".into());
     }
     let path = validate(p, selected, false)?;

@@ -194,12 +194,9 @@ impl App {
                     self.error = vault::face::CAMERA_OFF.into();
                     return Task::none();
                 }
-                self.busy = true;
                 self.unlock_pending_how = Some(UnlockHow::Face);
                 self.pass.zeroize();
-                self.error = self.camera_prompt("Look at your infrared camera.");
-                vault::face::allow_looking();
-                self.set_halo(halo::Kind::Looking, FaceCheck::Unlock);
+                self.start_looking("Look at your infrared camera.", FaceCheck::Unlock);
                 let paths = self.p.clone();
                 let audit = self.audit.clone();
                 let only = self
@@ -261,12 +258,9 @@ impl App {
                     self.error = vault::face::CAMERA_OFF.into();
                     return Task::none();
                 }
-                self.busy = true;
                 self.pass.zeroize();
                 self.scan = None;
-                self.error = self.camera_prompt("Look straight at your infrared camera.");
-                vault::face::allow_looking();
-                self.set_halo(halo::Kind::Looking, FaceCheck::Enroll);
+                self.start_looking("Look straight at your infrared camera.", FaceCheck::Enroll);
                 let paths = self.p.clone();
                 return Task::perform(
                     async move {

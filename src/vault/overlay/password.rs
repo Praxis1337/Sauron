@@ -59,10 +59,7 @@ pub(in crate::vault) fn rewrap_copy(
 
 pub fn change_password(p: &AppPaths, old: &str, new: &str) -> Result<()> {
     for password in [old, new] {
-        if password.is_empty()
-            || password.len() > 1023
-            || password.bytes().any(|b| matches!(b, 0 | 10 | 13))
-        {
+        if !password_shape_ok(password) {
             return Err("Enter single-line passwords of up to 1023 bytes.".into());
         }
     }

@@ -1,3 +1,5 @@
+mod notices;
+
 use super::super::{
     glass,
     glow::{Light, Opened, Side},
@@ -227,7 +229,7 @@ impl App {
             page = page.push(self.vault_banner(k, b));
         }
         if self.face_old && !self.c.face_again_dismissed {
-            page = page.push(self.face_again_card(k));
+            page = page.push(self.face_again_notice(k));
         }
 
         if !browsers.is_empty() {
@@ -419,226 +421,14 @@ impl App {
             page = page.push(label(&self.dir_error, 12, k.danger));
         }
 
-        if let (Some(reason), false) = (&self.helper_refused, self.installing_helper) {
-            let mut banner = row![
-                icon(Icon::AlertTriangle, 18).color(k.danger),
-                column![
-                    strong("Sauron refused your gocryptfs copy", 13, k.text),
-                    label(
-                        format!("{reason}. It receives your folder password, so it must belong to you and be writable only by you. Installing replaces it with a fresh copy."),
-                        12,
-                        k.secondary,
-                    ),
-                ]
-                .spacing(3)
-                .width(Length::Fill),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center);
-            if self.helper_can_install {
-                banner = banner.push(btn(
-                    k,
-                    Btn::Primary,
-                    Some(Icon::Download),
-                    "Install",
-                    Some(Msg::InstallGocryptfs),
-                ));
-            }
-            page = page.push(glass::tile(
-                k,
-                16.,
-                Some(k.tint(k.danger)),
-                container(banner).padding(14).width(Length::Fill),
-            ));
-        } else if !self.helper_ready && !self.installing_helper {
-            let mut banner = row![
-                icon(Icon::AlertCircle, 18).color(k.warning),
-                column![
-                    strong("gocryptfs is not installed", 13, k.text),
-                    label(
-                        "Encrypted folders need gocryptfs. Install the verified official release here, or use your package manager.",
-                        12,
-                        k.secondary,
-                    ),
-                ]
-                .spacing(3)
-                .width(Length::Fill),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center);
-            if self.helper_can_install {
-                banner = banner.push(btn(
-                    k,
-                    Btn::Primary,
-                    Some(Icon::Download),
-                    "Install",
-                    Some(Msg::InstallGocryptfs),
-                ));
-            }
-            page = page.push(glass::tile(
-                k,
-                16.,
-                Some(k.tint(k.warning)),
-                container(banner).padding(14).width(Length::Fill),
-            ));
-        } else if self.helper_outdated {
-            let ver = self
-                .helper_version
-                .map(|v| v.to_string())
-                .unwrap_or_default();
-            let (a, b, c) = vault::MIN_GOCRYPTFS_VERSION;
-            let detail = match self.helper_update {
-                Some(next) => format!(
-                    "Sauron recommends gocryptfs {a}.{b}.{c} or newer. Version {next} is available."
-                ),
-                None => format!(
-                    "Sauron recommends gocryptfs {a}.{b}.{c} or newer. Update it with your package manager."
-                ),
-            };
-            let mut banner = row![
-                icon(Icon::AlertTriangle, 18).color(k.warning),
-                column![
-                    strong(format!("gocryptfs {ver} is outdated"), 13, k.text),
-                    label(detail, 12, k.secondary),
-                ]
-                .spacing(3)
-                .width(Length::Fill),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center);
-            if self.helper_update.is_some() {
-                let label_text = if self.installing_helper {
-                    "Updating…"
-                } else {
-                    "Update"
-                };
-                banner = banner.push(btn(
-                    k,
-                    Btn::Primary,
-                    Some(Icon::Download),
-                    label_text,
-                    (!self.installing_helper && !self.busy).then_some(Msg::UpdateGocryptfs),
-                ));
-            }
-            page = page.push(glass::tile(
-                k,
-                16.,
-                Some(k.tint(k.warning)),
-                container(banner).padding(14).width(Length::Fill),
-            ));
+        if let Some(notice) = self.helper_notice(k) {
+            page = page.push(notice);
         }
-
         for left in &self.unfinished {
-            let name = left
-                .folder
-                .as_deref()
-                .map_or("a folder".into(), |dir| tilde_path(&self.p.home_dir, dir));
-            let mut actions = Column::new().spacing(6);
-            if left.here {
-                if let Some(dir) = &left.folder {
-                    actions = actions.push(btn(
-                        k,
-                        Btn::Primary,
-                        None,
-                        "Finish encrypting…",
-                        (!self.busy).then_some(Msg::BrowserGuide(None)),
-                    ));
-                    // Refused unless the folder has all of it.
-                    if !left.emptied {
-                        actions = actions.push(btn(
-                            k,
-                            Btn::Destructive,
-                            None,
-                            "Delete backup",
-                            Some(Msg::DeleteBackup(dir.clone())),
-                        ));
-                    }
-                }
-                actions = actions.push(btn(
-                    k,
-                    Btn::Push,
-                    Some(Icon::ExternalLink),
-                    "Show in Files",
-                    Some(Msg::OpenFolder(left.backup.clone())),
-                ));
-            }
-            page = page.push(glass::tile(
-                k,
-                16.,
-                Some(k.tint(k.warning)),
-                container(
-                    row![
-                        icon(Icon::AlertCircle, 18).color(k.warning),
-                        column![
-                            strong(format!("Encrypting {name} didn't finish"), 13, k.text),
-                            label(left.advice(), 12, k.secondary),
-                        ]
-                        .spacing(3)
-                        .width(Length::Fill),
-                        actions,
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                )
-                .padding(14)
-                .width(Length::Fill),
-            ));
+            page = page.push(self.unfinished_notice(k, left));
         }
-
         for (dir, backup) in &self.backups {
-            page = page.push(glass::tile(
-                k,
-                16.,
-                Some(k.tint(k.warning)),
-                container(
-                    row![
-                        icon(Icon::AlertCircle, 18).color(k.warning),
-                        column![
-                            strong(
-                                format!(
-                                    "Unencrypted backup of {} still exists",
-                                    tilde_path(&self.p.home_dir, dir)
-                                ),
-                                13,
-                                k.text
-                            ),
-                            label(
-                                if backup.starts_with(&self.p.local_disk) {
-                                    "It's only on this computer's local disk: the school may clear it, and administrators can read it. Upload it somewhere safe, then delete it."
-                                } else {
-                                    "This unencrypted copy from setup is not protected: anyone who can read your home folder, including the school's administrators, can open it. Check your unlocked files, then delete it."
-                                },
-                                12,
-                                k.secondary,
-                            ),
-                            mono(backup.display(), k.secondary),
-                        ]
-                        .spacing(3)
-                        .width(Length::Fill),
-                        column![
-                            btn(
-                                k,
-                                Btn::Push,
-                                Some(Icon::ExternalLink),
-                                "Show in Files",
-                                Some(Msg::ReviewBackup(dir.clone())),
-                            ),
-                            btn(
-                                k,
-                                Btn::Destructive,
-                                None,
-                                "Delete backup",
-                                Some(Msg::DeleteBackup(dir.clone())),
-                            ),
-                        ]
-                        .spacing(6),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                )
-                .padding(14)
-                .width(Length::Fill),
-            ));
+            page = page.push(self.backup_notice(k, dir, backup));
         }
         page.into()
     }
@@ -1106,39 +896,6 @@ fn short_meta_path(path: &str, max_chars: usize) -> String {
 }
 
 impl App {
-    /// The face was enrolled with older models: offer to do it again.
-    fn face_again_card<'a>(&self, k: Colors) -> El<'a> {
-        let line = row![
-            icon(Icon::FaceId, 18).color(k.accent),
-            column![
-                strong("Enroll your face again", 13, k.text),
-                label(
-                    "Sauron has newer face models that recognise you better.",
-                    12,
-                    k.secondary,
-                ),
-            ]
-            .spacing(3)
-            .width(Length::Fill),
-            btn(k, Btn::Plain, None, "Not now", Some(Msg::FaceAgainLater)),
-            btn(
-                k,
-                Btn::Primary,
-                None,
-                "Enroll",
-                (!self.busy).then_some(Msg::FaceAgain),
-            ),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-        glass::tile(
-            k,
-            16.,
-            Some(k.tint(k.accent)),
-            container(line).padding(14).width(Length::Fill),
-        )
-    }
-
     /// What a lock (or other vault action) did, under the Vault header:
     /// green and fading for a success, red and staying (with "Try again")
     /// for a failure.

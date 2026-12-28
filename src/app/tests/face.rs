@@ -369,6 +369,23 @@ fn every_face_step_draws_in_every_state() {
     }
 }
 
+/// The camera isn't really started here: only what the window says.
+#[test]
+fn looking_at_the_camera_starts_the_same_way_for_every_purpose() {
+    let (mut app, home) = home_app("face-start");
+    for purpose in [FaceCheck::Unlock, FaceCheck::Enroll, FaceCheck::Enable] {
+        app.busy = false;
+        app.halo = None;
+        app.error = "Not recognised.".into();
+        app.start_looking("Look here.", purpose);
+        assert!(app.busy);
+        let (kind, _, what) = app.halo.unwrap();
+        assert_eq!((kind, what), (halo::Kind::Looking, purpose));
+        assert_eq!(app.error, app.camera_prompt("Look here."));
+    }
+    std::fs::remove_dir_all(home).unwrap();
+}
+
 #[test]
 fn a_face_unlock_names_the_one_item_it_opens() {
     let (mut app, home) = looking("face-item");

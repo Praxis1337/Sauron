@@ -244,9 +244,7 @@ pub fn retained_backup(p: &AppPaths, path: &Path) -> Option<PathBuf> {
 pub fn delete_backup(p: &AppPaths, selected: &Path, pass: &str) -> Result<String> {
     // With nothing encrypted yet there's no password to ask for.
     let none = registered_folders(p).is_ok_and(|folders| folders.is_empty());
-    let bad =
-        pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13));
-    if bad && !none {
+    if !password_shape_ok(pass) && !none {
         return Err("Enter your current folder password.".into());
     }
     let _lock = operation_lock(p)?;

@@ -25,6 +25,41 @@ fn enrolled_but_deleted(label: &str) -> (AppPaths, PathBuf) {
 }
 
 #[test]
+fn a_password_is_one_line_of_up_to_1023_bytes() {
+    let long = "a".repeat(1023);
+    for good in ["x", " ", "pässwörd \t", &long] {
+        assert!(password_shape_ok(good), "{good:?}");
+    }
+    // Bytes, not letters: "é" is two.
+    let accents = "é".repeat(512);
+    let longer = "a".repeat(1024);
+    for bad in ["", "a\nb", "a\r", "\0", &accents, &longer] {
+        assert!(!password_shape_ok(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn an_impossible_password_is_refused_before_anything_is_touched() {
+    let (p, folder) = enrolled_but_deleted("shape");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("stray"), b"x").unwrap();
+    let bad = "right\nwrong";
+    let directory = "Enter your current directory password.";
+    let current = "Enter your current folder password.";
+    let new = "Enter single-line passwords of up to 1023 bytes.";
+    assert_eq!(remove_encryption(&p, &folder, bad).unwrap_err(), directory);
+    assert_eq!(clear_locked_folder(&p, &folder, bad).unwrap_err(), current);
+    assert_eq!(delete_backup(&p, &folder, bad).unwrap_err(), current);
+    // Either one.
+    assert_eq!(change_password(&p, bad, "fine").unwrap_err(), new);
+    assert_eq!(change_password(&p, "fine", bad).unwrap_err(), new);
+    // One that could be right gets further, to another refusal.
+    assert_ne!(change_password(&p, "fine", "fine").unwrap_err(), new);
+    assert_eq!(occupied_entries(&folder), 1);
+    fs::remove_dir_all(&p.home_dir).unwrap();
+}
+
+#[test]
 fn gocryptfs_exit_codes_become_plain_words() {
     assert_eq!(
         gocryptfs_error(Some(12)),

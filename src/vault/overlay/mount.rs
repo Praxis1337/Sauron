@@ -142,7 +142,7 @@ pub fn occupied_entries(path: &Path) -> usize {
 /// contents go; the encrypted files are never touched. Returns how many
 /// entries were deleted.
 pub fn clear_locked_folder(p: &AppPaths, path: &Path, pass: &str) -> Result<usize> {
-    if pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
+    if !password_shape_ok(pass) {
         return Err("Enter your current folder password.".into());
     }
     let _lock = operation_lock(p)?;
@@ -462,9 +462,7 @@ fn close_moved(p: &AppPaths, path: &Path) -> Result<bool> {
                 point.display()
             ));
         }
-        if let Some(browser) = crate::browsers::for_profile(&p.home_dir, path) {
-            browser.clear_caches(&p.home_dir);
-        }
+        clear_browser_caches(p, path);
         unmount(&point, &id(path))?;
         let _ = sync::flush_filesystem(&store(p, path).join("cipher"));
         seal_and_verify_empty(&point)?;
@@ -562,9 +560,7 @@ pub(in crate::vault) fn unlock(
         if let Err(mut reason) = result {
             for mounted_path in opened.iter().rev() {
                 // Caches moved outside go as at every lock.
-                if let Some(browser) = crate::browsers::for_profile(&p.home_dir, mounted_path) {
-                    browser.clear_caches(&p.home_dir);
-                }
+                clear_browser_caches(p, mounted_path);
                 if let Err(e) = unmount(mounted_path, &id(mounted_path)) {
                     reason.push_str(&format!("; {} remains open: {e}", mounted_path.display()));
                 }
@@ -727,9 +723,7 @@ fn close(p: &AppPaths, path: &Path, pass: &str) -> Result<()> {
     finish_import(p, path, pass)?;
     unmount_view(&store(p, path).join("view"), &id(path))?;
     // Its caches outside the profile too, the first time included.
-    if let Some(browser) = crate::browsers::for_profile(&p.home_dir, path) {
-        browser.clear_caches(&p.home_dir);
-    }
+    clear_browser_caches(p, path);
     unmount(path, &id(path))?;
     seal_and_verify_empty(path)?;
     let _ = sync::flush_filesystem(&store(p, path).join("cipher"));
@@ -743,9 +737,7 @@ fn close_misplaced(p: &AppPaths, path: &Path) -> Result<()> {
     if !is_open(path) {
         return Ok(());
     }
-    if let Some(browser) = crate::browsers::for_profile(&p.home_dir, path) {
-        browser.clear_caches(&p.home_dir);
-    }
+    clear_browser_caches(p, path);
     unmount(path, &id(path))?;
     let _ = sync::flush_filesystem(&store(p, path).join("cipher"));
     let expected = fs::read_to_string(store(p, path).join("mount-id")).map_err(err)?;
@@ -824,11 +816,17 @@ pub(in crate::vault) fn enroll_and_unlock(
         crypt(p, &store(p, &path).join("cipher"), Some(&path), &tag, pass)?;
     }
     // A browser's caches go, as when it's locked for the first time.
-    if let Some(browser) = crate::browsers::for_profile(&p.home_dir, &path) {
-        browser.clear_caches(&p.home_dir);
-    }
+    clear_browser_caches(p, &path);
     caches_outside(p, &path);
     Ok(warnings)
+}
+
+/// A folder is about to be locked, or just was for the first time: if a
+/// browser's profile is in it, that browser's caches go, wherever they are.
+fn clear_browser_caches(p: &AppPaths, path: &Path) {
+    if let Some(browser) = crate::browsers::for_profile(&p.home_dir, path) {
+        browser.clear_caches(&p.home_dir);
+    }
 }
 
 /// A whole Chromium profile just unlocked: its busiest caches go outside
@@ -872,9 +870,7 @@ pub fn lock_folder(p: &AppPaths, path: &Path) -> Result<()> {
         if folder.problem.is_some() {
             return close_misplaced(p, path);
         }
-        if let Some(browser) = crate::browsers::for_profile(&p.home_dir, path) {
-            browser.clear_caches(&p.home_dir);
-        }
+        clear_browser_caches(p, path);
         unmount(path, &tag)?;
     } else if sync::original_in_place(p, path) {
         return Err(format!(

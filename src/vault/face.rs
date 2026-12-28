@@ -509,12 +509,6 @@ pub fn enroll_with(p: &AppPaths, eyes: &Eyes) -> Result<()> {
     save_profile(p, &profile)
 }
 
-/// Whether `pass` could be a folder password at all: not empty, not too
-/// long, and without NUL or line breaks.
-fn password_shape_ok(pass: &str) -> bool {
-    !(pass.is_empty() || pass.len() > 1023 || pass.bytes().any(|c| matches!(c, 0 | 10 | 13)))
-}
-
 /// The keyring value for face unlock: the binding, a line break, then the
 /// folder password.
 fn saved_value(bound: String, pass: &str) -> Zeroizing<String> {

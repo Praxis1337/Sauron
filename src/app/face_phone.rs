@@ -156,6 +156,16 @@ impl App {
             halo::forget();
         }
     }
+    /// A camera job starts, for `purpose`; `look` is what to do meanwhile.
+    /// Every job starts here: [`stop_face`](Self::stop_face) leaves the
+    /// camera told to stop, and the next one would end at once. `busy` stays
+    /// until the job answers.
+    pub(super) fn start_looking(&mut self, look: &str, purpose: FaceCheck) {
+        self.busy = true;
+        self.error = self.camera_prompt(look);
+        vault::face::allow_looking();
+        self.set_halo(halo::Kind::Looking, purpose);
+    }
     /// Whether the camera job now running can be ended early: until the
     /// face is recognised, and not twice.
     pub(super) fn face_can_stop(&self) -> bool {
