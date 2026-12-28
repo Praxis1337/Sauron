@@ -16,6 +16,7 @@ mod phone;
 mod settings;
 pub(super) mod share;
 pub(super) mod sidebar;
+mod tours;
 pub(in crate::app) mod updates;
 mod vault;
 pub(super) use monitoring::IgnoredTally;
@@ -206,73 +207,7 @@ impl App {
         let s = self.settings_section;
         if self.new_marks_in(s) && self.c.see_new_marks(s) {
             self.marks_seen_now |= sauron::config::new_marks_bit(s).unwrap_or(0);
-            // Quietly: nobody asked to save, so no "Settings saved" over
-            // whatever the page says now. A write that fails shows.
-            if let Err(e) = self.c.save_atomic(&self.p) {
-                self.notice = e.to_string();
-            }
-        }
-    }
-
-    /// After a big update, the What's new tour opens once, over the page:
-    /// when someone is looking at the window, and nothing asks them
-    /// anything (the unlock prompt comes first).
-    fn sync_news(&mut self) {
-        if self.update_depth > 0 || !self.c.news_unseen() {
-            return;
-        }
-        let taken = self.welcome.is_some()
-            || self.modal.is_some()
-            || self.palette_showing()
-            || self.eyes.popup_open
-            || self.face_done.is_some()
-            || self.logtime.snap.currently_locked;
-        if self.focused && !self.hidden && !self.busy && !self.update_busy && !taken {
-            self.welcome = Some(welcome::Welcome::news(self.island_on()));
-        }
-    }
-
-    /// A tour has the person's attention, and the island keeps out of it:
-    /// the intro until it's done, What's new only while it's in front.
-    pub(super) fn toured(&self) -> bool {
-        self.welcome
-            .as_ref()
-            .is_some_and(|w| !w.news || self.focused && !self.hidden)
-    }
-
-    /// Something else was asked for while What's new was up: it's over.
-    pub(super) fn end_news(&mut self) {
-        if self.welcome.as_ref().is_some_and(|w| w.news) {
-            self.news_seen();
-            self.welcome = None;
-        }
-    }
-
-    /// The What's new tour was shown: never by itself again. Saved quietly
-    /// (nobody asked to save); a write that fails shows.
-    fn news_seen(&mut self) {
-        if self.c.news_revision < sauron::config::NEWS_REVISION {
-            self.c.news_revision = sauron::config::NEWS_REVISION;
-            if let Err(e) = self.c.save_atomic(&self.p) {
-                self.notice = e.to_string();
-            }
-        }
-    }
-
-    /// Close the tour on screen: blurred out, or at once with Reduce motion.
-    fn leave_welcome(&mut self) -> Task<Msg> {
-        if self.calm() {
-            self.welcome = None;
-            self.island_here();
-            return Task::none();
-        }
-        match self.welcome.as_mut() {
-            Some(w) if w.leaving.is_none() && !w.snapping => {
-                // Snapshot the window first, then blur it out.
-                w.snapping = true;
-                on_window(|id| iced::window::screenshot(id).map(Msg::WelcomeShot))
-            }
-            _ => Task::none(),
+            self.save_quietly();
         }
     }
 
@@ -328,95 +263,14 @@ impl App {
                 self.poll_scan();
                 self.poll_recognised();
             }
-            Msg::WelcomeNext => {
-                if let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) {
-                    w.go(w.step + 1);
-                }
-            }
-            Msg::WelcomeBack => {
-                if let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) {
-                    w.go(w.step.saturating_sub(1));
-                }
-            }
-            Msg::WelcomeAgree => {
-                if let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) {
-                    w.agreed = !w.agreed;
-                }
-            }
-            Msg::WelcomeDone => {
-                // Skip and Esc lead to the last step: its notice has to be
-                // ticked before the intro closes.
-                let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) else {
-                    return Task::none();
-                };
-                if w.news {
-                    self.news_seen();
-                    return self.leave_welcome();
-                }
-                if w.step < w.last() {
-                    w.go(w.last());
-                    return Task::none();
-                }
-                if !w.agreed {
-                    return Task::none();
-                }
-                let full = w.full;
-                let revision = sauron::config::BETA_INTRO_REVISION;
-                if !self.c.welcome_seen
-                    || self.c.beta_intro_revision < revision
-                    || !self.c.notice_accepted
-                {
-                    // A new account has nothing to compare with: no "New"
-                    // marks in Settings, and no What's new.
-                    if !self.c.welcome_seen {
-                        self.c.see_all_new_marks();
-                    }
-                    if full || !self.c.welcome_seen {
-                        self.c.news_revision = sauron::config::NEWS_REVISION;
-                    }
-                    self.c.welcome_seen = true;
-                    self.c.beta_intro_revision = self.c.beta_intro_revision.max(revision);
-                    self.c.notice_accepted = true;
-                    self.save();
-                }
-                return self.leave_welcome();
-            }
-            Msg::WelcomeIsland => {
-                // Only What's new leads there: the intro has its notice.
-                if self
-                    .welcome
-                    .as_ref()
-                    .is_some_and(|w| w.news && w.leaving.is_none() && !w.snapping)
-                {
-                    let go = self.update(Msg::Tab(Tab::Settings));
-                    let section = self.update(Msg::SettingsSection(section::ISLAND));
-                    let close = self.update(Msg::WelcomeDone);
-                    return Task::batch([go, section, close]);
-                }
-            }
-            Msg::ShowNews => {
-                if self.welcome.is_none() && self.modal.is_none() && !self.busy {
-                    self.welcome = Some(welcome::Welcome::news(self.island_on()));
-                }
-            }
-            Msg::WelcomeShot(shot) => {
-                return Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || welcome::blurred(&shot))
-                            .await
-                            .ok()
-                            .flatten()
-                    },
-                    Msg::WelcomeBlurred,
-                );
-            }
-            Msg::WelcomeBlurred(snapshot) => {
-                if let Some(w) = self.welcome.as_mut() {
-                    // Without a snapshot it simply fades out.
-                    w.snapshot = snapshot;
-                    w.leaving.get_or_insert_with(Instant::now);
-                }
-            }
+            Msg::WelcomeNext
+            | Msg::WelcomeBack
+            | Msg::WelcomeAgree
+            | Msg::WelcomeDone
+            | Msg::WelcomeIsland
+            | Msg::ShowNews
+            | Msg::WelcomeShot(..)
+            | Msg::WelcomeBlurred(..) => return self.handle_tour(msg),
             Msg::WindowFocus(v) => {
                 self.focused = v;
                 // Focused, it's on screen (shown some other way than

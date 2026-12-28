@@ -1,6 +1,7 @@
 // One persistent cipher directory per original path. A successful import commits
 // by atomically exchanging the original with a known empty mount-point inode.
 mod mount;
+mod moves;
 mod password;
 mod sync;
 #[cfg(test)]
@@ -14,6 +15,8 @@ pub(super) use mount::{
     enroll_and_unlock, guard, is_mounted, lock, locked_count, reguard_locked,
     seal_and_verify_empty, unlock, unmount, unmount_once,
 };
+pub(super) use moves::{leftover_copies, pending_backup};
+pub use moves::{unfinished_moves, Unfinished};
 pub use password::change_password;
 pub(super) use password::{finish_password_change, rewrap_copy};
 pub(super) use sync::{flush_filesystem, remove_encryption_locked_skipping, sync_contents};
@@ -25,6 +28,7 @@ use super::*;
 #[cfg(test)]
 use mount::{clear_locked_folder_checked, gocryptfs_error, occupied_error};
 use mount::{closed, crypt, mounted, unmount_view};
+use moves::{forget_move, move_journal, note_move};
 #[cfg(test)]
 use sync::{exchange, sync_files, SyncMode};
 use sync::{finish_import, import};
@@ -64,167 +68,6 @@ fn backup(path: &Path) -> PathBuf {
     path.parent()
         .unwrap()
         .join(format!(".screenguard-original-{}", id(path)))
-}
-/// Where an original moved to the local disk is noted before the folder is
-/// emptied, until its encrypted copy is set up: if anything stops it half
-/// way, the copy can still be found.
-fn move_journal(p: &AppPaths, path: &Path) -> PathBuf {
-    p.vault_dir.join(format!(".move-{}", id(path)))
-}
-/// Note, before `path` is emptied, that its files are in the backup `kept`:
-/// whose they are, on which computer, and how much there is.
-fn note_move(p: &AppPaths, path: &Path, kept: &Path) -> Result<()> {
-    let stage = Temp::new(&p.vault_dir)?;
-    let computer = crate::share::discovery::local_hostname();
-    let size = space::sizes(kept, &p.vault_dir)?.plain.to_string();
-    put(&stage.0.join("path"), path.as_os_str().as_bytes())?;
-    put(&stage.0.join("computer"), computer.as_bytes())?;
-    put(&stage.0.join("size"), size.as_bytes())?;
-    backup::record(&stage.0, kept)?;
-    move_new(&stage.0, &move_journal(p, path))
-}
-/// Drop the note of a move, its files being surely in the folder. At once,
-/// so half a note is never left.
-fn forget_move(p: &AppPaths, path: &Path) -> Result<()> {
-    let aside = p
-        .vault_dir
-        .join(format!(".removed-{}-{}", id(path), unique()));
-    move_new(&move_journal(p, path), &aside)?;
-    sync_dir(&p.vault_dir)?;
-    let _ = remove_staged_tree(&aside);
-    Ok(())
-}
-/// The encrypted copies of `path` that interrupted imports left half made.
-/// None unless its backup is as complete as when it was noted: one of them
-/// could have the only copy of a file.
-pub(super) fn leftover_copies(p: &AppPaths, path: &Path, kept: &Path) -> Vec<PathBuf> {
-    let noted = fs::read_to_string(move_journal(p, path).join("size"));
-    let whole = space::sizes(kept, &p.vault_dir)
-        .is_ok_and(|now| noted.is_ok_and(|size| size == now.plain.to_string()));
-    let stages = fs::read_dir(&p.vault_dir).into_iter().flatten().flatten();
-    stages
-        .filter(|e| whole && e.file_name().to_string_lossy().starts_with(".import-"))
-        .map(|e| e.path())
-        .filter(|stage| fs::read_to_string(stage.join("tag")).is_ok_and(|tag| tag == id(path)))
-        .collect()
-}
-/// A folder moved to the local disk whose encryption stopped before it was
-/// done: its files are in that backup.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Unfinished {
-    /// Unknown when an older version noted it and nothing else tells.
-    pub folder: Option<PathBuf>,
-    /// Nothing is in the folder now.
-    pub emptied: bool,
-    pub backup: PathBuf,
-    /// The backup is on this computer.
-    pub here: bool,
-    /// The computer it's on, when that was noted.
-    computer: Option<String>,
-}
-impl Unfinished {
-    /// Where its files are, and what to do.
-    pub fn advice(&self) -> String {
-        let files = if self.emptied {
-            "Its files are"
-        } else {
-            "A copy of its files is"
-        };
-        let it = if self.folder.is_some() {
-            "it"
-        } else {
-            "that folder"
-        };
-        let backup = self.backup.display();
-        let here = crate::share::discovery::local_hostname();
-        match &self.computer {
-            _ if self.here => format!("{files} at {backup}, on this computer only. Encrypt {it} again before you use it: that finishes the job."),
-            Some(name) if *name == here => format!("{files} not at {backup} any more, where Sauron put them on this computer."),
-            Some(name) => format!("{files} at {backup} on the computer {name}. Log in there and encrypt {it} again."),
-            None => format!("{files} at {backup} on the computer where it started. Log in there and encrypt {it} again."),
-        }
-    }
-    /// Only where its files are, once its note is gone.
-    pub(super) fn place(&self) -> String {
-        format!(
-            "{} never finished encrypting: its files are at {}{}.",
-            self.folder
-                .as_ref()
-                .map_or("A folder".into(), |f| f.display().to_string()),
-            self.backup.display(),
-            match &self.computer {
-                _ if self.here => ", on this computer only".into(),
-                Some(name) => format!(" on the computer {name}"),
-                None => " on the computer where it started".into(),
-            }
-        )
-    }
-    /// The whole of it, in a line.
-    pub fn says(&self) -> String {
-        let folder = self.folder.as_ref();
-        format!(
-            "Encrypting {} didn't finish. {}",
-            folder.map_or("a folder".into(), |f| f.display().to_string()),
-            self.advice()
-        )
-    }
-}
-fn unfinished(p: &AppPaths, journal: &Path, folder: Option<PathBuf>) -> Option<Unfinished> {
-    let noted = fs::read(journal.join(backup::RECORD)).ok()?;
-    let files = |dir: &PathBuf| fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some());
-    Some(Unfinished {
-        emptied: !folder.as_ref().is_some_and(files),
-        folder,
-        backup: PathBuf::from(std::ffi::OsStr::from_bytes(&noted)),
-        here: backup::recorded(p, journal).is_some(),
-        computer: fs::read_to_string(journal.join("computer")).ok(),
-    })
-}
-/// Every move noted and not finished. `known`: folders one may be about, for
-/// the notes of older versions, which don't say.
-pub fn unfinished_moves(p: &AppPaths, known: &[PathBuf]) -> Vec<Unfinished> {
-    let mut found = Vec::new();
-    for e in fs::read_dir(&p.vault_dir).into_iter().flatten().flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        // Registered since: its files are in its encrypted copy.
-        let Some(tag) = name
-            .strip_prefix(".move-")
-            .filter(|tag| !p.vault_dir.join(tag).exists())
-        else {
-            continue;
-        };
-        let noted = fs::read_to_string(e.path().join("path")).ok();
-        let browsers = crate::browsers::BROWSERS.iter();
-        let folder = noted
-            .map(PathBuf::from)
-            .into_iter()
-            .chain(known.iter().cloned())
-            .chain(browsers.map(|b| b.profile_dir(&p.home_dir)))
-            .find(|folder| id(folder) == tag);
-        found.extend(unfinished(p, &e.path(), folder));
-    }
-    found
-}
-/// An interrupted move must use the original verified copy, including when
-/// the source was partly emptied or the user retries on another workstation.
-pub(super) fn pending_backup(p: &AppPaths, path: &Path) -> Result<Option<PathBuf>> {
-    let journal = move_journal(p, path);
-    match fs::symlink_metadata(&journal) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(err(e)),
-        Ok(m) if m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0 => {
-            backup::recorded(p, &journal).map(Some).ok_or_else(|| {
-                match unfinished(p, &journal, Some(path.to_path_buf())) {
-                    Some(left) => left.says(),
-                    None => format!(
-                        "An interrupted import of {} needs its original backup. Retry on the computer holding the backup recorded in {}.",
-                        path.display(), journal.display()
-                    ),
-                }
-            })
-        }
-        Ok(_) => Err(format!("Unsafe recovery directory: {}", journal.display())),
-    }
 }
 pub fn retained_backup(p: &AppPaths, path: &Path) -> Option<PathBuf> {
     let root = store(p, path);

@@ -712,3 +712,32 @@ fn what_the_island_never_got_to_say_is_notified_once() {
         std::fs::remove_dir_all(home).unwrap();
     }
 }
+
+/// A tour the person closes hands over to the island, which lights up where
+/// it sits. One that only makes way for something else says nothing.
+#[test]
+fn the_island_lights_up_only_after_a_tour_the_person_closed() {
+    use crate::app::{welcome::Welcome, Modal};
+    let (mut app, _rx, home) = island_app("tour-hands-over");
+    let mut told = |end: fn(&mut App)| {
+        app.desktop_clock.moments.clear();
+        app.modal = None;
+        app.welcome = Some(Welcome::news(true));
+        end(&mut app);
+        assert!(app.welcome.is_none());
+        let here = |m: &moment::Moment| m.kind == moment::Kind::Here;
+        app.desktop_clock.moments.iter().any(here)
+    };
+    assert!(told(|app| {
+        app.system_calm = true;
+        let _ = app.update(Msg::WelcomeDone);
+    }));
+    assert!(told(|app| {
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(60));
+        app.welcome.as_mut().unwrap().leaving = long_ago;
+        app.drop_left_welcome();
+    }));
+    assert!(!told(|app| app.open(Modal::Discord)));
+    assert!(!told(App::end_news));
+    std::fs::remove_dir_all(home).unwrap();
+}

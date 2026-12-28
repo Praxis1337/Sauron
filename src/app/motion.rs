@@ -1,5 +1,5 @@
 //! Whether anything on screen is moving, so the app asks for frames only
-//! then; and dropping the welcome screen once it has faded.
+//! then.
 
 use super::{App, Guide, Modal};
 use sauron::cli::Tab;
@@ -15,17 +15,6 @@ const POPUP_HOLD: Duration = Duration::from_millis(300);
 const COPIED_LABEL_HOLD: Duration = Duration::from_millis(1900);
 
 impl App {
-    /// Take the welcome screen away once it has faded out.
-    pub(super) fn drop_left_welcome(&mut self) {
-        if self
-            .welcome
-            .as_ref()
-            .is_some_and(super::welcome::Welcome::gone)
-        {
-            self.welcome = None;
-            self.island_here();
-        }
-    }
     /// Whether anything on screen is moving. Animations only run while the
     /// window has focus, so a backgrounded Sauron costs no redraws.
     ///

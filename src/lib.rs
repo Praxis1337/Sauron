@@ -14,6 +14,7 @@ pub mod face;
 pub mod focus;
 pub mod foreign;
 pub mod home_layout;
+mod inotify;
 pub mod instance;
 pub mod logins;
 pub mod logtime;

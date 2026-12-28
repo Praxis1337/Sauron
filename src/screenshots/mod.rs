@@ -22,19 +22,25 @@
 //! asks over D-Bus: through the desktop portal (any program, no dialog for
 //! programs that aren't sandboxed) or GNOME Shell's own screenshot service.
 //! Those never reach the X server, so [`watch_dbus`] listens on the session
-//! bus for such requests and names the program that sent them.
+//! bus for such requests and names the program that sent them. GNOME's own
+//! PrintScreen key and screen recorder ask nobody: [`watch_saved`] notices
+//! their files as they appear in its folders.
 
-mod dbus_saved;
+mod dbus;
 mod own;
+mod saved;
 #[cfg(test)]
 mod tests;
 mod x11;
 
 #[cfg(test)]
-use dbus_saved::{capture_folders, stamped_capture, SCREENSHOT_CALLS};
-pub use dbus_saved::{gnome_capture, reportable_caller, watch_dbus, watch_saved, SavedWatcher};
+use dbus::SCREENSHOT_CALLS;
+pub use dbus::{reportable_caller, watch_dbus};
 use own::is_own_card;
 pub use own::{hand_over, own_card, take_over, OwnCard, HANDOVER};
+pub use saved::{gnome_capture, watch_saved, SavedWatcher};
+#[cfg(test)]
+use saved::{stamped_capture, CaptureFolders};
 #[cfg(test)]
 use x11::is_trusted_compositor_exe;
 pub use x11::{foreign, image_reads, watch, Majors, Read, Watcher};

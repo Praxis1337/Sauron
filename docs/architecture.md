@@ -40,6 +40,7 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
   - [`focus/`](../src/app/update/focus/) — Focus timer (`timer.rs`), tasks (`tasks.rs`), notes (`notes.rs`), and what waits to be saved when the session ends (`unsaved.rs`)
   - [`palette.rs`](../src/app/update/palette.rs), [`sidebar.rs`](../src/app/update/sidebar.rs), [`home.rs`](../src/app/update/home.rs), [`eyes.rs`](../src/app/update/eyes.rs) — Ctrl+P palette, sidebar, Home layout, Eyes Comfort
   - [`share/`](../src/app/update/share/) — Cluster Share state, events, peer/transfer commands, and Vault destination link
+  - [`tours.rs`](../src/app/update/tours.rs) — The intro and What's new: their buttons, when What's new opens by itself, and how each one ends
   - [`logs.rs`](../src/app/update/logs.rs) — Audit log, bug reports, removal of the old detailed log
   - [`settings.rs`](../src/app/update/settings.rs) — Protection switches, presets, custom port rules, theme/accent
   - [`updates.rs`](../src/app/update/updates.rs) — App self-update, the update card's side in the app, and automatic Dev updates

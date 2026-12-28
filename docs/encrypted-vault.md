@@ -104,8 +104,9 @@ See [Unlock Methods](unlock-methods.md).
 | [`src/vault/overlay/mod.rs`](../src/vault/overlay/mod.rs) | Cipher store paths, registration, retained backup management, `heal_missing` |
 | [`src/vault/overlay/mount.rs`](../src/vault/overlay/mount.rs) | `gocryptfs` mount/unmount (all or some folders), guard permissions, `unlocked_dirs`, `in_use`, `lock_folder`, `enroll_and_unlock`, `clear_locked_folder` |
 | [`src/vault/overlay/sync.rs`](../src/vault/overlay/sync.rs) | `rsync` copy & verification, `RENAME_EXCHANGE`, `enroll`, `import` (with in-use refusal and move resume), `finish_import`, `remove_encryption` |
+| [`src/vault/overlay/moves.rs`](../src/vault/overlay/moves.rs) | The notes of interrupted moves to the local disk: where a folder's files are until its encrypted copy is set up (`unfinished_moves`, `leftover_copies`) |
 | [`src/vault/overlay/password.rs`](../src/vault/overlay/password.rs) | Atomic vault password rotation across all enrolled directories |
-| [`src/vault/overlay/tests.rs`](../src/vault/overlay/tests.rs) | Overlay unit tests (exchange, healing, interrupted moves, import verification) |
+| [`src/vault/overlay/tests.rs`](../src/vault/overlay/tests.rs) | Overlay unit tests (exchange, healing, import verification), with interrupted moves in `tests/moves.rs` |
 | [`src/vault/backup.rs`](../src/vault/backup.rs) | Backup placement policy and local-disk backup tracking |
 | [`src/vault/space.rs`](../src/vault/space.rs) | Disk-space, inode, and sparse-file estimation |
 | [`src/vault/installer.rs`](../src/vault/installer.rs) | `gocryptfs` discovery, version checking, and pinned binary installer |
@@ -113,12 +114,12 @@ See [Unlock Methods](unlock-methods.md).
 | [`src/vault/logout.rs`](../src/vault/logout.rs) | `flush_on_logout`: flushing and unmounting the open folders when the session ends |
 | [`src/vault/stale_temps.rs`](../src/vault/stale_temps.rs) | Deleting copies an interrupted write left in Sauron's data folder, at start |
 | [`src/app/update/vault.rs`](../src/app/update/vault.rs) | GUI state transitions for vault actions, backups, password changes, and reset |
-| [`src/app/view/vault.rs`](../src/app/view/vault.rs) | Vault split view and folder/browser inspector UI |
+| [`src/app/view/vault.rs`](../src/app/view/vault.rs) | Vault split view and folder/browser inspector UI, with the page's notices in `vault/notices.rs` |
 | [`assets/gocryptfs.tsv`](../assets/gocryptfs.tsv) | Pinned `gocryptfs` tarball URL, size, and SHA-256 checksum |
 | [`tests/integration/m1_vault.rs`](../tests/integration/m1_vault.rs) | Vault integration & live FUSE tests (round trip, per-item unlock and add, crashed mount, Clear folder safety, per-item removal) |
 
 Live tests need gocryptfs and `/dev/fuse`, and run in throwaway homes under `/tmp`. They use Sauron's own installed copy of gocryptfs, or the one named by `SAURON_TEST_GOCRYPTFS`; the app's tests (the last command) need that variable set, and `live_space_plans` downloads the pinned release instead. CI runs none of them, and nothing else tests encrypting, resuming or removing with a real gocryptfs mount: run all three before and after a change to the vault.
 
     cargo test --test integration -- --ignored m1_vault::live_ m1_vault::real_mount_same_path
-    cargo test --lib -- --ignored vault::overlay::tests::live_ live_face_and_phone
+    cargo test --lib -- --ignored vault::overlay::tests:: live_face_and_phone
     SAURON_TEST_GOCRYPTFS=~/.local/share/sauron/bin/gocryptfs cargo test --bin sauron -- --ignored vault_flows

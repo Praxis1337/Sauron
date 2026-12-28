@@ -106,6 +106,14 @@ impl App {
         self.face_enrolled = vault::face::enrolled(&self.p);
         self.face_old = vault::face::enrolled_with_old_models(&self.p);
     }
+    /// Save the settings without a word: nobody asked to save, so no
+    /// "Settings saved" over whatever the page says now. A write that fails
+    /// shows.
+    pub(super) fn save_quietly(&mut self) {
+        if let Err(e) = self.c.save_atomic(&self.p) {
+            self.notice = e.to_string();
+        }
+    }
     pub(super) fn open(&mut self, m: Modal) {
         if matches!(m, Modal::FaceSettings | Modal::FaceSetup(_)) {
             self.refresh_face();
@@ -113,7 +121,7 @@ impl App {
         // Something asks over What's new (a protected browser opened from
         // GNOME): it makes way, and comes back after if it wasn't seen.
         if self.welcome.as_ref().is_some_and(|w| w.news) {
-            self.welcome = None;
+            self.drop_tour();
         }
         if !matches!(m, Modal::ForgetFace | Modal::FaceSetup(_)) {
             self.face_again = false;

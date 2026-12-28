@@ -69,23 +69,17 @@ impl Opens {
             if n <= 0 {
                 break;
             }
-            let mut at = 0;
-            while at + 16 <= n as usize {
-                let word = |i: usize| {
-                    u32::from_ne_bytes(buffer[at + i..at + i + 4].try_into().expect("4 bytes"))
-                };
-                let (wd, mask, len) = (word(0) as i32, word(4), word(12) as usize);
-                if mask & libc::IN_IGNORED != 0 {
-                    self.watched.remove(&wd);
-                } else if let Some(path) = self.watched.get(&wd) {
-                    if mask & libc::IN_OPEN != 0 {
+            for event in crate::inotify::events(&buffer[..n as usize]) {
+                if event.mask & libc::IN_IGNORED != 0 {
+                    self.watched.remove(&event.wd);
+                } else if let Some(path) = self.watched.get(&event.wd) {
+                    if event.mask & libc::IN_OPEN != 0 {
                         changes.push((path.clone(), 1));
                     }
-                    if mask & (libc::IN_CLOSE_WRITE | libc::IN_CLOSE_NOWRITE) != 0 {
+                    if event.mask & (libc::IN_CLOSE_WRITE | libc::IN_CLOSE_NOWRITE) != 0 {
                         changes.push((path.clone(), -1));
                     }
                 }
-                at += 16 + len;
             }
         }
         changes

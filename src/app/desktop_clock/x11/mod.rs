@@ -31,13 +31,14 @@ mod surface;
 mod trace;
 use super::dconf::Watch;
 use super::{
-    behind::Wallpaper,
     media::Media,
     model::Frame,
     moment::{Moments, Way},
     notify::{GnomeBanners, Notices, Tray},
     overview::Overview,
-    paint, Beat, Event as Output,
+    paint,
+    wallpaper::Wallpaper,
+    Beat, Event as Output,
 };
 pub(in crate::app) use desktop::on_wayland;
 use desktop::Desktop;

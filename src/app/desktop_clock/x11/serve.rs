@@ -17,7 +17,7 @@ use super::{
     Beat, Output, Result, Served,
 };
 use crate::app::desktop_clock::{
-    behind::{Behind, Frosting, Wallpaper},
+    behind::{Behind, Frosting},
     bloom::{Bloom, Click, Side},
     dconf::Changed,
     island::{spot, Island, Mode, Shape, GROWN_H, GROWN_W, REMINDER},
@@ -28,6 +28,7 @@ use crate::app::desktop_clock::{
     overview::Overview,
     turning::Turning,
     turns::Rules,
+    wallpaper::Wallpaper,
 };
 use std::{
     io::{ErrorKind, Read},

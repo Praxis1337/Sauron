@@ -10,7 +10,8 @@
 //!   pill, its arrows and a song's change; `paint`: their drawing;
 //!   `moment`: what the pill says for a moment (Focus over, a goal, a file)
 //!   and a file's light on its way;
-//!   `behind`: the frosted glass behind its cards.
+//!   `behind`: the frosted glass behind its cards; `wallpaper`: GNOME's
+//!   wallpaper, for that glass and for Settings' preview.
 //! - `preview`: the island drawn for Settings › Island's preview.
 //! - `notify`: notifications; `media`: what's playing (`covers`: its
 //!   covers); `picture`: images.
@@ -34,10 +35,10 @@ mod preview;
 mod tools;
 mod turning;
 mod turns;
+mod wallpaper;
 mod x11;
 use super::{App, Msg};
-pub(crate) use behind::{reach, Behind, Wallpaper};
-pub(super) use behind::{wallpaper_small, Desk, DeskFrom};
+pub(crate) use behind::{reach, Behind};
 pub(super) use gsettings::{gsettings, Ran};
 use iced::{futures::channel::mpsc, Subscription, Task};
 pub(crate) use island::{ease, spring};
@@ -62,6 +63,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
+pub(crate) use wallpaper::Wallpaper;
+pub(super) use wallpaper::{wallpaper_small, Desk, DeskFrom};
 pub(super) use x11::on_wayland;
 pub(super) use x11::{screens, GnomeClock};
 

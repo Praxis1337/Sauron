@@ -265,9 +265,19 @@ fn recognises_gnomes_screenshots_and_recordings() {
         "XDG_PICTURES_DIR=\"$HOME/Bilder\"\n",
     )
     .unwrap();
-    let folders = capture_folders(&home);
-    assert_eq!(folders[0], home.join("Bilder/Screenshots"));
-    assert_eq!(folders[2], home.join("Videos/Screencasts"), "fallback");
+    let folders = CaptureFolders::of(&home);
+    assert_eq!(folders.screenshots, home.join("Bilder/Screenshots"));
+    let fallback = home.join("Videos/Screencasts");
+    assert_eq!(folders.screencasts, fallback);
+    // A new folder in Pictures may be "Screenshots" in another language;
+    // recordings are only noticed in GNOME's own folder.
+    let watched = |parent: &str, name: &str| {
+        let parent = home.join(parent);
+        folders.may_hold(&parent, &parent.join(name))
+    };
+    assert!(watched("Bilder", "Bildschirmfotos") && watched("Videos", "Screencasts"));
+    assert!(!watched("Bilder", ".hidden") && !watched("Videos", "Holidays"));
+    assert!(!watched("Bilder/Holidays", "Beach"));
     fs::remove_dir_all(&home).unwrap();
     let saved = Saved {
         path: "/h/Pictures/Screenshots/Screenshot from x.png".into(),
