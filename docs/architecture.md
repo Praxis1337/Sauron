@@ -58,7 +58,7 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
   - [`palette.rs`](../src/app/view/palette.rs) — Ctrl+P command palette
   - [`browser_setup.rs`](../src/app/view/browser_setup.rs), [`face_setup.rs`](../src/app/view/face_setup.rs), [`phone_setup.rs`](../src/app/view/phone_setup.rs) — Guided setup wizards
   - [`updates.rs`](../src/app/view/updates.rs) — Update check and hero-banner release sheet
-  - [`welcome/`](../src/app/view/welcome/) — The tours over the whole window: the intro for someone new, and **What's new** after a big update (`mod.rs`), with the island drawn live by its own painter (`island.rs`) and the tools' little pictures (`demo.rs`)
+  - [`welcome/`](../src/app/view/welcome/) — The tours over the whole window: the intro for someone new, and **What's new** after a big update (`mod.rs`): the steps that fill the window (`steps.rs`), and the panel the tools and What's new share (`panel.rs`), with the island drawn live by its own painter (`island.rs`) or a little picture (`demo.rs`)
   - [`widgets/`](../src/app/view/widgets/) — Shared buttons, toggles, segmented controls, glass cards, badges, glyphs, and `section_title` (serif section headings)
 
 ### Custom Visuals & Canvas Components

@@ -166,3 +166,73 @@ fn whats_new_left_behind_does_not_stop_attendo_or_cover_settings() {
     assert!(app.welcome.is_none() && app.tab == Tab::Settings);
     std::fs::remove_dir_all(home).unwrap();
 }
+
+/// Words only this step shows.
+fn heading(step: super::welcome::Step) -> &'static str {
+    use super::welcome::Step::*;
+    match step {
+        Beta => "Welcome to Sauron.",
+        Community => "Built by the community,\nfor the community.",
+        Island => "It all happens up here.",
+        LogTime => "Know your log time.",
+        Share => "Send files straight to another post.",
+        Monitor => "Know what touches your session.",
+        Vault => "Lock your folders and browser.",
+        Coming => "This is just the start.",
+        Notice => "You shape what's next.",
+        NewIsland => "Meet the island.",
+        NewMessages => "Messages and music, right there.",
+        NewAttendo => "Your week, as Attendo counts it.",
+    }
+}
+
+/// Drawn for real, the pictures beside the tools included, in a window
+/// `width` wide, still and halfway through arriving. What the pictures look
+/// like isn't checked, only that nothing panics and the words are the step's.
+fn every_step_draws_at(width: f32) {
+    use super::welcome::{Step, Welcome};
+    const TICK: &str = "Tick the box above to get started.";
+    let mut renderer = headless_renderer();
+    let (mut app, home) = calm_app(&format!("tours-draw-{width}"));
+    let mut draws = |tour: fn(bool) -> Welcome, island: bool, step: Step, agreed: bool| {
+        for calm in [true, false] {
+            app.window_size = iced::Size::new(width, 700.);
+            app.system_calm = calm;
+            let mut w = tour(island);
+            w.step = w.steps.iter().position(|s| *s == step).unwrap() as u8;
+            w.agreed = agreed;
+            w.start -= Duration::from_secs(3);
+            w.step_at -= Duration::from_millis(600);
+            app.welcome = Some(w);
+            let picture = window_pixels(&app, &mut renderer, app.window_size);
+            let blank = picture.chunks(4).all(|pixel| pixel == &picture[..4]);
+            assert!(!blank, "{step:?} at {width} is blank");
+            if calm {
+                let texts = window_texts(&app, app.window_size);
+                let says = |text: &str| texts.iter().any(|t| t == text);
+                assert!(says(heading(step)), "{step:?} at {width}: {texts:?}");
+                assert_eq!(says(TICK), step == Step::Notice && !agreed);
+            }
+        }
+    };
+    for tour in [Welcome::intro, Welcome::news] {
+        for step in tour(true).steps {
+            draws(tour, true, step, false);
+        }
+    }
+    // Without the island, these two show the week instead.
+    draws(Welcome::intro, false, Step::LogTime, false);
+    draws(Welcome::news, false, Step::NewAttendo, false);
+    draws(Welcome::intro, true, Step::Notice, true);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn every_step_of_the_tours_draws_in_a_narrow_window() {
+    every_step_draws_at(820.);
+}
+
+#[test]
+fn every_step_of_the_tours_draws_in_a_wide_window() {
+    every_step_draws_at(1100.);
+}

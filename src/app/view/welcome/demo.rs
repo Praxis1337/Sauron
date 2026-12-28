@@ -9,12 +9,23 @@ use iced::{
 };
 use sauron::logtime::WEEKDAY_NAMES;
 
-/// The little moving picture beside each tool: Log time's week filling in,
-/// a file crossing to a teammate's post, Monitor's sensors pulsing, and a
-/// folder's padlock clicking shut. Each plays once, then holds (Monitor
-/// keeps pulsing).
+/// The tool a little moving picture is about.
+#[derive(Clone, Copy)]
+pub(super) enum Demo {
+    /// The week filling in.
+    LogTime,
+    /// A file crossing to a teammate's post.
+    Share,
+    /// The sensors pulsing.
+    Monitor,
+    /// A folder's padlock clicking shut.
+    Vault,
+}
+
+/// The little moving picture beside each tool. Each plays once, then holds
+/// (Monitor keeps pulsing).
 pub(super) struct ToolDemo {
-    pub(super) tool: u8,
+    pub(super) tool: Demo,
     pub(super) lt: f32,
     pub(super) alpha: f32,
 }
@@ -75,8 +86,8 @@ impl canvas::Program<Msg> for ToolDemo {
         );
         let scale = w / 380.;
         match self.tool {
-            // Log time: the week's bars grow and today's counter ticks up.
-            0 => {
+            // The week's bars grow and today's counter ticks up.
+            Demo::LogTime => {
                 let grow = ease_out((lt - 0.2) / 1.0);
                 let mins = (104. * grow).round() as u32;
                 f.fill_text(canvas::Text {
@@ -129,8 +140,8 @@ impl canvas::Program<Msg> for ToolDemo {
                     white(0.14),
                 );
             }
-            // Cluster Share: a file slides from your post to a teammate's.
-            1 => {
+            // A file slides from your post to a teammate's.
+            Demo::Share => {
                 let cy = h * 0.45;
                 let bx = 92. * scale;
                 let post = |f: &mut Frame, cx: f32, name: &str, lit: bool| {
@@ -200,8 +211,8 @@ impl canvas::Program<Msg> for ToolDemo {
                     tone(INTRO_KICK, 1.),
                 );
             }
-            // Monitor: screen, mic and camera light up and keep pulsing.
-            2 => {
+            // Screen, mic and camera light up and keep pulsing.
+            Demo::Monitor => {
                 let cy = h * 0.46;
                 const SENSORS: [(Icon, &str); 3] = [
                     (Icon::ScreenShare, "Screen"),
@@ -242,8 +253,8 @@ impl canvas::Program<Msg> for ToolDemo {
                     );
                 }
             }
-            // Vault: the folder's padlock drops shut.
-            _ => {
+            // The folder's padlock drops shut.
+            Demo::Vault => {
                 let lock = ease_out((lt - 0.5) / 0.5);
                 let (cx, cy) = (w / 2., h * 0.44);
                 glyph(
@@ -299,9 +310,18 @@ impl canvas::Program<Msg> for ToolDemo {
     }
 }
 
-/// The small picture on an idea's card: a kanban board, a clock or a target.
+/// An idea on the "what's coming" step.
+#[derive(Clone, Copy)]
+pub(super) enum Idea {
+    /// Team projects: a kanban board.
+    Projects,
+    /// The prayer and time planner: a clock.
+    Planner,
+}
+
+/// The small picture on an idea's card.
 pub(super) struct IdeaGlyph {
-    pub(super) kind: u8,
+    pub(super) idea: Idea,
     pub(super) color: Color,
 }
 
@@ -325,9 +345,9 @@ impl canvas::Program<Msg> for IdeaGlyph {
             .with_line_cap(canvas::LineCap::Round)
             .with_line_join(canvas::LineJoin::Round);
         let at = |x: f32, y: f32| Point::new(x * s, y * s);
-        match self.kind {
+        match self.idea {
             // Three columns of cards.
-            0 => {
+            Idea::Projects => {
                 for (x, h) in [(3., 16.), (9.5, 11.), (16., 7.)] {
                     f.stroke(
                         &Path::rounded_rectangle(
@@ -340,7 +360,7 @@ impl canvas::Program<Msg> for IdeaGlyph {
                 }
             }
             // A clock: the day, planned.
-            _ => {
+            Idea::Planner => {
                 f.stroke(&Path::circle(at(11., 11.), 8. * s), pen);
                 f.stroke(
                     &Path::new(|b| {
