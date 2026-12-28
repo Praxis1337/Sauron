@@ -1,5 +1,15 @@
 use super::*;
 
+/// The gocryptfs the live tests copy into their homes: the one named by
+/// `SAURON_TEST_GOCRYPTFS`, or this account's own.
+fn real_gocryptfs() -> PathBuf {
+    let own = || {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        home.join(".local/share/sauron/bin/gocryptfs")
+    };
+    std::env::var_os("SAURON_TEST_GOCRYPTFS").map_or_else(own, PathBuf::from)
+}
+
 fn enrolled_but_deleted(label: &str) -> (AppPaths, PathBuf) {
     let home = std::env::temp_dir().join(format!("bc-missing-{label}-{}", unique()));
     fs::create_dir_all(&home).unwrap();
@@ -279,12 +289,6 @@ fn live_a_folder_whose_encrypted_data_was_deleted_encrypts_again() {
     let mut p = AppPaths::from_home(home.clone());
     p.local_disk = home.join("goinfre");
     fs::create_dir(&p.local_disk).unwrap();
-    let source = std::env::var_os("SAURON_TEST_GOCRYPTFS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".local/share/sauron/bin/gocryptfs")
-        });
     let bin = p.data_dir.join("bin");
     for dir in [
         home.join(".local"),
@@ -295,7 +299,7 @@ fn live_a_folder_whose_encrypted_data_was_deleted_encrypts_again() {
         let _ = fs::create_dir(&dir);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    fs::copy(&source, bin.join("gocryptfs")).unwrap();
+    fs::copy(real_gocryptfs(), bin.join("gocryptfs")).unwrap();
     fs::set_permissions(bin.join("gocryptfs"), fs::Permissions::from_mode(0o700)).unwrap();
     private_tree(&p).unwrap();
     let pw = || Zeroizing::new("test".to_string());
@@ -343,12 +347,6 @@ fn live_adding_a_folder_resumes_its_interrupted_move() {
     let mut p = AppPaths::from_home(home.clone());
     p.local_disk = home.join("goinfre");
     fs::create_dir(&p.local_disk).unwrap();
-    let source = std::env::var_os("SAURON_TEST_GOCRYPTFS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".local/share/sauron/bin/gocryptfs")
-        });
     let bin = p.data_dir.join("bin");
     for dir in [
         home.join(".local"),
@@ -359,7 +357,7 @@ fn live_adding_a_folder_resumes_its_interrupted_move() {
         let _ = fs::create_dir(&dir);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    fs::copy(&source, bin.join("gocryptfs")).unwrap();
+    fs::copy(real_gocryptfs(), bin.join("gocryptfs")).unwrap();
     fs::set_permissions(bin.join("gocryptfs"), fs::Permissions::from_mode(0o700)).unwrap();
     private_tree(&p).unwrap();
     let pw = || Zeroizing::new("test".to_string());
@@ -625,10 +623,8 @@ fn live_remove_encryption_recovers_missing_view_and_stale_restore_record() {
     let home = std::env::temp_dir().join(format!("bc-live-rm-{}", unique()));
     fs::create_dir_all(&home).unwrap();
     let p = AppPaths::from_home(home.clone());
-    let src =
-        PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share/sauron/bin/gocryptfs");
     fs::create_dir_all(p.data_dir.join("bin")).unwrap();
-    fs::copy(&src, p.data_dir.join("bin/gocryptfs")).unwrap();
+    fs::copy(real_gocryptfs(), p.data_dir.join("bin/gocryptfs")).unwrap();
 
     let folder = p.home_dir.join("Secret");
     fs::create_dir(&folder).unwrap();
@@ -908,10 +904,8 @@ fn live_remove_encryption_detects_corrupt_gocryptfs_block_and_skips_on_confirm()
     let home = std::env::temp_dir().join(format!("bc-live-eio-{}", unique()));
     fs::create_dir_all(&home).unwrap();
     let p = AppPaths::from_home(home.clone());
-    let src =
-        PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share/sauron/bin/gocryptfs");
     fs::create_dir_all(p.data_dir.join("bin")).unwrap();
-    fs::copy(&src, p.data_dir.join("bin/gocryptfs")).unwrap();
+    fs::copy(real_gocryptfs(), p.data_dir.join("bin/gocryptfs")).unwrap();
 
     let folder = p.home_dir.join(".config/BraveSoftware/Brave-Browser");
     fs::create_dir_all(folder.join("Default/IndexedDB/https_claude.ai_0.indexeddb.leveldb"))
@@ -1010,10 +1004,8 @@ fn live_remove_all_handles_corrupt_diriv_non_ascii_and_backslash_siblings() {
     let home = std::env::temp_dir().join(format!("bc-live-all-{}", unique()));
     fs::create_dir_all(&home).unwrap();
     let p = AppPaths::from_home(home.clone());
-    let src =
-        PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share/sauron/bin/gocryptfs");
     fs::create_dir_all(p.data_dir.join("bin")).unwrap();
-    fs::copy(&src, p.data_dir.join("bin/gocryptfs")).unwrap();
+    fs::copy(real_gocryptfs(), p.data_dir.join("bin/gocryptfs")).unwrap();
 
     let folder = p.home_dir.join("VaultFolder");
     fs::create_dir_all(folder.join("Default")).unwrap();
@@ -1233,18 +1225,12 @@ fn live_pair(label: &str) -> (AppPaths, PathBuf, PathBuf) {
     let mut p = AppPaths::from_home(fs::canonicalize(&home).unwrap());
     p.local_disk = p.home_dir.join("goinfre");
     fs::create_dir(&p.local_disk).unwrap();
-    let source = std::env::var_os("SAURON_TEST_GOCRYPTFS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".local/share/sauron/bin/gocryptfs")
-        });
     let bin = p.data_dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
     for dir in [&p.home_dir.join(".local/share"), &p.data_dir, &bin] {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    fs::copy(source, bin.join("gocryptfs")).unwrap();
+    fs::copy(real_gocryptfs(), bin.join("gocryptfs")).unwrap();
     fs::set_permissions(bin.join("gocryptfs"), fs::Permissions::from_mode(0o700)).unwrap();
     private_tree(&p).unwrap();
     let (a, b) = (p.home_dir.join("Docs/Private"), p.home_dir.join("Notes"));
@@ -1445,7 +1431,7 @@ fn live_a_folder_left_open_by_a_crash_takes_no_plain_files() {
     let (p, _, b) = live_pair("crash");
     open_one(&p, &b);
     // The session ends without Sauron: only the mount goes.
-    unmount_once(&b, false).unwrap();
+    unmount(&b, &id(&b)).unwrap();
     seal_left_open(&p);
     assert!(fs::write(b.join("plain"), b"x").is_err());
     open_one(&p, &b);
@@ -1838,7 +1824,7 @@ fn live_files_saved_into_a_locked_folder_stay_in_reach() {
     let (p, _, b) = live_pair("saved");
     // The session ends without Sauron, and a file is saved into the folder.
     open_one(&p, &b);
-    unmount_once(&b, false).unwrap();
+    unmount(&b, &id(&b)).unwrap();
     fs::write(b.join("thesis"), b"today").unwrap();
     let one = std::slice::from_ref(&b);
     let tries: [(&str, &dyn Fn() -> Result<()>); 5] = [

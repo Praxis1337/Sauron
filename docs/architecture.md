@@ -104,5 +104,5 @@ Configuration is persisted atomically in `~/.config/sauron/settings.ini` (migrat
 | [`src/theme.rs`](../src/theme.rs) | Light/dark/accent color palettes and Iced widget paint styles |
 | [`src/icons.rs`](../src/icons.rs) | Embedded Tabler icon font subset (`assets/icons/tabler-icons.ttf`) |
 | [`src/layers.rs`](../src/layers.rs) | Custom Iced overlay/layering container |
-| [`src/app/tests.rs`](../src/app/tests.rs), [`src/app/tests/`](../src/app/tests/) | End-to-end GUI state-machine tests, one file per feature, with shared fixtures in `support.rs` |
+| [`src/app/tests.rs`](../src/app/tests.rs), [`src/app/tests/`](../src/app/tests/) | End-to-end GUI state-machine tests, one file per feature, with shared fixtures in `support.rs` and drawing the window without a screen in `headless.rs` |
 | [`tests/integration/m1_config_audit_cli.rs`](../tests/integration/m1_config_audit_cli.rs) | Integration tests for config, audit log, and CLI |

@@ -379,34 +379,16 @@ fn send_to_three(app: &mut App, home: &std::path::Path) {
     assert_eq!(code_box(app), Some("c2r9p1"));
 }
 
-/// Every text on the page as laid out in the test window.
-fn texts_on_page(app: &App) -> Vec<String> {
-    use iced::advanced::{widget, widget::operation::Operation, Layout};
-    struct Texts(Vec<String>);
-    impl Operation for Texts {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-            operate(self);
-        }
-        fn text(&mut self, _: Option<&widget::Id>, _: iced::Rectangle, text: &str) {
-            self.0.push(text.to_string());
-        }
-    }
-    let renderer = super::palette::headless_renderer();
-    let mut view = app.render();
-    let mut tree = widget::Tree::new(&view);
-    let node = super::palette::lay_out(&mut view, &mut tree, &renderer);
-    let mut texts = Texts(Vec::new());
-    view.as_widget_mut()
-        .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
-    texts.0
-}
-
 #[test]
 fn a_send_to_several_posts_goes_on_when_one_stops_receiving() {
     let (mut app, mut cmds, home) = share_app("share-batch", Tab::Share);
     send_to_three(&mut app, &home);
     // The code box names what it sends.
-    let named = |app: &App| texts_on_page(app).iter().any(|t| t.contains("batch.pdf"));
+    let named = |app: &App| {
+        window_texts(app, WINDOW)
+            .iter()
+            .any(|t| t.contains("batch.pdf"))
+    };
     assert!(named(&app));
     let _ = app.update(Msg::SharePinChanged("12".into()));
     posts_around(&mut app, &[1]);
@@ -547,12 +529,12 @@ fn paste_on_page(app: &mut App, clip: &str) {
             self.seen += 1;
         }
     }
-    let renderer = super::palette::headless_renderer();
+    let renderer = headless_renderer();
     let mut messages = Vec::new();
     {
         let mut view = app.render();
         let mut tree = widget::Tree::new(&view);
-        let node = super::palette::lay_out(&mut view, &mut tree, &renderer);
+        let node = lay_out(&mut view, &mut tree, &renderer, WINDOW);
         let mut at = 0;
         loop {
             let mut focus = Focus { at, seen: 0 };
@@ -583,7 +565,7 @@ fn paste_on_page(app: &mut App, clip: &str) {
                     &renderer,
                     &mut Clip(clip.into()),
                     &mut Shell::new(&mut messages),
-                    &iced::Rectangle::with_size(iced::Size::new(1000., 700.)),
+                    &iced::Rectangle::with_size(WINDOW),
                 );
             }
         }

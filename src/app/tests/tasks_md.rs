@@ -1,41 +1,10 @@
 //! Tasks.md as the board reads and writes it: untitled cards, an unreadable
 //! file, and the timer's seconds across conflicts.
 
-use super::palette::{headless_renderer, lay_out};
 use super::*;
 use crate::app::update::focus::FocusMsg as F;
 use sauron::focus::Section;
 use std::{fs, time::Instant};
-
-fn flow(app: &mut App, msg: F) {
-    let _ = app.update(Msg::Flow(msg));
-}
-
-/// Every piece of text the window shows now, in order.
-fn texts(app: &App) -> Vec<String> {
-    use iced::advanced::widget::{operation::Operation, Id};
-    struct Collect(Vec<String>);
-    impl Operation for Collect {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-            operate(self);
-        }
-        fn text(&mut self, _: Option<&Id>, _: iced::Rectangle, text: &str) {
-            self.0.push(text.to_string());
-        }
-    }
-    let renderer = headless_renderer();
-    let mut view = app.render();
-    let mut tree = iced::advanced::widget::Tree::new(&view);
-    let node = lay_out(&mut view, &mut tree, &renderer);
-    let mut found = Collect(Vec::new());
-    view.as_widget_mut().operate(
-        &mut tree,
-        iced::advanced::Layout::new(&node),
-        &renderer,
-        &mut found,
-    );
-    found.0
-}
 
 /// The clock as Focus and Home show it.
 fn clock(app: &App) -> String {
@@ -67,7 +36,7 @@ fn an_unreadable_tasks_md_keeps_the_running_timer_on_the_focus_page() {
     let _ = app.update(Msg::Tab(Tab::Focus));
     flow(&mut app, F::Inspector(true));
     flow(&mut app, F::Pane(crate::app::focus::Pane::Timer));
-    let shown = texts(&app);
+    let shown = window_texts(&app, WINDOW);
     assert!(
         shown.iter().any(|t| t.contains("Restore a readable")),
         "{shown:?}"
@@ -85,7 +54,7 @@ fn an_unreadable_tasks_md_keeps_the_running_timer_on_the_focus_page() {
 fn an_unreadable_tasks_md_keeps_the_running_timer_on_home() {
     let (mut app, home) = running_then_unreadable("paused-timer-home");
     let _ = app.update(Msg::Tab(Tab::Home));
-    let shown = texts(&app);
+    let shown = window_texts(&app, WINDOW);
     assert!(
         shown.iter().any(|t| t.contains("Can't read Tasks.md")),
         "{shown:?}"

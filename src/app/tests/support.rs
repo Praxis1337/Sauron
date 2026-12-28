@@ -1,6 +1,10 @@
-//! Shared fixtures: apps set up in a temporary home.
+//! Shared fixtures: apps set up in a temporary home, a real vault, and what
+//! a person does on the Focus and Notes pages.
 
 use super::*;
+use crate::app::update::focus::FocusMsg as F;
+use iced::widget::text_editor::{Action, Edit};
+use std::fs;
 
 pub(super) fn home_app(name: &str) -> (App, PathBuf) {
     let home = std::env::temp_dir().join(format!("sg-home-{name}-{}", std::process::id()));
@@ -110,4 +114,89 @@ impl Drop for RealVault {
             let _ = std::fs::remove_dir_all(&self.home);
         }
     }
+}
+
+/// A signed release found on the update server.
+pub(super) fn release(build: u64) -> sauron::updates::Release {
+    sauron::updates::Release {
+        channel: sauron::updates::Channel::Dev,
+        build,
+        commit: "c".repeat(40),
+        version: "0.9.0".into(),
+        notes: vec![],
+        banner: None,
+    }
+}
+
+/// One Focus message, handled as the app does.
+pub(super) fn flow(app: &mut App, msg: F) {
+    let _ = app.update(Msg::Flow(msg));
+}
+
+/// Pastes `text` in the open note.
+pub(super) fn paste(app: &mut App, text: &str) {
+    flow(
+        app,
+        F::Edit(Action::Edit(Edit::Paste(text.to_string().into()))),
+    );
+}
+
+/// Writes `file` in the notes folder `dir`, with the folders it's in.
+pub(super) fn write_note(dir: &std::path::Path, file: &str, text: &str) {
+    let p = dir.join(file);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+/// Another app writes `file`, at a time of its own.
+pub(super) fn write_outside(dir: &std::path::Path, file: &str, text: &str) {
+    write_note(dir, file, text);
+    let later = std::time::SystemTime::now() + Duration::from_secs(2);
+    let f = fs::File::options().write(true).open(dir.join(file));
+    f.unwrap().set_modified(later).unwrap();
+}
+
+/// Where the note at `path` is in the list.
+pub(super) fn note_at(app: &App, path: &str) -> usize {
+    app.focus
+        .notes
+        .iter()
+        .position(|n| n.path() == path)
+        .unwrap_or_else(|| panic!("no note {path}"))
+}
+
+/// The path of the open note.
+pub(super) fn open_path(app: &App) -> String {
+    app.focus.notes[app.focus.note].path()
+}
+
+/// A click on a note's row: press, then let go.
+pub(super) fn click_note(app: &mut App, path: &str) {
+    let i = note_at(app, path);
+    flow(app, F::NotePress(i));
+    flow(app, F::NoteRelease);
+}
+
+/// A click in the open note's text.
+pub(super) fn click_text(app: &mut App) {
+    flow(app, F::Edit(Action::Click(iced::Point::new(5., 5.))));
+}
+
+/// New note in the list, `name` typed for it but not entered.
+pub(super) fn name_a_note(app: &mut App, name: &str) {
+    flow(app, F::NewNoteIn(String::new()));
+    flow(app, F::NamingDraft(name.into()));
+}
+
+/// The once-a-second tick, a second after the last edit.
+pub(super) fn second_later(app: &mut App) {
+    let ago = Instant::now() - Duration::from_secs(1);
+    if app.focus.tasks_dirty.is_some() {
+        app.focus.tasks_dirty = Some(ago);
+    }
+    if app.focus.notes_dirty.is_some() {
+        app.focus.notes_dirty = Some(ago);
+    }
+    app.ticks = 3;
+    let _ = app.focus_tick();
 }

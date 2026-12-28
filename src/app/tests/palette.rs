@@ -328,48 +328,6 @@ fn palette_rename_closes_trash_view() {
     std::fs::remove_dir_all(home).unwrap();
 }
 
-/// A text field's state in the widget tree.
-pub(super) type FieldState =
-    iced::widget::text_input::State<<iced::Renderer as iced::advanced::text::Renderer>::Paragraph>;
-
-/// The text fields' states in `tree`, in order.
-pub(super) fn text_fields(tree: &mut iced::advanced::widget::Tree) -> Vec<&mut FieldState> {
-    if tree.tag == iced::advanced::widget::tree::Tag::of::<FieldState>() {
-        return vec![tree.state.downcast_mut::<FieldState>()];
-    }
-    tree.children.iter_mut().flat_map(text_fields).collect()
-}
-
-/// The window size the tests below lay out and draw.
-const WINDOW: iced::Size = iced::Size::new(1000., 700.);
-
-/// iced's headless software (tiny-skia) renderer, as its own tests use.
-pub(super) fn headless_renderer() -> iced::Renderer {
-    use iced::advanced::renderer::Headless;
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap()
-        .block_on(<iced::Renderer as Headless>::new(
-            iced::Font::default(),
-            iced::Pixels(16.),
-            Some("tiny-skia"),
-        ))
-        .unwrap()
-}
-
-/// Lays `view` out in the test window.
-pub(super) fn lay_out(
-    view: &mut iced::Element<'_, Msg>,
-    tree: &mut iced::advanced::widget::Tree,
-    renderer: &iced::Renderer,
-) -> iced::advanced::layout::Node {
-    view.as_widget_mut().layout(
-        tree,
-        renderer,
-        &iced::advanced::layout::Limits::new(iced::Size::ZERO, WINDOW),
-    )
-}
-
 /// Runs Ctrl+P's focus request on the laid-out window, the way iced runs
 /// `operation::focus(PALETTE_FIELD)`: it finds the field by its id.
 fn run_focus_request(
@@ -409,7 +367,7 @@ fn ctrl_p_focus_finds_the_field_during_the_wait_and_keeps_it() {
         // top layer, with its one field there, found by its id.
         let mut view = app.render();
         let mut tree = iced::advanced::widget::Tree::new(&view);
-        let node = lay_out(&mut view, &mut tree, &renderer);
+        let node = lay_out(&mut view, &mut tree, &renderer, WINDOW);
         run_focus_request(&mut view, &mut tree, &node, &renderer);
         drop(view);
         let fields = text_fields(tree.children.last_mut().unwrap());
@@ -433,28 +391,12 @@ fn ctrl_p_focus_finds_the_field_during_the_wait_and_keeps_it() {
 
 /// The window as the software renderer draws it, after Ctrl+P's focus
 /// request (so a focused field's caret would show too).
-fn window_pixels(app: &App, renderer: &mut iced::Renderer) -> Vec<u8> {
-    use iced::advanced::{renderer::Headless as _, Renderer as _};
+fn focused_window_pixels(app: &App, renderer: &mut iced::Renderer) -> Vec<u8> {
     let mut view = app.render();
     let mut tree = iced::advanced::widget::Tree::new(&view);
-    let node = lay_out(&mut view, &mut tree, renderer);
+    let node = lay_out(&mut view, &mut tree, renderer, WINDOW);
     run_focus_request(&mut view, &mut tree, &node, renderer);
-    // A fresh frame: nothing left from the last one drawn.
-    renderer.reset(iced::Rectangle::new(iced::Point::ORIGIN, WINDOW));
-    view.as_widget().draw(
-        &tree,
-        renderer,
-        &iced::Theme::Dark,
-        &iced::advanced::renderer::Style::default(),
-        iced::advanced::Layout::new(&node),
-        iced::mouse::Cursor::Unavailable,
-        &iced::Rectangle::new(iced::Point::ORIGIN, WINDOW),
-    );
-    renderer.screenshot(
-        iced::Size::new(WINDOW.width as u32, WINDOW.height as u32),
-        1.,
-        iced::Color::BLACK,
-    )
+    draw(&view, &tree, &node, renderer, WINDOW)
 }
 
 /// The page's picture (the blurred backdrop) is taken during the wait: the
@@ -471,9 +413,9 @@ fn the_waiting_palette_draws_nothing_over_the_page() {
         // The page's own slide-in is over, so only the palette can differ.
         app.tab_changed = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
         app.backdrop.since = Instant::now().checked_add(Duration::from_secs(60));
-        let waiting = window_pixels(&app, &mut renderer);
+        let waiting = focused_window_pixels(&app, &mut renderer);
         let open = app.palette.take();
-        let page = window_pixels(&app, &mut renderer);
+        let page = focused_window_pixels(&app, &mut renderer);
         app.palette = open;
         assert!(
             waiting == page,
@@ -481,7 +423,7 @@ fn the_waiting_palette_draws_nothing_over_the_page() {
         );
         app.backdrop.since = Instant::now().checked_sub(Duration::from_secs(1));
         assert!(
-            window_pixels(&app, &mut renderer) != page,
+            focused_window_pixels(&app, &mut renderer) != page,
             "the panel shows after (calm {calm})"
         );
         std::fs::remove_dir_all(home).unwrap();

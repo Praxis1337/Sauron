@@ -183,17 +183,6 @@ fn settings_pin_favorite_and_startup_updates_config_and_notice() {
     std::fs::remove_dir_all(home).unwrap();
 }
 
-fn release(build: u64) -> sauron::updates::Release {
-    sauron::updates::Release {
-        channel: sauron::updates::Channel::Dev,
-        build,
-        commit: "c".repeat(40),
-        version: "0.9.0".into(),
-        notes: vec![],
-        banner: None,
-    }
-}
-
 /// `app` hears of build `build` from a background check.
 fn told(app: &mut App, build: u64) {
     let _ = app.update(Msg::UpdatesChecked(

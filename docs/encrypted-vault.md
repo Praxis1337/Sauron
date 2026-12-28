@@ -117,7 +117,8 @@ See [Unlock Methods](unlock-methods.md).
 | [`assets/gocryptfs.tsv`](../assets/gocryptfs.tsv) | Pinned `gocryptfs` tarball URL, size, and SHA-256 checksum |
 | [`tests/integration/m1_vault.rs`](../tests/integration/m1_vault.rs) | Vault integration & live FUSE tests (round trip, per-item unlock and add, crashed mount, Clear folder safety, per-item removal) |
 
-Live tests need gocryptfs and `/dev/fuse` and run in throwaway homes under `/tmp`; they use Sauron's own installed copy of gocryptfs (or `SAURON_TEST_GOCRYPTFS`):
+Live tests need gocryptfs and `/dev/fuse`, and run in throwaway homes under `/tmp`. They use Sauron's own installed copy of gocryptfs, or the one named by `SAURON_TEST_GOCRYPTFS`; the app's tests (the last command) need that variable set, and `live_space_plans` downloads the pinned release instead. CI runs none of them, and nothing else tests encrypting, resuming or removing with a real gocryptfs mount: run all three before and after a change to the vault.
 
     cargo test --test integration -- --ignored m1_vault::live_ m1_vault::real_mount_same_path
-    cargo test --lib -- --ignored live_adding_a_folder live_face_and_phone
+    cargo test --lib -- --ignored vault::overlay::tests::live_ live_face_and_phone
+    SAURON_TEST_GOCRYPTFS=~/.local/share/sauron/bin/gocryptfs cargo test --bin sauron -- --ignored vault_flows

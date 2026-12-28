@@ -4,17 +4,6 @@ use iced::widget::text_editor::{Action, Edit};
 use sauron::share::{PeerInfo, ShareCmd, ShareEvent};
 use std::fs;
 
-fn flow(app: &mut App, msg: F) {
-    let _ = app.update(Msg::Flow(msg));
-}
-
-fn paste(app: &mut App, text: &str) {
-    flow(
-        app,
-        F::Edit(Action::Edit(Edit::Paste(text.to_string().into()))),
-    );
-}
-
 #[test]
 fn autosave_leaves_other_notes_and_external_deletions_alone() {
     let (mut app, home) = home_app("external-notes");
@@ -735,63 +724,6 @@ fn gnome_s_banners_are_put_back_however_sauron_stops() {
     assert_eq!(ran, ["banners"]);
 }
 
-fn write_note(dir: &std::path::Path, file: &str, text: &str) {
-    let p = dir.join(file);
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, text).unwrap();
-}
-
-/// Another app writes `file`, at a time of its own.
-fn write_outside(dir: &std::path::Path, file: &str, text: &str) {
-    write_note(dir, file, text);
-    let later = std::time::SystemTime::now() + Duration::from_secs(2);
-    let f = fs::File::options().write(true).open(dir.join(file));
-    f.unwrap().set_modified(later).unwrap();
-}
-
-fn at(app: &App, path: &str) -> usize {
-    app.focus
-        .notes
-        .iter()
-        .position(|n| n.path() == path)
-        .unwrap_or_else(|| panic!("no note {path}"))
-}
-
-fn open_path(app: &App) -> String {
-    app.focus.notes[app.focus.note].path()
-}
-
-/// A click on a note's row: press, then let go.
-fn click_note(app: &mut App, path: &str) {
-    let i = at(app, path);
-    flow(app, F::NotePress(i));
-    flow(app, F::NoteRelease);
-}
-
-/// A click in the open note's text.
-fn click_text(app: &mut App) {
-    flow(app, F::Edit(Action::Click(iced::Point::new(5., 5.))));
-}
-
-/// New note in the list, `name` typed for it but not entered.
-fn name_a_note(app: &mut App, name: &str) {
-    flow(app, F::NewNoteIn(String::new()));
-    flow(app, F::NamingDraft(name.into()));
-}
-
-/// The once-a-second tick, a second after the last edit.
-fn second_later(app: &mut App) {
-    let ago = Instant::now() - Duration::from_secs(1);
-    if app.focus.tasks_dirty.is_some() {
-        app.focus.tasks_dirty = Some(ago);
-    }
-    if app.focus.notes_dirty.is_some() {
-        app.focus.notes_dirty = Some(ago);
-    }
-    app.ticks = 3;
-    let _ = app.focus_tick();
-}
-
 #[test]
 fn a_name_typed_in_the_list_is_taken_by_going_on_to_something_else() {
     let (mut app, home) = home_app("name-taken");
@@ -948,8 +880,11 @@ fn outside_changes_are_read_while_a_name_is_typed() {
     write_outside(&dir, "New.md", "made outside");
     second_later(&mut app);
     assert!(app.focus.tasks.iter().any(|t| t.title == "Outside"));
-    assert_eq!(app.focus.notes[at(&app, "Other")].text, "changed outside");
-    assert_eq!(app.focus.notes[at(&app, "New")].text, "made outside");
+    assert_eq!(
+        app.focus.notes[note_at(&app, "Other")].text,
+        "changed outside"
+    );
+    assert_eq!(app.focus.notes[note_at(&app, "New")].text, "made outside");
     // The name goes on being typed, at the same place in the list.
     assert!(app.focus.naming && app.focus.naming_draft == "Exam plan");
     assert_eq!(
@@ -990,21 +925,20 @@ fn outside_changes_are_read_while_a_name_is_typed() {
 /// keeps the cursor all the same.
 #[test]
 fn the_name_field_keeps_the_cursor_when_the_list_changes() {
-    use super::palette::{headless_renderer, lay_out, text_fields};
     let (mut app, home) = home_app("name-field");
     let _ = app.update(Msg::Tab(Tab::Notes));
     let dir = app.focus.dir.clone();
     write_note(&dir, "Other.md", "other");
     write_note(&dir, "School/Pipes.md", "pipes");
     app.focus_load();
-    let i = at(&app, "School/Pipes");
+    let i = note_at(&app, "School/Pipes");
     flow(&mut app, F::Note(i));
     flow(&mut app, F::RenameOpen);
     assert!(app.focus.naming);
     let renderer = headless_renderer();
     let mut view = app.view();
     let mut tree = iced::advanced::widget::Tree::new(&view);
-    let node = lay_out(&mut view, &mut tree, &renderer);
+    let node = lay_out(&mut view, &mut tree, &renderer, WINDOW);
     let field = crate::app::update::focus::LIST_NAME_FIELD;
     let mut focus = iced::advanced::widget::operation::focusable::focus::<()>(field.into());
     view.as_widget_mut().operate(
@@ -1046,7 +980,7 @@ fn rename_top_note(name: &str, to: &str) -> (String, String) {
     flow(&mut app, F::Name(to.into()));
     flow(&mut app, F::Rename);
     assert_eq!(open_path(&app), to);
-    let text = app.focus.notes[at(&app, "Links")].text.clone();
+    let text = app.focus.notes[note_at(&app, "Links")].text.clone();
     let link = sauron::focus::links(&text).remove(0);
     flow(&mut app, F::OpenLink(link));
     let opens = open_path(&app);

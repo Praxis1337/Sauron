@@ -2090,49 +2090,22 @@ fn the_password_is_checked_before_a_phone_is_paired() {
 #[test]
 #[ignore = "requires gocryptfs and a usable /dev/fuse"]
 fn each_folder_says_how_it_was_opened_itself() {
-    use std::os::unix::fs::PermissionsExt;
-    let home = std::env::temp_dir().join(format!("sg-opened-how-{}", std::process::id()));
-    std::fs::create_dir_all(&home).unwrap();
-    let mut paths = AppPaths::from_home(home.clone());
-    paths.local_disk = home.join("goinfre");
-    std::fs::create_dir(&paths.local_disk).unwrap();
-    let bin = paths.data_dir.join("bin");
-    for dir in [
-        home.join(".local"),
-        home.join(".local/share"),
-        paths.data_dir.clone(),
-        bin.clone(),
-    ] {
-        let _ = std::fs::create_dir(&dir);
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let gocryptfs = std::env::var_os("SAURON_TEST_GOCRYPTFS").expect("SAURON_TEST_GOCRYPTFS");
-    std::fs::copy(gocryptfs, bin.join("gocryptfs")).unwrap();
-    let (alpha, beta) = (home.join("Alpha"), home.join("Beta"));
-    let dirs = vec![alpha.clone(), beta.clone()];
-    for d in &dirs {
-        std::fs::create_dir(d).unwrap();
-        std::fs::write(d.join("note"), "x").unwrap();
-    }
-    let pw = || Zeroizing::new("test".to_owned());
-    let lock = || vault::execute(&paths, Mode::Encrypt, &dirs, pw(), None).unwrap();
+    let v = RealVault::new("opened-how", &["Alpha", "Beta"]);
+    let (alpha, beta) = (v.home.join("Alpha"), v.home.join("Beta"));
+    let dirs = [alpha.clone(), beta.clone()];
+    let pw = || Zeroizing::new("right".to_owned());
+    let lock = || vault::execute(&v.p, Mode::Encrypt, &dirs, pw(), None).unwrap();
+    // A new vault is open: closed before Sauron starts.
     lock();
-    let cfg = Config {
-        encrypt_dirs: dirs.clone(),
-        ..Config::default()
-    };
-    cfg.save_atomic(&paths).unwrap();
     let start = || {
-        let (mut app, _) = App::new((paths.clone(), cfg.clone(), Tab::Vault));
-        app.modal = None;
-        app.welcome = None;
+        let mut app = v.app();
         app.helper_ready = true;
         app.refresh_vault();
         app
     };
     let said = |app: &mut App, dir: &PathBuf| {
         let _ = app.update(Msg::SelectVault(VaultPick::Folder(dir.clone())));
-        let texts = super::logtime::window_texts(app);
+        let texts = window_texts(app, WINDOW);
         let i = texts.iter().position(|t| t == "Last opened").unwrap();
         texts[i + 1].clone()
     };
@@ -2145,7 +2118,7 @@ fn each_folder_says_how_it_was_opened_itself() {
         (UnlockHow::Phone, "With your phone"),
     ] {
         app.unlock_pending_how = Some(how);
-        let done = vault::unlock_only(&paths, std::slice::from_ref(&alpha), pw(), None);
+        let done = vault::unlock_only(&v.p, std::slice::from_ref(&alpha), pw(), None);
         let _ = app.update(Msg::Done(done.map_err(|e| e.to_string())));
         assert_eq!(said(&mut app, &alpha), words);
         assert_eq!(said(&mut app, &beta), never);
@@ -2157,7 +2130,7 @@ fn each_folder_says_how_it_was_opened_itself() {
     }
     // Then everything, with the face: Alpha was open already.
     app.unlock_pending_how = Some(UnlockHow::Face);
-    let done = vault::execute(&paths, Mode::Decrypt, &dirs, pw(), None);
+    let done = vault::execute(&v.p, Mode::Decrypt, &dirs, pw(), None);
     let _ = app.update(Msg::Done(done.map_err(|e| e.to_string())));
     assert_eq!(said(&mut app, &alpha), "With your phone");
     assert_eq!(said(&mut app, &beta), "With your face");
@@ -2165,15 +2138,11 @@ fn each_folder_says_how_it_was_opened_itself() {
     // Locked, then opened outside this window: the last way in isn't said.
     lock();
     app.refresh_vault();
-    vault::unlock_only(&paths, std::slice::from_ref(&alpha), pw(), None).unwrap();
+    vault::unlock_only(&v.p, std::slice::from_ref(&alpha), pw(), None).unwrap();
     app.refresh_vault();
     assert_eq!(said(&mut app, &alpha), "Open now");
     lock();
     // Started anew, it doesn't know.
     let mut app = start();
     assert_eq!(said(&mut app, &alpha), never);
-    for d in &dirs {
-        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    std::fs::remove_dir_all(home).unwrap();
 }

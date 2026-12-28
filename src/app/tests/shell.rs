@@ -266,7 +266,7 @@ fn medium_fixes_occupied_grace_outgoing_share_send_change_busy_and_ui_labels() {
 
     // #8: Settings -> Encryption -> "Change…" is disabled while busy.
     app.tab = Tab::Settings;
-    app.settings_section = 1;
+    app.settings_section = crate::app::types::section::ENCRYPTION;
     app.busy = true;
     let _ = app.view();
     let _ = app.update(Msg::ChangePassword);

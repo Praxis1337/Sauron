@@ -1,4 +1,5 @@
-//! App tests, one file per area; shared fixtures live in support.rs.
+//! App tests, one file per area. Shared fixtures live in support.rs, and
+//! what lays out and draws the window without a screen in headless.rs.
 //! (`vault_flows` and `home_grid` are named so they don't hide the app's
 //! `vault` and `home` modules.)
 
@@ -9,7 +10,9 @@ use iced::Subscription;
 use sauron::vault::VaultOutcome;
 use std::time::Duration;
 
+mod headless;
 mod support;
+use headless::*;
 use support::*;
 
 mod eyes;
@@ -21,6 +24,7 @@ mod monitoring;
 mod palette;
 mod reduce_motion;
 mod regressions;
+mod settings;
 mod share;
 mod shell;
 mod tasks_md;
