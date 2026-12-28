@@ -866,6 +866,12 @@ impl FocusUi {
         }
     }
 
+    /// Closes the field a folder is renamed in, if it's open.
+    pub fn end_folder_rename(&mut self) {
+        self.renaming_folder = None;
+        self.folder_rename_draft.clear();
+    }
+
     /// Shows note `i` in the editor (an empty editor when there are no
     /// notes).
     pub fn open_note(&mut self, i: usize) {

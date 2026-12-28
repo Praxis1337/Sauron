@@ -359,3 +359,97 @@ fn the_kept_backlinks_follow_edits_renames_and_deletions() {
     assert_eq!(linking(&app), ["School/One"]);
     fs::remove_dir_all(home).unwrap();
 }
+
+/// An app whose notes folder holds `files`, each with its text.
+fn app_with_notes(name: &str, files: &[(&str, &str)]) -> (App, PathBuf, PathBuf) {
+    let (mut app, home) = home_app(name);
+    let _ = app.update(Msg::Tab(Tab::Notes));
+    let dir = app.focus.dir.clone();
+    for (file, text) in files {
+        write_note(&dir, file, text);
+    }
+    app.focus_load();
+    (app, home, dir)
+}
+
+/// Where the last move put its note or folder, while Undo is offered.
+fn undo_offered(app: &App) -> Option<&str> {
+    app.focus.note_moved.as_ref().map(|m| m.path.as_str())
+}
+
+#[test]
+fn a_move_offers_undo_whatever_message_was_on_screen() {
+    let files = [("Ideas.md", "ideas"), ("School/Plan.md", "plan")];
+    let (mut app, home, dir) = app_with_notes("move-message", &files);
+    app.focus.error = "Something older.".into();
+    flow(&mut app, F::MoveNote("Ideas".into(), "School".into()));
+    assert!(dir.join("School/Ideas.md").is_file());
+    assert_eq!(undo_offered(&app), Some("School/Ideas"));
+    assert_eq!(app.focus.error, "");
+
+    fs::create_dir(dir.join("Archive")).unwrap();
+    app.focus_load();
+    app.focus.error = "Something older.".into();
+    flow(&mut app, F::MoveFolder("School".into(), "Archive".into()));
+    assert!(dir.join("Archive/School/Ideas.md").is_file());
+    assert_eq!(undo_offered(&app), Some("Archive/School"));
+    assert_eq!(app.focus.error, "");
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_refused_move_offers_no_undo_and_keeps_its_reason() {
+    let files = [
+        ("Ideas.md", "mine"),
+        ("School/Ideas.md", "another"),
+        ("C/One.md", "one"),
+        ("School/C/Two.md", "two"),
+    ];
+    let (mut app, home, dir) = app_with_notes("move-refused", &files);
+    flow(&mut app, F::MoveNote("Ideas".into(), "School".into()));
+    assert!(app.focus.error.starts_with("Can't move Ideas there: "));
+    assert_eq!(undo_offered(&app), None);
+    flow(&mut app, F::MoveFolder("C".into(), "School".into()));
+    assert!(app.focus.error.starts_with("Can't move C there: "));
+    assert_eq!(undo_offered(&app), None);
+    for (file, text) in files {
+        assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), text);
+    }
+    fs::remove_dir_all(home).unwrap();
+}
+
+/// The note or folder did move, but a note linking to it was changed in
+/// another app meanwhile: its links went to a copy, and the page says so.
+#[test]
+fn a_move_whose_links_cant_be_saved_offers_no_undo_and_says_why() {
+    let moves = [
+        F::MoveNote("School/Ideas".into(), String::new()),
+        F::MoveFolder("School".into(), "Archive".into()),
+    ];
+    for (i, (go, moved)) in moves
+        .into_iter()
+        .zip(["Ideas.md", "Archive/School/Ideas.md"])
+        .enumerate()
+    {
+        let files = [
+            ("Links.md", "see [[School/Ideas]]"),
+            ("School/Ideas.md", "ideas"),
+            ("Archive/Old.md", "old"),
+        ];
+        let (mut app, home, dir) = app_with_notes(&format!("move-links-{i}"), &files);
+        write_outside(&dir, "Links.md", "changed outside");
+        flow(&mut app, go);
+        assert!(dir.join(moved).is_file() && !dir.join("School/Ideas.md").exists());
+        assert_eq!(undo_offered(&app), None);
+        let why = &app.focus.error;
+        assert!(why.contains("Links (Sauron conflict).md"), "{why}");
+        let read = |file: &str| fs::read_to_string(dir.join(file)).unwrap();
+        assert_eq!(read("Links.md"), "changed outside");
+        let link = moved.trim_end_matches(".md");
+        assert_eq!(
+            read("Links (Sauron conflict).md"),
+            format!("see [[{link}]]")
+        );
+        fs::remove_dir_all(home).unwrap();
+    }
+}

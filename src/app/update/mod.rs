@@ -393,8 +393,7 @@ impl App {
                     }
                     self.focus.context = None;
                     self.focus.new_menu = false;
-                    self.focus.renaming_folder = None;
-                    self.focus.folder_rename_draft.clear();
+                    self.focus.end_folder_rename();
                 }
                 if t == Tab::Notes {
                     self.ensure_focus_loaded();

@@ -7,7 +7,8 @@
 //! again when nothing here is waiting to be saved.
 //!
 //! This file holds the messages, loading, the tick and the dispatcher; the
-//! timer, the task board, the notes and saving have their own files.
+//! timer, the task board, the notes, naming them and saving have their own
+//! files.
 
 use crate::app::{
     focus::{FocusUi, Mode, NoteTarget, Pane, Part, TaskDraft},
@@ -20,6 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod naming;
 mod notes;
 mod saving;
 mod tasks;
