@@ -370,6 +370,7 @@ fn ignored_connections_log_silently_without_popups_notifications_or_badges() {
         local: 22,
         outbound: false,
         state: "ESTAB",
+        owner: None,
     };
 
     let _ = app.update(Msg::Network {
@@ -539,6 +540,7 @@ fn ignored_connections_counted_so_far_are_written_before_exit() {
         local: 50000,
         outbound: true,
         state: "ESTAB",
+        owner: None,
     };
     let network = |n: usize| Msg::Network {
         previous: [false, false],

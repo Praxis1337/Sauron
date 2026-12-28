@@ -187,6 +187,32 @@ fn unit_preset_plus_explicit_toggle_diverges_to_custom() {
 }
 
 #[test]
+fn unit_asking_ports_is_on_for_every_preset_and_saved() {
+    // On by default, and in a file from before the switch, whatever its
+    // preset.
+    assert!(Config::default().vnc_ask_ports);
+    for preset in ["relaxed", "normal", "strict", "custom"] {
+        let old = format!("[Settings]\nsettings_version=2\npreset={preset}\n");
+        let cfg = Config::parse_ini_bytes(old.as_bytes()).unwrap();
+        assert!(cfg.vnc_ask_ports && cfg.asks_ports(), "{preset}");
+        // Switched off, it stays off and leaves the preset as it is.
+        let off = format!("{old}vnc_ask_ports=false\n");
+        let was = cfg.preset;
+        let cfg = Config::parse_ini_bytes(off.as_bytes()).unwrap();
+        assert!(!cfg.vnc_ask_ports, "{preset}");
+        assert_eq!(cfg.preset, was);
+    }
+    // Saved and read back, it is what it was.
+    let cfg = Config {
+        vnc_ask_ports: false,
+        ..Config::default()
+    };
+    let saved = cfg.serialize_ini_bytes().unwrap();
+    assert!(String::from_utf8_lossy(&saved).contains("vnc_ask_ports=false\n"));
+    assert!(!Config::parse_ini_bytes(&saved).unwrap().vnc_ask_ports);
+}
+
+#[test]
 fn unit_older_files_get_ssh_and_rdp_from_their_preset() {
     // Saved by an earlier version, when Normal left SSH off (and RDP,
     // whose switch is gone: its old line is ignored).

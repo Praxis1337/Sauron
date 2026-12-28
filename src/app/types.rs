@@ -30,6 +30,8 @@ pub enum Switch {
     Monitoring,
     Sessions,
     Vnc,
+    /// Ask listening ports nothing explains whether they are VNC.
+    AskPorts,
     Ssh,
     GitHubSsh,
     CrcTelemetry,

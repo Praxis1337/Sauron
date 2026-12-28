@@ -11,6 +11,11 @@
 //! 3. its open sockets, matched against the listening sockets of
 //!    /proc/net/tcp. Those can be read only for our own processes.
 //!
+//! A server under another name is still known by what it is started with
+//! (`-rfbport`, `-rfbauth`): see [`STARTED_AS`]. And a listening port that
+//! none of this explains can be asked outright (see [`super::ask`]): a VNC
+//! server says so in its greeting, whatever it is called.
+//!
 //! When a server runs and none of that names a port (set in a settings file,
 //! no log, started by root), every port its account listens on is watched as
 //! [`POSSIBLE`]. With no server in sight the usual ports are all there is.
@@ -59,6 +64,43 @@ const SERVERS: &[&str] = &[
     "krfb",
 ];
 
+/// Options only a VNC server is started with, whatever the program is
+/// called: a copy under another name still needs them.
+const STARTED_AS: &[&str] = &["rfbport", "rfbportv6", "rfbauth", "rfbwait"];
+
+/// Programs that start another and stay around with its command line in
+/// their own.
+const LAUNCHERS: &[&str] = &[
+    "sudo",
+    "doas",
+    "su",
+    "runuser",
+    "pkexec",
+    "env",
+    "nohup",
+    "nice",
+    "ionice",
+    "setsid",
+    "timeout",
+    "strace",
+    "ltrace",
+    "ssh",
+    "docker",
+    "podman",
+    "xvfb-run",
+    "sh",
+    "bash",
+    "dash",
+    "zsh",
+    "python",
+    "python3",
+    "perl",
+    "systemd-run",
+    "flatpak",
+    "firejail",
+    "bwrap",
+];
+
 /// A listening socket of /proc/net/tcp{,6}. The owner and inode are missing
 /// from tables that stop at the state column.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +125,8 @@ pub(super) struct Ports {
 struct Server {
     pid: u32,
     uid: u32,
+    /// What it is called: its known name, or the renamed copy's.
+    program: String,
     /// Ports on its command line.
     named: BTreeSet<u16>,
     /// Inodes of its open sockets; `None` when they can't be read.
@@ -110,6 +154,32 @@ pub(super) struct Finder {
     /// Ports of a command line that were seen listening. They stay the
     /// server's while it runs, even if it stops taking new viewers.
     proven: BTreeSet<u16>,
+    /// Listening sockets (port and inode) that were asked what they are,
+    /// and what they said. One that answered is never asked again.
+    asked: HashMap<(u16, u64), Said>,
+}
+
+/// What a listening socket said when asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Said {
+    Vnc,
+    /// Something else, or nothing every time it was asked.
+    Not,
+    /// Nothing so far, after this many tries: asked again from `at` on.
+    Again {
+        tries: usize,
+        at: Instant,
+    },
+}
+
+/// How long after a try that got no answer the next one is made: a server
+/// started on demand can take a while to say its first word. After these it
+/// is left alone.
+const AGAIN: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(30)];
+
+/// What a listening socket is asked and remembered by.
+fn socket(listener: &Listener) -> (u16, u64) {
+    (listener.port, listener.inode.unwrap_or(0))
 }
 
 impl Finder {
@@ -222,6 +292,15 @@ impl Finder {
         if !self.sighted || !self.servers.is_empty() {
             found.extend(self.logged.iter().filter(|port| listening(**port)));
         }
+        // A socket that greeted as VNC is one for as long as it listens.
+        self.asked
+            .retain(|asked, _| listeners.iter().any(|l| socket(l) == *asked));
+        found.extend(
+            self.asked
+                .iter()
+                .filter(|(_, said)| **said == Said::Vnc)
+                .map(|((port, _), _)| *port),
+        );
         let mut possible = BTreeSet::new();
         for server in &self.servers {
             // One whose sockets were read and aren't listening takes no
@@ -246,6 +325,109 @@ impl Finder {
         }
         Ports { found, possible }
     }
+
+    /// The next listening socket worth asking what it is: one other machines
+    /// can reach, that nothing has named yet and that hasn't answered. It
+    /// counts as asked from here on, so it is never handed out twice at
+    /// once. `named` says whether a port already has a name of its own;
+    /// `own` gives the inodes of Sauron's own sockets, which are never asked.
+    pub(super) fn next_to_ask(
+        &mut self,
+        listeners: &[Listener],
+        known: &Ports,
+        named: impl Fn(u16) -> bool,
+        own: impl FnOnce() -> BTreeSet<u64>,
+        now: Instant,
+    ) -> Option<Listener> {
+        let waiting: Vec<&Listener> = listeners
+            .iter()
+            .filter(|l| {
+                !l.ip.is_loopback()
+                    && !USUAL.contains(&l.port)
+                    && !known.found.contains(&l.port)
+                    && !named(l.port)
+                    && match self.asked.get(&socket(l)) {
+                        None => true,
+                        Some(Said::Again { at, .. }) => now >= *at,
+                        Some(_) => false,
+                    }
+            })
+            .collect();
+        if waiting.is_empty() {
+            return None;
+        }
+        let own = own();
+        let ours = |l: &Listener| l.inode.is_some_and(|inode| own.contains(&inode));
+        let mut next = None;
+        for listener in waiting {
+            if ours(listener) {
+                self.asked.insert(socket(listener), Said::Not);
+            } else if next.is_none() {
+                // Until it answers, this try got nothing.
+                let tries = match self.asked.get(&socket(listener)) {
+                    Some(Said::Again { tries, .. }) => *tries,
+                    _ => 0,
+                };
+                let said = match AGAIN.get(tries) {
+                    Some(wait) => Said::Again {
+                        tries: tries + 1,
+                        at: now + *wait,
+                    },
+                    None => Said::Not,
+                };
+                self.asked.insert(socket(listener), said);
+                next = Some(listener.clone());
+            }
+        }
+        next
+    }
+
+    /// What a socket handed out by [`Finder::next_to_ask`] said: VNC or
+    /// not, or `None` for nothing at all, which leaves it to be tried again.
+    pub(super) fn answered(&mut self, listener: &Listener, vnc: Option<bool>) {
+        // Only one that is still waiting: the socket may be gone since.
+        let waiting = self.asked.get_mut(&socket(listener));
+        if let (Some(said), Some(vnc)) = (waiting, vnc) {
+            *said = if vnc { Said::Vnc } else { Said::Not };
+        }
+    }
+
+    /// The server program behind a listening socket, when one can be told:
+    /// the one that names the port or holds the socket, or the only server
+    /// its account runs that names no port of its own.
+    pub(super) fn program(&self, listener: &Listener) -> Option<&str> {
+        let holds = |server: &&Server| {
+            // A port on a command line is its owner's word only: any
+            // account can start a process that names any port.
+            let names = server.named.contains(&listener.port)
+                && listener.uid.is_none_or(|uid| uid == server.uid);
+            names
+                || listener.inode.is_some_and(|inode| {
+                    inode != 0
+                        && server
+                            .sockets
+                            .as_ref()
+                            .is_some_and(|sockets| sockets.contains(&inode))
+                })
+        };
+        let server = self.servers.iter().find(holds).or_else(|| {
+            let mut same = self
+                .servers
+                .iter()
+                // One that names its port elsewhere isn't on this one.
+                .filter(|server| Some(server.uid) == listener.uid && server.named.is_empty());
+            let only = same.next()?;
+            same.next().is_none().then_some(only)
+        })?;
+        Some(&server.program)
+    }
+
+    /// The port the server's log names, when it names just one.
+    pub(super) fn log_port(&self) -> Option<u16> {
+        let mut ports = self.logged.iter();
+        let only = ports.next()?;
+        ports.next().is_none().then_some(*only)
+    }
 }
 
 /// The VNC server the process `pid` is, if it is one. Processes can exit
@@ -254,10 +436,10 @@ fn server_at(root: &Path, pid: u32) -> Option<Server> {
     let dir = root.join(pid.to_string());
     let cmdline = fs::read(dir.join("cmdline")).unwrap_or_default();
     let comm = fs::read_to_string(dir.join("comm")).unwrap_or_default();
-    let (program, _) = crate::procs::identify(&cmdline, &comm)?;
-    if !SERVERS.contains(&program.as_str()) {
-        return None;
-    }
+    let program = crate::procs::identify(&cmdline, &comm)
+        .map(|(program, _)| program)
+        .filter(|program| SERVERS.contains(&program.as_str()))
+        .or_else(|| renamed(&cmdline))?;
     let uid = fs::metadata(&dir).ok()?.uid();
     let sockets = fs::read_dir(dir.join("fd")).ok().map(|fds| {
         fds.flatten()
@@ -268,12 +450,42 @@ fn server_at(root: &Path, pid: u32) -> Option<Server> {
         pid,
         uid,
         named: named_ports(&program, &cmdline),
+        program,
         sockets,
     })
 }
 
+/// The name a command line goes by when it is started the way only a VNC
+/// server is (see [`STARTED_AS`]), though nothing knows the program.
+fn renamed(cmdline: &[u8]) -> Option<String> {
+    let mut words = cmdline
+        .split(|&b| b == 0)
+        .filter(|word| !word.is_empty())
+        .map(|word| std::str::from_utf8(word).unwrap_or(""));
+    let base = |word: &'_ str| -> String { word.rsplit('/').next().unwrap_or(word).to_owned() };
+    let program = base(words.next()?);
+    let rest: Vec<&str> = words.collect();
+    // A launcher carries the server's options too (`sudo x11vnc -rfbport
+    // ...`, `timeout 1h x11vnc ...`): the server is its own process, found
+    // by its name, and the launcher is none.
+    if LAUNCHERS.contains(&program.as_str())
+        || rest
+            .iter()
+            .any(|word| SERVERS.contains(&base(word).as_str()))
+    {
+        return None;
+    }
+    rest.iter()
+        .any(|word| {
+            let name = word.split('=').next().unwrap_or(word);
+            name.starts_with('-')
+                && STARTED_AS.contains(&name.trim_start_matches('-').to_ascii_lowercase().as_str())
+        })
+        .then_some(program)
+}
+
 /// The inode in an open socket's link, `socket:[12345]`.
-fn socket_inode(target: &Path) -> Option<u64> {
+pub(super) fn socket_inode(target: &Path) -> Option<u64> {
     target
         .to_str()?
         .strip_prefix("socket:[")?

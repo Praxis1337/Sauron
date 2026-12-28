@@ -24,6 +24,7 @@ impl Config {
         let mut parsed_theme: Option<ThemeMode> = None;
         let mut parsed_accent: Option<Accent> = None;
         let mut parsed_watch_vnc: Option<bool> = None;
+        let mut parsed_vnc_ask_ports: Option<bool> = None;
         let mut settings_version: u32 = 1;
         let mut parsed_watch_ssh: Option<bool> = None;
         let mut parsed_allow_github_ssh: Option<bool> = None;
@@ -164,6 +165,13 @@ impl Config {
                 "watch_vnc" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_watch_vnc = Some(v),
                     Err(err) if lenient => warnings.push(format!("{err}; using default watch_vnc")),
+                    Err(err) => return Err(err),
+                },
+                "vnc_ask_ports" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_vnc_ask_ports = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default vnc_ask_ports"))
+                    }
                     Err(err) => return Err(err),
                 },
                 "watch_ssh" => match parse_bool(val_bytes, line_num) {
@@ -626,6 +634,10 @@ impl Config {
             settings_version < 2 && parsed_preset.is_some_and(|p| p != SecurityPreset::Custom);
         if let Some(v) = parsed_watch_vnc.filter(|_| !preset_decides) {
             cfg.watch_vnc = v;
+        }
+        // Its own switch: a file from before it has it on, like a new one.
+        if let Some(v) = parsed_vnc_ask_ports {
+            cfg.vnc_ask_ports = v;
         }
         if let Some(v) = parsed_watch_ssh.filter(|_| !preset_decides) {
             cfg.watch_ssh = v;

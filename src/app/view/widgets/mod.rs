@@ -177,6 +177,7 @@ pub(super) fn switch_value(c: &sauron::config::Config, id: &str) -> Option<bool>
         "Monitoring" => c.monitoring,
         "Sessions" => c.watch_sessions,
         "Vnc" => c.watch_vnc,
+        "AskPorts" => c.vnc_ask_ports,
         "Ssh" => c.watch_ssh,
         "GitHubSsh" => c.allow_github_ssh,
         "CrcTelemetry" => c.allow_crc_telemetry,

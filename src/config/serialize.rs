@@ -24,6 +24,7 @@ impl Config {
             let _ = writeln!(out, "port_rule={port} {label}");
         }
         let _ = writeln!(out, "watch_vnc={}", self.watch_vnc);
+        let _ = writeln!(out, "vnc_ask_ports={}", self.vnc_ask_ports);
         let _ = writeln!(out, "watch_ssh={}", self.watch_ssh);
         let _ = writeln!(out, "allow_github_ssh={}", self.allow_github_ssh);
         let _ = writeln!(out, "allow_crc_telemetry={}", self.allow_crc_telemetry);

@@ -101,6 +101,7 @@ impl App {
                         return Task::none();
                     }
                     Switch::Vnc => self.c.watch_vnc = v,
+                    Switch::AskPorts => self.c.vnc_ask_ports = v,
                     Switch::Ssh => self.c.watch_ssh = v,
                     Switch::GitHubSsh => self.c.allow_github_ssh = v,
                     Switch::CrcTelemetry => self.c.allow_crc_telemetry = v,

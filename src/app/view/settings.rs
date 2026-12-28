@@ -1218,9 +1218,17 @@ impl App {
             self.toggle_row(
                 k,
                 "Remote desktop (VNC)",
-                "Ports 5900–5999 and reverse 5500.".into(),
+                "Ports 5900–5999, reverse 5500, and wherever a server was moved.".into(),
                 self.c.watch_vnc,
                 Switch::Vnc,
+            ),
+            self.toggle_row(
+                k,
+                "Ask unknown ports",
+                "Connects once to a new listening port to see if it is VNC. Its owner may see that."
+                    .into(),
+                self.c.vnc_ask_ports,
+                Switch::AskPorts,
             ),
             self.toggle_row(
                 k,

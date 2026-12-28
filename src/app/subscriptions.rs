@@ -472,6 +472,7 @@ fn network_watch(
 ) -> Subscription<Msg> {
     let key = (
         config.watch_vnc,
+        config.vnc_ask_ports,
         config.watch_ssh,
         config.allow_github_ssh,
         config.allow_crc_telemetry,
@@ -491,7 +492,8 @@ fn network_watch(
                     loop {
                         let (watch, config) = (std::sync::Arc::clone(&watch), config.clone());
                         let found = tokio::task::spawn_blocking(move || {
-                            let mut watch = watch.lock().unwrap_or_else(|e| e.into_inner());
+                            let shared = watch;
+                            let mut watch = shared.lock().unwrap_or_else(|e| e.into_inner());
                             let previous = watch.unavailable;
                             let peers = watch.poll(&config);
                             let closed = std::mem::take(&mut watch.closed);
@@ -499,7 +501,7 @@ fn network_watch(
                             let vnc_events = std::mem::take(&mut watch.vnc_events);
                             // Ignored connections closing need no word to
                             // the app: only their opening is counted.
-                            (previous != watch.unavailable
+                            let news = (previous != watch.unavailable
                                 || !peers.is_empty()
                                 || !closed.is_empty()
                                 || !ignored.is_empty()
@@ -510,7 +512,19 @@ fn network_watch(
                                 closed,
                                 ignored,
                                 vnc_events,
-                            })
+                            });
+                            // Asking a port what it is takes a moment: with
+                            // the watch unlocked, so the app never waits.
+                            let ask = watch.take_ask();
+                            drop(watch);
+                            if let Some(ask) = ask {
+                                let answered = ask.run();
+                                shared
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .answered(answered);
+                            }
+                            news
                         })
                         .await
                         .ok()

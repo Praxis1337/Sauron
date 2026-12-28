@@ -95,6 +95,10 @@ pub struct Config {
     pub watch_sessions: bool,
     pub custom_ports: std::collections::BTreeMap<u16, String>,
     pub watch_vnc: bool,
+    /// Connect once to a listening port nothing explains and read its
+    /// greeting, to tell a VNC server by what it says (needs `watch_vnc`).
+    /// On unless switched off; a preset leaves it as it is.
+    pub vnc_ask_ports: bool,
     pub watch_ssh: bool,
     /// Ignore outbound SSH connections to GitHub (port 22) when pushing or pulling repos.
     pub allow_github_ssh: bool,
@@ -197,6 +201,7 @@ impl Default for Config {
             watch_sessions: true,
             custom_ports: Default::default(),
             watch_vnc: true,
+            vnc_ask_ports: true,
             watch_ssh: true,
             allow_github_ssh: false,
             allow_crc_telemetry: true,
@@ -330,6 +335,11 @@ impl Config {
             }
             SecurityPreset::Custom => {}
         }
+    }
+
+    /// Whether listening ports nothing explains are asked what they are.
+    pub fn asks_ports(&self) -> bool {
+        self.watch_vnc && self.vnc_ask_ports
     }
 
     pub fn sync_preset_from_toggles(&mut self) {

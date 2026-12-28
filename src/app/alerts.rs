@@ -94,30 +94,35 @@ impl App {
     pub(super) fn alert_text(&self, m: &Modal) -> Option<(String, String)> {
         Some(match m {
             Modal::Threat(peer, time) => {
-                let title = if peer.remote == 0 {
+                let title = if peer.from_log() {
                     format!("{} viewer connected", peer.protocol)
                 } else if peer.outbound {
                     format!("Outbound {} connection", peer.protocol)
                 } else {
                     format!("Inbound {} connection", peer.protocol)
                 };
-                let rule = if peer.remote != 0 && !peer.outbound {
+                let rule = if !peer.from_log() && !peer.outbound {
                     self.c.custom_ports.get(&peer.local).cloned()
                 } else {
                     None
                 }
                 .unwrap_or_else(|| peer.protocol.into());
-                let endpoints = if peer.remote == 0 {
+                let endpoints = if peer.from_log() {
                     format!("remote={} (x11vnc log)", peer.ip)
                 } else {
                     let local = std::net::SocketAddr::new(peer.local_ip, peer.local);
                     let remote = std::net::SocketAddr::new(peer.ip, peer.remote);
                     format!("local={local}\nremote={remote} · state={}", peer.state)
                 };
+                let server = peer
+                    .owner
+                    .as_ref()
+                    .map(|owner| format!("\nServer: {}", owner.text()))
+                    .unwrap_or_default();
                 (
                     title,
                     format!(
-                        "{rule} · {} ({})\n{endpoints}\nDetected {time}",
+                        "{rule} · {} ({})\n{endpoints}{server}\nDetected {time}",
                         peer.direction(),
                         peer.transport(),
                     ),

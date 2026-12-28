@@ -322,7 +322,7 @@ impl App {
                 for peer in peers {
                     let time = chrono::Local::now().format(ALERT_TIME_FMT).to_string();
                     let mut detail = peer.detail();
-                    if peer.remote != 0 && !peer.outbound {
+                    if !peer.from_log() && !peer.outbound {
                         if let Some(label) = self.c.custom_ports.get(&peer.local) {
                             detail = format!("{detail} · {label}");
                         }
@@ -344,6 +344,7 @@ impl App {
                     local: 5900,
                     outbound: false,
                     state: "ESTAB",
+                    owner: None,
                 };
                 self.alert(format!("Test alert · {}", peer.detail()), Detector::Vnc);
                 return self.raise(Modal::Threat(
