@@ -1,5 +1,6 @@
 //! Settings: every section shows its rows, each under its own heading,
-//! whatever the window's width and the state they're in.
+//! whatever the window's width and the state they're in. Then its New
+//! marks, the island's preview, and settings that can't be read.
 
 use super::*;
 use crate::app::types::section::*;
@@ -484,4 +485,304 @@ fn rows_that_come_and_go_stay_under_their_heading() {
         ),
         without(groups(ISLAND), &["Do not disturb"])
     );
+}
+
+/// Open Settings from Home.
+fn show_settings(app: &mut App) {
+    let _ = app.update(Msg::Tab(Tab::Home));
+    let _ = app.update(Msg::Tab(Tab::Settings));
+}
+
+#[test]
+fn new_marks_go_once_their_section_has_been_seen() {
+    use crate::app::types::section::{ENCRYPTION, ISLAND, LOG_TIME, SHARE};
+    let (mut app, home) = home_app("new-marks");
+    app.focused = true;
+    // Settings opens on the section it was last on: one with nothing new.
+    app.settings_section = SHARE;
+    // An account from an older version: the marks are there to see.
+    assert!(app.new_marks_anywhere() && app.new_marks_in(ISLAND));
+    assert!(!app.new_marks_in(SHARE), "nothing new in that section");
+    // A section on screen is seen and saved at once (a quit or a logout
+    // keeps it), and its marks stay for that visit.
+    show_settings(&mut app);
+    let _ = app.update(Msg::SettingsSection(ISLAND));
+    let _ = app.view();
+    assert!(!Config::load(&app.p).unwrap().new_marks_unseen(ISLAND));
+    assert!(app.new_marks_in(ISLAND), "still there on the first visit");
+    assert!(app.new_marks_glinting());
+    let _ = app.update(Msg::Tab(Tab::Home));
+    assert!(!app.new_marks_in(ISLAND));
+    assert!(app.new_marks_in(LOG_TIME) && app.new_marks_anywhere());
+    // Each section changed to is seen, too.
+    show_settings(&mut app);
+    let _ = app.update(Msg::SettingsSection(LOG_TIME));
+    let _ = app.update(Msg::SettingsSection(SHARE));
+    assert!(app.new_marks_in(LOG_TIME));
+    let _ = app.view();
+    // A hidden window shows nothing: a section changed to then isn't seen.
+    let _ = app.update(Msg::Background);
+    let _ = app.update(Msg::WindowHidden);
+    let _ = app.update(Msg::SettingsSection(ENCRYPTION));
+    assert!(Config::load(&app.p).unwrap().new_marks_unseen(ENCRYPTION));
+    let _ = app.update(Msg::ShowWindow);
+    // Left without the sidebar (gocryptfs installed from Settings ›
+    // Encryption opens the Vault): the marks seen are gone all the same.
+    app.tab = Tab::Vault;
+    let _ = app.update(Msg::Frame);
+    assert!(!app.new_marks_in(ENCRYPTION) && !app.new_marks_in(LOG_TIME));
+    // It's saved: the next start doesn't show them again.
+    let next = Config::load(&app.p).unwrap();
+    for seen in [ISLAND, LOG_TIME, ENCRYPTION] {
+        assert!(!next.new_marks_unseen(seen));
+    }
+    assert!(!app.new_marks_anywhere());
+    // Reduce motion keeps the marks still.
+    app.system_calm = true;
+    assert!(!app.new_marks_glinting());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn opening_settings_straight_to_a_section_leaves_the_one_before_unseen() {
+    use crate::app::types::section::{ISLAND, KEYBOARD, LOG_TIME, PROTECTION};
+    // Home's status card, Log time's "Island settings" and the shortcuts
+    // list each open Settings on a section of their own: Log time, where
+    // Settings was last, never came on screen.
+    for (name, msg, lands_on) in [
+        ("status", Msg::StatusSettings, PROTECTION),
+        ("island", Msg::IslandSettings, ISLAND),
+        ("shortcuts", Msg::ShowShortcuts, KEYBOARD),
+    ] {
+        let (mut app, home) = home_app(&format!("new-marks-straight-{name}"));
+        app.focused = true;
+        app.settings_section = LOG_TIME;
+        let _ = app.update(msg);
+        assert_eq!((app.tab, app.settings_section), (Tab::Settings, lands_on));
+        let saved = Config::load(&app.p).unwrap();
+        assert!(
+            saved.new_marks_unseen(LOG_TIME),
+            "{name}: Log time's marks used up though it was never shown"
+        );
+        // The section it did open on is seen.
+        assert_eq!(
+            !saved.new_marks_unseen(ISLAND),
+            lands_on == ISLAND,
+            "{name}"
+        );
+        let _ = app.update(Msg::Tab(Tab::Home));
+        assert!(app.new_marks_in(LOG_TIME), "{name}");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[test]
+fn new_marks_wait_while_the_intro_or_a_popup_covers_settings() {
+    use super::welcome::Welcome;
+    use crate::app::types::section::LOG_TIME;
+    let unseen = |app: &App| Config::load(&app.p).is_ok_and(|c| c.new_marks_unseen(LOG_TIME));
+    // The notice to accept again covers the whole window.
+    let (mut app, home) = home_app("new-marks-covered");
+    app.focused = true;
+    app.settings_section = LOG_TIME;
+    app.c.welcome_seen = true;
+    app.welcome = Some(Welcome::notice_only());
+    let _ = app.update(Msg::ShowSettings);
+    assert_eq!(app.tab, Tab::Settings);
+    assert!(unseen(&app), "seen while the intro covered it");
+    // A popup over Settings: its blurred page isn't read either.
+    app.welcome = None;
+    app.open(Modal::Discord);
+    let _ = app.update(Msg::Frame);
+    assert!(unseen(&app), "seen under a popup");
+    // Uncovered, the section is on screen: seen.
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
+    assert!(!unseen(&app));
+    assert!(app.new_marks_in(LOG_TIME), "still there on this visit");
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn new_marks_seen_do_not_come_back_when_the_window_is_shown_again() {
+    use crate::app::types::section::ENCRYPTION;
+    let (mut app, home) = home_app("new-marks-hide-show");
+    app.focused = true;
+    show_settings(&mut app);
+    let _ = app.update(Msg::SettingsSection(ENCRYPTION));
+    assert!(!Config::load(&app.p).unwrap().new_marks_unseen(ENCRYPTION));
+    assert!(app.new_marks_in(ENCRYPTION), "there for this visit");
+    // The window closes (Sauron stays in the background) and is opened
+    // again later, still on that section: that was another visit.
+    let _ = app.update(Msg::Background);
+    let _ = app.update(Msg::WindowHidden);
+    assert!(app.hidden);
+    let _ = app.update(Msg::ShowWindow);
+    assert!(!app.hidden);
+    assert!(
+        !app.new_marks_in(ENCRYPTION),
+        "marks seen before still say New after a hide and show"
+    );
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn island_marks_wait_for_the_island_to_be_on() {
+    use crate::app::types::section::ISLAND;
+    let (mut app, home) = home_app("new-marks-island-off");
+    app.focused = true;
+    // Off, Settings › Island shows only its switch: nothing new to point at,
+    // and a visit doesn't use its marks up.
+    app.c.desktop_clock.enabled = false;
+    assert!(!app.new_marks_in(ISLAND));
+    show_settings(&mut app);
+    let _ = app.update(Msg::SettingsSection(ISLAND));
+    let _ = app.view();
+    let _ = app.update(Msg::Tab(Tab::Home));
+    // On again, its new rows carry them.
+    app.c.desktop_clock.enabled = true;
+    assert!(app.new_marks_in(ISLAND));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_new_account_sees_no_new_marks() {
+    use super::welcome::Welcome;
+    let (mut app, home) = home_app("new-marks-fresh");
+    app.c.welcome_seen = false;
+    let mut intro = Welcome::notice_only();
+    intro.agreed = true;
+    app.welcome = Some(intro);
+    let _ = app.update(Msg::WelcomeDone);
+    assert!(app.c.welcome_seen);
+    assert!(!app.new_marks_anywhere(), "nothing to compare with");
+    // Someone who had Sauron already keeps theirs through the same intro.
+    let (mut old, old_home) = home_app("new-marks-updated");
+    old.c.welcome_seen = true;
+    let mut intro = Welcome::notice_only();
+    intro.agreed = true;
+    old.welcome = Some(intro);
+    let _ = old.update(Msg::WelcomeDone);
+    assert!(old.new_marks_anywhere());
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(old_home).unwrap();
+}
+
+#[test]
+fn the_island_preview_shows_the_row_pointed_at_or_just_changed() {
+    use crate::app::desktop_clock::{Change, Tool};
+    use crate::app::types::{section::ISLAND, IslandRow};
+    let (mut app, home) = home_app("island-preview");
+    app.focused = true;
+    show_settings(&mut app);
+    let _ = app.update(Msg::SettingsSection(ISLAND));
+    assert_eq!(
+        app.island_preview.0,
+        IslandRow::Show,
+        "it starts from the island"
+    );
+    // The pointer over a row shows it; staying on it doesn't start it again.
+    let _ = app.update(Msg::IslandPreview(IslandRow::Alerts));
+    let since = app.island_preview.1;
+    assert_eq!(app.island_preview.0, IslandRow::Alerts);
+    let _ = app.update(Msg::IslandPreview(IslandRow::Alerts));
+    assert_eq!(app.island_preview.1, since);
+    // Every state draws, with the island docked, floating or off.
+    let rows = [
+        IslandRow::Show,
+        IslandRow::Dock,
+        IslandRow::Timer,
+        IslandRow::Seconds,
+        IslandRow::Notifications,
+        IslandRow::Dnd,
+        IslandRow::Focus,
+        IslandRow::Breaks,
+        IslandRow::Privacy,
+        IslandRow::Alerts,
+        IslandRow::Share,
+        IslandRow::Calls,
+        IslandRow::OneAtATime,
+    ];
+    for (enabled, docked) in [(true, true), (true, false), (false, true)] {
+        app.c.desktop_clock.enabled = enabled;
+        app.c.desktop_clock.docked = docked;
+        for row in rows {
+            let _ = app.update(Msg::IslandPreview(row));
+            let _ = app.view();
+        }
+    }
+    // A change made in Settings shows its own row; others leave it be.
+    assert_eq!(IslandRow::of(Change::Dnd(true)), Some(IslandRow::Dnd));
+    assert_eq!(
+        IslandRow::of(Change::Tool(Tool::Share, false)),
+        Some(IslandRow::Share)
+    );
+    assert_eq!(
+        IslandRow::of(Change::PauseInCalls(false)),
+        Some(IslandRow::Calls)
+    );
+    assert_eq!(IslandRow::of(Change::Goal(30)), None);
+    // Opening Settings again starts from the island itself.
+    show_settings(&mut app);
+    assert_eq!(app.island_preview.0, IslandRow::Show);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// The people at the foot of Settings › General draw in every layout, in
+/// both themes: the button under the words (920), beside them (980, 1240),
+/// and the sections as tabs (780).
+#[test]
+fn the_people_in_general_draw_in_every_layout() {
+    let (mut app, home) = calm_app("credits");
+    app.system_calm = false;
+    app.focused = true;
+    show_settings(&mut app);
+    let _ = app.update(Msg::SettingsSection(crate::app::types::section::GENERAL));
+    for theme in [
+        sauron::config::ThemeMode::Dark,
+        sauron::config::ThemeMode::Light,
+    ] {
+        app.c.theme = theme;
+        for width in [780., 920., 980., 1240.] {
+            app.window_size = iced::Size::new(width, 640.);
+            let _ = app.view();
+        }
+    }
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn settings_that_cant_be_read_are_never_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = std::env::temp_dir().join(format!("sg-unread-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = AppPaths::from_home(home.clone());
+    let mine = Config {
+        theme: ThemeMode::Light,
+        focus_vault: Some(home.join("Notes")),
+        ..Config::default()
+    };
+    mine.save_atomic(&paths).unwrap();
+    let allow = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&paths.settings_file, mode).unwrap()
+    };
+    allow(0o000);
+    let (c, warnings, _) = Config::load_at_start(&paths).unwrap();
+    assert_eq!(warnings.len(), 1);
+    // Someone who had settings isn't new here.
+    assert!(c.welcome_seen && c.notice_accepted && !c.news_unseen());
+    let (mut app, _) = App::new((paths.clone(), c, Tab::Home));
+    let file = paths.settings_file.display().to_string();
+    assert!(app.notice.contains(&file), "{}", app.notice);
+    // Not saved, even once the file could be: these aren't its settings.
+    allow(0o600);
+    app.notice.clear();
+    let _ = app.update(Msg::SetTheme(ThemeMode::Dark));
+    assert_eq!(app.c.theme, ThemeMode::Dark, "for now");
+    assert!(app.notice.starts_with("Not saved") && app.notice.contains(&file));
+    // The next start has them all.
+    let (again, ..) = Config::load_at_start(&paths).unwrap();
+    assert_eq!(again, mine);
+    std::fs::remove_dir_all(home).unwrap();
 }

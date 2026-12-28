@@ -200,3 +200,16 @@ pub(super) fn second_later(app: &mut App) {
     app.ticks = 3;
     let _ = app.focus_tick();
 }
+
+/// Someone who had Sauron before a big update, looking at its window.
+pub(super) fn updated_app(name: &str) -> (App, std::path::PathBuf) {
+    let (mut app, home) = home_app(name);
+    app.welcome = None;
+    app.modal = None;
+    app.focused = true;
+    app.system_calm = true;
+    app.c.welcome_seen = true;
+    app.c.notice_accepted = true;
+    app.c.beta_intro_revision = sauron::config::BETA_INTRO_REVISION;
+    (app, home)
+}

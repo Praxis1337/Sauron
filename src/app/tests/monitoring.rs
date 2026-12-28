@@ -2,6 +2,7 @@
 //! devices and connections, and the rules that ignore some of them.
 
 use super::*;
+use std::fs;
 
 #[test]
 fn camera_and_microphone_alerts_can_be_left_running() {
@@ -733,4 +734,27 @@ fn sudo_in_your_own_terminal_is_logged_without_an_alert() {
     }));
     assert!(app.unseen == 1 && matches!(app.alert, Some(Modal::Foreign(_))));
     std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn monitor_counts_screenshot_and_device_checks_independently() {
+    let (mut app, home) = home_app("monitor-state");
+    for key in [
+        Switch::Vnc,
+        Switch::Ssh,
+        Switch::Tools,
+        Switch::Sessions,
+        Switch::Processes,
+    ] {
+        let _ = app.update(Msg::Toggle(key, false));
+    }
+    let _ = app.update(Msg::Toggle(Switch::Screenshots, false));
+    assert!(app.active());
+    let _ = app.update(Msg::Toggle(Switch::Devices, false));
+    assert!(!app.active());
+    let _ = app.update(Msg::Toggle(Switch::Screenshots, true));
+    assert!(app.active());
+    let _ = app.update(Msg::Toggle(Switch::Monitoring, false));
+    assert!(!app.active());
+    fs::remove_dir_all(home).unwrap();
 }

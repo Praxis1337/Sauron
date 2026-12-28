@@ -1,6 +1,9 @@
 //! Cluster Share: the Home card, the PIN prompt, lookups and vault saves.
 
 use super::*;
+use iced::widget::text_editor::{Action, Edit};
+use sauron::share::{PeerInfo, ShareCmd, ShareEvent};
+use std::fs;
 
 #[test]
 fn share_vault_encryption_requires_active_vault_and_blocks_accept_while_locked() {
@@ -690,4 +693,80 @@ fn share_is_announced_only_while_its_page_is_on_screen() {
     let _ = app.update(Msg::ShowWindow);
     assert_eq!(told_visible(&mut cmds), [true]);
     std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn share_code_confirmation_uses_the_visible_selection() {
+    let (mut app, home) = home_app("share-confirm");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.share.cmd = Some(tx.into());
+    let peer = PeerInfo {
+        host: "test".into(),
+        user: "peer".into(),
+        ip: "127.0.0.1".parse().unwrap(),
+        tcp_port: 4242,
+        relation: "local".into(),
+        receiving: true,
+    };
+    let path = home.join("removed.txt");
+    fs::write(&path, "demo").unwrap();
+    let _ = app.update(Msg::ShareFilesChosen(Ok(Some(vec![path]))));
+    let _ = app.update(Msg::ShareAskSend(peer.clone()));
+    assert!(app.share.pin_target.is_some());
+    let _ = app.update(Msg::ShareRemoveStaged(0));
+    let _ = app.update(Msg::SharePinChanged("123456".into()));
+    let _ = app.update(Msg::ShareConfirmSend);
+    assert!(rx.try_recv().is_err());
+    assert!(app.share.pin_target.is_none());
+
+    let _ = app.update(Msg::ShareToggleTextMode(true));
+    let paste = |text: &str| {
+        Msg::ShareTextEdit(Action::Edit(Edit::Paste(std::sync::Arc::new(text.into()))))
+    };
+    let _ = app.update(paste("old"));
+    let _ = app.update(Msg::ShareAskSend(peer));
+    let _ = app.update(Msg::ShareTextEdit(Action::SelectAll));
+    let _ = app.update(paste("corrected"));
+    let _ = app.update(Msg::SharePinChanged("123456".into()));
+    let _ = app.update(Msg::ShareConfirmSend);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ShareCmd::SendText { text, .. }) if text == "corrected"
+    ));
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn unavailable_vault_blocks_both_manual_and_automatic_file_receipt() {
+    let (mut app, home) = home_app("vault-unavailable");
+    app.c.share_encrypt_vault = true;
+    app.c.share_auto_accept = true;
+    app.c.save_atomic(&app.p).unwrap();
+    app.c = Config::load(&app.p).unwrap();
+    app.count = Ok(1);
+    app.helper_ready = false;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.share.cmd = Some(tx.into());
+    let _ = app.update(Msg::ShareEvent(ShareEvent::IncomingOffer {
+        id: 2,
+        peer_host: "test".into(),
+        peer_ip: "127.0.0.1".parse().unwrap(),
+        name: "demo.txt".into(),
+        is_dir: false,
+        is_text: false,
+        file_count: 1,
+        total_bytes: 10,
+        paired: true,
+    }));
+    assert!(app.share.banner.as_ref().unwrap().0.contains("unavailable"));
+    assert!(rx.try_recv().is_err());
+    let _ = app.update(Msg::ShareAccept(2));
+    assert!(app.share_uses_vault() && app.share_vault_locked());
+    assert_eq!(app.share.save_dir, home.join("Sauron-Share"));
+    assert!(app.share.banner.as_ref().unwrap().1);
+    assert!(app.share.pending_vault_accept.is_none());
+    assert!(rx.try_recv().is_err());
+    let _ = app.update(Msg::ShareToggleVaultEncrypt(false));
+    assert!(!app.share_uses_vault());
+    fs::remove_dir_all(home).unwrap();
 }
