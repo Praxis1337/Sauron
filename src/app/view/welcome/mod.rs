@@ -1,10 +1,16 @@
-//! The beta intro: the warm washes, Sauron's story step by step (beta,
-//! community, the four tools, what's coming, the closing notice), and the
-//! blur it leaves through. The canvas pictures it shows are in [`demo`].
+//! The tours: the warm washes, and on them either the intro (Sauron's story
+//! step by step: beta, community, the tools, what's coming, the closing
+//! notice) or What's new after a big update; and the blur they leave
+//! through. The canvas pictures they show are in [`demo`], the island in
+//! [`island`].
 
 mod demo;
+mod island;
 
-use super::super::{welcome, App, Msg};
+use super::super::{
+    welcome::{self, Step},
+    App, Msg,
+};
 use super::{widgets::*, El, WINDOW_RADIUS};
 use crate::{
     icons::{icon, Icon},
@@ -30,9 +36,76 @@ const INTRO_ACCENT: (u8, u8, u8) = (0xe8, 0x96, 0x7a);
 const INTRO_PEACH: (u8, u8, u8) = (240, 217, 196);
 const INTRO_INK: (u8, u8, u8) = (0x22, 0x21, 0x1f);
 
-/// The steps that each show one tool (Log time, Share, Monitor, Vault).
-const FIRST_TOOL_STEP: u8 = 2;
-const LAST_TOOL_STEP: u8 = 5;
+/// What the counter calls each step.
+fn name(step: Step) -> &'static str {
+    match step {
+        Step::Beta | Step::Notice => "Welcome",
+        Step::Community => "The community",
+        Step::Island | Step::NewIsland => "Island",
+        Step::LogTime | Step::NewAttendo => "Log time",
+        Step::Share => "Cluster Share",
+        Step::Monitor => "Monitor",
+        Step::Vault => "Vault",
+        Step::Coming => "More on the way",
+        Step::NewMessages => "Messages and music",
+    }
+}
+
+/// The words beside a panel's picture: small capitals, a title, a line.
+fn words(step: Step) -> [&'static str; 3] {
+    match step {
+        Step::NewIsland => [
+            "THE ISLAND",
+            "Meet the island.",
+            "The time and your hours, in the top bar. Click it for your month.",
+        ],
+        Step::NewMessages => [
+            "IN THE ISLAND",
+            "Messages and music, right there.",
+            "Notifications now come out of the island instead of GNOME. Your music pauses by itself during calls.",
+        ],
+        Step::NewAttendo => [
+            "LOG TIME",
+            "Your week, as Attendo counts it.",
+            "Sign in to Attendo. Sauron then follows your counted days and your goal.",
+        ],
+        Step::Island => [
+            "ISLAND",
+            "It all happens up here.",
+            "The time, your messages and your music, in the top bar. Click it for your month.",
+        ],
+        Step::LogTime => [
+            "LOG TIME",
+            "Know your log time.",
+            "Counted on your post; locked time never counts. Sign in to Attendo to follow your counted days.",
+        ],
+        Step::Share => [
+            "CLUSTER SHARE",
+            "Send files straight to another post.",
+            "Files, folders and text across the campus network. Encrypted, no cloud.",
+        ],
+        Step::Monitor => [
+            "MONITOR",
+            "Know what touches your session.",
+            "A heads-up when your screen, mic or camera is used, or someone connects remotely.",
+        ],
+        Step::Vault => [
+            "VAULT",
+            "Lock your folders and browser.",
+            "Encrypted with gocryptfs. Unlock with your password, your phone or your face.",
+        ],
+        Step::Beta | Step::Community | Step::Coming | Step::Notice => ["", "", ""],
+    }
+}
+
+/// "0.8.0 BETA" for version "0.8.0-beta", "0.8.0 DEV" for "0.8.0-dev.118".
+fn release(version: &str) -> String {
+    let (number, channel) = version.split_once('-').unwrap_or((version, ""));
+    let channel = channel.split('.').next().unwrap_or("");
+    format!("{number} {}", channel.to_uppercase())
+        .trim_end()
+        .to_owned()
+}
 
 /// One of the intro's colours at opacity `a`.
 fn rgba(c: (u8, u8, u8), a: f32) -> Color {
@@ -71,10 +144,9 @@ impl App {
             .into()
     }
 
-    /// The beta intro: warm washes drifting in, then Sauron's story in
-    /// seven steps (beta, community, four tools, the closing invite). It
-    /// only moves on when the person presses Next; Skip or Get started
-    /// fades it out.
+    /// A tour: warm washes drifting in, then its steps. It only moves on
+    /// when the person presses Next. The intro ends on its notice, which
+    /// Skip leads to; What's new closes from any step.
     pub(super) fn welcome_view(&self, w: &welcome::Welcome) -> El<'_> {
         // Reduce motion: everything already in place, on a still picture.
         let calm = self.calm();
@@ -88,7 +160,7 @@ impl App {
         } else {
             w.step_at.elapsed().as_secs_f32()
         };
-        let appear = ease_out(t / 0.8);
+        let appear = ease_out(t / welcome::ARRIVE);
         let leave = w.leaving.map_or(0., |at| {
             ease_out(at.elapsed().as_secs_f32() / welcome::LEAVE)
         });
@@ -107,11 +179,13 @@ impl App {
         .border_radius(WINDOW_RADIUS);
 
         let first = w.step == 0 && w.prev.is_none();
-        // Steps drawn the same way: the tools share one panel.
-        let panel = |s: u8| match s {
-            FIRST_TOOL_STEP..=LAST_TOOL_STEP => FIRST_TOOL_STEP,
-            _ => s + 10,
+        // The words left were all in place; a picture goes on moving.
+        let left = match w.prev {
+            Some(prev) if w.at(prev).on_panel() => w.prev_lt + lt,
+            _ => 10.,
         };
+        // Steps drawn the same way: the tools share one panel.
+        let panel = |s: u8| (!w.at(s).on_panel()).then_some(s);
         let (pn, ppn) = (panel(w.step), w.prev.map(panel));
         // The step on screen fades in, the one just left fades out; moving
         // between tools keeps their panel up and only swaps what's in it.
@@ -125,16 +199,16 @@ impl App {
             .height(Length::Fill);
         if let Some(prev) = w.prev.filter(|_| ppn != Some(pn) && lt < 0.4) {
             let out = (1. - ease_out(lt / 0.35)) * shown;
-            stage = stage.push(self.intro_step(prev, 10., out, false));
+            stage = stage.push(self.intro_step(w, w.at(prev), left, out, false));
         }
-        stage = stage.push(self.intro_step(w.step, lt, current_alpha * shown, first));
+        stage = stage.push(self.intro_step(w, w.at(w.step), lt, current_alpha * shown, first));
 
         // Top: the name, how far along the story is, and Skip.
         let chrome = ease_out((t - 0.3) / 0.8) * shown;
         let mut progress = Row::new().spacing(6).width(Length::Fill);
-        // One part per step the counter below names ("1 of 7"); the closing
+        // One part per step the counter below names ("1 of 8"); the closing
         // step has no counter, and every part is full by then.
-        for c in 0..welcome::LAST_STEP {
+        for c in 0..w.counted() {
             let filled = if c <= w.step { 1. } else { 0. };
             progress = progress.push(
                 progress_bar(0.0..=1.0, filled)
@@ -147,7 +221,8 @@ impl App {
             );
         }
         let can_act = w.leaving.is_none();
-        let skip: El<'_> = if w.step < welcome::LAST_STEP {
+        let last = w.step >= w.last();
+        let skip: El<'_> = if w.news || !last {
             button(
                 text("Skip")
                     .size(13)
@@ -162,10 +237,15 @@ impl App {
             Space::new().width(40).into()
         };
         let top = row![
-            text("SAURON · BY PRAXIS CLUB")
-                .size(12)
-                .font(ui_font(Weight::Semibold))
-                .color(rgba(INTRO_KICK, chrome)),
+            text(if w.news {
+                let version = release(sauron::updates::installed());
+                format!("WHAT'S NEW · {version}")
+            } else {
+                "SAURON · BY PRAXIS CLUB".to_owned()
+            })
+            .size(12)
+            .font(ui_font(Weight::Semibold))
+            .color(rgba(INTRO_KICK, chrome)),
             progress,
             skip,
         ]
@@ -174,32 +254,24 @@ impl App {
 
         // Bottom: where you are, Back and Next. The last step has its own
         // buttons instead.
-        const NAMES: [&str; 7] = [
-            "Welcome",
-            "The community",
-            "Log time",
-            "Cluster Share",
-            "Monitor",
-            "Vault",
-            "More on the way",
-        ];
-        let nav: El<'_> = if w.step < welcome::LAST_STEP {
-            let nav_in = if first {
+        let nav: El<'_> = if w.news || !last {
+            let nav_in = if first && !w.news {
                 ease_out((t - 2.2) / 0.6)
             } else {
                 ease_out((lt - 0.5) / 0.6)
             } * shown;
-            let next_label = match w.step {
-                0 => "Let's go",
-                welcome::COMING_STEP => "One more thing",
-                _ => "Next",
+            let (next_label, next) = match w.at(w.step) {
+                _ if w.news && last => ("Done", Msg::WelcomeDone),
+                Step::Beta => ("Let's go", Msg::WelcomeNext),
+                Step::Coming => ("One more thing", Msg::WelcomeNext),
+                _ => ("Next", Msg::WelcomeNext),
             };
             let mut nav = row![
                 text(format!(
                     "{} of {} · {}",
                     w.step + 1,
-                    welcome::LAST_STEP,
-                    NAMES[w.step as usize]
+                    w.counted(),
+                    name(w.at(w.step))
                 ))
                 .size(13)
                 .color(rgba(INTRO_KICK, nav_in)),
@@ -216,9 +288,9 @@ impl App {
             }
             nav.push(intro_primary(
                 next_label,
-                true,
+                !(w.news && last),
                 nav_in,
-                (can_act && nav_in > 0.5).then_some(Msg::WelcomeNext),
+                (can_act && nav_in > 0.5).then_some(next),
             ))
             .into()
         } else {
@@ -244,7 +316,14 @@ impl App {
 
     /// One step of the intro at `alpha`, `lt` seconds after it appeared.
     /// Each line fades and rises into place a moment after the one above.
-    fn intro_step(&self, step: u8, lt: f32, alpha: f32, first: bool) -> El<'_> {
+    fn intro_step(
+        &self,
+        w: &welcome::Welcome,
+        step: Step,
+        lt: f32,
+        alpha: f32,
+        first: bool,
+    ) -> El<'_> {
         let serif = crate::theme::serif_font();
         let sans = ui_font(Weight::Medium);
         let rise = |delay: f32, dur: f32| ease_out((lt - delay) / dur);
@@ -281,7 +360,7 @@ impl App {
             )
         };
         match step {
-            0 => {
+            Step::Beta => {
                 let (a, b, c) = if first {
                     (rise(0.5, 0.9), rise(0.8, 1.2), rise(1.8, 0.9))
                 } else {
@@ -307,17 +386,21 @@ impl App {
                 centred(vec![
                     line(pill.into(), a),
                     line(
-                        text("Sauron is in beta.")
+                        text("Welcome to Sauron.")
                             .size(if narrow { 60. } else { 76. })
                             .font(serif)
                             .color(col(INTRO_TEXT, b))
                             .into(),
                         b,
                     ),
-                    para("One app for your post at 1337 Rabat.", 19., c),
+                    para(
+                        "One app for your post at 1337 Rabat, made by its students.",
+                        19.,
+                        c,
+                    ),
                 ])
             }
-            1 => {
+            Step::Community => {
                 let (a, b, c) = (rise(0.1, 0.9), rise(0.25, 1.0), rise(0.9, 0.9));
                 centred(vec![
                     line(
@@ -347,110 +430,14 @@ impl App {
                     .into(),
                 ])
             }
-            FIRST_TOOL_STEP..=LAST_TOOL_STEP => {
-                const TOOLS: [(&str, &str, &str); 4] = [
-                    (
-                        "LOG TIME",
-                        "Know your log time.",
-                        "Today, this week and this month, counted on your post. Locked time never counts.",
-                    ),
-                    (
-                        "CLUSTER SHARE",
-                        "Send files straight to another post.",
-                        "Files, folders and text across the campus network. Encrypted, no cloud.",
-                    ),
-                    (
-                        "MONITOR",
-                        "Know what touches your session.",
-                        "A heads-up when your screen, mic or camera is used, or someone connects remotely.",
-                    ),
-                    (
-                        "VAULT",
-                        "Lock your folders and browser.",
-                        "Encrypted with gocryptfs. Unlock with your password, your phone or your face.",
-                    ),
-                ];
-                let i = (step - FIRST_TOOL_STEP) as usize;
-                let (kicker, title, sub) = TOOLS[i];
-                let (a, b, c) = (rise(0., 0.7), rise(0.15, 0.7), rise(0.05, 0.6));
-                let mut dots = Row::new().spacing(8).align_y(Alignment::Center);
-                for d in 0..4 {
-                    let on = d == i;
-                    dots = dots.push(
-                        container(Space::new().width(if on { 26 } else { 6 }).height(6)).style(
-                            fill(
-                                if on {
-                                    col(INTRO_ACCENT, 1.)
-                                } else {
-                                    Color::from_rgba(1., 1., 1., 0.25 * alpha)
-                                },
-                                3.,
-                            ),
-                        ),
-                    );
-                }
-                let words = column![
-                    text(kicker)
-                        .size(13)
-                        .font(ui_font(Weight::Semibold))
-                        .color(col(INTRO_ACCENT, 1.)),
-                    line(
-                        text(title)
-                            .size(if narrow { 34. } else { 42. })
-                            .font(serif)
-                            .line_height(1.1)
-                            .color(col(INTRO_TEXT, a))
-                            .into(),
-                        a,
-                    ),
-                    line(
-                        text(sub)
-                            .size(15)
-                            .font(sans)
-                            .line_height(1.5)
-                            .color(col(INTRO_SUB, b))
-                            .into(),
-                        b,
-                    ),
-                    container(dots).padding(pad(8., 0., 0., 0.)),
-                ]
-                .spacing(14)
-                .max_width(420);
-                let (dw, dh) = if narrow { (300., 230.) } else { (380., 290.) };
-                let demo = container(clean_canvas(
-                    canvas::Canvas::new(ToolDemo {
-                        tool: i as u8,
-                        lt,
-                        alpha: c * alpha,
-                    })
-                    .width(Length::Fixed(dw))
-                    .height(Length::Fixed(dh)),
-                ))
-                .padding(pad((1. - c) * 16., 0., 0., 0.));
-                container(
-                    row![words, demo]
-                        .spacing(if narrow { 32 } else { 56 })
-                        .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(alignment::Horizontal::Center)
-                .align_y(alignment::Vertical::Center)
-                .into()
-            }
-            welcome::COMING_STEP => {
+            Step::Coming => {
                 // What's coming next: a few ideas, and room for yours.
-                const TODAY: [&str; 6] = [
-                    "Monitor",
-                    "Vault",
-                    "Log time",
-                    "Focus & Flow",
-                    "Share",
-                    "Eyes Comfort",
+                const TODAY: [&str; 8] = [
+                    "Log time", "Island", "Focus", "Notes", "Share", "Monitor", "Vault", "Eyes",
                 ];
                 // (name, stage, what it is, glyph, colour)
                 type Idea = (&'static str, &'static str, &'static str, u8, (u8, u8, u8));
-                const IDEAS: [Idea; 3] = [
+                const IDEAS: [Idea; 2] = [
                     (
                         "Team projects",
                         "EXPLORING",
@@ -464,13 +451,6 @@ impl App {
                         "Prayer times built into your day, with gentle reminders and your work planned around them.",
                         1,
                         (0x8f, 0xd1, 0x9c),
-                    ),
-                    (
-                        "Daily hours goal",
-                        "PLANNED",
-                        "Set how many hours you will spend today; Log time shows how close you are and keeps you on pace.",
-                        2,
-                        (0xe8, 0xc2, 0x7a),
                     ),
                 ];
                 let (a, b, c) = (rise(0., 0.7), rise(0.15, 0.7), rise(0.3, 0.7));
@@ -538,7 +518,7 @@ impl App {
                     ),
                 ]
                 .spacing(14)
-                .max_width(420);
+                .max_width(if narrow { 320 } else { 420 });
 
                 let card = |content: El<'static>, p: f32, dashed: bool| -> El<'static> {
                     line(
@@ -630,7 +610,19 @@ impl App {
                     ));
                 }
                 let p = rise(0.7, 0.7);
-                ideas = ideas.push(card(
+                let yours = text("Your idea here")
+                    .size(15)
+                    .font(ui_font(Weight::Semibold))
+                    .color(col(INTRO_TEXT, p));
+                let suggest = intro_ghost(
+                    "Suggest a feature",
+                    p * alpha,
+                    (p > 0.5).then_some(Msg::OpenUrl(super::super::DISCORD_INVITE)),
+                );
+                let yours = if narrow {
+                    // No room for more beside the button.
+                    row![container(yours).width(Length::Fill), suggest]
+                } else {
                     row![
                         container(icon(Icon::Plus, 18).color(col(INTRO_ACCENT, p)))
                             .width(42)
@@ -639,10 +631,7 @@ impl App {
                             .align_y(alignment::Vertical::Center)
                             .style(fill(col(INTRO_ACCENT, 0.14 * p), 13.)),
                         column![
-                            text("Your idea here")
-                                .size(15)
-                                .font(ui_font(Weight::Semibold))
-                                .color(col(INTRO_TEXT, p)),
+                            yours,
                             text("What would help your days at the post? Tell us on the PRAXIS Discord.")
                                 .size(13)
                                 .font(sans)
@@ -650,15 +639,11 @@ impl App {
                         ]
                         .spacing(3)
                         .width(Length::Fill),
-                        intro_ghost(
-                            "Suggest a feature",
-                            p * alpha,
-                            (p > 0.5).then_some(Msg::OpenUrl(super::super::DISCORD_INVITE)),
-                        ),
+                        suggest,
                     ]
-                    .spacing(14)
-                    .align_y(Alignment::Center)
-                    .into(),
+                };
+                ideas = ideas.push(card(
+                    yours.spacing(14).align_y(Alignment::Center).into(),
                     p,
                     true,
                 ));
@@ -681,10 +666,10 @@ impl App {
                 .align_y(alignment::Vertical::Center)
                 .into()
             }
-            _ => {
+            Step::Notice => {
                 let (a, b, c) = (rise(0.2, 1.1), rise(0.9, 0.9), rise(1.4, 0.9));
                 let can = c > 0.5;
-                let agreed = self.welcome.as_ref().is_some_and(|w| w.agreed);
+                let agreed = w.agreed;
                 // The notice: Get started waits until it is ticked.
                 let tick_box = container(if agreed {
                     El::from(icon(Icon::Check, 12).color(rgba(INTRO_INK, c * alpha)))
@@ -798,7 +783,112 @@ impl App {
                     .into(),
                 ])
             }
+            _ => self.intro_panel(w, step, lt, alpha),
         }
+    }
+}
+
+impl App {
+    /// A step of the panel the tools share: words on the left, and what
+    /// they're about on the right (the island itself, or a little picture).
+    fn intro_panel(&self, w: &welcome::Welcome, step: Step, lt: f32, alpha: f32) -> El<'_> {
+        let rise = |delay: f32, dur: f32| ease_out((lt - delay) / dur);
+        let col = move |c: (u8, u8, u8), p: f32| rgba(c, p * alpha);
+        let line = |content: El<'static>, p: f32| -> El<'static> {
+            container(content)
+                .padding(pad((1. - p) * 16., 0., 0., 0.))
+                .into()
+        };
+        let narrow = self.window_size.width < 900.;
+        let [kicker, title, sub] = words(step);
+        let (a, b, c) = (rise(0., 0.7), rise(0.15, 0.7), rise(0.05, 0.6));
+        let mut said = column![
+            text(kicker)
+                .size(13)
+                .font(ui_font(Weight::Semibold))
+                .color(col(INTRO_ACCENT, 1.)),
+            line(
+                text(title)
+                    .size(if narrow { 34. } else { 42. })
+                    .font(crate::theme::serif_font())
+                    .line_height(1.1)
+                    .color(col(INTRO_TEXT, a))
+                    .into(),
+                a,
+            ),
+            line(
+                text(sub)
+                    .size(15)
+                    .font(ui_font(Weight::Medium))
+                    .line_height(1.5)
+                    .color(col(INTRO_SUB, b))
+                    .into(),
+                b,
+            ),
+        ]
+        .spacing(14)
+        .max_width(if narrow { 320 } else { 400 });
+        if step.is_tool() {
+            // Where this one is among the tools.
+            let mut dots = Row::new().spacing(8).align_y(Alignment::Center);
+            for tool in w.steps.iter().filter(|s| s.is_tool()) {
+                let on = *tool == step;
+                let tone = if on {
+                    col(INTRO_ACCENT, 1.)
+                } else {
+                    Color::from_rgba(1., 1., 1., 0.25 * alpha)
+                };
+                dots = dots.push(
+                    container(Space::new().width(if on { 26 } else { 6 }).height(6))
+                        .style(fill(tone, 3.)),
+                );
+            }
+            said = said.push(container(dots).padding(pad(8., 0., 0., 0.)));
+        } else if matches!(step, Step::NewIsland | Step::NewMessages) {
+            let can = w.leaving.is_none() && b * alpha > 0.5;
+            let settings = intro_ghost(
+                "Island settings",
+                b * alpha,
+                can.then_some(Msg::WelcomeIsland),
+            );
+            said = said.push(container(settings).padding(pad(6., 0., 0., 0.)));
+        }
+        let tool = match step {
+            Step::Share => Some(1),
+            Step::Monitor => Some(2),
+            Step::Vault => Some(3),
+            // Without the island, the week filling in.
+            Step::LogTime | Step::NewAttendo if !w.island => Some(0),
+            _ => None,
+        };
+        let shown: El<'_> = match tool {
+            Some(tool) => {
+                let (dw, dh) = if narrow { (300., 230.) } else { (380., 290.) };
+                let demo = clean_canvas(
+                    canvas::Canvas::new(ToolDemo {
+                        tool,
+                        lt,
+                        alpha: c * alpha,
+                    })
+                    .width(Length::Fixed(dw))
+                    .height(Length::Fixed(dh)),
+                );
+                container(demo)
+                    .padding(pad((1. - c) * 16., 0., 0., 0.))
+                    .into()
+            }
+            None => self.intro_island(step, lt, alpha),
+        };
+        container(
+            row![said, shown]
+                .spacing(if narrow { 32 } else { 56 })
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(alignment::Horizontal::Center)
+        .align_y(alignment::Vertical::Center)
+        .into()
     }
 }
 
@@ -860,4 +950,16 @@ fn intro_ghost(label: &'static str, a: f32, msg: Option<Msg>) -> El<'static> {
         }
     })
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::release;
+
+    #[test]
+    fn the_release_is_said_without_its_build() {
+        assert_eq!(release("0.8.0-beta"), "0.8.0 BETA");
+        assert_eq!(release("0.8.0-dev.118"), "0.8.0 DEV");
+        assert_eq!(release("1.0.0"), "1.0.0");
+    }
 }

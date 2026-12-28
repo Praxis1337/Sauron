@@ -30,6 +30,8 @@ pub enum Kind {
     Rest,
     /// Today's target, or the week's goal.
     Goal,
+    /// A tour just closed: the island is here. Light alone, the date stays.
+    Here,
     /// A file is on its way: only its name and whose, no light of its own.
     /// Anything else to say goes before it.
     Starts,
@@ -50,7 +52,7 @@ impl Kind {
         match self {
             Kind::Arrived { sent } => way_tones(sent),
             Kind::Starts => way_tones(true),
-            Kind::Focus => [[217., 119., 87.], [226., 160., 80.], [190., 74., 96.]],
+            Kind::Focus | Kind::Here => [[217., 119., 87.], [226., 160., 80.], [190., 74., 96.]],
             Kind::Rest => [[217., 119., 87.], [120., 120., 200.], [70., 140., 214.]],
             Kind::Goal => [[92., 170., 104.], [212., 172., 72.], [70., 150., 130.]],
         }
@@ -65,7 +67,7 @@ impl Kind {
             // Where it was going: out on the right, in on the left.
             Kind::Arrived { sent: true } => 0.9,
             Kind::Arrived { sent: false } => -0.9,
-            Kind::Starts => 0.,
+            Kind::Starts | Kind::Here => 0.,
         }
     }
 
@@ -230,14 +232,18 @@ impl Moments {
             let next = (0..self.waiting.len()).min_by_key(|&i| self.waiting[i].kind);
             if let Some(m) = next.map(|i| self.waiting.remove(i)) {
                 remember(&mut self.shown, m.id);
-                let says = Words::Song(m.title.clone(), m.detail.clone());
-                let was = std::mem::replace(&mut self.words, says);
-                self.said.start(was, 0., 0.07, now);
+                // Light alone leaves the date where it is.
+                let named = m.kind != Kind::Here;
+                if named {
+                    let says = Words::Song(m.title.clone(), m.detail.clone());
+                    let was = std::mem::replace(&mut self.words, says);
+                    self.said.start(was, 0., 0.07, now);
+                }
                 self.now = Some(Showing {
                     moment: m,
                     at: now,
                     ends: now + LASTS,
-                    named: true,
+                    named,
                 });
                 changed = true;
             }
@@ -284,6 +290,9 @@ impl Moments {
                 shine.level = 0.;
             }
             shine.words = self.said.melting(now);
+        } else if s.moment.kind == Kind::Here {
+            // Light is all it says: without motion it's there, still.
+            (shine.level, shine.reach, shine.spots, shine.sway) = ease_light(10., 0., 1., 0.);
         }
         Some(shine)
     }
@@ -462,6 +471,30 @@ mod tests {
 
     fn one(kind: Kind, now: Instant) -> Moment {
         Moment::new(kind, "Focus done", "25 minutes".into(), now)
+    }
+
+    #[test]
+    fn here_is_light_alone_and_the_date_stays() {
+        let t = Instant::now();
+        let later = |ms| t + Duration::from_millis(ms);
+        let here = || Moment::new(Kind::Here, "", String::new(), t);
+        let mut all = Moments::new(t);
+        all.set_motion(true);
+        all.bring(&[here()]);
+        assert!(all.tick(true, t));
+        assert_eq!(all.words(), None);
+        let s = all.shine(later(600)).unwrap();
+        assert!(s.level > 0.5 && s.says == Words::Day && s.words.is_whole());
+        assert_eq!(all.next(), Some(t + LASTS));
+        assert!(all.tick(true, t + LASTS));
+        assert!(!all.moving() && all.next().is_none());
+        // Without motion it's there, still.
+        let mut all = Moments::new(t);
+        all.set_motion(false);
+        all.bring(&[here()]);
+        all.tick(true, t);
+        let s = all.shine(later(100)).unwrap();
+        assert!(s.level > 0.5 && s.reach > 0. && !all.moving());
     }
 
     #[test]

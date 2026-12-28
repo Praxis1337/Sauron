@@ -13,6 +13,8 @@
 //! - `media_ctl`: the pointer on the music: the bars held and dragged, the
 //!   wheel, mute.
 //! - `apps`: bringing up the app a notification came from.
+//! - `redock`: when the top bar is tried again after docking failed.
+//! - `trace`: where the island sits and on what, for the bug report.
 //! - `serve`: the event loop. Each pass: X events, then the tick and idle
 //!   checks, the pointer over an open card, media, asks and notifications,
 //!   drawing, and the wait for the next.
@@ -23,8 +25,10 @@ mod list;
 mod media_ctl;
 mod pace;
 mod pointer;
+mod redock;
 mod serve;
 mod surface;
+mod trace;
 use super::dconf::Watch;
 use super::{
     behind::Wallpaper,
@@ -35,6 +39,7 @@ use super::{
     overview::Overview,
     paint, Beat, Event as Output,
 };
+pub(in crate::app) use desktop::on_wayland;
 use desktop::Desktop;
 pub(in crate::app) use desktop::GnomeClock;
 use serve::serve;
@@ -45,6 +50,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
+pub(in crate::app) use trace::{last_placed, screens, Placed};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 

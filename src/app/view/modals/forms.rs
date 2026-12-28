@@ -561,9 +561,18 @@ impl App {
     /// Forgetting the enrolled face.
     fn forget_face_form(&self, k: Colors) -> El<'_> {
         let mut body = Column::new().spacing(12);
-        body = body
-            .push(sheet_title(k, "Forget your enrolled face?"))
-            .push(para(k, "This deletes your face profile and clears the saved face-unlock password from your keyring. Use your folder password until you set face unlock up again."));
+        let (title, what) = if self.face_again {
+            (
+                "Enroll your face again",
+                "Sauron forgets your old face, then guides you through a new one. Until you finish, unlock with your folder password.",
+            )
+        } else {
+            (
+                "Forget your enrolled face?",
+                "This deletes your face profile and clears the saved face-unlock password from your keyring. Use your folder password until you set face unlock up again.",
+            )
+        };
+        body = body.push(sheet_title(k, title)).push(para(k, what));
         if self.has_encrypted_folders() {
             // Only you may remove your face: otherwise someone at your
             // unlocked desk could swap in theirs.
@@ -574,6 +583,8 @@ impl App {
         body = self.push_error(k, body);
         let confirm = if self.busy {
             "Forgetting…"
+        } else if self.face_again {
+            "Forget and continue"
         } else {
             "Forget face"
         };
@@ -794,10 +805,7 @@ impl App {
                     "Enroll your face with the infrared camera first."
                 },
             ));
-        if self.face_enrolled
-            && self.halo.is_none()
-            && vault::face::enrolled_with_old_models(&self.p)
-        {
+        if self.face_enrolled && self.halo.is_none() && self.face_old {
             body = body.push(
                 row![
                     icon(Icon::InfoCircle, 16).color(k.accent),
@@ -959,10 +967,14 @@ impl App {
                 body = body.push(self.secret(k, "Confirm password", &self.again, Msg::Again));
             }
         }
-        if self.busy {
+        // A camera that takes its time to stop is only worth a word once
+        // the password waits for it.
+        if self.busy && (!self.face_stopping || self.confirm_waiting) {
             body = body.push(self.working_row(
                 k,
-                if keyring_locked {
+                if self.face_stopping {
+                    "Stopping the camera…"
+                } else if keyring_locked {
                     "Waiting for the system dialog…"
                 } else if mode.decrypting() {
                     if one.is_some() {

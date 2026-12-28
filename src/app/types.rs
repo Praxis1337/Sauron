@@ -95,6 +95,9 @@ pub enum Msg {
     OpenFolder(PathBuf),
     /// Open an external web link in the default browser.
     OpenUrl(&'static str),
+    /// A row of the people in Settings › General came into view, left it,
+    /// or has the pointer over it.
+    Credits(super::credits::Event),
     /// Add the typed `~/...` folder inside the guided protection setup.
     GuideAddTyped,
     /// Show this part of Settings.
@@ -217,6 +220,10 @@ pub enum Msg {
     PhoneForgotten(Result<(), String>),
     FaceEnroll,
     ForgetFacePrompt,
+    /// The Vault page's "Enroll your face again": do it with the newest
+    /// models, or never show it again.
+    FaceAgain,
+    FaceAgainLater,
     ResetFacePrompt,
     /// Set the locked login keyring aside: ask first.
     ResetKeyringPrompt,
@@ -298,6 +305,10 @@ pub enum Msg {
     SetTheme(ThemeMode),
     /// Leave the welcome screen.
     WelcomeDone,
+    /// The same, for Settings › Island.
+    WelcomeIsland,
+    /// Show the What's new tour again.
+    ShowNews,
     /// The beta intro's next and previous steps.
     WelcomeNext,
     WelcomeBack,
@@ -354,6 +365,12 @@ pub enum Msg {
     ModelsReady(Result<(), String>),
     /// Stop downloading the face models and leave the setup.
     CancelFaceDownload,
+    /// Show or hide the rest of what the face setup says first.
+    FaceFacts,
+    /// Leave the face setup while its camera runs.
+    FaceStop,
+    /// Unlock with the password instead of the face.
+    FaceUsePassword,
     /// An unencrypted face profile from an earlier version was moved into
     /// the keyring (true), there was none (false), or moving it failed.
     ProfileSecured(Result<bool, String>),
@@ -545,7 +562,7 @@ pub(super) enum Setup {
     Intro,
     /// Downloading the recognition models, with progress.
     Download,
-    /// Enrolling the face (the Halo ring).
+    /// Enrolling the face, in the round camera mirror.
     Enroll,
     /// Saving the folder password, which turns face unlock on.
     Password,
@@ -646,7 +663,7 @@ pub(super) struct PhoneRun {
     pub(super) status: String,
 }
 
-/// What a face check is for; picks the Halo ring's words.
+/// What a face check is for; picks its words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FaceCheck {
     Unlock,

@@ -1457,6 +1457,22 @@ mod tests {
         assert_eq!(build_base(&release), format!("{host}/builds/{sha}"));
     }
 
+    /// What goes out with the next release keeps to MAINTAINERS.md's limits:
+    /// the notes, and a banner the update card can read. Either may be left
+    /// out.
+    #[test]
+    fn the_next_release_s_notes_and_banner_are_fit_to_ship() {
+        let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("release");
+        let notes = fs::read_to_string(release.join("notes.txt")).unwrap_or_default();
+        assert!(notes.len() <= 16 * 1024, "{}", notes.len());
+        for name in ["banner.png", "banner.jpg", "banner.jpeg", "banner.webp"] {
+            if let Ok(banner) = fs::read(release.join(name)) {
+                assert!(banner.len() as u64 <= MAX_BANNER_BYTES, "{name}");
+                assert!(image::load_from_memory(&banner).is_ok(), "{name}");
+            }
+        }
+    }
+
     #[test]
     fn release_notes_strip_comments_bullets_and_control_chars() {
         let raw = "# comment\n\n- Camera alerts\n* Faster scans\n• Safer\x07 unlock\nplain\n   \n";

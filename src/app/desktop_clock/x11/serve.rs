@@ -11,7 +11,9 @@ use super::{
     pace::{shows_through, GlassPace, GlassRead, RING},
     paint,
     pointer::{over_any, Drag, Hold, Rect},
+    redock::Redock,
     surface::{draw_edge, Rounded, Surface, EDGE},
+    trace::{no_bar, placed, Placed},
     Beat, Output, Result, Served,
 };
 use crate::app::desktop_clock::{
@@ -204,8 +206,18 @@ pub(super) fn serve(
     let mut clock = Clock::new();
     clock.frame = updates.borrow().clone();
     clock.can_dock = d.gap().is_some();
+    // Why it can't dock, and where it last was, for the bug report.
+    let mut no_dock = (!clock.can_dock).then(|| no_bar(d.found, d.scale));
+    let mut placed_told: Option<Placed> = None;
+    // Whether the pill's window is the docked one.
+    let mut pill_docked = false;
+    clock.bar_scale = d.scale;
+    // After docking failed: when it's tried again.
+    let mut redock: Option<Redock> = None;
     let mut pos = d.position(clock.frame.prefs.position);
     let mut drag: Option<Drag> = None;
+    // The right button went down on its own, with nothing pressed since.
+    let mut right_press = false;
     let mut dirty = true;
     let mut was_animating = false;
     let mut next_tick = Instant::now();
@@ -324,6 +336,11 @@ pub(super) fn serve(
                     }
                 }
                 Event::PropertyNotify(e) if e.atom == d.area => return Ok(Served::Rebuild),
+                Event::PropertyNotify(e)
+                    if e.atom == u32::from(AtomEnum::RESOURCE_MANAGER) && d.rescaled() =>
+                {
+                    return Ok(Served::Rebuild)
+                }
                 Event::PropertyNotify(e) if e.atom == d.active => next_tick = now,
                 Event::Expose(e) => {
                     for s in [&pill, &grown, &reminder_card].into_iter().chain(&edges) {
@@ -334,6 +351,7 @@ pub(super) fn serve(
                 }
                 Event::ButtonPress(e) => {
                     test_until = None;
+                    right_press = e.detail == 3 && drag.is_none();
                     if pill.owns(e.event) {
                         if e.detail == 1 {
                             bloom.press(zones.and_then(|z| z.at(i32::from(e.event_x))), now);
@@ -631,6 +649,11 @@ pub(super) fn serve(
                                     paint::CalHit::Count => {
                                         send(Output::CountDay);
                                     }
+                                    // The card makes way for the window.
+                                    paint::CalHit::Settings => {
+                                        send(Output::Settings);
+                                        open_card = None;
+                                    }
                                     _ => {}
                                 }
                                 let next = cal.click(hit, today).learn(&clock.frame);
@@ -804,13 +827,13 @@ pub(super) fn serve(
                                 _ => Some(want),
                             };
                         } else if g.moved {
-                            let (x, y, height) =
-                                d.place(pos, clock.frame.prefs.docked && clock.can_dock);
+                            let docked = clock.frame.prefs.docked && clock.can_dock;
+                            let (x, y, _) = d.place(pos, docked);
                             let (rx, ry) = d.relative(x, y);
-                            let ry = if height == FLOAT_H {
-                                ry
-                            } else {
+                            let ry = if docked {
                                 clock.frame.prefs.position.1
+                            } else {
+                                ry
                             };
                             send(Output::Change(Change::Position(rx, ry)));
                         }
@@ -819,6 +842,19 @@ pub(super) fn serve(
                         bloom.release(None);
                     }
                     dirty = true;
+                }
+                // A right-click on the pill, docked or not: Settings ›
+                // Island. Not after a drag, nor let go of elsewhere.
+                Event::ButtonRelease(e) if e.detail == 3 && right_press => {
+                    right_press = false;
+                    let on_pill =
+                        pill.owns(e.event) || grown.owns(e.event) && island.mode == Mode::Compact;
+                    let at = (i32::from(e.root_x) - d.x, i32::from(e.root_y) - d.y);
+                    if on_pill && over_any(at, &[capsule_rect], 0) {
+                        send(Output::Settings);
+                        open_card = None;
+                        dirty = true;
+                    }
                 }
                 _ => {}
             }
@@ -1357,6 +1393,17 @@ pub(super) fn serve(
             Mode::Media => playing_now,
             _ => false,
         };
+        // It couldn't dock: tried again once the bar is free, but never from
+        // under an open card or a drag.
+        let held = grown.visible || open_card.is_some() || drag.is_some();
+        if pill.visible && !held && clock.frame.prefs.docked {
+            if let Some(r) = &mut redock {
+                if r.due(now, || d.over_bar()) {
+                    clock.can_dock = true;
+                    dirty = true;
+                }
+            }
+        }
         gnome_clock.update(now);
         if let Some((sample, t)) = data {
             let value = if prefs.seconds {
@@ -1364,8 +1411,9 @@ pub(super) fn serve(
             } else {
                 t.active / 60
             };
-            let (x, y, ph) = d.place(pos, prefs.docked && clock.can_dock);
-            let docked = ph != FLOAT_H;
+            // `can_dock` says there's a bar: `place` never floats it then.
+            let docked = prefs.docked && clock.can_dock;
+            let (x, y, ph) = d.place(pos, docked);
             // On the bar, or with the dark theme, its glass is dark.
             let frosting = if docked || !clock.frame.light {
                 Frosting::DARK
@@ -1441,8 +1489,10 @@ pub(super) fn serve(
                 last_value = Some((value, t.week.total_secs / 60, t.percent));
                 last_clock.clone_from(&bar_clock);
                 last_now = now_says;
-                let resized = ph != pill.h;
+                // Docked, it may be as tall as a floating one.
+                let resized = ph != pill.h || docked != pill_docked;
                 if resized {
+                    pill_docked = docked;
                     pill.free(&d)?;
                     pill = Surface::new(&d, "Sauron desktop clock", PILL_W, ph, true)?;
                 }
@@ -1572,11 +1622,26 @@ pub(super) fn serve(
                     (img, at_zones)
                 };
                 pill.show(&d, x, y, img)?;
-                if resized && docked && pill.attach_dock_input(&d).is_err() {
-                    // Preserve the preference, but never leave an unclickable timer.
-                    clock.can_dock = false;
-                    dirty = true;
-                    continue;
+                if resized && docked {
+                    if let Err(e) = pill.attach_dock_input(&d) {
+                        // Preserve the preference, but never leave an unclickable timer.
+                        clock.can_dock = false;
+                        no_dock = Some(e.to_string());
+                        redock = Redock::after(redock.take(), d.over_bar(), now);
+                        dirty = true;
+                        continue;
+                    }
+                    redock = None;
+                    no_dock = None;
+                }
+                let at = if docked {
+                    Placed::TopBar
+                } else {
+                    Placed::Floating(no_dock.clone())
+                };
+                if placed_told.as_ref() != Some(&at) {
+                    placed_told = Some(at.clone());
+                    placed(at);
                 }
                 // Clicks land only on the capsule, as wide as it is now. Over
                 // the desktop's clock too: the island is Sauron's.
@@ -1720,7 +1785,7 @@ pub(super) fn serve(
         }
         // Docked, the pill takes the top bar's clicks through its hit area
         // there: kept there once a second, whatever GNOME did since.
-        if pill.visible && pill.h != FLOAT_H && now >= next_dock_look {
+        if pill.visible && pill_docked && now >= next_dock_look {
             next_dock_look = now + Duration::from_secs(1);
             pill.keep_dock_input(&d)?;
             if grown.visible {

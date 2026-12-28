@@ -9,12 +9,12 @@ use super::super::{glass, App, Msg, Switch};
 use super::{widgets::*, El, SETTINGS_NAV};
 use crate::{
     icons::{icon, Icon},
-    theme::{alpha, boxed, button_paint, fill, pad, rgb, ui_font, Btn, Colors},
+    theme::{alpha, boxed, button_paint, fill, pad, ui_font, Btn, Colors},
 };
 use iced::{
     alignment,
     font::Weight,
-    widget::{button, column, container, image, row, text, Column, Row, Space},
+    widget::{button, column, container, row, text, Column, Row, Space},
     Alignment, Color, Length,
 };
 use sauron::{
@@ -987,13 +987,19 @@ impl App {
             .align_y(Alignment::Center)
             .into()
         } else {
-            btn(
-                k,
-                Btn::Push,
-                Some(Icon::Refresh),
-                "Updates…",
-                released.then_some(Msg::CheckUpdates),
-            )
+            row![
+                // The tour of the last big update, again.
+                btn(k, Btn::Plain, None, "What's new", Some(Msg::ShowNews)),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::Refresh),
+                    "Updates…",
+                    released.then_some(Msg::CheckUpdates),
+                ),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
             .into()
         };
         let mut version_col = column![row![
@@ -1331,106 +1337,7 @@ impl App {
                 let updates: Vec<El> = (&mut rows).take(2).collect();
                 let running = (&mut rows).take(3).collect();
                 let help = rows.collect();
-                let stack_thanks = self.stack(110.);
-                let maintainer = |handle: Option<image::Handle>,
-                                  name: &'static str,
-                                  role: &'static str,
-                                  subtitle: &'static str,
-                                  url: &'static str,
-                                  always_blue: bool|
-                 -> El<'_> {
-                    let avatar: El = match handle {
-                        Some(handle) => container(
-                            image(handle)
-                                .width(36)
-                                .height(36)
-                                .content_fit(iced::ContentFit::Cover),
-                        )
-                        .padding(1)
-                        .style(boxed(Color::TRANSPARENT, k.control_edge, 1., 999.))
-                        .into(),
-                        None => container(icon(Icon::Users, 16).color(k.secondary))
-                            .width(38)
-                            .height(38)
-                            .center_x(Length::Fill)
-                            .center_y(Length::Fill)
-                            .style(boxed(k.track, k.control_edge, 1., 999.))
-                            .into(),
-                    };
-                    let (badge_fg, badge_bg, badge_edge) = if always_blue {
-                        if k.dark {
-                            (
-                                rgb(0x74b0ff),
-                                alpha(rgb(0x4a8cf0), 0.18),
-                                alpha(rgb(0x4a8cf0), 0.38),
-                            )
-                        } else {
-                            (
-                                rgb(0x1f5fc4),
-                                alpha(rgb(0x2f6fd6), 0.12),
-                                alpha(rgb(0x2f6fd6), 0.30),
-                            )
-                        }
-                    } else if k.dark {
-                        (k.accent, alpha(k.accent, 0.18), alpha(k.accent, 0.38))
-                    } else {
-                        (k.accent, alpha(k.accent, 0.12), alpha(k.accent, 0.30))
-                    };
-                    let role_badge = container(strong(role, 11, badge_fg))
-                        .padding([2, 8])
-                        .style(boxed(badge_bg, badge_edge, 1., 999.));
-                    let identity = column![
-                        row![strong(name, 13, k.text), role_badge]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                        label(subtitle, 11, k.secondary),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill);
-                    let profile_btn = btn(
-                        k,
-                        Btn::Push,
-                        Some(Icon::ExternalLink),
-                        "GitHub",
-                        Some(Msg::OpenUrl(url)),
-                    );
-                    if stack_thanks {
-                        column![
-                            row![avatar, identity]
-                                .spacing(12)
-                                .align_y(Alignment::Center)
-                                .width(Length::Fill),
-                            container(profile_btn).padding(pad(8., 0., 0., 0.)),
-                        ]
-                        .padding([10, 12])
-                        .width(Length::Fill)
-                        .into()
-                    } else {
-                        row![avatar, identity, profile_btn]
-                            .spacing(12)
-                            .align_y(Alignment::Center)
-                            .padding([10, 12])
-                            .into()
-                    }
-                };
-                let thanks = vec![
-                    maintainer(
-                        mouad_avatar(),
-                        "Mouad",
-                        "The Big Brother",
-                        "@mouad-suuu · github.com/mouad-suuu",
-                        "https://github.com/mouad-suuu",
-                        false,
-                    ),
-                    maintainer(
-                        solarian_avatar(),
-                        "Solarian",
-                        "Minister of Foreign Affairs",
-                        "@SolarianDuck · github.com/SolarianStar",
-                        "https://github.com/SolarianStar",
-                        true,
-                    ),
-                ];
+                let thanks = self.credit_rows(k);
                 (
                     SECTIONS[0].1,
                     vec![

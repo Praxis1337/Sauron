@@ -1,4 +1,4 @@
-//! Face unlock: setup, enrollment, the Halo scan, look learning.
+//! Face unlock: setup, enrollment and its mirror, look learning.
 
 use super::super::{halo, App, FaceCheck, Modal, Msg, Setup, UnlockHow};
 use iced::Task;
@@ -8,7 +8,18 @@ use sauron::{
 };
 use zeroize::Zeroize;
 
+/// The unlock sheet's password field.
+pub(in crate::app) const PASS_FIELD: &str = "unlock-password";
+
 impl App {
+    /// Enrolling again: the old face goes first, once the new models are
+    /// here and with the folder password.
+    fn forget_for_new_face(&mut self) {
+        self.refresh_vault();
+        self.face_again = true;
+        self.open(Modal::ForgetFace);
+    }
+
     pub(super) fn handle_face(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::QuickFace => {
@@ -22,8 +33,40 @@ impl App {
             }
             Msg::FaceSettings => {
                 if !self.busy {
-                    self.open(Modal::FaceSettings);
+                    // Not enrolled again after all, and nothing forgotten:
+                    // back to the page it came from.
+                    if self.face_again && vault::face::enrolled(&self.p) {
+                        self.next();
+                    } else {
+                        self.open(Modal::FaceSettings);
+                    }
                 }
+            }
+            Msg::FaceAgainLater => {
+                self.c.face_again_dismissed = true;
+                self.save();
+            }
+            Msg::FaceAgain => {
+                if self.busy || self.update_blocks() || self.modal.is_some() {
+                    return Task::none();
+                }
+                self.refresh_face();
+                if !self.face_old {
+                    return Task::none();
+                }
+                // Nothing is forgotten until the camera is on and the new
+                // models are here: the enrolled face works until then.
+                if !vault::face::camera_on() {
+                    let off = vault::face::CAMERA_OFF;
+                    self.say(false, "Your camera is off", off, Some(Msg::FaceAgain));
+                    return Task::none();
+                }
+                self.banner = None;
+                if vault::face::download_mb(&self.p) > 0 {
+                    self.face_again = true;
+                    return self.setup_step(Setup::Download);
+                }
+                self.forget_for_new_face();
             }
             Msg::FaceSetup => {
                 if !self.busy {
@@ -94,12 +137,47 @@ impl App {
                     self.next();
                 }
             }
+            Msg::FaceFacts => {
+                if matches!(self.modal, Some(Modal::FaceSetup(Setup::Intro))) {
+                    self.face_facts = !self.face_facts;
+                }
+            }
+            Msg::FaceStop => {
+                if matches!(
+                    self.modal,
+                    Some(Modal::FaceSetup(Setup::Enroll | Setup::Password))
+                ) && self.face_can_stop()
+                {
+                    self.stop_face();
+                    self.next();
+                }
+            }
+            Msg::FaceUsePassword => {
+                if !matches!(self.modal, Some(Modal::Pass(mode)) if mode.decrypting()) {
+                    return Task::none();
+                }
+                if self.face_can_stop() {
+                    self.stop_face();
+                } else if !self.busy && matches!(self.halo, Some((halo::Kind::Failed, ..))) {
+                    self.halo = None;
+                    // Why the camera won't help stays said.
+                    if self.face_paused() {
+                        self.error = vault::face::PAUSED.into();
+                    } else {
+                        self.error.clear();
+                    }
+                } else {
+                    return Task::none();
+                }
+                return iced::widget::operation::focus(PASS_FIELD);
+            }
             Msg::ModelsReady(result) => {
                 self.busy = false;
                 if !matches!(self.modal, Some(Modal::FaceSetup(Setup::Download))) {
                     return Task::none();
                 }
                 match result {
+                    Ok(()) if self.face_again => self.forget_for_new_face(),
                     Ok(()) => return self.setup_step(self.setup_after(Setup::Download)),
                     Err(e) => self.error = e,
                 }
@@ -120,6 +198,7 @@ impl App {
                 self.unlock_pending_how = Some(UnlockHow::Face);
                 self.pass.zeroize();
                 self.error = self.camera_prompt("Look at your infrared camera.");
+                vault::face::allow_looking();
                 self.set_halo(halo::Kind::Looking, FaceCheck::Unlock);
                 let paths = self.p.clone();
                 let audit = self.audit.clone();
@@ -186,6 +265,7 @@ impl App {
                 self.pass.zeroize();
                 self.scan = None;
                 self.error = self.camera_prompt("Look straight at your infrared camera.");
+                vault::face::allow_looking();
                 self.set_halo(halo::Kind::Looking, FaceCheck::Enroll);
                 let paths = self.p.clone();
                 return Task::perform(
@@ -242,7 +322,7 @@ impl App {
             }
             Msg::KeyringReset(result) => {
                 self.busy = false;
-                self.face_enrolled = vault::face::enrolled(&self.p);
+                self.refresh_face();
                 let (mode, only) = match &self.modal {
                     Some(Modal::ResetKeyring(mode, only)) => (*mode, only.clone()),
                     _ => return Task::none(),
@@ -264,10 +344,15 @@ impl App {
             Msg::FaceProfileChanged(result) => {
                 self.busy = false;
                 self.scan = None;
+                if std::mem::take(&mut self.face_stopping) {
+                    // The setup was left; a face saved just before that is.
+                    self.refresh_face();
+                    return self.send_waiting();
+                }
                 let enrolling = matches!(self.halo, Some((_, _, FaceCheck::Enroll)));
                 if matches!(self.modal, Some(Modal::FaceSetup(_))) {
-                    // Stay in the setup; the Halo ring shows how it went.
-                    self.face_enrolled = vault::face::enrolled(&self.p);
+                    // Stay in the setup, which shows how it went.
+                    self.refresh_face();
                     match result {
                         Ok(()) => self.set_halo(halo::Kind::Matched, FaceCheck::Enroll),
                         Err(error) => {
@@ -282,6 +367,12 @@ impl App {
                         self.error = error;
                         return Task::none();
                     }
+                }
+                if self.face_again && matches!(self.modal, Some(Modal::ForgetFace)) {
+                    // Forgotten: straight on to the guided enrolment, which
+                    // then turns face unlock on again.
+                    self.refresh_face();
+                    return self.setup_step(self.setup_after(Setup::Download));
                 }
                 self.open(Modal::FaceSettings);
                 match result {
@@ -362,6 +453,13 @@ impl App {
             }
             Msg::FaceConfigured(result) => {
                 self.busy = false;
+                if std::mem::take(&mut self.face_stopping) {
+                    // The setup was left; it may have been turned on already.
+                    if let Ok(message) = result {
+                        self.notice = message;
+                    }
+                    return self.send_waiting();
+                }
                 match result {
                     Ok(message) if matches!(self.modal, Some(Modal::FaceSetup(_))) => {
                         self.notice = message;
@@ -384,7 +482,7 @@ impl App {
 }
 
 impl App {
-    /// Pick up the running enrollment's newest picture and ring.
+    /// Pick up the running enrollment's newest picture and progress.
     pub(in crate::app) fn poll_scan(&mut self) {
         if !(self.busy && matches!(self.halo, Some((_, _, FaceCheck::Enroll)))) {
             return;

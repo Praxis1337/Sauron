@@ -16,6 +16,7 @@ use super::{
     need,
 };
 use crate::app::attendo::{counted_on_as_of, Report, Status, TodayRow};
+use crate::icons::Icon;
 use crate::theme::{mix, Colors};
 use chrono::{Datelike, NaiveDate};
 use iced::Color;
@@ -125,7 +126,7 @@ impl Calendar {
                 page: false,
                 ..self
             },
-            CalHit::Day(_) | CalHit::Count | CalHit::SignIn => self,
+            CalHit::Day(_) | CalHit::Count | CalHit::SignIn | CalHit::Settings => self,
         }
     }
     /// The same, with what's under the pointer lit: nothing that a click
@@ -158,6 +159,8 @@ pub enum CalHit {
     SignIn,
     /// Off Attendo's page.
     Back,
+    /// The gear: Settings › Island, in Sauron's window.
+    Settings,
 }
 
 // The calendar's column's layout, from its top left.
@@ -166,9 +169,13 @@ const TITLE_Y: f32 = 27.;
 /// Where words start, and the tiles' sides.
 const WORDS: f32 = 20.;
 const TILES: f32 = 10.;
-/// Back, today and next in one pill: their centres, and how wide each is.
-const ARROWS: [f32; 3] = [205., 231., 257.];
+/// Back, today and next in one pill, left of the gear: their centres, and
+/// how wide each is.
+const ARROWS: [f32; 3] = [173., 199., 225.];
 const ARROW_W: f32 = 26.;
+/// The gear at the header's right, on both pages: its middle, how far round
+/// it is drawn (as tall as the arrows' pill), and how far it takes clicks.
+const GEAR: (f32, f32, f32) = (258., 12., 14.);
 /// The weekday letters' line.
 const LETTERS_Y: f32 = 58.;
 /// The grid's left edge and top, and one cell's width, height and the room
@@ -263,6 +270,9 @@ pub fn cal_hit(capsule: Shape, cal: Calendar, list: bool, x: f32, y: f32) -> Opt
     let (lx, ly) = (x - cal_left(capsule, list), y);
     if !(0. ..CAL_COL).contains(&lx) {
         return None;
+    }
+    if (lx - GEAR.0).abs() < GEAR.2 && (ly - TITLE_Y).abs() < GEAR.2 {
+        return Some(CalHit::Settings);
     }
     if cal.page {
         let near = (lx - BACK.0).hypot(ly - TITLE_Y) <= BACK.1 + 3.;
@@ -563,6 +573,16 @@ fn arrow(c: &mut Canvas, x: f32, y: f32, by: f32, tone: Color) {
     c.outline(&points, 1.7, tone);
 }
 
+/// The gear at the header's right: Settings › Island.
+fn gear(c: &mut Canvas, h: &Here, tones: &Tones) {
+    let (ox, oy) = h.at;
+    let (x, y) = (ox + GEAR.0, oy + TITLE_Y);
+    let lit = h.look.cal.hover == Some(CalHit::Settings);
+    c.circle(x, y, GEAR.1, tones.faint(if lit { 0.2 } else { 0.09 }));
+    let ink = if lit { h.k.text } else { h.k.secondary };
+    c.icon(Icon::Settings, x as i32, y as i32, 16, ink);
+}
+
 /// The month and its year, and the pill that turns it: back, today, next.
 fn head(c: &mut Canvas, h: &Here, tones: &Tones) {
     let (k, cal, today) = (h.k, h.look.cal, h.sample.date);
@@ -616,6 +636,7 @@ fn head(c: &mut Canvas, h: &Here, tones: &Tones) {
             _ => c.circle(x, y, 2.5, tone),
         }
     }
+    gear(c, h, tones);
 }
 
 fn letters(c: &mut Canvas, h: &Here, _: &Tones) {
@@ -963,13 +984,14 @@ fn period_head(c: &mut Canvas, h: &Here, tones: &Tones) {
     c.circle(ox + BACK.0, y, BACK.1, fill);
     arrow(c, ox + BACK.0, y, -1., h.k.text);
     c.text("Attendo", (ox + 48.) as i32, y as i32, 15, h.k.text);
+    gear(c, h, tones);
     let account = &h.m.frame.attendo;
     let said = match report_of(&h.m.frame) {
         _ if account.busy() => account.button().to_owned(),
         Some(r) => format!("Synced {}", read_at(r, h.sample.date)),
         None => return,
     };
-    let x = ox + CAL_COL - 18. - c.width(&said, 12);
+    let x = ox + GEAR.0 - GEAR.1 - 8. - c.width(&said, 12);
     c.text(&said, x as i32, y as i32, 12, h.k.secondary);
 }
 
@@ -1109,6 +1131,10 @@ mod tests {
             assert_eq!(hit(ARROWS[0], TITLE_Y), Some(CalHit::Previous));
             assert_eq!(hit(ARROWS[1], TITLE_Y), Some(CalHit::Today));
             assert_eq!(hit(ARROWS[2] + 2., TITLE_Y - 3.), Some(CalHit::Next));
+            for (x, y) in [(0., 0.), (-13., 13.), (13., -13.)] {
+                let gear = hit(GEAR.0 + x, TITLE_Y + y);
+                assert_eq!(gear, Some(CalHit::Settings));
+            }
             assert_eq!(hit(40., cal_height(cal) - DAY_TILE.0 + 10.), None);
             assert!(!on_list(CAPSULE, list, left + 10.));
             assert_eq!(on_list(CAPSULE, list, left - 10.), list);
@@ -1130,6 +1156,8 @@ mod tests {
         let over = |cal: Calendar, hit| cal.over(Some(hit), today).hover;
         assert_eq!(over(cal, CalHit::Next), None);
         assert_eq!(over(cal, CalHit::Today), None);
+        assert_eq!(over(cal, CalHit::Settings), Some(CalHit::Settings));
+        assert_eq!(cal.click(CalHit::Settings, today), cal);
         assert_eq!(over(cal, CalHit::Previous), Some(CalHit::Previous));
         assert_eq!(over(cal, CalHit::Day(d(2026, 12, 15))), None);
         let day = CalHit::Day(d(2026, 12, 11));
@@ -1197,10 +1225,11 @@ mod tests {
         let cal = eleventh.learn(&frame);
         assert_eq!(at(cal, 200., count), None, "not while it's syncing");
 
-        // Its page: only the way back takes clicks, and it's off the grid.
+        // Its page: only the way back and the gear take clicks.
         let page = cal.click(CalHit::Period, today).learn(&frame);
         assert!(page.page);
         assert_eq!(at(page, BACK.0, TITLE_Y), Some(CalHit::Back));
+        assert_eq!(at(page, GEAR.0, TITLE_Y), Some(CalHit::Settings));
         for y in [80., 150., count, foot] {
             assert_eq!(at(page, 140., y), None);
         }

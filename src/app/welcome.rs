@@ -1,12 +1,51 @@
-//! The beta intro shown once: soft warm washes drifting over warm charcoal,
+//! The tours over the whole window: the beta intro shown once to someone
+//! new, and What's new after a big update. Soft warm washes drifting over warm charcoal,
 //! drawn live (the same picture as design/welcome/render.py, without a
 //! video file), with the story of Sauron told step by step on top.
 
 use iced::widget::image::Handle;
 use std::time::Instant;
 
-/// The welcome screen while it's on: when it started, and when it began
-/// fading out.
+/// One screen of a tour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Beta,
+    Community,
+    Island,
+    LogTime,
+    Share,
+    Monitor,
+    Vault,
+    /// What's coming next, after the tools.
+    Coming,
+    /// The closing invite, with the notice to accept.
+    Notice,
+    // The What's new tour's.
+    NewIsland,
+    NewMessages,
+    NewAttendo,
+}
+
+impl Step {
+    /// Drawn on the panel the tools share: words, and a picture beside.
+    pub fn on_panel(self) -> bool {
+        !matches!(
+            self,
+            Self::Beta | Self::Community | Self::Coming | Self::Notice
+        )
+    }
+
+    /// One of the intro's tools.
+    pub fn is_tool(self) -> bool {
+        matches!(
+            self,
+            Self::Island | Self::LogTime | Self::Share | Self::Monitor | Self::Vault
+        )
+    }
+}
+
+/// A tour over the whole window: the intro for someone new, or What's new
+/// for someone who had Sauron already.
 pub struct Welcome {
     pub start: Instant,
     pub leaving: Option<Instant>,
@@ -14,30 +53,89 @@ pub struct Welcome {
     pub snapping: bool,
     /// The window as it was when Get started was pressed, sharp and blurred.
     pub snapshot: Option<(Handle, Handle)>,
-    /// The intro step on screen (`0` ..= [`LAST_STEP`]), the one just left,
-    /// and when the move happened. Steps only change on Next or Back.
+    /// The What's new tour: nothing to accept, so it can close at any step.
+    pub news: bool,
+    /// The island can be here: shown on it.
+    pub island: bool,
+    /// Every step was there to see, not the notice alone.
+    pub full: bool,
+    pub steps: Vec<Step>,
+    /// The place of the step on screen, of the one just left, and when the
+    /// move happened. Steps only change on Next or Back.
     pub step: u8,
     pub prev: Option<u8>,
     pub step_at: Instant,
+    /// How long the step just left had been there: its picture goes on
+    /// from where it was as it fades.
+    pub prev_lt: f32,
     /// The notice on the last step is ticked; Get started waits for it.
     pub agreed: bool,
 }
 
-/// The beta intro's steps: 0 beta, 1 community, 2–5 the four tools, 6 what's
-/// coming next, 7 the closing invite.
-pub const LAST_STEP: u8 = 7;
-
-/// The step showing what's coming next, after the tools.
-pub const COMING_STEP: u8 = 6;
-
 impl Welcome {
+    fn with(news: bool, island: bool, steps: Vec<Step>) -> Self {
+        Self {
+            start: Instant::now(),
+            leaving: None,
+            snapping: false,
+            snapshot: None,
+            news,
+            island,
+            full: true,
+            steps,
+            step: 0,
+            prev: None,
+            step_at: Instant::now(),
+            prev_lt: 0.,
+            agreed: false,
+        }
+    }
+
+    /// The whole intro, with a step on the island when there can be one.
+    pub fn intro(island: bool) -> Self {
+        use Step::*;
+        let mut steps = vec![
+            Beta, Community, Island, LogTime, Share, Monitor, Vault, Coming, Notice,
+        ];
+        steps.retain(|s| island || *s != Island);
+        Self::with(false, island, steps)
+    }
+
     /// Opened straight on the last step: for someone who saw the intro
     /// before it had the notice, which they still need to accept once.
     pub fn notice_only() -> Self {
+        let intro = Self::intro(false);
         Self {
-            step: LAST_STEP,
-            ..Self::new()
+            step: intro.last(),
+            full: false,
+            ..intro
         }
+    }
+
+    /// What's new, for someone who had Sauron before it.
+    pub fn news(island: bool) -> Self {
+        use Step::*;
+        let mut steps = vec![NewIsland, NewMessages, NewAttendo];
+        steps.retain(|s| island || *s == NewAttendo);
+        Self::with(true, island, steps)
+    }
+
+    /// The last step's place.
+    pub fn last(&self) -> u8 {
+        (self.steps.len() as u8).saturating_sub(1)
+    }
+
+    /// How many steps the counter names: the intro's closing one has none.
+    pub fn counted(&self) -> u8 {
+        self.last() + u8::from(self.news)
+    }
+
+    /// The step at place `i`.
+    pub fn at(&self, i: u8) -> Step {
+        self.steps
+            .get(usize::from(i))
+            .copied()
+            .unwrap_or(Step::Notice)
     }
 
     /// Whether it has finished fading out, so it can go.
@@ -48,30 +146,18 @@ impl Welcome {
 
     /// Move to `step`, so the one on screen fades out and the new one in.
     pub fn go(&mut self, step: u8) {
-        let step = step.min(LAST_STEP);
+        let step = step.min(self.last());
         if step != self.step {
             self.prev = Some(self.step);
+            self.prev_lt = self.step_at.elapsed().as_secs_f32();
             self.step = step;
             self.step_at = Instant::now();
         }
     }
 }
 
-impl Welcome {
-    pub fn new() -> Self {
-        Self {
-            start: Instant::now(),
-            leaving: None,
-            snapping: false,
-            snapshot: None,
-            step: 0,
-            prev: None,
-            step_at: Instant::now(),
-            agreed: false,
-        }
-    }
-}
-
+/// How long the background takes to fade in, in seconds.
+pub const ARRIVE: f32 = 0.8;
 /// How long the blur out takes, in seconds.
 pub const LEAVE: f32 = 1.1;
 

@@ -63,6 +63,8 @@ impl App {
                 if self.busy || self.phone.is_some() {
                     return Task::none();
                 }
+                // Another way in: a face check that failed is over.
+                self.halo = None;
                 match vault::phone::request(&self.p) {
                     Ok((credential, salt)) => {
                         self.error.clear();

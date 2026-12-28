@@ -140,7 +140,7 @@ impl App {
     fn attendo_can_refresh(&self) -> bool {
         self.c.desktop_clock.attendo_linked
             && !self.logtime.snap.currently_locked
-            && self.welcome.is_none()
+            && !self.toured()
             && self.attendo.view.status != Status::Login
     }
     /// Whether the last try was at least `every` before `now`.
@@ -162,7 +162,7 @@ impl App {
     }
     pub(super) fn attendo_command(&mut self, command: Command) -> Task<Msg> {
         if self.attendo.view.busy()
-            || self.welcome.is_some()
+            || self.toured()
             || self.logtime.snap.currently_locked
             || (matches!(command, Command::Refresh | Command::Profile)
                 && !self.c.desktop_clock.attendo_linked)

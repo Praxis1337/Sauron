@@ -212,19 +212,19 @@ impl VaultLights {
         list.extend(folders);
     }
 
-    /// Light the folders that wait, in the order of `rows`; those locked
-    /// together go one row after the other.
+    /// Light the folders that wait, in the order of `rows`; those that
+    /// opened or locked together go one row after the other.
     fn start(&mut self, rows: &[Vec<PathBuf>], now: Instant) {
         let Some((_, list)) = self.waiting.take() else {
             return;
         };
         self.sweeps.retain(|_, s| !s.over(now));
-        let mut locked = 0;
+        let mut before = 0;
         for row in rows {
             let mut any = false;
             for (path, open) in list.iter().filter(|(p, _)| row.contains(p)) {
-                any |= !open;
-                let at = if *open { now } else { now + STEP * locked };
+                any = true;
+                let at = now + STEP * before;
                 self.sweeps.insert(
                     path.clone(),
                     Sweep {
@@ -235,7 +235,7 @@ impl VaultLights {
                     },
                 );
             }
-            locked += u32::from(any);
+            before += u32::from(any);
         }
     }
 
@@ -301,7 +301,11 @@ impl App {
         };
         if !self.lights_on(Tab::Vault) || now.saturating_duration_since(*since) > WAITS {
             self.vault_lights.waiting = None;
-        } else if self.modal.is_none() && self.welcome.is_none() {
+        } else if self.modal.is_none()
+            && self.welcome.is_none()
+            // A face unlock's sheet is still in front of it.
+            && self.face_done.as_ref().is_none_or(|d| d.going(now))
+        {
             let (browsers, folders) = self.vault_lists();
             let rows: Vec<Vec<PathBuf>> = browsers
                 .into_iter()
@@ -446,6 +450,12 @@ mod tests {
         assert!(!v.moving(t + STEP * 2 + GOES), "then nothing moves");
         let words = v.sweep(&rows[2], t + STEP).unwrap().words(t + STEP);
         assert!(words > 0.2, "a row that waits says so already: {words}");
+        // Those that open together do the same.
+        v.settle();
+        v.changed(vec![(p("/a"), true), (p("/b"), true)], t);
+        v.start(&rows, t);
+        assert_eq!(v.sweeps[&p("/a")].at - t, ms(0));
+        assert_eq!(v.sweeps[&p("/b")].at - t, STEP);
         // One that opens again before the others were shown.
         v.changed(vec![(p("/a"), true)], t);
         v.changed(vec![(p("/a"), false)], t);

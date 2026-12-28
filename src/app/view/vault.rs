@@ -168,49 +168,66 @@ impl App {
             "Lock all",
             (self.something_open() && !self.busy).then_some(Msg::LockAll),
         );
-        let mut header_actions = Row::new().spacing(8).align_y(Alignment::Center);
-        if let Some(rem) = self.pass_grace_remaining() {
+        // How long the typed password is still remembered.
+        let session: Option<El> = self.pass_grace_remaining().map(|rem| {
             let secs = rem.as_secs();
             let text_label = if secs >= 60 {
                 format!("Session · {}m {:02}s", secs / 60, secs % 60)
             } else {
                 format!("Session · {}s", secs.max(1))
             };
-            header_actions = header_actions.push(
-                container(
-                    row![
-                        dot(k.success, 6.),
-                        label(text_label, 11, k.secondary),
-                        button(icon(Icon::X, 11).color(k.tertiary))
-                            .padding([2, 4])
-                            .on_press(Msg::ClearPassGrace)
-                            .style(button_paint(k, Btn::Plain)),
-                    ]
-                    .spacing(6)
+            container(
+                row![
+                    dot(k.success, 6.),
+                    label(text_label, 11, k.secondary),
+                    button(icon(Icon::X, 11).color(k.tertiary))
+                        .padding([2, 4])
+                        .on_press(Msg::ClearPassGrace)
+                        .style(button_paint(k, Btn::Plain)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 10])
+            .style(fill(
+                alpha(k.success, if k.dark { 0.14 } else { 0.10 }),
+                999.,
+            ))
+            .into()
+        });
+        let about = "Encrypted folders and browsers. Locked items can't be read without you.";
+        let actions = row![unlock_all, lock_all]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        // The session comes and goes: it takes room neither from the title
+        // nor from the page under it.
+        let header: El = if self.content_width() < 700. {
+            column![
+                row![serif("Vault", 40., k.text), fill_w()]
+                    .push(session)
                     .align_y(Alignment::Center),
-                )
-                .padding([4, 10])
-                .style(fill(
-                    alpha(k.success, if k.dark { 0.14 } else { 0.10 }),
-                    999.,
-                )),
-            );
-        }
-        header_actions = header_actions.push(unlock_all).push(lock_all);
-        let mut page = Column::new().spacing(10).push(
-            row![
-                container(page_intro(
-                    k,
-                    "Vault",
-                    "Encrypted folders and browsers. Locked items can't be read without you.",
-                ))
-                .width(Length::Fill),
-                header_actions,
+                container(label(about, 14, k.secondary)).padding(pad(2., 4., 8., 1.)),
+                actions,
             ]
-            .align_y(Alignment::Start),
-        );
+            .into()
+        } else {
+            row![
+                container(page_intro(k, "Vault", about)).width(Length::Fill),
+                column![actions]
+                    .push(session)
+                    .spacing(8)
+                    .align_x(Alignment::End),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Start)
+            .into()
+        };
+        let mut page = Column::new().spacing(10).push(header);
         if let Some(b) = self.banner.as_ref().filter(|b| b.visible()) {
             page = page.push(self.vault_banner(k, b));
+        }
+        if self.face_old && !self.c.face_again_dismissed {
+            page = page.push(self.face_again_card(k));
         }
 
         if !browsers.is_empty() {
@@ -1031,6 +1048,39 @@ fn short_meta_path(path: &str, max_chars: usize) -> String {
 }
 
 impl App {
+    /// The face was enrolled with older models: offer to do it again.
+    fn face_again_card<'a>(&self, k: Colors) -> El<'a> {
+        let line = row![
+            icon(Icon::FaceId, 18).color(k.accent),
+            column![
+                strong("Enroll your face again", 13, k.text),
+                label(
+                    "Sauron has newer face models that recognise you better.",
+                    12,
+                    k.secondary,
+                ),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            btn(k, Btn::Plain, None, "Not now", Some(Msg::FaceAgainLater)),
+            btn(
+                k,
+                Btn::Primary,
+                None,
+                "Enroll",
+                (!self.busy).then_some(Msg::FaceAgain),
+            ),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        glass::tile(
+            k,
+            16.,
+            Some(k.tint(k.accent)),
+            container(line).padding(14).width(Length::Fill),
+        )
+    }
+
     /// What a lock (or other vault action) did, under the Vault header:
     /// green and fading for a success, red and staying (with "Try again")
     /// for a failure.

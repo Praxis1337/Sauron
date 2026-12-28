@@ -33,6 +33,7 @@ Files in Sauron's data folder are replaced by writing a hidden copy named after 
 Users can open a shareable diagnostic text file from **Settings → General → Help → Bug report → Open…**:
 - **Location**: Refreshed in place at `~/.local/share/sauron/bug-report.txt` (mode `0600`, no duplicate downloads in `~/Downloads`) and opened in the desktop text editor.
 - Includes Sauron version, OS/desktop environment, detector availability, active settings, and app/vault/migration diagnostics.
+- Says where the island is (**on the top bar**, or **floating** and why it isn't docked), what keeps it off the screen (a tour, an eye break, the lock, no Log time session yet), and how the screens are laid out: each monitor's size and place, GNOME's work areas and the text's DPI.
 - **Excludes routine monitoring audits** (`remote_connection`, `foreign_activity`, `screenshot`, `device_on/off`, etc.) and every `ignored_` event (the hourly `ignored_connections` count, `ignored_remote_login`, …) since those already live in `audit.log`.
 - **Never** includes passwords, face profiles or keyring secrets.
 
@@ -45,5 +46,6 @@ Users can open a shareable diagnostic text file from **Settings → General → 
 | [`src/audit.rs`](../src/audit.rs) | Hardened plaintext `AuditLogger`, `flock` synchronization, symlink/FIFO checks, 4 MiB rotation |
 | [`src/vault/old_log.rs`](../src/vault/old_log.rs) | Deletes the former encrypted detailed log and its keyring key |
 | [`src/report.rs`](../src/report.rs) | Sanitized bug report generator |
+| [`src/app/desktop_clock/x11/trace.rs`](../src/app/desktop_clock/x11/trace.rs) | The screen layout and the island's place, for the bug report |
 | [`src/app/update/logs.rs`](../src/app/update/logs.rs) | GUI handlers for opening the audit log, saving bug reports, and the old log's removal |
 | [`tests/integration/m1_config_audit_cli.rs`](../tests/integration/m1_config_audit_cli.rs) | Integration tests for `AuditLogger` locking, rotation, and symlink/FIFO hardening |

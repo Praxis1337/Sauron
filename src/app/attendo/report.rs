@@ -1,6 +1,6 @@
 //! The Attendo summary: the period's hours, today's reading and the recent
 //! days, as profile.py prints them, and the parser that reads that text.
-use chrono::{Datelike, Local, NaiveDate, NaiveTime};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveTime, Timelike};
 
 /// Longest summary accepted, from the helper or from the saved file.
 pub(super) const SUMMARY_LIMIT: u64 = 4096;
@@ -83,6 +83,53 @@ pub enum TodayRow {
 }
 
 impl Report {
+    /// A made-up report for the island's picture: two days counted since the
+    /// period began (9h 56m), the period before it, and older days.
+    pub fn example(wall: DateTime<Local>) -> Self {
+        let today = wall.date_naive();
+        let ago = |n: i64| today - chrono::Duration::days(n);
+        let history = (1..=30i64)
+            // Days off have no row.
+            .filter(|n| n % 7 != 3)
+            .map(|n| {
+                let (minutes, counted) = match n {
+                    1 => (264, true),
+                    2 => (256, true),
+                    7 => (125, false),
+                    n => (235 + (n as u64 * 37) % 80, true),
+                };
+                Day {
+                    date: ago(n),
+                    seconds: Some(minutes * 60),
+                    counted: Some(counted),
+                    sponsored: None,
+                    can_count: Some(false),
+                    meals: None,
+                }
+            })
+            .collect();
+        let mut daily = [None; 7];
+        (daily[0], daily[1]) = (Some(256 * 60), Some(264 * 60));
+        Self {
+            start: ago(2),
+            end: ago(-4),
+            total: 520 * 60,
+            target: Some(30 * 3600),
+            previous: Some(2030 * 60),
+            today: None,
+            estimate: true,
+            today_at: wall.timestamp(),
+            counted: 2,
+            daily,
+            today_row: TodayRow::Absent,
+            as_of: today,
+            history,
+            updated: NaiveTime::from_hms_opt(wall.hour(), wall.minute() / 10 * 10, 0)
+                .unwrap_or_default(),
+            stored: true,
+        }
+    }
+
     /// Reads the format documented at the top of profile.py; change both
     /// together.
     pub(super) fn parse(line: &str) -> Option<Self> {

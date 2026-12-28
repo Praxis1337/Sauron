@@ -449,6 +449,9 @@ pub struct Clock {
     pub remaining: u64,
     pub testing: bool,
     pub can_dock: bool,
+    /// How much larger than usual the desktop's text is, its clock's under
+    /// the docked island included.
+    pub bar_scale: f32,
     /// What Sauron just did to the music by itself, said a moment by its
     /// bars.
     pub said: Option<String>,
@@ -463,6 +466,7 @@ impl Clock {
             remaining: 0,
             testing: false,
             can_dock: true,
+            bar_scale: 1.,
             said: None,
             in_overview: false,
         }

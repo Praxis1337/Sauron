@@ -4,8 +4,8 @@
 //! show: where the seconds go, what a floating pill holds, the moon in Do
 //! not disturb, how a banner grows.
 use super::{
-    bloom::Shine,
-    island::{Grow, Island, Mode, GROWN_W, MORPH_FOR},
+    bloom::{Button, Shine},
+    island::{ease, Grow, Island, Mode, GROWN_W, MORPH_FOR},
     media::Playing,
     model::{Ask, Clock, FocusNow, Frame, Live, Privacy, Sample, Totals, FLOAT_H, PILL_W},
     notify::Notice,
@@ -13,7 +13,8 @@ use super::{
     turning::CalNow,
     x11::GnomeClock,
 };
-use chrono::{DateTime, Local, Timelike};
+use crate::app::attendo::{Report, Status, View};
+use chrono::{DateTime, Local, NaiveDate, Timelike};
 use sauron::{
     config::{Accent, ClockPrefs},
     logtime::Snapshot,
@@ -21,13 +22,14 @@ use sauron::{
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
     time::{Duration, Instant, SystemTime},
 };
 use tiny_skia::Pixmap;
 
-/// The pill's height in a top bar `bar` tall, as `Desktop::place` makes it.
+/// The pill's height in a top bar `bar` tall, as `Desktop::place` makes it
+/// on an unscaled display.
 pub const fn docked_height(bar: i32) -> i32 {
     let h = bar - 4;
     if h < 30 {
@@ -40,6 +42,13 @@ pub const fn docked_height(bar: i32) -> i32 {
 /// How long the island takes to grow into a banner or what it asks: the
 /// preview needs frames for as long.
 pub const GROWS_FOR: Duration = Duration::from_millis((MORPH_FOR * 1000.) as u64 + 50);
+
+/// How long Attendo's ring takes to fill, after the card has grown.
+const RING_FILLS: Duration = Duration::from_millis(900);
+
+/// How many still pictures are kept: a view fading from one to another asks
+/// for both on every pass.
+const KEPT: usize = 6;
 
 /// Long enough after a change that nothing moves any more.
 const SETTLED: Duration = Duration::from_secs(5);
@@ -54,6 +63,12 @@ pub enum Doing {
     Focus,
     /// Something plays, with what Sauron says of it.
     Music(Option<&'static str>),
+    /// The music, with back, pause and next out as under the pointer.
+    Buttons,
+    /// The Today card, only its calendar.
+    Day,
+    /// The same card on Attendo's page.
+    Attendo,
     /// A notification's banner peeks out.
     Banner,
     /// It asks something (an alert, an eye break, a Share offer), with
@@ -64,7 +79,19 @@ pub enum Doing {
 impl Doing {
     /// Whether the island grows out of its pill for it.
     pub fn grows(&self) -> bool {
-        matches!(self, Self::Banner | Self::Asks(..))
+        matches!(self, Self::Banner | Self::Asks(..)) || self.is_card()
+    }
+    /// Whether it's the Today card.
+    fn is_card(&self) -> bool {
+        matches!(self, Self::Day | Self::Attendo)
+    }
+    /// How long it moves for: Attendo's ring fills once its page is open.
+    pub fn moves_for(&self) -> Duration {
+        match self {
+            Self::Attendo => GROWS_FOR + RING_FILLS,
+            _ if self.grows() => GROWS_FOR,
+            _ => Duration::ZERO,
+        }
     }
 }
 
@@ -85,21 +112,23 @@ pub struct Scene {
 pub type Picture = iced::widget::image::Handle;
 
 /// What of the passing time shows in a picture: the bar's clock, and the
-/// timer's seconds when it counts them.
+/// timer's seconds when it counts them (the Today card shows neither), and
+/// the day.
 #[derive(PartialEq)]
 struct Stamp {
+    day: NaiveDate,
     clock: Option<String>,
     second: u32,
 }
 
-/// The island's fonts and what its drawing keeps, and the last picture
-/// drawn: the view asks for the same one on every pass.
+/// The island's fonts and what its drawing keeps, and the last pictures
+/// drawn: the view asks for the same ones on every pass.
 struct Painter {
     fonts: Fonts,
     /// Where every scene begins, on the painter's own clock: a picture
     /// depends only on how far into its scene it is.
     epoch: Instant,
-    last: Option<(Scene, Stamp, Picture)>,
+    last: Vec<(Scene, Stamp, Picture)>,
 }
 
 /// One painter for the window: its fonts are read once.
@@ -151,7 +180,7 @@ impl Painter {
         Self {
             fonts: Fonts::new(),
             epoch: Instant::now(),
-            last: None,
+            last: Vec::new(),
         }
     }
 
@@ -163,27 +192,30 @@ impl Painter {
         wall: DateTime<Local>,
         moved: Option<Duration>,
     ) -> Option<Picture> {
-        let moved = moved.filter(|m| scene.doing.grows() && *m < GROWS_FOR);
+        let moved = moved.filter(|m| *m < scene.doing.moves_for());
         if moved.is_some() {
             return self.draw(scene, wall, moved);
         }
+        let card = scene.doing.is_card();
         let stamp = Stamp {
-            clock: scene.prefs.docked.then(|| scene.clock.format(wall)),
-            second: if scene.prefs.seconds {
+            day: wall.date_naive(),
+            clock: (scene.prefs.docked && !card).then(|| scene.clock.format(wall)),
+            second: if scene.prefs.seconds && !card {
                 wall.second()
             } else {
                 0
             },
         };
-        if let Some((_, _, picture)) = self
-            .last
-            .as_ref()
-            .filter(|(s, at, _)| s == scene && *at == stamp)
-        {
+        let kept = self.last.iter();
+        if let Some((_, _, picture)) = kept.clone().find(|(s, at, _)| s == scene && *at == stamp) {
             return Some(picture.clone());
         }
         let picture = self.draw(scene, wall, None)?;
-        self.last = Some((scene.clone(), stamp, picture.clone()));
+        self.last.retain(|(s, ..)| s != scene);
+        if self.last.len() >= KEPT {
+            self.last.remove(0);
+        }
+        self.last.push((scene.clone(), stamp, picture.clone()));
         Some(picture)
     }
 
@@ -195,7 +227,11 @@ impl Painter {
         wall: DateTime<Local>,
         moved: Option<Duration>,
     ) -> Option<Picture> {
-        let p = scene.prefs;
+        let mut p = scene.prefs;
+        let card = scene.doing.is_card();
+        // Only the calendar's side, as with notifications off.
+        p.notifications &= !card;
+        let report = card.then(|| Report::example(wall));
         let began = self.epoch;
         let now = began + moved.unwrap_or(SETTLED);
         let (asks, live) = match &scene.doing {
@@ -205,7 +241,10 @@ impl Painter {
             ),
             _ => (None, None),
         };
-        let (sample, t) = example_day(wall, now, p)?;
+        let (sample, t) = match &report {
+            Some(report) => example_month(wall, now, report)?,
+            None => example_day(wall, now, p)?,
+        };
         let mut clock = Clock::new();
         clock.frame = Frame {
             sample: Some(sample),
@@ -219,6 +258,12 @@ impl Painter {
             },
             light: scene.light,
             accent: scene.accent,
+            attendo: report.map_or_else(View::default, |report| View {
+                status: Status::Ready,
+                report: Some(Arc::new(report)),
+                linked: true,
+                detail: None,
+            }),
             ..Frame::default()
         };
         let music = match scene.doing {
@@ -228,6 +273,7 @@ impl Painter {
                 md.playing = said.is_none();
                 Some(md)
             }
+            Doing::Buttons => Some(Playing::example(now)),
             _ => None,
         };
         let marks = Marks {
@@ -259,6 +305,13 @@ impl Painter {
         );
         let grows = scene.doing.grows();
         let shine = match &music {
+            // As under the pointer: all three out, pause lit.
+            Some(md) if scene.doing == Doing::Buttons && look.arrows_fit() => Shine {
+                open: 1.,
+                lit: Some(Button::Pause),
+                rest: 0.56,
+                ..Shine::still(md)
+            },
             Some(md) => Shine::still(md),
             None => Shine::still(&Playing::example(now)),
         };
@@ -280,10 +333,10 @@ impl Painter {
             return Some(cut(&img, middle, capsule.w, capsule.h));
         }
         let banner = (scene.doing == Doing::Banner).then(example_banner);
-        let mode = if banner.is_some() {
-            Mode::Notice
-        } else {
-            Mode::Ask
+        let mode = match scene.doing {
+            Doing::Banner => Mode::Notice,
+            _ if card => Mode::Card,
+            _ => Mode::Ask,
         };
         island.set_mode(mode, capsule, began);
         let nothing = Privacy::default();
@@ -308,7 +361,13 @@ impl Painter {
             ask: asks.as_ref(),
             ask_hover: None,
         };
-        let cal = CalNow::still(Calendar::today(sample.date), sample.date);
+        let mut cal = Calendar::today(sample.date);
+        cal.page = scene.doing == Doing::Attendo;
+        let mut cal = CalNow::still(cal.learn(&clock.frame), sample.date);
+        if let Some(m) = moved {
+            let filling = m.saturating_sub(GROWS_FOR / 2).as_secs_f32();
+            cal.swept = ease(filling / RING_FILLS.as_secs_f32());
+        }
         let (img, _, (_, _, w, h), _) = paint::grown(
             &clock,
             fonts,
@@ -362,6 +421,49 @@ fn example_day(wall: DateTime<Local>, now: Instant, p: ClockPrefs) -> Option<(Sa
     };
     let sample = Sample::new(&snap, snap.week_for(0), now, wall.timestamp())?;
     Some((sample, sample.project(now, wall, p.weekly_goal_secs())?))
+}
+
+/// The day for the Today card: the third of Attendo's period, 14h 08m of
+/// 30h with today's 4h 12m, two days counted.
+fn example_month(wall: DateTime<Local>, now: Instant, report: &Report) -> Option<(Sample, Totals)> {
+    const TODAY: u64 = (4 * 60 + 12) * 60;
+    let today = wall.date_naive();
+    let (mut active, mut uncounted) = ([0u64; 31], [false; 31]);
+    for day in &report.history {
+        let ago = usize::try_from((today - day.date).num_days()).unwrap_or(0);
+        if (1..31).contains(&ago) {
+            active[ago] = day.seconds.unwrap_or(0);
+            uncounted[ago] = day.counted == Some(false);
+        }
+    }
+    let none = (0, false);
+    let snap = Snapshot {
+        as_of: wall.timestamp(),
+        current_session: "preview".into(),
+        // Third of seven, whatever the real weekday: the period's place.
+        today_weekday: 2,
+        today_secs: TODAY,
+        trailing_7_days: [
+            (TODAY, true),
+            (active[1], true),
+            (active[2], true),
+            none,
+            none,
+            none,
+            none,
+        ],
+        ..Snapshot::default()
+    };
+    let s = Sample::new(&snap, snap.week_for(0), now, wall.timestamp())?;
+    let sample = s.with_days(active, uncounted).with_attendo(
+        s.slot_dates,
+        s.slot_ago,
+        s.uncounted,
+        Some((report.start, report.end)),
+        Some((report.start, report.counted)),
+    );
+    let goal = report.target.unwrap_or(30 * 3600);
+    Some((sample, sample.project(now, wall, goal)?))
 }
 
 /// A Sprint with 21:34 to go, running (still: it has no tick to count on
@@ -521,6 +623,35 @@ mod tests {
         // Floating, the island has no clock at all.
         s.prefs.docked = false;
         assert_eq!(look_of(&s, at(0)).2, None);
+    }
+
+    #[test]
+    fn the_today_card_is_drawn_once_a_day_and_the_buttons_widen_the_pill() {
+        let mut painter = Painter::new();
+        let mut draw = |doing: Doing, s| painter.picture(&scene(doing), at(s), None).unwrap();
+        let (day, page) = (draw(Doing::Day, 7), draw(Doing::Attendo, 7));
+        assert!(
+            size(&day).0 >= 284 && size(&day).1 >= 395,
+            "{:?}",
+            size(&day)
+        );
+        assert_eq!(size(&day), size(&page));
+        assert_ne!(day.id(), page.id());
+        // Both are kept, and the seconds don't draw them again.
+        assert_eq!(day.id(), draw(Doing::Day, 8).id());
+        assert_eq!(page.id(), draw(Doing::Attendo, 9).id());
+        let plain = size(&draw(Doing::Music(None), 7)).0;
+        assert!(size(&draw(Doing::Buttons, 7)).0 > plain + 40);
+    }
+
+    #[test]
+    fn the_example_period_adds_up() {
+        let report = Report::example(at(0));
+        let (sample, t) = example_month(at(0), Instant::now(), &report).unwrap();
+        assert_eq!(t.week.total_secs, (12 * 60 + 52) * 60);
+        assert_eq!(sample.so_far, Some((report.start, 2)));
+        let counted: u64 = report.daily.iter().flatten().sum();
+        assert_eq!(counted, report.total);
     }
 
     #[test]

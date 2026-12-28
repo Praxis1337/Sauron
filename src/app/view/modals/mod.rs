@@ -4,7 +4,7 @@
 //!
 //! - [`forms`]: the confirm forms (Vault, face, phone, Attendo).
 //! - [`focus_task`]: the Focus task popup.
-//! - [`face`]: the face check ring and camera warning.
+//! - [`face`]: the face check, its unlock sheet and the camera warning.
 //! - [`discord`]: the Discord popup.
 //!
 //! Other popups live with their pages: Log time's in `logtime`, the eye
@@ -12,11 +12,11 @@
 //! the guided setups in `phone_setup`, `face_setup` and `browser_setup`.
 
 mod discord;
-mod face;
+pub(super) mod face;
 mod focus_task;
 mod forms;
 
-use super::super::{glass, App, Modal, Msg, PhoneFill};
+use super::super::{glass, App, Modal, Msg, PhoneFill, Setup};
 use super::{widgets::*, El, BAR};
 use crate::{
     icons::{icon, Icon},
@@ -78,6 +78,9 @@ impl App {
             m,
             Modal::PhoneSetup(_) | Modal::LogTimeSetup(_) | Modal::RemoveSelect
         );
+        let face_alone = self.face_alone(m);
+        // Its light goes to the sheet's edges, so it pads itself.
+        let face_setup = matches!(m, Modal::FaceSetup(_)) && self.phone.is_none();
         let body = match (&self.phone, m) {
             (Some(run), _) => self.phone_panel(k, run),
             (None, m) => match m {
@@ -104,6 +107,7 @@ impl App {
                 Modal::PhoneSetup(step) => self.phone_setup(k, *step),
                 Modal::FaceSetup(step) => self.face_setup(k, *step),
                 Modal::BrowserSetup(step) => self.browser_setup(k, *step),
+                _ if face_alone => self.face_sheet(k),
                 _ => self.form(k, m),
             },
         };
@@ -113,7 +117,9 @@ impl App {
             680
         } else if update {
             460
-        } else if status {
+        } else if face_setup {
+            super::face_setup::SETUP_WIDTH as u32
+        } else if status || face_alone {
             440
         } else if log || matches!(m, Modal::LogTimeDay) {
             580
@@ -126,7 +132,7 @@ impl App {
             20
         } else if task_sheet {
             26
-        } else if update {
+        } else if update || face_alone || face_setup {
             0
         } else {
             22
@@ -160,7 +166,11 @@ impl App {
         // another just slides in over the same blur.
         let first = self.backdrop.since.unwrap_or(self.opened);
         let behind = self.backdrop_fade(self.opened);
-        let t = if self.opened > first {
+        let t = if face_setup && !matches!(m, Modal::FaceSetup(Setup::Intro)) && self.opened > first
+        {
+            // Its steps change in place.
+            1.
+        } else if self.opened > first {
             ease_out(since(self.opened, 0.22))
         } else {
             behind
@@ -295,8 +305,12 @@ impl App {
         value: &str,
         msg: fn(String) -> Msg,
     ) -> El<'a> {
-        let input = field(k, placeholder, value).secure(true).padding([7, 9]);
-        let input: El<'a> = if self.busy {
+        let mut input = field(k, placeholder, value).secure(true).padding([7, 9]);
+        if placeholder == "Password" {
+            input = input.id(crate::app::update::PASS_FIELD);
+        }
+        // Free while a face check given up for the password winds down.
+        let input: El<'a> = if self.busy && !self.password_can_wait() {
             input
         } else {
             input.on_input(msg).on_submit(Msg::Confirm)
@@ -348,7 +362,9 @@ impl App {
                 confirm.1,
                 None,
                 confirm.0,
-                (!self.busy).then_some(confirm.2)
+                // The password can be sent while its camera is stopping.
+                (!self.busy || (self.password_can_wait() && !self.confirm_waiting))
+                    .then_some(confirm.2)
             ),
         ]
         .spacing(8)

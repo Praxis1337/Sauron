@@ -2,7 +2,7 @@
 //! settings rows, small layout pieces and the message bar.
 //!
 //! - `controls`: buttons, switches, text fields, segmented controls.
-//! - `glyphs`: canvas glyphs, the spinner, the maintainer avatars.
+//! - `glyphs`: canvas glyphs, the spinner.
 
 mod controls;
 mod glyphs;

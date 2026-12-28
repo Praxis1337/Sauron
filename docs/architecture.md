@@ -57,16 +57,17 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
   - [`palette.rs`](../src/app/view/palette.rs) — Ctrl+P command palette
   - [`browser_setup.rs`](../src/app/view/browser_setup.rs), [`face_setup.rs`](../src/app/view/face_setup.rs), [`phone_setup.rs`](../src/app/view/phone_setup.rs) — Guided setup wizards
   - [`updates.rs`](../src/app/view/updates.rs) — Update check and hero-banner release sheet
-  - [`welcome/`](../src/app/view/welcome/) — Post-update welcome screen
+  - [`welcome/`](../src/app/view/welcome/) — The tours over the whole window: the intro for someone new, and **What's new** after a big update (`mod.rs`), with the island drawn live by its own painter (`island.rs`) and the tools' little pictures (`demo.rs`)
   - [`widgets/`](../src/app/view/widgets/) — Shared buttons, toggles, segmented controls, glass cards, badges, glyphs, and `section_title` (serif section headings)
 
 ### Custom Visuals & Canvas Components
 - [`src/app/glass.rs`](../src/app/glass.rs) — Ambient backdrop and frosted glass surfaces (GPU `wgpu` with `tiny-skia` software fallback). Popups and the Ctrl+P palette use the same tint and hairline as the island.
-- [`src/app/halo.rs`](../src/app/halo.rs) — Animated Halo ring used during face enrollment/verification.
+- [`src/app/halo.rs`](../src/app/halo.rs) — What a face check looks like: the face icon coming into focus over its light, and the band of light round the enrollment mirror.
 - [`src/app/glow.rs`](../src/app/glow.rs) — The light in the main window: Vault rows opening and locking, a ticked task, the board with nothing left to do.
+- [`src/app/credits.rs`](../src/app/credits.rs) — The people in Settings › General ("By Praxis Club"): their rows coming out of a blur over their own light, the glow under the pointer and the snow in the sponsor's title. Laid out in [`src/app/view/credits.rs`](../src/app/view/credits.rs). The arrival plays once, the first time the rows are seen (`credits_seen` in `settings.ini`); after that they're simply there, with their glow and the snow.
 - [`src/app/qr.rs`](../src/app/qr.rs) — In-app QR code canvas for phone passkey pairing/unlock.
 - [`src/app/story.rs`](../src/app/story.rs) — Animated illustrations for guided setup flows.
-- [`src/app/welcome.rs`](../src/app/welcome.rs) — Live welcome animation state and fade-out blur transition (persisted via `welcome_seen` in `settings.ini` so it plays once on first launch).
+- [`src/app/welcome.rs`](../src/app/welcome.rs) — The tours' steps, live background and fade-out blur. The intro is kept in `settings.ini` as `welcome_seen`, `beta_intro_revision` and `notice_accepted`: it plays on first launch, and again when `BETA_INTRO_REVISION` goes up. **What's new** is kept as `news_revision`: people who had Sauron already see it once each time `NEWS_REVISION` goes up.
 - [`src/app/appicon.rs`](../src/app/appicon.rs) — Browser icon discovery and loading for the Vault UI.
 - [`src/theme.rs`](../src/theme.rs), [`src/icons.rs`](../src/icons.rs), [`src/layers.rs`](../src/layers.rs) — Color palettes (light/dark + accents), Tabler icon font subset, layered overlay container, and `CleanCanvas` wrapper (resets OpenGL scissor rects and clears shared MSAA resolve textures to prevent `iced_wgpu` canvas ghosting).
 

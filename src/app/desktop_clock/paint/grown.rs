@@ -24,7 +24,7 @@ use super::{
     list_draw::notice_rows,
     look::Look,
     media_card::{media_light, media_rows, MediaHit, MediaUi},
-    pill::{alert_content, compact_content, NowPlaying, Zones},
+    pill::{alert_content, compact_content, docked_least, NowPlaying, Zones},
     rgb,
     tabs::{page_shift, page_top, Tabs},
 };
@@ -59,6 +59,17 @@ pub struct Cards<'a> {
 /// The grown shape's rectangle in its window: x, y, width, height, radius.
 pub type GrownRect = (f32, f32, f32, f32, f32);
 
+/// The round-ended shape `s`, at least `w × h`.
+fn hiding(s: Shape, w: f32, h: f32) -> Shape {
+    let h = s.h.max(h);
+    Shape {
+        w: s.w.max(w),
+        h,
+        r: h / 2.,
+        ..s
+    }
+}
+
 /// The island grown into an alert, a banner or, on a click, into one of
 /// its cards: one shape that springs from the capsule and back, over
 /// frosted glass, its content fading in out of a blur. The cards are pages
@@ -83,7 +94,7 @@ pub fn grown(
     now: Instant,
 ) -> (Pixmap, GrownRect, (f32, f32, f32, f32), Option<Zones>) {
     let (ew, eh) = (GROWN_W, GROWN_H);
-    let docked = capsule.h < 38.;
+    let docked = l.docked;
     let k = island_palette(m, docked);
     let motion = m.frame.prefs.motion;
     let peek = notes
@@ -99,22 +110,31 @@ pub fn grown(
         h: now_card_h(page, h, grow.up, playing, focusing),
         r: 26.,
     };
+    // The small shapes hide the desktop's clock as the pill did, where its
+    // text is larger than usual.
+    let over_clock = |s: Shape| {
+        if docked && m.bar_scale > 1. {
+            hiding(s, docked_least(m.bar_scale), capsule.h)
+        } else {
+            s
+        }
+    };
     let target_of = |mode: Mode| match mode {
         Mode::Compact => capsule,
         Mode::Media => card(Mode::Media, MEDIA.0, MEDIA.1),
         // Under the capsule's middle.
-        Mode::Alert(_) => Shape {
+        Mode::Alert(_) => over_clock(Shape {
             x: capsule.x,
             w: l.alert_w,
             h: ALERT_H,
             r: ALERT_H / 2.,
-        },
-        Mode::Notice => Shape {
+        }),
+        Mode::Notice => over_clock(Shape {
             x: capsule.x,
             w: peek.as_ref().map_or(PEEK_MOST / 2., |p| p.w),
             h: PEEK_H,
             r: PEEK_H / 2.,
-        },
+        }),
         Mode::NoticeFull => Shape {
             x: capsule.x,
             w: NOTICE.0,
@@ -163,7 +183,15 @@ pub fn grown(
     let y = top(sh);
     // Where `mode`'s content starts: the top its shape has once there, so
     // it stays still as the shape springs round it.
-    let content_top = |mode: Mode| top(place(target_of(mode)).2);
+    let content_top = |mode: Mode| {
+        let h = place(target_of(mode)).2;
+        // A peeking banner's line is in the middle of a taller shape.
+        let lower = match mode {
+            Mode::Notice => (h - PEEK_H) / 2.,
+            _ => 0.,
+        };
+        top(h) + lower
+    };
     let r = s.r.min(sh / 2.);
     let outline = smooth_path(x, y, sw, sh, r);
     let mask = outline.as_ref().and_then(|p| path_mask(ew, eh, p));
@@ -550,4 +578,25 @@ pub struct Notes<'a> {
     /// The list card, and how it's laid out.
     pub list: List<'a>,
     pub laid: &'a Laid,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_shape_hides_what_the_docked_pill_did() {
+        let peek = Shape {
+            x: 3.,
+            w: 150.,
+            h: PEEK_H,
+            r: PEEK_H / 2.,
+        };
+        // At 300% the pill is 50 tall: so is a banner in its place.
+        let s = hiding(peek, 456., 50.);
+        assert_eq!((s.x, s.w, s.h, s.r), (3., 456., 50., 25.));
+        // Never smaller than its own content needs.
+        let s = hiding(peek, 100., 30.);
+        assert_eq!((s.w, s.h, s.r), (150., PEEK_H, PEEK_H / 2.));
+    }
 }

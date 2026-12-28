@@ -20,6 +20,8 @@ Sauron updates itself safely from Cloudflare R2 using **Ed25519 cryptographic si
    - The old copy then closes as **Turn off Sauron** does: it says it's quitting first (so its closing is never taken for a logout), stops the island (GNOME's banners come back at once), saves what waits, and its window closes. The new copy waits for it to end, up to a minute (`shutdown::RESTART_WAIT`), well past the old copy's slowest exit (syncing the encrypted folders, then its hooks' 10 s limit); it starts the moment the old copy is gone. Only that start waits: the new copy drops `SAURON_RESTART` from its environment, so nothing it starts later inherits it.
    - A protected browser that closes while an update runs is locked before the restart. The old copy also tells the new one which protected browsers were open (`SAURON_BROWSERS`), so one that closes during the restart itself is locked by the new copy.
 
+- **After a big update**, the **What's new** tour opens once over Sauron's window (`App::sync_news`): when the window is in front, after any unlock prompt. **Skip**, **Done** and **Esc** close it, with nothing to accept. **Settings → General → What's new** shows it again. It has its own number, `NEWS_REVISION` in [`src/config/mod.rs`](../src/config/mod.rs): raise it, and change the tour's steps, for a release worth showing. Raising `BETA_INTRO_REVISION` instead would make everyone go through the whole intro and its notice again.
+
 ---
 
 ## 2. Update Card & Hero Banner (`src/update_card/`, `src/app/banner.rs`)
@@ -60,8 +62,8 @@ Pushes to `main` publish Beta builds, and pushes to `dev` publish Dev builds: th
 | [`src/update_card/`](../src/update_card/) | The update card: what it shows (`mod.rs`), and the lines it trades with the main app (`link.rs`) |
 | [`src/glass_card/`](../src/glass_card/) | The card itself, shared with the alert and eye-break windows: its window (`mod.rs`), live glass (`glass.rs`) and motion (`motion.rs`) |
 | [`src/app/view/updates.rs`](../src/app/view/updates.rs) | Update-check sheet, and the release sheet used where the card can't open |
-| [`src/app/welcome.rs`](../src/app/welcome.rs) | Post-update welcome animation state |
-| [`src/app/view/welcome/`](../src/app/view/welcome/) | Post-update welcome screen view |
+| [`src/app/welcome.rs`](../src/app/welcome.rs) | The intro's and the What's new tour's steps, and their background |
+| [`src/app/view/welcome/`](../src/app/view/welcome/) | The intro and the What's new tour on screen |
 | [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) | Split-privilege CI build, Ed25519 signing, R2 upload, asset mirroring, and GitHub Release workflow |
 | [`release/notes.txt`](../release/notes.txt) | Curated user-facing release notes for the next release |
 | [`MAINTAINERS.md`](../MAINTAINERS.md) | Maintainer checklist for bumping versions, writing release notes, and creating banners |

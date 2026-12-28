@@ -27,20 +27,20 @@ use sauron::config::{ThemeMode, TimerShows};
 /// shape) under the top bar, above the line that says what it is.
 const DESK_H: f32 = 180.;
 /// The top bar's height.
-const BAR_H: i32 = 26;
+pub(super) const BAR_H: i32 = 26;
 /// How far under the top bar a floating island sits.
 const FLOATS: f32 = 6.;
 /// Kept free at each side of the island.
 const SIDES: f32 = 6.;
 /// The preview's corners.
-const CORNER: f32 = 14.;
+pub(super) const CORNER: f32 = 14.;
 
 /// GNOME's top bar is dark whatever the theme: its labels are light.
 const BAR_INK: Color = Color::from_rgb(0.96, 0.955, 0.937);
 
 /// The picture under the island when there's no wallpaper to read: the
 /// warm washes of the intro, made once.
-fn wash() -> image::Handle {
+pub(super) fn wash() -> image::Handle {
     static WASH: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
     WASH.get_or_init(|| welcome::frame(6.)).clone()
 }
@@ -51,12 +51,13 @@ fn gnome_clock_shows(island_on: bool, docked: bool) -> bool {
     !(island_on && docked)
 }
 
-/// GNOME's top bar, with `middle` where its clock is.
-fn top_bar<'a>(middle: Option<El<'a>>) -> El<'a> {
+/// GNOME's top bar, its corners as round as the picture's under it, with
+/// `left` at its start and `middle` where its clock is, `there` as much as they are.
+pub(super) fn top_bar<'a>(left: &'static str, middle: Option<El<'a>>, there: f32) -> El<'a> {
     let ends = row![
-        text("Activities").size(11).color(alpha(BAR_INK, 0.8)),
+        text(left).size(11).color(alpha(BAR_INK, 0.8 * there)),
         Space::new().width(Length::Fill),
-        icon(Icon::Power, 12).color(alpha(BAR_INK, 0.8)),
+        icon(Icon::Power, 12).color(alpha(BAR_INK, 0.8 * there)),
     ]
     .align_y(Alignment::Center);
     let bar = container(ends)
@@ -64,8 +65,8 @@ fn top_bar<'a>(middle: Option<El<'a>>) -> El<'a> {
         .height(BAR_H as f32)
         .padding([0, 12])
         .align_y(alignment::Vertical::Center)
-        .style(|_: &Theme| container::Style {
-            background: Some(Color::from_rgba(0., 0., 0., 0.6).into()),
+        .style(move |_: &Theme| container::Style {
+            background: Some(Color::from_rgba(0., 0., 0., 0.6 * there).into()),
             border: iced::Border {
                 radius: iced::border::Radius {
                     top_left: CORNER,
@@ -106,7 +107,9 @@ impl App {
                 .font(ui_font(Weight::Medium))
                 .into()
         });
-        let mut layers = Stack::new().push(desk).push(top_bar(gnome_s));
+        let mut layers = Stack::new()
+            .push(desk)
+            .push(top_bar("Activities", gnome_s, 1.));
         let island = doing.and_then(|doing| {
             let scene = Scene {
                 prefs: p,

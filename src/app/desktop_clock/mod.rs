@@ -62,7 +62,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
-pub(super) use x11::GnomeClock;
+pub(super) use x11::on_wayland;
+pub(super) use x11::{screens, GnomeClock};
 
 /// The hint on Sauron's own notifications that says which moment the island
 /// tells it in.
@@ -184,6 +185,9 @@ pub enum Event {
     /// "Count in Attendo" on the Today card: a day left out can still be
     /// counted, in Attendo's own window.
     CountDay,
+    /// The gear on the Today card, or a right-click on the pill: Settings ›
+    /// Island, in Sauron's window.
+    Settings,
     Test,
     Failed(String),
 }
@@ -240,6 +244,18 @@ fn spawn(generation: &u64) -> mpsc::Receiver<Msg> {
     rx
 }
 
+/// Where the island sits, against where Settings wants it (`docked`).
+fn placement(docked: bool, placed: x11::Placed) -> String {
+    match placed {
+        x11::Placed::TopBar => "on the top bar".into(),
+        x11::Placed::Floating(_) if !docked => "floating, as set in Settings".into(),
+        x11::Placed::Floating(Some(why)) => {
+            format!("floating, though set to the top bar: {why}")
+        }
+        x11::Placed::Floating(None) => "floating, though set to the top bar".into(),
+    }
+}
+
 impl App {
     pub(super) fn clock_subscription(&self) -> Subscription<Msg> {
         if !cfg!(test)
@@ -279,8 +295,7 @@ impl App {
         let mut prefs = self.c.desktop_clock;
         // The island's motion follows Reduce motion; it isn't saved.
         prefs.motion = !self.calm();
-        let hidden =
-            self.welcome.is_some() || self.eyes.popup_open || self.logtime.snap.currently_locked;
+        let hidden = self.toured() || self.eyes.popup_open || self.logtime.snap.currently_locked;
         let frame = Frame {
             sample: self.desktop_clock.sample.filter(|_| !hidden),
             prefs,
@@ -314,6 +329,46 @@ impl App {
         }) {
             // A full socket already has a pending wakeup. Never wait on X11.
             let _ = (&*link.wake).write(&[1]);
+        }
+    }
+
+    /// Whether the island is on the top bar, and why not, for the bug report.
+    pub(super) fn island_status(&self) -> String {
+        let clock = &self.desktop_clock;
+        if !self.c.desktop_clock.enabled {
+            return "off".into();
+        }
+        if let Some(why) = &clock.error {
+            return format!("unavailable: {why}");
+        }
+        let why = self
+            .island_away()
+            .map_or(String::new(), |why| format!(": {why}"));
+        let Some(placed) = x11::last_placed() else {
+            return format!("not placed yet{why}");
+        };
+        let place = placement(self.c.desktop_clock.docked, placed);
+        if clock.shown {
+            place
+        } else {
+            format!("{place}; not on screen now{why}")
+        }
+    }
+    /// What keeps the island off the screen, of what the app knows: a
+    /// full-screen app, only the island sees.
+    fn island_away(&self) -> Option<&'static str> {
+        if self.desktop_clock.link.is_none() {
+            Some("still starting")
+        } else if self.toured() {
+            Some("a tour is open")
+        } else if self.eyes.popup_open {
+            Some("an eye break is on")
+        } else if self.logtime.snap.currently_locked {
+            Some("the session is locked")
+        } else if self.desktop_clock.sample.is_none() {
+            Some("no Log time session yet")
+        } else {
+            None
         }
     }
 
@@ -366,9 +421,22 @@ impl App {
             Event::TodayOpened => return self.attendo_card_opened(),
             Event::SignIn => return self.attendo_sign_in(),
             Event::CountDay => return self.attendo_count_day(),
+            // A popup that's open stays, over the page: closing it could
+            // lose a password being typed.
+            Event::Settings => {
+                self.palette_dismiss();
+                let section = super::types::section::ISLAND;
+                let section = self.update(Msg::SettingsSection(section));
+                let up = self.bring_up(Tab::Settings);
+                return Task::batch([section, up]);
+            }
         }
         // Gone, or a tool's switch turned off: its own window again.
         self.settle_island()
+    }
+    /// Whether this session can have the island, and it's turned on.
+    pub(super) fn island_on(&self) -> bool {
+        self.c.desktop_clock.enabled && self.desktop_clock.error.is_none() && !on_wayland()
     }
     /// Each second: an island that stopped drawing (stuck, or its
     /// connection lost without a word) no longer counts as on screen, so
@@ -451,6 +519,43 @@ mod tests {
             }),
         ));
         rx
+    }
+
+    #[test]
+    fn the_bug_report_says_where_the_island_is_and_why() {
+        use x11::Placed;
+        let why = || Placed::Floating(Some("no bar".into()));
+        assert_eq!(placement(true, Placed::TopBar), "on the top bar");
+        assert_eq!(
+            placement(true, why()),
+            "floating, though set to the top bar: no bar"
+        );
+        // Off the bar on purpose: no reason to give.
+        assert_eq!(placement(false, why()), "floating, as set in Settings");
+        let (mut app, home) = test_app("island-status", |c| c.desktop_clock.enabled = false);
+        assert_eq!(app.island_status(), "off");
+        app.c.desktop_clock.enabled = true;
+        app.desktop_clock.error = Some("no display".into());
+        assert_eq!(app.island_status(), "unavailable: no display");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn the_bug_report_says_why_the_island_isn_t_shown() {
+        let (mut app, home) = test_app("island-away", |c| c.desktop_clock.enabled = true);
+        assert_eq!(app.island_away(), Some("still starting"));
+        let _frames = link(&mut app);
+        app.desktop_clock.sample = None;
+        app.logtime.snap.currently_locked = false;
+        app.eyes.popup_open = false;
+        app.welcome = None;
+        assert_eq!(app.island_away(), Some("no Log time session yet"));
+        assert!(app.island_status().ends_with(": no Log time session yet"));
+        app.logtime.snap.currently_locked = true;
+        assert_eq!(app.island_away(), Some("the session is locked"));
+        app.eyes.popup_open = true;
+        assert_eq!(app.island_away(), Some("an eye break is on"));
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
@@ -670,6 +775,25 @@ mod tests {
         let _ = app.tick_eye_break();
         assert!(app.desktop_clock.note.is_none());
         assert!(app.eyes.popup_open, "the break's window");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_island_opens_its_settings_and_leaves_a_popup_alone() {
+        use crate::app::{types::section, Modal};
+        let (mut app, _rx, home) = island_app("island-settings");
+        let _ = app.update(Msg::Background);
+        let _ = app.update(Msg::WindowHidden);
+        assert!(app.hidden);
+        app.modal = Some(Modal::Discord);
+        let generation = app.desktop_clock.generation;
+        let _ = app.update(Msg::ClockEvent(generation, Event::Settings));
+        assert_eq!(
+            (app.tab, app.settings_section),
+            (Tab::Settings, section::ISLAND)
+        );
+        assert!(!app.hidden, "its window is back");
+        assert!(matches!(app.modal, Some(Modal::Discord)));
         std::fs::remove_dir_all(home).unwrap();
     }
 

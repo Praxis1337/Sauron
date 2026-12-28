@@ -5,6 +5,7 @@
 
 mod browser_setup;
 mod chrome;
+mod credits;
 mod dormant;
 mod eyes;
 mod face_setup;
@@ -278,9 +279,27 @@ impl App {
                 base,
                 dialog: self.sheet(k, m),
             }),
-            None => base,
+            // Unlocked with a face: its sheet is on its way out.
+            None => match &self.face_done {
+                Some(leaving) => Element::new(Layers {
+                    base,
+                    dialog: self.face_leaving(k, leaving),
+                }),
+                None => base,
+            },
         };
         match &self.welcome {
+            // What's new arrives over the page it opens on.
+            Some(w)
+                if w.news
+                    && w.leaving.is_none()
+                    && w.start.elapsed().as_secs_f32() < super::welcome::ARRIVE =>
+            {
+                Element::new(Layers {
+                    base: page,
+                    dialog: iced::widget::opaque(self.welcome_view(w)),
+                })
+            }
             // Arriving: only the welcome screen, so the see-through window
             // itself fades in from nothing instead of appearing at once.
             Some(w) if w.leaving.is_none() => iced::widget::opaque(self.welcome_view(w)),

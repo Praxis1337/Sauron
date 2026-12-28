@@ -44,12 +44,79 @@ pub(super) struct Desktop {
     pub(super) w: i32,
     pub(super) h: i32,
     pub(super) top: i32,
+    /// Where the work area starts, from the monitor's top, whether or not
+    /// that's a bar to dock on (for the bug report).
+    pub(super) found: Option<i32>,
+    /// How much larger than usual the desktop's text is: the display's
+    /// scale and large text together.
+    pub(super) scale: f32,
 }
+/// How tall a top bar the island docks on may be, with text `scale` times
+/// its usual size.
+pub(super) fn bar_heights(scale: f32) -> std::ops::RangeInclusive<i32> {
+    24..=(56. * scale).round() as i32
+}
+/// How tall the docked pill is on a bar `top` tall: 30 at most, or what
+/// hides the desktop's clock under it when its text is larger.
+fn docked_height(top: i32, scale: f32) -> i32 {
+    let hides = (16. * scale).ceil() as i32 + 2;
+    (top - 4).min(hides.max(30))
+}
+/// Where the work area starts on the monitor at `(x, y)`, `w × h`, from its
+/// top. `each` has a work area for each monitor (GNOME's own property);
+/// without one for this monitor it's `whole`, the one for all of them,
+/// which misses the bar when another monitor sits above.
+fn work_top(each: &[u32], whole: &[u32], (x, y, w, h): (i32, i32, i32, i32)) -> Option<i32> {
+    let own = each.as_chunks::<4>().0.iter().find(|r| {
+        let (rx, ry) = (r[0] as i32, r[1] as i32);
+        (x..x + w).contains(&rx) && (y..y + h).contains(&ry)
+    });
+    let top = own.map(|r| r[1]).or_else(|| whole.get(1).copied())?;
+    Some(top as i32 - y)
+}
+/// The root window's CARDINAL property `name`; empty without it.
+pub(super) fn cardinals(c: &RustConnection, root: Window, name: &str) -> Result<Vec<u32>> {
+    let atom = c.intern_atom(false, name.as_bytes())?.reply()?.atom;
+    let reply = c
+        .get_property(false, root, atom, AtomEnum::CARDINAL, 0, 64)?
+        .reply()?;
+    Ok(reply.value32().map(Iterator::collect).unwrap_or_default())
+}
+/// The text's DPI in the X resources, as written there: 96 unscaled; the
+/// display's scale and large text both raise it.
+pub(super) fn text_dpi(c: &RustConnection, root: Window) -> Result<Option<String>> {
+    let resources = c
+        .get_property(
+            false,
+            root,
+            AtomEnum::RESOURCE_MANAGER,
+            AtomEnum::STRING,
+            0,
+            16 * 1024,
+        )?
+        .reply()?
+        .value;
+    Ok(dpi_in(&String::from_utf8_lossy(&resources)))
+}
+fn dpi_in(resources: &str) -> Option<String> {
+    let dpi = resources.lines().find_map(|l| l.strip_prefix("Xft.dpi:"))?;
+    Some(dpi.trim().to_owned())
+}
+/// How much larger than usual text at `dpi` is; never smaller.
+fn text_scale(dpi: Option<&str>) -> f32 {
+    dpi.and_then(|d| d.parse::<f32>().ok())
+        .filter(|d| d.is_finite())
+        .map_or(1., |d| (d / 96.).clamp(1., 4.))
+}
+/// The island needs an X11 session.
+pub(in crate::app) fn on_wayland() -> bool {
+    std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
+        || std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
 impl Desktop {
     pub(super) fn open() -> Result<Self> {
-        if std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
-            || std::env::var_os("WAYLAND_DISPLAY").is_some()
-        {
+        if on_wayland() {
             return Err(permanent("Desktop clock needs a native X11 session"));
         }
         let (c, n) = RustConnection::connect(None).map_err(|e| match e {
@@ -97,6 +164,16 @@ impl Desktop {
         c.create_gc(gc, scratch, &CreateGCAux::new().graphics_exposures(0))?
             .check()?;
         c.free_pixmap(scratch)?;
+        // Listened for before they're read, so no change falls between.
+        randr::select_input(
+            &c,
+            root,
+            randr::NotifyMask::SCREEN_CHANGE | randr::NotifyMask::CRTC_CHANGE,
+        )?;
+        c.change_window_attributes(
+            root,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )?;
         let monitors = randr::get_monitors(&c, root, true)?.reply()?.monitors;
         let m = monitors
             .iter()
@@ -111,23 +188,17 @@ impl Desktop {
             )));
         }
         let area = c.intern_atom(false, b"_NET_WORKAREA")?.reply()?.atom;
-        let reply = c
-            .get_property(false, root, area, AtomEnum::CARDINAL, 0, 4)?
-            .reply()?;
-        let top = reply
-            .value32()
-            .and_then(|mut v| v.nth(1))
-            .map_or(0, |t| t as i32 - y);
-        let top = if (24..=56).contains(&top) { top } else { 0 };
-        randr::select_input(
-            &c,
-            root,
-            randr::NotifyMask::SCREEN_CHANGE | randr::NotifyMask::CRTC_CHANGE,
-        )?;
-        c.change_window_attributes(
-            root,
-            &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
-        )?;
+        // GNOME writes each monitor's before the one for all, whose change
+        // is what sets the island up again.
+        let found = work_top(
+            &cardinals(&c, root, "_GTK_WORKAREAS_D0")?,
+            &cardinals(&c, root, "_NET_WORKAREA")?,
+            (x, y, w, h),
+        );
+        let scale = text_scale(text_dpi(&c, root)?.as_deref());
+        let top = found
+            .filter(|top| bar_heights(scale).contains(top))
+            .unwrap_or(0);
         let active = c.intern_atom(false, b"_NET_ACTIVE_WINDOW")?.reply()?.atom;
         let state = c.intern_atom(false, b"_NET_WM_STATE")?.reply()?.atom;
         let fullscreen = c
@@ -151,6 +222,8 @@ impl Desktop {
             w,
             h,
             top,
+            found,
+            scale,
         })
     }
     pub(super) fn fullscreen(&self) -> bool {
@@ -215,7 +288,7 @@ impl Desktop {
     }
     pub(super) fn place(&self, pos: (i32, i32), docked: bool) -> (i32, i32, i32) {
         if let Some((left, right)) = self.gap().filter(|_| docked) {
-            let h = (self.top - 4).min(30);
+            let h = docked_height(self.top, self.scale);
             ((left + right) / 2, (self.top - h) / 2, h)
         } else {
             (
@@ -224,6 +297,24 @@ impl Desktop {
                 FLOAT_H,
             )
         }
+    }
+    /// The window over the middle of the top bar, if it's an ordinary one:
+    /// not GNOME's overlay, where the bar is.
+    pub(super) fn over_bar(&self) -> Option<Window> {
+        let c = &self.c;
+        let (x, y) = (self.x + self.w / 2, self.y + self.top / 2);
+        let hit = c
+            .translate_coordinates(self.root, self.root, x as i16, y as i16)
+            .ok()?
+            .reply()
+            .ok()?
+            .child;
+        let windows = c.query_tree(self.root).ok()?.reply().ok()?.children;
+        windows.contains(&hit).then_some(hit)
+    }
+    /// Whether the desktop's text changed size since the island was set up.
+    pub(super) fn rescaled(&self) -> bool {
+        text_dpi(&self.c, self.root).is_ok_and(|dpi| text_scale(dpi.as_deref()) != self.scale)
     }
     /// The pointer, from the monitor's corner, and which buttons are down.
     pub(super) fn pointer(&self) -> Result<((i32, i32), u16)> {
@@ -403,6 +494,55 @@ mod tests {
         // `place` clamps the pill's x to 8..=w - PILL_W - 8: never empty.
         assert!(8 <= w - PILL_W - 8);
         assert!(w as f32 >= CAL.0 + 2.);
+    }
+
+    #[test]
+    fn the_bar_is_the_main_monitor_s_own() {
+        // Below another monitor: the area for all of them is the one above.
+        let main = (0, 1080, 1920, 1080);
+        let each = [0, 1107, 1920, 1053, 0, 0, 1920, 1080];
+        let whole = [0, 0, 1920, 1080];
+        assert_eq!(work_top(&each, &whole, main), Some(27));
+        // Side by side, bottoms level.
+        let each = [1920, 0, 2560, 1440, 0, 387, 1920, 1053];
+        let whole = [0, 387, 4480, 1053];
+        assert_eq!(work_top(&each, &whole, (0, 360, 1920, 1080)), Some(27));
+        // Another desktop gives only the one for all.
+        assert_eq!(work_top(&[], &whole, (0, 360, 1920, 1080)), Some(27));
+        assert_eq!(work_top(&[], &[], main), None);
+    }
+
+    #[test]
+    #[ignore = "needs GNOME on X11, with its top bar"]
+    fn this_desktop_s_bar_is_found() {
+        let d = Desktop::open().unwrap();
+        println!(
+            "bar {} (found {:?}), scale {}, over it {:?}",
+            d.top,
+            d.found,
+            d.scale,
+            d.over_bar()
+        );
+        assert!(d.gap().is_some());
+        assert!(!d.rescaled());
+    }
+
+    #[test]
+    fn a_scaled_display_s_taller_bar_is_docked_on() {
+        assert_eq!(text_scale(None), 1.);
+        assert_eq!(text_scale(Some("72")), 1.);
+        assert_eq!(text_scale(Some("240")), 2.5);
+        assert_eq!(dpi_in("Xcursor.size:\t24\nXft.dpi:\t120\n").unwrap(), "120");
+        assert_eq!(dpi_in("Xcursor.size:\t24\n"), None);
+        // 200% with large text: 68 px. Unscaled, that's no top bar.
+        assert!(bar_heights(2.5).contains(&68));
+        assert!(!bar_heights(1.).contains(&68));
+        // The usual pill where it hides the clock; taller where it must be.
+        assert_eq!(docked_height(27, 1.), 23);
+        assert_eq!(docked_height(41, 1.5), 30);
+        assert_eq!(docked_height(54, 2.), 34);
+        assert_eq!(docked_height(68, 2.5), 42);
+        assert_eq!(docked_height(81, 3.), 50);
     }
 
     #[test]

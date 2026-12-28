@@ -100,9 +100,22 @@ impl App {
             Msg::OldLogRemoved,
         )
     }
+    /// Read again whether a face is enrolled, and with which models.
+    pub(super) fn refresh_face(&mut self) {
+        self.face_enrolled = vault::face::enrolled(&self.p);
+        self.face_old = vault::face::enrolled_with_old_models(&self.p);
+    }
     pub(super) fn open(&mut self, m: Modal) {
         if matches!(m, Modal::FaceSettings | Modal::FaceSetup(_)) {
-            self.face_enrolled = vault::face::enrolled(&self.p);
+            self.refresh_face();
+        }
+        // Something asks over What's new (a protected browser opened from
+        // GNOME): it makes way, and comes back after if it wasn't seen.
+        if self.welcome.as_ref().is_some_and(|w| w.news) {
+            self.welcome = None;
+        }
+        if !matches!(m, Modal::ForgetFace | Modal::FaceSetup(_)) {
+            self.face_again = false;
         }
         self.phone_enrolled = vault::phone::enrolled(&self.p);
         if Self::uses_camera(Some(&m)) {
@@ -117,6 +130,9 @@ impl App {
         self.palette_closing = None;
         self.phone = None;
         self.halo = None;
+        self.face_done = None;
+        self.face_facts = false;
+        self.confirm_waiting = false;
         self.no_backup_asked = false;
         self.erase_confirm.clear();
         self.close_pids.clear();
@@ -138,6 +154,9 @@ impl App {
         self.again.zeroize();
         self.phone = None;
         self.halo = None;
+        self.confirm_waiting = false;
+        super::halo::forget();
+        self.face_again = false;
         self.modal = None;
         self.error.clear();
         if std::mem::take(&mut self.setup_pending) {

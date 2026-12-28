@@ -254,6 +254,14 @@ fn only_camera() -> Result<std::path::PathBuf, String> {
     }
 }
 
+/// Wait this long, or until the job is told to stop.
+fn pause(time: Duration) {
+    let until = Instant::now() + time;
+    while !super::stopped() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50).min(time));
+    }
+}
+
 /// Open the camera and wait for its first picture. A hidden camera sends
 /// none (or disappears), so keep trying for a while, flagging [`HIDDEN`]
 /// so the app can ask the person to show it. A camera that is there but
@@ -263,6 +271,9 @@ pub(super) fn open_when_shown(trace: &mut Trace) -> Result<(camera::Camera, Gray
     let give_up = Instant::now() + HIDDEN_WAIT;
     let mut silent = 0;
     loop {
+        if super::stopped() {
+            return Err(super::STOPPED.into());
+        }
         // Whether the camera was there, whatever it did next.
         let mut there = false;
         let attempt = match only_camera() {
@@ -300,9 +311,9 @@ pub(super) fn open_when_shown(trace: &mut Trace) -> Result<(camera::Camera, Gray
         }
         silent = if there { silent + 1 } else { 0 };
         if silent >= SILENT_BEFORE_RESTART && trace.may_restart() {
-            std::thread::sleep(POWER_DOWN);
+            pause(POWER_DOWN);
         } else {
-            std::thread::sleep(RETRY_EVERY);
+            pause(RETRY_EVERY);
         }
     }
 }
@@ -315,7 +326,7 @@ pub(super) fn restart(
 ) -> Result<(camera::Camera, Gray), String> {
     let size = (cam.width, cam.height);
     drop(cam);
-    std::thread::sleep(POWER_DOWN);
+    pause(POWER_DOWN);
     let (cam, frame) = open_when_shown(trace)?;
     // The models were set up for this picture size.
     if (cam.width, cam.height) != size {
@@ -327,6 +338,14 @@ pub(super) fn restart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_told_to_stop_ends_before_it_opens_the_camera() {
+        super::super::stop();
+        let ended = open_when_shown(&mut Trace::default()).err();
+        super::super::allow();
+        assert_eq!(ended.as_deref(), Some(super::super::STOPPED));
+    }
 
     #[test]
     fn hazy_pictures_mean_hidden_and_pause_the_timer() {

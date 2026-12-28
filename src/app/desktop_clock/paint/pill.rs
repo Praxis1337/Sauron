@@ -606,6 +606,13 @@ pub(super) fn alert_content(g: &mut Canvas, k: &Colors, l: &Look, cx: f32, cy: f
     );
 }
 
+/// The docked island's least width: enough to hide the desktop's clock,
+/// whose text is `scale` times its usual size, as far as the pill's window
+/// goes.
+pub(super) fn docked_least(scale: f32) -> f32 {
+    ((ISLAND_ROOM as f32 - 8.) * scale).min(WIDEST)
+}
+
 /// The capsule: its picture, its shape, and where its zones are in the
 /// pill window (none while it isn't drawn). `shine` is how the music on it
 /// looks, its arrows too: they widen it; `lights`, what else lights it.
@@ -624,10 +631,14 @@ pub fn pill(
     now: Instant,
 ) -> (Pixmap, Shape, Option<Zones>) {
     let mut g = Canvas::new(fonts, PILL_W, height);
-    let docked = height != 38;
+    let docked = l.docked;
     let k = island_palette(m, docked);
     let p = m.frame.prefs;
-    let least = if docked { ISLAND_ROOM as f32 - 8. } else { 84. };
+    let least = if docked {
+        docked_least(m.bar_scale)
+    } else {
+        84.
+    };
     island.aim(l.compact_w.clamp(least, WIDEST), now, p.motion);
     // With the clock it never gets narrower than the clock and its room.
     let floor = if l.clock.is_some() {
@@ -885,6 +896,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_docked_island_widens_with_the_desktop_s_text() {
+        assert_eq!(docked_least(1.), 176.);
+        assert_eq!(docked_least(2.), 352.);
+        assert_eq!(docked_least(4.), WIDEST);
+        // As drawn: with nothing but the time on it, it's no narrower.
+        let mut fonts = Fonts::new();
+        let now = Instant::now();
+        let t = Totals {
+            active: 3 * 3600,
+            left: 3600,
+            week: Default::default(),
+            percent: 50,
+        };
+        let mut m = Clock::new();
+        m.bar_scale = 2.;
+        let mut width = |docked: bool| {
+            let mut island = Island::new(now);
+            let clock = docked.then(|| "15:30".to_owned());
+            let marks = Marks::default();
+            let l = look(
+                &m,
+                &mut fonts,
+                &t,
+                &mut island,
+                docked,
+                clock,
+                marks,
+                None,
+                now,
+            );
+            let lights = Lights::default();
+            let shine = Bloom::new(now).shine(now);
+            let mut at = now;
+            let mut w = 0.;
+            // Until its width settles.
+            for _ in 0..200 {
+                at += Duration::from_millis(16);
+                // As tall as a floating one: only the look tells them apart.
+                let (_, shape, _) = pill(
+                    &m,
+                    &mut fonts,
+                    &l,
+                    38,
+                    &mut island,
+                    None,
+                    &shine,
+                    lights,
+                    false,
+                    None,
+                    at,
+                );
+                w = shape.w;
+            }
+            w
+        };
+        assert!((width(true) - 352.).abs() < 1.);
+        assert!(width(false) < 352.);
     }
 
     /// A moment's words are whole on the pill, docked or not, with a timer

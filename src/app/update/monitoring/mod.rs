@@ -223,6 +223,7 @@ impl App {
                         self.set_halo(kind, purpose);
                     }
                 }
+                self.poll_recognised();
                 let mut vault = Task::none();
                 if self.ticks.is_multiple_of(self.vault_read_ticks()) {
                     vault = self.refresh_vault_in_background();
@@ -544,6 +545,7 @@ impl App {
                             self.unseen = 0;
                         }
                         if choice == crate::popup::Choice::Activity {
+                            self.end_news();
                             self.tab = Tab::Monitor;
                             self.tab_changed = Instant::now();
                             self.focused = true;

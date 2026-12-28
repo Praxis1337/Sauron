@@ -552,6 +552,7 @@ impl App {
             }
             // Wipe each previous value: assigning drops the old text unwiped.
             Msg::Pass(s) => {
+                self.confirm_waiting = false;
                 self.pass.zeroize();
                 *self.pass = s;
             }
@@ -756,6 +757,12 @@ impl App {
                         .into();
                         return Task::none();
                     }
+                    // Enrolling again: the face that works is kept until
+                    // the camera can take the new one.
+                    if self.face_again && !reset && !vault::face::camera_on() {
+                        self.error = vault::face::CAMERA_OFF.into();
+                        return Task::none();
+                    }
                     self.busy = true;
                     self.error.clear();
                     let pass = std::mem::take(&mut self.pass);
@@ -794,6 +801,7 @@ impl App {
                     let pass = std::mem::take(&mut self.pass);
                     self.busy = true;
                     self.error = self.camera_prompt("Look at your infrared camera.");
+                    vault::face::allow_looking();
                     self.set_halo(halo::Kind::Looking, FaceCheck::Enable);
                     return Task::perform(
                         async move {
@@ -942,8 +950,13 @@ impl App {
                 }
                 if let Some(Modal::Pass(mode)) = self.modal {
                     if self.busy {
+                        // Sent while the camera given up for it winds down:
+                        // it goes ahead once that's done.
+                        self.confirm_waiting = self.password_can_wait();
                         return Task::none();
                     }
+                    // Another way in: a face check that failed is over.
+                    self.halo = None;
                     let add = if mode == Mode::Encrypt {
                         self.folders_to_add()
                     } else {
@@ -1031,6 +1044,15 @@ impl App {
                 self.busy = false;
                 self.locking.clear();
                 let attempted_how = self.unlock_pending_how.take();
+                let given_up = std::mem::take(&mut self.face_stopping);
+                let seen = self
+                    .halo
+                    .filter(|(kind, _, purpose)| {
+                        attempted_how == Some(UnlockHow::Face)
+                            && *purpose == FaceCheck::Unlock
+                            && *kind != halo::Kind::Failed
+                    })
+                    .map(|(kind, since, _)| (kind, since));
                 self.refresh_vault();
                 self.sync_launchers();
                 let measure = self.refresh_browsers();
@@ -1076,6 +1098,7 @@ impl App {
                             self.tab = Tab::Vault;
                         }
                         let one = self.unlock_only.take().filter(|_| outcome.decrypted);
+                        let opened_item = one.as_ref().map(|(name, _)| name.clone());
                         self.notice = if !outcome.warnings.is_empty() {
                             outcome.warnings.join(" | ")
                         } else if let Some((name, _)) = one {
@@ -1124,7 +1147,17 @@ impl App {
                                 }
                             }
                         }
+                        if outcome.decrypted && outcome.warnings.is_empty() {
+                            self.face_opened(seen, opened_item);
+                        }
                         return Task::batch([measure, share_accept, browser_unlock]);
+                    }
+                    // Given up for the password, which is being typed.
+                    Err(e) if given_up => {
+                        if e.ends_with(vault::face::PAUSED) {
+                            self.error = vault::face::PAUSED.into();
+                        }
+                        return Task::batch([measure, self.send_waiting()]);
                     }
                     Err(e) => {
                         self.clear_pending_grace();

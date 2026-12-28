@@ -294,6 +294,47 @@ fn unit_share_settings_default_and_roundtrip() {
 }
 
 #[test]
+fn the_news_and_enrolling_again_are_remembered() {
+    let new = Config::default();
+    assert!(!new.news_unseen(), "a new account sees the intro instead");
+    assert!(!new.face_again_dismissed);
+    let mut old = Config {
+        welcome_seen: true,
+        notice_accepted: true,
+        beta_intro_revision: BETA_INTRO_REVISION,
+        ..Config::default()
+    };
+    assert!(old.news_unseen());
+    old.beta_intro_revision = BETA_INTRO_REVISION - 1;
+    assert!(!old.news_unseen(), "the intro comes first");
+    old.beta_intro_revision = BETA_INTRO_REVISION;
+    (old.news_revision, old.face_again_dismissed) = (NEWS_REVISION, true);
+    let back = Config::parse_ini_bytes(&old.serialize_ini_bytes().unwrap()).unwrap();
+    assert!(!back.news_unseen());
+    assert!(back.face_again_dismissed);
+}
+
+#[test]
+fn unit_credits_seen_defaults_off_and_roundtrips() {
+    assert!(!Config::default().credits_seen);
+    let seen = Config {
+        credits_seen: true,
+        ..Config::default()
+    };
+    let saved = seen.serialize_ini_bytes().unwrap();
+    assert!(String::from_utf8_lossy(&saved).contains("credits_seen=true\n"));
+    assert!(Config::parse_ini_bytes(&saved).unwrap().credits_seen);
+    // A settings file from before it existed: not seen yet.
+    let old = Config::default().serialize_ini_bytes().unwrap();
+    let old = String::from_utf8_lossy(&old).replace("credits_seen=false\n", "");
+    assert!(
+        !Config::parse_ini_bytes(old.as_bytes())
+            .unwrap()
+            .credits_seen
+    );
+}
+
+#[test]
 fn unit_week_start_defaults_monday_and_roundtrips() {
     let def = Config::default();
     assert_eq!(def.week_start, 0);

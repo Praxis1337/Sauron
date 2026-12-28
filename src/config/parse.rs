@@ -56,6 +56,9 @@ impl Config {
         let mut clock = ClockPrefs::default();
         let mut parsed_week_start: Option<u8> = None;
         let mut parsed_logtime_setup_seen: Option<bool> = None;
+        let mut parsed_credits_seen: Option<bool> = None;
+        let mut parsed_face_again_dismissed: Option<bool> = None;
+        let mut news_revision: Option<u32> = None;
         let mut parsed_window_width: Option<u32> = None;
         let mut parsed_window_height: Option<u32> = None;
         let mut parsed_home_layout: Option<crate::home_layout::Layout> = None;
@@ -274,6 +277,19 @@ impl Config {
                         .ok()
                         .and_then(|s| s.trim().parse::<u32>().ok());
                 }
+                // Unreadable, the tour simply shows once more.
+                "news_revision" => {
+                    news_revision = std::str::from_utf8(val_bytes)
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u32>().ok());
+                }
+                "face_again_dismissed" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_face_again_dismissed = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default face_again_dismissed"))
+                    }
+                    Err(err) => return Err(err),
+                },
                 "notice_accepted" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_notice_accepted = Some(v),
                     Err(err) if lenient => {
@@ -406,6 +422,13 @@ impl Config {
                         });
                     }
                 }
+                "credits_seen" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_credits_seen = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default credits_seen"))
+                    }
+                    Err(err) => return Err(err),
+                },
                 "logtime_setup_seen" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_logtime_setup_seen = Some(v),
                     Err(err) if lenient => {
@@ -650,6 +673,7 @@ impl Config {
         cfg.beta_intro_revision = beta_intro_revision.unwrap_or(u32::from(legacy_beta_intro_seen));
         cfg.new_marks_revision = new_marks.0.unwrap_or(0);
         cfg.new_marks_seen = new_marks.1.unwrap_or(0);
+        cfg.news_revision = news_revision.unwrap_or(0);
         if let Some(v) = parsed_notice_accepted {
             cfg.notice_accepted = v;
         }
@@ -696,6 +720,12 @@ impl Config {
         }
         if let Some(v) = parsed_logtime_setup_seen {
             cfg.logtime_setup_seen = v;
+        }
+        if let Some(v) = parsed_credits_seen {
+            cfg.credits_seen = v;
+        }
+        if let Some(v) = parsed_face_again_dismissed {
+            cfg.face_again_dismissed = v;
         }
         if let Some(w) = parsed_window_width {
             cfg.ui.window_width = w;

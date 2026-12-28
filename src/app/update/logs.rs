@@ -1,6 +1,6 @@
 //! Audit log, bug report, old-log cleanup.
 
-use super::super::{off_runtime, off_runtime_result, App, Msg};
+use super::super::{desktop_clock, off_runtime, off_runtime_result, App, Msg};
 use iced::Task;
 use sauron::face::keyring;
 
@@ -48,7 +48,7 @@ impl App {
             }
             Msg::BugReport => {
                 let on = |ok: bool| if ok { "working" } else { "unavailable" };
-                let status = vec![
+                let mut status = vec![
                     format!(
                         "Monitoring: {}",
                         if self.c.monitoring { "on" } else { "off" }
@@ -110,6 +110,7 @@ impl App {
                             ""
                         }
                     ),
+                    format!("Island: {}", self.island_status()),
                     format!(
                         "Share: {}, {} nearby",
                         if self.share.receiving {
@@ -131,7 +132,10 @@ impl App {
                 ];
                 let paths = self.p.clone();
                 return Task::perform(
-                    off_runtime_result("bug report", move || sauron::report::save(&paths, &status)),
+                    off_runtime_result("bug report", move || {
+                        status.extend(desktop_clock::screens());
+                        sauron::report::save(&paths, &status)
+                    }),
                     Msg::BugReportSaved,
                 );
             }

@@ -6,6 +6,7 @@ mod appicon;
 mod attendo;
 mod banner;
 mod browser_guide;
+mod credits;
 mod desktop_clock;
 mod face_phone;
 mod focus;
@@ -229,6 +230,10 @@ pub struct App {
     helper_ready: bool,
     setup_pending: bool,
     face_enrolled: bool,
+    /// That face was enrolled with older models than new ones use.
+    face_old: bool,
+    /// Enrolling again, from the Vault page's card.
+    face_again: bool,
     #[cfg(test)]
     face_forget_override: Option<Result<(), String>>,
     /// Phone unlock is set up.
@@ -259,6 +264,18 @@ pub struct App {
     halo: Option<(halo::Kind, Instant, FaceCheck)>,
     /// The guided enrollment's live preview and ring, while it runs.
     scan: Option<halo::Scan>,
+    /// What the face check showed before its state now, and for how many
+    /// seconds: the one melts into the other.
+    halo_from: Option<(halo::Kind, f32)>,
+    /// A face unlock that worked: its sheet, on its way out.
+    face_done: Option<halo::Leaving>,
+    /// A camera job was told to end and hasn't yet: nobody waits for what
+    /// it finds.
+    face_stopping: bool,
+    /// The password was sent while that job was ending.
+    confirm_waiting: bool,
+    /// The rest of what the face setup says first is shown.
+    face_facts: bool,
     /// The camera's picture "Was this you?" asks about, while it is open.
     /// Only ever in memory.
     look_picture: Option<iced::widget::image::Handle>,
@@ -368,6 +385,8 @@ pub struct App {
     locking: Vec<PathBuf>,
     /// The light on folders that just opened or locked.
     vault_lights: glow::VaultLights,
+    /// The people in Settings › General: which rows show, and since when.
+    credits: credits::Credits,
     /// The "in use" sheet: who uses the item, and since when Sauron has
     /// been closing them (`None` until "Close … and lock").
     lock_busy_users: Vec<(u32, String)>,
@@ -440,6 +459,7 @@ impl App {
         let moved_open = vault_state::moved_open(&p);
         sauron::updates::unlocked_now(&open_dirs);
         let face_enrolled = vault::face::enrolled(&p);
+        let face_old = vault::face::enrolled_with_old_models(&p);
         let helper = vault::gocryptfs_path(&p);
         let helper_ready = helper.is_ok();
         let helper_status = helper
@@ -453,8 +473,15 @@ impl App {
         // before it asked them to accept the notice.
         let notice_only = c.beta_intro_revision >= sauron::config::BETA_INTRO_REVISION;
         let show_welcome = !cfg!(test) && (!notice_only || !c.notice_accepted);
+        let island = c.desktop_clock.enabled && !desktop_clock::on_wayland();
         let (win_w, win_h) = c.ui.clamped_window_size();
         let attendo = attendo::State::new(&p.data_dir, c.desktop_clock.attendo_linked);
+        // The people in General arrive once: seen before, they're there.
+        let credits = if c.credits_seen {
+            credits::Credits::played()
+        } else {
+            credits::Credits::default()
+        };
         let mut app = Self {
             attendo,
             update_status: String::new(),
@@ -492,6 +519,8 @@ impl App {
             helper_auto_tried: false,
             setup_pending: false,
             face_enrolled,
+            face_old,
+            face_again: false,
             #[cfg(test)]
             face_forget_override: None,
             phone_enrolled: vault::phone::enrolled(&p),
@@ -508,6 +537,11 @@ impl App {
             recent_shots: HashMap::new(),
             halo: None,
             scan: None,
+            halo_from: None,
+            face_done: None,
+            face_stopping: false,
+            confirm_waiting: false,
+            face_facts: false,
             look_picture: None,
             current_password: Zeroizing::default(),
             installing_helper: false,
@@ -573,7 +607,7 @@ impl App {
                 if notice_only {
                     welcome::Welcome::notice_only()
                 } else {
-                    welcome::Welcome::new()
+                    welcome::Welcome::intro(island)
                 }
             }),
             areas: Default::default(),
@@ -617,6 +651,7 @@ impl App {
             banner: None,
             locking: Vec::new(),
             vault_lights: glow::VaultLights::default(),
+            credits,
             lock_busy_users: Vec::new(),
             lock_busy_closing: None,
             lock_busy_gen: 0,

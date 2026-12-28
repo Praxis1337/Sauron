@@ -763,6 +763,7 @@ mod tests {
                 Kind::Focus,
                 Kind::Rest,
                 Kind::Goal,
+                Kind::Here,
             ] {
                 let mut all = Moments::new(t0);
                 all.bring(&[Moment::new(kind, "Focus done", String::new(), t0)]);

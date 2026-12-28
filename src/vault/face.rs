@@ -10,7 +10,10 @@ use crate::face::{
     Profile, Record, Reference,
 };
 use std::{
-    sync::{Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, MutexGuard,
+    },
     time::Duration,
 };
 
@@ -49,6 +52,38 @@ fn camera_verify(p: &AppPaths, reference: &Reference) -> std::result::Result<(),
     let models = models::load(&models_dir(p), reference.profile.engine)
         .map_err(session::Refused::before_looking)?;
     session::verify(&models, reference)
+}
+
+/// End the running camera job early; it fails with [`STOPPED`].
+pub fn stop_looking() {
+    session::stop();
+}
+
+/// Call before starting a camera job (see [`session::allow`]).
+pub fn allow_looking() {
+    session::allow();
+}
+
+/// What a job ended by [`stop_looking`] fails with.
+pub const STOPPED: &str = session::STOPPED;
+
+/// What a face that didn't match fails with.
+pub const NO_MATCH: &str = session::NO_MATCH;
+
+/// Whether the running unlock has recognised the person and is opening
+/// their folders. Only for what the app shows: nothing is decided by it.
+pub fn recognised() -> bool {
+    RECOGNISED.load(Ordering::Relaxed)
+}
+
+static RECOGNISED: AtomicBool = AtomicBool::new(false);
+
+/// Clears [`RECOGNISED`] however the unlock ends.
+struct UnlockWhile;
+impl Drop for UnlockWhile {
+    fn drop(&mut self) {
+        RECOGNISED.store(false, Ordering::Relaxed);
+    }
 }
 
 /// Whether the infrared camera is there and switched on.
@@ -785,7 +820,11 @@ pub fn enable_with(p: &AppPaths, pass: &str, eyes: &Eyes) -> Result<()> {
         return Err("The face profile or directories changed. Retry setup.".into());
     }
     let value = saved_value(bound, pass);
-    keyring::store(vault_key(p)?, value.as_bytes())
+    keyring::store(vault_key(p)?, value.as_bytes())?;
+    // The password was just checked, as a pause after failed tries asks:
+    // the new setup starts afresh.
+    reset_failures(p);
+    Ok(())
 }
 
 /// Forget the saved password (face unlock stops working). Needs the folder
@@ -1120,6 +1159,7 @@ pub fn unlock_with(
     only: Option<&[PathBuf]>,
 ) -> Result<VaultOutcome> {
     let _lock = operation_lock(p)?;
+    let _clear = UnlockWhile;
     if failures(p) >= MAX_FAILURES {
         return Err(PAUSED.into());
     }
@@ -1134,6 +1174,7 @@ pub fn unlock_with(
     // but read it only once the face matched.
     keyring_saved(p).map_err(password_not_saved)?;
     check_face(p, audit, eyes)?;
+    RECOGNISED.store(true, Ordering::Relaxed);
     let value = keyring_read(p).map_err(password_not_saved)?;
     let (saved, pass) = value
         .split_once('\n')

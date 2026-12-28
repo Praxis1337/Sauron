@@ -33,6 +33,10 @@ pub const BETA_INTRO_REVISION: u32 = 2;
 /// more, section by section.
 pub const NEW_MARKS_REVISION: u32 = 1;
 
+/// Raised with a release that has something to show: people who already had
+/// Sauron see its What's new tour once.
+pub const NEWS_REVISION: u32 = 1;
+
 /// The bit that stands for Settings section `section` in
 /// [`Config::new_marks_seen`]; None past the 32 a `u32` holds.
 pub fn new_marks_bit(section: usize) -> Option<u32> {
@@ -68,6 +72,15 @@ impl Config {
     pub fn see_all_new_marks(&mut self) {
         self.new_marks_revision = NEW_MARKS_REVISION;
         self.new_marks_seen = u32::MAX;
+    }
+
+    /// Whether the What's new tour is still to be shown: only to someone
+    /// who is through with the intro and its notice.
+    pub fn news_unseen(&self) -> bool {
+        self.welcome_seen
+            && self.notice_accepted
+            && self.beta_intro_revision >= BETA_INTRO_REVISION
+            && self.news_revision < NEWS_REVISION
     }
 }
 
@@ -121,6 +134,9 @@ pub struct Config {
     /// [`Config::new_marks_unseen`]).
     pub new_marks_revision: u32,
     pub new_marks_seen: u32,
+    /// The latest What's new tour this account was shown
+    /// ([`NEWS_REVISION`]).
+    pub news_revision: u32,
     /// The person ticked the intro's notice: they use Sauron as it is, at
     /// their own responsibility (Vault passwords can't be recovered).
     pub notice_accepted: bool,
@@ -157,6 +173,12 @@ pub struct Config {
     pub desktop_clock: ClockPrefs,
     /// The Log time first-time setup & limitations popup was shown once.
     pub logtime_setup_seen: bool,
+    /// The people in Settings › General have arrived once, out of their
+    /// blur: from then on they're simply there.
+    pub credits_seen: bool,
+    /// "Not now" on the Vault page's "Enroll your face again": it never
+    /// comes back.
+    pub face_again_dismissed: bool,
     /// Saved UX / window layout preferences (window size, etc.).
     pub ui: UiPrefs,
     /// Eyes Comfort dimming coat, color tint, and 20-20-20 reminder settings.
@@ -195,6 +217,7 @@ impl Default for Config {
             beta_intro_revision: 0,
             new_marks_revision: 0,
             new_marks_seen: 0,
+            news_revision: 0,
             notice_accepted: false,
             start_at_login: true,
             favorite_added: false,
@@ -210,6 +233,8 @@ impl Default for Config {
             week_start: 0,
             desktop_clock: ClockPrefs::default(),
             logtime_setup_seen: false,
+            credits_seen: false,
+            face_again_dismissed: false,
             ui: UiPrefs::default(),
             eye_comfort: crate::eye_comfort::EyeComfortConfig::default(),
             encrypt_dirs: Vec::new(),

@@ -4,6 +4,7 @@
 mod browsers;
 pub(super) mod eyes;
 mod face;
+pub(in crate::app) use face::PASS_FIELD;
 pub(super) mod focus;
 mod gocryptfs;
 mod home;
@@ -45,7 +46,9 @@ impl App {
         self.update_depth -= 1;
         // Before the popup's picture: a window shown again has its page back.
         let shown = self.follow_window();
+        self.follow_face_done(Instant::now());
         self.follow_vault_lights(Instant::now());
+        self.sync_news();
         super::view::set_calm(self.calm());
         let backdrop = self.sync_backdrop();
         let desk = self.sync_on_screen();
@@ -89,6 +92,8 @@ impl App {
         self.hides_pending = self.hides_pending.saturating_sub(1);
         if self.hiding && self.hides_pending == 0 {
             self.hidden = true;
+            // Closed with its window: seen.
+            self.end_news();
         }
     }
 
@@ -118,8 +123,8 @@ impl App {
         self.page_due.is_some_and(|d| d.waiting())
     }
 
-    /// Settings › Island's preview shows the island over the wallpaper,
-    /// in GNOME's top bar: both looked at off the window's thread each
+    /// Settings › Island's preview, and the tours, show the island over the
+    /// wallpaper, in GNOME's top bar: both looked at off the window's thread each
     /// time that section comes on screen (see [`super::types::IslandDesk`]).
     /// The first time, the island's painter reads its fonts there too.
     /// (Tests don't run `gsettings`.)
@@ -128,8 +133,9 @@ impl App {
         if cfg!(test) {
             return None;
         }
-        let on_screen =
-            self.tab == Tab::Settings && self.settings_section == section::ISLAND && !self.hidden;
+        let settings = self.tab == Tab::Settings && self.settings_section == section::ISLAND;
+        let toured = self.welcome.as_ref().is_some_and(|w| w.island);
+        let on_screen = !self.hidden && (settings || toured);
         let had = self.island_desk.due(on_screen, Instant::now())?;
         let look = Task::perform(
             async move {
@@ -161,6 +167,7 @@ impl App {
             return None;
         }
         self.sync_new_marks();
+        self.pace_credits();
         self.sync_island_desk()
     }
 
@@ -189,6 +196,68 @@ impl App {
         }
     }
 
+    /// After a big update, the What's new tour opens once, over the page:
+    /// when someone is looking at the window, and nothing asks them
+    /// anything (the unlock prompt comes first).
+    fn sync_news(&mut self) {
+        if self.update_depth > 0 || !self.c.news_unseen() {
+            return;
+        }
+        let taken = self.welcome.is_some()
+            || self.modal.is_some()
+            || self.palette_showing()
+            || self.eyes.popup_open
+            || self.face_done.is_some()
+            || self.logtime.snap.currently_locked;
+        if self.focused && !self.hidden && !self.busy && !self.update_busy && !taken {
+            self.welcome = Some(welcome::Welcome::news(self.island_on()));
+        }
+    }
+
+    /// A tour has the person's attention, and the island keeps out of it:
+    /// the intro until it's done, What's new only while it's in front.
+    pub(super) fn toured(&self) -> bool {
+        self.welcome
+            .as_ref()
+            .is_some_and(|w| !w.news || self.focused && !self.hidden)
+    }
+
+    /// Something else was asked for while What's new was up: it's over.
+    pub(super) fn end_news(&mut self) {
+        if self.welcome.as_ref().is_some_and(|w| w.news) {
+            self.news_seen();
+            self.welcome = None;
+        }
+    }
+
+    /// The What's new tour was shown: never by itself again. Saved quietly
+    /// (nobody asked to save); a write that fails shows.
+    fn news_seen(&mut self) {
+        if self.c.news_revision < sauron::config::NEWS_REVISION {
+            self.c.news_revision = sauron::config::NEWS_REVISION;
+            if let Err(e) = self.c.save_atomic(&self.p) {
+                self.notice = e.to_string();
+            }
+        }
+    }
+
+    /// Close the tour on screen: blurred out, or at once with Reduce motion.
+    fn leave_welcome(&mut self) -> Task<Msg> {
+        if self.calm() {
+            self.welcome = None;
+            self.island_here();
+            return Task::none();
+        }
+        match self.welcome.as_mut() {
+            Some(w) if w.leaving.is_none() && !w.snapping => {
+                // Snapshot the window first, then blur it out.
+                w.snapping = true;
+                on_window(|id| iced::window::screenshot(id).map(Msg::WelcomeShot))
+            }
+            _ => Task::none(),
+        }
+    }
+
     /// The first popup over a page asks for a blurred picture of it, to sit
     /// behind every popup until the last one closes. One popup leading to
     /// another keeps it: a new picture would have the old popup in it.
@@ -198,7 +267,7 @@ impl App {
         let key = match (&self.modal, &self.palette) {
             (Some(_), _) => self.opened,
             (None, Some(p)) => p.at,
-            (None, None) if self.palette_showing() => return None,
+            (None, None) if self.palette_showing() || self.face_done.is_some() => return None,
             (None, None) => {
                 self.backdrop = Backdrop::default();
                 return None;
@@ -239,6 +308,7 @@ impl App {
                 self.home_frame();
                 self.focus_open_held_folder();
                 self.poll_scan();
+                self.poll_recognised();
             }
             Msg::WelcomeNext => {
                 if let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) {
@@ -261,39 +331,54 @@ impl App {
                 let Some(w) = self.welcome.as_mut().filter(|w| w.leaving.is_none()) else {
                     return Task::none();
                 };
-                if w.step < welcome::LAST_STEP {
-                    w.go(welcome::LAST_STEP);
+                if w.news {
+                    self.news_seen();
+                    return self.leave_welcome();
+                }
+                if w.step < w.last() {
+                    w.go(w.last());
                     return Task::none();
                 }
                 if !w.agreed {
                     return Task::none();
                 }
+                let full = w.full;
                 let revision = sauron::config::BETA_INTRO_REVISION;
                 if !self.c.welcome_seen
                     || self.c.beta_intro_revision < revision
                     || !self.c.notice_accepted
                 {
                     // A new account has nothing to compare with: no "New"
-                    // marks in Settings.
+                    // marks in Settings, and no What's new.
                     if !self.c.welcome_seen {
                         self.c.see_all_new_marks();
+                    }
+                    if full || !self.c.welcome_seen {
+                        self.c.news_revision = sauron::config::NEWS_REVISION;
                     }
                     self.c.welcome_seen = true;
                     self.c.beta_intro_revision = self.c.beta_intro_revision.max(revision);
                     self.c.notice_accepted = true;
                     self.save();
                 }
-                // Reduce motion: no blur and zoom, it just closes.
-                if self.calm() {
-                    self.welcome = None;
-                    return Task::none();
+                return self.leave_welcome();
+            }
+            Msg::WelcomeIsland => {
+                // Only What's new leads there: the intro has its notice.
+                if self
+                    .welcome
+                    .as_ref()
+                    .is_some_and(|w| w.news && w.leaving.is_none() && !w.snapping)
+                {
+                    let go = self.update(Msg::Tab(Tab::Settings));
+                    let section = self.update(Msg::SettingsSection(section::ISLAND));
+                    let close = self.update(Msg::WelcomeDone);
+                    return Task::batch([go, section, close]);
                 }
-                if let Some(w) = self.welcome.as_mut() {
-                    if w.leaving.is_none() && !w.snapping {
-                        // Snapshot the window first, then blur it out.
-                        w.snapping = true;
-                        return on_window(|id| iced::window::screenshot(id).map(Msg::WelcomeShot));
-                    }
+            }
+            Msg::ShowNews => {
+                if self.welcome.is_none() && self.modal.is_none() && !self.busy {
+                    self.welcome = Some(welcome::Welcome::news(self.island_on()));
                 }
             }
             Msg::WelcomeShot(shot) => {
@@ -340,6 +425,7 @@ impl App {
             }
             Msg::NotificationFailed(false) => (),
             Msg::ShowSettings => {
+                self.end_news();
                 return Task::batch([
                     self.update(Msg::Tab(Tab::Settings)),
                     self.update(Msg::ShowWindow),
@@ -394,6 +480,7 @@ impl App {
                 if self.settings_section != i {
                     self.confirm_dev_builds = false;
                     self.section_changed = Instant::now();
+                    super::credits::forget();
                     // The island's preview starts from the island itself.
                     self.island_preview = (super::types::IslandRow::Show, Instant::now());
                 }
@@ -407,6 +494,7 @@ impl App {
                 if self.tab != t {
                     self.confirm_dev_builds = false;
                     self.tab_changed = Instant::now();
+                    super::credits::forget();
                     self.side_visit(self.tab, t);
                     // The island's preview starts from the island itself.
                     if t == Tab::Settings {
@@ -447,6 +535,10 @@ impl App {
             Msg::SelectVault(pick) => {
                 self.vault_selected = Some(pick);
             }
+            Msg::Credits(event) => {
+                let since = self.credits_since();
+                self.credits.hear(event, since, Instant::now());
+            }
             Msg::OpenUrl(url) => {
                 return Task::perform(
                     off_runtime_result("open url", move || {
@@ -466,6 +558,12 @@ impl App {
             // Esc closes the quick switcher or command palette first; the
             // arrow keys move in it.
             Msg::Close if self.palette.is_some() => self.palette_dismiss(),
+            // The sheet of a face unlock that's done is in front of whatever
+            // else Esc or a click would close.
+            Msg::Close if self.face_done.is_some() => {
+                self.face_done = None;
+                super::halo::forget();
+            }
             Msg::SideArrow(step) if self.palette.is_some() => {
                 return self.update(Msg::PaletteMove(step));
             }
@@ -772,11 +870,16 @@ impl App {
             | Msg::ProfileRetry
             | Msg::ModelsReady(..)
             | Msg::CancelFaceDownload
+            | Msg::FaceFacts
+            | Msg::FaceStop
+            | Msg::FaceUsePassword
             | Msg::FaceUnlock
             | Msg::UnlockKeyring
             | Msg::KeyringUnlocked(..)
             | Msg::FaceEnroll
             | Msg::ForgetFacePrompt
+            | Msg::FaceAgain
+            | Msg::FaceAgainLater
             | Msg::ResetFacePrompt
             | Msg::ResetKeyringPrompt
             | Msg::ResetKeyringBack
@@ -909,9 +1012,10 @@ impl App {
     }
 }
 
-/// The size the wallpaper is made for Settings › Island's preview: about
-/// twice the preview's own, so it stays sharp on a dense display.
-const ISLAND_DESK: (u32, u32) = (1600, 320);
+/// The size the wallpaper is made for Settings › Island's preview, a wide
+/// band across it, and for the tours, which show its full height: about
+/// twice their own, so it stays sharp on a dense display.
+const ISLAND_DESK: (u32, u32) = (1600, 900);
 
 /// A window's picture with less than this of its pixels' opacity (of 255,
 /// on average) is an empty frame: a page's background is opaque, so even

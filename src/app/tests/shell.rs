@@ -296,28 +296,38 @@ fn medium_fixes_occupied_grace_outgoing_share_send_change_busy_and_ui_labels() {
 
 #[test]
 fn the_intro_shows_whats_coming_after_the_tools_and_before_the_notice() {
-    use super::welcome::{Welcome, COMING_STEP, LAST_STEP};
-    let home = std::env::temp_dir().join(format!(
-        "sauron-intro-{}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap()
-    ));
-    std::fs::create_dir_all(&home).unwrap();
-    let paths = AppPaths::from_home(home.clone());
-    let (mut app, _) = App::new((paths, Config::default(), Tab::Home));
-    app.welcome = Some(Welcome::new());
-    // Every step draws, the new one included, going forward and back.
-    for _ in 0..LAST_STEP {
+    use super::welcome::{Step, Welcome};
+    let (mut app, home) = home_app("intro");
+    for island in [true, false] {
+        let intro = Welcome::intro(island);
+        assert_eq!(intro.steps.contains(&Step::Island), island);
+        let last = intro.last();
+        app.welcome = Some(intro);
+        // Every step draws, going forward and back.
+        for _ in 0..last {
+            let _ = app.view();
+            let _ = app.update(Msg::WelcomeNext);
+        }
         let _ = app.view();
-        let _ = app.update(Msg::WelcomeNext);
+        let on = |app: &App| {
+            let w = app.welcome.as_ref().unwrap();
+            w.at(w.step)
+        };
+        assert_eq!(on(&app), Step::Notice, "the closing notice stays last");
+        let _ = app.update(Msg::WelcomeBack);
+        assert_eq!(on(&app), Step::Coming);
+        let _ = app.view();
+        // Skip leads to the notice, which has to be accepted.
+        let _ = app.update(Msg::WelcomeBack);
+        let _ = app.update(Msg::WelcomeDone);
+        assert_eq!(on(&app), Step::Notice);
+        let _ = app.update(Msg::WelcomeDone);
+        assert!(app.welcome.as_ref().is_some_and(|w| w.leaving.is_none()));
+        assert!(!app.c.notice_accepted);
     }
-    let _ = app.view();
-    assert_eq!(app.welcome.as_ref().unwrap().step, LAST_STEP);
-    let _ = app.update(Msg::WelcomeBack);
-    assert_eq!(app.welcome.as_ref().unwrap().step, COMING_STEP);
-    assert_eq!(COMING_STEP + 1, LAST_STEP, "the closing notice stays last");
-    let _ = app.view();
     // Someone who only needs to accept the notice lands on it, not on the ideas.
-    assert_eq!(Welcome::notice_only().step, LAST_STEP);
+    let only = Welcome::notice_only();
+    assert_eq!(only.at(only.step), Step::Notice);
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -942,5 +952,280 @@ fn a_pinned_page_opens_on_the_press_and_can_still_be_dragged() {
     // The first pin is the list's first page.
     let _ = app.update(Msg::SideJump(1));
     assert_eq!(app.tab, Tab::Share);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// Someone who had Sauron before a big update, looking at its window.
+fn updated_app(name: &str) -> (App, std::path::PathBuf) {
+    let (mut app, home) = home_app(name);
+    app.welcome = None;
+    app.modal = None;
+    app.focused = true;
+    app.c.reduce_motion = Some(true);
+    app.c.welcome_seen = true;
+    app.c.notice_accepted = true;
+    app.c.beta_intro_revision = sauron::config::BETA_INTRO_REVISION;
+    (app, home)
+}
+
+#[test]
+fn whats_new_opens_once_after_an_update_and_waits_for_a_popup() {
+    use super::welcome::Step;
+    let (mut app, home) = updated_app("news-once");
+    // The unlock prompt comes first, and a hidden window sees nothing.
+    app.modal = Some(Modal::Discord);
+    let _ = app.update(Msg::Frame);
+    assert!(app.welcome.is_none());
+    app.modal = None;
+    app.hidden = true;
+    let _ = app.update(Msg::Frame);
+    assert!(app.welcome.is_none());
+    app.hidden = false;
+    let _ = app.update(Msg::Frame);
+    let tour = app.welcome.as_ref().expect("What's new");
+    assert!(tour.news);
+    assert_eq!(tour.counted() as usize, tour.steps.len());
+    // Every step draws; Next on the last one changes nothing.
+    for _ in 0..4 {
+        let _ = app.view();
+        let _ = app.update(Msg::WelcomeNext);
+    }
+    let w = app.welcome.as_ref().unwrap();
+    assert_eq!(w.at(w.step), Step::NewAttendo);
+    // Done closes it, with nothing to accept, and it's remembered.
+    let _ = app.update(Msg::WelcomeDone);
+    assert!(app.welcome.is_none());
+    assert!(!Config::load(&app.p).unwrap().news_unseen());
+    let _ = app.update(Msg::Frame);
+    assert!(app.welcome.is_none(), "once");
+    // Settings shows it again.
+    let _ = app.update(Msg::ShowNews);
+    assert!(app.welcome.as_ref().is_some_and(|w| w.news));
+    let _ = app.update(Msg::Close);
+    assert!(app.welcome.is_none(), "Esc closes it");
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn whats_new_leads_to_the_island_s_settings_but_the_intro_cannot_be_left_by_it() {
+    use super::welcome::Welcome;
+    use crate::app::types::section::ISLAND;
+    let (mut app, home) = updated_app("news-island");
+    let _ = app.update(Msg::Frame);
+    assert!(app.welcome.is_some());
+    let _ = app.update(Msg::WelcomeIsland);
+    assert!(app.welcome.is_none());
+    assert_eq!((app.tab, app.settings_section), (Tab::Settings, ISLAND));
+    assert!(!app.c.news_unseen());
+    app.welcome = Some(Welcome::intro(true));
+    let _ = app.update(Msg::WelcomeIsland);
+    assert!(app.welcome.is_some(), "its notice comes first");
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn someone_new_sees_the_intro_and_not_whats_new_after_it() {
+    use super::welcome::Welcome;
+    let (mut app, home) = updated_app("news-new");
+    (app.c.welcome_seen, app.c.notice_accepted) = (false, false);
+    app.c.beta_intro_revision = 0;
+    let _ = app.update(Msg::Frame);
+    assert!(app.welcome.is_none(), "the intro isn't done");
+    let mut intro = Welcome::intro(true);
+    (intro.step, intro.agreed) = (intro.last(), true);
+    app.welcome = Some(intro);
+    let _ = app.update(Msg::WelcomeDone);
+    assert!(app.welcome.is_none() && !app.c.news_unseen());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn someone_who_only_had_the_notice_left_sees_whats_new_next() {
+    use super::welcome::Welcome;
+    let (mut app, home) = updated_app("news-after-notice");
+    app.c.notice_accepted = false;
+    let mut notice = Welcome::notice_only();
+    notice.agreed = true;
+    app.welcome = Some(notice);
+    let _ = app.update(Msg::WelcomeDone);
+    assert!(app.c.notice_accepted);
+    assert!(app.welcome.as_ref().is_some_and(|w| w.news));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// Left open behind other windows, What's new keeps nothing from the
+/// person: not the island, not a page or a password they're asked for.
+#[test]
+fn whats_new_makes_way_for_anything_asked_for() {
+    let (mut app, home) = updated_app("news-way");
+    let _ = app.update(Msg::Frame);
+    assert!(app.toured());
+    app.focused = false;
+    assert!(app.welcome.is_some() && !app.toured(), "the island is back");
+    // A sheet: shown, and the tour comes again after it.
+    app.open(Modal::Discord);
+    assert!(app.welcome.is_none() && app.c.news_unseen());
+    app.focused = true;
+    let _ = app.update(Msg::Close);
+    assert!(app.welcome.is_some());
+    // Its window closed: seen.
+    let _ = app.update(Msg::Background);
+    let _ = app.update(Msg::WindowHidden);
+    assert!(app.hidden && app.welcome.is_none() && !app.c.news_unseen());
+    // The intro stays: its notice has to be accepted.
+    app.welcome = Some(super::welcome::Welcome::intro(true));
+    app.end_news();
+    assert!(app.toured());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn whats_new_left_behind_does_not_stop_attendo_or_cover_settings() {
+    let (mut app, home) = updated_app("news-behind");
+    let _ = app.update(Msg::Frame);
+    app.c.desktop_clock.attendo_linked = true;
+    let refresh = || Msg::Attendo(crate::app::attendo::Command::Refresh);
+    let _ = app.update(refresh());
+    assert!(!app.attendo.view.busy(), "not under the tour");
+    app.focused = false;
+    let _ = app.update(refresh());
+    assert!(app.welcome.is_some() && app.attendo.view.busy());
+    // Settings asked for, by a second launch: shown, not the tour.
+    let _ = app.update(Msg::ShowSettings);
+    assert!(app.welcome.is_none() && app.tab == Tab::Settings);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// The people at the foot of Settings › General ask for frames only while
+/// their rows show: not with Reduce motion, not under a sheet or the
+/// palette, and not for rows seen on an earlier visit to the page.
+#[test]
+fn the_people_in_general_move_only_while_they_show() {
+    use crate::app::{
+        credits::Event,
+        types::section::{GENERAL, SHARE},
+    };
+    let (mut app, home) = home_app("credits");
+    app.welcome = None;
+    app.modal = None;
+    app.focused = true;
+    app.c.reduce_motion = Some(false);
+    show_settings(&mut app);
+    let _ = app.update(Msg::SettingsSection(GENERAL));
+    // The test keeps no time: a row is seen an hour from now, so it's
+    // still arriving however slowly these lines run.
+    let far = Instant::now() + Duration::from_secs(3600);
+    let see = |app: &mut App, i: usize| {
+        let since = app.credits_since();
+        app.credits.pace(true, Instant::now());
+        app.credits.hear(Event::Shown(i), since, far);
+    };
+    // Nothing of them in view yet: nothing moves.
+    assert!(!app.credits_moving() && !app.credits_arriving(far));
+    let _ = app.view();
+    // A row scrolls into view: it arrives, then its snow keeps falling.
+    see(&mut app, 2);
+    assert!(app.credits_arriving(far) && app.credits_moving());
+    assert!(app.animating());
+    assert!(!app.credits_arriving(far + Duration::from_secs(30)) && app.credits_moving());
+    let _ = app.update(Msg::Credits(Event::Over(2, true)));
+    let _ = app.view();
+    // Behind other windows it still finishes arriving, then rests.
+    app.focused = false;
+    assert!(app.animating(), "it finishes arriving");
+    assert!(app.credits_arriving(far) && !app.credits_moving());
+    app.focused = true;
+    // A sheet or the palette over the page: the snow waits.
+    app.open(Modal::Discord);
+    assert!(!app.credits_moving());
+    app.modal = None;
+    let _ = app.update(Msg::PaletteOpen);
+    assert!(app.palette.is_some() && !app.credits_moving());
+    let _ = app.update(Msg::PaletteClose);
+    app.palette_closing = None;
+    assert!(app.credits_moving());
+    // Reduce motion: all of it is there, and still.
+    app.c.reduce_motion = Some(true);
+    assert!(!app.credits_moving() && !app.credits_arriving(far));
+    let _ = app.view();
+    app.c.reduce_motion = Some(false);
+    // Scrolled out of view again.
+    let _ = app.update(Msg::Credits(Event::Hidden(2)));
+    assert!(!app.credits_moving());
+    // Seen, then the section was left: on coming back it has to be seen
+    // again before it moves.
+    let _ = app.update(Msg::Credits(Event::Shown(0)));
+    assert!(app.credits_moving());
+    let _ = app.update(Msg::SettingsSection(SHARE));
+    assert!(!app.credits_moving());
+    let _ = app.update(Msg::SettingsSection(GENERAL));
+    assert!(!app.credits_moving(), "seen on the earlier visit");
+    let _ = app.update(Msg::Credits(Event::Shown(0)));
+    assert!(app.credits_moving());
+    // Every layout draws, in both themes: the button under the words
+    // (920), the titles under the names (980), all on a line (1240),
+    // and the sections as tabs (780).
+    for theme in [
+        sauron::config::ThemeMode::Dark,
+        sauron::config::ThemeMode::Light,
+    ] {
+        app.c.theme = theme;
+        for width in [780., 920., 980., 1240.] {
+            app.window_size = iced::Size::new(width, 640.);
+            let _ = app.view();
+        }
+    }
+    // Another page: nothing of them moves there.
+    let _ = app.update(Msg::Tab(Tab::Home));
+    assert!(!app.credits_moving());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// The people's arrival plays once: Sauron remembers it has, and from
+/// then on they're simply there, after a restart too.
+#[test]
+fn the_people_arrive_once_and_it_is_remembered() {
+    use crate::app::{credits::Event, types::section::GENERAL};
+    let (mut app, home) = home_app("credits-once");
+    app.welcome = None;
+    app.modal = None;
+    app.focused = true;
+    app.c.reduce_motion = Some(false);
+    show_settings(&mut app);
+    let _ = app.update(Msg::SettingsSection(GENERAL));
+    let since = app.credits_since();
+    let after = |s: u64| since + Duration::from_secs(s);
+    // Seen for the first time: it arrives, and nothing is saved before
+    // it has.
+    app.credits.pace(true, since);
+    app.credits.hear(Event::Shown(0), since, since);
+    assert!(app.credits_arriving(since));
+    app.pace_credits_at(since);
+    assert!(!app.c.credits_seen);
+    // Arrived: remembered, on disk too.
+    app.pace_credits_at(after(10));
+    assert!(app.c.credits_seen);
+    assert!(Config::load(&app.p).unwrap().credits_seen);
+    // A row scrolled to later on the same visit still arrives.
+    app.credits.hear(Event::Shown(2), since, after(20));
+    assert!(app.credits_arriving(after(20)));
+    // The next visit: nothing arrives, the rows are there and the snow
+    // still falls.
+    let _ = app.update(Msg::Tab(Tab::Home));
+    show_settings(&mut app);
+    let _ = app.update(Msg::Credits(Event::Shown(2)));
+    assert!(!app.credits_arriving(app.credits_since()) && app.credits_moving());
+    let _ = app.view();
+    // After a restart it's the same.
+    let config = Config::load(&app.p).unwrap();
+    let (mut again, _) = App::new((app.p.clone(), config, Tab::Settings));
+    again.welcome = None;
+    again.modal = None;
+    again.focused = true;
+    again.c.reduce_motion = Some(false);
+    again.settings_section = GENERAL;
+    let _ = again.update(Msg::Credits(Event::Shown(0)));
+    assert!(!again.credits_arriving(again.credits_since()) && again.credits_moving());
+    let _ = again.view();
     std::fs::remove_dir_all(home).unwrap();
 }

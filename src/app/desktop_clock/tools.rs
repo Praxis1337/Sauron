@@ -185,6 +185,11 @@ impl App {
         Some(id)
     }
 
+    /// A tour just closed: the pill lights up once, where it sits.
+    pub(in crate::app) fn island_here(&mut self) {
+        self.tell(Kind::Here, "", String::new(), Instant::now());
+    }
+
     /// The Focus timer came to the end of something `planned` minutes long.
     pub(in crate::app) fn focus_moment(
         &mut self,
@@ -704,6 +709,8 @@ impl App {
 
     /// Sauron's window, on `tab`.
     pub(super) fn bring_up(&mut self, tab: Tab) -> Task<Msg> {
+        // Asked for a page: What's new, left open, makes way.
+        self.end_news();
         let go = self.update(Msg::Tab(tab));
         Task::batch([go, crate::app::show_window()])
     }

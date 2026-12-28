@@ -75,6 +75,29 @@ impl Seen<'_> {
     }
 }
 
+/// Set to end the running camera job early (see [`stop`]).
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// What a job ended by [`stop`] fails with.
+pub const STOPPED: &str = "Stopped before the face check finished.";
+
+/// End the running camera job, if one runs: it fails with [`STOPPED`]
+/// before its next picture. A face check that had already compared a
+/// picture still counts as a failed try.
+pub fn stop() {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+/// Let the next job run. Called before starting one, so a [`stop`] that
+/// came just after the last job ended isn't kept for it.
+pub fn allow() {
+    STOP.store(false, Ordering::Relaxed);
+}
+
+fn stopped() -> bool {
+    STOP.load(Ordering::Relaxed)
+}
+
 /// How a camera run ended without an error.
 enum Ended {
     Done,
@@ -120,6 +143,9 @@ fn run(
     let mut hidden = HazeWatch::default();
     let mut first = Some(first);
     while hidden.waiting() || Instant::now() < deadline {
+        if stopped() {
+            return Err(STOPPED.into());
+        }
         let frame = match first.take() {
             Some(frame) => frame,
             None => cam.frame(NEXT_PICTURE_MS).map_err(|_| CAMERA_SILENT)?,

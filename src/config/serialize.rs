@@ -56,6 +56,7 @@ impl Config {
         let _ = writeln!(out, "beta_intro_revision={}", self.beta_intro_revision);
         let _ = writeln!(out, "new_marks_revision={}", self.new_marks_revision);
         let _ = writeln!(out, "new_marks_seen={}", self.new_marks_seen);
+        let _ = writeln!(out, "news_revision={}", self.news_revision);
         let _ = writeln!(out, "notice_accepted={}", self.notice_accepted);
         let _ = writeln!(out, "start_at_login={}", self.start_at_login);
         let _ = writeln!(out, "favorite_added={}", self.favorite_added);
@@ -99,6 +100,8 @@ impl Config {
         let _ = writeln!(out, "share_encrypt_vault={}", self.share_encrypt_vault);
         let _ = writeln!(out, "week_start={}", Self::weekday_ini_str(self.week_start));
         let _ = writeln!(out, "logtime_setup_seen={}", self.logtime_setup_seen);
+        let _ = writeln!(out, "credits_seen={}", self.credits_seen);
+        let _ = writeln!(out, "face_again_dismissed={}", self.face_again_dismissed);
         self.desktop_clock.write(&mut out);
         let (win_w, win_h) = self.ui.clamped_window_size();
         let _ = writeln!(out, "window_width={}", win_w as u32);

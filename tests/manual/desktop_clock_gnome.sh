@@ -18,6 +18,7 @@ settings_version=4
 welcome_seen=true
 notice_accepted=true
 beta_intro_revision=2
+news_revision=1
 logtime_setup_seen=true
 monitoring=false
 theme=dark

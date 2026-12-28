@@ -1,13 +1,9 @@
 //! Small drawings: the canvas glyphs (phone, Zen ring, Discord, pin...),
-//! the turning spinner, and the bundled maintainer avatars.
+//! and the turning spinner.
 
 use super::super::El;
 use crate::app::Msg;
-use iced::{
-    mouse,
-    widget::{canvas, image},
-    Color, Length, Point, Rectangle, Renderer, Theme,
-};
+use iced::{mouse, widget::canvas, Color, Length, Point, Rectangle, Renderer, Theme};
 
 /// Symmetric 24x24 silhouette points for the Discord emblem.
 const DISCORD_OUTLINE: [(f32, f32); 54] = [
@@ -247,43 +243,6 @@ impl canvas::Program<Msg> for MiniGlyph {
 
 pub(in crate::app::view) fn mini_glyph<'a>(kind: MiniKind, size: f32, color: Color) -> El<'a> {
     crate::layers::clean_canvas(canvas(MiniGlyph { kind, color }).width(size).height(size))
-}
-
-/// Decode a bundled JPEG/PNG avatar and mask it to an anti-aliased 2x HiDPI circle.
-fn circular_avatar(bytes: &'static [u8]) -> Option<image::Handle> {
-    const SIZE: u32 = 76;
-    let img = ::image::load_from_memory(bytes).ok()?;
-    let mut rgba = img
-        .resize_to_fill(SIZE, SIZE, ::image::imageops::FilterType::Lanczos3)
-        .to_rgba8();
-    let center = SIZE as f32 * 0.5;
-    let radius = center - 0.5;
-    for y in 0..SIZE {
-        let dy = y as f32 + 0.5 - center;
-        for x in 0..SIZE {
-            let dx = x as f32 + 0.5 - center;
-            let cov = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.);
-            let p = rgba.get_pixel_mut(x, y);
-            p[3] = (f32::from(p[3]) * cov).round() as u8;
-        }
-    }
-    Some(image::Handle::from_rgba(SIZE, SIZE, rgba.into_raw()))
-}
-
-/// Bundled maintainer GitHub avatar (Solarian), decoded once.
-pub(in crate::app::view) fn solarian_avatar() -> Option<image::Handle> {
-    static CACHE: std::sync::OnceLock<Option<image::Handle>> = std::sync::OnceLock::new();
-    CACHE
-        .get_or_init(|| circular_avatar(include_bytes!("../../../../assets/solarian.jpg")))
-        .clone()
-}
-
-/// Bundled maintainer GitHub avatar (Mouad), decoded once.
-pub(in crate::app::view) fn mouad_avatar() -> Option<image::Handle> {
-    static CACHE: std::sync::OnceLock<Option<image::Handle>> = std::sync::OnceLock::new();
-    CACHE
-        .get_or_init(|| circular_avatar(include_bytes!("../../../../assets/mouad.jpg")))
-        .clone()
 }
 
 /// A "New" mark's highlight, timed from when its section opens: each

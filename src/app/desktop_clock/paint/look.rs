@@ -18,6 +18,8 @@ use std::time::Instant;
 pub struct Look {
     pub tone: Color,
     pub alert: Option<Alert>,
+    /// The island sits on the top bar.
+    pub docked: bool,
     /// The desktop's own date and time, drawn where it shows it (docked).
     pub(super) clock: Option<String>,
     pub(super) clock_w: f32,
@@ -385,6 +387,7 @@ pub fn look(
     let (.., alert_w) = alert_span(&mut g, &alert_text.1, &alert_text.2);
     let alert_w = alert_w + 36.;
     Look {
+        docked,
         tone,
         alert,
         clock,

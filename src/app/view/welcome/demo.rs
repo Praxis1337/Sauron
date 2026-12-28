@@ -340,7 +340,7 @@ impl canvas::Program<Msg> for IdeaGlyph {
                 }
             }
             // A clock: the day, planned.
-            1 => {
+            _ => {
                 f.stroke(&Path::circle(at(11., 11.), 8. * s), pen);
                 f.stroke(
                     &Path::new(|b| {
@@ -350,12 +350,6 @@ impl canvas::Program<Msg> for IdeaGlyph {
                     }),
                     pen,
                 );
-            }
-            // A target: today's hours.
-            _ => {
-                f.stroke(&Path::circle(at(11., 11.), 8. * s), pen);
-                f.stroke(&Path::circle(at(11., 11.), 4.5 * s), pen);
-                f.fill(&Path::circle(at(11., 11.), 1.4 * s), self.color);
             }
         }
         vec![f.into_geometry()]

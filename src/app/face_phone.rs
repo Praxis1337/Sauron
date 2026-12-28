@@ -1,4 +1,4 @@
-//! Face and phone unlock plumbing: the Halo ring, the face setup steps,
+//! Face and phone unlock plumbing: how a face check shows, the face setup steps,
 //! the camera prompt and starting a phone run.
 
 use super::{halo, off_runtime_result, App, FaceCheck, Modal, Msg, PhoneFill, PhoneRun, Setup};
@@ -70,14 +70,105 @@ impl App {
             status: "Getting ready…".into(),
         });
     }
-    /// Show the Halo ring in a new state; the clock restarts only on a change.
+    /// Show the face check in a new state; the clock restarts only on a
+    /// change, and the state before melts into it.
     pub(super) fn set_halo(&mut self, kind: halo::Kind, purpose: FaceCheck) {
         if self.halo.map(|(k, _, p)| (k, p)) != Some((kind, purpose)) {
+            self.halo_from = self
+                .halo
+                .filter(|(_, _, p)| *p == purpose)
+                .map(|(k, since, _)| (k, since.elapsed().as_secs_f32()));
             self.halo = Some((kind, Instant::now(), purpose));
         }
     }
-    /// The running face check ended badly: the ring turns red. With the login
-    /// keyring locked there was no check, so the ring goes.
+    /// The running unlock has recognised the person: say so while their
+    /// folders open.
+    pub(super) fn poll_recognised(&mut self) {
+        let looking = matches!(
+            self.halo,
+            Some((
+                halo::Kind::Looking | halo::Kind::Hidden,
+                _,
+                FaceCheck::Unlock
+            ))
+        );
+        if self.busy && looking && vault::face::recognised() {
+            self.set_halo(halo::Kind::Matched, FaceCheck::Unlock);
+        }
+    }
+    /// The folder password can be typed and sent while the camera given up
+    /// for it (or a setup just left) is still stopping.
+    pub(super) fn password_can_wait(&self) -> bool {
+        self.face_stopping && matches!(self.modal, Some(Modal::Pass(mode)) if mode.decrypting())
+    }
+
+    /// The camera has stopped: a password sent meanwhile goes ahead.
+    pub(super) fn send_waiting(&mut self) -> Task<Msg> {
+        let unlocking = matches!(self.modal, Some(Modal::Pass(mode)) if mode.decrypting());
+        if std::mem::take(&mut self.confirm_waiting) && unlocking && !self.pass.is_empty() {
+            return self.update(Msg::Confirm);
+        }
+        Task::none()
+    }
+
+    /// The folders a face check opened are open: its sheet stays in view a
+    /// moment, then leaves. Nothing waits for it, and it only shows where
+    /// it can move, with nothing else asking for attention.
+    pub(super) fn face_opened(
+        &mut self,
+        seen: Option<(halo::Kind, Instant)>,
+        item: Option<String>,
+    ) {
+        let Some((kind, since)) = seen else { return };
+        let now = Instant::now();
+        let (at, from) = if kind == halo::Kind::Matched {
+            (since, self.halo_from)
+        } else {
+            (now, Some((kind, since.elapsed().as_secs_f32())))
+        };
+        self.face_done = Some(halo::Leaving::new(at, from, item, now));
+        self.follow_face_done(now);
+    }
+    /// After every message: that sheet goes once it has left, or as soon
+    /// as anything else is in front or the window isn't.
+    pub(super) fn follow_face_done(&mut self, now: Instant) {
+        let Some(leaving) = &self.face_done else {
+            return;
+        };
+        if leaving.over(now)
+            || self.modal.is_some()
+            || self.palette.is_some()
+            || self.welcome.is_some()
+            || !self.focused
+            || self.hidden
+            || self.calm()
+        {
+            self.face_done = None;
+            halo::forget();
+        }
+    }
+    /// Whether the camera job now running can be ended early: until the
+    /// face is recognised, and not twice.
+    pub(super) fn face_can_stop(&self) -> bool {
+        self.busy
+            && !self.face_stopping
+            && matches!(
+                self.halo,
+                Some((halo::Kind::Looking | halo::Kind::Hidden, ..))
+            )
+    }
+    /// End it. `busy` stays until it has, so no other starts meanwhile.
+    pub(super) fn stop_face(&mut self) {
+        vault::face::stop_looking();
+        // It may still be getting models that went missing.
+        vault::face::cancel_download();
+        self.face_stopping = true;
+        self.halo = None;
+        self.scan = None;
+        self.error.clear();
+    }
+    /// The running face check ended badly: it goes out of focus. With the
+    /// login keyring locked there was no check, so its picture goes.
     pub(super) fn halo_failed(&mut self) {
         if self.error == vault::face::KEYRING_LOCKED {
             self.halo = None;
@@ -105,8 +196,15 @@ impl App {
     /// Show a setup step; the download step starts downloading at once.
     pub(super) fn setup_step(&mut self, step: Setup) -> Task<Msg> {
         self.open(Modal::FaceSetup(step));
-        if step != Setup::Download {
-            return Task::none();
+        match step {
+            Setup::Download => (),
+            // The camera starts by itself, for someone who's there to see it
+            // (a download can end with the window closed): the step only
+            // asks for a look.
+            Setup::Enroll if self.camera_on && self.focused && !self.hidden => {
+                return self.update(Msg::FaceEnroll)
+            }
+            _ => return Task::none(),
         }
         self.busy = true;
         let paths = self.p.clone();

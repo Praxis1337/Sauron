@@ -1,7 +1,7 @@
 //! Whether anything on screen is moving, so the app asks for frames only
 //! then; and dropping the welcome screen once it has faded.
 
-use super::{App, Guide, Modal, Setup};
+use super::{App, Guide, Modal};
 use sauron::cli::Tab;
 use std::time::Duration;
 
@@ -23,6 +23,7 @@ impl App {
             .is_some_and(super::welcome::Welcome::gone)
         {
             self.welcome = None;
+            self.island_here();
         }
     }
     /// Whether anything on screen is moving. Animations only run while the
@@ -39,6 +40,10 @@ impl App {
         // draws none of it.
         if self.tab == Tab::Settings && !self.hidden {
             if self.new_marks_glinting() {
+                return true;
+            }
+            // The people in General come out of their blur.
+            if self.credits_arriving(std::time::Instant::now()) {
                 return true;
             }
             // The island in Settings' preview grows into what it shows.
@@ -67,6 +72,9 @@ impl App {
                 && self.vault_lights.moving(std::time::Instant::now()))
             || self.work_showing(calm)
             || self.feedback_showing(calm)
+            // The people in General, in view: their light drifts and the
+            // snow falls.
+            || self.credits_moving()
     }
     /// When the popup on screen began to show: when it opened, or later,
     /// when the page's picture was asked for (a window shown again draws
@@ -128,9 +136,10 @@ impl App {
                 && self.update_release.is_some())
             || self
                 .halo
-                .is_some_and(|(_, since, _)| since.elapsed() < Duration::from_secs(1))
-            || (matches!(self.modal, Some(Modal::FaceSetup(Setup::Done)))
-                && self.opened.elapsed() < Duration::from_secs(1))
+                .is_some_and(|(_, since, _)| since.elapsed() < super::halo::SETTLES)
+            || (matches!(self.modal, Some(Modal::FaceSetup(_)))
+                && self.opened.elapsed() < super::halo::SETTLES)
+            || self.face_done.is_some()
             // The setup's little stories move the whole time it's open.
             || matches!(
                 self.modal,
