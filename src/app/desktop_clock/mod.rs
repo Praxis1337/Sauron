@@ -258,11 +258,7 @@ fn placement(docked: bool, placed: x11::Placed) -> String {
 
 impl App {
     pub(super) fn clock_subscription(&self) -> Subscription<Msg> {
-        if !cfg!(test)
-            && !self.desktop_clock.shutting_down
-            && self.c.desktop_clock.enabled
-            && self.desktop_clock.error.is_none()
-        {
+        if !cfg!(test) && !self.desktop_clock.shutting_down && self.island_usable() {
             Subscription::run_with(self.desktop_clock.generation, spawn)
         } else {
             Subscription::none()
@@ -295,7 +291,7 @@ impl App {
         let mut prefs = self.c.desktop_clock;
         // The island's motion follows Reduce motion; it isn't saved.
         prefs.motion = !self.calm();
-        let hidden = self.toured() || self.eyes.popup_open || self.logtime.snap.currently_locked;
+        let hidden = self.island_hidden().is_some();
         let frame = Frame {
             sample: self.desktop_clock.sample.filter(|_| !hidden),
             prefs,
@@ -354,22 +350,27 @@ impl App {
             format!("{place}; not on screen now{why}")
         }
     }
-    /// What keeps the island off the screen, of what the app knows: a
-    /// full-screen app, only the island sees.
-    fn island_away(&self) -> Option<&'static str> {
-        if self.desktop_clock.link.is_none() {
-            Some("still starting")
-        } else if self.toured() {
+    /// Why the app keeps the island hidden, in the bug report's words.
+    fn island_hidden(&self) -> Option<&'static str> {
+        if self.toured() {
             Some("a tour is open")
         } else if self.eyes.popup_open {
             Some("an eye break is on")
         } else if self.logtime.snap.currently_locked {
             Some("the session is locked")
-        } else if self.desktop_clock.sample.is_none() {
-            Some("no Log time session yet")
         } else {
             None
         }
+    }
+    /// What keeps the island off the screen, of what the app knows: a
+    /// full-screen app, only the island sees.
+    fn island_away(&self) -> Option<&'static str> {
+        if self.desktop_clock.link.is_none() {
+            return Some("still starting");
+        }
+        let no_session = self.desktop_clock.sample.is_none();
+        self.island_hidden()
+            .or(no_session.then_some("no Log time session yet"))
     }
 
     pub(super) fn shutdown_clock(&mut self) {
@@ -434,9 +435,14 @@ impl App {
         // Gone, or a tool's switch turned off: its own window again.
         self.settle_island()
     }
+    /// Whether the island is turned on and hasn't failed. What it would
+    /// say goes out as a notification otherwise.
+    pub(super) fn island_usable(&self) -> bool {
+        self.c.desktop_clock.enabled && self.desktop_clock.error.is_none()
+    }
     /// Whether this session can have the island, and it's turned on.
     pub(super) fn island_on(&self) -> bool {
-        self.c.desktop_clock.enabled && self.desktop_clock.error.is_none() && !on_wayland()
+        self.island_usable() && !on_wayland()
     }
     /// Each second: an island that stopped drawing (stuck, or its
     /// connection lost without a word) no longer counts as on screen, so

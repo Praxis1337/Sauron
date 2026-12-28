@@ -10,7 +10,7 @@ mod glyphs;
 pub(super) use controls::*;
 pub(super) use glyphs::*;
 
-use super::super::{glass, Msg};
+use super::super::{glass, types::Switch, Msg};
 use super::El;
 use crate::{
     icons::{icon, Icon},
@@ -171,24 +171,28 @@ pub(in crate::app::view) fn count_pill<'a>(k: Colors, n: impl ToString) -> El<'a
     .into()
 }
 
-/// The setting behind the switch named `id` (a `Switch`'s name).
-pub(super) fn switch_value(c: &sauron::config::Config, id: &str) -> Option<bool> {
-    Some(match id {
-        "Monitoring" => c.monitoring,
-        "Sessions" => c.watch_sessions,
-        "Vnc" => c.watch_vnc,
-        "AskPorts" => c.vnc_ask_ports,
-        "Ssh" => c.watch_ssh,
-        "GitHubSsh" => c.allow_github_ssh,
-        "CrcTelemetry" => c.allow_crc_telemetry,
-        "Bocal" => c.allow_bocal,
-        "Tools" => c.watch_tools,
-        "Processes" => c.watch_processes,
-        "Alerts" => c.auto_alert_modal,
-        "Screenshots" => c.screenshot_alerts,
-        "Devices" => c.device_alerts,
-        _ => return None,
-    })
+/// The setting behind `switch`. Every switch is listed, so a new one that
+/// is left out doesn't compile.
+pub(super) fn switch_value(c: &sauron::config::Config, switch: Switch) -> bool {
+    match switch {
+        Switch::Monitoring => c.monitoring,
+        Switch::Sessions => c.watch_sessions,
+        Switch::Vnc => c.watch_vnc,
+        Switch::AskPorts => c.vnc_ask_ports,
+        Switch::Ssh => c.watch_ssh,
+        Switch::GitHubSsh => c.allow_github_ssh,
+        Switch::CrcTelemetry => c.allow_crc_telemetry,
+        Switch::Bocal => c.allow_bocal,
+        Switch::Tools => c.watch_tools,
+        Switch::Processes => c.watch_processes,
+        Switch::Alerts => c.auto_alert_modal,
+        Switch::Screenshots => c.screenshot_alerts,
+        Switch::Devices => c.device_alerts,
+        Switch::ShareHideUser => c.share_hide_user,
+        Switch::ShareAutoAccept => c.share_auto_accept,
+        Switch::StartAtLogin => c.start_at_login,
+        Switch::DevBuilds => c.update_channel == sauron::updates::Channel::Dev,
+    }
 }
 
 /// Shorten a path inside `home` to `~/...`.

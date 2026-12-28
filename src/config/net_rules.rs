@@ -118,4 +118,22 @@ impl Config {
             })
         })
     }
+
+    /// Every setting the network watcher (`net_watch::Watch::poll`) reads:
+    /// it restarts when one of these changes. One it reads that is missing
+    /// here keeps its old value until something else restarts the watcher.
+    pub fn net_watch_key(&self) -> impl std::hash::Hash + PartialEq + std::fmt::Debug {
+        (
+            self.watch_vnc,
+            self.vnc_ask_ports,
+            self.watch_ssh,
+            self.allow_github_ssh,
+            self.allow_crc_telemetry,
+            self.allow_bocal,
+            self.ignored_hosts.clone(),
+            self.watch_tools,
+            self.custom_ports.clone(),
+            self.vnc_log.clone(),
+        )
+    }
 }

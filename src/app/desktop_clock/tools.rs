@@ -385,7 +385,7 @@ impl App {
     /// The hours can't be saved, or soon won't be: the island says so, or
     /// a notification does when there's no island.
     pub(in crate::app) fn island_space(&mut self) -> Task<Msg> {
-        if self.c.desktop_clock.enabled && self.desktop_clock.error.is_none() {
+        if self.island_usable() {
             self.desktop_clock.asks += 1;
             self.desktop_clock.space = Some(ASK_SPACE | self.desktop_clock.asks);
             return Task::none();
@@ -417,7 +417,7 @@ impl App {
     /// Attendo's session ran out: the island asks to sign in again, or a
     /// notification says it when there's no island.
     pub(in crate::app) fn island_sign_in(&mut self) -> Task<Msg> {
-        if self.c.desktop_clock.enabled && self.desktop_clock.error.is_none() {
+        if self.island_usable() {
             self.desktop_clock.asks += 1;
             self.desktop_clock.sign_in = Some(ASK_ATTENDO | self.desktop_clock.asks);
             return Task::none();
@@ -607,7 +607,7 @@ impl App {
     /// What waited to be said in an island that failed, or was turned off:
     /// notifications say it.
     fn say_without_island(&mut self) -> Task<Msg> {
-        if self.c.desktop_clock.enabled && self.desktop_clock.error.is_none() {
+        if self.island_usable() {
             return Task::none();
         }
         let space = match self.desktop_clock.space.take() {

@@ -786,3 +786,71 @@ fn settings_that_cant_be_read_are_never_written_over() {
     assert_eq!(again, mine);
     std::fs::remove_dir_all(home).unwrap();
 }
+
+/// The numbers are saved in people's settings: a section that took another
+/// one's would show or lose its New marks for no reason.
+#[test]
+fn the_numbers_of_the_sections_never_change() {
+    let sections = [
+        GENERAL,
+        PROTECTION,
+        ENCRYPTION,
+        SHARE,
+        LOG_TIME,
+        ISLAND,
+        FOCUS_NOTES,
+        KEYBOARD,
+    ];
+    assert_eq!(sections, [0, 1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn a_security_level_slides_only_the_switches_it_changes() {
+    use sauron::config::SecurityPreset;
+    use Switch::*;
+    let (mut app, home) = calm_app("settings-level-slides");
+    app.system_calm = false;
+    let all = [
+        Monitoring,
+        Sessions,
+        Vnc,
+        AskPorts,
+        Ssh,
+        GitHubSsh,
+        CrcTelemetry,
+        Bocal,
+        Tools,
+        Processes,
+        Alerts,
+        Screenshots,
+        Devices,
+        ShareHideUser,
+        ShareAutoAccept,
+        StartAtLogin,
+        DevBuilds,
+    ];
+    let mut slid_by = |level: SecurityPreset, before: fn(&mut Config)| {
+        app.c.apply_preset(SecurityPreset::Relaxed);
+        before(&mut app.c);
+        let _ = app.update(Msg::Preset(level));
+        // Just clicked, however slow this machine is.
+        let (_, at) = app.preset_changed.as_mut().unwrap();
+        *at += Duration::from_secs(60);
+        let _ = app.view();
+        let sliding = all.into_iter().filter(|s| app.flip_setting(*s) < 1.);
+        format!("{:?}", sliding.collect::<Vec<_>>())
+    };
+    use SecurityPreset::{Normal, Relaxed};
+    assert_eq!(slid_by(Relaxed, |_| ()), "[]");
+    assert_eq!(slid_by(Normal, |_| ()), "[Alerts]");
+    assert_eq!(slid_by(Relaxed, |c| c.watch_vnc = false), "[Vnc]");
+    assert_eq!(slid_by(Relaxed, |c| c.watch_ssh = false), "[Ssh]");
+    assert_eq!(slid_by(Relaxed, |c| c.watch_tools = false), "[Tools]");
+    assert_eq!(
+        slid_by(Relaxed, |c| c.watch_processes = false),
+        "[Processes]"
+    );
+    let two = |c: &mut Config| (c.watch_ssh, c.watch_tools) = (false, false);
+    assert_eq!(slid_by(Normal, two), "[Ssh, Tools, Alerts]");
+    std::fs::remove_dir_all(home).unwrap();
+}

@@ -24,7 +24,7 @@ mod vault;
 mod welcome;
 mod widgets;
 
-use super::{glass, App, Msg};
+use super::{glass, types::Switch, App, Msg};
 use crate::{
     layers::Layers,
     theme::{pad, rail, Colors},
@@ -159,19 +159,26 @@ impl App {
     /// How far the switch `id` has slid since it was last flipped (1 when
     /// it isn't moving).
     pub(super) fn flip(&self, id: &str) -> f32 {
-        if let Some((key, at)) = &self.flipped {
-            if key == id {
-                return ease_in_out(since(*at, 0.2));
-            }
+        match &self.flipped {
+            Some((key, at)) if key == id => ease_in_out(since(*at, 0.2)),
+            _ => 1.,
         }
-        // A security level flips several switches at once: slide each one
-        // it changed.
-        if let Some((before, at)) = &self.preset_changed {
-            if switch_value(before, id) != switch_value(&self.c, id) {
-                return ease_in_out(since(*at, 0.2));
-            }
+    }
+
+    /// The same for the switch of a setting. A security level flips several
+    /// at once: each one it changed slides.
+    pub(super) fn flip_setting(&self, switch: Switch) -> f32 {
+        // Its flip key is the `Switch`'s name (`Msg::Toggle`).
+        let id = format!("{switch:?}");
+        if self.flipped.as_ref().is_some_and(|(key, _)| *key == id) {
+            return self.flip(&id);
         }
-        1.
+        match &self.preset_changed {
+            Some((before, at)) if switch_value(before, switch) != switch_value(&self.c, switch) => {
+                ease_in_out(since(*at, 0.2))
+            }
+            _ => 1.,
+        }
     }
 
     /// Where a segmented control's pill was before its last change, and how

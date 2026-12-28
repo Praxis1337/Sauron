@@ -13,7 +13,9 @@ use std::{collections::BTreeSet, path::PathBuf, time::Instant};
 
 pub(super) type El<'a> = Element<'a, Msg>;
 
-/// The Settings sections, in sidebar order (`Msg::SettingsSection`).
+/// The Settings sections, in sidebar order (`Msg::SettingsSection`). The
+/// numbers are saved in people's settings (`new_marks_seen`): never change
+/// one, and put a new section last.
 pub(super) mod section {
     pub const GENERAL: usize = 0;
     pub const PROTECTION: usize = 1;

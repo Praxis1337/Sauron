@@ -531,7 +531,7 @@ impl App {
             phone_enrolled: vault::phone::enrolled(&p),
             phone: None,
             phone_runs: 0,
-            settings_section: 0,
+            settings_section: types::section::GENERAL,
             camera_on: true,
             choosing_folder: false,
             camera_hidden: false,

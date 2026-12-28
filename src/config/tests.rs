@@ -726,3 +726,35 @@ fn a_share_folder_that_cant_be_written_down_is_left_out() {
     assert_eq!(saved.theme, ThemeMode::Dark);
     assert_eq!(saved.share_save_dir, None);
 }
+
+#[test]
+fn the_network_watcher_starts_again_when_a_setting_it_reads_changes() {
+    let key = |change: fn(&mut Config)| {
+        let mut cfg = Config::default();
+        change(&mut cfg);
+        cfg.net_watch_key()
+    };
+    let before = key(|_| {});
+    let read: [fn(&mut Config); 10] = [
+        |c| c.watch_vnc = !c.watch_vnc,
+        |c| c.vnc_ask_ports = !c.vnc_ask_ports,
+        |c| c.watch_ssh = !c.watch_ssh,
+        |c| c.allow_github_ssh = !c.allow_github_ssh,
+        |c| c.allow_crc_telemetry = !c.allow_crc_telemetry,
+        |c| c.allow_bocal = !c.allow_bocal,
+        |c| drop(c.ignored_hosts.insert("192.0.2.7".into(), "Printer".into())),
+        |c| c.watch_tools = !c.watch_tools,
+        |c| drop(c.custom_ports.insert(4242, "Lab".into())),
+        |c| c.vnc_log = "/tmp/other.log".into(),
+    ];
+    for (i, change) in read.into_iter().enumerate() {
+        assert_ne!(key(change), before, "setting {i} doesn't restart it");
+    }
+    // Anything else leaves it running, with what it has seen.
+    let other = key(|c| {
+        c.watch_sessions = !c.watch_sessions;
+        c.auto_alert_modal = !c.auto_alert_modal;
+        c.start_at_login = !c.start_at_login;
+    });
+    assert_eq!(other, before);
+}

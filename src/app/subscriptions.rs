@@ -470,18 +470,7 @@ fn network_watch(
     watch: std::sync::Arc<std::sync::Mutex<Watch>>,
     config: Config,
 ) -> Subscription<Msg> {
-    let key = (
-        config.watch_vnc,
-        config.vnc_ask_ports,
-        config.watch_ssh,
-        config.allow_github_ssh,
-        config.allow_crc_telemetry,
-        config.allow_bocal,
-        config.ignored_hosts.clone(),
-        config.watch_tools,
-        config.custom_ports.clone(),
-        config.vnc_log.clone(),
-    );
+    let key = config.net_watch_key();
     Subscription::run_with(
         Keyed(("remote connections", key), (watch, config)),
         |keyed| {

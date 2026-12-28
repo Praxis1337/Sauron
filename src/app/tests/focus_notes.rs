@@ -1,7 +1,7 @@
 //! Focus and Notes: tasks, the timer, notes, folders and the trash.
 
 use super::*;
-use crate::app::{focus::Part, update::focus::FocusMsg};
+use crate::app::{focus::Part, types::section, update::focus::FocusMsg};
 use sauron::focus::Section;
 
 #[test]
@@ -1046,12 +1046,15 @@ fn notes_trash_markdown_and_shortcuts_in_the_app() {
     assert!(app.focus.trash.is_empty());
     // Ctrl+/ opens Settings on the shortcuts; the new sections draw.
     let _ = app.update(Msg::ShowShortcuts);
-    assert_eq!((app.tab, app.settings_section), (Tab::Settings, 7));
+    assert_eq!(
+        (app.tab, app.settings_section),
+        (Tab::Settings, section::KEYBOARD)
+    );
     let _ = app.view();
-    let _ = app.update(Msg::SettingsSection(6));
+    let _ = app.update(Msg::SettingsSection(section::FOCUS_NOTES));
     let _ = app.view();
     // Settings › Island draws, and so does it with the island off.
-    let _ = app.update(Msg::SettingsSection(5));
+    let _ = app.update(Msg::SettingsSection(section::ISLAND));
     let _ = app.view();
     app.c.desktop_clock.enabled = false;
     let _ = app.view();

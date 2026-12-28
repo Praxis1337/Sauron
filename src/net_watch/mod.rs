@@ -518,6 +518,9 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// A setting read from `c` here or below belongs in
+    /// [`Config::net_watch_key`] too, or changing it does nothing until
+    /// something else restarts the watcher.
     pub fn poll(&mut self, c: &Config) -> Vec<Peer> {
         let now = Instant::now();
         let recent = self

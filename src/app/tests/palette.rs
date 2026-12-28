@@ -1,6 +1,7 @@
 //! The quick switcher and command palette.
 
 use super::*;
+use crate::app::types::section;
 
 #[test]
 fn the_quick_switcher_and_command_palette_open_notes_and_run_commands() {
@@ -226,7 +227,7 @@ fn palette_does_everything_respects_modals_and_fixes_folder_edge_cases() {
     let _ = app.update(Msg::PaletteQuery("protection".into()));
     let _ = app.update(Msg::PaletteSubmit);
     assert_eq!(app.tab, Tab::Settings);
-    assert_eq!(app.settings_section, 1);
+    assert_eq!(app.settings_section, section::PROTECTION);
 
     let _ = app.update(Msg::PaletteOpen);
     let _ = app.update(Msg::PaletteQuery("dup2".into()));
@@ -296,12 +297,15 @@ fn ctrl_slash_dismisses_palette_and_settings_refreshes_trash_count() {
         app.palette.is_none(),
         "Ctrl+/ left Command Palette open over Settings"
     );
-    assert_eq!((app.tab, app.settings_section), (Tab::Settings, 7));
+    assert_eq!(
+        (app.tab, app.settings_section),
+        (Tab::Settings, section::KEYBOARD)
+    );
 
     // Bug 12: External change in .trash/ is picked up when viewing Settings › Focus and Notes.
     std::fs::create_dir_all(app.focus.dir.join(".trash")).unwrap();
     std::fs::write(app.focus.dir.join(".trash/External.md"), "obsidian").unwrap();
-    let _ = app.update(Msg::SettingsSection(6));
+    let _ = app.update(Msg::SettingsSection(section::FOCUS_NOTES));
     assert_eq!(
         app.focus.trash.len(),
         1,

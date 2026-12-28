@@ -5,7 +5,7 @@
 //! Share are built in `settings`; Log time, Island, Focus and Notes, and
 //! Keyboard each have their own `*_settings` builder.
 
-use super::super::{glass, App, Msg, Switch};
+use super::super::{glass, types::section, App, Msg, Switch};
 use super::{widgets::*, El, SETTINGS_NAV};
 use crate::{
     icons::{icon, Icon},
@@ -497,14 +497,14 @@ impl App {
         groups
     }
 
-    /// A setting row with an on/off switch for `key`. The switch slides
-    /// when flipped (its flip key is the `Switch`'s name).
+    /// A setting row with an on/off switch for `key`, which slides when
+    /// flipped.
     fn toggle_row(&self, k: Colors, title: &str, sub: String, on: bool, key: Switch) -> El<'_> {
         setting(
             k,
             title,
             Some(sub),
-            switch(k, on, 18, self.flip(&format!("{key:?}")), move |v| {
+            switch(k, on, 18, self.flip_setting(key), move |v| {
                 Msg::Toggle(key, v)
             }),
         )
@@ -1150,7 +1150,7 @@ impl App {
                             k,
                             self.c.start_at_login,
                             18,
-                            self.flip(&format!("{:?}", Switch::StartAtLogin)),
+                            self.flip_setting(Switch::StartAtLogin),
                             |v| Msg::Toggle(Switch::StartAtLogin, v),
                         )
                     } else {
@@ -1259,13 +1259,12 @@ impl App {
                 Switch::Processes,
             ),
         ];
-        // The section is an index into SECTIONS.
         let (name, groups): (&str, Vec<(&str, Vec<El>)>) = match self.settings_section {
-            4 => (SECTIONS[4].1, self.log_time_settings(k)),
-            5 => (SECTIONS[5].1, self.island_settings(k)),
-            6 => (SECTIONS[6].1, self.focus_settings(k)),
-            7 => (SECTIONS[7].1, self.keyboard_settings(k)),
-            2 => {
+            section::LOG_TIME => (SECTIONS[section::LOG_TIME].1, self.log_time_settings(k)),
+            section::ISLAND => (SECTIONS[section::ISLAND].1, self.island_settings(k)),
+            section::FOCUS_NOTES => (SECTIONS[section::FOCUS_NOTES].1, self.focus_settings(k)),
+            section::KEYBOARD => (SECTIONS[section::KEYBOARD].1, self.keyboard_settings(k)),
+            section::ENCRYPTION => {
                 let mut rows = encryption.into_iter();
                 let mut take = |n: usize| (&mut rows).take(n).collect::<Vec<El>>();
                 // gocryptfs, face, phone, password, remove items, remove all, erase.
@@ -1282,9 +1281,9 @@ impl App {
                     ("Unlock with", unlock),
                     ("Danger zone", danger),
                 ];
-                (SECTIONS[2].1, sections)
+                (SECTIONS[section::ENCRYPTION].1, sections)
             }
-            3 => {
+            section::SHARE => {
                 let save_dir = self.share_effective_save_dir();
                 let save_sub = if self.share_uses_vault() {
                     format!("{} (Vault encrypted)", save_dir.display())
@@ -1321,19 +1320,20 @@ impl App {
                 if self.c.share_encrypt_vault || self.share_vault_enabled() {
                     sections.push(("Vault encryption", vec![self.share_vault_setting_row(k)]));
                 }
-                (SECTIONS[3].1, sections)
+                (SECTIONS[section::SHARE].1, sections)
             }
-            0 => {
+            section::GENERAL => {
                 let mut sections = general;
                 sections.push(("By Praxis Club", self.credit_rows(k)));
-                (SECTIONS[0].1, sections)
+                (SECTIONS[section::GENERAL].1, sections)
             }
+            // PROTECTION, and any number that isn't a section.
             _ => {
                 let mut rows = protection.into_iter();
                 let level = (&mut rows).take(1).collect();
                 let watching = rows.collect();
                 (
-                    SECTIONS[1].1,
+                    SECTIONS[section::PROTECTION].1,
                     vec![
                         ("Security level", level),
                         ("Detectors", detectors),

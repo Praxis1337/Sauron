@@ -74,7 +74,33 @@ fn the_bug_report_says_why_the_island_isn_t_shown() {
     assert_eq!(app.island_away(), Some("the session is locked"));
     app.eyes.popup_open = true;
     assert_eq!(app.island_away(), Some("an eye break is on"));
+    app.welcome = Some(crate::app::welcome::Welcome::intro(true));
+    assert_eq!(app.island_away(), Some("a tour is open"));
     let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn the_island_shows_nothing_during_a_tour_an_eye_break_or_a_lock() {
+    let (mut app, rx, home) = island_app("island-hidden");
+    app.logtime.snap.currently_locked = false;
+    app.eyes.popup_open = false;
+    let _ = app.update(Msg::Simulate);
+    let asks = |app: &App| {
+        app.sync_clock();
+        rx.borrow().ask.is_some()
+    };
+    assert!(asks(&app));
+    app.logtime.snap.currently_locked = true;
+    assert!(!asks(&app), "the session is locked");
+    app.logtime.snap.currently_locked = false;
+    app.eyes.popup_open = true;
+    assert!(!asks(&app), "an eye break is on");
+    app.eyes.popup_open = false;
+    app.welcome = Some(crate::app::welcome::Welcome::intro(true));
+    assert!(!asks(&app), "a tour is open");
+    app.welcome = None;
+    assert!(asks(&app), "back once it's over");
+    std::fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
