@@ -1,11 +1,12 @@
 use super::paths::{LEGACY_CONFIG, LEGACY_DATA, LEGACY_FACE};
 use super::*;
+use crate::test_dir::TestDir;
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::{ffi::OsStringExt, fs::symlink};
 
 #[test]
 fn unit_migrates_legacy_folders_unless_a_vault_is_mounted() {
-    let tmp = UnitTempDir::new("migrate");
+    let tmp = TestDir::new("migrate");
     let home = tmp.path.clone();
     for legacy in [LEGACY_CONFIG, LEGACY_DATA, LEGACY_FACE] {
         fs::create_dir_all(home.join(legacy)).unwrap();
@@ -38,44 +39,11 @@ fn unit_migrates_legacy_folders_unless_a_vault_is_mounted() {
     assert_eq!(paths.config_dir, home.join(".config/sauron"));
     assert_eq!(notes.len(), 1);
 }
-use std::os::unix::fs::symlink;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-struct UnitTempDir {
-    path: PathBuf,
-}
-
-impl UnitTempDir {
-    fn new(label: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "sg_cfg_unit_{}_{}_{}_{}",
-            label,
-            std::process::id(),
-            nanos,
-            seq
-        ));
-        fs::create_dir_all(&path).expect("create unit temp dir");
-        Self { path }
-    }
-}
-
-impl Drop for UnitTempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
 
 #[test]
 fn update_channel_migrates_to_stable_and_preserves_later_opt_ins() {
     use crate::updates::Channel;
-    let tmp = UnitTempDir::new("channel");
+    let tmp = TestDir::new("channel");
     let paths = AppPaths::from_home(tmp.path.clone());
     assert_eq!(
         Config::load(&paths).unwrap().update_channel,
@@ -121,7 +89,7 @@ fn update_channel_migrates_to_stable_and_preserves_later_opt_ins() {
 
 #[test]
 fn unit_accent_saves_and_loads() {
-    let tmp = UnitTempDir::new("accent");
+    let tmp = TestDir::new("accent");
     let paths = AppPaths::from_home(tmp.path.clone());
     fs::create_dir_all(&paths.config_dir).unwrap();
     // Older files have no accent: the default.
@@ -143,7 +111,7 @@ fn unit_accent_saves_and_loads() {
 
 #[test]
 fn unit_parse_legacy_settings_ini_compat() {
-    let tmp = UnitTempDir::new("legacy");
+    let tmp = TestDir::new("legacy");
     let paths = AppPaths::from_home(tmp.path.clone());
     fs::create_dir_all(&paths.config_dir).unwrap();
     let legacy = "\
@@ -235,7 +203,7 @@ fn unit_older_files_get_ssh_and_rdp_from_their_preset() {
 
 #[test]
 fn unit_non_utf8_comment_and_path_roundtrip() {
-    let tmp = UnitTempDir::new("nonutf8");
+    let tmp = TestDir::new("nonutf8");
     let paths = AppPaths::from_home(tmp.path.clone());
     let weird_dir = PathBuf::from(OsString::from_vec(
         b"/tmp/dir_\xFF_with;semi\\slash#hash=eq".to_vec(),
@@ -258,7 +226,7 @@ fn unit_non_utf8_comment_and_path_roundtrip() {
 
 #[test]
 fn unit_load_refuses_dangling_symlink() {
-    let tmp = UnitTempDir::new("dangling");
+    let tmp = TestDir::new("dangling");
     let paths = AppPaths::from_home(tmp.path.clone());
     fs::create_dir_all(&paths.config_dir).unwrap();
     symlink(tmp.path.join("missing_target"), &paths.settings_file).unwrap();
@@ -772,4 +740,34 @@ fn the_network_watcher_starts_again_when_a_setting_it_reads_changes() {
         c.start_at_login = !c.start_at_login;
     });
     assert_eq!(other, before);
+}
+
+#[test]
+fn asking_is_on_for_every_preset_until_switched_off() {
+    let mut cfg = Config::default();
+    assert!(cfg.asks_ports(), "on from the start, Relaxed included");
+    let presets = [
+        SecurityPreset::Normal,
+        SecurityPreset::Relaxed,
+        SecurityPreset::Strict,
+    ];
+    for preset in presets {
+        cfg.apply_preset(preset);
+        assert!(cfg.asks_ports(), "{preset:?}");
+    }
+    // Its own switch: flipping it leaves the preset as it is, and choosing
+    // a preset leaves it as it is.
+    cfg.vnc_ask_ports = false;
+    cfg.sync_preset_from_toggles();
+    assert_eq!(cfg.preset, SecurityPreset::Strict);
+    for preset in presets {
+        cfg.apply_preset(preset);
+        assert!(!cfg.asks_ports(), "{preset:?}");
+    }
+    cfg.vnc_ask_ports = true;
+    cfg.watch_vnc = false;
+    assert!(
+        !cfg.asks_ports(),
+        "nothing to ask about with VNC not watched"
+    );
 }

@@ -56,8 +56,8 @@ struct Asking {
 }
 
 impl Ask {
-    /// Connects, reads the greeting and hangs up: up to two thirds of a
-    /// second, so not while the watch is locked.
+    /// Connects, reads the greeting and hangs up: up to about 0.9 seconds when
+    /// a second address is tried, so not while the watch is locked.
     pub fn run(self) -> Answered {
         Answered {
             asked: ask::ask(self.at, self.or_at),
@@ -585,7 +585,8 @@ pub struct Watch {
     pub closed: Vec<Peer>,
     /// Newly seen ignored connections (`(peer, reason)`), logged silently with no alerts.
     pub ignored: Vec<(Peer, String)>,
-    /// Ignored connections that closed since the last poll, logged silently.
+    /// Ignored connections that closed since the last poll. Only the poll uses
+    /// them, to tell which ends the kernel may still announce; never logged.
     pub ignored_closed: Vec<(Peer, String)>,
     /// New x11vnc log lines about viewers and passwords since the last poll.
     pub vnc_events: Vec<String>,
@@ -616,8 +617,8 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// A setting read from `c` here or below belongs in
-    /// [`Config::net_watch_key`] too, or changing it does nothing until
+    /// A setting read from `c` anywhere in this file, [`Naming`] included,
+    /// belongs in [`Config::net_watch_key`] too, or changing it does nothing until
     /// something else restarts the watcher.
     pub fn poll(&mut self, c: &Config) -> Vec<Peer> {
         let now = Instant::now();

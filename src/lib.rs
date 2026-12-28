@@ -26,6 +26,8 @@ pub mod screenshots;
 pub mod share;
 pub mod shutdown;
 pub mod sidebar;
+#[cfg(test)]
+mod test_dir;
 pub mod tools;
 pub mod updates;
 pub mod vault;

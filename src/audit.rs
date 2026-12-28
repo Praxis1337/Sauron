@@ -443,39 +443,7 @@ fn flock_unlock(fd: RawFd) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    struct UnitTempDir {
-        path: PathBuf,
-    }
-
-    impl UnitTempDir {
-        fn new(label: &str) -> Self {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "sg_audit_unit_{}_{}_{}_{}",
-                label,
-                std::process::id(),
-                nanos,
-                seq
-            ));
-            fs::create_dir_all(&path).expect("create unit temp dir");
-            Self { path }
-        }
-    }
-
-    impl Drop for UnitTempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
+    use crate::test_dir::TestDir;
 
     #[test]
     fn unit_invalid_empty_and_root_paths_rejected() {
@@ -513,7 +481,7 @@ mod tests {
 
     #[test]
     fn unit_allows_existing_symlink_above_home_like_goinfre() {
-        let tmp = UnitTempDir::new("goinfre_anc");
+        let tmp = TestDir::new("goinfre_anc");
         let real_mount = tmp.path.join("real_mount");
         let symlink_goinfre = tmp.path.join("goinfre");
         fs::create_dir_all(&real_mount).unwrap();

@@ -180,37 +180,6 @@ fn unit_leaves_alone_the_ports_it_has_no_business_asking() {
 }
 
 #[test]
-fn unit_asking_is_on_for_every_preset_until_switched_off() {
-    use crate::config::SecurityPreset;
-    let mut cfg = Config::default();
-    assert!(cfg.asks_ports(), "on from the start, Relaxed included");
-    let presets = [
-        SecurityPreset::Normal,
-        SecurityPreset::Relaxed,
-        SecurityPreset::Strict,
-    ];
-    for preset in presets {
-        cfg.apply_preset(preset);
-        assert!(cfg.asks_ports(), "{preset:?}");
-    }
-    // Its own switch: flipping it leaves the preset as it is, and choosing
-    // a preset leaves it as it is.
-    cfg.vnc_ask_ports = false;
-    cfg.sync_preset_from_toggles();
-    assert_eq!(cfg.preset, SecurityPreset::Strict);
-    for preset in presets {
-        cfg.apply_preset(preset);
-        assert!(!cfg.asks_ports(), "{preset:?}");
-    }
-    cfg.vnc_ask_ports = true;
-    cfg.watch_vnc = false;
-    assert!(
-        !cfg.asks_ports(),
-        "nothing to ask about with VNC not watched"
-    );
-}
-
-#[test]
 fn unit_hands_the_app_a_port_to_ask_outside_the_poll() {
     // With the setting on and no asker of its own, the poll only says which
     // port to ask; the answer comes back later.

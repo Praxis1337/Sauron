@@ -511,7 +511,13 @@ mod tests {
             }
             .is_own_tmux("me")
         };
-        let own = pane("me", "pts/3", tmux.id());
+        // Just started, on a busy PC, it may not show as this account's yet.
+        let own = (0..50).any(|_| {
+            pane("me", "pts/3", tmux.id()) || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                false
+            }
+        });
         let other_user = pane("other", "pts/3", tmux.id());
         let console = pane("me", "tty3", tmux.id());
         let other_program = pane("me", "pts/3", std::process::id());

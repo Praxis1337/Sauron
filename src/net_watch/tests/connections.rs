@@ -115,7 +115,7 @@ fn unit_peer_detail_shows_direction() {
 
 #[test]
 fn unit_reports_like_the_shell_monitor() {
-    let tmp = UnitTempDir::new("rci");
+    let tmp = TestDir::new("rci");
     let (tcp, tcp6, log) = (
         tmp.path.join("tcp"),
         tmp.path.join("tcp6"),
@@ -270,7 +270,7 @@ fn unit_a_busy_poll_reports_each_thing_once_and_in_order() {
 
 #[test]
 fn unit_not_found_resets_log_state_and_partial_buffer() {
-    let tmp = UnitTempDir::new("notfound_reset");
+    let tmp = TestDir::new("notfound_reset");
     let tcp = tmp.path.join("tcp");
     let tcp6 = tmp.path.join("tcp6");
     let log = tmp.path.join("x11vnc.log");
@@ -308,7 +308,7 @@ fn unit_not_found_resets_log_state_and_partial_buffer() {
 
 #[test]
 fn unit_github_ssh_skips_only_outbound_github_when_allowed() {
-    let tmp = UnitTempDir::new("github_ssh");
+    let tmp = TestDir::new("github_ssh");
     let (tcp, tcp6, log) = (
         tmp.path.join("tcp"),
         tmp.path.join("tcp6"),
@@ -373,7 +373,7 @@ fn unit_github_ssh_exemption_uses_only_published_ranges() {
 
 #[test]
 fn unit_ignored_connections_are_captured_for_silent_logging_without_alerting() {
-    let tmp = UnitTempDir::new("ignored");
+    let tmp = TestDir::new("ignored");
     let (tcp, tcp6, log) = (
         tmp.path.join("tcp"),
         tmp.path.join("tcp6"),
@@ -428,7 +428,7 @@ fn unit_ignored_connections_are_captured_for_silent_logging_without_alerting() {
 /// The audit log names the rule that fits best, not the first that fits.
 #[test]
 fn unit_a_connection_two_rules_ignore_is_named_by_the_closer_one() {
-    let tmp = UnitTempDir::new("two-rules");
+    let tmp = TestDir::new("two-rules");
     let [tcp, tcp6, log] = ["tcp", "tcp6", "log"].map(|name| tmp.path.join(name));
     let header = "sl  local_address rem_address   st\n";
     let rows = [

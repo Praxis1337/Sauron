@@ -2,43 +2,14 @@
 //! servers and its viewers are here.
 
 use super::*;
+use crate::test_dir::TestDir;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 mod asked_ports;
 mod connections;
 mod ended_connections;
 mod server_log;
 mod vnc_servers;
-
-static UNIT_SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct UnitTempDir {
-    path: std::path::PathBuf,
-}
-
-impl UnitTempDir {
-    fn new(label: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let seq = UNIT_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "sg_net_unit_{label}_{}_{nanos}_{seq}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path).unwrap();
-        Self { path }
-    }
-}
-
-impl Drop for UnitTempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
 
 /// One process of a made-up /proc. `sockets` are the inodes of its open
 /// sockets; `None` leaves them unreadable, as another account's are.
@@ -91,7 +62,7 @@ fn viewer(port: u16) -> String {
 
 /// A made-up machine: its connection tables, x11vnc log and /proc.
 struct Machine {
-    tmp: UnitTempDir,
+    tmp: TestDir,
     watch: Watch,
     cfg: Config,
     t0: Instant,
@@ -99,7 +70,7 @@ struct Machine {
 
 impl Machine {
     fn new(label: &str) -> Self {
-        let tmp = UnitTempDir::new(label);
+        let tmp = TestDir::new(label);
         fs::create_dir_all(tmp.path.join("proc")).unwrap();
         fs::write(tmp.path.join("tcp6"), FULL_HEADER).unwrap();
         let machine = Self {

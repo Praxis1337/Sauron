@@ -1155,8 +1155,15 @@ fn a_folder_left_open_is_closed_again() {
     seal_left_open(&p);
     assert_eq!(mode(&empty), 0o700);
     drop(working);
-    seal_left_open(&p);
-    assert_eq!(mode(&empty), 0);
+    // A program another test is starting holds a copy of the lock for a moment.
+    let sealed = (0..50).any(|_| {
+        seal_left_open(&p);
+        mode(&empty) == 0 || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            false
+        }
+    });
+    assert!(sealed);
     assert!(fs::write(empty.join("plain"), b"x").is_err() || unsafe { libc::geteuid() } == 0);
     assert_eq!(fs::read(used.join("mine")).unwrap(), b"x", "still in reach");
     // Its encrypted data is gone: it's an ordinary folder now.
