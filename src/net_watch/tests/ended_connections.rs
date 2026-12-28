@@ -141,6 +141,43 @@ fn unit_reports_a_viewer_that_came_and_went_between_two_polls() {
     assert!(m.peers(2).is_empty());
 }
 
+/// Only so many reported connections are remembered once they left: past
+/// that the oldest is forgotten, and its end reads as someone new.
+#[test]
+fn unit_forgets_the_oldest_of_too_many_connections_that_left() {
+    let mut m = Machine::new("most_gone");
+    m.rows(&[viewer(5900)]);
+    assert_eq!(m.poll(0), [("VNC", 5900)]);
+    m.rows(&[]);
+    assert!(m.peers(1).is_empty());
+    assert_eq!(m.watch.gone.len(), 1);
+
+    // As many again as are remembered, from other ports of the same place.
+    let port = |n: usize| 1000 + n as u16;
+    let crowd: Vec<String> = (0..MOST_GONE)
+        .map(|n| viewer(5900).replacen(":C738 ", &format!(":{:04X} ", port(n)), 1))
+        .collect();
+    m.rows(&crowd);
+    assert_eq!(m.peers(2).len(), MOST_GONE);
+    m.rows(&[]);
+    assert!(m.peers(3).is_empty());
+    assert_eq!(m.watch.closed.len(), MOST_GONE);
+    assert_eq!(m.watch.gone.len(), MOST_GONE);
+
+    // The crowd's ends are no news; the first one's was forgotten.
+    for n in [0, MOST_GONE - 1] {
+        m.watch.ended.push(Ends {
+            local_ip: [10, 0, 0, 5].into(),
+            local: 5900,
+            ip: [192, 0, 2, 42].into(),
+            remote: port(n),
+        });
+    }
+    assert!(m.peers(4).is_empty());
+    m.ends([192, 0, 2, 42], 5900);
+    assert_eq!(m.peers(5).len(), 1);
+}
+
 #[test]
 fn unit_reads_the_kernels_notice_of_an_ended_connection() {
     // A netlink header, then family, state, timer, retrans, ports, addresses.

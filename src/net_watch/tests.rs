@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod asked_ports;
 mod connections;
 mod ended_connections;
+mod server_log;
 mod vnc_servers;
 
 static UNIT_SEQ: AtomicU64 = AtomicU64::new(0);

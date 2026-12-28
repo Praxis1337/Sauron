@@ -4,24 +4,23 @@ mod github;
 #[cfg(test)]
 mod tests;
 mod vnc_ports;
+mod x11vnc_log;
 
 pub use github::is_github_git_ip;
 pub use vnc_ports::POSSIBLE as POSSIBLE_VNC;
+pub use x11vnc_log::{viewer_connecting, viewer_left};
 
 use crate::config::Config;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    fs,
-    io::{Read, Seek, SeekFrom},
+    fs, io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     time::{Duration, Instant},
 };
+use x11vnc_log::{log_viewer, parse_log_ip, vnc_event, LogTail};
 
 const PAIRING_WINDOW: Duration = Duration::from_secs(1);
-const MAX_LOG_CHUNK: u64 = 65_536;
-const MAX_PARTIAL_LEN: usize = 65_536;
 /// How long a connection Sauron made itself, to ask a port what it is, may
 /// still show in the tables (the kernel keeps a closed one for a minute).
 const ASKING_SHOWS: Duration = Duration::from_secs(120);
@@ -300,16 +299,6 @@ fn other_service(port: u16) -> bool {
     matches!(port, 22 | 4242 | 1337 | 7070 | 6568 | 21115..=21119 | 4000)
 }
 
-/// Lines of the x11vnc log worth an alert: viewers connecting or leaving,
-/// and wrong passwords.
-pub fn vnc_event(line: &str) -> bool {
-    line.contains("Got connection from client")
-        || line.contains("authentication failed")
-        || line
-            .find("Client ")
-            .is_some_and(|at| line[at..].contains("gone"))
-}
-
 /// Inbound services are matched on this machine's port.
 fn inbound(c: &Config, local: u16) -> Option<&'static str> {
     if let Some(name) = service(c, local) {
@@ -457,27 +446,98 @@ fn server_owner(
     }))
 }
 
-fn parse_log_ip(line: &str) -> Option<IpAddr> {
-    let (_, rest) = line.split_once("Got connection from client ")?;
-    let token = rest.split_whitespace().next()?;
-    let stripped = token
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(token);
-    stripped.parse::<IpAddr>().ok().map(normalize_ip)
+/// What one poll knows to name a connection by.
+struct Naming<'a> {
+    c: &'a Config,
+    /// What this machine listens on, empty with VNC not watched.
+    listeners: &'a [vnc_ports::Listener],
+    /// Where its VNC servers are.
+    vnc: vnc_ports::Ports,
+    /// Sauron's own asking, which is nobody's viewer, from either end.
+    asking: BTreeSet<Ends>,
+    /// A connection keeps the name it was first reported under while it
+    /// lasts: what is known about the server's port changes, and a new
+    /// name would read as one connection closing and another opening.
+    held: BTreeMap<Ends, &'static str>,
+    own_uid: u32,
 }
 
-/// The viewer a line of the x11vnc log is about: one connecting
-/// ("Got connection from client 10.0.0.9") or gone ("Client 10.0.0.9 gone").
-fn log_viewer(line: &str) -> Option<IpAddr> {
-    parse_log_ip(line).or_else(|| {
-        let (_, rest) = line.split_once("Client ")?;
-        let (ip, _) = rest.trim_end().rsplit_once(" gone")?;
-        ip.trim_matches(['[', ']'])
-            .parse::<IpAddr>()
-            .ok()
-            .map(normalize_ip)
-    })
+impl Naming<'_> {
+    /// What a connection is, by its ends, and whether this machine made it.
+    fn name(&self, ends: Ends) -> Option<(&'static str, bool)> {
+        if self.asking.contains(&ends) {
+            return None;
+        }
+        let Ends {
+            local, ip, remote, ..
+        } = ends;
+        Some(match (inbound(self.c, local), outbound(self.c, remote)) {
+            (Some(name), _) => (name, false),
+            (None, _) if self.held.contains_key(&ends) => (self.held[&ends], false),
+            (None, _) if self.vnc.found.contains(&local) => ("VNC", false),
+            (None, Some(name)) => (name, true),
+            // A guess: not for this machine's own traffic, nor
+            // for a port that has a name with its watching off.
+            (None, None)
+                if self.vnc.possible.contains(&local)
+                    && !ip.is_loopback()
+                    && !other_service(local) =>
+            {
+                (POSSIBLE_VNC, false)
+            }
+            (None, None) => return None,
+        })
+    }
+
+    /// The connection between `ends`, with who runs the server a viewer
+    /// reached; `None` when it is nothing that's watched.
+    fn peer(
+        &self,
+        ends: Ends,
+        state: &'static str,
+        finder: &vnc_ports::Finder,
+        names: &mut crate::foreign::Names,
+    ) -> Option<Peer> {
+        let (protocol, outbound) = self.name(ends)?;
+        let at = (ends.local_ip, ends.local);
+        let owner = (!outbound && is_vnc_name(protocol))
+            .then(|| server_owner(self.listeners, finder, names, self.own_uid, at))
+            .flatten();
+        Some(Peer {
+            protocol,
+            ip: ends.ip,
+            remote: ends.remote,
+            local_ip: ends.local_ip,
+            local: ends.local,
+            outbound,
+            state,
+            owner,
+        })
+    }
+
+    /// Why a connection is left alone, if it is.
+    fn ignore_reason(&self, peer: &Peer) -> Option<String> {
+        if self.c.allow_crc_telemetry && peer.protocol == "42-CRC" && peer.ip == CRC_TELEMETRY {
+            Some("42-CRC telemetry".to_string())
+        } else if self.c.allow_github_ssh
+            && peer.protocol == "SSH"
+            && peer.outbound
+            // Only GitHub's published ranges: a DNS answer is
+            // not proof, since whoever controls the resolver
+            // could make any address look like GitHub.
+            && is_github_git_ip(peer.ip)
+        {
+            Some("GitHub SSH".to_string())
+        } else {
+            self.c.ignored_label(peer.ip)
+        }
+    }
+
+    /// Whether the server's log has a line about this connection too: also on
+    /// a custom port that turned out to be the server's.
+    fn is_vnc(&self, peer: &Peer) -> bool {
+        is_vnc_name(peer.protocol) || (!peer.outbound && self.vnc.found.contains(&peer.local))
+    }
 }
 
 fn prune_expired(map: &mut BTreeMap<IpAddr, VecDeque<Instant>>, now: Instant) {
@@ -519,9 +579,8 @@ pub struct Watch {
     pub unavailable: [bool; 2],
     unpaired_sockets: BTreeMap<IpAddr, VecDeque<Instant>>,
     unpaired_logs: BTreeMap<IpAddr, VecDeque<Instant>>,
-    log: Option<(u64, u64, u64)>,
+    log: LogTail,
     started: bool,
-    partial: String,
     /// Connections seen before and gone since the last poll.
     pub closed: Vec<Peer>,
     /// Newly seen ignored connections (`(peer, reason)`), logged silently with no alerts.
@@ -645,26 +704,11 @@ impl Watch {
         proc: Option<&Path>,
         now: Instant,
     ) -> Vec<Peer> {
-        // Never block on a pipe or device given as the log: a plain file only,
-        // not reached through a link, written by us or by root. Anyone else's
-        // file could feed made-up viewer lines.
         let own_uid = unsafe { libc::getuid() };
-        let mut opened = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-            .open(log)
-            .and_then(|file| {
-                let meta = file.metadata()?;
-                if meta.is_file() && (meta.uid() == own_uid || meta.uid() == 0) {
-                    Ok(file)
-                } else {
-                    Err(std::io::Error::other("not a regular file we own"))
-                }
-            });
-
+        // Opened once, before the tables: the whole poll reads this one file.
+        let mut opened = x11vnc_log::open(log, own_uid);
         let texts = [tcp, tcp6].map(|path| fs::read_to_string(path).ok());
-        // A VNC server moved off its usual ports is still found: by its
-        // command line, its log, its sockets, or failing all three its account.
+
         let listeners: Vec<vnc_ports::Listener> = if c.watch_vnc {
             texts
                 .iter()
@@ -674,73 +718,150 @@ impl Watch {
         } else {
             Vec::new()
         };
-        let mut vnc = if c.watch_vnc {
-            if let Some(proc) = proc {
-                self.vnc.refresh(proc, now);
+        let mut vnc = self.learn_ports(c, proc, &listeners, &mut opened, now);
+        self.choose_ask(c, proc, &listeners, &mut vnc, now);
+        let naming = self.naming(c, &listeners, vnc, own_uid);
+
+        let (current_sockets, current_ignored) = self.read_tables(&texts, &naming);
+        let mut new_sockets: Vec<Peer> = current_sockets.difference(&self.seen).cloned().collect();
+        self.closed = self.seen.difference(&current_sockets).cloned().collect();
+        let brief = self.take_ended(&naming, &current_sockets, &current_ignored);
+        self.ignored = current_ignored
+            .iter()
+            .filter(|(p, _)| !self.ignored_seen.contains_key(*p))
+            .map(|(p, r)| (p.clone(), r.clone()))
+            .collect();
+        self.ignored_closed = self
+            .ignored_seen
+            .iter()
+            .filter(|(p, _)| !current_ignored.contains_key(*p))
+            .map(|(p, r)| (p.clone(), r.clone()))
+            .collect();
+        for (peer, reason) in brief {
+            match reason {
+                Some(reason) => self.ignored.push((peer, reason)),
+                None => new_sockets.push(peer),
             }
-            match &mut opened {
-                Ok(file) => {
-                    // Another file under the same name, or the same one cut
-                    // short: what the old one said went with it.
-                    let replaced = file.metadata().is_ok_and(|meta| {
-                        self.log.is_some_and(|(dev, ino, pos)| {
-                            dev != meta.dev() || ino != meta.ino() || pos > meta.len()
-                        })
-                    });
-                    if replaced {
-                        self.vnc.forget_log();
-                    }
-                    if !self.vnc.history_read {
-                        self.vnc.log_history(file);
-                    }
-                }
-                // The log is gone, and its word with it.
-                Err(_) => self.vnc.forget_log(),
+        }
+        self.remember_gone(&current_sockets, &current_ignored, now);
+        let log_ips = self.read_log(c, opened, now);
+
+        prune_expired(&mut self.unpaired_sockets, now);
+        prune_expired(&mut self.unpaired_logs, now);
+        // Ignored ones pair with their log line as well, to count once.
+        for (peer, reason) in std::mem::take(&mut self.ignored) {
+            if naming.is_vnc(&peer) && self.pair_with_log(peer.ip, now) {
+                continue;
             }
-            self.vnc.ports(&listeners, now)
-        } else {
+            self.ignored.push((peer, reason));
+        }
+        let mut events = Vec::new();
+        for peer in new_sockets {
+            if naming.is_vnc(&peer) && self.pair_with_log(peer.ip, now) {
+                continue;
+            }
+            events.push(peer);
+        }
+        for ip in log_ips {
+            events.extend(self.known_from_log(&naming, ip, now));
+        }
+
+        self.started = true;
+        self.seen = current_sockets;
+        self.ignored_seen = current_ignored;
+        events
+    }
+
+    /// The ports VNC is served on. A server moved off its usual ones is still
+    /// found: by its command line, its log, its sockets, or failing all three
+    /// its account.
+    fn learn_ports(
+        &mut self,
+        c: &Config,
+        proc: Option<&Path>,
+        listeners: &[vnc_ports::Listener],
+        log: &mut io::Result<fs::File>,
+        now: Instant,
+    ) -> vnc_ports::Ports {
+        if !c.watch_vnc {
             // Watched again later, everything is learned afresh.
             self.vnc = Default::default();
-            vnc_ports::Ports::default()
-        };
-        // A listening port nothing explains is asked what it is, one a poll
-        // and each only once.
+            return vnc_ports::Ports::default();
+        }
+        if let Some(proc) = proc {
+            self.vnc.refresh(proc, now);
+        }
+        match log {
+            Ok(file) => {
+                // Another file under the same name, or the same one cut
+                // short: what the old one said went with it.
+                if file.metadata().is_ok_and(|meta| self.log.replaced(&meta)) {
+                    self.vnc.forget_log();
+                }
+                if !self.vnc.history_read {
+                    self.vnc.log_history(file);
+                }
+            }
+            // The log is gone, and its word with it.
+            Err(_) => self.vnc.forget_log(),
+        }
+        self.vnc.ports(listeners, now)
+    }
+
+    /// Picks a listening port nothing explains to be asked what it is, one a
+    /// poll and each only once. The tests ask it there and then, and `vnc`
+    /// follows its answer.
+    fn choose_ask(
+        &mut self,
+        c: &Config,
+        proc: Option<&Path>,
+        listeners: &[vnc_ports::Listener],
+        vnc: &mut vnc_ports::Ports,
+        now: Instant,
+    ) {
         self.asking
             .retain(|asking| now.saturating_duration_since(asking.at) < ASKING_SHOWS);
         self.to_ask = None;
-        if c.watch_vnc && (self.asker.is_some() || c.vnc_ask_ports) {
-            let named = |port: u16| other_service(port) || c.custom_ports.contains_key(&port);
-            let own = || own_sockets(proc.unwrap_or(Path::new("/proc")));
-            if let Some(listener) = self.vnc.next_to_ask(&listeners, &vnc, named, own, now) {
-                let at = asked_at(&listener);
-                let every_v6 = listener.ip == IpAddr::V6(Ipv6Addr::UNSPECIFIED);
-                let ask = Ask {
-                    at,
-                    or_at: every_v6
-                        .then(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), at.port())),
-                    listener,
-                };
-                match self.asker {
-                    Some(asker) => {
-                        let asked = asker(ask.at);
-                        if self.record(Answered { ask, asked }, now) {
-                            vnc = self.vnc.ports(&listeners, now);
-                        }
-                    }
-                    None => self.to_ask = Some(ask),
+        if !c.watch_vnc || (self.asker.is_none() && !c.vnc_ask_ports) {
+            return;
+        }
+        let named = |port: u16| other_service(port) || c.custom_ports.contains_key(&port);
+        let own = || own_sockets(proc.unwrap_or(Path::new("/proc")));
+        let Some(listener) = self.vnc.next_to_ask(listeners, vnc, named, own, now) else {
+            return;
+        };
+        let at = asked_at(&listener);
+        let every_v6 = listener.ip == IpAddr::V6(Ipv6Addr::UNSPECIFIED);
+        let ask = Ask {
+            at,
+            or_at: every_v6.then(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), at.port())),
+            listener,
+        };
+        match self.asker {
+            Some(asker) => {
+                let asked = asker(ask.at);
+                if self.record(Answered { ask, asked }, now) {
+                    *vnc = self.vnc.ports(listeners, now);
                 }
             }
+            None => self.to_ask = Some(ask),
         }
-        // Sauron's own asking is nobody's viewer, from either end.
+    }
+
+    /// What there is to name this poll's connections by.
+    fn naming<'a>(
+        &self,
+        c: &'a Config,
+        listeners: &'a [vnc_ports::Listener],
+        vnc: vnc_ports::Ports,
+        own_uid: u32,
+    ) -> Naming<'a> {
         let asking: BTreeSet<Ends> = self
             .asking
             .iter()
             .map(|asking| asking.ends)
             .flat_map(|ends| [ends, ends.reversed()])
             .collect();
-        // A connection keeps the name it was first reported under while it
-        // lasts: what is known about the server's port changes, and a new
-        // name would read as one connection closing and another opening.
         let held: BTreeMap<Ends, &'static str> = self
             .seen
             .iter()
@@ -749,57 +870,23 @@ impl Watch {
             .map(|p| (p.ends(), p.protocol))
             .collect();
 
-        // What a connection is, by its ends, and whether this machine made it.
-        let classify = |ends: Ends| -> Option<(&'static str, bool)> {
-            if asking.contains(&ends) {
-                return None;
-            }
-            let Ends {
-                local, ip, remote, ..
-            } = ends;
-            Some(match (inbound(c, local), outbound(c, remote)) {
-                (Some(name), _) => (name, false),
-                (None, _) if held.contains_key(&ends) => (held[&ends], false),
-                (None, _) if vnc.found.contains(&local) => ("VNC", false),
-                (None, Some(name)) => (name, true),
-                // A guess: not for this machine's own traffic, nor
-                // for a port that has a name with its watching off.
-                (None, None)
-                    if vnc.possible.contains(&local)
-                        && !ip.is_loopback()
-                        && !other_service(local) =>
-                {
-                    (POSSIBLE_VNC, false)
-                }
-                (None, None) => return None,
-            })
-        };
-        // Why a connection is left alone, if it is.
-        let ignore_reason = |protocol: &str, ip: IpAddr, outbound: bool| -> Option<String> {
-            if c.allow_crc_telemetry && protocol == "42-CRC" && ip == CRC_TELEMETRY {
-                Some("42-CRC telemetry".to_string())
-            } else if c.allow_github_ssh
-                && protocol == "SSH"
-                && outbound
-                // Only GitHub's published ranges: a DNS answer is
-                // not proof, since whoever controls the resolver
-                // could make any address look like GitHub.
-                && is_github_git_ip(ip)
-            {
-                Some("GitHub SSH".to_string())
-            } else {
-                c.ignored_label(ip)
-            }
-        };
-        let finder = &self.vnc;
-        let names = &mut self.names;
-        // Who runs the server a viewer reached.
-        let mut owner = |protocol: &str, outbound: bool, at: (IpAddr, u16)| -> Option<Box<Owner>> {
-            (!outbound && is_vnc_name(protocol))
-                .then(|| server_owner(&listeners, finder, names, own_uid, at))
-                .flatten()
-        };
+        Naming {
+            c,
+            listeners,
+            vnc,
+            asking,
+            held,
+            own_uid,
+        }
+    }
 
+    /// The connections the tables show, those to report and those left alone
+    /// with the reason. A table that can't be read keeps what it last showed.
+    fn read_tables(
+        &mut self,
+        texts: &[Option<String>; 2],
+        naming: &Naming,
+    ) -> (BTreeSet<Peer>, BTreeMap<Peer, String>) {
         let mut current_sockets = BTreeSet::new();
         let mut current_ignored = BTreeMap::new();
         for (index, data) in texts.iter().enumerate() {
@@ -823,25 +910,17 @@ impl Watch {
                     if state_hex == "0A" || ip.is_unspecified() {
                         continue;
                     }
-                    let Some((protocol, outbound)) = classify(Ends {
+                    let ends = Ends {
                         local_ip,
                         local,
                         ip,
                         remote,
-                    }) else {
+                    };
+                    let state = tcp_state_name(state_hex);
+                    let Some(peer) = naming.peer(ends, state, &self.vnc, &mut self.names) else {
                         continue;
                     };
-                    let peer = Peer {
-                        protocol,
-                        ip,
-                        remote,
-                        local_ip,
-                        local,
-                        outbound,
-                        state: tcp_state_name(state_hex),
-                        owner: owner(protocol, outbound, (local_ip, local)),
-                    };
-                    if let Some(reason) = ignore_reason(protocol, ip, outbound) {
+                    if let Some(reason) = naming.ignore_reason(&peer) {
                         ignored_table.insert(peer, reason);
                     } else {
                         table.insert(peer);
@@ -853,11 +932,18 @@ impl Watch {
             current_sockets.extend(table.iter().cloned());
             current_ignored.extend(ignored_table.iter().map(|(p, r)| (p.clone(), r.clone())));
         }
+        (current_sockets, current_ignored)
+    }
 
-        let mut new_sockets: Vec<Peer> = current_sockets.difference(&self.seen).cloned().collect();
-        self.closed = self.seen.difference(&current_sockets).cloned().collect();
-        // A connection the kernel says has ended, that no look at the tables
-        // ever showed: it came and went in between, and is reported once.
+    /// The connections the kernel says have ended, that no look at the tables
+    /// ever showed: they came and went in between, and are reported once.
+    /// Each with the reason to leave it alone, if there is one.
+    fn take_ended(
+        &mut self,
+        naming: &Naming,
+        current_sockets: &BTreeSet<Peer>,
+        current_ignored: &BTreeMap<Peer, String>,
+    ) -> BTreeMap<Peer, Option<String>> {
         let mut brief: BTreeMap<Peer, Option<String>> = BTreeMap::new();
         for ends in std::mem::take(&mut self.ended) {
             if ends.remote == 0 {
@@ -867,7 +953,7 @@ impl Watch {
                 // was reported and has left the tables, or one still shown.
                 let same = |e: &Ends| e.same_but_remote_port(&ends);
                 let shown = |p: &Peer| same(&p.ends());
-                if asking.iter().any(same) {
+                if naming.asking.iter().any(same) {
                     continue;
                 }
                 if let Some(known) = self.gone.keys().find(|e| same(e)).copied() {
@@ -885,18 +971,8 @@ impl Watch {
                 // One that was reported and has left the tables is no news.
                 continue;
             }
-            let Some((protocol, outbound)) = classify(ends) else {
+            let Some(peer) = naming.peer(ends, "ENDED", &self.vnc, &mut self.names) else {
                 continue;
-            };
-            let peer = Peer {
-                protocol,
-                ip: ends.ip,
-                remote: ends.remote,
-                local_ip: ends.local_ip,
-                local: ends.local,
-                outbound,
-                state: "ENDED",
-                owner: owner(protocol, outbound, (ends.local_ip, ends.local)),
             };
             if self.seen.contains(&peer)
                 || current_sockets.contains(&peer)
@@ -906,27 +982,20 @@ impl Watch {
                 self.announced.insert(ends);
                 continue;
             }
-            let reason = ignore_reason(protocol, ends.ip, outbound);
+            let reason = naming.ignore_reason(&peer);
             brief.insert(peer, reason);
         }
-        self.ignored = current_ignored
-            .iter()
-            .filter(|(p, _)| !self.ignored_seen.contains_key(*p))
-            .map(|(p, r)| (p.clone(), r.clone()))
-            .collect();
-        self.ignored_closed = self
-            .ignored_seen
-            .iter()
-            .filter(|(p, _)| !current_ignored.contains_key(*p))
-            .map(|(p, r)| (p.clone(), r.clone()))
-            .collect();
-        for (peer, reason) in brief {
-            match reason {
-                Some(reason) => self.ignored.push((peer, reason)),
-                None => new_sockets.push(peer),
-            }
-        }
-        // Their end, if the kernel announces it later, was seen coming.
+        brief
+    }
+
+    /// Remembers the reported connections that just left the tables: their
+    /// end, if the kernel announces it later, was seen coming.
+    fn remember_gone(
+        &mut self,
+        current_sockets: &BTreeSet<Peer>,
+        current_ignored: &BTreeMap<Peer, String>,
+        now: Instant,
+    ) {
         self.gone
             .retain(|_, at| now.saturating_duration_since(*at) < END_FOLLOWS);
         for peer in self
@@ -952,148 +1021,102 @@ impl Watch {
             let shown = |p: &Peer| p.ends() == *ends;
             current_sockets.iter().any(shown) || current_ignored.keys().any(shown)
         });
+    }
+
+    /// Reads what the log gained since the last poll: what the server says of
+    /// itself, and the lines about viewers and passwords to report. Returns
+    /// the viewers that connected, by their address.
+    fn read_log(&mut self, c: &Config, file: io::Result<fs::File>, now: Instant) -> Vec<IpAddr> {
         self.vnc_events.clear();
-        let mut log_ips = Vec::new();
-
-        match opened {
-            Ok(mut file) => {
-                if let Ok(meta) = file.metadata() {
-                    let offset = match self.log {
-                        Some((dev, ino, pos))
-                            if dev == meta.dev() && ino == meta.ino() && pos <= meta.len() =>
-                        {
-                            pos
-                        }
-                        _ if !self.started => meta.len(),
-                        _ => {
-                            self.partial.clear();
-                            0
-                        }
-                    };
-                    if file.seek(SeekFrom::Start(offset)).is_ok() {
-                        let mut data = Vec::new();
-                        if let Ok(n) = file.take(MAX_LOG_CHUNK).read_to_end(&mut data) {
-                            self.log = Some((meta.dev(), meta.ino(), offset + n as u64));
-                            let fresh = offset + n as u64 > self.vnc.history_end;
-                            self.partial.push_str(&String::from_utf8_lossy(&data));
-                            while let Some(end) = self.partial.find('\n') {
-                                let line: String = self.partial.drain(..=end).collect();
-                                if !c.watch_vnc {
-                                    continue;
-                                }
-                                // Lines the history read has seen are old
-                                // news: on their own they'd undo it.
-                                if fresh {
-                                    self.vnc.log_line(&line);
-                                }
-                                // What the server wrote about Sauron's own
-                                // asking is nobody's viewer.
-                                if let Some(own) = log_viewer(&line).and_then(|ip| {
-                                    self.asking.iter_mut().find(|asking| {
-                                        asking.lines > 0
-                                            && asking.ends.local_ip == ip
-                                            && now.saturating_duration_since(asking.at) < OWN_LINES
-                                    })
-                                }) {
-                                    own.lines -= 1;
-                                    continue;
-                                }
-                                if vnc_event(&line) {
-                                    let text: String = line
-                                        .trim_end()
-                                        .chars()
-                                        .filter(|c| !c.is_control())
-                                        .collect();
-                                    self.vnc_events.push(text);
-                                }
-                                if let Some(ip) = parse_log_ip(&line) {
-                                    log_ips.push(ip);
-                                }
-                            }
-                            if self.partial.len() > MAX_PARTIAL_LEN {
-                                self.partial.clear();
-                            }
-                        }
-                    }
-                }
-            }
-            Err(_) => {
-                self.log = None;
-                self.partial.clear();
-            }
-        }
-
-        prune_expired(&mut self.unpaired_sockets, now);
-        prune_expired(&mut self.unpaired_logs, now);
-
-        // On a custom port that turned out to be the server's, too.
-        let is_vnc = |peer: &Peer| {
-            is_vnc_name(peer.protocol) || (!peer.outbound && vnc.found.contains(&peer.local))
+        let mut viewers = Vec::new();
+        let Ok(mut file) = file else {
+            self.log = LogTail::default();
+            return viewers;
         };
-        // Ignored ones pair with their log line as well, to count once.
-        for (peer, reason) in std::mem::take(&mut self.ignored) {
-            if is_vnc(&peer) {
-                if pop_valid(&mut self.unpaired_logs, peer.ip, now) {
-                    continue;
-                }
-                self.unpaired_sockets
-                    .entry(peer.ip)
-                    .or_default()
-                    .push_back(now);
+        // Read even with VNC not watched: what is written meanwhile is old
+        // news once it is.
+        let Some(new) = self.log.new_lines(&mut file, self.started) else {
+            return viewers;
+        };
+        if !c.watch_vnc {
+            return viewers;
+        }
+        let fresh = new.end > self.vnc.history_end;
+        for line in new.lines {
+            // Lines the history read has seen are old news: on their own
+            // they'd undo it.
+            if fresh {
+                self.vnc.log_line(&line);
             }
+            // What the server wrote about Sauron's own asking is nobody's
+            // viewer.
+            if let Some(own) = log_viewer(&line).and_then(|ip| {
+                self.asking.iter_mut().find(|asking| {
+                    asking.lines > 0
+                        && asking.ends.local_ip == ip
+                        && now.saturating_duration_since(asking.at) < OWN_LINES
+                })
+            }) {
+                own.lines -= 1;
+                continue;
+            }
+            if vnc_event(&line) {
+                let text: String = line
+                    .trim_end()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect();
+                self.vnc_events.push(text);
+            }
+            if let Some(ip) = parse_log_ip(&line) {
+                viewers.push(ip);
+            }
+        }
+        viewers
+    }
+
+    /// Whether the log already told of this viewer. If not, its connection
+    /// waits for the log's line, which is then no news.
+    fn pair_with_log(&mut self, ip: IpAddr, now: Instant) -> bool {
+        if pop_valid(&mut self.unpaired_logs, ip, now) {
+            return true;
+        }
+        self.unpaired_sockets.entry(ip).or_default().push_back(now);
+        false
+    }
+
+    /// A viewer the log says connected, when no connection told of it yet and
+    /// its address isn't left alone.
+    fn known_from_log(&mut self, naming: &Naming, ip: IpAddr, now: Instant) -> Option<Peer> {
+        if pop_valid(&mut self.unpaired_sockets, ip, now) {
+            return None;
+        }
+        // The port the log itself names, when it names one.
+        let local_ip = unspecified_for(ip);
+        let local = self.vnc.log_port().unwrap_or(5900);
+        let peer = Peer {
+            protocol: "VNC",
+            ip,
+            remote: 0,
+            local_ip,
+            local,
+            outbound: false,
+            state: "LOG",
+            owner: server_owner(
+                naming.listeners,
+                &self.vnc,
+                &mut self.names,
+                naming.own_uid,
+                (local_ip, local),
+            ),
+        };
+        // The same rules as for the connections themselves.
+        let reason = naming.c.ignored_label(ip);
+        self.unpaired_logs.entry(ip).or_default().push_back(now);
+        if let Some(reason) = reason {
             self.ignored.push((peer, reason));
+            return None;
         }
-
-        let mut events = Vec::new();
-        for peer in new_sockets {
-            if is_vnc(&peer) {
-                if pop_valid(&mut self.unpaired_logs, peer.ip, now) {
-                    continue;
-                }
-                self.unpaired_sockets
-                    .entry(peer.ip)
-                    .or_default()
-                    .push_back(now);
-            }
-            events.push(peer);
-        }
-
-        for ip in log_ips {
-            if pop_valid(&mut self.unpaired_sockets, ip, now) {
-                continue;
-            }
-            // The port the log itself names, when it names one.
-            let local_ip = unspecified_for(ip);
-            let local = self.vnc.log_port().unwrap_or(5900);
-            let peer = Peer {
-                protocol: "VNC",
-                ip,
-                remote: 0,
-                local_ip,
-                local,
-                outbound: false,
-                state: "LOG",
-                owner: server_owner(
-                    &listeners,
-                    &self.vnc,
-                    &mut self.names,
-                    own_uid,
-                    (local_ip, local),
-                ),
-            };
-            // The same rules as for the connections themselves.
-            let reason = c.ignored_label(ip);
-            self.unpaired_logs.entry(ip).or_default().push_back(now);
-            if let Some(reason) = reason {
-                self.ignored.push((peer, reason));
-                continue;
-            }
-            events.push(peer);
-        }
-
-        self.started = true;
-        self.seen = current_sockets;
-        self.ignored_seen = current_ignored;
-        events
+        Some(peer)
     }
 }

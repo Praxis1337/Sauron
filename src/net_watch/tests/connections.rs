@@ -173,6 +173,101 @@ fn unit_reports_like_the_shell_monitor() {
     assert!(watch.vnc_events[0].contains("authentication failed"));
 }
 
+/// Everything at once: what a poll hands over, and in which order.
+#[test]
+fn unit_a_busy_poll_reports_each_thing_once_and_in_order() {
+    let outside = |last: u8| format!("{last:02X}0200C0"); // 192.0.2.x
+    let bocal = |last: u8| format!("{last:02X}01170A"); // 10.23.1.x, ignored
+    let line = |text: &str| format!("17/12/2026 09:05:00 {text}\n");
+    let connected = |ip: &str| line(&format!("Got connection from client {ip}"));
+    let told = |peers: &[Peer]| -> Vec<String> {
+        let one = |p: &Peer| format!("{} {} {}", p.protocol, p.ip, p.state);
+        peers.iter().map(one).collect()
+    };
+    let told_ignored = |ignored: &[(Peer, String)]| -> Vec<String> {
+        let because = |(_, reason): &(Peer, String)| reason == "Bocal (10.23.0.0/16)";
+        assert!(ignored.iter().all(because), "{ignored:?}");
+        let peers: Vec<Peer> = ignored.iter().map(|(p, _)| p.clone()).collect();
+        told(&peers)
+    };
+
+    let mut m = Machine::new("busy_poll");
+    let server = listening(ANY, 5900, 0, 31);
+    let stays = viewer_from(&outside(11), 5900);
+    m.log("");
+    m.rows(&[
+        server.clone(),
+        stays.clone(),
+        viewer_from(&outside(10), 22),
+        viewer_from(&bocal(3), 22),
+    ]);
+    assert_eq!(
+        told(&m.peers(0)),
+        ["SSH 192.0.2.10 ESTAB", "VNC 192.0.2.11 ESTAB"]
+    );
+    assert_eq!(told_ignored(&m.watch.ignored), ["SSH 10.23.1.3 ESTAB"]);
+
+    // A viewer the log names just before its connection shows.
+    let mut log = connected("192.0.2.12");
+    m.log(&log);
+    assert_eq!(told(&m.peers(1)), ["VNC 192.0.2.12 LOG"]);
+    assert!(m.watch.ignored.is_empty() && m.watch.closed.is_empty());
+
+    m.rows(&[
+        server,
+        stays,
+        viewer_from(&bocal(4), 22),
+        viewer_from(&outside(12), 5900),
+        viewer_from(&outside(13), 5900),
+        viewer_from(&outside(14), 22),
+    ]);
+    m.ends([192, 0, 2, 11], 5900); // still in the tables
+    m.ends([192, 0, 2, 15], 5900);
+    m.ends([10, 23, 1, 5], 5900);
+    m.ends([192, 0, 2, 16], 22);
+    let news = [
+        connected("192.0.2.17"),
+        connected("192.0.2.13"),
+        line("Client 192.0.2.10 gone"),
+        connected("10.23.1.6"),
+        line("other words"),
+        line("authentication failed"),
+    ];
+    log.extend(news.iter().map(String::as_str));
+    m.log(&log);
+    // The tables' own, then the brief ones, then the log's.
+    assert_eq!(
+        told(&m.peers(2)),
+        [
+            "SSH 192.0.2.14 ESTAB",
+            "VNC 192.0.2.13 ESTAB",
+            "SSH 192.0.2.16 ENDED",
+            "VNC 192.0.2.15 ENDED",
+            "VNC 192.0.2.17 LOG",
+        ]
+    );
+    assert_eq!(told(&m.watch.closed), ["SSH 192.0.2.10 ESTAB"]);
+    assert_eq!(
+        told_ignored(&m.watch.ignored),
+        [
+            "SSH 10.23.1.4 ESTAB",
+            "VNC 10.23.1.5 ENDED",
+            "VNC 10.23.1.6 LOG",
+        ]
+    );
+    assert_eq!(
+        told_ignored(&m.watch.ignored_closed),
+        ["SSH 10.23.1.3 ESTAB"]
+    );
+    let worth_telling = [0, 1, 2, 3, 5].map(|at| news[at].trim_end());
+    assert_eq!(m.watch.vnc_events, worth_telling);
+
+    // Nothing new: nothing is told again.
+    assert!(m.peers(3).is_empty());
+    assert!(m.watch.closed.is_empty() && m.watch.ignored.is_empty());
+    assert!(m.watch.ignored_closed.is_empty() && m.watch.vnc_events.is_empty());
+}
+
 #[test]
 fn unit_not_found_resets_log_state_and_partial_buffer() {
     let tmp = UnitTempDir::new("notfound_reset");
@@ -187,22 +282,22 @@ fn unit_not_found_resets_log_state_and_partial_buffer() {
     let mut watch = Watch::default();
     let t0 = Instant::now();
     assert!(watch.poll_paths(&cfg, &tcp, &tcp6, &log, t0).is_empty());
-    assert!(watch.log.is_some());
+    assert!(watch.log.at.is_some());
 
     // Write partial line without newline
     fs::write(&log, "Got connection from client ").unwrap();
     assert!(watch
         .poll_paths(&cfg, &tcp, &tcp6, &log, t0 + Duration::from_millis(100))
         .is_empty());
-    assert_eq!(watch.partial, "Got connection from client ");
+    assert_eq!(watch.log.partial, "Got connection from client ");
 
-    // Remove log file -> NotFound must clear self.log and self.partial
+    // Remove log file -> NotFound must clear the position and the partial line
     fs::remove_file(&log).unwrap();
     assert!(watch
         .poll_paths(&cfg, &tcp, &tcp6, &log, t0 + Duration::from_millis(200))
         .is_empty());
-    assert!(watch.log.is_none());
-    assert!(watch.partial.is_empty());
+    assert!(watch.log.at.is_none());
+    assert!(watch.log.partial.is_empty());
 
     // Recreate log file -> partial buffer must not bleed into new line
     fs::write(&log, "192.0.2.55\n").unwrap();

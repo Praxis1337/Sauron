@@ -3,7 +3,13 @@
 
 use super::super::{halo, App, Detector, Modal, Msg};
 use iced::Task;
-use sauron::{cli::Tab, config::Config, net_watch::Peer, procs::Sharer, vault};
+use sauron::{
+    cli::Tab,
+    config::Config,
+    net_watch::{viewer_connecting, Peer},
+    procs::Sharer,
+    vault,
+};
 use std::{
     collections::BTreeSet,
     time::{Duration, Instant},
@@ -306,9 +312,7 @@ impl App {
                     // A viewer connecting is already reported with its
                     // connection; failed passwords and departures are new.
                     // From an ignored address, only the passwords are.
-                    if line.contains("Got connection from client")
-                        || ignored_viewer_left(&self.c, &line)
-                    {
+                    if viewer_connecting(&line) || ignored_viewer_left(&self.c, &line) {
                         self.log("x11vnc", &line);
                         continue;
                     }

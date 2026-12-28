@@ -67,8 +67,9 @@ When a detector fires:
 
 | File | Responsibility |
 | --- | --- |
-| [`src/net_watch/mod.rs`](../src/net_watch/mod.rs) | `Watch`, `Peer`, `/proc/net/tcp{,6}` parser, `x11vnc` log tailer, deduplication |
+| [`src/net_watch/mod.rs`](../src/net_watch/mod.rs) | `Watch`, `Peer`, `/proc/net/tcp{,6}` parser, the steps of a poll (`poll_inner`), deduplication |
 | [`src/net_watch/vnc_ports.rs`](../src/net_watch/vnc_ports.rs) | Finds the port of a VNC server moved off 5900–5999: command line, log, sockets, then its account's listening ports |
+| [`src/net_watch/x11vnc_log.rs`](../src/net_watch/x11vnc_log.rs) | The `x11vnc` log: opens it safely, follows what is added, and reads its lines |
 | [`src/net_watch/ended.rs`](../src/net_watch/ended.rs) | The kernel's notices of TCP connections ending, for viewers too brief for the tables |
 | [`src/net_watch/ask.rs`](../src/net_watch/ask.rs) | Reads a listening port's greeting to tell a VNC server by what it says |
 | [`src/net_watch/github.rs`](../src/net_watch/github.rs) | GitHub `git` SSH IPv4/IPv6 CIDR tables |

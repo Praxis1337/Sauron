@@ -1,7 +1,7 @@
 //! Activity Sauron leaves alone: Bocal's routine logins and MOTD scripts,
 //! and remote addresses the settings ignore.
 
-use sauron::config::Config;
+use sauron::{config::Config, net_watch::viewer_left};
 
 /// The account Bocal's staff sign in with.
 const BOCAL: &str = "bocal";
@@ -19,16 +19,9 @@ pub(super) fn ignored_remote_label(c: &Config, text: &str) -> Option<String> {
 }
 
 /// True when a line of the x11vnc log says that a viewer from an ignored
-/// address left, and nothing else: a time stamp, then "Client 10.23.1.3 gone".
+/// address left, and nothing else.
 pub(super) fn ignored_viewer_left(c: &Config, line: &str) -> bool {
-    line.split_once("Client ")
-        .filter(|(stamp, _)| {
-            stamp
-                .bytes()
-                .all(|b| b.is_ascii_digit() || b"/: ".contains(&b))
-        })
-        .and_then(|(_, rest)| rest.strip_suffix(" gone")?.parse().ok())
-        .is_some_and(|ip: std::net::IpAddr| c.ignored_label(ip.to_canonical()).is_some())
+    viewer_left(line).is_some_and(|ip| c.ignored_label(ip).is_some())
 }
 
 /// True for anything Bocal runs: the `bocal` account's own processes on a

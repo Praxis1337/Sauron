@@ -19,6 +19,7 @@
 //! When a server runs and none of that names a port (set in a settings file,
 //! no log, started by root), every port its account listens on is watched as
 //! [`POSSIBLE`]. With no server in sight the usual ports are all there is.
+use super::x11vnc_log::{after, logged_port};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs,
@@ -579,40 +580,4 @@ pub(super) fn named_ports(program: &str, cmdline: &[u8]) -> BTreeSet<u16> {
         ports.extend(named);
     }
     ports
-}
-
-/// What follows `key` on a log line, right after the server's time stamp
-/// (`17/12/2026 09:00:02 `). Text a viewer got into the log sits further in,
-/// after the server's own words, or on a line with no stamp.
-fn after<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let stamp = line.as_bytes().get(..20)?;
-    let stamped = stamp.iter().enumerate().all(|(at, byte)| match at {
-        2 | 5 => *byte == b'/',
-        10 | 19 => *byte == b' ',
-        13 | 16 => *byte == b':',
-        _ => byte.is_ascii_digit(),
-    });
-    // Twenty bytes of digits and punctuation: the cut is between characters.
-    stamped.then(|| line[20..].strip_prefix(key)).flatten()
-}
-
-/// The port a line of x11vnc's log says the server listens on.
-fn logged_port(line: &str) -> Option<u16> {
-    const KEYS: &[&str] = &[
-        "Listening for VNC connections on TCP port ",
-        "Listening for VNC connections on TCP6 port ",
-        "Autoprobing selected TCP port ",
-        "Autoprobing selected TCP6 port ",
-        "Listening only on IPv6 port ",
-        "Listening also on IPv6 port ",
-    ];
-    let rest = KEYS.iter().find_map(|key| after(line, key)).or_else(|| {
-        // Moved while running (`x11vnc -R rfbport:6200`): "6001 -> 6200."
-        let (_, to) = after(line, "reset_rfbport: setting rfbport ")?.split_once("-> ")?;
-        Some(to)
-    })?;
-    let end = rest
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(rest.len());
-    rest[..end].parse().ok().filter(|port| *port != 0)
 }
