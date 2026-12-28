@@ -156,13 +156,7 @@ impl App {
             }
             Msg::EyeInterval(mins) => {
                 let norm = sauron::eye_comfort::normalize_interval(mins);
-                let prev = match self.c.eye_comfort.interval_mins {
-                    20 => 0,
-                    30 => 1,
-                    _ => 2,
-                };
                 if self.c.eye_comfort.interval_mins != norm {
-                    self.segment_moved = Some(("eye_interval", prev, Instant::now()));
                     self.c.eye_comfort.interval_mins = norm;
                     self.eyes.timer.set_interval(norm, Instant::now());
                     self.save();

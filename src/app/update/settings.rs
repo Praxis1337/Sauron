@@ -182,14 +182,11 @@ impl App {
                 }
             }
             Msg::Preset(p) => {
-                // The same order as the preset buttons in view/settings.rs.
-                const ORDER: [SecurityPreset; 4] = [
-                    SecurityPreset::Relaxed,
-                    SecurityPreset::Normal,
-                    SecurityPreset::Strict,
-                    SecurityPreset::Custom,
-                ];
-                let before = ORDER.iter().position(|x| *x == self.c.preset).unwrap_or(0);
+                // The button the highlight slides from.
+                let before = SecurityPreset::ALL
+                    .iter()
+                    .position(|x| *x == self.c.preset)
+                    .unwrap_or(0);
                 self.segment_moved = Some(("preset", before, Instant::now()));
                 self.preset_changed = Some((self.c.clone(), Instant::now()));
                 self.c.apply_preset(p);
@@ -211,8 +208,7 @@ impl App {
                 self.save();
             }
             Msg::SetTheme(mode) => {
-                // The same order as the theme buttons in view/settings.rs.
-                let before = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark]
+                let before = ThemeMode::ALL
                     .iter()
                     .position(|x| *x == self.c.theme)
                     .unwrap_or(0);

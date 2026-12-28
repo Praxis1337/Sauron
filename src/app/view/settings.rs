@@ -1,9 +1,8 @@
 //! The Settings page: the section list (or tabs, when narrow) and the
 //! chosen section, built as groups of rows under captions.
 //!
-//! Sections, in [`SECTIONS`] order: General, Protection, Encryption and
-//! Share are built in `settings`; Log time, Island, Focus and Notes, and
-//! Keyboard each have their own `*_settings` builder.
+//! Each section has its own `*_settings` builder, which writes out its groups
+//! in the order they show. Only the open one is built.
 
 use super::super::{glass, types::section, App, Msg, Switch};
 use super::{widgets::*, El, SETTINGS_NAV};
@@ -43,6 +42,9 @@ const NEW_IN: [usize; 3] = {
 };
 /// The dot on a section (and on Settings in the sidebar) with new marks.
 pub(super) const NEW_DOT: f32 = 7.;
+
+/// A section's groups: each one's caption, and the rows under it.
+type Groups<'a> = Vec<(&'static str, Vec<El<'a>>)>;
 
 impl App {
     /// Whether Settings section `section` still has "New" marks to show:
@@ -86,7 +88,7 @@ impl App {
 
     /// Settings › Island: the pill over the top bar, its timer, and the
     /// notifications it shows.
-    fn island_settings<'a>(&'a self, k: Colors) -> Vec<(&'static str, Vec<El<'a>>)> {
+    fn island_settings<'a>(&'a self, k: Colors) -> Groups<'a> {
         use crate::app::desktop_clock::Change;
         use crate::app::types::IslandRow;
         use sauron::config::TimerShows;
@@ -271,7 +273,7 @@ impl App {
 
     /// Settings › Log time: Attendo, the week and today's target, and the
     /// idle reminder.
-    fn log_time_settings(&self, k: Colors) -> Vec<(&'static str, Vec<El<'_>>)> {
+    fn log_time_settings(&self, k: Colors) -> Groups<'_> {
         use crate::app::attendo::Status;
         use crate::app::desktop_clock::Change;
         use sauron::config::ClockPrefs;
@@ -512,619 +514,41 @@ impl App {
 
     /// The chosen Settings section: its title, then its groups of rows.
     pub(super) fn settings(&self, k: Colors) -> El<'_> {
-        let preset_text = match self.c.preset {
-            SecurityPreset::Relaxed => "Watches everything; activity feed only, no alert dialogs.",
-            SecurityPreset::Normal => {
-                "Alerts for SSH, VNC, remote tools, logins and other accounts."
-            }
-            SecurityPreset::Strict => "The same as Normal: every detector, with alert dialogs.",
-            SecurityPreset::Custom => "Your own mix of detectors.",
+        let (open, groups) = match self.settings_section {
+            section::GENERAL => (section::GENERAL, self.general_settings(k)),
+            section::ENCRYPTION => (section::ENCRYPTION, self.encryption_settings(k)),
+            section::SHARE => (section::SHARE, self.share_settings(k)),
+            section::LOG_TIME => (section::LOG_TIME, self.log_time_settings(k)),
+            section::ISLAND => (section::ISLAND, self.island_settings(k)),
+            section::FOCUS_NOTES => (section::FOCUS_NOTES, self.focus_settings(k)),
+            section::KEYBOARD => (section::KEYBOARD, self.keyboard_settings(k)),
+            // PROTECTION, and any number that isn't a section.
+            _ => (section::PROTECTION, self.protection_settings(k)),
         };
-        let stack_preset = self.stack(segmented_width(&["Relaxed", "Normal", "Strict", "Custom"]));
-        let preset = segmented(
-            k,
-            [
-                ("Relaxed", SecurityPreset::Relaxed),
-                ("Normal", SecurityPreset::Normal),
-                ("Strict", SecurityPreset::Strict),
-                ("Custom", SecurityPreset::Custom),
-            ]
-            .into_iter()
-            .map(|(n, p)| (n, Msg::Preset(p), self.c.preset == p))
-            .collect(),
-            self.slid("preset"),
-            stack_preset.then_some(self.settings_row_width()),
-        );
-        let protection: Vec<El> = vec![
-                setting_wide(
-                    k,
-                    "Security level",
-                    Some(preset_text.into()),
-                    preset,
-                    stack_preset,
-                ),
-                self.toggle_row(k, "Monitoring", "Watch for remote access while Sauron runs.".into(), self.c.monitoring, Switch::Monitoring),
-                self.toggle_row(k, "Show alert dialogs", "Open a dialog for each new sign of being watched.".into(), self.c.auto_alert_modal, Switch::Alerts),
-                self.toggle_row(k, "Camera and microphone alerts", "Warn when the camera or microphone turns on, even if its light stays off. You can leave it running.".into(), self.c.device_alerts, Switch::Devices),
-                self.toggle_row(k, "Screenshot alerts", if self.screenshots_unavailable {
-                        "Not available on this desktop (needs X11 with RECORD).".into()
-                    } else {
-                        "Warn when a program takes a picture of your screen. X11 can't block screenshots, so Sauron tells you instead.".into()
-                    }, self.c.screenshot_alerts, Switch::Screenshots),
-            ];
-
-        let mut ignore_rows: Vec<El> = vec![
-            self.toggle_row(
-                k,
-                "GitHub SSH",
-                "Keep outgoing SSH to GitHub in logs without popups or notifications.".into(),
-                self.c.allow_github_ssh,
-                Switch::GitHubSsh,
-            ),
-            self.toggle_row(
-                k,
-                "42-CRC telemetry (10.23.1.31)",
-                "Keep routine school telemetry in logs without popups or notifications.".into(),
-                self.c.allow_crc_telemetry,
-                Switch::CrcTelemetry,
-            ),
-            self.toggle_row(
-                k,
-                "Bocal (10.23.0.0/16)",
-                "Keep routine campus Bocal SSH, sessions, and checks in logs without alerts."
-                    .into(),
-                self.c.allow_bocal,
-                Switch::Bocal,
-            ),
-        ];
-        for (target, name) in &self.c.ignored_hosts {
-            ignore_rows.push(setting(
-                k,
-                target,
-                Some(format!("{name} · logged silently")),
-                btn(
-                    k,
-                    Btn::Plain,
-                    Some(Icon::X),
-                    "",
-                    Some(Msg::DropIgnoreRule(target.clone())),
-                )
-                .padding([2, 4])
-                .into(),
-            ));
+        let mut page = Column::new().push(section_title(k, SECTIONS[open].1));
+        for (cap, rows) in groups {
+            page = page
+                .push(container(caption(k, cap)).padding(pad(16., 0., 6., 0.)))
+                .push(group(k, rows));
         }
-        ignore_rows.push(
-            row![
-                field(k, "IP or subnet (e.g. 10.23.1.3)", &self.ignore_host)
-                    .on_input(Msg::IgnoreHost)
-                    .on_submit(Msg::SaveIgnoreRule),
-                field(k, "Label (e.g. School server)", &self.ignore_label)
-                    .on_input(Msg::IgnoreLabel)
-                    .on_submit(Msg::SaveIgnoreRule),
-                btn(
-                    k,
-                    Btn::Push,
-                    Some(Icon::Plus),
-                    "Ignore",
-                    Some(Msg::SaveIgnoreRule)
-                ),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .padding([8, 12])
-            .into(),
-        );
+        page.into()
+    }
 
-        let mut port_rows: Vec<El> = Vec::new();
-        for (port, name) in &self.c.custom_ports {
-            port_rows.push(setting(
-                k,
-                &format!("Port {port}"),
-                Some(name.clone()),
-                btn(k, Btn::Plain, Some(Icon::X), "", Some(Msg::DropRule(*port)))
-                    .padding([2, 4])
-                    .into(),
-            ));
-        }
-        port_rows.push(
-            row![
-                field(k, "Port", &self.rule_port)
-                    .on_input(Msg::RulePort)
-                    .on_submit(Msg::SaveRule)
-                    .width(80),
-                field(k, "Label, like Lab display", &self.rule_label)
-                    .on_input(Msg::RuleLabel)
-                    .on_submit(Msg::SaveRule),
-                btn(
-                    k,
-                    Btn::Push,
-                    Some(Icon::Plus),
-                    "Add port",
-                    Some(Msg::SaveRule)
-                ),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .padding([8, 12])
-            .into(),
-        );
-
-        let any_managed = self
-            .c
-            .encrypt_dirs
-            .iter()
-            .any(|d| vault::managed(&self.p, d));
-        let helper_controls: El = if self.installing_helper {
-            let text = if self.helper_updating {
-                "Updating…"
-            } else {
-                "Installing…"
-            };
-            btn(k, Btn::Push, None, text, None).into()
-        } else if !self.helper_ready {
-            btn(k, Btn::Push, None, "Install", Some(Msg::InstallGocryptfs)).into()
-        } else if self.helper_update.is_some() {
-            let kind = if self.helper_outdated {
-                Btn::Primary
-            } else {
-                Btn::Push
-            };
-            let update_btn = btn(
-                k,
-                kind,
-                Some(Icon::Download),
-                "Update",
-                (!self.busy).then_some(Msg::UpdateGocryptfs),
-            );
-            let setup_btn = btn(
-                k,
-                Btn::Push,
-                None,
-                "Set up folders",
-                Some(Msg::InstallGocryptfs),
-            );
-            row![update_btn, setup_btn].spacing(6).into()
-        } else {
-            btn(
-                k,
-                Btn::Push,
-                None,
-                "Set up folders",
-                Some(Msg::InstallGocryptfs),
-            )
-            .into()
-        };
-        let helper_sub = if self.helper_ready
-            || self.installing_helper
-            || self.helper_refused.is_some()
-            || self.helper_status.starts_with("Installation failed")
-            || self.helper_status.starts_with("Update failed")
-        {
-            self.helper_status.clone()
-        } else {
-            "Not installed. Encrypted folders need it.".into()
-        };
-        let encryption: Vec<El> = vec![
-            setting(k, "gocryptfs", Some(helper_sub), helper_controls),
-            setting_marked(
-                k,
-                "Face unlock",
-                self.new_mark(k, crate::app::types::section::ENCRYPTION),
-                Some(if self.face_enrolled {
-                    "Face enrolled".into()
-                } else {
-                    "Not set up".into()
-                }),
-                btn(
-                    k,
-                    Btn::Push,
-                    Some(Icon::FaceId),
-                    if self.face_enrolled {
-                        "Manage…"
-                    } else {
-                        "Set up…"
-                    },
-                    (!self.busy).then_some(if self.face_enrolled {
-                        Msg::FaceSettings
-                    } else {
-                        Msg::FaceSetup
-                    }),
-                )
-                .into(),
-            ),
-            setting(
-                k,
-                "Phone unlock",
-                Some(if self.phone_enrolled {
-                    "On: approve on your phone instead of typing your password".into()
-                } else {
-                    "Use your phone as a security key".into()
-                }),
-                if self.phone_enrolled {
-                    btn(
-                        k,
-                        Btn::Push,
-                        Some(Icon::Key),
-                        "Turn off…",
-                        (!self.busy).then_some(Msg::PhoneRemove),
-                    )
-                } else {
-                    btn(
-                        k,
-                        Btn::Push,
-                        Some(Icon::Key),
-                        "Set up…",
-                        (!self.busy).then_some(Msg::PhoneSetup),
-                    )
-                }
-                .into(),
-            ),
-            setting(
-                k,
-                "Folder password",
-                Some("Changes the password for every encrypted folder.".into()),
-                btn(
-                    k,
-                    Btn::Push,
-                    Some(Icon::Key),
-                    "Change…",
-                    (self.helper_ready && any_managed && !self.installing_helper && !self.busy)
-                        .then_some(Msg::ChangePassword),
-                )
-                .into(),
-            ),
-            setting(
-                k,
-                "Remove encryption from items",
-                Some(
-                    "Choose specific browsers or folders to turn back into normal files, leaving the rest encrypted."
-                        .into(),
-                ),
-                btn(
-                    k,
-                    Btn::Push,
-                    Some(Icon::LockOpen),
-                    "Choose…",
-                    (any_managed && self.helper_ready && !self.busy)
-                        .then_some(Msg::RemoveSelectPrompt),
-                )
-                .into(),
-            ),
-            setting(
-                k,
-                "Remove all encryption",
-                Some(
-                    "Turns every encrypted folder back into normal files. Needs your password."
-                        .into(),
-                ),
-                btn(
-                    k,
-                    Btn::Push,
-                    Some(Icon::LockOpen),
-                    "Remove all…",
-                    (any_managed && self.helper_ready && !self.busy)
-                        .then_some(Msg::RemoveAllPrompt),
-                )
-                .into(),
-            ),
-            setting(
-                k,
-                "Erase vault",
-                Some("Forgot your password? Deletes all encrypted files for good.".into()),
-                btn(
-                    k,
-                    Btn::Destructive,
-                    Some(Icon::Trash),
-                    "Erase…",
-                    ((any_managed
-                        || self.count != Ok(0)
-                        || !self.orphans(&self.c.encrypt_dirs).is_empty())
-                        && !self.busy)
-                        .then_some(Msg::ErasePrompt),
-                )
-                .into(),
-            ),
-        ];
-
-        let stack_theme = self.stack(segmented_width(&["Auto", "Light", "Dark"]));
+    /// Settings › General: Sauron's look, its updates, how it runs, and who
+    /// makes it.
+    fn general_settings(&self, k: Colors) -> Groups<'_> {
+        let stack_theme = self.stack(segmented_width(&ThemeMode::ALL.map(ThemeMode::label)));
         let appearance = segmented(
             k,
-            [
-                ("Auto", ThemeMode::System),
-                ("Light", ThemeMode::Light),
-                ("Dark", ThemeMode::Dark),
-            ]
-            .into_iter()
-            .map(|(n, m)| (n, Msg::SetTheme(m), self.c.theme == m))
-            .collect(),
+            ThemeMode::ALL
+                .into_iter()
+                .map(|m| (m.label(), Msg::SetTheme(m), self.c.theme == m))
+                .collect(),
             self.slid("theme"),
             stack_theme.then_some(self.settings_row_width()),
         );
-        // Updates: the version running, its channel, and what the last check
-        // found, all in place: checking spins, a ready update pulses, an
-        // install shows its progress along the row, and every new status
-        // line rises in.
         let released = sauron::updates::is_released();
-        let dev_channel = self.c.update_channel == sauron::updates::Channel::Dev;
-        let dev_build = sauron::updates::built_channel() == sauron::updates::Channel::Dev;
-        let ready = self.update_release.is_some();
-        let stage = self.update_stage.load(std::sync::atomic::Ordering::Relaxed);
-        let (update_text, update_color) = if !released {
-            (
-                "Built on this post, so it doesn't update itself.".to_string(),
-                k.secondary,
-            )
-        } else if self.update_busy {
-            (
-                match (stage, self.downloaded()) {
-                    (sauron::updates::DOWNLOADING, Some(part)) => {
-                        format!("Downloading… {}%", (part * 100.) as u32)
-                    }
-                    (sauron::updates::DOWNLOADING, None) => {
-                        "Downloading and checking the signature…".into()
-                    }
-                    (sauron::updates::INSTALLING, _) => "Installing…".into(),
-                    _ => "Installed. Restarting Sauron…".into(),
-                },
-                k.secondary,
-            )
-        } else if self.update_checking {
-            (
-                format!(
-                    "Checking the {} channel…",
-                    if dev_channel { "dev" } else { "beta" }
-                ),
-                k.secondary,
-            )
-        } else if let Some(error) = &self.update_failed {
-            (error.clone(), k.danger)
-        } else if let Some(release) = &self.update_release {
-            (
-                format!(
-                    "{}{} is ready · signed",
-                    if dev_build && !dev_channel {
-                        "Beta "
-                    } else {
-                        ""
-                    },
-                    release.version
-                ),
-                k.accent,
-            )
-        } else if let Some(at) = self.update_checked_at {
-            (
-                match at.elapsed().as_secs() / 60 {
-                    0 => "Up to date · checked just now".to_string(),
-                    1 => "Up to date · checked 1 min ago".to_string(),
-                    m if m < 60 => format!("Up to date · checked {m} min ago"),
-                    m => format!("Up to date · checked {} h ago", m / 60),
-                },
-                k.secondary,
-            )
-        } else {
-            ("Signed releases only".to_string(), k.secondary)
-        };
-        let (tag, tag_color) = if !released {
-            ("LOCAL", k.secondary)
-        } else if dev_build {
-            ("DEV", k.accent)
-        } else {
-            ("BETA", k.success)
-        };
-        // The status line rises into place whenever it changes.
-        let rise = ease_out(since(self.update_anim_at, 0.3));
-        let status = container(label(update_text, 11, alpha(update_color, rise))).padding(pad(
-            (1. - rise) * 4.,
-            0.,
-            0.,
-            0.,
-        ));
-        let t = self.t();
-        let working = self.update_checking || self.update_busy;
-        let update_button: El = if working {
-            // Busy: a spinner and what's happening; nothing to press.
-            container(
-                row![
-                    spinner(k.secondary, 13., t),
-                    label(
-                        if self.update_checking {
-                            "Checking…"
-                        } else if stage == sauron::updates::RESTARTING {
-                            "Restarting"
-                        } else {
-                            "Installing…"
-                        },
-                        13,
-                        k.secondary,
-                    ),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-            )
-            .padding([6, 14])
-            .style(boxed(Color::TRANSPARENT, k.control_edge, 1., 8.))
-            .into()
-        } else if ready && released {
-            // Ready: the Update button, with a soft pulse around it.
-            // Reduce motion: a steady glow.
-            let glow = if self.calm() {
-                1.
-            } else {
-                0.5 - 0.5 * (t * std::f32::consts::TAU / 2.2).cos()
-            };
-            row![
-                // The release notes, in the update pop-up.
-                btn(k, Btn::Plain, None, "What's new", Some(Msg::ShowUpdates)),
-                container(btn(
-                    k,
-                    Btn::Primary,
-                    Some(Icon::Download),
-                    "Update",
-                    Some(Msg::DownloadUpdate),
-                ))
-                .padding(3)
-                .style(boxed(
-                    Color::TRANSPARENT,
-                    alpha(k.accent, 0.28 * glow),
-                    3.,
-                    11.,
-                )),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            row![
-                // The tour of the last big update, again.
-                btn(k, Btn::Plain, None, "What's new", Some(Msg::ShowNews)),
-                btn(
-                    k,
-                    Btn::Push,
-                    Some(Icon::Refresh),
-                    "Updates…",
-                    released.then_some(Msg::CheckUpdates),
-                ),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .into()
-        };
-        let mut version_col = column![row![
-            column![
-                row![
-                    label(
-                        format!("Sauron {}", sauron::updates::installed()),
-                        13,
-                        k.text
-                    ),
-                    container(strong(tag, 10, tag_color))
-                        .padding([1, 7])
-                        .style(boxed(
-                            alpha(tag_color, 0.12),
-                            alpha(tag_color, 0.4),
-                            1.,
-                            999.
-                        )),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                status,
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            update_button,
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center)
-        .padding([8, 12])];
-        if self.update_busy {
-            // The install's progress, along the row's bottom edge.
-            version_col = version_col.push(container(self.install_bar(k)).padding([0, 12]));
-        }
-        let version_row: El = version_col.into();
-
-        let fade = self.slid("channel").map_or(1., |(_, p)| ease_out(p));
-        let channel_switch: El = if released {
-            segmented(
-                k,
-                vec![
-                    ("Beta", Msg::Toggle(Switch::DevBuilds, false), !dev_channel),
-                    ("Dev", Msg::AskDevBuilds, dev_channel),
-                ],
-                self.slid("channel"),
-                None,
-            )
-        } else {
-            Space::new().width(0).into()
-        };
-        let channel_text = if !released {
-            "Released builds only."
-        } else if dev_channel {
-            "Dev: the newest features from the dev branch, for testers. Less tested."
-        } else {
-            "Beta: tested releases. Choose Dev to get new features first."
-        };
-        // Laid out like every other setting (title, then its line right
-        // under it), the line fading in fresh when the channel changes.
-        let channel_row: El = row![
-            column![
-                label("Update channel", 13, k.text),
-                container(label(channel_text, 11, alpha(k.secondary, fade))).padding(pad(
-                    (1. - fade) * 3.,
-                    0.,
-                    0.,
-                    0.
-                )),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            channel_switch,
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center)
-        .padding([8, 12])
-        .into();
-        let channel_row = if released && self.confirm_dev_builds {
-            let warning = column![
-                row![
-                    icon(Icon::AlertTriangle, 16).color(k.warning),
-                    strong("Switch to Dev builds?", 13, k.text),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                label(
-                    "Dev builds get less testing. Features may break or Sauron may crash.",
-                    12,
-                    k.secondary
-                ),
-                label(
-                    "New ones install by themselves, without asking.",
-                    12,
-                    k.secondary
-                ),
-                label(
-                    "If you switch back, Beta updates resume once Beta has a higher build number.",
-                    12,
-                    k.secondary
-                ),
-                row![
-                    btn(
-                        k,
-                        Btn::Push,
-                        None,
-                        "Stay on Beta",
-                        Some(Msg::Toggle(Switch::DevBuilds, false))
-                    ),
-                    btn(
-                        k,
-                        Btn::Primary,
-                        None,
-                        "Switch to Dev",
-                        Some(Msg::Toggle(Switch::DevBuilds, true))
-                    ),
-                ]
-                .spacing(8)
-                .width(Length::Fill)
-                .wrap()
-                .align_x(alignment::Horizontal::Right),
-            ]
-            .spacing(6)
-            .padding(12);
-            column![
-                channel_row,
-                container(container(warning).width(Length::Fill).style(boxed(
-                    alpha(k.warning, 0.06),
-                    alpha(k.warning, 0.2),
-                    1.,
-                    8.,
-                )))
-                .padding(pad(0., 12., 12., 12.)),
-            ]
-            .into()
-        } else {
-            channel_row
-        };
-        let general: Vec<(&str, Vec<El>)> = vec![
+        vec![
             ("Look", vec![
                 setting_wide(k, "Appearance", None, appearance, stack_theme),
                 setting_wide(
@@ -1135,7 +559,7 @@ impl App {
                     self.stack(6. * 18. + 5. * 8.),
                 ),
             ]),
-            ("Updates", vec![version_row, channel_row]),
+            ("Updates", vec![self.version_row(k), self.channel_row(k)]),
             ("Running", vec![
                 setting(
                     k,
@@ -1213,8 +637,393 @@ impl App {
                     btn(k, Btn::Push, Some(Icon::List), "Open…", Some(Msg::BugReport)).into(),
                 ),
             ]),
+            ("By Praxis Club", self.credit_rows(k)),
+        ]
+    }
+
+    /// The version running and what the last check for updates found, all in
+    /// place: checking spins, a ready update pulses, an install shows its
+    /// progress along the row, and every new status line rises in.
+    fn version_row(&self, k: Colors) -> El<'_> {
+        // Read once, so the line and the button never tell two stages.
+        let stage = self.update_stage.load(std::sync::atomic::Ordering::Relaxed);
+        let (update_text, update_color) = self.update_status(k, stage);
+        let dev_build = sauron::updates::built_channel() == sauron::updates::Channel::Dev;
+        let (tag, tag_color) = if !sauron::updates::is_released() {
+            ("LOCAL", k.secondary)
+        } else if dev_build {
+            ("DEV", k.accent)
+        } else {
+            ("BETA", k.success)
+        };
+        // The status line rises into place whenever it changes.
+        let rise = ease_out(since(self.update_anim_at, 0.3));
+        let status = container(label(update_text, 11, alpha(update_color, rise))).padding(pad(
+            (1. - rise) * 4.,
+            0.,
+            0.,
+            0.,
+        ));
+        let mut version_col = column![row![
+            column![
+                row![
+                    label(
+                        format!("Sauron {}", sauron::updates::installed()),
+                        13,
+                        k.text
+                    ),
+                    container(strong(tag, 10, tag_color))
+                        .padding([1, 7])
+                        .style(boxed(
+                            alpha(tag_color, 0.12),
+                            alpha(tag_color, 0.4),
+                            1.,
+                            999.
+                        )),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                status,
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            self.update_button(k, stage),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .padding([8, 12])];
+        if self.update_busy {
+            // The install's progress, along the row's bottom edge.
+            version_col = version_col.push(container(self.install_bar(k)).padding([0, 12]));
+        }
+        version_col.into()
+    }
+
+    /// The line under the version, and its colour. `stage` is how far an
+    /// install is (`update_stage`).
+    fn update_status(&self, k: Colors, stage: u8) -> (String, Color) {
+        let dev_channel = self.c.update_channel == sauron::updates::Channel::Dev;
+        let dev_build = sauron::updates::built_channel() == sauron::updates::Channel::Dev;
+        if !sauron::updates::is_released() {
+            (
+                "Built on this post, so it doesn't update itself.".to_string(),
+                k.secondary,
+            )
+        } else if self.update_busy {
+            (
+                match (stage, self.downloaded()) {
+                    (sauron::updates::DOWNLOADING, Some(part)) => {
+                        format!("Downloading… {}%", (part * 100.) as u32)
+                    }
+                    (sauron::updates::DOWNLOADING, None) => {
+                        "Downloading and checking the signature…".into()
+                    }
+                    (sauron::updates::INSTALLING, _) => "Installing…".into(),
+                    _ => "Installed. Restarting Sauron…".into(),
+                },
+                k.secondary,
+            )
+        } else if self.update_checking {
+            (
+                format!(
+                    "Checking the {} channel…",
+                    if dev_channel { "dev" } else { "beta" }
+                ),
+                k.secondary,
+            )
+        } else if let Some(error) = &self.update_failed {
+            (error.clone(), k.danger)
+        } else if let Some(release) = &self.update_release {
+            (
+                format!(
+                    "{}{} is ready · signed",
+                    if dev_build && !dev_channel {
+                        "Beta "
+                    } else {
+                        ""
+                    },
+                    release.version
+                ),
+                k.accent,
+            )
+        } else if let Some(at) = self.update_checked_at {
+            (
+                match at.elapsed().as_secs() / 60 {
+                    0 => "Up to date · checked just now".to_string(),
+                    1 => "Up to date · checked 1 min ago".to_string(),
+                    m if m < 60 => format!("Up to date · checked {m} min ago"),
+                    m => format!("Up to date · checked {} h ago", m / 60),
+                },
+                k.secondary,
+            )
+        } else {
+            ("Signed releases only".to_string(), k.secondary)
+        }
+    }
+
+    /// What stands at the end of the version's row: what's happening while
+    /// Sauron checks or installs, else what can be done next.
+    fn update_button(&self, k: Colors, stage: u8) -> El<'_> {
+        let released = sauron::updates::is_released();
+        let t = self.t();
+        let working = self.update_checking || self.update_busy;
+        if working {
+            // Busy: a spinner and what's happening; nothing to press.
+            container(
+                row![
+                    spinner(k.secondary, 13., t),
+                    label(
+                        if self.update_checking {
+                            "Checking…"
+                        } else if stage == sauron::updates::RESTARTING {
+                            "Restarting"
+                        } else {
+                            "Installing…"
+                        },
+                        13,
+                        k.secondary,
+                    ),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 14])
+            .style(boxed(Color::TRANSPARENT, k.control_edge, 1., 8.))
+            .into()
+        } else if self.update_release.is_some() && released {
+            // Ready: the Update button, with a soft pulse around it.
+            // Reduce motion: a steady glow.
+            let glow = if self.calm() {
+                1.
+            } else {
+                0.5 - 0.5 * (t * std::f32::consts::TAU / 2.2).cos()
+            };
+            row![
+                // The release notes, in the update pop-up.
+                btn(k, Btn::Plain, None, "What's new", Some(Msg::ShowUpdates)),
+                container(btn(
+                    k,
+                    Btn::Primary,
+                    Some(Icon::Download),
+                    "Update",
+                    Some(Msg::DownloadUpdate),
+                ))
+                .padding(3)
+                .style(boxed(
+                    Color::TRANSPARENT,
+                    alpha(k.accent, 0.28 * glow),
+                    3.,
+                    11.,
+                )),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            row![
+                // The tour of the last big update, again.
+                btn(k, Btn::Plain, None, "What's new", Some(Msg::ShowNews)),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::Refresh),
+                    "Updates…",
+                    released.then_some(Msg::CheckUpdates),
+                ),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        }
+    }
+
+    /// The update channel, and the question asked before moving to Dev.
+    fn channel_row(&self, k: Colors) -> El<'_> {
+        let released = sauron::updates::is_released();
+        let dev_channel = self.c.update_channel == sauron::updates::Channel::Dev;
+        let fade = self.slid("channel").map_or(1., |(_, p)| ease_out(p));
+        let channel_switch: El = if released {
+            segmented(
+                k,
+                vec![
+                    ("Beta", Msg::Toggle(Switch::DevBuilds, false), !dev_channel),
+                    ("Dev", Msg::AskDevBuilds, dev_channel),
+                ],
+                self.slid("channel"),
+                None,
+            )
+        } else {
+            Space::new().width(0).into()
+        };
+        let channel_text = if !released {
+            "Released builds only."
+        } else if dev_channel {
+            "Dev: the newest features from the dev branch, for testers. Less tested."
+        } else {
+            "Beta: tested releases. Choose Dev to get new features first."
+        };
+        // Laid out like every other setting (title, then its line right
+        // under it), the line fading in fresh when the channel changes.
+        let channel_row: El = row![
+            column![
+                label("Update channel", 13, k.text),
+                container(label(channel_text, 11, alpha(k.secondary, fade))).padding(pad(
+                    (1. - fade) * 3.,
+                    0.,
+                    0.,
+                    0.
+                )),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            channel_switch,
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .padding([8, 12])
+        .into();
+        if released && self.confirm_dev_builds {
+            let warning = column![
+                row![
+                    icon(Icon::AlertTriangle, 16).color(k.warning),
+                    strong("Switch to Dev builds?", 13, k.text),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                label(
+                    "Dev builds get less testing. Features may break or Sauron may crash.",
+                    12,
+                    k.secondary
+                ),
+                label(
+                    "New ones install by themselves, without asking.",
+                    12,
+                    k.secondary
+                ),
+                label(
+                    "If you switch back, Beta updates resume once Beta has a higher build number.",
+                    12,
+                    k.secondary
+                ),
+                row![
+                    btn(
+                        k,
+                        Btn::Push,
+                        None,
+                        "Stay on Beta",
+                        Some(Msg::Toggle(Switch::DevBuilds, false))
+                    ),
+                    btn(
+                        k,
+                        Btn::Primary,
+                        None,
+                        "Switch to Dev",
+                        Some(Msg::Toggle(Switch::DevBuilds, true))
+                    ),
+                ]
+                .spacing(8)
+                .width(Length::Fill)
+                .wrap()
+                .align_x(alignment::Horizontal::Right),
+            ]
+            .spacing(6)
+            .padding(12);
+            column![
+                channel_row,
+                container(container(warning).width(Length::Fill).style(boxed(
+                    alpha(k.warning, 0.06),
+                    alpha(k.warning, 0.2),
+                    1.,
+                    8.,
+                )))
+                .padding(pad(0., 12., 12., 12.)),
+            ]
+            .into()
+        } else {
+            channel_row
+        }
+    }
+
+    /// Settings › Protection: how much Sauron watches, what it leaves out,
+    /// and how it tells.
+    fn protection_settings(&self, k: Colors) -> Groups<'_> {
+        let alerts = vec![
+            self.toggle_row(
+                k,
+                "Monitoring",
+                "Watch for remote access while Sauron runs.".into(),
+                self.c.monitoring,
+                Switch::Monitoring,
+            ),
+            self.toggle_row(
+                k,
+                "Show alert dialogs",
+                "Open a dialog for each new sign of being watched.".into(),
+                self.c.auto_alert_modal,
+                Switch::Alerts,
+            ),
+            self.toggle_row(
+                k,
+                "Camera and microphone alerts",
+                "Warn when the camera or microphone turns on, even if its light stays off. You can leave it running.".into(),
+                self.c.device_alerts,
+                Switch::Devices,
+            ),
+            self.toggle_row(
+                k,
+                "Screenshot alerts",
+                if self.screenshots_unavailable {
+                    "Not available on this desktop (needs X11 with RECORD).".into()
+                } else {
+                    "Warn when a program takes a picture of your screen. X11 can't block screenshots, so Sauron tells you instead.".into()
+                },
+                self.c.screenshot_alerts,
+                Switch::Screenshots,
+            ),
         ];
-        let detectors = vec![
+        vec![
+            ("Security level", vec![self.level_row(k)]),
+            ("Detectors", self.detector_rows(k)),
+            ("Ignored connections", self.ignore_rows(k)),
+            ("Custom TCP ports", self.port_rows(k)),
+            ("Alerts", alerts),
+        ]
+    }
+
+    /// The security level, which sets several switches at once.
+    fn level_row(&self, k: Colors) -> El<'_> {
+        let preset_text = match self.c.preset {
+            SecurityPreset::Relaxed => "Watches everything; activity feed only, no alert dialogs.",
+            SecurityPreset::Normal => {
+                "Alerts for SSH, VNC, remote tools, logins and other accounts."
+            }
+            SecurityPreset::Strict => "The same as Normal: every detector, with alert dialogs.",
+            SecurityPreset::Custom => "Your own mix of detectors.",
+        };
+        let stack_preset = self.stack(segmented_width(
+            &SecurityPreset::ALL.map(SecurityPreset::label),
+        ));
+        let preset = segmented(
+            k,
+            SecurityPreset::ALL
+                .into_iter()
+                .map(|p| (p.label(), Msg::Preset(p), self.c.preset == p))
+                .collect(),
+            self.slid("preset"),
+            stack_preset.then_some(self.settings_row_width()),
+        );
+        setting_wide(
+            k,
+            "Security level",
+            Some(preset_text.into()),
+            preset,
+            stack_preset,
+        )
+    }
+
+    /// A switch for each thing Sauron looks for.
+    fn detector_rows(&self, k: Colors) -> Vec<El<'_>> {
+        vec![
             self.toggle_row(
                 k,
                 "Remote desktop (VNC)",
@@ -1258,103 +1067,352 @@ impl App {
                 self.c.watch_processes,
                 Switch::Processes,
             ),
+        ]
+    }
+
+    /// The connections logged without alerts, and the fields to add one.
+    fn ignore_rows(&self, k: Colors) -> Vec<El<'_>> {
+        let mut rows = vec![
+            self.toggle_row(
+                k,
+                "GitHub SSH",
+                "Keep outgoing SSH to GitHub in logs without popups or notifications.".into(),
+                self.c.allow_github_ssh,
+                Switch::GitHubSsh,
+            ),
+            self.toggle_row(
+                k,
+                "42-CRC telemetry (10.23.1.31)",
+                "Keep routine school telemetry in logs without popups or notifications.".into(),
+                self.c.allow_crc_telemetry,
+                Switch::CrcTelemetry,
+            ),
+            self.toggle_row(
+                k,
+                "Bocal (10.23.0.0/16)",
+                "Keep routine campus Bocal SSH, sessions, and checks in logs without alerts."
+                    .into(),
+                self.c.allow_bocal,
+                Switch::Bocal,
+            ),
         ];
-        let (name, groups): (&str, Vec<(&str, Vec<El>)>) = match self.settings_section {
-            section::LOG_TIME => (SECTIONS[section::LOG_TIME].1, self.log_time_settings(k)),
-            section::ISLAND => (SECTIONS[section::ISLAND].1, self.island_settings(k)),
-            section::FOCUS_NOTES => (SECTIONS[section::FOCUS_NOTES].1, self.focus_settings(k)),
-            section::KEYBOARD => (SECTIONS[section::KEYBOARD].1, self.keyboard_settings(k)),
-            section::ENCRYPTION => {
-                let mut rows = encryption.into_iter();
-                let mut take = |n: usize| (&mut rows).take(n).collect::<Vec<El>>();
-                // gocryptfs, face, phone, password, remove items, remove all, erase.
-                let engine = take(1);
-                let mut face = take(1);
-                let phone = take(1);
-                let password = take(1);
-                let danger = take(3);
-                let mut unlock = phone;
-                unlock.append(&mut face);
-                unlock.extend(password);
-                let sections = vec![
-                    ("Engine", engine),
-                    ("Unlock with", unlock),
-                    ("Danger zone", danger),
-                ];
-                (SECTIONS[section::ENCRYPTION].1, sections)
-            }
-            section::SHARE => {
-                let save_dir = self.share_effective_save_dir();
-                let save_sub = if self.share_uses_vault() {
-                    format!("{} (Vault encrypted)", save_dir.display())
-                } else {
-                    save_dir.display().to_string()
-                };
-                let transfers = vec![
-                    setting(
-                        k,
-                        "Save received files to",
-                        Some(save_sub),
-                        btn(
-                            k,
-                            Btn::Push,
-                            Some(Icon::Folder),
-                            "Choose…",
-                            (!self.share.choosing).then_some(Msg::ShareChooseSaveDir),
-                        )
-                        .into(),
-                    ),
-                    self.toggle_row(k, "Auto-accept from paired posts", "Once you accept a file under your current code, accept further files and snippets from that post automatically."
-                                .into(), self.c.share_auto_accept, Switch::ShareAutoAccept),
-                ];
-                let privacy = vec![self.toggle_row(
+        for (target, name) in &self.c.ignored_hosts {
+            rows.push(setting(
+                k,
+                target,
+                Some(format!("{name} · logged silently")),
+                btn(
                     k,
-                    "Hide my username on cluster",
-                    "Broadcast only this post's hostname (for example c2r9p4) to nearby posts."
-                        .into(),
-                    self.c.share_hide_user,
-                    Switch::ShareHideUser,
-                )];
-                let mut sections = vec![("Transfers", transfers), ("Privacy", privacy)];
-                // Keep an existing preference visible if the helper becomes unavailable.
-                if self.c.share_encrypt_vault || self.share_vault_enabled() {
-                    sections.push(("Vault encryption", vec![self.share_vault_setting_row(k)]));
-                }
-                (SECTIONS[section::SHARE].1, sections)
-            }
-            section::GENERAL => {
-                let mut sections = general;
-                sections.push(("By Praxis Club", self.credit_rows(k)));
-                (SECTIONS[section::GENERAL].1, sections)
-            }
-            // PROTECTION, and any number that isn't a section.
-            _ => {
-                let mut rows = protection.into_iter();
-                let level = (&mut rows).take(1).collect();
-                let watching = rows.collect();
-                (
-                    SECTIONS[section::PROTECTION].1,
-                    vec![
-                        ("Security level", level),
-                        ("Detectors", detectors),
-                        ("Ignored connections", ignore_rows),
-                        ("Custom TCP ports", port_rows),
-                        ("Alerts", watching),
-                    ],
+                    Btn::Plain,
+                    Some(Icon::X),
+                    "",
+                    Some(Msg::DropIgnoreRule(target.clone())),
                 )
-            }
-        };
-        let mut page = Column::new().push(section_title(k, name));
-        for (cap, rows) in groups {
-            page = page
-                .push(container(caption(k, cap)).padding(pad(16., 0., 6., 0.)))
-                .push(group(k, rows));
+                .padding([2, 4])
+                .into(),
+            ));
         }
-        page.into()
+        rows.push(
+            row![
+                field(k, "IP or subnet (e.g. 10.23.1.3)", &self.ignore_host)
+                    .on_input(Msg::IgnoreHost)
+                    .on_submit(Msg::SaveIgnoreRule),
+                field(k, "Label (e.g. School server)", &self.ignore_label)
+                    .on_input(Msg::IgnoreLabel)
+                    .on_submit(Msg::SaveIgnoreRule),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::Plus),
+                    "Ignore",
+                    Some(Msg::SaveIgnoreRule)
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .padding([8, 12])
+            .into(),
+        );
+        rows
+    }
+
+    /// The ports of one's own to watch, and the fields to add one.
+    fn port_rows(&self, k: Colors) -> Vec<El<'_>> {
+        let mut rows = Vec::new();
+        for (port, name) in &self.c.custom_ports {
+            rows.push(setting(
+                k,
+                &format!("Port {port}"),
+                Some(name.clone()),
+                btn(k, Btn::Plain, Some(Icon::X), "", Some(Msg::DropRule(*port)))
+                    .padding([2, 4])
+                    .into(),
+            ));
+        }
+        rows.push(
+            row![
+                field(k, "Port", &self.rule_port)
+                    .on_input(Msg::RulePort)
+                    .on_submit(Msg::SaveRule)
+                    .width(80),
+                field(k, "Label, like Lab display", &self.rule_label)
+                    .on_input(Msg::RuleLabel)
+                    .on_submit(Msg::SaveRule),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::Plus),
+                    "Add port",
+                    Some(Msg::SaveRule)
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .padding([8, 12])
+            .into(),
+        );
+        rows
+    }
+
+    /// Settings › Encryption: gocryptfs, the ways to unlock, and undoing it
+    /// all.
+    fn encryption_settings(&self, k: Colors) -> Groups<'_> {
+        let any_managed = self
+            .c
+            .encrypt_dirs
+            .iter()
+            .any(|d| vault::managed(&self.p, d));
+        let unlock = vec![
+            setting(
+                k,
+                "Phone unlock",
+                Some(if self.phone_enrolled {
+                    "On: approve on your phone instead of typing your password".into()
+                } else {
+                    "Use your phone as a security key".into()
+                }),
+                if self.phone_enrolled {
+                    btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Key),
+                        "Turn off…",
+                        (!self.busy).then_some(Msg::PhoneRemove),
+                    )
+                } else {
+                    btn(
+                        k,
+                        Btn::Push,
+                        Some(Icon::Key),
+                        "Set up…",
+                        (!self.busy).then_some(Msg::PhoneSetup),
+                    )
+                }
+                .into(),
+            ),
+            setting_marked(
+                k,
+                "Face unlock",
+                self.new_mark(k, crate::app::types::section::ENCRYPTION),
+                Some(if self.face_enrolled {
+                    "Face enrolled".into()
+                } else {
+                    "Not set up".into()
+                }),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::FaceId),
+                    if self.face_enrolled {
+                        "Manage…"
+                    } else {
+                        "Set up…"
+                    },
+                    (!self.busy).then_some(if self.face_enrolled {
+                        Msg::FaceSettings
+                    } else {
+                        Msg::FaceSetup
+                    }),
+                )
+                .into(),
+            ),
+            setting(
+                k,
+                "Folder password",
+                Some("Changes the password for every encrypted folder.".into()),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::Key),
+                    "Change…",
+                    (self.helper_ready && any_managed && !self.installing_helper && !self.busy)
+                        .then_some(Msg::ChangePassword),
+                )
+                .into(),
+            ),
+        ];
+        let danger = vec![
+            setting(
+                k,
+                "Remove encryption from items",
+                Some(
+                    "Choose specific browsers or folders to turn back into normal files, leaving the rest encrypted."
+                        .into(),
+                ),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::LockOpen),
+                    "Choose…",
+                    (any_managed && self.helper_ready && !self.busy)
+                        .then_some(Msg::RemoveSelectPrompt),
+                )
+                .into(),
+            ),
+            setting(
+                k,
+                "Remove all encryption",
+                Some(
+                    "Turns every encrypted folder back into normal files. Needs your password."
+                        .into(),
+                ),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::LockOpen),
+                    "Remove all…",
+                    (any_managed && self.helper_ready && !self.busy)
+                        .then_some(Msg::RemoveAllPrompt),
+                )
+                .into(),
+            ),
+            setting(
+                k,
+                "Erase vault",
+                Some("Forgot your password? Deletes all encrypted files for good.".into()),
+                btn(
+                    k,
+                    Btn::Destructive,
+                    Some(Icon::Trash),
+                    "Erase…",
+                    ((any_managed
+                        || self.count != Ok(0)
+                        || !self.orphans(&self.c.encrypt_dirs).is_empty())
+                        && !self.busy)
+                        .then_some(Msg::ErasePrompt),
+                )
+                .into(),
+            ),
+        ];
+        vec![
+            ("Engine", vec![self.gocryptfs_row(k)]),
+            ("Unlock with", unlock),
+            ("Danger zone", danger),
+        ]
+    }
+
+    /// The program that encrypts folders: installed, updated and set up here.
+    fn gocryptfs_row(&self, k: Colors) -> El<'_> {
+        let helper_controls: El = if self.installing_helper {
+            let text = if self.helper_updating {
+                "Updating…"
+            } else {
+                "Installing…"
+            };
+            btn(k, Btn::Push, None, text, None).into()
+        } else if !self.helper_ready {
+            btn(k, Btn::Push, None, "Install", Some(Msg::InstallGocryptfs)).into()
+        } else if self.helper_update.is_some() {
+            let kind = if self.helper_outdated {
+                Btn::Primary
+            } else {
+                Btn::Push
+            };
+            let update_btn = btn(
+                k,
+                kind,
+                Some(Icon::Download),
+                "Update",
+                (!self.busy).then_some(Msg::UpdateGocryptfs),
+            );
+            let setup_btn = btn(
+                k,
+                Btn::Push,
+                None,
+                "Set up folders",
+                Some(Msg::InstallGocryptfs),
+            );
+            row![update_btn, setup_btn].spacing(6).into()
+        } else {
+            btn(
+                k,
+                Btn::Push,
+                None,
+                "Set up folders",
+                Some(Msg::InstallGocryptfs),
+            )
+            .into()
+        };
+        let helper_sub = if self.helper_ready
+            || self.installing_helper
+            || self.helper_refused.is_some()
+            || self.helper_status.starts_with("Installation failed")
+            || self.helper_status.starts_with("Update failed")
+        {
+            self.helper_status.clone()
+        } else {
+            "Not installed. Encrypted folders need it.".into()
+        };
+        setting(k, "gocryptfs", Some(helper_sub), helper_controls)
+    }
+
+    /// Settings › Share: where files go, and what other posts see.
+    fn share_settings(&self, k: Colors) -> Groups<'_> {
+        let save_dir = self.share_effective_save_dir();
+        let save_sub = if self.share_uses_vault() {
+            format!("{} (Vault encrypted)", save_dir.display())
+        } else {
+            save_dir.display().to_string()
+        };
+        let transfers = vec![
+            setting(
+                k,
+                "Save received files to",
+                Some(save_sub),
+                btn(
+                    k,
+                    Btn::Push,
+                    Some(Icon::Folder),
+                    "Choose…",
+                    (!self.share.choosing).then_some(Msg::ShareChooseSaveDir),
+                )
+                .into(),
+            ),
+            self.toggle_row(
+                k,
+                "Auto-accept from paired posts",
+                "Once you accept a file under your current code, accept further files and snippets from that post automatically.".into(),
+                self.c.share_auto_accept,
+                Switch::ShareAutoAccept,
+            ),
+        ];
+        let privacy = vec![self.toggle_row(
+            k,
+            "Hide my username on cluster",
+            "Broadcast only this post's hostname (for example c2r9p4) to nearby posts.".into(),
+            self.c.share_hide_user,
+            Switch::ShareHideUser,
+        )];
+        let mut groups = vec![("Transfers", transfers), ("Privacy", privacy)];
+        // Keep an existing preference visible if the helper becomes unavailable.
+        if self.c.share_encrypt_vault || self.share_vault_enabled() {
+            groups.push(("Vault encryption", vec![self.share_vault_setting_row(k)]));
+        }
+        groups
     }
 
     /// Settings › Focus and Notes: the timer's lengths and where notes live.
-    fn focus_settings(&self, k: Colors) -> Vec<(&'static str, Vec<El<'_>>)> {
+    fn focus_settings(&self, k: Colors) -> Groups<'_> {
         use crate::app::update::focus::FocusMsg;
         let sprint = self.c.focus_sprint_min;
         let presets = crate::app::focus::SPRINT_PRESETS;
@@ -1448,7 +1506,7 @@ impl App {
     }
 
     /// Settings › Keyboard: every shortcut, in one list.
-    fn keyboard_settings(&self, k: Colors) -> Vec<(&'static str, Vec<El<'_>>)> {
+    fn keyboard_settings(&self, k: Colors) -> Groups<'_> {
         let key = |keys: &'static str| -> El<'_> { super::widgets::keycap(k, keys) };
         let row_of = |what: &str, keys: &'static str| setting(k, what, None, key(keys));
         vec![

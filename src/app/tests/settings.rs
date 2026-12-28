@@ -854,3 +854,48 @@ fn a_security_level_slides_only_the_switches_it_changes() {
     assert_eq!(slid_by(Normal, two), "[Ssh, Tools, Alerts]");
     std::fs::remove_dir_all(home).unwrap();
 }
+
+/// The highlight of the security levels and themes slides from the button
+/// it was on, counted in the order the buttons are drawn.
+#[test]
+fn a_level_or_theme_slides_from_its_own_button() {
+    use sauron::config::SecurityPreset;
+    let (mut app, home) = settings_app("settings-slide-from", PROTECTION);
+    let from = |app: &App, control: &str| {
+        let (moved, before, _) = app.segment_moved.unwrap();
+        assert_eq!(moved, control);
+        before
+    };
+    let buttons = |app: &App, names: &[&str]| {
+        let mut texts = page_texts(app, WINDOW);
+        texts.retain(|t| names.contains(&t.as_str()));
+        assert_eq!(texts, names);
+    };
+
+    buttons(&app, &["Relaxed", "Normal", "Strict", "Custom"]);
+    let levels = [
+        SecurityPreset::Relaxed,
+        SecurityPreset::Normal,
+        SecurityPreset::Strict,
+        SecurityPreset::Custom,
+    ];
+    for (place, level) in levels.into_iter().enumerate() {
+        for other in levels.into_iter().filter(|l| *l != level) {
+            app.c.preset = level;
+            let _ = app.update(Msg::Preset(other));
+            assert_eq!(from(&app, "preset"), place, "{level:?} to {other:?}");
+        }
+    }
+
+    let _ = app.update(Msg::SettingsSection(GENERAL));
+    buttons(&app, &["Auto", "Light", "Dark"]);
+    let themes = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+    for (place, theme) in themes.into_iter().enumerate() {
+        for other in themes.into_iter().filter(|t| *t != theme) {
+            app.c.theme = theme;
+            let _ = app.update(Msg::SetTheme(other));
+            assert_eq!(from(&app, "theme"), place, "{theme:?} to {other:?}");
+        }
+    }
+    std::fs::remove_dir_all(home).unwrap();
+}

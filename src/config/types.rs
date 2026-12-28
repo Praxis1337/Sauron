@@ -93,6 +93,19 @@ pub enum ThemeMode {
 }
 
 impl ThemeMode {
+    /// In the order of the buttons in Settings, not of the declaration. A
+    /// saved theme goes by its name, never by its place here.
+    pub const ALL: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+
+    /// The name on its button.
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::System => "Auto",
+            ThemeMode::Light => "Light",
+            ThemeMode::Dark => "Dark",
+        }
+    }
+
     pub(super) fn as_ini_str(self) -> &'static str {
         match self {
             ThemeMode::System => "system",
@@ -153,6 +166,24 @@ pub enum SecurityPreset {
 }
 
 impl SecurityPreset {
+    /// In the order of the buttons in Settings.
+    pub const ALL: [SecurityPreset; 4] = [
+        SecurityPreset::Relaxed,
+        SecurityPreset::Normal,
+        SecurityPreset::Strict,
+        SecurityPreset::Custom,
+    ];
+
+    /// The name on its button.
+    pub fn label(self) -> &'static str {
+        match self {
+            SecurityPreset::Relaxed => "Relaxed",
+            SecurityPreset::Normal => "Normal",
+            SecurityPreset::Strict => "Strict",
+            SecurityPreset::Custom => "Custom",
+        }
+    }
+
     pub(super) fn as_ini_str(self) -> &'static str {
         match self {
             SecurityPreset::Relaxed => "relaxed",
