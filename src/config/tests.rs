@@ -315,26 +315,6 @@ fn the_news_and_enrolling_again_are_remembered() {
 }
 
 #[test]
-fn unit_credits_seen_defaults_off_and_roundtrips() {
-    assert!(!Config::default().credits_seen);
-    let seen = Config {
-        credits_seen: true,
-        ..Config::default()
-    };
-    let saved = seen.serialize_ini_bytes().unwrap();
-    assert!(String::from_utf8_lossy(&saved).contains("credits_seen=true\n"));
-    assert!(Config::parse_ini_bytes(&saved).unwrap().credits_seen);
-    // A settings file from before it existed: not seen yet.
-    let old = Config::default().serialize_ini_bytes().unwrap();
-    let old = String::from_utf8_lossy(&old).replace("credits_seen=false\n", "");
-    assert!(
-        !Config::parse_ini_bytes(old.as_bytes())
-            .unwrap()
-            .credits_seen
-    );
-}
-
-#[test]
 fn unit_week_start_defaults_monday_and_roundtrips() {
     let def = Config::default();
     assert_eq!(def.week_start, 0);
@@ -583,43 +563,29 @@ fn daily_clock_goal_is_not_reused_as_a_weekly_goal() {
 }
 
 #[test]
-fn reduce_motion_reads_writes_and_migrates_the_island_switch() {
-    // Nothing saved: follow GNOME.
-    let cfg = Config::parse_ini_bytes(b"[Settings]\n").unwrap();
-    assert_eq!(cfg.reduce_motion, None);
-    assert!(!String::from_utf8(cfg.serialize_ini_bytes().unwrap())
-        .unwrap()
-        .contains("reduce_motion"));
-
-    // The island's old Animations off becomes Reduce motion on.
-    let old = Config::parse_ini_bytes(b"[Settings]\nclock_motion=false\n").unwrap();
-    assert_eq!(old.reduce_motion, Some(true));
-    assert!(old.desktop_clock.motion);
-    let saved = String::from_utf8(old.serialize_ini_bytes().unwrap()).unwrap();
-    assert!(!saved.contains("clock_motion"));
-    assert!(saved.contains("reduce_motion=true"));
-
-    // The new key wins over the old one.
-    let both =
-        Config::parse_ini_bytes(b"[Settings]\nreduce_motion=false\nclock_motion=false\n").unwrap();
-    assert_eq!(both.reduce_motion, Some(false));
-
-    let on = Config {
-        reduce_motion: Some(true),
-        ..Config::default()
-    };
-    assert_eq!(
-        Config::parse_ini_bytes(&on.serialize_ini_bytes().unwrap())
-            .unwrap()
-            .reduce_motion,
-        Some(true)
-    );
-
-    let bad = b"[Settings]\nreduce_motion=maybe\n";
-    assert!(Config::parse_ini_bytes(bad).is_err());
-    let (partial, warnings, _) = Config::parse_ini_bytes_inner(bad, true).unwrap();
-    assert!(!warnings.is_empty());
-    assert_eq!(partial.reduce_motion, None);
+fn files_with_the_old_motion_switches_load_and_drop_them() {
+    // Whatever they held: GNOME's animation setting decides.
+    for old in [
+        "reduce_motion=true
+clock_motion=false
+",
+        "reduce_motion=false
+",
+        "reduce_motion=maybe
+clock_motion=maybe
+",
+    ] {
+        let file = format!(
+            "[Settings]
+{old}clock_seconds=false
+"
+        );
+        let cfg = Config::parse_ini_bytes(file.as_bytes()).unwrap();
+        assert!(cfg.desktop_clock.motion);
+        assert!(!cfg.desktop_clock.seconds, "the rest is read");
+        let saved = String::from_utf8(cfg.serialize_ini_bytes().unwrap()).unwrap();
+        assert!(!saved.contains("motion"), "{saved}");
+    }
 }
 
 #[test]
@@ -635,7 +601,7 @@ fn desktop_clock_round_trip_and_validation() {
         docked: false,
         position: (980, 123),
         seconds: false,
-        // Not saved any more: Reduce motion decides it at run time.
+        // Not saved: GNOME's animation setting decides it at run time.
         motion: true,
         attendo_linked: true,
         weekly_goal_mins: 1830,

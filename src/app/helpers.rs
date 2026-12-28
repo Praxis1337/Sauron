@@ -71,9 +71,10 @@ impl Worker {
 }
 
 impl App {
-    /// Reduce motion: the person's choice, or GNOME's when they made none.
+    /// Reduce motion: GNOME's animations are turned off, so things change in
+    /// place in Sauron too.
     pub(super) fn calm(&self) -> bool {
-        self.c.reduce_motion.unwrap_or(self.system_calm)
+        self.system_calm
     }
 
     pub(super) fn appearance(&self) -> ThemeMode {

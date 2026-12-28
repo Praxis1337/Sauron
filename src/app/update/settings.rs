@@ -160,13 +160,6 @@ impl App {
                         }
                         return Task::none();
                     }
-                    Switch::ReduceMotion => {
-                        // Once flipped, it's the person's choice: GNOME's no
-                        // longer decides. The island follows in sync_clock.
-                        self.c.reduce_motion = Some(v);
-                        self.save();
-                        return Task::none();
-                    }
                     Switch::StartAtLogin => {
                         self.c.start_at_login = v;
                         self.save();

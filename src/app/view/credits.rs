@@ -1,38 +1,27 @@
 //! Settings › General's last group, "By Praxis Club": a row for each
 //! person, with their picture, their title and a button to their GitHub.
-//! How the rows arrive and glow is in `app::credits`; this lays them out.
+//! Who they are, and the snow, is in `app::credits`; this lays them out.
 
 use super::super::{
-    credits::{self, Event, Moment, Person, Round, Snow, Title, PEOPLE},
+    credits::{self, Person, Snow, Title, PEOPLE},
     App, Msg,
 };
 use super::{widgets::*, El};
 use crate::{
     icons::Icon,
-    theme::{mix, pad, rgb, ui_font, Btn, Colors},
+    theme::{pad, rgb, ui_font, Btn, Colors},
 };
 use iced::{
     font::Weight,
     gradient::Linear,
     widget::{canvas, column, container, image, row, text, text::Wrapping, Space, Stack},
-    Alignment, Border, Color, ContentFit, Length, Radians, Shadow, Theme, Vector,
+    Alignment, Border, Color, Length, Radians, Theme,
 };
-use std::time::Instant;
 
 /// Between the picture and the words.
 const GAP: f32 = 12.;
-/// How much taller a row is with its button under its words.
-const BUTTON_UNDER: f32 = 38.;
 /// About how wide the GitHub button is.
 const BUTTON: f32 = 96.;
-
-/// `c`, as much of it as `shows`.
-fn part(c: Color, shows: f32) -> Color {
-    Color {
-        a: c.a * shows,
-        ..c
-    }
-}
 
 /// A title's words, its fill and its edge.
 fn title_colours(k: Colors, look: Title) -> (Color, Color, Color) {
@@ -51,19 +40,14 @@ fn title_colours(k: Colors, look: Title) -> (Color, Color, Color) {
     )
 }
 
-/// A person's title beside their name, as much of it as `shows`. The
-/// sponsor's has snow falling in it, `snow` seconds along.
-fn title<'a>(k: Colors, who: &Person, shows: f32, snow: f32) -> El<'a> {
+/// A person's title beside their name. The sponsor's has snow in it, that
+/// falls while it `moves`.
+fn title<'a>(k: Colors, who: &Person, moves: bool) -> El<'a> {
     if who.look != Title::Snow {
         let (ink, fill, edge) = title_colours(k, who.look);
-        return container(strong(who.title, 10, part(ink, shows)).wrapping(Wrapping::None))
+        return container(strong(who.title, 10, ink).wrapping(Wrapping::None))
             .padding([1, 7])
-            .style(crate::theme::boxed(
-                part(fill, shows),
-                part(edge, shows),
-                1.,
-                999.,
-            ))
+            .style(crate::theme::boxed(fill, edge, 1., 999.))
             .into();
     }
     // The same word twice: under the snow it only makes room, over it
@@ -79,37 +63,29 @@ fn title<'a>(k: Colors, who: &Person, shows: f32, snow: f32) -> El<'a> {
         .padding(pad(1., 11., 2., 11.))
     };
     let winter = Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0., part(rgb(0x4a7399), shows))
-        .add_stop(1., part(rgb(0x2f5078), shows));
+        .add_stop(0., rgb(0x4a7399))
+        .add_stop(1., rgb(0x2f5078));
     let pill = word(Color::TRANSPARENT).style(move |_: &Theme| container::Style {
         background: Some(winter.into()),
         border: Border {
             color: Color {
-                a: 0.4 * shows,
+                a: 0.4,
                 ..rgb(0xd7ecff)
             },
             width: 1.,
             radius: 999.0.into(),
         },
-        shadow: Shadow {
-            color: Color {
-                a: 0.3 * shows,
-                ..rgb(0x9fd0ff)
-            },
-            offset: Vector::ZERO,
-            blur_radius: 10.,
-        },
         ..Default::default()
     });
     let falling = crate::layers::clean_canvas(
-        canvas(Snow { t: snow, shows })
+        canvas(Snow { moves })
             .width(Length::Fill)
             .height(Length::Fill),
     );
     Stack::new()
         .push(pill)
         .push(falling)
-        .push(word(part(Color::WHITE, shows)))
+        .push(word(Color::WHITE))
         .into()
 }
 
@@ -123,86 +99,42 @@ fn room(width: f32, under: bool) -> f32 {
 }
 
 impl App {
-    /// The rows of "By Praxis Club", as they show now.
+    /// The rows of "By Praxis Club".
     pub(super) fn credit_rows(&self, k: Colors) -> Vec<El<'_>> {
-        let now = Instant::now();
-        let since = self.credits_since();
-        let calm = self.calm();
-        // The card the rows are on is this wide, near enough: the light
-        // is stretched over the row it's under.
+        // The snow falls only where it can be seen, in the window in front.
+        let moves = !self.calm()
+            && self.focused
+            && self.modal.is_none()
+            && self.welcome.is_none()
+            && !self.palette_showing();
+        // The card the rows are on is this wide, near enough.
         let width = self.settings_row_width() + 26.;
         let under = room(width, false) < TIGHT;
-        let height = credits::ROW + if under { BUTTON_UNDER } else { 0. };
-        let last = PEOPLE.len() - 1;
         PEOPLE
             .iter()
             .enumerate()
-            .map(|(i, who)| {
-                let round = Round {
-                    top: i == 0,
-                    bottom: i == last,
-                };
-                let moment = self.credits.moment(i, since, now, calm);
-                let light = self
-                    .credits
-                    .light(i, moment, (width, height), round, k.dark);
-                let row = credit(k, i, who, moment, under, light);
-                // Told again on each visit to the page: `since` is its key.
-                crate::layers::watch(
-                    row,
-                    since,
-                    move |shown| {
-                        Msg::Credits(if shown {
-                            Event::Shown(i)
-                        } else {
-                            Event::Hidden(i)
-                        })
-                    },
-                    move |over| Msg::Credits(Event::Over(i, over)),
-                )
-            })
+            .map(|(i, who)| credit(k, i, who, under, moves))
             .collect()
     }
 }
 
-/// One person's row: the picture, the words and the button, over the
-/// light. `under` puts the button under the words, in a narrow window.
-fn credit<'a>(
-    k: Colors,
-    i: usize,
-    who: &'static Person,
-    m: Moment,
-    under: bool,
-    light: Option<iced::widget::image::Handle>,
-) -> El<'a> {
-    let words = m.words();
-    let name = strong(who.name, 14, part(k.text, words));
-    let title = title(k, who, words, m.snow);
-    let head = row![name, title].spacing(8).align_y(Alignment::Center);
+/// One person's row: the picture, the words and the button. `under` puts
+/// the button under the words, in a narrow window.
+fn credit<'a>(k: Colors, i: usize, who: &'static Person, under: bool, moves: bool) -> El<'a> {
     let identity = column![
-        head,
-        // On the light, the quieter line comes forward to stay readable.
-        label(
-            who.handle,
-            11,
-            part(mix(k.secondary, k.text, m.lift()), words),
-        ),
+        row![strong(who.name, 14, k.text), title(k, who, moves)]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        label(who.handle, 11, k.secondary),
     ]
     .spacing(2)
     .width(Length::Fill);
-    // The picture has room round it for its blur, taken from the row's
-    // own padding: the row is no bigger for it.
-    let shows = m.picture();
-    let face: El = match (shows > 0.01)
-        .then(|| credits::portrait(i, m.blur()))
-        .flatten()
-    {
+    let face: El = match credits::portrait(i) {
         Some(picture) => image(picture)
-            .width(credits::BOX)
-            .height(credits::BOX)
-            .opacity(shows)
+            .width(credits::FACE)
+            .height(credits::FACE)
             .into(),
-        None => Space::new().width(credits::BOX).height(credits::BOX).into(),
+        None => Space::new().width(credits::FACE).into(),
     };
     let github = btn(
         k,
@@ -211,43 +143,22 @@ fn credit<'a>(
         "GitHub",
         Some(Msg::OpenUrl(who.url)),
     );
-    let gap = GAP - credits::MARGIN;
-    let padding = pad(0., credits::PAD_X, 0., credits::PAD_X - credits::MARGIN);
-    let body: El = if under {
-        let body = column![
-            row![face, identity]
-                .spacing(gap)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-            container(github).padding(pad(0., 0., credits::PAD_Y, credits::MARGIN)),
-        ]
-        .padding(padding)
-        .width(Length::Fill);
-        body.into()
-    } else {
-        let body = row![
-            face,
-            identity,
-            container(github).padding(pad(0., 0., 0., GAP - gap))
-        ]
-        .spacing(gap)
+    let who = row![face, identity]
+        .spacing(GAP)
         .align_y(Alignment::Center)
-        .padding(padding);
-        body.into()
+        .width(Length::Fill);
+    let body: El = if under {
+        column![who, github].spacing(credits::PAD_Y).into()
+    } else {
+        row![who, github]
+            .spacing(GAP)
+            .align_y(Alignment::Center)
+            .into()
     };
-    let row = Stack::new().push(body);
-    // The light is stretched over the row, whatever its size turns out.
-    match light {
-        Some(light) => row
-            .push_under(
-                image(light)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .content_fit(ContentFit::Fill),
-            )
-            .into(),
-        None => row.into(),
-    }
+    container(body)
+        .padding([credits::PAD_Y, credits::PAD_X])
+        .width(Length::Fill)
+        .into()
 }
 
 #[cfg(test)]

@@ -63,7 +63,7 @@ pub struct ClockPrefs {
     pub enabled: bool,
     pub docked: bool,
     pub seconds: bool,
-    /// Runtime only: set by App::sync_clock from Reduce motion and never
+    /// Runtime only: set by App::sync_clock from App::calm and never
     /// saved. Don't add it back to `write`.
     pub motion: bool,
     pub attendo_linked: bool,
@@ -157,9 +157,8 @@ impl ClockPrefs {
             "clock_pinned" => {}
             "clock_docked" => self.docked = parse_bool(value, line)?,
             "clock_seconds" => self.seconds = parse_bool(value, line)?,
-            // The island-only Animations switch moved to General → Reduce
-            // motion; it is read once so an old "off" can carry over.
-            "clock_motion" => self.motion = parse_bool(value, line)?,
+            // The island's own Animations switch: GNOME's decides now.
+            "clock_motion" => {}
             "clock_attendo_linked" => self.attendo_linked = parse_bool(value, line)?,
             // The old clock_goal_mins was a daily target. Leave it behind on upgrade.
             "clock_weekly_goal_mins" => {

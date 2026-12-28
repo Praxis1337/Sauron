@@ -91,9 +91,6 @@ pub struct Config {
     pub preset: SecurityPreset,
     pub theme: ThemeMode,
     pub accent: Accent,
-    /// Less motion in the window and the island. None follows GNOME's
-    /// enable-animations; Some(v) is the person's own choice.
-    pub reduce_motion: Option<bool>,
     pub monitoring: bool,
     pub watch_sessions: bool,
     pub custom_ports: std::collections::BTreeMap<u16, String>,
@@ -173,9 +170,6 @@ pub struct Config {
     pub desktop_clock: ClockPrefs,
     /// The Log time first-time setup & limitations popup was shown once.
     pub logtime_setup_seen: bool,
-    /// The people in Settings › General have arrived once, out of their
-    /// blur: from then on they're simply there.
-    pub credits_seen: bool,
     /// "Not now" on the Vault page's "Enroll your face again": it never
     /// comes back.
     pub face_again_dismissed: bool,
@@ -199,7 +193,6 @@ impl Default for Config {
             preset: SecurityPreset::Relaxed,
             theme: ThemeMode::System,
             accent: Accent::Clay,
-            reduce_motion: None,
             monitoring: true,
             watch_sessions: true,
             custom_ports: Default::default(),
@@ -236,7 +229,6 @@ impl Default for Config {
             week_start: 0,
             desktop_clock: ClockPrefs::default(),
             logtime_setup_seen: false,
-            credits_seen: false,
             face_again_dismissed: false,
             ui: UiPrefs::default(),
             eye_comfort: crate::eye_comfort::EyeComfortConfig::default(),
@@ -408,7 +400,6 @@ impl Config {
             beta_intro_revision: BETA_INTRO_REVISION,
             news_revision: NEWS_REVISION,
             logtime_setup_seen: true,
-            credits_seen: true,
             unread: Some(file),
             ..Self::default()
         };

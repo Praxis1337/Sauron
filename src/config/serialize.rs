@@ -12,9 +12,6 @@ impl Config {
         let _ = writeln!(out, "preset={}", self.preset.as_ini_str());
         let _ = writeln!(out, "theme={}", self.theme.as_ini_str());
         let _ = writeln!(out, "accent={}", self.accent.as_ini_str());
-        if let Some(v) = self.reduce_motion {
-            let _ = writeln!(out, "reduce_motion={v}");
-        }
         let _ = writeln!(out, "monitoring={}", self.monitoring);
         let _ = writeln!(out, "watch_sessions={}", self.watch_sessions);
         for (port, label) in &self.custom_ports {
@@ -99,7 +96,6 @@ impl Config {
         let _ = writeln!(out, "share_encrypt_vault={}", self.share_encrypt_vault);
         let _ = writeln!(out, "week_start={}", Self::weekday_ini_str(self.week_start));
         let _ = writeln!(out, "logtime_setup_seen={}", self.logtime_setup_seen);
-        let _ = writeln!(out, "credits_seen={}", self.credits_seen);
         let _ = writeln!(out, "face_again_dismissed={}", self.face_again_dismissed);
         self.desktop_clock.write(&mut out);
         let (win_w, win_h) = self.ui.clamped_window_size();

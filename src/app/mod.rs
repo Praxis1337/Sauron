@@ -395,8 +395,6 @@ pub struct App {
     locking: Vec<PathBuf>,
     /// The light on folders that just opened or locked.
     vault_lights: glow::VaultLights,
-    /// The people in Settings › General: which rows show, and since when.
-    credits: credits::Credits,
     /// The "in use" sheet: who uses the item, and since when Sauron has
     /// been closing them (`None` until "Close … and lock").
     lock_busy_users: Vec<(u32, String)>,
@@ -489,12 +487,6 @@ impl App {
         let island = c.desktop_clock.enabled && !desktop_clock::on_wayland();
         let (win_w, win_h) = c.ui.clamped_window_size();
         let attendo = attendo::State::new(&p.data_dir, c.desktop_clock.attendo_linked);
-        // The people in General arrive once: seen before, they're there.
-        let credits = if c.credits_seen {
-            credits::Credits::played()
-        } else {
-            credits::Credits::default()
-        };
         let mut app = Self {
             attendo,
             update_status: String::new(),
@@ -666,7 +658,6 @@ impl App {
             banner: None,
             locking: Vec::new(),
             vault_lights: glow::VaultLights::default(),
-            credits,
             lock_busy_users: Vec::new(),
             lock_busy_closing: None,
             lock_busy_gen: 0,

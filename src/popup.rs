@@ -617,13 +617,15 @@ impl glass_card::Card for Popup {
             );
         }
         let detail: Element<'_, Msg> = if scrolls {
-            scrollable(detail)
-                .id(detail_id())
-                .on_scroll(|at| Msg::Scrolled(at.absolute_offset().y))
-                .style(rail(k))
-                .height(room)
-                .width(Length::Fill)
-                .into()
+            crate::wheel::glide(
+                scrollable(detail)
+                    .id(detail_id())
+                    .on_scroll(|at| Msg::Scrolled(at.absolute_offset().y))
+                    .style(rail(k))
+                    .height(room)
+                    .width(Length::Fill),
+                self.stage.calm,
+            )
         } else {
             detail.into()
         };

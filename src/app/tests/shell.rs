@@ -575,7 +575,7 @@ fn show_settings(app: &mut App) {
 
 #[test]
 fn new_marks_go_once_their_section_has_been_seen() {
-    use crate::app::types::section::{ENCRYPTION, GENERAL, ISLAND, LOG_TIME, SHARE};
+    use crate::app::types::section::{ENCRYPTION, ISLAND, LOG_TIME, SHARE};
     let (mut app, home) = home_app("new-marks");
     app.focused = true;
     // Settings opens on the section it was last on: one with nothing new.
@@ -597,8 +597,8 @@ fn new_marks_go_once_their_section_has_been_seen() {
     // Each section changed to is seen, too.
     show_settings(&mut app);
     let _ = app.update(Msg::SettingsSection(LOG_TIME));
-    let _ = app.update(Msg::SettingsSection(GENERAL));
-    assert!(app.new_marks_in(LOG_TIME) && app.new_marks_in(GENERAL));
+    let _ = app.update(Msg::SettingsSection(SHARE));
+    assert!(app.new_marks_in(LOG_TIME));
     let _ = app.view();
     // A hidden window shows nothing: a section changed to then isn't seen.
     let _ = app.update(Msg::Background);
@@ -610,24 +610,24 @@ fn new_marks_go_once_their_section_has_been_seen() {
     // Encryption opens the Vault): the marks seen are gone all the same.
     app.tab = Tab::Vault;
     let _ = app.update(Msg::Frame);
-    assert!(!app.new_marks_in(ENCRYPTION) && !app.new_marks_in(GENERAL));
+    assert!(!app.new_marks_in(ENCRYPTION) && !app.new_marks_in(LOG_TIME));
     // It's saved: the next start doesn't show them again.
     let next = Config::load(&app.p).unwrap();
-    for seen in [ISLAND, LOG_TIME, GENERAL, ENCRYPTION] {
+    for seen in [ISLAND, LOG_TIME, ENCRYPTION] {
         assert!(!next.new_marks_unseen(seen));
     }
     assert!(!app.new_marks_anywhere());
     // Reduce motion keeps the marks still.
-    app.c.reduce_motion = Some(true);
+    app.system_calm = true;
     assert!(!app.new_marks_glinting());
     std::fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
 fn opening_settings_straight_to_a_section_leaves_the_one_before_unseen() {
-    use crate::app::types::section::{GENERAL, ISLAND, KEYBOARD, PROTECTION};
+    use crate::app::types::section::{ISLAND, KEYBOARD, LOG_TIME, PROTECTION};
     // Home's status card, Log time's "Island settings" and the shortcuts
-    // list each open Settings on a section of their own: General, where
+    // list each open Settings on a section of their own: Log time, where
     // Settings was last, never came on screen.
     for (name, msg, lands_on) in [
         ("status", Msg::StatusSettings, PROTECTION),
@@ -636,13 +636,13 @@ fn opening_settings_straight_to_a_section_leaves_the_one_before_unseen() {
     ] {
         let (mut app, home) = home_app(&format!("new-marks-straight-{name}"));
         app.focused = true;
-        assert_eq!(app.settings_section, GENERAL);
+        app.settings_section = LOG_TIME;
         let _ = app.update(msg);
         assert_eq!((app.tab, app.settings_section), (Tab::Settings, lands_on));
         let saved = Config::load(&app.p).unwrap();
         assert!(
-            saved.new_marks_unseen(GENERAL),
-            "{name}: General's marks used up though General was never shown"
+            saved.new_marks_unseen(LOG_TIME),
+            "{name}: Log time's marks used up though it was never shown"
         );
         // The section it did open on is seen.
         assert_eq!(
@@ -651,7 +651,7 @@ fn opening_settings_straight_to_a_section_leaves_the_one_before_unseen() {
             "{name}"
         );
         let _ = app.update(Msg::Tab(Tab::Home));
-        assert!(app.new_marks_in(GENERAL), "{name}");
+        assert!(app.new_marks_in(LOG_TIME), "{name}");
         std::fs::remove_dir_all(home).unwrap();
     }
 }
@@ -659,26 +659,27 @@ fn opening_settings_straight_to_a_section_leaves_the_one_before_unseen() {
 #[test]
 fn new_marks_wait_while_the_intro_or_a_popup_covers_settings() {
     use super::welcome::Welcome;
-    use crate::app::types::section::GENERAL;
-    let unseen = |app: &App| Config::load(&app.p).is_ok_and(|c| c.new_marks_unseen(GENERAL));
+    use crate::app::types::section::LOG_TIME;
+    let unseen = |app: &App| Config::load(&app.p).is_ok_and(|c| c.new_marks_unseen(LOG_TIME));
     // The notice to accept again covers the whole window.
     let (mut app, home) = home_app("new-marks-covered");
     app.focused = true;
+    app.settings_section = LOG_TIME;
     app.c.welcome_seen = true;
     app.welcome = Some(Welcome::notice_only());
     let _ = app.update(Msg::ShowSettings);
     assert_eq!(app.tab, Tab::Settings);
-    assert!(unseen(&app), "General seen while the intro covered it");
+    assert!(unseen(&app), "seen while the intro covered it");
     // A popup over Settings: its blurred page isn't read either.
     app.welcome = None;
     app.open(Modal::Discord);
     let _ = app.update(Msg::Frame);
-    assert!(unseen(&app), "General seen under a popup");
+    assert!(unseen(&app), "seen under a popup");
     // Uncovered, the section is on screen: seen.
     let _ = app.update(Msg::Close);
     assert!(app.modal.is_none());
     assert!(!unseen(&app));
-    assert!(app.new_marks_in(GENERAL), "still there on this visit");
+    assert!(app.new_marks_in(LOG_TIME), "still there on this visit");
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -858,7 +859,7 @@ fn a_popup_opened_while_hidden_gets_its_blurred_page_on_show() {
     assert!(app.backdrop.since.is_some());
     // Hiding and showing again with the picture taken changes nothing:
     // the popup is there at once, not held back for a picture it has.
-    app.c.reduce_motion = Some(true);
+    app.system_calm = true;
     std::thread::sleep(Duration::from_millis(60));
     assert_eq!(app.backdrop_fade(app.opened), 1.);
     let opened = app.opened;
@@ -879,7 +880,7 @@ fn a_popup_shown_on_slow_frames_gets_frames_until_it_has_faded_in() {
         let (mut app, home) = home_app(&format!("late-popup-{calm}"));
         app.welcome = None;
         app.tab = Tab::Vault;
-        app.c.reduce_motion = Some(calm);
+        app.system_calm = calm;
         let _ = app.update(Msg::Background);
         let _ = app.update(Msg::WindowHidden);
         let _ = app.update(Msg::ShowDiscord);
@@ -961,7 +962,7 @@ fn updated_app(name: &str) -> (App, std::path::PathBuf) {
     app.welcome = None;
     app.modal = None;
     app.focused = true;
-    app.c.reduce_motion = Some(true);
+    app.system_calm = true;
     app.c.welcome_seen = true;
     app.c.notice_accepted = true;
     app.c.beta_intro_revision = sauron::config::BETA_INTRO_REVISION;
@@ -1096,80 +1097,16 @@ fn whats_new_left_behind_does_not_stop_attendo_or_cover_settings() {
     std::fs::remove_dir_all(home).unwrap();
 }
 
-/// The people at the foot of Settings › General ask for frames only while
-/// their rows show: not with Reduce motion, not under a sheet or the
-/// palette, and not for rows seen on an earlier visit to the page.
+/// The people at the foot of Settings › General draw in every layout, in
+/// both themes: the button under the words (920), beside them (980, 1240),
+/// and the sections as tabs (780).
 #[test]
-fn the_people_in_general_move_only_while_they_show() {
-    use crate::app::{
-        credits::Event,
-        types::section::{GENERAL, SHARE},
-    };
-    let (mut app, home) = home_app("credits");
-    app.welcome = None;
-    app.modal = None;
+fn the_people_in_general_draw_in_every_layout() {
+    let (mut app, home) = calm_app("credits");
+    app.system_calm = false;
     app.focused = true;
-    app.c.reduce_motion = Some(false);
     show_settings(&mut app);
-    let _ = app.update(Msg::SettingsSection(GENERAL));
-    // The test keeps no time: a row is seen an hour from now, so it's
-    // still arriving however slowly these lines run.
-    let far = Instant::now() + Duration::from_secs(3600);
-    let see = |app: &mut App, i: usize| {
-        let since = app.credits_since();
-        app.credits.pace(true, Instant::now());
-        app.credits.hear(Event::Shown(i), since, far);
-    };
-    // Nothing of them in view yet: nothing moves.
-    assert!(!app.credits_moving(Instant::now()) && !app.credits_arriving(far));
-    let _ = app.view();
-    // A row scrolls into view: it arrives, then its snow keeps falling.
-    see(&mut app, 2);
-    assert!(app.credits_arriving(far) && app.credits_moving(Instant::now()));
-    assert!(app.animating());
-    assert!(
-        !app.credits_arriving(far + Duration::from_secs(30)) && app.credits_moving(Instant::now())
-    );
-    let _ = app.update(Msg::Credits(Event::Over(2, true)));
-    let _ = app.view();
-    // Behind other windows it still finishes arriving, then rests.
-    app.focused = false;
-    assert!(app.animating(), "it finishes arriving");
-    assert!(app.credits_arriving(far) && !app.credits_moving(Instant::now()));
-    app.focused = true;
-    // A sheet or the palette over the page: the snow waits.
-    app.open(Modal::Discord);
-    assert!(!app.credits_moving(Instant::now()));
-    app.modal = None;
-    let _ = app.update(Msg::PaletteOpen);
-    assert!(app.palette.is_some() && !app.credits_moving(Instant::now()));
-    let _ = app.update(Msg::PaletteClose);
-    app.palette_closing = None;
-    assert!(app.credits_moving(Instant::now()));
-    // Reduce motion: all of it is there, and still.
-    app.c.reduce_motion = Some(true);
-    assert!(!app.credits_moving(Instant::now()) && !app.credits_arriving(far));
-    let _ = app.view();
-    app.c.reduce_motion = Some(false);
-    // Scrolled out of view again.
-    let _ = app.update(Msg::Credits(Event::Hidden(2)));
-    assert!(!app.credits_moving(Instant::now()));
-    // Seen, then the section was left: on coming back it has to be seen
-    // again before it moves.
-    let _ = app.update(Msg::Credits(Event::Shown(0)));
-    assert!(app.credits_moving(Instant::now()));
-    let _ = app.update(Msg::SettingsSection(SHARE));
-    assert!(!app.credits_moving(Instant::now()));
-    let _ = app.update(Msg::SettingsSection(GENERAL));
-    assert!(
-        !app.credits_moving(Instant::now()),
-        "seen on the earlier visit"
-    );
-    let _ = app.update(Msg::Credits(Event::Shown(0)));
-    assert!(app.credits_moving(Instant::now()));
-    // Every layout draws, in both themes: the button under the words
-    // (920), beside them (980, 1240),
-    // and the sections as tabs (780).
+    let _ = app.update(Msg::SettingsSection(crate::app::types::section::GENERAL));
     for theme in [
         sauron::config::ThemeMode::Dark,
         sauron::config::ThemeMode::Light,
@@ -1180,83 +1117,6 @@ fn the_people_in_general_move_only_while_they_show() {
             let _ = app.view();
         }
     }
-    // Left alone they come to rest, and the page asks for no more frames
-    // until the pointer is on one of them.
-    let since = app.credits_since();
-    let late = Instant::now() + Duration::from_secs(20);
-    app.pace_credits_at(late);
-    assert!(app.credits.showing(since) && !app.credits_moving(late));
-    app.credits.hear(Event::Over(0, true), since, late);
-    app.pace_credits_at(late);
-    assert!(app.credits_moving(late));
-    // Another page: nothing of them moves there.
-    let _ = app.update(Msg::Tab(Tab::Home));
-    assert!(!app.credits_moving(Instant::now()));
-    std::fs::remove_dir_all(home).unwrap();
-}
-
-/// The people's arrival plays once: Sauron remembers it has, and from
-/// then on they're simply there, after a restart too.
-#[test]
-fn the_people_arrive_once_and_it_is_remembered() {
-    use crate::app::{credits::Event, types::section::GENERAL};
-    let (mut app, home) = home_app("credits-once");
-    app.welcome = None;
-    app.modal = None;
-    app.focused = true;
-    app.c.reduce_motion = Some(false);
-    show_settings(&mut app);
-    let _ = app.update(Msg::SettingsSection(GENERAL));
-    let since = app.credits_since();
-    let after = |s: u64| since + Duration::from_secs(s);
-    // Seen for the first time: it arrives, and nothing is saved before
-    // it has.
-    app.credits.pace(true, since);
-    app.credits.hear(Event::Shown(0), since, since);
-    assert!(app.credits_arriving(since));
-    app.pace_credits_at(since);
-    assert!(!app.c.credits_seen);
-    // One row arrived, the others never looked at: not remembered.
-    app.pace_credits_at(after(10));
-    assert!(!app.c.credits_seen);
-    // Under a sheet the arrival waits, and nothing is remembered there.
-    app.credits.pace(true, after(10));
-    app.credits.hear(Event::Shown(1), since, after(10));
-    app.credits.hear(Event::Shown(2), since, after(10));
-    app.open(Modal::Discord);
-    app.pace_credits_at(after(10));
-    assert!(!app.credits_arriving(after(10)));
-    app.pace_credits_at(after(30));
-    assert!(!app.c.credits_seen);
-    app.modal = None;
-    // All three arrived, in sight: remembered, on disk too.
-    app.pace_credits_at(after(30));
-    assert!(app.credits_arriving(after(30)) && !app.c.credits_seen);
-    app.pace_credits_at(after(40));
-    assert!(app.c.credits_seen);
-    assert!(Config::load(&app.p).unwrap().credits_seen);
-    // A row scrolled out and back on the same visit still arrives.
-    app.credits.hear(Event::Hidden(2), since, after(50));
-    app.credits.hear(Event::Shown(2), since, after(50));
-    assert!(app.credits_arriving(after(50)));
-    // The next visit: nothing arrives, the rows are there and the snow
-    // still falls.
-    let _ = app.update(Msg::Tab(Tab::Home));
-    show_settings(&mut app);
-    let _ = app.update(Msg::Credits(Event::Shown(2)));
-    assert!(!app.credits_arriving(app.credits_since()) && app.credits_moving(Instant::now()));
-    let _ = app.view();
-    // After a restart it's the same.
-    let config = Config::load(&app.p).unwrap();
-    let (mut again, _) = App::new((app.p.clone(), config, Tab::Settings));
-    again.welcome = None;
-    again.modal = None;
-    again.focused = true;
-    again.c.reduce_motion = Some(false);
-    again.settings_section = GENERAL;
-    let _ = again.update(Msg::Credits(Event::Shown(0)));
-    assert!(!again.credits_arriving(again.credits_since()) && again.credits_moving(Instant::now()));
-    let _ = again.view();
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -1400,56 +1260,4 @@ fn page_shortcuts_wait_for_popups_and_tours_to_close() {
     let _ = app.update(Msg::SideBack);
     assert_eq!(app.tab, Tab::Home);
     std::fs::remove_dir_all(home).unwrap();
-}
-
-/// Leaving the page before the people have all arrived doesn't use the
-/// arrival up: it plays again on the next visit, and is remembered then.
-#[test]
-fn an_arrival_left_early_plays_again() {
-    use crate::app::{credits::Event, types::section::GENERAL};
-    let (mut app, home) = home_app("credits-early");
-    app.welcome = None;
-    app.modal = None;
-    app.focused = true;
-    app.c.reduce_motion = Some(false);
-    show_settings(&mut app);
-    let _ = app.update(Msg::SettingsSection(GENERAL));
-    for i in 0..3 {
-        let _ = app.update(Msg::Credits(Event::Shown(i)));
-    }
-    // Left at once, then back.
-    let _ = app.update(Msg::Tab(Tab::Home));
-    assert!(!app.c.credits_seen);
-    show_settings(&mut app);
-    let since = app.credits_since();
-    assert!(
-        !app.credits_moving(Instant::now()),
-        "not there before they're seen again"
-    );
-    app.credits.pace(true, since);
-    for i in 0..3 {
-        app.credits.hear(Event::Shown(i), since, since);
-    }
-    assert!(app.credits_arriving(since), "it plays again");
-    app.pace_credits_at(since + Duration::from_secs(10));
-    assert!(app.c.credits_seen && Config::load(&app.p).unwrap().credits_seen);
-    // With Reduce motion the rows are there without arriving, and that
-    // isn't remembered as the arrival: it still plays once motion is on.
-    let (mut calm, calm_home) = calm_app("credits-calm");
-    calm.focused = true;
-    show_settings(&mut calm);
-    let _ = calm.update(Msg::SettingsSection(GENERAL));
-    for i in 0..3 {
-        let _ = calm.update(Msg::Credits(Event::Shown(i)));
-    }
-    let _ = calm.update(Msg::Tab(Tab::Home));
-    assert!(!calm.c.credits_seen);
-    calm.c.reduce_motion = Some(false);
-    show_settings(&mut calm);
-    let since = calm.credits_since();
-    calm.credits.pace(true, since);
-    calm.credits.hear(Event::Shown(0), since, since);
-    assert!(calm.credits_arriving(since));
-    std::fs::remove_dir_all(home).unwrap();
-    std::fs::remove_dir_all(calm_home).unwrap();
 }

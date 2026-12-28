@@ -45,8 +45,6 @@ pub enum Switch {
     StartAtLogin,
     /// Update to dev builds (from the `dev` branch) instead of stable ones.
     DevBuilds,
-    /// Less motion in the window and the island.
-    ReduceMotion,
 }
 /// The update card's window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,9 +93,6 @@ pub enum Msg {
     OpenFolder(PathBuf),
     /// Open an external web link in the default browser.
     OpenUrl(&'static str),
-    /// A row of the people in Settings › General came into view, left it,
-    /// or has the pointer over it.
-    Credits(super::credits::Event),
     /// Add the typed `~/...` folder inside the guided protection setup.
     GuideAddTyped,
     /// Show this part of Settings.

@@ -8,6 +8,7 @@ mod popup;
 mod sessions;
 mod theme;
 mod update_card;
+mod wheel;
 use sauron::audit::AuditLogger;
 use sauron::cli::{parse_cli_args, version_text, CliAction, Tab};
 use sauron::config::{AppPaths, Config};

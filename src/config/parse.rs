@@ -23,7 +23,6 @@ impl Config {
         let mut custom_ports = std::collections::BTreeMap::new();
         let mut parsed_theme: Option<ThemeMode> = None;
         let mut parsed_accent: Option<Accent> = None;
-        let mut parsed_reduce_motion: Option<bool> = None;
         let mut parsed_watch_vnc: Option<bool> = None;
         let mut settings_version: u32 = 1;
         let mut parsed_watch_ssh: Option<bool> = None;
@@ -56,7 +55,6 @@ impl Config {
         let mut clock = ClockPrefs::default();
         let mut parsed_week_start: Option<u8> = None;
         let mut parsed_logtime_setup_seen: Option<bool> = None;
-        let mut parsed_credits_seen: Option<bool> = None;
         let mut parsed_face_again_dismissed: Option<bool> = None;
         let mut news_revision: Option<u32> = None;
         let mut parsed_window_width: Option<u32> = None;
@@ -158,13 +156,6 @@ impl Config {
                         .ok()
                         .and_then(Accent::from_name)
                 }
-                "reduce_motion" => match parse_bool(val_bytes, line_num) {
-                    Ok(v) => parsed_reduce_motion = Some(v),
-                    Err(err) if lenient => {
-                        warnings.push(format!("{err}; using default reduce_motion"))
-                    }
-                    Err(err) => return Err(err),
-                },
                 "theme" => match parse_theme(val_bytes, line_num) {
                     Ok(v) => parsed_theme = Some(v),
                     Err(err) if lenient => warnings.push(format!("{err}; using default theme")),
@@ -423,13 +414,6 @@ impl Config {
                         });
                     }
                 }
-                "credits_seen" => match parse_bool(val_bytes, line_num) {
-                    Ok(v) => parsed_credits_seen = Some(v),
-                    Err(err) if lenient => {
-                        warnings.push(format!("{err}; using default credits_seen"))
-                    }
-                    Err(err) => return Err(err),
-                },
                 "logtime_setup_seen" => match parse_bool(val_bytes, line_num) {
                     Ok(v) => parsed_logtime_setup_seen = Some(v),
                     Err(err) if lenient => {
@@ -635,10 +619,6 @@ impl Config {
         if let Some(accent) = parsed_accent {
             cfg.accent = accent;
         }
-        // The island's own Animations switch became Reduce motion for the
-        // whole app: an old "off" turns it on, unless the new key is there.
-        cfg.reduce_motion = parsed_reduce_motion.or((!clock.motion).then_some(true));
-        clock.motion = true;
         // Before version 2 the Normal and Relaxed presets left SSH off, and
         // every file saved that switch. In such a file a preset other than
         // Custom decides it, so SSH turns on.
@@ -731,9 +711,6 @@ impl Config {
         }
         if let Some(v) = parsed_logtime_setup_seen {
             cfg.logtime_setup_seen = v;
-        }
-        if let Some(v) = parsed_credits_seen {
-            cfg.credits_seen = v;
         }
         if let Some(v) = parsed_face_again_dismissed {
             cfg.face_again_dismissed = v;

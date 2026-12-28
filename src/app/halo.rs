@@ -351,11 +351,6 @@ impl Spot {
             level,
         }
     }
-
-    #[cfg(test)]
-    pub fn level(&self) -> f32 {
-        self.level
-    }
 }
 
 /// A soft band of light round a circle.
@@ -421,12 +416,7 @@ fn paint(place: Place, spots: &[Spot], band: Option<&Band>, dark: bool) -> Handl
 
 /// The same light, as pixels: the picture's width and height, then its
 /// colours.
-pub fn pixels(
-    place: Place,
-    spots: &[Spot],
-    band: Option<&Band>,
-    dark: bool,
-) -> (u32, u32, Vec<u8>) {
+fn pixels(place: Place, spots: &[Spot], band: Option<&Band>, dark: bool) -> (u32, u32, Vec<u8>) {
     let w = (place.width / SMALLER).ceil().max(1.) as u32;
     let h = (place.height / SMALLER).ceil().max(1.) as u32;
     let (sx, sy) = (place.width / w as f32, place.height / h as f32);

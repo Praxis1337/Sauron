@@ -1,10 +1,10 @@
 use iced::{
     advanced::{
-        layout, mouse, overlay, renderer,
-        widget::{tree, Operation, Tree},
+        layout, mouse, renderer,
+        widget::{Operation, Tree},
         Clipboard, Layout, Shell, Widget,
     },
-    Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
+    Element, Event, Length, Rectangle, Renderer, Size, Theme,
 };
 
 /// A full-window dialog owns pointer, keyboard, and focus events while visible.
@@ -211,139 +211,11 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for CleanCanvas<'a, M> {
         s: &mut Shell<'_, M>,
         v: &Rectangle,
     ) {
-        self.inner
-            .as_widget_mut()
-            .update(&mut t.children[0], e, l, c, r, b, s, v)
-    }
-    fn operate(&mut self, t: &mut Tree, l: Layout, r: &Renderer, o: &mut dyn Operation) {
-        self.inner
-            .as_widget_mut()
-            .operate(&mut t.children[0], l, r, o)
-    }
-    fn mouse_interaction(
-        &self,
-        t: &Tree,
-        l: Layout,
-        c: mouse::Cursor,
-        v: &Rectangle,
-        r: &Renderer,
-    ) -> mouse::Interaction {
-        self.inner
-            .as_widget()
-            .mouse_interaction(&t.children[0], l, c, v, r)
-    }
-}
-
-/// Tells the app when its content comes into view or leaves it, and when
-/// the pointer comes over it or leaves.
-///
-/// It says where things stand the first time it's drawn, in view or not
-/// (and again when its `key` changes). So what the app knows never stays
-/// left over from widgets that are gone: a page built again says again
-/// what shows.
-pub struct Watch<'a, M, K> {
-    inner: Element<'a, M>,
-    key: K,
-    shown: Box<dyn Fn(bool) -> M + 'a>,
-    over: Box<dyn Fn(bool) -> M + 'a>,
-}
-
-/// What a [`Watch`] last told the app.
-struct Watched<K> {
-    key: K,
-    shown: Option<bool>,
-    over: Option<bool>,
-}
-
-/// `content`, watched: `shown` is told whether it's in view, `over`
-/// whether the pointer is on it.
-pub fn watch<'a, M: 'a, K: Clone + PartialEq + 'static>(
-    content: impl Into<Element<'a, M>>,
-    key: K,
-    shown: impl Fn(bool) -> M + 'a,
-    over: impl Fn(bool) -> M + 'a,
-) -> Element<'a, M> {
-    Element::new(Watch {
-        inner: content.into(),
-        key,
-        shown: Box::new(shown),
-        over: Box::new(over),
-    })
-}
-
-impl<'a, M: 'a, K: Clone + PartialEq + 'static> Widget<M, Theme, Renderer> for Watch<'a, M, K> {
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Watched<K>>()
-    }
-    fn state(&self) -> tree::State {
-        tree::State::new(Watched {
-            key: self.key.clone(),
-            shown: None,
-            over: None,
-        })
-    }
-    fn size(&self) -> Size<Length> {
-        self.inner.as_widget().size()
-    }
-    fn size_hint(&self) -> Size<Length> {
-        self.inner.as_widget().size_hint()
-    }
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.inner)]
-    }
-    fn diff(&self, t: &mut Tree) {
-        t.diff_children(std::slice::from_ref(&self.inner));
-    }
-    fn layout(&mut self, t: &mut Tree, r: &Renderer, l: &layout::Limits) -> layout::Node {
-        self.inner.as_widget_mut().layout(&mut t.children[0], r, l)
-    }
-    fn draw(
-        &self,
-        t: &Tree,
-        r: &mut Renderer,
-        th: &Theme,
-        s: &renderer::Style,
-        l: Layout,
-        c: mouse::Cursor,
-        v: &Rectangle,
-    ) {
-        self.inner
-            .as_widget()
-            .draw(&t.children[0], r, th, s, l, c, v);
-    }
-    fn update(
-        &mut self,
-        t: &mut Tree,
-        e: &Event,
-        l: Layout,
-        c: mouse::Cursor,
-        r: &Renderer,
-        b: &mut dyn Clipboard,
-        s: &mut Shell<'_, M>,
-        v: &Rectangle,
-    ) {
-        let told = t.state.downcast_mut::<Watched<K>>();
-        if told.key != self.key {
-            *told = Watched {
-                key: self.key.clone(),
-                shown: None,
-                over: None,
-            };
-        }
-        let bounds = l.bounds();
-        // In view or not is known once it's laid out where it's drawn.
-        if let Event::Window(iced::window::Event::RedrawRequested(_)) = e {
-            let shown = bounds.intersects(v);
-            if told.shown != Some(shown) {
-                told.shown = Some(shown);
-                s.publish((self.shown)(shown));
-            }
-        }
-        // Only the part of it in view can have the pointer on it.
-        let over = c.position_over(bounds).is_some_and(|at| v.contains(at));
-        if told.over != Some(over) {
-            told.over = Some(over);
-            s.publish((self.over)(over));
+        // Scrolled out of view, a drawing that moves waits.
+        if matches!(e, Event::Window(iced::window::Event::RedrawRequested(_)))
+            && !l.bounds().intersects(v)
+        {
+            return;
         }
         self.inner
             .as_widget_mut()
@@ -365,17 +237,5 @@ impl<'a, M: 'a, K: Clone + PartialEq + 'static> Widget<M, Theme, Renderer> for W
         self.inner
             .as_widget()
             .mouse_interaction(&t.children[0], l, c, v, r)
-    }
-    fn overlay<'b>(
-        &'b mut self,
-        t: &'b mut Tree,
-        l: Layout<'b>,
-        r: &Renderer,
-        v: &Rectangle,
-        translation: Vector,
-    ) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
-        self.inner
-            .as_widget_mut()
-            .overlay(&mut t.children[0], l, r, v, translation)
     }
 }

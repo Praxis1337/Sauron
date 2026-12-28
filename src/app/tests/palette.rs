@@ -398,7 +398,7 @@ fn ctrl_p_focus_finds_the_field_during_the_wait_and_keeps_it() {
     let renderer = headless_renderer();
     for calm in [false, true] {
         let (mut app, home) = calm_app(&format!("palette-focus-{calm}"));
-        app.c.reduce_motion = Some(calm);
+        app.system_calm = calm;
         let _ = app.update(Msg::PaletteOpen);
         assert!(app.palette.is_some());
         // The picture has just been asked for: the panel waits. (Set ahead
@@ -466,7 +466,7 @@ fn the_waiting_palette_draws_nothing_over_the_page() {
     let mut renderer = headless_renderer();
     for calm in [false, true] {
         let (mut app, home) = calm_app(&format!("palette-pixels-{calm}"));
-        app.c.reduce_motion = Some(calm);
+        app.system_calm = calm;
         let _ = app.update(Msg::PaletteOpen);
         // The page's own slide-in is over, so only the palette can differ.
         app.tab_changed = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();

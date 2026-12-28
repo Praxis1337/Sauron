@@ -15,7 +15,7 @@ pub(super) fn calm_app(name: &str) -> (App, PathBuf) {
     let (mut app, home) = home_app(name);
     app.welcome = None;
     app.modal = None;
-    app.c.reduce_motion = Some(true);
+    app.system_calm = true;
     (app, home)
 }
 
@@ -66,11 +66,11 @@ impl RealVault {
     pub(super) fn app(&self) -> App {
         let cfg = Config {
             encrypt_dirs: self.dirs.clone(),
-            reduce_motion: Some(true),
             ..Config::default()
         };
         cfg.save_atomic(&self.p).unwrap();
         let (mut app, _) = App::new((self.p.clone(), cfg, Tab::Vault));
+        app.system_calm = true;
         app.welcome = None;
         app.modal = None;
         app

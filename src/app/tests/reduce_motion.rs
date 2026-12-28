@@ -10,10 +10,10 @@ fn reduce_motion_stops_transition_frames_but_keeps_timed_ones() {
     let _ = app.update(Msg::Tab(Tab::Settings));
     assert!(!app.animating());
     // Without Reduce motion the same change slides.
-    app.c.reduce_motion = Some(false);
+    app.system_calm = false;
     let _ = app.update(Msg::Tab(Tab::Monitor));
     assert!(app.animating());
-    app.c.reduce_motion = Some(true);
+    app.system_calm = true;
     assert!(!app.animating());
 
     // The Ctrl page numbers still come up after their delay.
@@ -42,16 +42,16 @@ fn reduce_motion_stills_share_listening_and_phone_setup() {
     app.share.receiving = true;
     assert!(app.share.home_animating());
     assert!(!app.animating());
-    app.c.reduce_motion = Some(false);
+    app.system_calm = false;
     assert!(app.animating());
-    app.c.reduce_motion = Some(true);
+    app.system_calm = true;
     app.share.receiving = false;
 
     // The phone setup's pictures are still too, once the popup has shown.
     app.open(Modal::PhoneSetup(PhoneStep::Security));
     app.opened = Instant::now() - Duration::from_secs(1);
     assert!(!app.animating());
-    app.c.reduce_motion = Some(false);
+    app.system_calm = false;
     assert!(app.animating());
     app.modal = None;
     std::fs::remove_dir_all(home).unwrap();
@@ -140,7 +140,6 @@ fn gnome_s_animation_setting_is_followed_while_the_window_is_hidden() {
     use sauron::config::ThemeMode;
     let (mut app, home) = home_app("calm-follows-gnome");
     app.welcome = None;
-    assert_eq!(app.c.reduce_motion, None);
     let _ = app.update(Msg::Background);
     assert!(!app.focused);
     assert!(!app.calm());
@@ -157,8 +156,5 @@ fn gnome_s_animation_setting_is_followed_while_the_window_is_hidden() {
     assert!(app.calm(), "focus keeps what the watch said");
     let _ = app.update(look(false));
     assert!(!app.calm());
-    // The person's own choice wins over GNOME's.
-    app.c.reduce_motion = Some(true);
-    assert!(app.calm());
     std::fs::remove_dir_all(home).unwrap();
 }

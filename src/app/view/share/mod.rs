@@ -297,13 +297,15 @@ impl App {
 
             let input_row = row![
                 // Three lines; more scrolls.
-                text_editor(&self.share.text_editor)
-                    .placeholder("Paste a command, URL, or note to send encrypted…")
-                    .on_action(Msg::ShareTextEdit)
-                    .size(13)
-                    .padding([8, 12])
-                    .height(Length::Fixed(68.))
-                    .style(snippet_paint(k)),
+                crate::wheel::by_lines(
+                    text_editor(&self.share.text_editor)
+                        .placeholder("Paste a command, URL, or note to send encrypted…")
+                        .on_action(Msg::ShareTextEdit)
+                        .size(13)
+                        .padding([8, 12])
+                        .height(Length::Fixed(68.))
+                        .style(snippet_paint(k))
+                ),
                 btn(
                     k,
                     Btn::Push,

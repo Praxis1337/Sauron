@@ -205,10 +205,11 @@ impl App {
     }
 
     /// The window's content: the page, or nothing at all while the window
-    /// is hidden (see [`dormant`]).
+    /// is hidden (see [`dormant`]). The wheel glides in all of it.
     pub(super) fn render(&self) -> El<'_> {
         set_calm(self.calm());
-        dormant::Dormant::new((!self.hidden).then(|| self.page())).into()
+        let page = dormant::Dormant::new((!self.hidden).then(|| self.page()));
+        crate::wheel::glide(page, self.calm())
     }
 
     /// Everything in the window: sidebar, page, popups and the intro.

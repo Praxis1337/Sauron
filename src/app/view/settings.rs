@@ -37,9 +37,9 @@ const SECTIONS: [(Icon, &str, &str); 8] = [
 
 /// The Settings sections with something this version added: their new rows
 /// carry a "New" mark until the section has been seen once.
-const NEW_IN: [usize; 4] = {
-    use crate::app::types::section::{ENCRYPTION, GENERAL, ISLAND, LOG_TIME};
-    [GENERAL, ENCRYPTION, LOG_TIME, ISLAND]
+const NEW_IN: [usize; 3] = {
+    use crate::app::types::section::{ENCRYPTION, ISLAND, LOG_TIME};
+    [ENCRYPTION, LOG_TIME, ISLAND]
 };
 /// The dot on a section (and on Settings in the sidebar) with new marks.
 pub(super) const NEW_DOT: f32 = 7.;
@@ -500,23 +500,9 @@ impl App {
     /// A setting row with an on/off switch for `key`. The switch slides
     /// when flipped (its flip key is the `Switch`'s name).
     fn toggle_row(&self, k: Colors, title: &str, sub: String, on: bool, key: Switch) -> El<'_> {
-        self.toggle_row_marked(k, title, None, sub, on, key)
-    }
-
-    /// [`App::toggle_row`] with a mark beside its name.
-    fn toggle_row_marked<'a>(
-        &self,
-        k: Colors,
-        title: &str,
-        mark: Option<El<'a>>,
-        sub: String,
-        on: bool,
-        key: Switch,
-    ) -> El<'a> {
-        setting_marked(
+        setting(
             k,
             title,
-            mark,
             Some(sub),
             switch(k, on, 18, self.flip(&format!("{key:?}")), move |v| {
                 Msg::Toggle(key, v)
@@ -1138,7 +1124,8 @@ impl App {
         } else {
             channel_row
         };
-        let general: Vec<El> = vec![
+        let general: Vec<(&str, Vec<El>)> = vec![
+            ("Look", vec![
                 setting_wide(k, "Appearance", None, appearance, stack_theme),
                 setting_wide(
                     k,
@@ -1147,16 +1134,9 @@ impl App {
                     self.accent_swatches(k),
                     self.stack(6. * 18. + 5. * 8.),
                 ),
-                self.toggle_row_marked(
-                    k,
-                    "Reduce motion",
-                    self.new_mark(k, crate::app::types::section::GENERAL),
-                    "Pages, popups and the island change in place, without sliding or fading.".into(),
-                    self.calm(),
-                    Switch::ReduceMotion,
-                ),
-                version_row,
-                channel_row,
+            ]),
+            ("Updates", vec![version_row, channel_row]),
+            ("Running", vec![
                 setting(
                     k,
                     "Start at login",
@@ -1211,6 +1191,8 @@ impl App {
                     )
                     .into(),
                 ),
+            ]),
+            ("Help", vec![
                 setting(
                     k,
                     "Audit log",
@@ -1230,7 +1212,8 @@ impl App {
                     Some("Version, login entries, CPU and memory per thread, system, settings, and app diagnostics (without monitoring audits), kept in Sauron's folder.".into()),
                     btn(k, Btn::Push, Some(Icon::List), "Open…", Some(Msg::BugReport)).into(),
                 ),
-            ];
+            ]),
+        ];
         let detectors = vec![
             self.toggle_row(
                 k,
@@ -1333,22 +1316,9 @@ impl App {
                 (SECTIONS[3].1, sections)
             }
             0 => {
-                let mut rows = general.into_iter();
-                let look = (&mut rows).take(3).collect();
-                let updates: Vec<El> = (&mut rows).take(2).collect();
-                let running = (&mut rows).take(3).collect();
-                let help = rows.collect();
-                let thanks = self.credit_rows(k);
-                (
-                    SECTIONS[0].1,
-                    vec![
-                        ("Look", look),
-                        ("Updates", updates),
-                        ("Running", running),
-                        ("Help", help),
-                        ("By Praxis Club", thanks),
-                    ],
-                )
+                let mut sections = general;
+                sections.push(("By Praxis Club", self.credit_rows(k)));
+                (SECTIONS[0].1, sections)
             }
             _ => {
                 let mut rows = protection.into_iter();

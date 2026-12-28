@@ -124,7 +124,7 @@ impl App {
 
         // Multi-line click-to-edit Description.
         body = body.push(strong("Description", 12, k.secondary)).push(
-            container(
+            container(crate::wheel::by_lines(
                 text_editor(&draft.desc_editor)
                     .placeholder("Add a description…")
                     .on_action(|a| Msg::Flow(FocusMsg::TaskDescAction(a)))
@@ -132,7 +132,7 @@ impl App {
                     .size(13)
                     .height(Length::Fixed(170.))
                     .style(super::super::focus::editor_style(k)),
-            )
+            ))
             .width(Length::Fill)
             .style(boxed(
                 alpha(k.field, if k.dark { 0.35 } else { 0.6 }),

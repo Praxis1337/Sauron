@@ -180,7 +180,7 @@ fn a_face_unlock_shows_it_worked_without_holding_anything_up() {
     app.face_opened(Some((halo::Kind::Matched, Instant::now())), None);
     assert!(app.face_done.is_none());
     app.focused = true;
-    app.c.reduce_motion = Some(true);
+    app.system_calm = true;
     app.face_opened(Some((halo::Kind::Matched, Instant::now())), None);
     assert!(app.face_done.is_none());
     std::fs::remove_dir_all(home).unwrap();

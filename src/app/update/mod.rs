@@ -173,7 +173,6 @@ impl App {
         }
         self.sync_share_visible();
         self.sync_new_marks();
-        self.pace_credits();
         self.sync_island_desk()
     }
 
@@ -499,7 +498,6 @@ impl App {
                 if self.settings_section != i {
                     self.confirm_dev_builds = false;
                     self.section_changed = Instant::now();
-                    super::credits::forget();
                     // The island's preview starts from the island itself.
                     self.island_preview = (super::types::IslandRow::Show, Instant::now());
                 }
@@ -513,7 +511,6 @@ impl App {
                 if self.tab != t {
                     self.confirm_dev_builds = false;
                     self.tab_changed = Instant::now();
-                    super::credits::forget();
                     self.side_visit(self.tab, t);
                     // The island's preview starts from the island itself.
                     if t == Tab::Settings {
@@ -558,10 +555,6 @@ impl App {
             }
             Msg::SelectVault(pick) => {
                 self.vault_selected = Some(pick);
-            }
-            Msg::Credits(event) => {
-                let since = self.credits_since();
-                self.credits.hear(event, since, Instant::now());
             }
             Msg::OpenUrl(url) => {
                 return Task::perform(

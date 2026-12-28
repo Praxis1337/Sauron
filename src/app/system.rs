@@ -21,7 +21,7 @@ pub(super) fn system_calm() -> bool {
 }
 
 /// What GNOME's appearance settings ask of Sauron when the person left
-/// Theme on System and Reduce motion unset.
+/// Theme on System; its animations setting always counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DesktopLook {
     pub theme: ThemeMode,

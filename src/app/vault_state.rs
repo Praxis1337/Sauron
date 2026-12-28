@@ -430,7 +430,7 @@ mod light_tests {
         let paths = sauron::config::AppPaths::from_home(home.clone());
         let (mut app, _) = App::new((paths, Default::default(), Tab::Vault));
         (app.welcome, app.modal, app.focused) = (None, None, true);
-        app.c.reduce_motion = Some(false);
+        app.system_calm = false;
         let (a, b) = (home.join("A"), home.join("B"));
         app.c.encrypt_dirs = vec![a.clone(), b.clone()];
         let now = Instant::now();

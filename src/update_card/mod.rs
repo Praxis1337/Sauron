@@ -496,13 +496,15 @@ impl Card {
             list = list.push(row![container(dot).padding(pad(6., 0., 0., 0.)), words].spacing(10));
         }
         if scrolls {
-            scrollable(list)
-                .id(notes_id())
-                .on_scroll(|at| Msg::Scrolled(at.absolute_offset().y))
-                .style(rail(k))
-                .height(room)
-                .width(Length::Fill)
-                .into()
+            crate::wheel::glide(
+                scrollable(list)
+                    .id(notes_id())
+                    .on_scroll(|at| Msg::Scrolled(at.absolute_offset().y))
+                    .style(rail(k))
+                    .height(room)
+                    .width(Length::Fill),
+                self.stage.calm,
+            )
         } else {
             list.into()
         }

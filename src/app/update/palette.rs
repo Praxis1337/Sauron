@@ -160,16 +160,9 @@ impl Command {
             Command::ThemeLight => &["theme", "appearance", "light mode", "bright"],
             Command::ThemeDark => &["theme", "appearance", "dark mode", "night"],
             Command::ThemeSystem => &["theme", "appearance", "auto", "system"],
-            Command::SettingsSection(section::GENERAL) => &[
-                "settings",
-                "general",
-                "startup",
-                "updates",
-                "theme",
-                "motion",
-                "animations",
-                "reduce motion",
-            ],
+            Command::SettingsSection(section::GENERAL) => {
+                &["settings", "general", "startup", "updates", "theme"]
+            }
             Command::SettingsSection(section::PROTECTION) => {
                 &["settings", "protection", "security", "alerts", "bocal"]
             }

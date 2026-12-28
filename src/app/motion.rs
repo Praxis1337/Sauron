@@ -42,10 +42,6 @@ impl App {
             if self.new_marks_glinting() {
                 return true;
             }
-            // The people in General come out of their blur.
-            if self.credits_arriving(std::time::Instant::now()) {
-                return true;
-            }
             // The island in Settings' preview grows into what it shows.
             if self.settings_section == super::types::section::ISLAND
                 && !self.calm()
@@ -72,9 +68,6 @@ impl App {
                 && self.vault_lights.moving(std::time::Instant::now()))
             || self.work_showing(calm)
             || self.feedback_showing(calm)
-            // The people in General, just come into view or under the
-            // pointer: their light drifts and the snow falls.
-            || self.credits_moving(std::time::Instant::now())
     }
     /// When the popup on screen began to show: when it opened, or later,
     /// when the page's picture was asked for (a window shown again draws

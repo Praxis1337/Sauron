@@ -1192,7 +1192,7 @@ fn restore_preserves_read_only_records_folder_and_clears_graph_hover() {
 /// A board with these tasks to do, on screen, motion on.
 fn board(name: &str, titles: &[&str]) -> (App, std::path::PathBuf) {
     let (mut app, home) = calm_app(name);
-    app.c.reduce_motion = Some(false);
+    app.system_calm = false;
     app.tab = Tab::Focus;
     app.focused = true;
     app.focus.part = Part::Tasks;
@@ -1251,7 +1251,7 @@ fn a_ticked_card_stays_a_moment_and_ticked_again_is_back_in_its_place() {
     assert_eq!(ids(&app, Section::Now), before[..1]);
     // Nor with Reduce motion.
     app.focused = true;
-    app.c.reduce_motion = Some(true);
+    app.system_calm = true;
     let _ = app.update(Msg::Flow(FocusMsg::Tick(before[0])));
     assert!(ids(&app, Section::Now).is_empty());
     assert_eq!(ids(&app, Section::Done).len(), 3);
@@ -1287,7 +1287,7 @@ fn the_board_lights_up_once_a_day_when_nothing_is_left_to_do() {
     app.tab = Tab::Home;
     app.board_done(now, day);
     app.tab = Tab::Focus;
-    app.c.reduce_motion = Some(true);
+    app.system_calm = true;
     app.board_done(now, day);
     assert!(app.focus.board_light.is_none());
     std::fs::remove_dir_all(home).unwrap();

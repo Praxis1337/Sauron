@@ -2321,15 +2321,16 @@ impl App {
         } else if fo.read {
             self.note_read_view(kb, note.map(|n| n.text.as_str()).unwrap_or(""))
         } else {
-            text_editor(&fo.editor)
-                .on_action(|a| f(FocusMsg::Edit(a)))
-                .placeholder("Write in Markdown: # headings, - lists, [[links]], #tags")
-                .font(iced::Font::MONOSPACE)
-                .size(12)
-                .height(Length::Fill)
-                .padding([16, 18])
-                .style(editor_style(kb))
-                .into()
+            crate::wheel::by_lines(
+                text_editor(&fo.editor)
+                    .on_action(|a| f(FocusMsg::Edit(a)))
+                    .placeholder("Write in Markdown: # headings, - lists, [[links]], #tags")
+                    .font(iced::Font::MONOSPACE)
+                    .size(12)
+                    .height(Length::Fill)
+                    .padding([16, 18])
+                    .style(editor_style(kb)),
+            )
         };
         // The note's name (its file name): type and press Enter to rename.
         let no_note_chrome = fo.graph || fo.trash_open;

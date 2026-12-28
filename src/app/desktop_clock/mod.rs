@@ -1024,23 +1024,15 @@ mod tests {
     }
 
     #[test]
-    fn reduce_motion_reaches_the_island_and_is_saved_as_chosen() {
+    fn gnome_s_animation_setting_reaches_the_island() {
+        use crate::app::system::DesktopLook;
         let (mut app, rx, home) = island_app("island-calm");
-        assert_eq!(app.c.reduce_motion, None);
         assert!(rx.borrow().prefs.motion, "GNOME isn't read in tests");
-        let _ = app.update(Msg::Toggle(crate::app::types::Switch::ReduceMotion, true));
-        assert_eq!(app.c.reduce_motion, Some(true));
-        assert!(!rx.borrow().prefs.motion);
-        let saved = Config::load(&app.p).unwrap();
-        assert_eq!(saved.reduce_motion, Some(true));
-        assert!(
-            saved.desktop_clock.motion,
-            "the island's own switch isn't saved"
-        );
-        // Turned back off, it stays the person's choice.
-        let _ = app.update(Msg::Toggle(crate::app::types::Switch::ReduceMotion, false));
-        assert_eq!(app.c.reduce_motion, Some(false));
-        assert!(rx.borrow().prefs.motion);
+        for calm in [true, false] {
+            let theme = ThemeMode::Dark;
+            let _ = app.update(Msg::DesktopLook(DesktopLook { theme, calm }));
+            assert_eq!(rx.borrow().prefs.motion, !calm);
+        }
         std::fs::remove_dir_all(home).unwrap();
     }
 
