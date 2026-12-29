@@ -6,6 +6,10 @@
 //!   `Privacy`.
 //! - `Frame`: all of it, the latest sent; `Clock`: the worker's view of it,
 //!   with the idle warning's state.
+use super::{
+    bloom::Colour,
+    moment::{way_tones, COOL},
+};
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
 use sauron::{
     config::{Accent, ClockPrefs, TimerShows},
@@ -349,6 +353,19 @@ pub enum AskKind {
     Space,
 }
 
+impl AskKind {
+    /// The light it comes in with, from its icon. What warns of something
+    /// has none: it mustn't look like good news.
+    pub fn light(self) -> Option<[Colour; 3]> {
+        match self {
+            Self::Break => Some(COOL),
+            Self::Share => Some(way_tones(true)),
+            Self::Attendo => Some([[196., 132., 44.], [190., 92., 48.], [150., 120., 50.]]),
+            Self::Alert | Self::Space => None,
+        }
+    }
+}
+
 /// The timed thing the Now zone shows over the Focus timer, the most
 /// important first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -460,9 +477,6 @@ pub struct Clock {
     /// How much larger than usual the desktop's text is, its clock's under
     /// the docked island included.
     pub bar_scale: f32,
-    /// What Sauron just did to the music by itself, said a moment by its
-    /// bars.
-    pub said: Option<String>,
     /// GNOME's overview is open, where nothing blends with what's behind.
     pub in_overview: bool,
 }
@@ -475,7 +489,6 @@ impl Clock {
             testing: false,
             can_dock: true,
             bar_scale: 1.,
-            said: None,
             in_overview: false,
         }
     }

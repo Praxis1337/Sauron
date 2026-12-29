@@ -3,28 +3,31 @@
 use super::super::{
     bloom::Shine,
     island::{
-        Alert, Grow, Island, Mode, Shape, ALERT_H, CAL, CARD_ROOM, FOCUS, GROWN_H, GROWN_W, MEDIA,
-        NOTICE, PEEK_H, PEEK_MOST,
+        Alert, Grow, Island, Mode, Shape, ALERT_H, ASK, CAL, CARD_ROOM, FOCUS, GROWN_H, GROWN_W,
+        MEDIA, NOTICE, PEEK_H, PEEK_MOST,
     },
     media::{Player, Playing},
     model::{Ask, Clock, Sample, Totals},
     notify::{BannerLight, Notice},
+    spark::Lit,
     turning::CalNow,
 };
 use super::{
-    banner::{ask_content, ask_tone, full_content, peek_content, peek_layout, BannerHit},
-    bloom::{banner_light, over_banner_light, Lights},
+    banner::{
+        ask_content, ask_height, full_content, peek_content, peek_layout, BannerHit, ASK_LIGHT,
+    },
+    bloom::{banner_light, forward, over_banner_light, spark, Lights},
     calendar::{cal_left, cal_rows, day_left, day_size, Here},
     canvas::{path_mask, smooth_path, Canvas, Fonts},
-    card_left,
+    capsule_palette, card_left,
     compose::{frost, lay, lay_slide, lay_soft, layered, rim, shadow, sheen, Drawn},
-    focus_card::{focus_rows, FocusHit},
+    focus_card::{focus_rows, FocusHit, FOCUS_LIGHT},
     glass, island_palette,
-    list::{Laid, List, LIST_SHIFT},
+    list::{Laid, List, LIST_SHIFT, TOOLS},
     list_draw::notice_rows,
     look::Look,
     media_card::{media_light, media_rows, MediaHit, MediaUi},
-    pill::{alert_content, compact_content, docked_least, NowPlaying, Zones},
+    pill::{alert_content, beside, docked_least, main_content, NowPlaying, Places, Zones},
     rgb,
     tabs::{page_shift, page_top, Tabs},
 };
@@ -32,7 +35,7 @@ use crate::theme::mix;
 use iced::Color;
 use std::f32::consts::TAU;
 use std::time::Instant;
-use tiny_skia::Pixmap;
+use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
 /// What the cards need beyond the week: the tab under the pointer, and the
 /// media page's players and pointer.
@@ -54,6 +57,16 @@ pub struct Cards<'a> {
     /// its button under the pointer.
     pub ask: Option<&'a Ask>,
     pub ask_hover: Option<usize>,
+    pub sparks: Sparks,
+}
+
+/// The light on what the island asks, on the Focus card, and by the Do not
+/// disturb switch, while there's any.
+#[derive(Clone, Copy, Default)]
+pub struct Sparks {
+    pub ask: Option<Lit>,
+    pub focus: Option<Lit>,
+    pub dnd: Option<Lit>,
 }
 
 /// The grown shape's rectangle in its window: x, y, width, height, radius.
@@ -119,8 +132,14 @@ pub fn grown(
             s
         }
     };
+    let ask_h = cards
+        .ask
+        .map_or(ASK.1, |a| ask_height(&mut Canvas::new(fonts, 1, 1), a));
     let target_of = |mode: Mode| match mode {
-        Mode::Compact => capsule,
+        Mode::Compact => Shape {
+            x: capsule.x + l.aside(),
+            ..capsule
+        },
         Mode::Media => card(Mode::Media, MEDIA.0, MEDIA.1),
         // Under the capsule's middle.
         Mode::Alert(_) => over_clock(Shape {
@@ -157,8 +176,8 @@ pub fn grown(
         }
         Mode::Ask => Shape {
             x: capsule.x,
-            w: NOTICE.0,
-            h: NOTICE.1,
+            w: ASK.0,
+            h: ask_h,
             r: 26.,
         },
     };
@@ -218,9 +237,10 @@ pub fn grown(
     let cast = if m.in_overview { 0. } else { lifted };
     line.a *= 1. - lifted;
     let tint = alert.map_or(0., |(_, a)| a * 0.16);
+    // Black as the pill where it starts and ends, glass on the way.
     let glass_color = Color {
         a: open + (closed - open) * compact,
-        ..mix(base, l.tone, tint)
+        ..mix(mix(base, l.tone, tint), Color::BLACK, compact)
     };
     let pulse = match alert {
         Some((Alert::Idle, a)) if motion => {
@@ -237,14 +257,10 @@ pub fn grown(
             0.
         }
     };
+    // What the island asks is on the cards' clear glass, untinted.
     let asking = banner_layer(Mode::Ask);
-    let banner = banner_layer(Mode::Notice)
-        .max(banner_layer(Mode::NoticeFull))
-        .max(asking);
-    let note_tone = match cards.ask.filter(|_| asking > 0.) {
-        Some(a) => ask_tone(&k, a.kind),
-        None => notes.banner.map_or(k.accent, |n| rgb(n.tones()[0])),
-    };
+    let banner = banner_layer(Mode::Notice).max(banner_layer(Mode::NoticeFull));
+    let note_tone = notes.banner.map_or(k.accent, |n| rgb(n.tones()[0]));
     let glass_color = Color {
         a: glass_color.a,
         ..mix(glass_color, note_tone, banner * 0.12)
@@ -319,26 +335,36 @@ pub fn grown(
             t: beat,
             motion,
         });
+        let kd = capsule_palette();
+        let places = Places {
+            main: (x, sw),
+            side: None,
+            cy: centre.1,
+        };
         layered(
             &mut out,
             g.fonts,
             |c| {
-                let at = compact_content(
-                    c,
-                    &k,
-                    l,
-                    x,
-                    sw,
-                    centre.1,
-                    None,
-                    playing,
-                    Lights::default(),
-                    None,
-                );
-                zones = Some(at);
+                let lights = Lights::default();
+                zones = Some(main_content(c, &kd, l, &places, playing, lights));
             },
             |out, layer| lay_soft(out, layer, compact, centre, 0., true, mask.as_ref()),
         );
+        // The capsule beside it: the card pushes it aside as it comes, and
+        // it's back as the card folds.
+        if l.now_w > 0. {
+            let h = capsule.h;
+            let mut side = Canvas::new(&mut *g.fonts, ew, h.ceil() as i32);
+            let all = zones.unwrap_or_default();
+            zones = Some(beside(&mut side, l, playing, ((x, sw), h), all));
+            let paint = PixmapPaint {
+                opacity: compact * compact,
+                ..Default::default()
+            };
+            let y = top(h).round() as i32;
+            let none = Transform::identity();
+            out.draw_pixmap(0, y, side.img.as_ref(), &paint, none, None);
+        }
     }
     if let Some((_, a)) = alert.filter(|(_, a)| *a > 0.) {
         layered(
@@ -391,19 +417,17 @@ pub fn grown(
         }
     }
     if let Some(ask) = cards.ask.filter(|_| asking > 0.) {
+        let at = (card_left(capsule, ASK.0), content_top(Mode::Ask));
+        let light = cards.sparks.ask;
+        if let Some(l) = &light {
+            let from = ((at.0 + ASK_LIGHT.0, at.1 + ASK_LIGHT.1), 150.);
+            spark(&mut out, &k, l, from, (x, y, sw, sh), asking, mask.as_ref());
+        }
+        let k = forward(&k, light.map_or(0., |l| l.level));
         layered(
             &mut out,
             g.fonts,
-            |c| {
-                ask_content(
-                    c,
-                    &k,
-                    ask,
-                    cards.ask_hover,
-                    (card_left(capsule, NOTICE.0), content_top(Mode::Ask)),
-                    now,
-                )
-            },
+            |c| ask_content(c, &k, ask, cards.ask_hover, at, now),
             |out, layer| lay_soft(out, layer, asking, centre, -10., false, mask.as_ref()),
         );
     }
@@ -459,6 +483,12 @@ pub fn grown(
             };
             match page {
                 Mode::Card => {
+                    if let Some(l) = cards.sparks.dnd.filter(|_| with_list) {
+                        let (dx, dw) = notes.laid.dnd;
+                        let left = day_left(capsule, true) + dx + dw - 20.;
+                        let at = (left, page_y - LIST_SHIFT + TOOLS.0 + TOOLS.1 / 2.);
+                        spark(dest, &k, &l, (at, 150.), (x, y, sw, sh), 1., clip);
+                    }
                     let here = Here {
                         m,
                         k: &k,
@@ -489,6 +519,14 @@ pub fn grown(
                 }
                 Mode::Focus => {
                     if let Some(f) = &m.frame.focus {
+                        let light = cards.sparks.focus;
+                        if let Some(l) = &light {
+                            let top = page_y + page_top(Mode::Focus, playing, focusing);
+                            let left = card_left(capsule, FOCUS.0);
+                            let from = ((left + FOCUS_LIGHT.0, top + FOCUS_LIGHT.1), 140.);
+                            spark(dest, &k, l, from, (x, y, sw, sh), 1., clip);
+                        }
+                        let k = forward(&k, light.map_or(0., |l| l.level));
                         focus_rows(
                             dest,
                             &mut g,

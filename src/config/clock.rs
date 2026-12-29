@@ -102,7 +102,7 @@ impl Default for ClockPrefs {
         Self {
             enabled: true,
             docked: true,
-            seconds: true,
+            seconds: false,
             motion: true,
             attendo_linked: false,
             weekly_goal_mins: Self::DEFAULT_WEEKLY_GOAL_MINS,
@@ -156,7 +156,10 @@ impl ClockPrefs {
             // undo it, so a clock pinned then is left free to move.
             "clock_pinned" => {}
             "clock_docked" => self.docked = parse_bool(value, line)?,
-            "clock_seconds" => self.seconds = parse_bool(value, line)?,
+            // The pill counted the seconds unless told not to. It's calm now
+            // unless told to, whatever was saved then.
+            "clock_seconds" => {}
+            "clock_show_seconds" => self.seconds = parse_bool(value, line)?,
             // The island's own Animations switch: GNOME's decides now.
             "clock_motion" => {}
             "clock_attendo_linked" => self.attendo_linked = parse_bool(value, line)?,
@@ -202,7 +205,7 @@ impl ClockPrefs {
         for (key, value) in [
             ("enabled", self.enabled),
             ("docked", self.docked),
-            ("seconds", self.seconds),
+            ("show_seconds", self.seconds),
             ("reminder", self.reminder),
             ("attendo_linked", self.attendo_linked),
             ("follow_attendo", self.follow_attendo),

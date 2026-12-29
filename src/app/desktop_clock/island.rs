@@ -2,6 +2,7 @@
 //! it shows and, like one shape, grows into a short alert, then folds back.
 //! Pure state and timing, so it can be tested; the drawing is in `paint` and
 //! the windows in `x11`.
+use super::moment::Sign;
 use std::time::{Duration, Instant};
 
 /// How tall an alert grows.
@@ -15,13 +16,17 @@ pub const CAL_COL: f32 = 284.;
 /// room for the Now card's tabs at its top: without them it's 224 tall).
 pub const MEDIA: (f32, f32) = (420., 262.);
 /// The Focus timer's card: its ring, the task, and its buttons.
-pub const FOCUS: (f32, f32) = (400., 184.);
+pub const FOCUS: (f32, f32) = (396., 182.);
 /// A notification's banner, one line to peek: its height, and the widest
 /// it gets.
 pub const PEEK_H: f32 = 34.;
 pub const PEEK_MOST: f32 = 440.;
 /// The banner opened under the pointer, with its buttons.
 pub const NOTICE: (f32, f32) = (400., 104.);
+/// What the island asks: its card's width, and its height with one line of
+/// text; a second line makes it as much taller.
+pub const ASK: (f32, f32) = (390., 112.);
+pub const ASK_LINE: f32 = 17.;
 /// The width of the notifications' column, on the card's left.
 pub const LIST_W: f32 = 360.;
 /// The tallest a card gets, and how far one may spring past that.
@@ -32,8 +37,8 @@ pub const CARD_ROOM: f32 = 440.;
 pub const GROWN_H: i32 = 480;
 pub const GROWN_W: i32 = 740;
 /// The idle reminder's window, above the bottom of the screen: its pill,
-/// and room for it to spring open.
-pub const REMINDER: (i32, i32) = (370, 100);
+/// and room for it to spring open and for its shadow.
+pub const REMINDER: (i32, i32) = (410, 140);
 
 /// How long the tabs' highlight takes to glide to the new one.
 const GLIDE: f32 = 0.42;
@@ -49,10 +54,16 @@ const BUBBLE_OUT: f32 = 0.3;
 /// How long the bars count as moving: a little past the longer of the two.
 const BUBBLE_MOVES: f32 = 0.65;
 const _: () = assert!(BUBBLE_MOVES > BUBBLE_IN.0 + BUBBLE_IN.1 && BUBBLE_MOVES > BUBBLE_OUT);
-/// The unread dot pops in for this long, and its ripple spreads after a
-/// beat (delay, length of each of its two rings).
-const DOT_POP: f32 = 0.5;
-const RIPPLE: (f32, f32) = (0.2, 0.9);
+/// How long the Status zone's sign takes to come out of the blur, and the
+/// one before it to go.
+const SIGN_COMES: f32 = 0.6;
+const SIGN_GOES: f32 = 0.3;
+/// How long the volume's line takes to melt in over the bars, and out.
+const LEVEL_MELTS: f32 = 0.3;
+/// The light round a sign that breathes once: how long it opens, stays and
+/// sinks; and how long after the sign it starts.
+const BREATH: (f32, f32, f32) = (0.32, 0.15, 0.95);
+const BREATH_AFTER: Duration = Duration::from_millis(280);
 /// How long it takes to dim for GNOME's overview, and to light up after.
 const DIMS: f32 = 0.3;
 /// How long a card takes to fold as the overview opens.
@@ -109,6 +120,26 @@ impl Mode {
             _ => None,
         }
     }
+}
+
+/// How the Status zone's sign looks at one moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SignNow {
+    /// How far it has come out of the blur (0 to 1), and what's left of the
+    /// one before.
+    pub come: f32,
+    pub was: Option<(Sign, f32)>,
+    /// How strong the light round it is as it breathes (0 to 1).
+    pub breath: f32,
+}
+
+impl SignNow {
+    /// Simply there.
+    pub const STILL: Self = Self {
+        come: 1.,
+        was: None,
+        breath: 0.,
+    };
 }
 
 /// Where the grown window sits around the pill, on the monitor that holds
@@ -248,10 +279,32 @@ fn out_by((out, at): (bool, Instant), now: Instant, motion: bool) -> f32 {
     }
 }
 
+/// How long the pointer stays before the island says today's hours, or goes
+/// before it says the period's again; and how long the light that comes with
+/// them lasts (seconds).
+const PEEK_WAITS: Duration = Duration::from_millis(110);
+const PEEK_LIGHT: f32 = 1.7;
+
+/// The island under the pointer: whether it is, how far what it says then
+/// has come (0 to 1), and how strong the light with it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Peek {
+    pub on: bool,
+    pub come: f32,
+    pub light: f32,
+}
+
 pub struct Island {
     /// The capsule's width: moving from, to, and since when.
     width: (f32, f32, Instant),
-    /// When the island started: the gauge's surface and the pulse keep
+    /// The same for the capsule beside it (0 while there's none); nothing
+    /// before the first is known.
+    side: Option<(f32, f32, Instant)>,
+    /// Under the pointer, saying today's hours: whether it is, and since
+    /// when; and what was asked for last, which comes a moment later.
+    peek: (bool, Instant),
+    asked: (bool, Instant),
+    /// When the island started: the pulse and the music's bars keep
     /// time from here.
     pub content_at: Instant,
     /// The grown shape: what it is now, what it was, from which shape, since when.
@@ -262,8 +315,13 @@ pub struct Island {
     /// The music bars in the capsule's Now zone: whether they're out,
     /// since when.
     bubble: (bool, Instant),
-    /// The unread dot by the clock: whether it's on, since when.
-    dot: (bool, Instant),
+    /// The Status zone's sign, the one before it, and since when.
+    sign: (Option<Sign>, Option<Sign>, Instant),
+    /// The volume's line in the bars' place: whether it's there, the level
+    /// it last had (percent), and since when.
+    level: (bool, u8, Instant),
+    /// When the light round it last started to breathe.
+    breath: Instant,
     /// Whether GNOME's overview is open: cards fold quickly for it.
     hurry: bool,
     /// Dimmed for the overview: how far from, whether it is, since when.
@@ -274,13 +332,18 @@ impl Island {
     pub fn new(now: Instant) -> Self {
         Self {
             width: (0., 0., now),
+            side: None,
+            peek: (false, long_ago(now)),
+            asked: (false, long_ago(now)),
             content_at: now,
             mode: Mode::Compact,
             was: Mode::Compact,
             from: Shape::default(),
             since: long_ago(now),
             bubble: (false, long_ago(now)),
-            dot: (false, long_ago(now)),
+            sign: (None, None, long_ago(now)),
+            level: (false, 0, long_ago(now)),
+            breath: long_ago(now),
             hurry: false,
             away: (0., false, long_ago(now)),
         }
@@ -308,6 +371,67 @@ impl Island {
         self.width = (from, to, now);
     }
 
+    /// Aim the capsule beside it for a width: it comes out of the island,
+    /// and goes back into it.
+    pub fn aim_side(&mut self, to: f32, now: Instant, motion: bool) {
+        self.side = match self.side {
+            None => Some((to, to, long_ago(now))),
+            Some(s) if (to - s.1).abs() < 0.5 => Some(s),
+            Some(_) => Some((self.side_width(now, motion), to, now)),
+        };
+    }
+
+    /// How wide the capsule beside it is now.
+    pub fn side_width(&self, now: Instant, motion: bool) -> f32 {
+        let Some((from, to, at)) = self.side else {
+            return 0.;
+        };
+        if !motion {
+            return to;
+        }
+        let t = secs(now, at) / WIDTH_SPRING;
+        let done = if to > 0. { spring(t) } else { ease(t * 1.6) };
+        (from + (to - from) * done).max(0.)
+    }
+
+    /// The pointer is on the island's own part, or isn't. Passing by does
+    /// nothing: it has to stay a moment.
+    pub fn ask_peek(&mut self, on: bool, now: Instant) {
+        if on != self.asked.0 {
+            self.asked = (on, now);
+        }
+    }
+
+    /// Time going by. Whether what it says changes.
+    pub fn tick_peek(&mut self, now: Instant) -> bool {
+        let due = self.asked.0 != self.peek.0 && now >= self.asked.1 + PEEK_WAITS;
+        if due {
+            self.peek = (self.asked.0, now);
+        }
+        due
+    }
+
+    /// When [`Self::tick_peek`] next has something to do.
+    pub fn next_peek(&self) -> Option<Instant> {
+        (self.asked.0 != self.peek.0).then(|| self.asked.1 + PEEK_WAITS)
+    }
+
+    /// How that stands.
+    pub fn peek(&self, now: Instant, motion: bool) -> Peek {
+        let (on, at) = self.peek;
+        let t = if motion { secs(now, at) } else { 9. };
+        let lit = (t / PEEK_LIGHT).min(1.);
+        Peek {
+            on,
+            come: ease((t - 0.04) / 0.36),
+            light: if on {
+                (lit * std::f32::consts::PI).sin()
+            } else {
+                0.
+            },
+        }
+    }
+
     /// The alert to show now, if any.
     pub fn alert(&self, idle: bool) -> Option<Alert> {
         idle.then_some(Alert::Idle)
@@ -326,35 +450,63 @@ impl Island {
         out_by(self.bubble, now, motion)
     }
 
-    /// Light or put out the unread dot. It pops in, with a ripple.
-    pub fn set_dot(&mut self, on: bool, now: Instant) {
-        if on != self.dot.0 {
-            self.dot = (on, now);
+    /// The Status zone's sign now. A new one comes out of the blur; the
+    /// camera's, the screen's and the moon's then breathe once.
+    pub fn set_sign(&mut self, sign: Option<Sign>, now: Instant) {
+        if sign == self.sign.0 {
+            return;
+        }
+        self.sign = (sign, self.sign.0.filter(|_| sign.is_some()), now);
+        if matches!(sign, Some(Sign::Camera | Sign::Screen | Sign::Moon)) {
+            self.breath = now + BREATH_AFTER;
         }
     }
 
-    /// The dot's size (1 in place; it springs past on its way in), and how
-    /// far its ripple has spread (0 to 1), while one runs. Off, it's 0.
-    pub fn dot(&self, now: Instant, motion: bool) -> (f32, Option<f32>) {
-        let (on, at) = self.dot;
-        if !on {
-            return (0., None);
-        }
+    /// The volume is shown in the bars' place, or not any more.
+    pub fn set_level(&mut self, level: Option<u8>, now: Instant) {
+        let (on, last, at) = self.level;
+        let at = if on == level.is_some() { at } else { now };
+        self.level = (level.is_some(), level.unwrap_or(last), at);
+    }
+
+    /// The level shown, and how far its line has melted in (0 to 1).
+    pub fn level(&self, now: Instant, motion: bool) -> Option<(u8, f32)> {
+        let (on, level, at) = self.level;
+        let t = if motion {
+            ease(secs(now, at) / LEVEL_MELTS)
+        } else {
+            1.
+        };
+        let come = if on { t } else { 1. - t };
+        (come > 0.).then_some((level, come))
+    }
+
+    /// The light round the sign opens and sinks once: a message came in Do
+    /// not disturb.
+    pub fn breathe(&mut self, now: Instant) {
+        self.breath = now;
+    }
+
+    /// How the sign looks now.
+    pub fn sign(&self, now: Instant, motion: bool) -> SignNow {
+        let (_, was, at) = self.sign;
         if !motion {
-            return (1., None);
+            return SignNow::STILL;
         }
         let t = secs(now, at);
-        // A stronger spring than the shapes': it pops.
-        let pop = if t >= DOT_POP {
-            1.
+        let gone = ease(t / SIGN_GOES);
+        let (up, stays, sinks) = BREATH;
+        let b = if now < self.breath {
+            0.
         } else {
-            let u = t / DOT_POP;
-            1. + 2.8 * (u - 1.).powi(3) + 1.8 * (u - 1.).powi(2)
+            secs(now, self.breath)
         };
-        // Two rings spread out after a beat.
-        let r = (t - RIPPLE.0) / RIPPLE.1;
-        let ripple = (0. ..2.).contains(&r).then(|| r.fract());
-        (pop.max(0.), ripple)
+        let breath = ease(b / up) * (1. - ease((b - up - stays) / sinks));
+        SignNow {
+            come: ease(t / SIGN_COMES),
+            was: was.filter(|_| gone < 1.).map(|s| (s, 1. - gone)),
+            breath,
+        }
     }
 
     /// Dim for GNOME's overview, or light up after it, from however dim it
@@ -557,13 +709,17 @@ impl Island {
     }
 
     /// Whether anything is still moving: the width, the music bars, the
-    /// unread dot and its ripple, or the grown shape.
+    /// Status zone's sign and its light, or the grown shape.
     pub fn moving(&self, now: Instant, motion: bool) -> bool {
         motion
             && (secs(now, self.width.2) < WIDTH_SPRING + 0.05
+                || self.side.is_some_and(|s| secs(now, s.2) < WIDTH_SPRING + 0.05)
+                || secs(now, self.peek.1) < if self.peek.0 { PEEK_LIGHT } else { 0.45 }
                 || secs(now, self.bubble.1) < BUBBLE_MOVES
-                // Both rings spread, then a little more.
-                || self.dot.0 && secs(now, self.dot.1) < RIPPLE.0 + 2. * RIPPLE.1 + 0.1
+                || secs(now, self.sign.2) < SIGN_COMES + 0.05
+                || secs(now, self.level.2) < LEVEL_MELTS + 0.05
+                // Also while it's still to start.
+                || secs(now, self.breath) < BREATH.0 + BREATH.1 + BREATH.2 + 0.05
                 || secs(now, self.away.2) < DIMS + 0.05
                 || self.morphing(now, motion))
     }
@@ -572,6 +728,40 @@ impl Island {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_changes_once_the_pointer_stays() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut i = Island::new(t0);
+        i.ask_peek(true, at(0));
+        assert!(!i.tick_peek(at(60)) && !i.peek(at(60), true).on);
+        // Passed by: nothing.
+        i.ask_peek(false, at(80));
+        assert!(!i.tick_peek(at(400)) && i.next_peek().is_none());
+        i.ask_peek(true, at(500));
+        assert_eq!(i.next_peek(), Some(at(610)));
+        assert!(i.tick_peek(at(610)));
+        let p = i.peek(at(1400), true);
+        assert!(p.on && p.come == 1. && p.light > 0.9);
+        assert!(i.moving(at(2000), true) && !i.moving(at(2400), true));
+    }
+
+    #[test]
+    fn the_capsule_beside_it_comes_out_and_goes_back() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut i = Island::new(t0);
+        i.aim_side(50., t0, true);
+        assert_eq!(i.side_width(t0, true), 50., "the first is there at once");
+        i.aim_side(0., at(100), true);
+        let mid = i.side_width(at(200), true);
+        assert!(mid > 0. && mid < 50., "{mid}");
+        assert_eq!(i.side_width(at(1500), true), 0.);
+        i.aim_side(80., at(2000), true);
+        assert_eq!(i.side_width(at(2000), true), 0.);
+        assert_eq!(i.side_width(at(4000), true), 80.);
+    }
 
     #[test]
     fn the_island_springs_past_its_new_width_and_settles() {
@@ -732,20 +922,28 @@ mod tests {
     }
 
     #[test]
-    fn the_unread_dot_pops_in_with_a_ripple() {
+    fn a_new_sign_comes_out_of_the_blur_and_breathes_once() {
         let now = Instant::now();
+        let after = |ms| now + Duration::from_millis(ms);
         let mut i = Island::new(now);
-        assert_eq!(i.dot(now, true), (0., None));
-        i.set_dot(true, now);
-        assert_eq!(i.dot(now, true).0, 0., "it starts small");
-        let peak = (0..60)
-            .map(|ms| i.dot(now + Duration::from_millis(ms * 10), true).0)
-            .fold(0., f32::max);
-        assert!(peak > 1.05, "it pops past its size ({peak})");
-        assert!(i.dot(now + Duration::from_millis(400), true).1.is_some());
-        assert_eq!(i.dot(now + Duration::from_secs(3), true), (1., None));
-        assert!(i.moving(now + Duration::from_millis(600), true));
-        assert_eq!(i.dot(now, false), (1., None), "without motion it's there");
+        assert_eq!(i.sign(now, true), SignNow::STILL);
+        i.set_sign(Some(Sign::Bell), now);
+        assert_eq!(i.sign(now, true).come, 0., "it starts in the blur");
+        assert!(i.moving(after(300), true));
+        assert_eq!(i.sign(after(700), true), SignNow::STILL, "a bell is still");
+        // The moon takes its place: the bell goes, then light breathes.
+        i.set_sign(Some(Sign::Moon), after(1000));
+        let mid = i.sign(after(1100), true);
+        assert!(matches!(mid.was, Some((Sign::Bell, a)) if a > 0.));
+        assert_eq!(mid.breath, 0., "after a beat");
+        assert!(i.sign(after(1650), true).breath > 0.9);
+        assert!(i.moving(after(2300), true));
+        assert_eq!(i.sign(after(3000), true), SignNow::STILL);
+        assert!(!i.moving(after(3000), true));
+        // A message in Do not disturb.
+        i.breathe(after(4000));
+        assert!(i.sign(after(4350), true).breath > 0.9);
+        assert_eq!(i.sign(after(4350), false), SignNow::STILL, "no motion");
         assert!(Mode::Focus.is_card() && !Mode::Notice.is_card());
         assert!(Mode::NoticeFull.is_banner() && !Mode::Card.is_banner());
         // A new banner in the same mode: the content comes in again.

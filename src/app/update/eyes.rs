@@ -53,6 +53,9 @@ impl App {
         if let Some((_, until)) = self.desktop_clock.note {
             if now >= until || !enabled || locked || !self.eyes.timer.break_active {
                 self.desktop_clock.note = None;
+                if now >= until && enabled && !locked {
+                    self.break_moment(true);
+                }
                 return self.update(Msg::EyeWarningClosed(Ok(WarningChoice::Start)));
             }
             return Task::none();

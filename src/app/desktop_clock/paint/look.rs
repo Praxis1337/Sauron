@@ -1,13 +1,16 @@
 //! What the capsule says, worked out and measured once a frame (but not
 //! drawn): the Day, Now and Status zones.
 use super::super::{
-    island::{Alert, Island, GROWN_W},
+    island::{Alert, Island, Peek, SignNow, GROWN_W},
     model::{Clock, Frame, Live, Totals, PILL_W},
+    moment::Sign,
 };
 use super::{
     bloom::ARROW,
+    calendar::{goal_text, today_counted},
     canvas::{fit, Canvas, Fonts},
-    island_palette, need,
+    capsule_palette, need,
+    pill::docked_least,
 };
 use crate::{icons::Icon, theme::mix};
 use iced::Color;
@@ -20,25 +23,39 @@ pub struct Look {
     pub alert: Option<Alert>,
     /// The island sits on the top bar.
     pub docked: bool,
-    /// The desktop's own date and time, drawn where it shows it (docked).
-    pub(super) clock: Option<String>,
-    pub(super) clock_w: f32,
+    /// The desktop's own date and time (docked).
+    pub(super) date: Option<String>,
+    pub(super) time: Option<String>,
+    /// The hours under the pointer: "3h 51m", and which they are.
     pub(super) timer: String,
     pub(super) note: &'static str,
+    /// The week's (or Attendo's period's) hours and its goal, and how much
+    /// of it the ring shows.
+    pub(super) period: (String, String),
     pub(super) fill: f32,
+    /// Today is counted, or the goal reached: it's all green.
+    pub(super) good: bool,
     pub(super) alert_text: (Icon, String, String),
-    /// The unread dot and the moon by the clock, and the dot's size and
-    /// ripple as it pops in.
+    /// What the Now and Status zones have to say, and how the Status
+    /// zone's sign looks as it comes in.
     pub(super) marks: Marks,
-    pub(super) said: Option<String>,
-    pub(super) dot: (f32, Option<f32>),
-    /// The timed thing in the Now zone (an alert, an eye break, a file,
-    /// the Focus timer), and how wide the zone is (with the line before
-    /// it; 0 when it's empty).
+    pub(super) sign: SignNow,
+    /// The volume in the bars' place, and how far its line is there.
+    pub(super) level: Option<(u8, f32)>,
+    /// Whether it says today's hours, under the pointer.
+    pub(super) peek: Peek,
+    /// The timed thing in the capsule beside the island (an alert, an eye
+    /// break, a file, the Focus timer), and how wide that capsule is (0
+    /// when there's none).
     pub(super) live: Option<NowShow>,
     pub(super) now_w: f32,
-    /// The room a moment's words take in the Day zone's place (0 without).
+    /// The room a moment's words take in the hours' place (0 without).
+    #[cfg(test)]
     pub(super) words_w: f32,
+    /// How wide the island is with only today's hours and the time. Beside
+    /// another capsule its right edge is where that one would end, and the
+    /// rest of it goes to the left: there's room for both.
+    pub(super) rest_w: f32,
     /// How wide the capsule and the alert want to be.
     pub compact_w: f32,
     pub alert_w: f32,
@@ -46,28 +63,37 @@ pub struct Look {
 
 #[cfg(test)]
 impl Look {
-    /// What the Day zone says: the timer, its note, and the bar's clock.
+    /// What the Day zone says: the timer, its note, and the bar's time.
     pub fn said(&self) -> (String, &'static str, Option<String>) {
-        (self.timer.clone(), self.note, self.clock.clone())
+        (self.timer.clone(), self.note, self.time.clone())
     }
 }
 
 impl Look {
-    /// Whether there's room for the arrows on either side of the music.
+    /// How far from the middle the island is, for the capsule beside it.
+    pub(super) fn aside(&self) -> f32 {
+        if self.now_w > 0. {
+            (self.rest_w - self.compact_w).min(0.) / 2.
+        } else {
+            0.
+        }
+    }
+
+    /// Whether there's room for back, pause and next by the music.
     pub fn arrows_fit(&self) -> bool {
         // They spring a little past their place on the way out.
-        self.compact_w + 2. * ARROW * 1.1 <= WIDEST
+        self.rest_w / 2. + APART + MUSIC_OPEN + 0.1 * 2. * ARROW <= WIDEST / 2.
     }
 }
 
 /// What the capsule shows after Log time: the Now zone (one thing at a
-/// time) and the Status zone (one dot: the camera or the screen in use,
-/// unseen notifications, the moon in Do not disturb).
+/// time) and the Status zone (one sign: the camera or the screen in use,
+/// the moon in Do not disturb, a bell for unseen notifications).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Marks {
-    /// Some notifications are unseen: the dot lights up, and pops in.
+    /// Some notifications are unseen: the bell comes in.
     pub dot: bool,
-    /// Do not disturb: the moon instead of the dot.
+    /// Do not disturb: the moon instead of the bell.
     pub moon: bool,
     /// How many notifications are on the list.
     pub count: usize,
@@ -79,40 +105,33 @@ pub struct Marks {
     pub level: Option<u8>,
     /// The island shows notifications.
     pub bell: bool,
-    /// The camera, or the screen, is in use: the dot is green, or orange.
+    /// The camera, or the screen, is in use: its sign is green, or yellow.
     pub camera: bool,
     pub screen: bool,
-}
-
-/// What the Status zone's one mark says, the most important first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Mark {
-    Camera,
-    Screen,
-    Moon,
-    Unseen,
-    /// Notifications on the list, all seen.
-    Seen,
+    /// The music waits for a call to end: its cover is grey.
+    pub hushed: bool,
+    /// The sign before a moment's words, while they're there.
+    pub says: Option<Sign>,
 }
 
 impl Marks {
-    /// The Status zone's mark: none when there's nothing to say.
-    pub(super) fn mark(self) -> Option<Mark> {
-        Some(if self.camera {
-            Mark::Camera
+    /// The Status zone's sign, the most important one: none when there's
+    /// nothing to say, or while a moment's words say the same.
+    pub fn mark(self) -> Option<Sign> {
+        let sign = if self.camera {
+            Sign::Camera
         } else if self.screen {
-            Mark::Screen
+            Sign::Screen
         } else if !self.bell {
             return None;
         } else if self.moon {
-            Mark::Moon
+            Sign::Moon
         } else if self.dot && self.count > 0 {
-            Mark::Unseen
-        } else if self.count > 0 {
-            Mark::Seen
+            Sign::Bell
         } else {
             return None;
-        })
+        };
+        Some(sign).filter(|s| self.says != Some(*s))
     }
 
     /// Whether there's a Status zone at all.
@@ -123,36 +142,37 @@ impl Marks {
 
 /// The music bars' width.
 pub(super) const BARS_W: f32 = 14.;
-/// The Status mark's width.
-pub(super) const MARK_W: f32 = 12.;
-/// The room between the bars and the words by them.
-pub(super) const SAID_GAP: f32 = 7.;
-/// The room on each side of the line between two zones.
-pub(super) const ZONE_GAP: f32 = 10.;
+/// The Status sign's size.
+pub(super) const MARK_W: f32 = 15.;
+/// The room a sign takes before a moment's words.
+pub(super) const SIGN_ROOM: f32 = 15. + 7.;
 
-/// The music's place in the pill: its cover, how far that is from the
-/// place's left and from the bars, the room after them, and how far it is
-/// from the Day zone's room. A little before it still counts as the music:
-/// a click just beside it isn't Today's.
-pub(super) const MUSIC_COVER: f32 = 16.;
-pub(super) const MUSIC_INSET: f32 = 4.;
-pub(super) const MUSIC_GAP: f32 = 14.;
-const MUSIC_END: f32 = 14.;
-pub(super) const MUSIC_OFF: f32 = 2.;
-pub(super) const MUSIC_NEAR: f32 = 6.;
+/// The room between the island and the capsule beside it.
+pub(super) const APART: f32 = 5.;
+/// The music's capsule: its cover and how far that is from the start, the
+/// middle of the bars (where back comes out), and how wide it is: at rest,
+/// with the volume's line in the bars' place, and with back, pause and next
+/// out.
+pub(super) const MUSIC_COVER: f32 = 17.;
+pub(super) const MUSIC_INSET: f32 = 5.5;
+pub(super) const MUSIC_BARS: f32 = 37.;
+const MUSIC_REST: f32 = 54.;
+const MUSIC_LINE: f32 = 75.;
+pub(super) const MUSIC_OPEN: f32 = MUSIC_BARS + 2. * ARROW + 14.;
+/// The room at either end of a capsule with something timed.
+pub(super) const LIVE_ENDS: (f32, f32) = (10., 11.);
 
-/// How wide the Now zone is, with the line before it (the music has none):
-/// one thing, what's timed or else what's playing (its cover and bars). The
-/// arrows, when they're out, come on top.
-fn now_w(g: &mut Canvas, live: Option<&NowShow>, media: bool, said: Option<&str>) -> f32 {
+/// How wide the capsule beside the island is: one thing, what's timed or
+/// else what's playing (its cover and bars).
+fn now_w(g: &mut Canvas, live: Option<&NowShow>, media: bool) -> f32 {
     if let Some(l) = live {
-        return 2. * ZONE_GAP + 1. + NOW_ICON + 5. + g.width(l.text(), 13);
+        return LIVE_ENDS.0 + NOW_ICON + 5. + g.width(l.text(), 13) + LIVE_ENDS.1;
     }
-    if !media {
-        return 0.;
+    if media {
+        MUSIC_REST
+    } else {
+        0.
     }
-    let w = BARS_W + said.map_or(0., |s| SAID_GAP + g.width(s, 12));
-    ZONE_GAP + MUSIC_OFF + MUSIC_INSET + MUSIC_COVER + MUSIC_GAP + w + MUSIC_END
 }
 
 /// The Focus timer as the pill shows it: its clock, how far round, and
@@ -228,45 +248,86 @@ pub fn now_text(frame: &Frame, now: Instant) -> Option<String> {
     NowShow::of(frame, now).map(|l| l.text().to_owned())
 }
 
-/// How wide the Status zone is, with the line before it.
+/// How wide the Status zone is, with the room before it.
 pub(super) fn status_w(m: Marks) -> f32 {
     if !m.status() {
         return 0.;
     }
-    2. * ZONE_GAP + 1. + MARK_W
+    SIGN_GAP + MARK_W
 }
 
-/// The room around the capsule's content.
-pub(super) const PAD: f32 = 14.;
-/// The widest the capsule gets, in its window.
+/// The room before the Status sign.
+const SIGN_GAP: f32 = 8.;
+/// The widest the capsules get together, in their window.
 pub(super) const WIDEST: f32 = PILL_W as f32 - 4.;
-/// The room on each side of the line between the clock and the timer.
-pub(super) const GAP: f32 = 12.;
-/// The liquid gauge's width and height.
-pub(super) const GAUGE: (f32, f32) = (9.5, 15.);
-/// The room between the gauge and the timer.
-const GAUGE_GAP: f32 = 8.;
-/// Where the timer starts, from the gauge's left edge.
-pub(super) const TIMER_X: f32 = GAUGE.0 + GAUGE_GAP;
+/// The ring at the island's start: its room, and that after it.
+pub(super) const RING: f32 = 15.;
+pub(super) const RING_GAP: f32 = 6.;
+/// The island's ends: before its ring (or a sign), before words without
+/// one, and after its last part.
+pub(super) const ENDS: (f32, f32, f32) = (7., 12., 11.);
+/// The least room between its two ends' words.
+const BETWEEN: f32 = 20.;
+/// The room between hours and the words after them, and between the date
+/// and the time.
+pub(super) const NOTE_GAP: f32 = 5.;
+pub(super) const DATE_GAP: f32 = 8.;
 
-/// The Day zone's timer and its width: the timer's width alone, and the
-/// whole zone's (the gauge, the timer and its note, and before them the
-/// clock and its line when there's a `clock_w`).
-pub(super) fn day_span(
+/// The desktop's clock in two: its date, if it has one, and its time.
+fn clock_parts(clock: &str) -> (Option<String>, String) {
+    let cut = clock
+        .rsplit_once('\u{2002}')
+        .or_else(|| clock.rsplit_once("  "))
+        // Only the day of the week before it: "Wed 15:30".
+        .or_else(|| {
+            let named = clock.starts_with(|c: char| c.is_alphabetic());
+            clock.split_once(' ').filter(|_| named)
+        });
+    match cut {
+        Some((date, time)) => (Some(date.trim().to_owned()), time.trim().to_owned()),
+        None => (None, clock.to_owned()),
+    }
+}
+
+/// Hours as the island says them: "3h 51m", or "3h 51m 08s".
+fn hours(secs: u64, seconds: bool) -> String {
+    let mut s = format!("{}h {:02}m", secs / 3600, secs / 60 % 60);
+    if seconds {
+        s.push_str(&format!(" {:02}s", secs % 60));
+    }
+    s
+}
+
+/// Each part of such hours: its number, its small unit, and how far from
+/// the start each is. How wide it all is comes with it.
+pub(super) fn hour_parts<'a>(
     g: &mut Canvas,
-    clock_w: Option<f32>,
-    timer: &str,
-    note: &str,
-) -> (f32, f32) {
-    let tw = g.width(timer, 14);
-    let nw = if note.is_empty() {
-        0.
-    } else {
-        6. + g.width(note, 12)
-    };
-    let timer_w = TIMER_X + tw + nw;
-    let day_w = clock_w.map_or(0., |w| w + GAP + 1. + GAP) + timer_w;
-    (tw, day_w)
+    s: &'a str,
+) -> (Vec<(&'a str, &'a str, f32, f32)>, f32) {
+    let was = std::mem::replace(&mut g.bold, true);
+    let mut x = 0.;
+    let parts = s.split(' ').map(|p| {
+        let (number, unit) = p.split_at(p.len() - 1);
+        let at = x + g.width(number, 14) + 0.5;
+        let part = (number, unit, x, at);
+        x = at + g.width(unit, 11) + 4.;
+        part
+    });
+    let parts = parts.collect();
+    g.bold = was;
+    (parts, x - 4.)
+}
+
+fn hours_w(g: &mut Canvas, s: &str) -> f32 {
+    hour_parts(g, s).1
+}
+
+/// The time's width: it's bold.
+fn time_w(g: &mut Canvas, time: &str) -> f32 {
+    let was = std::mem::replace(&mut g.bold, true);
+    let w = g.width(time, 14);
+    g.bold = was;
+    w
 }
 
 /// The room between a moment's words, or a song's title, and what follows.
@@ -311,16 +372,20 @@ pub fn look(
     now: Instant,
 ) -> Look {
     let mut g = Canvas::new(fonts, 1, 1);
-    let k = island_palette(m, docked);
+    let k = capsule_palette();
     let p = m.frame.prefs;
     let need = need(m, t);
     let to_go = need
         .filter(|_| p.shows == TimerShows::ToGo)
         .map(|n| n.saturating_sub(t.active));
+    // Green once the day is counted, or the goal reached.
+    let sample = m.frame.sample.as_ref();
+    let counted = sample.is_some_and(|s| today_counted(&m.frame, s.date));
     let alert = island.alert(m.warning.is_some());
+    let good = t.left == 0 || to_go == Some(0) || counted;
     let tone = match alert {
         Some(Alert::Idle) => k.danger,
-        None if t.left == 0 || to_go == Some(0) => k.success,
+        None if good => k.success,
         None => k.accent,
     };
     let tone = if k.dark {
@@ -333,10 +398,7 @@ pub fn look(
         (None, TimerShows::Week) => t.week.total_secs,
         _ => t.active,
     };
-    let mut timer = format!("{:02}:{:02}", shown / 3600, shown / 60 % 60);
-    if p.seconds {
-        timer.push_str(&format!(":{:02}", shown % 60))
-    }
+    let timer = hours(shown, p.seconds);
     let note = match (to_go, p.shows) {
         (Some(0), _) => "done",
         (Some(_), _) => "to go",
@@ -354,54 +416,115 @@ pub fn look(
         "Still there?".to_owned(),
         format!("Idle in {}:{:02}", m.remaining / 60, m.remaining % 60),
     );
-    let clock_w = clock.as_ref().map_or(0., |c| g.width(c, 14));
-    let (_, day_w) = day_span(&mut g, clock.is_some().then_some(clock_w), &timer, note);
+    let (mut date, time) = match clock.as_deref().map(clock_parts) {
+        Some((date, time)) => (date, Some(time)),
+        None => (None, None),
+    };
+    let goal = m.frame.weekly_goal_secs();
+    let period = (
+        hours(t.week.total_secs, false),
+        format!("of {}", goal_text(goal)),
+    );
     let mut live = NowShow::of(&m.frame, now);
     // One thing at a time: what's playing only when nothing else is.
     let marks = Marks {
         media: marks.media && live.is_none(),
         ..marks
     };
-    // What Sauron did to the music, by its bars.
-    let mut said = m
-        .said
-        .clone()
-        .filter(|_| marks.media && marks.level.is_none());
-    // The Status mark always has its place: with little room left (a long
-    // date, seconds, a note), what the Now zone says is cut for it.
-    let rest = PAD + day_w + status_w(marks) + PAD - 4.;
-    let full = now_w(&mut g, live.as_ref(), marks.media, said.as_deref());
-    let by = rest + full - WIDEST;
+    // The island's two ends: the hours, then the time and a sign.
+    let sign_w = status_w(marks);
+    let time_w = time.as_deref().map_or(0., |t| time_w(&mut g, t));
+    let around = |lead: f32, trail: f32| {
+        let trail = trail + sign_w;
+        let trail = if trail > 0. { BETWEEN + trail } else { 0. };
+        lead + trail + ENDS.2
+    };
+    // Under the pointer it says today's hours in the period's place.
+    let note = if note.is_empty() { "today" } else { note };
+    let note_w = NOTE_GAP + g.width(note, 12);
+    let ring_w = ENDS.0 + RING + RING_GAP;
+    let timer_lead = ring_w + hours_w(&mut g, &timer) + note_w;
+    let at_rest = around(timer_lead, time_w);
+    let full = now_w(&mut g, live.as_ref(), marks.media);
+    // Docked it hides the desktop's clock, as far as there's room.
+    let least = if docked {
+        docked_least(m.bar_scale)
+    } else {
+        84.
+    };
+    // (The music's capsule widens for the volume's line.)
+    let beside = if marks.media {
+        MUSIC_LINE
+    } else {
+        full.min(MUSIC_LINE)
+    };
+    let least = if full > 0. {
+        least.min(WIDEST - 2. * (APART + beside))
+    } else {
+        least
+    };
+    let rest_w = at_rest.max(least);
+    // The capsule beside it has what's left on the right: what it says is
+    // cut for it.
+    let by = full - (WIDEST / 2. - rest_w / 2. - APART);
     if by > 0. {
         if let Some(NowShow::Alert(s)) = &mut live {
             *s = cut(&mut g, s, 13, by).unwrap_or_else(|| "!".into());
-        } else if let Some(s) = said.take() {
-            said = cut(&mut g, &s, 12, by);
         }
     }
-    let now_w = now_w(&mut g, live.as_ref(), marks.media, said.as_deref());
+    let mut now_w = now_w(&mut g, live.as_ref(), marks.media);
+    if marks.media && marks.level.is_some() {
+        now_w = MUSIC_LINE;
+    }
+    let most = if now_w > 0. {
+        (WIDEST + rest_w) / 2.
+    } else {
+        WIDEST
+    };
+    // The period and the date, if there's room for it; as wide whichever
+    // hours it says, so nothing moves under the pointer.
+    let peek = island.peek(now, p.motion);
+    let period_lead = ring_w + hours_w(&mut g, &period.0) + NOTE_GAP + g.width(&period.1, 12);
+    let lead = period_lead.max(timer_lead);
+    let date_w = date.as_deref().map_or(0., |d| g.width(d, 12) + DATE_GAP);
+    if around(lead, time_w + date_w) > most {
+        date = None;
+    }
+    let date_w = if date.is_some() { date_w } else { 0. };
     // A moment's words get the room they need, if there's that much.
-    let most = day_w.max(WIDEST - (rest - day_w) - now_w);
-    let words_w = words.map_or(0., |w| words_span(&mut g, w).min(most));
-    let compact_w = rest + (words_w - day_w).max(0.) + now_w;
+    let sign = marks.says.map_or(0., |_| SIGN_ROOM);
+    let start = if sign > 0. { ENDS.0 } else { ENDS.1 };
+    let room = most - around(start, time_w);
+    let words_w = words.map_or(0., |w| (sign + words_span(&mut g, w)).min(room));
+    let compact_w = around(lead, time_w + date_w).max(if words_w > 0. {
+        around(start + words_w, time_w)
+    } else {
+        0.
+    });
+    let compact_w = compact_w.max(rest_w).min(most);
     let (.., alert_w) = alert_span(&mut g, &alert_text.1, &alert_text.2);
     let alert_w = alert_w + 36.;
     Look {
         docked,
         tone,
         alert,
-        clock,
-        clock_w,
+        date,
+        time,
         timer,
         note,
+        period,
         fill,
+        good,
         alert_text,
         marks,
-        said,
-        dot: island.dot(now, p.motion),
+        sign: island.sign(now, p.motion),
+        level: island.level(now, p.motion),
+        peek,
         live,
         now_w,
+        #[cfg(test)]
         words_w,
+        rest_w,
         compact_w,
         alert_w: alert_w.clamp(220., GROWN_W as f32 - 8.),
     }
@@ -418,10 +541,8 @@ mod tests {
         // The Now zone is there only while something plays; the count
         // widens the Status zone.
         let mut g = Canvas::new(&mut fonts, 1, 1);
-        assert_eq!(now_w(&mut g, None, false, None), 0.);
-        let music = now_w(&mut g, None, true, None);
-        let said = now_w(&mut g, None, true, Some("Music resumed"));
-        assert!(said > music + 50., "the words widen it");
+        assert_eq!(now_w(&mut g, None, false), 0.);
+        let music = now_w(&mut g, None, true);
         assert!(music > 0.);
         let timer = FocusShow {
             time: "18:42".into(),
@@ -431,21 +552,28 @@ mod tests {
         };
         let timer = NowShow::Focus(timer);
         assert_eq!(
-            now_w(&mut g, Some(&timer), true, None),
-            now_w(&mut g, Some(&timer), false, None),
+            now_w(&mut g, Some(&timer), true),
+            now_w(&mut g, Some(&timer), false),
             "the timer goes first"
         );
-        // The Status zone: one dot, there only with something to say.
+        // The Status zone: one sign, there only with something to say.
         let bell = Marks {
             bell: true,
             ..Marks::default()
         };
         assert_eq!(status_w(bell), 0., "nothing on the list");
         let seen = Marks { count: 3, ..bell };
-        assert_eq!(seen.mark(), Some(Mark::Seen));
-        assert!(status_w(seen) > 0.);
-        assert_eq!(Marks { dot: true, ..seen }.mark(), Some(Mark::Unseen));
-        assert_eq!(Marks { moon: true, ..bell }.mark(), Some(Mark::Moon));
+        assert_eq!(status_w(seen), 0., "nothing is left once all are seen");
+        let unseen = Marks { dot: true, ..seen };
+        assert_eq!(unseen.mark(), Some(Sign::Bell));
+        assert!(status_w(unseen) > 0.);
+        let moon = Marks { moon: true, ..bell };
+        assert_eq!(moon.mark(), Some(Sign::Moon));
+        // One moon is enough: the words have it.
+        let says = Some(Sign::Moon);
+        assert_eq!(Marks { says, ..moon }.mark(), None);
+        let says = Some(Sign::Phone);
+        assert_eq!(Marks { says, ..moon }.mark(), Some(Sign::Moon));
         assert_eq!(
             Marks {
                 camera: true,
@@ -453,7 +581,7 @@ mod tests {
                 ..seen
             }
             .mark(),
-            Some(Mark::Camera),
+            Some(Sign::Camera),
             "the camera first"
         );
         // The camera's and the screen's show with notifications off too.
@@ -461,7 +589,7 @@ mod tests {
             screen: true,
             ..Marks::default()
         };
-        assert_eq!(alone.mark(), Some(Mark::Screen));
+        assert_eq!(alone.mark(), Some(Sign::Screen));
         assert_eq!(
             status_w(Marks {
                 count: 3,
@@ -472,8 +600,10 @@ mod tests {
         );
     }
 
+    /// Whatever the desktop's clock says, however long, and whatever is
+    /// beside it, both capsules stay in the window.
     #[test]
-    fn a_full_pill_keeps_room_for_the_status_mark() {
+    fn a_full_island_never_outgrows_its_window() {
         let mut fonts = Fonts::new();
         let now = Instant::now();
         let totals = Totals {
@@ -487,60 +617,52 @@ mod tests {
             camera: true,
             ..Marks::default()
         };
-        let mut look_of = |date: &str, said: Option<&str>, marks: Marks, live: Option<Live>| {
-            let mut m = Clock::new();
-            m.frame.live = live;
-            m.frame.prefs.seconds = true;
-            m.said = said.map(str::to_owned);
-            let clock = Some(date.to_owned());
-            let mut island = Island::new(now);
-            look(
-                &m,
-                &mut fonts,
-                &totals,
-                &mut island,
-                true,
-                clock,
-                marks,
-                None,
-                now,
-            )
-        };
-        // Room for the words: they're whole.
-        let words = "Paused for your call";
-        let short = look_of("14:30", Some(words), marks, None);
-        assert_eq!(short.said.as_deref(), Some(words));
-        assert!(short.compact_w <= WIDEST);
-        // Longer and longer dates: the words are cut, then left out, and
-        // the pill never outgrows its window.
-        let mut date = String::from("14:30");
-        let (mut cut, mut gone) = (false, false);
-        for _ in 0..16 {
-            date.insert_str(0, "Dec ");
-            let bare = look_of(&date, None, marks, None);
-            if bare.compact_w > WIDEST {
-                break;
+        let alert = Live::Alert("A login from another computer".into());
+        let clocks = [
+            "14:30",
+            "Wed Dec 16\u{2002}14:30:42",
+            "Wed Dec 16\u{2002}02:30:42 PM",
+        ];
+        for clock in clocks {
+            for scale in [1., 1.5, 2.] {
+                for (live, level) in [(None, None), (None, Some(50)), (Some(&alert), None)] {
+                    let mut m = Clock::new();
+                    m.bar_scale = scale;
+                    m.frame.live = live.cloned();
+                    m.frame.prefs.seconds = true;
+                    let marks = Marks { level, ..marks };
+                    let mut island = Island::new(now);
+                    for peek in [false, true] {
+                        island.ask_peek(peek, now);
+                        let at = now + std::time::Duration::from_secs(1);
+                        island.tick_peek(at);
+                        let clock = Some(clock.to_owned());
+                        let f = &mut fonts;
+                        let l = look(&m, f, &totals, &mut island, true, clock, marks, None, at);
+                        let right = l.rest_w / 2. + APART + l.now_w;
+                        assert!(right <= WIDEST / 2. + 0.5, "{scale}: {right}");
+                        let left = l.compact_w - l.rest_w / 2.;
+                        assert!(left <= WIDEST / 2. + 0.5, "{scale}: {left}");
+                        assert!(l.compact_w >= l.rest_w);
+                    }
+                }
             }
-            let l = look_of(&date, Some(words), marks, None);
-            assert!(l.compact_w <= WIDEST + 0.5, "{date}: {}", l.compact_w);
-            match l.said.as_deref() {
-                Some(s) if s != words => cut |= s.ends_with('…'),
-                None => gone = true,
-                _ => {}
-            }
-            // The volume's level takes the bars' place, no more; and the
-            // arrows come only where they fit whole.
-            let level = Marks {
-                level: Some(50),
-                ..marks
-            };
-            assert_eq!(look_of(&date, None, level, None).compact_w, bare.compact_w);
-            assert!(!bare.arrows_fit() || bare.compact_w + 56. <= WIDEST);
-            let alert = Some(Live::Alert("A login from another computer".into()));
-            let l = look_of(&date, None, marks, alert);
-            assert!(l.compact_w <= WIDEST + 0.5, "{date}: {}", l.compact_w);
         }
-        assert!(cut || gone, "the words gave way");
+    }
+
+    #[test]
+    fn the_desktop_s_clock_comes_in_two() {
+        let parts = |s| {
+            let (date, time) = clock_parts(s);
+            (date.unwrap_or_default(), time)
+        };
+        let is = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(parts("Dec 28\u{2002}14:20"), is("Dec 28", "14:20"));
+        let long = "Mon Dec 28\u{2002}2:20 PM";
+        assert_eq!(parts(long), is("Mon Dec 28", "2:20 PM"));
+        assert_eq!(parts("Mon 14:20"), is("Mon", "14:20"));
+        assert_eq!(parts("14:20"), is("", "14:20"));
+        assert_eq!(parts("2:20 PM"), is("", "2:20 PM"));
     }
 
     #[test]

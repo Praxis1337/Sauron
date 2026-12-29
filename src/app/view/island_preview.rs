@@ -210,7 +210,7 @@ impl App {
             }
             IslandRow::Breaks => (Doing::Nothing, "Off: the warning uses its own window"),
             IslandRow::Privacy if tools.privacy => {
-                (Doing::Camera, "A green dot while the camera is in use")
+                (Doing::Camera, "A green camera while one is in use")
             }
             IslandRow::Privacy => (Doing::Nothing, "Off: only in Monitor"),
             IslandRow::Alerts if tools.alerts => {

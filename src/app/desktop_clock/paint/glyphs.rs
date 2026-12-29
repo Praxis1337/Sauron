@@ -1,13 +1,14 @@
 //! Small drawn signs: the music bars, an app's tile and a sender's face,
-//! the bell, the moon, the × and the chevron.
-use super::super::{media::Playing, notify::Notice, picture::Picture};
+//! the pill's signs, the empty list's bell, the moon, the × and the chevron.
+use super::super::{media::Playing, moment::Sign, notify::Notice, picture::Picture};
 use super::{
     canvas::{eraser, paint, round_path, Canvas},
     rgb,
 };
+use crate::theme::Colors;
 use iced::Color;
 use std::f32::consts::PI;
-use tiny_skia::{FillRule, Paint, Pixmap, Transform};
+use tiny_skia::{FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
 /// Four little bars, centred on `(cx, cy)` in a circle `size` across, in
 /// the cover's colour: they dance while playing and rest when paused.
@@ -177,6 +178,93 @@ pub(super) fn bell(g: &mut Canvas, cx: f32, cy: f32, color: Color) {
         })
         .collect();
     g.outline(&clapper, 1.8, color);
+}
+
+/// A sign's colour: bright on dark glass, deep on light. The bell's is the
+/// accent's.
+pub(super) fn sign_tone(k: &Colors, sign: Sign) -> Color {
+    let (dark, light) = match sign {
+        Sign::Bell if crate::theme::accent() == Default::default() => (0xff7f68, 0xc2452e),
+        Sign::Bell => return k.accent,
+        Sign::Camera => (0x4fdc8c, 0x14804a),
+        Sign::Screen => (0xffc03d, 0x946000),
+        Sign::Moon => (0xa9adff, 0x5054c4),
+        Sign::Phone => return k.text,
+    };
+    crate::theme::rgb(if k.dark { dark } else { light })
+}
+
+/// A sign `size` across, its middle at `(cx, cy)`. Each is drawn on a
+/// square of 24, filled so it reads this small; the phone is a line.
+pub(super) fn sign(g: &mut Canvas, sign: Sign, (cx, cy): (f32, f32), size: f32, color: Color) {
+    if sign == Sign::Moon {
+        return crescent(g, cx, cy, size * 0.36, color);
+    }
+    let place =
+        Transform::from_translate(cx - size / 2., cy - size / 2.).pre_scale(size / 24., size / 24.);
+    let stroke = Stroke {
+        width: 1.9,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    };
+    let color = paint(color);
+    let mut draw = |path: Option<Path>, filled: bool| {
+        let Some(p) = path else { return };
+        if filled {
+            g.img.fill_path(&p, &color, FillRule::Winding, place, None);
+        }
+        g.img.stroke_path(&p, &color, &stroke, place, None);
+    };
+    let mut p = PathBuilder::new();
+    match sign {
+        Sign::Bell => {
+            p.move_to(4.5, 18.);
+            p.line_to(6., 16.5);
+            p.line_to(6., 11.);
+            p.cubic_to(6., 7.69, 8.69, 5., 12., 5.);
+            p.cubic_to(15.31, 5., 18., 7.69, 18., 11.);
+            p.line_to(18., 16.5);
+            p.line_to(19.5, 18.);
+            p.close();
+            draw(p.finish(), true);
+            let mut clapper = PathBuilder::new();
+            clapper.move_to(10., 20.9);
+            clapper.line_to(14., 20.9);
+            draw(clapper.finish(), false);
+        }
+        Sign::Camera => {
+            draw(round_path(2.5, 6.5, 13., 11., 2.8), true);
+            p.move_to(17.3, 11.);
+            p.line_to(21., 8.4);
+            p.line_to(21., 15.6);
+            p.line_to(17.3, 13.);
+            p.close();
+            draw(p.finish(), true);
+        }
+        Sign::Screen => {
+            draw(round_path(3., 4.5, 18., 12.5, 2.2), true);
+            p.move_to(9., 20.5);
+            p.line_to(15., 20.5);
+            draw(p.finish(), false);
+        }
+        Sign::Phone => {
+            p.move_to(6.5, 3.5);
+            p.line_to(9.5, 3.5);
+            p.line_to(11., 8.);
+            p.line_to(9., 9.5);
+            p.quad_to(10.75, 13.25, 14.5, 15.);
+            p.line_to(16., 13.);
+            p.line_to(20.5, 14.5);
+            p.line_to(20.5, 17.5);
+            p.quad_to(20.4, 19.6, 18.3, 19.5);
+            p.quad_to(6.4, 17.6, 4.5, 5.7);
+            p.quad_to(4.4, 3.6, 6.5, 3.5);
+            p.close();
+            draw(p.finish(), false);
+        }
+        Sign::Moon => {}
+    }
 }
 
 /// A crescent moon, `r` round, for Do not disturb.

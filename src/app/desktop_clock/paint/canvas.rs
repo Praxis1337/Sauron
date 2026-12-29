@@ -17,10 +17,8 @@ pub struct Fonts {
     system: FontSystem,
     cache: SwashCache,
     ui: &'static str,
-    serif: &'static str,
     /// The weight each of those two calls bold.
     ui_bold: Weight,
-    serif_bold: Weight,
     /// Each notification's words in lines, by its key: its first lines,
     /// and all of them.
     pub(super) wraps: std::collections::HashMap<u64, (Vec<String>, Vec<String>)>,
@@ -38,18 +36,12 @@ impl Fonts {
     pub fn new() -> Self {
         let mut system = FontSystem::new();
         system.db_mut().load_font_data(icons::FONT_BYTES.to_vec());
-        let serif = match theme::serif_font().family {
-            iced::font::Family::Name(name) => name,
-            _ => "Liberation Serif",
-        };
         let ui = theme::choose_fonts();
         Self {
             ui_bold: bold_of(&system, ui),
-            serif_bold: bold_of(&system, serif),
             system,
             cache: SwashCache::new(),
             ui,
-            serif,
             wraps: std::collections::HashMap::new(),
             kept: Kept::default(),
             shaped: std::collections::HashMap::new(),
@@ -79,6 +71,25 @@ pub(super) fn paint(c: Color) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color(tiny_skia::Color::from_rgba(c.r, c.g, c.b, c.a).unwrap());
     p
+}
+/// A paint going from one colour at `a` to another at `b`.
+pub(super) fn between(a: (f32, f32), b: (f32, f32), from: Color, to: Color) -> Paint<'static> {
+    let of = |c: Color| tiny_skia::Color::from_rgba(c.r, c.g, c.b, c.a).unwrap();
+    let shader = tiny_skia::LinearGradient::new(
+        tiny_skia::Point::from_xy(a.0, a.1),
+        tiny_skia::Point::from_xy(b.0, b.1),
+        vec![
+            tiny_skia::GradientStop::new(0., of(from)),
+            tiny_skia::GradientStop::new(1., of(to)),
+        ],
+        tiny_skia::SpreadMode::Pad,
+        Transform::identity(),
+    );
+    Paint {
+        shader: shader.unwrap_or_else(|| tiny_skia::Shader::SolidColor(of(to))),
+        anti_alias: true,
+        ..Paint::default()
+    }
 }
 pub(super) struct Canvas<'a> {
     pub(super) img: Pixmap,
@@ -121,20 +132,83 @@ impl<'a> Canvas<'a> {
         if fraction <= 0. {
             return;
         }
-        let n = (64. * fraction).ceil().max(2.) as usize;
-        let pts: Vec<_> = (0..=n)
-            .map(|i| {
-                let a = i as f32 / n as f32 * TAU * fraction;
-                (cx + r * a.sin(), cy - r * a.cos())
-            })
-            .collect();
-        self.outline(&pts, width, color)
+        self.outline(&arc(cx, cy, r, fraction), width, color)
+    }
+    /// The same, from one colour at its top left to another at its bottom
+    /// right.
+    pub(super) fn fading_arc(
+        &mut self,
+        (cx, cy): (f32, f32),
+        r: f32,
+        fraction: f32,
+        width: f32,
+        (from, to): (Color, Color),
+    ) {
+        if fraction <= 0. {
+            return;
+        }
+        let stroke = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            ..Default::default()
+        };
+        let far = r * 0.8;
+        let ink = between((cx - far, cy - far), (cx + far, cy + far), from, to);
+        if let Some(line) = polyline(&arc(cx, cy, r, fraction), false) {
+            self.img
+                .stroke_path(&line, &ink, &stroke, Transform::identity(), None)
+        }
     }
     pub(super) fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
         if let Some(path) = round_path(x, y, w, h, r) {
             self.img.fill_path(
                 &path,
                 &paint(color),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            )
+        }
+    }
+    /// The same, `left` up to `at` of its width (0 to 1) and `right` after.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn split(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        (left, right): (Color, Color),
+        at: f32,
+    ) {
+        if let Some(path) = round_path(x, y, w, h, r) {
+            // A pixel wide, where one gives way to the other.
+            let edge = x + (w + 1.) * at.clamp(0., 1.);
+            self.img.fill_path(
+                &path,
+                &between((edge - 1., y), (edge, y), left, right),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            )
+        }
+    }
+    /// The same, from one colour on the left to another on the right.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fade(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        (from, to): (Color, Color),
+    ) {
+        if let Some(path) = round_path(x, y, w, h, r) {
+            self.img.fill_path(
+                &path,
+                &between((x, y), (x + w, y), from, to),
                 FillRule::Winding,
                 Transform::identity(),
                 None,
@@ -248,8 +322,6 @@ impl<'a> Canvas<'a> {
         let size = px as f32;
         let (family, bold) = if s.starts_with(|ch: char| ('\u{e000}'..='\u{f8ff}').contains(&ch)) {
             ("tabler-icons", Weight::BOLD)
-        } else if px >= 22 {
-            (self.fonts.serif, self.fonts.serif_bold)
         } else {
             (self.fonts.ui, self.fonts.ui_bold)
         };
@@ -271,7 +343,7 @@ impl<'a> Canvas<'a> {
         b.shape_until_scroll(true);
         (buf, height)
     }
-    /// All text is vertically centered. The two display sizes use Sauron's serif face.
+    /// All text is vertically centered.
     pub(super) fn label(&mut self, s: &str, x: i32, y: i32, px: u8, c: Color, center: bool) {
         let key = self.shaped(s, px);
         let Fonts {
@@ -404,6 +476,17 @@ pub(super) fn round_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_
     p.cubic_to(x, y + k, x + k, y, x + r, y);
     p.close();
     p.finish()
+}
+
+/// An arc round `(cx, cy)`, from the top clockwise, `fraction` of the way.
+fn arc(cx: f32, cy: f32, r: f32, fraction: f32) -> Vec<(f32, f32)> {
+    let n = (64. * fraction).ceil().max(2.) as usize;
+    (0..=n)
+        .map(|i| {
+            let a = i as f32 / n as f32 * TAU * fraction;
+            (cx + r * a.sin(), cy - r * a.cos())
+        })
+        .collect()
 }
 
 /// Straight lines through `pts`, closed back to the first with `close`.

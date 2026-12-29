@@ -206,6 +206,9 @@ struct Shared {
     now: Option<Arc<Playing>>,
     players: Arc<Vec<Player>>,
     said: Option<(Instant, String)>,
+    /// When it last paused them for a call (true), or a call ended and they
+    /// came back.
+    call: Option<(Instant, bool)>,
 }
 
 /// The link to the media thread. Dropping it ends the thread.
@@ -249,6 +252,13 @@ impl Media {
     pub fn said(&self) -> Option<(Instant, String)> {
         let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         s.said.clone()
+    }
+
+    /// When it last paused them for a call (true), or brought them back
+    /// after one: the pill says that one itself.
+    pub fn call(&self) -> Option<(Instant, bool)> {
+        let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.call
     }
 
     pub fn send(&self, command: Command) {
@@ -1163,6 +1173,11 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
                 tone: chip_tone(name),
             });
         }
+        let call = match turn.said {
+            Some(Said::ForCall) => Some((now, true)),
+            Some(Said::AfterCall) => Some((now, false)),
+            _ => None,
+        };
         let said = turn.said.map(|said| {
             let app = |n: &String| names.get(n).map(|a| a.app.as_str()).unwrap_or_default();
             words(&said, app)
@@ -1171,6 +1186,7 @@ async fn watch(shared: Arc<Mutex<Shared>>, mut commands: mpsc::UnboundedReceiver
             let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(said) = said {
                 s.said = Some((now, said));
+                s.call = call.or(s.call);
                 s.version += 1;
             }
             if *s.players != list {

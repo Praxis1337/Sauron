@@ -4,6 +4,7 @@ use super::super::{
     bloom::{Button, Colour, Melting, Shine, Side},
     moment::{way_tones, Going},
     notify::BannerLight,
+    spark::Lit,
 };
 use super::{
     canvas::{Canvas, Fonts},
@@ -17,8 +18,8 @@ use tiny_skia::{
     Rect, SpreadMode, Transform,
 };
 
-/// The room an arrow takes on its side of the music.
-pub(super) const ARROW: f32 = 28.;
+/// How far apart back, pause and next are.
+pub(super) const ARROW: f32 = 24.;
 /// How bright what's under words may be on the dark island, and how dark on
 /// the light one (relative luminance): they read at 4.5:1 at least.
 const DARK_MOST: f32 = 0.115;
@@ -39,7 +40,7 @@ fn luminance(c: Colour) -> f32 {
 
 /// `c` as light behind words: deep on the dark island, pale on the light
 /// one, as much as it takes for them to read.
-fn behind_words(c: Colour, dark: bool) -> Colour {
+pub(super) fn behind_words(c: Colour, dark: bool) -> Colour {
     if dark {
         let mut c = c.map(|v| v * 0.7);
         while luminance(c) > DARK_MOST {
@@ -66,7 +67,7 @@ pub(super) fn ink(c: Colour, a: f32) -> Color {
 }
 
 /// Light of colour `c` round `(x, y)`, gone `r` away.
-fn glow(img: &mut Pixmap, (x, y): (f32, f32), r: f32, c: Colour, a: f32) {
+pub(super) fn glow(img: &mut Pixmap, (x, y): (f32, f32), r: f32, c: Colour, a: f32) {
     if a < 0.004 || r <= 0. {
         return;
     }
@@ -325,6 +326,25 @@ pub(super) fn banner_light(
     img: &mut Pixmap,
     k: &Colors,
     l: &BannerLight,
+    at: ((f32, f32), f32),
+    shape: (f32, f32, f32, f32),
+    a: f32,
+    mask: Option<&Mask>,
+) {
+    let lit = Lit {
+        tones: l.tones.map(|c| c.map(f32::from)),
+        level: l.level,
+        spread: 0.5 + 0.5 * l.level,
+    };
+    spark(img, k, &lit, at, shape, a, mask);
+}
+
+/// Light on a card, from `(x, y)` out over `reach`, on the island's shape;
+/// `a` of it there.
+pub(super) fn spark(
+    img: &mut Pixmap,
+    k: &Colors,
+    l: &Lit,
     ((x, y), reach): ((f32, f32), f32),
     (sx, sy, sw, sh): (f32, f32, f32, f32),
     a: f32,
@@ -338,20 +358,19 @@ pub(super) fn banner_light(
     let Some(mut img4) = Pixmap::new(small(sw), small(sh)).filter(|_| much > 0.004) else {
         return;
     };
-    let deep = l.tones.map(|c| behind_words(c.map(f32::from), k.dark));
-    let spread = 0.5 + 0.5 * l.level;
+    let deep = l.tones.map(|c| behind_words(c, k.dark));
     for (i, (dx, r, strong)) in [(0., 1., 0.8), (0.55, 0.8, 0.5), (1., 0.7, 0.3)]
         .into_iter()
         .enumerate()
     {
         let at = (
-            (x - left + dx * reach * spread) / SMALLER,
+            (x - left + dx * reach * l.spread) / SMALLER,
             (y - top) / SMALLER,
         );
         glow(
             &mut img4,
             at,
-            r * reach * spread / SMALLER,
+            r * reach * l.spread / SMALLER,
             deep[i],
             strong * much,
         );
@@ -366,10 +385,67 @@ pub(super) fn banner_light(
 
 /// The colours for words over a banner's light: the greys come forward.
 pub(super) fn over_banner_light(k: &Colors, l: Option<BannerLight>) -> Colors {
-    let much = l.map_or(0., |l| (l.level * 2.5).min(1.));
+    forward(k, l.map_or(0., |l| l.level))
+}
+
+/// The same over light this strong.
+pub(super) fn forward(k: &Colors, level: f32) -> Colors {
     Colors {
-        secondary: crate::theme::mix(k.secondary, k.text, much),
+        secondary: crate::theme::mix(k.secondary, k.text, (level * 2.5).min(1.)),
         ..*k
+    }
+}
+
+/// The light of the volume's line, `(x, cy)` its left end and `w` its
+/// width: wider and stronger the louder it is (`v`, 0 to 1), `a` of it
+/// there.
+pub(super) fn level_light(
+    img: &mut Pixmap,
+    k: &Colors,
+    s: &Shine,
+    (x, cy, w): (f32, f32, f32),
+    v: f32,
+    a: f32,
+) {
+    let deep = behind_words(s.tones[0], k.dark);
+    glow(
+        img,
+        (x + w * v, cy),
+        26. + 44. * v,
+        deep,
+        (0.3 + 0.6 * v) * a,
+    );
+}
+
+/// Take the colour, and some of the light, out of the circle at `(x, y)`,
+/// `r` round: `much` of it.
+pub(super) fn hush(img: &mut Pixmap, (x, y): (f32, f32), r: f32, much: f32) {
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    let (l, t) = (
+        ((x - r).floor() as i32).max(0),
+        ((y - r).floor() as i32).max(0),
+    );
+    let (right, below) = (
+        ((x + r).ceil() as i32).min(w),
+        ((y + r).ceil() as i32).min(h),
+    );
+    let data = img.data_mut();
+    for py in t..below {
+        for px in l..right {
+            let (dx, dy) = (px as f32 + 0.5 - x, py as f32 + 0.5 - y);
+            let m = much * (r + 0.5 - dx.hypot(dy)).clamp(0., 1.);
+            let i = ((py * w + px) * 4) as usize;
+            let p = &mut data[i..i + 4];
+            let grey =
+                0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]);
+            // Never more than there's of it (premultiplied): it only gets
+            // darker.
+            for v in &mut p[..3] {
+                let c = f32::from(*v);
+                *v = ((c + (grey - c) * 0.85 * m) * (1. - 0.35 * m)) as u8;
+            }
+        }
     }
 }
 
@@ -562,6 +638,7 @@ pub(super) fn arrows(
     (back, next): (f32, f32),
     cy: f32,
     (can_back, can_next): (bool, bool),
+    out: f32,
 ) {
     let come = s.open.min(1.);
     if come <= 0. {
@@ -570,10 +647,10 @@ pub(super) fn arrows(
     for (side, x, can) in [(Side::Back, back, can_back), (Side::Next, next, can_next)] {
         if can && s.lit == Some(Button::Song(side)) {
             let lit = toward(s.tones[0], [255., 240., 228.], 0.42);
-            glow(&mut g.img, (x, cy), 17., lit, 0.5 * come);
+            glow(&mut g.img, (x, cy), 17., lit, 0.5 * come * out);
         }
         let d = side.dir();
-        let strong = if can { 0.92 } else { 0.35 };
+        let strong = if can { 0.92 } else { 0.35 } * out;
         let m = Melting {
             come,
             old: None,

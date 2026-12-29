@@ -432,7 +432,7 @@ impl Period {
     fn of(m: &Clock, sample: &Sample, t: &Totals) -> Option<Self> {
         let r = report_of(&m.frame)?;
         // As the count itself has it, so today isn't in it twice.
-        let today_counted = r.as_of == sample.date && counted_on_as_of(r) == Some(true);
+        let today_counted = today_counted(&m.frame, sample.date);
         Some(match sample.so_far {
             Some((start, done)) => Self {
                 total: t.week.total_secs,
@@ -460,6 +460,11 @@ impl Period {
     }
 }
 
+/// Whether Attendo counted `today` already.
+pub fn today_counted(frame: &Frame, today: NaiveDate) -> bool {
+    report_of(frame).is_some_and(|r| r.as_of == today && counted_on_as_of(r) == Some(true))
+}
+
 /// When Attendo's hours were read: "13:04", or "26 Dec" on another day.
 fn read_at(r: &Report, today: NaiveDate) -> String {
     if r.as_of == today {
@@ -470,7 +475,7 @@ fn read_at(r: &Report, today: NaiveDate) -> String {
 }
 
 /// A goal, short: "30h", "4h 17m".
-fn goal_text(secs: u64) -> String {
+pub(super) fn goal_text(secs: u64) -> String {
     format_hm(secs, false).replace("h 0m", "h")
 }
 

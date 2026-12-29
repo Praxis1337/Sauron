@@ -22,10 +22,13 @@ use crate::app::desktop_clock::{
     dconf::Changed,
     island::{spot, Island, Mode, Shape, GROWN_H, GROWN_W, REMINDER},
     media::{Command, Media, Playing},
-    model::{reminder, Ask, Change, Clock, FocusCmd, Frame, Live, FLOAT_H, PILL_W, TEST_ALERT},
-    moment::{Moments, Way},
+    model::{
+        reminder, Ask, Change, Clock, FocusCmd, Frame, Live, Privacy, FLOAT_H, PILL_W, TEST_ALERT,
+    },
+    moment::{Kind, Moment, Moments, Way, COOL, NIGHT, WARM},
     notify::{self, GnomeBanners, Notice, Notices, Tray},
     overview::Overview,
+    spark::{Lit, Spark},
     turning::Turning,
     turns::Rules,
     wallpaper::Wallpaper,
@@ -42,12 +45,14 @@ use x11rb::{
     protocol::{xproto::*, Event},
 };
 
-/// How long the island says what Sauron did to the music by itself.
-const SAID_FOR: Duration = Duration::from_secs(3);
+/// What the island finds as it comes up (Do not disturb on, the camera in
+/// use) is how things are, not something that just happened: for this long
+/// the pill doesn't say it.
+const FINDS: Duration = Duration::from_secs(3);
 
 /// How far the idle reminder's window sits above the screen's bottom (its
 /// top), and how often its glass is read.
-const REMINDER_LIFT: i32 = 165;
+const REMINDER_LIFT: i32 = 185;
 const REMINDER_LOOK: Duration = Duration::from_millis(200);
 
 /// Show the island on `d` and run its event loop, until the app stops it
@@ -148,6 +153,8 @@ pub(super) fn serve(
     // a monitor's side), and the top of the grown shape's place in the
     // window once there (grown up from a low pill, it's near the bottom).
     let mut capsule_shape = Shape::default();
+    // Whether today's day was counted when last looked at.
+    let mut counted: Option<bool> = None;
     let mut grown_top = 0f32;
     let mut next_flow = Instant::now();
     // Where the grown island is on screen now, and where it's going (the
@@ -202,6 +209,18 @@ pub(super) fn serve(
         };
         edges.push(Surface::new(&d, "Sauron warning edge", w, h, false)?)
     }
+    // The lights on the cards: from what's asked, on the Focus card, and by
+    // the Do not disturb switch.
+    let mut sparks = Sparks::default();
+    let mut ask_lit: Option<u64> = None;
+    let mut timer_lit: Option<(bool, bool, Option<u64>)> = None;
+    // What the pill last said of: the camera and the screen in use, a call
+    // the music paused for, how many notifications Do not disturb held.
+    let came_up = Instant::now();
+    let mut seen_use = Privacy::default();
+    let mut call_said = media.call().map(|(at, _)| at);
+    let mut did_said = media.said().map(|(at, _)| at);
+    let mut waited = tray.waited;
     // The app's latest frame from the start: before the app's first, the
     // island doesn't listen to notifications it may not be meant to show.
     let mut clock = Clock::new();
@@ -624,6 +643,16 @@ pub(super) fn serve(
                                     paint::focus_hit(fonts, capsule_shape, f, ex, py)
                                 });
                             if let Some(hit) = cmd {
+                                // Stopped, the card folds and the pill
+                                // says so.
+                                if hit == paint::FocusHit::Stop {
+                                    open_card = None;
+                                }
+                                if hit == paint::FocusHit::More {
+                                    sparks.focus = timer_lit.map(|(_, rest, _)| {
+                                        Spark::opens(if rest { COOL } else { WARM }, now)
+                                    });
+                                }
                                 send(Output::Focus(match hit {
                                     paint::FocusHit::Toggle => FocusCmd::Toggle,
                                     paint::FocusHit::More => FocusCmd::More,
@@ -795,7 +824,11 @@ pub(super) fn serve(
                             });
                             if let Some((a, b)) = at.filter(|_| can) {
                                 let middle = (a + b - PILL_W) as f32 / 2.;
-                                bloom.go(side, middle / (capsule_shape.w / 2.).max(1.), now);
+                                // Through both capsules, as one.
+                                let (from, to) = zones.map_or((0, PILL_W), |z| z.extent());
+                                let all = (from + to - PILL_W) as f32 / 2.;
+                                let half = ((to - from) as f32 / 2.).max(1.);
+                                bloom.go(side, (middle - all) / half, now);
                                 media.send(command);
                             }
                         } else if !g.moved && click == Click::Card {
@@ -1053,14 +1086,7 @@ pub(super) fn serve(
             dirty = true;
         }
         // What it did to the music by itself, said a moment.
-        let said = media.said().map(|(at, words)| (at + SAID_FOR, words));
-        let said = said.filter(|(until, _)| now < *until);
-        let said_until = said.as_ref().map(|(until, _)| *until);
-        let said = said.map(|(_, words)| words);
-        if clock.said != said {
-            clock.said = said;
-            dirty = true;
-        }
+        let call = media.call();
         // The card closed under a bar held: let go of it, unsaid.
         if open_card != Some(Mode::Media) {
             ctl.cancel();
@@ -1094,6 +1120,94 @@ pub(super) fn serve(
         // nothing more pressing is on it.
         moments.set_motion(motion);
         moments.bring(&clock.frame.moments);
+        let mut say = |kind, title: &str, detail: String| {
+            moments.say(Moment::new(kind, title, detail, now), now);
+        };
+        let settled = now.saturating_duration_since(came_up) > FINDS;
+        // Do not disturb was switched: the pill says so, or, with the card
+        // open, light at its switch.
+        if tray.dnd != moves.dnd.0 {
+            let on = tray.dnd;
+            moves.dnd = (on, motion.then_some(now));
+            if open_card == Some(Mode::Card) {
+                sparks.dnd = Some(if on {
+                    Spark::gathers(NIGHT, now)
+                } else {
+                    Spark::opens(NIGHT, now)
+                });
+            } else if settled && prefs.notifications {
+                if on {
+                    say(Kind::Quiet { on }, "Do not disturb", "On".into());
+                } else {
+                    let detail = match tray.waited {
+                        0 => String::new(),
+                        n => format!("{n} waited for you"),
+                    };
+                    say(Kind::Quiet { on }, "Banners are back", detail);
+                }
+            }
+            dirty = true;
+        }
+        // One came meanwhile: the moon breathes once, no more.
+        if tray.waited > waited && tray.dnd {
+            island.breathe(now);
+        }
+        waited = tray.waited;
+        // The camera or the screen in use, by whom: said once, then only
+        // its sign stays. Free again, its light goes out.
+        if clock.frame.privacy != seen_use {
+            let (was, is) = (&seen_use, &clock.frame.privacy);
+            for (screen, was, is) in [
+                (false, &was.camera, &is.camera),
+                (true, &was.screen, &is.screen),
+            ] {
+                match (was, is) {
+                    (None, Some((who, _))) if settled => {
+                        let title = if screen {
+                            "Screen is shared"
+                        } else {
+                            "Camera in use"
+                        };
+                        say(Kind::Uses { screen }, title, who.clone());
+                    }
+                    (Some(_), None) if settled => say(Kind::Freed { screen }, "", String::new()),
+                    _ => {}
+                }
+            }
+            seen_use = clock.frame.privacy.clone();
+        }
+        // Attendo counted today, as it happens.
+        let today = clock.frame.sample.as_ref().map(|s| s.date);
+        let is = today.map(|d| paint::today_counted(&clock.frame, d));
+        if is.is_some() && is != counted {
+            if is == Some(true) && counted == Some(false) && settled {
+                say(Kind::Goal, "Today is counted", String::new());
+            }
+            counted = is;
+        }
+        // The music paused for a call, or is back: in the cover's colours.
+        if let Some((at, on)) = call.filter(|(at, _)| call_said != Some(*at)) {
+            call_said = Some(at);
+            let (title, detail) = if on {
+                ("Music paused", "for your call")
+            } else {
+                ("Music is back", "")
+            };
+            let mut m = Moment::new(Kind::Call { on }, title, detail.into(), now);
+            m.tones = last_playing.as_ref().map(|p| p.tones);
+            moments.say(m, now);
+        }
+        // The same for what else it did to the music by itself: one player
+        // paused for another, or back after it.
+        if let Some((at, words)) = media.said().filter(|(at, _)| did_said != Some(*at)) {
+            did_said = Some(at);
+            if call.is_none_or(|(c, _)| c != at) {
+                let kind = Kind::Call { on: false };
+                let mut m = Moment::new(kind, &words, String::new(), now);
+                m.tones = last_playing.as_ref().map(|p| p.tones);
+                moments.say(m, now);
+            }
+        }
         let pressing = matches!(clock.frame.live, Some(Live::Alert(_) | Live::Break(_)));
         let free = closed && !dim && data.is_some() && clock.warning.is_none();
         dirty |= moments.tick(free && !pressing && clock.frame.ask.is_none(), now);
@@ -1112,7 +1226,6 @@ pub(super) fn serve(
             && arrows_fit
             && !dim
             && data.is_some()
-            && clock.said.is_none()
             && clock.warning.is_none();
         dirty |= bloom.allow(out, now);
         dirty |= bloom.tick(now);
@@ -1131,9 +1244,6 @@ pub(super) fn serve(
         // What's slid off the list goes from it. The list glides to where
         // it's scrolled.
         moves.settle(tray, now);
-        if tray.dnd != moves.dnd.0 {
-            moves.dnd = (tray.dnd, motion.then_some(now));
-        }
         let pass = now
             .saturating_duration_since(last_pass)
             .as_secs_f32()
@@ -1170,6 +1280,13 @@ pub(super) fn serve(
             (Some(a), Some(b)) => a.id != b.id,
             (a, _) => a.is_some(),
         };
+        if let Some(a) = ask.as_ref().filter(|_| island.mode == Mode::Ask) {
+            // It's on show: its light opens from its icon, once.
+            if ask_lit != Some(a.id) {
+                ask_lit = Some(a.id);
+                sparks.ask = a.kind.light().map(|tones| Spark::opens(tones, now));
+            }
+        }
         if ask.is_some() {
             last_ask.clone_from(&ask);
         }
@@ -1307,10 +1424,9 @@ pub(super) fn serve(
         if island.mode == Mode::Card {
             tray.mark_seen();
         }
-        // The Status zone's dot: the camera's or the screen's while in use,
-        // the moon in Do not disturb, lit while some wait unseen once the
-        // banners are done (it pops in), faint once all are seen. The Now
-        // zone while something plays.
+        // The Status zone's sign: the camera's or the screen's while in
+        // use, the moon in Do not disturb, a bell while some wait unseen
+        // once the banners are done. The Now zone while something plays.
         let marks = paint::Marks {
             dot: tray.unseen > 0 && banner.is_none(),
             moon: tray.dnd,
@@ -1320,8 +1436,43 @@ pub(super) fn serve(
             bell: prefs.notifications,
             camera: clock.frame.privacy.camera.is_some(),
             screen: clock.frame.privacy.screen.is_some(),
+            hushed: playing
+                .as_ref()
+                .is_some_and(|p| !p.playing && p.held.is_some() && call.is_some_and(|(_, on)| on)),
+            says: moments.sign(),
         };
-        island.set_dot(marks.dot, now);
+        // The Focus card's light: it opens as the card does, as the timer
+        // goes on, gets more time or turns to a break; and is drawn in as
+        // it pauses.
+        let timer = clock
+            .frame
+            .focus
+            .as_ref()
+            .filter(|_| island.mode == Mode::Focus);
+        let timer = timer.map(|f| (f.running, f.rest, f.length_secs));
+        if timer != timer_lit {
+            if let Some((running, rest, _)) = timer {
+                let tones = if rest { COOL } else { WARM };
+                sparks.focus = match (running, timer_lit) {
+                    (true, _) => Some(Spark::opens(tones, now)),
+                    (false, Some((true, ..))) => Some(Spark::gathers(tones, now)),
+                    // Opened while it's paused: calm.
+                    (false, _) => None,
+                };
+            }
+            timer_lit = timer;
+        }
+        island.set_sign(marks.mark(), now);
+        island.set_level(marks.level, now);
+        // Under the pointer the island says today's hours: not under a card
+        // or a drag.
+        let on = matches!(zone_hover, Some(paint::Zone::Day | paint::Zone::Status));
+        let busy = open_card.is_some()
+            || island.mode != Mode::Compact
+            || drag.as_ref().is_some_and(|g| g.moved);
+        island.ask_peek(on && !busy && !dim, now);
+        dirty |= island.tick_peek(now);
+        sparks.tick(motion, now);
         if tray.version != tray_version {
             tray_version = tray.version;
             dirty = true;
@@ -1333,16 +1484,18 @@ pub(super) fn serve(
             || island.mode == Mode::Card && turning.moving(now)
             || scrolling
             || banner_light.is_some() && island.mode.is_banner()
+            || sparks.on(island.mode)
             // Under any other card nothing shows of it.
             || island.mode == Mode::Media && bloom.card_moving(now)
             || !island.grown(now, motion) && (bloom.moving(now) || moments.moving());
-        // The liquid's surface moves gently while time counts, and the
-        // music bars dance while something plays.
-        let waves = motion && data.is_some() && clock.warning.is_none();
+        // The music bars dance while something plays, and an alert's
+        // capsule throbs.
+        let dancing = playing.as_ref().is_some_and(|p| p.playing);
+        let throbs = matches!(clock.frame.live, Some(Live::Alert(_)));
+        let waves = motion && data.is_some() && clock.warning.is_none() && (dancing || throbs);
         let wave = waves && now >= next_wave;
         if wave {
-            let dancing = playing.as_ref().is_some_and(|p| p.playing);
-            next_wave = now + Duration::from_millis(if dancing { 50 } else { 125 });
+            next_wave = now + Duration::from_millis(50);
         }
         // An open card's glass follows what changes behind it, at most 5
         // times a second, and is looked at once a second; not while it
@@ -1400,6 +1553,7 @@ pub(super) fn serve(
             dirty = true;
         }
         gnome_clock.update(now);
+        let counting = data.is_some();
         if let Some((sample, t)) = data {
             let value = if prefs.seconds {
                 t.active
@@ -1469,7 +1623,7 @@ pub(super) fn serve(
                 changed
             };
             // The grown island is bigger: draw it only when it changes, not
-            // for every ripple of the liquid.
+            // for every step of the music's bars.
             let grown_due = dirty
                 || clock.animate()
                 || was_animating
@@ -1479,6 +1633,7 @@ pub(super) fn serve(
                 || glass_new
                 || dance
                 || banner_light.is_some()
+                || sparks.on(island.mode)
                 || ticking;
             if dirty || animate || was_animating || wave || flow || changed || shown_changed {
                 last_value = Some((value, t.week.total_secs / 60, t.percent));
@@ -1491,6 +1646,8 @@ pub(super) fn serve(
                     pill.free(&d)?;
                     pill = Surface::new(&d, "Sauron desktop clock", PILL_W, ph, true)?;
                 }
+                // A song just come has the room its name needs.
+                let names = bloom.names().filter(|_| marks.media);
                 let look = paint::look(
                     &clock,
                     fonts,
@@ -1499,7 +1656,7 @@ pub(super) fn serve(
                     docked,
                     bar_clock,
                     marks,
-                    moments.words(),
+                    moments.words().or(names),
                     now,
                 );
                 arrows_fit = look.arrows_fit();
@@ -1524,8 +1681,14 @@ pub(super) fn serve(
                     None,
                     now,
                 );
-                capsule_shape = Shape {
+                // Beside the music it isn't in the middle; the cards still
+                // are.
+                let drawn = Shape {
                     x: capsule.x + spot.shift,
+                    ..capsule
+                };
+                capsule_shape = Shape {
+                    x: spot.shift,
                     ..capsule
                 };
                 // The island grows into an alert when one is due, and folds
@@ -1567,11 +1730,7 @@ pub(super) fn serve(
                         scroll_to = 0.;
                         moves.unfolding.clear();
                     }
-                    let from = if grown.visible {
-                        grown_shape
-                    } else {
-                        capsule_shape
-                    };
+                    let from = if grown.visible { grown_shape } else { drawn };
                     if !grown.visible {
                         // The screen behind it, frosted.
                         let skip = [pill.id, grown.id];
@@ -1632,11 +1791,16 @@ pub(super) fn serve(
                 }
                 // Clicks land only on the capsule, as wide as it is now. Over
                 // the desktop's clock too: the island is Sauron's.
-                let iw = capsule.w.round() as i32;
-                let left = (PILL_W as f32 / 2. + capsule.x - capsule.w / 2.).round() as i32;
-                let shapes = vec![(left, 0, iw, ph, ph / 2)];
+                let mut iw = capsule.w.round() as i32;
+                let mut left = (PILL_W as f32 / 2. + capsule.x - capsule.w / 2.).round() as i32;
                 // Each zone takes its own clicks.
                 zones = at_zones.filter(|_| !grown_now);
+                if let Some(z) = zones {
+                    // The capsule beside it too, and the gap between them.
+                    let (from, to) = z.extent();
+                    (left, iw) = (from, to - from);
+                }
+                let shapes = vec![(left, 0, iw, ph, ph / 2)];
                 pill_zones = zones.map(paint::Zones::folded).or(pill_zones);
                 // Pause came out under a pointer that hasn't moved.
                 let out = zones.filter(|z| z.pause.is_some());
@@ -1693,6 +1857,7 @@ pub(super) fn serve(
                                 focus_hover,
                                 ask: ask.as_ref().or(last_ask.as_ref()),
                                 ask_hover,
+                                sparks: sparks.now(now),
                                 shine: &shine,
                             },
                             &turning.now(cal, now),
@@ -1792,8 +1957,10 @@ pub(super) fn serve(
                 for s in &mut edges {
                     s.hide(&d)?
                 }
-                if let Some(n) = &mut notice {
-                    n.go(now);
+                if let Some(n) = notice.as_mut().filter(|n| !n.is_going()) {
+                    // Someone moved, or the time is up.
+                    let moved = d.idle().is_some_and(|ms| ms < 3000);
+                    n.go(counting && moved, now);
                 }
             }
             if clock.warning.is_none()
@@ -1810,15 +1977,21 @@ pub(super) fn serve(
             }
             if let Some(n) = &mut notice {
                 if clock.warning.is_some() {
-                    n.counts(clock.remaining, clock.testing);
+                    n.counts(clock.remaining, clock.testing, now);
                 }
+                n.tick(now);
                 let at = ((d.w - REMINDER.0) / 2, d.h - REMINDER_LIFT);
                 if now >= notice_look {
                     notice_look = now + REMINDER_LOOK;
                     let mut skip = vec![pill.id, grown.id, reminder_card.id];
                     skip.extend(edges.iter().map(|s| s.id));
                     let area = (at.0, at.1, REMINDER.0, REMINDER.1);
-                    notice_frost = glass(&mut notice_behind, &d, &skip, area, Frosting::SOFT);
+                    let frosting = if clock.frame.light {
+                        Frosting::SOFT
+                    } else {
+                        Frosting::DARK
+                    };
+                    notice_frost = glass(&mut notice_behind, &d, &skip, area, frosting);
                 }
                 let img = paint::notice(fonts, n, notice_frost.as_ref(), now, &clock);
                 reminder_card.show(&d, at.0, at.1, img)?;
@@ -1858,11 +2031,11 @@ pub(super) fn serve(
             if waves {
                 soonest = soonest.min(next_wave);
             }
+            if let Some(at) = island.next_peek() {
+                soonest = soonest.min(at);
+            }
             if let Some(a) = &above {
                 soonest = soonest.min(a.next(now));
-            }
-            if let Some(until) = said_until {
-                soonest = soonest.min(until);
             }
             // The music's arrows come or go, a song's name goes.
             if let Some(at) = bloom.next() {
@@ -1904,6 +2077,43 @@ pub(super) fn serve(
         queued_event = d.c.poll_for_event()?;
         if queued_event.is_none() {
             d.wait(wake, overview.fd(), wait);
+        }
+    }
+}
+
+/// The lights on the cards, each since it was lit.
+#[derive(Default)]
+struct Sparks {
+    ask: Option<Spark>,
+    focus: Option<Spark>,
+    dnd: Option<Spark>,
+}
+
+impl Sparks {
+    /// Those over go; without motion there are none.
+    fn tick(&mut self, motion: bool, now: Instant) {
+        for s in [&mut self.ask, &mut self.focus, &mut self.dnd] {
+            s.take_if(|s| !motion || s.lit(now).is_none());
+        }
+    }
+
+    /// Whether one is on this card.
+    fn on(&self, mode: Mode) -> bool {
+        match mode {
+            Mode::Ask => self.ask.is_some(),
+            Mode::Focus => self.focus.is_some(),
+            Mode::Card => self.dnd.is_some(),
+            _ => false,
+        }
+    }
+
+    /// How they look now.
+    fn now(&self, now: Instant) -> paint::Sparks {
+        let lit = |s: Option<Spark>| -> Option<Lit> { s?.lit(now) };
+        paint::Sparks {
+            ask: lit(self.ask),
+            focus: lit(self.focus),
+            dnd: lit(self.dnd),
         }
     }
 }

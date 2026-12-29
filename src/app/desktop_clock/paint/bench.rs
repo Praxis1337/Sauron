@@ -67,6 +67,8 @@ struct Shot {
     stir: bool,
     /// Grown up from a pill low on the screen.
     up: bool,
+    /// The lights on the cards.
+    sparks: super::Sparks,
     /// Grown from elsewhere: a pill on a small display.
     grow: Option<Grow>,
 }
@@ -177,6 +179,8 @@ fn world_with(mut fonts: Fonts) -> World {
         None,
         t0,
     );
+    // The cards are over the middle, wherever the pill is.
+    let capsule = Shape { x: 0., ..capsule };
     let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(wall.timestamp() as u64);
     let mut tray = Tray::default();
     let says = [
@@ -315,6 +319,7 @@ fn draw_look(w: &mut World, s: &Shot, cal: &CalNow) -> (Pixmap, Shape, (f32, f32
         focus_hover: None,
         ask: s.ask.then_some(&w.ask),
         ask_hover: None,
+        sparks: s.sparks,
     };
     let (img, (rx, _, rw, rh, rr), settled, _) = grown(
         &w.clock,
@@ -890,7 +895,7 @@ fn grown_up_each_shape_sits_on_the_window_s_bottom() {
         }
     }
     // Folded back, the capsule's shape is on the window's bottom too, as
-    // the pill is. (Its gauge's arcs smooth a shade differently so far
+    // the pill is. (Its ring's arcs smooth a shade differently so far
     // down, so it's only looked for there.)
     let mut w = world();
     let (up, shape) = draw(&mut w, &Shot { up: true, ..paged });

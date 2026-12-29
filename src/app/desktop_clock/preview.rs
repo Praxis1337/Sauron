@@ -5,11 +5,10 @@
 //! not disturb, how a banner grows.
 use super::{
     bloom::{Button, Shine},
-    island::{ease, Grow, Island, Mode, GROWN_W, MORPH_FOR},
+    island::{ease, Grow, Island, Mode, Shape, GROWN_W, MORPH_FOR},
     media::Playing,
-    model::{
-        docked_height, Ask, Clock, FocusNow, Frame, Live, Privacy, Sample, Totals, FLOAT_H, PILL_W,
-    },
+    model::{docked_height, Ask, Clock, FocusNow, Frame, Live, Privacy, Sample, Totals, FLOAT_H},
+    moment::{Kind, Moment, Moments},
     notify::Notice,
     paint::{self, Calendar, Cards, Fonts, List, Marks, Notes},
     turning::CalNow,
@@ -41,6 +40,9 @@ const RING_FILLS: Duration = Duration::from_millis(900);
 /// for both on every pass.
 const KEPT: usize = 6;
 
+/// How long after its words came the island is shown saying them.
+const SAYING: Duration = Duration::from_millis(1100);
+
 /// Long enough after a change that nothing moves any more.
 const SETTLED: Duration = Duration::from_secs(5);
 
@@ -48,7 +50,7 @@ const SETTLED: Duration = Duration::from_secs(5);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Doing {
     Nothing,
-    /// The camera is in use: the green dot.
+    /// The camera is in use: its green sign.
     Camera,
     /// The Focus timer runs.
     Focus,
@@ -242,7 +244,7 @@ impl Painter {
             focus: (scene.doing == Doing::Focus).then(example_focus),
             live,
             privacy: Privacy::default(),
-            // Only what grows moves: the pill's gauge stays still.
+            // Only what grows moves: the pill's ring stays still.
             prefs: ClockPrefs {
                 motion: moved.is_some(),
                 ..p
@@ -259,7 +261,6 @@ impl Painter {
         };
         let music = match scene.doing {
             Doing::Music(said) => {
-                clock.said = said.map(str::to_owned);
                 let mut md = Playing::example(now);
                 md.playing = said.is_none();
                 Some(md)
@@ -282,6 +283,16 @@ impl Painter {
         let bar_clock = p.docked.then(|| scene.clock.format(wall));
         let mut island = Island::new(began);
         island.set_bubble(music.is_some(), began);
+        // What it says of the music, in the light it comes with.
+        let mut moments = Moments::new(began);
+        if let Doing::Music(Some(said)) = scene.doing {
+            let kind = Kind::Call { on: false };
+            let mut m = Moment::new(kind, said, String::new(), began);
+            m.tones = music.as_ref().map(|p| p.tones);
+            moments.say(m, began);
+            moments.tick(true, began);
+        }
+        let moment = moments.shine(began + SAYING);
         let fonts = &mut self.fonts;
         let look = paint::look(
             &clock,
@@ -291,7 +302,7 @@ impl Painter {
             p.docked,
             bar_clock,
             marks,
-            None,
+            moments.words(),
             now,
         );
         let grows = scene.doing.grows();
@@ -306,7 +317,7 @@ impl Painter {
             Some(md) => Shine::still(md),
             None => Shine::still(&Playing::example(now)),
         };
-        let (img, capsule, _) = paint::pill(
+        let (img, capsule, zones) = paint::pill(
             &clock,
             fonts,
             &look,
@@ -314,22 +325,30 @@ impl Painter {
             &mut island,
             music.as_ref(),
             &shine,
-            paint::Lights::default(),
+            paint::Lights {
+                moment: moment.as_ref(),
+                going: None,
+            },
             !grows,
             None,
             now,
         );
         if !grows {
-            let middle = PILL_W as f32 / 2. + capsule.x;
-            return Some(cut(&img, middle, capsule.w, capsule.h));
+            // With the capsule beside it, if there's one.
+            let (a, b) = zones?.extent();
+            let (middle, w) = ((a + b) as f32 / 2., (b - a) as f32);
+            return Some(cut(&img, middle, w, capsule.h));
         }
+        // What grows is over the middle, wherever the pill was.
+        let drawn = capsule;
+        let capsule = Shape { x: 0., ..capsule };
         let banner = (scene.doing == Doing::Banner).then(example_banner);
         let mode = match scene.doing {
             Doing::Banner => Mode::Notice,
             _ if card => Mode::Card,
             _ => Mode::Ask,
         };
-        island.set_mode(mode, capsule, began);
+        island.set_mode(mode, drawn, began);
         let nothing = Privacy::default();
         let list = empty_list(&nothing);
         let laid = paint::list_layout(fonts, &list);
@@ -351,6 +370,7 @@ impl Painter {
             focus_hover: None,
             ask: asks.as_ref(),
             ask_hover: None,
+            sparks: Default::default(),
         };
         let mut cal = Calendar::today(sample.date);
         cal.page = scene.doing == Doing::Attendo;
@@ -599,18 +619,22 @@ mod tests {
     fn seconds_go_on_the_timer_and_the_clock_is_gnome_s() {
         let mut s = scene(Doing::Nothing);
         let (timer, note, clock) = look_of(&s, at(7));
-        assert_eq!((timer.as_str(), note), ("04:12:07", ""));
+        assert_eq!((timer.as_str(), note), ("4h 12m", "today"));
         // GNOME's clock has no seconds unless GNOME's own setting says so.
-        assert_eq!(clock.as_deref(), Some("Dec 17\u{2002}23:35"));
-        s.prefs.seconds = false;
+        assert_eq!(clock.as_deref(), Some("23:35"));
+        s.prefs.seconds = true;
         let (timer, _, clock) = look_of(&s, at(7));
-        assert_eq!(timer, "04:12");
-        assert_eq!(clock.as_deref(), Some("Dec 17\u{2002}23:35"));
+        assert_eq!(timer, "4h 12m 07s");
+        assert_eq!(clock.as_deref(), Some("23:35"));
+        s.prefs.seconds = false;
         // What's left of today's share, and the week.
         s.prefs.shows = TimerShows::ToGo;
-        assert_eq!(look_of(&s, at(0)), ("01:49".into(), "to go", clock.clone()));
+        assert_eq!(
+            look_of(&s, at(0)),
+            ("1h 49m".into(), "to go", clock.clone())
+        );
         s.prefs.shows = TimerShows::Week;
-        assert_eq!(look_of(&s, at(0)), ("22:10".into(), "week", clock));
+        assert_eq!(look_of(&s, at(0)), ("22h 10m".into(), "week", clock));
         // Floating, the island has no clock at all.
         s.prefs.docked = false;
         assert_eq!(look_of(&s, at(0)).2, None);
@@ -650,7 +674,8 @@ mod tests {
         let mut painter = Painter::new();
         let mut draw =
             |scene: &Scene, second: u32| painter.picture(scene, at(second), None).unwrap();
-        let docked = scene(Doing::Nothing);
+        let mut docked = scene(Doing::Nothing);
+        docked.prefs.seconds = true;
         let a = draw(&docked, 7);
         assert_eq!(size(&a).1, 22, "the pill fills a 26 px bar but 4");
         // The same picture is handed out again, not drawn again.
@@ -663,14 +688,11 @@ mod tests {
         let f = draw(&floating, 7);
         assert_eq!(size(&f).1, FLOAT_H as u32);
         assert!(size(&f).0 < size(&a).0, "{:?} {:?}", size(&f), size(&a));
-        // The moon, the camera's dot and the Focus timer each widen it.
+        // The Focus timer and the music have a capsule beside it.
         let plain = size(&a).0;
-        let mut quiet = docked.clone();
-        quiet.prefs.dnd = true;
-        assert!(size(&draw(&quiet, 7)).0 > plain);
-        for doing in [Doing::Camera, Doing::Focus] {
+        for doing in [Doing::Focus, Doing::Music(None)] {
             let wider = draw(&scene(doing.clone()), 7);
-            assert!(size(&wider).0 > plain, "{doing:?}");
+            assert!(size(&wider).0 > plain + 40, "{doing:?}");
         }
     }
 

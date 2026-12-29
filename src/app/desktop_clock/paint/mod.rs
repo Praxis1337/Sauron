@@ -24,11 +24,11 @@ mod pill;
 mod tabs;
 
 pub use banner::{ask_hit, banner_hit, BannerHit};
-pub use calendar::{cal_height, cal_hit, on_list, picked_at, CalHit, Calendar};
+pub use calendar::{cal_height, cal_hit, on_list, picked_at, today_counted, CalHit, Calendar};
 pub use canvas::Fonts;
 pub(crate) use compose::lay_part;
 pub use focus_card::{focus_hit, FocusHit};
-pub use grown::{grown, Cards, Notes};
+pub use grown::{grown, Cards, Notes, Sparks};
 pub use idle::{notice, Notice};
 pub use list::{list_layout, notes_hit, Laid, List, NoteHit, LIST_SHIFT};
 pub use look::{look, now_text, Marks};
@@ -75,6 +75,11 @@ fn island_palette(m: &Clock, docked: bool) -> Colors {
     }
 }
 
+/// The colours on the pill: it's black, whatever the theme.
+fn capsule_palette() -> Colors {
+    Colors::new(ThemeMode::Dark)
+}
+
 /// The island's glass and its hairline edge.
 fn glass(k: &Colors) -> (Color, Color) {
     if k.dark {
@@ -96,10 +101,6 @@ fn glass(k: &Colors) -> (Color, Color) {
     }
 }
 
-/// The camera's dot is green.
-const CAMERA_TONE: [u8; 3] = [95, 211, 138];
-/// The screen's dot is orange.
-const SCREEN_TONE: [u8; 3] = [242, 163, 58];
 /// A file on its way, and the Share offer, are warm.
 const SHARE_TONE: [u8; 3] = [243, 192, 172];
 

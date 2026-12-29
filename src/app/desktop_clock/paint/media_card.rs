@@ -1014,6 +1014,7 @@ mod tests {
                 focus_hover: None,
                 ask: None,
                 ask_hover: None,
+                sparks: Default::default(),
             };
             let tabs = Tabs {
                 media: Some(&md),

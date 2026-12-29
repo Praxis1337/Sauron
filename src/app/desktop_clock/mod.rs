@@ -35,6 +35,7 @@ mod overview;
 mod paint;
 mod picture;
 mod preview;
+mod spark;
 mod tools;
 mod turning;
 mod turns;

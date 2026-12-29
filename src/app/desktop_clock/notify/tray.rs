@@ -30,8 +30,10 @@ const UPDATES_APART: Duration = Duration::from_secs(10);
 pub struct Tray {
     pub list: Vec<Arc<Notice>>,
     pub unseen: usize,
-    /// Do not disturb: no banners, only the dot.
+    /// Do not disturb: no banners, only the moon.
     pub dnd: bool,
+    /// How many of the unseen ones came since it was switched on.
+    pub waited: usize,
     /// The keys of the groups unfolded on the list, showing all of theirs
     /// (else only the newest few). The island's one group is keyed "".
     pub open: Vec<String>,
@@ -110,6 +112,9 @@ impl Tray {
             self.list.insert(0, n.clone());
             self.list.truncate(KEEP);
             self.unseen = (self.unseen + 1).min(self.list.len());
+            if self.dnd {
+                self.waited = (self.waited + 1).min(self.unseen);
+            }
         }
         if self.dnd || quiet || silent || !n.banner {
             return;
@@ -359,6 +364,7 @@ impl Tray {
     /// The list was opened: everything is seen, and no banner is due.
     pub fn seen(&mut self) {
         self.unseen = 0;
+        self.waited = 0;
         self.queue.clear();
         self.held.clear();
         self.banner = None;
@@ -371,6 +377,7 @@ impl Tray {
     pub fn mark_seen(&mut self) {
         if self.unseen > 0 {
             self.unseen = 0;
+            self.waited = 0;
             self.version += 1;
         }
     }
@@ -455,6 +462,7 @@ impl Tray {
         }
         self.dnd = on;
         if self.dnd {
+            self.waited = 0;
             self.queue.clear();
             self.banner = None;
         }
@@ -785,6 +793,7 @@ mod tests {
             "kept whole, to read later"
         );
         assert_eq!(t.unseen, 2, "still counted");
+        assert_eq!(t.waited, 1, "since it was on");
     }
 
     #[test]

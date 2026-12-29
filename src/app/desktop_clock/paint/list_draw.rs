@@ -1,23 +1,27 @@
 //! Drawing the notification list on the Today card.
 use super::super::{
     island::{ease, Island, Mode, LIST_W},
+    moment::Sign,
     notify::Notice,
 };
 use super::{
     ago,
     canvas::{fit, Canvas},
     compose::{lay_slide, layered, put},
-    glyphs::{bell, chevron, crescent, cross, face, tile},
+    glyphs::{bell, chevron, crescent, cross, face, sign, sign_tone, tile},
     list::{
         below_chip, Laid, LaidGroup, LaidNote, List, NoteHit, BUTTON_H, DND_ROOM, G_HEAD, ICON,
         LINE_H, MORE_H, N_PAD, PRIV_ROOM, ROW_W, SIDE, TEXT_X, TITLE_H, TOOLS, VIEW_TOP,
     },
-    rgb, veil, CAMERA_TONE, SCREEN_TONE,
+    rgb, veil,
 };
 use crate::theme::{mix, Colors};
 use iced::Color;
 use std::time::Instant;
 use tiny_skia::{Mask, Pixmap};
+
+/// The Do not disturb switch, on: the moon's violet.
+const NIGHT: Color = Color::from_rgb(0.45, 0.467, 0.867);
 
 /// The part of the window the list shows: inside the card's shape, and
 /// fading out at an edge with more beyond it.
@@ -337,9 +341,9 @@ pub(super) fn notice_rows(
         let sx = ox + dx + dw - 8. - 24.;
         let off = veil(k, 0.18);
         let track = Color {
-            r: off.r + (k.accent.r - off.r) * on,
-            g: off.g + (k.accent.g - off.g) * on,
-            b: off.b + (k.accent.b - off.b) * on,
+            r: off.r + (NIGHT.r - off.r) * on,
+            g: off.g + (NIGHT.g - off.g) * on,
+            b: off.b + (NIGHT.b - off.b) * on,
             a: off.a + (1. - off.a) * on,
         };
         c.rect(sx, cy - 7., 24., 14., 7., track);
@@ -355,17 +359,12 @@ pub(super) fn notice_rows(
         let a = row(1).min(ease(l.dnd_line));
         put(out, g, (a, 0.), centre, mask, &mut |c| {
             let y = oy + laid.top - DND_ROOM * ease(l.dnd_line);
-            let tint = Color {
-                a: 0.15,
-                ..k.accent
-            };
-            c.rect(ox + 14., y, LIST_W - 28., DND_ROOM - 8., 10., tint);
             let cy = y + (DND_ROOM - 8.) / 2.;
-            let ink = mix(k.accent, k.text, 0.55);
-            crescent(c, ox + 28., cy, 4.5, ink);
-            let say = "No banners. New ones still arrive here.";
-            let say = fit(c, say, 12, LIST_W - 28. - 40.);
-            c.text(&say, (ox + 40.) as i32, cy as i32, 12, ink);
+            let ink = mix(sign_tone(k, Sign::Moon), k.text, 0.6);
+            let say = "Banners are off. New ones wait here.";
+            let left = ox + (LIST_W - c.width(say, 12) - 17.) / 2.;
+            crescent(c, left + 5., cy, 4.5, ink);
+            c.text(say, (left + 17.) as i32, cy as i32, 12, ink);
         });
     }
     if !any {
@@ -461,16 +460,16 @@ pub(super) fn notice_rows(
 /// `(x, y)`: who, since when, and Review.
 fn privacy_line(c: &mut Canvas, k: &Colors, l: &List, (bx, bw): (f32, f32), (x, y): (f32, f32)) {
     let p = l.privacy;
-    let tone = rgb(if p.camera.is_some() {
-        CAMERA_TONE
+    let which = if p.camera.is_some() {
+        Sign::Camera
     } else {
-        SCREEN_TONE
-    });
+        Sign::Screen
+    };
+    let tone = sign_tone(k, which);
     let h = PRIV_ROOM - 8.;
     c.rect(x + 14., y, LIST_W - 28., h, 10., Color { a: 0.13, ..tone });
     let cy = y + h / 2.;
-    c.circle(x + 30., cy, 6., Color { a: 0.3, ..tone });
-    c.circle(x + 30., cy, 3.5, tone);
+    sign(c, which, (x + 30., cy), 14., tone);
     let mut said = Vec::new();
     if let Some((who, since)) = &p.camera {
         said.push(format!("Camera in use by {who} · since {since}"));

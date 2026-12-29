@@ -10,6 +10,7 @@
 use super::{
     island::{ease, spring},
     media::Playing,
+    moment::Sign,
     paint::Zone,
 };
 use std::{
@@ -153,6 +154,8 @@ pub enum Words {
     Day,
     /// The song just come: its title and artist. Or what a moment says.
     Song(String, String),
+    /// What a moment says, its sign before it.
+    Sign(Sign, String, String),
 }
 
 /// Something melting into another: what it was, how much of it was still
@@ -244,6 +247,19 @@ pub(super) fn ease_light(s: f32, t: f32, left: f32, x: f32) -> (f32, f32, [f32; 
     (level, reach, spots, sway)
 }
 
+/// The same drawn in, to `x`: it comes up all over the pill, gathers there
+/// and goes out.
+pub(super) fn ease_gather(s: f32, t: f32, x: f32) -> (f32, f32, [f32; 3], [f32; 3]) {
+    let (_, _, spots, sway) = ease_light(GATHERS, t, 1., x);
+    let left = 1. - smooth(s / GATHERS);
+    let level = 0.85 * smooth(s / 0.22) * (1. - smooth((s - 0.75 * GATHERS) / 0.6));
+    let reach = REACH * (0.25 + 0.75 * left);
+    (level, reach, spots.map(|to| x + (to - x) * left), sway)
+}
+
+/// How long light takes to be drawn in to one place.
+const GATHERS: f32 = 1.15;
+
 /// Where the light's three colours rest across the pill, from its middle,
 /// in half widths of it; how far they reach, and how far they sway.
 const SPOTS: [f32; 3] = [-0.55, 0.02, 0.62];
@@ -320,6 +336,15 @@ impl Bloom {
             change: None,
             cut: None,
             flash: None,
+        }
+    }
+
+    /// The song just come, while the pill says its name: it takes the room
+    /// it needs.
+    pub fn names(&self) -> Option<(&str, &str)> {
+        match &self.words {
+            Words::Song(title, by) => Some((title, by)),
+            _ => None,
         }
     }
 

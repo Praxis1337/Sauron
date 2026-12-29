@@ -1,24 +1,25 @@
 //! What the banner-sized island shows: a notification peeking or opened,
 //! and what the island asks, with their buttons' hits.
 use super::super::{
-    island::{Shape, NOTICE, PEEK_H, PEEK_MOST},
-    model::{Ask, AskKind, Live},
+    island::{Shape, ASK, ASK_LINE, NOTICE, PEEK_H, PEEK_MOST},
+    model::{Ask, AskKind},
     notify::Notice,
 };
 use super::{
     ago,
-    canvas::{fit, wrap, Canvas, Fonts},
+    canvas::{between, fit, round_path, wrap, Canvas, Fonts},
     card_left, faint,
     glyphs::face,
     grown::Notes,
-    rgb, SHARE_TONE,
+    veil,
 };
 use crate::{
     icons::Icon,
-    theme::{mix, Colors},
+    theme::{self, mix, Colors},
 };
 use iced::Color;
 use std::time::Instant;
+use tiny_skia::{FillRule, Transform};
 
 /// A banner peeking, laid out: how wide it is, its title and text as cut
 /// to fit, and the chip of how many more wait.
@@ -151,7 +152,7 @@ pub fn banner_hit(
     Some(BannerHit::Banner)
 }
 
-/// The opened banner's and the ask's words, from `(ox, oy)`: the meta on
+/// The opened banner's words, from `(ox, oy)`: the meta on
 /// the right (none when empty), the bold title, and two lines of the body.
 fn banner_text(
     c: &mut Canvas,
@@ -221,31 +222,73 @@ pub(super) fn full_content(
     }
 }
 
-/// What the island asks takes on a colour: red for an alert, sky blue for
-/// an eye break, warm for a Share offer, amber for Attendo's sign-in
-/// and hours that can't be saved.
-pub(super) fn ask_tone(k: &Colors, kind: AskKind) -> Color {
-    match kind {
-        AskKind::Alert => mix(k.danger, Color::WHITE, 0.2),
-        AskKind::Break => Color::from_rgb8(143, 199, 255),
-        AskKind::Share => rgb(SHARE_TONE),
-        AskKind::Attendo | AskKind::Space => mix(k.warning, Color::WHITE, 0.2),
+/// What a kind of ask looks like: its icon, its tile's colours (top and
+/// bottom), and its main button's colour and ink. Blue for an eye break,
+/// warm for a Share offer, red for an alert, amber for Attendo's sign-in and
+/// hours that can't be saved.
+struct AskLook {
+    icon: Icon,
+    tile: (u32, u32),
+    main: u32,
+    ink: u32,
+}
+
+fn ask_look(kind: AskKind) -> AskLook {
+    let (icon, tile, main, ink) = match kind {
+        AskKind::Alert => (Icon::Shield, (0xe2604f, 0xbf3b2c), 0xbf3b2c, 0xffffff),
+        AskKind::Break => (Icon::Eye, (0x5b9be0, 0x2f6fb4), 0x2f6fb4, 0xffffff),
+        AskKind::Share => (Icon::Download, (0xe08760, 0xb9512f), 0xb9512f, 0xffffff),
+        AskKind::Attendo => (Icon::Verified, (0xe0a04a, 0xa8701f), 0xffb35c, 0x2b1a06),
+        AskKind::Space => (
+            Icon::AlertTriangle,
+            (0xe0a04a, 0xa8701f),
+            0xffb35c,
+            0x2b1a06,
+        ),
+    };
+    AskLook {
+        icon,
+        tile,
+        main,
+        ink,
     }
 }
 
 /// What's said on the ask's right: the time to an eye break, or how many
-/// more wait. An alert that hides by itself only has its ring.
+/// more wait. An alert that hides by itself only has its button filling.
 fn ask_meta(ask: &Ask, now: Instant) -> String {
     match ask.until {
-        Some((until, _)) if ask.kind == AskKind::Break => Live::break_clock(until, now),
+        Some((until, _)) if ask.kind == AskKind::Break => {
+            let left = until.saturating_duration_since(now).as_secs_f32();
+            format!("in {} s", left.ceil())
+        }
         _ => ask.meta.clone(),
     }
+}
+
+/// Its tile, from its top left; where its text starts, and the room on its
+/// right.
+const ASK_TILE: (f32, f32) = (16., 42.);
+const ASK_TEXT: f32 = 72.;
+const ASK_SIDE: f32 = 18.;
+/// The middle of its tile, where its light comes from.
+pub(super) const ASK_LIGHT: (f32, f32) = (37., 37.);
+/// Its buttons: how tall, and how far above its bottom.
+const ASK_BUTTONS: (f32, f32) = (28., 14.);
+
+fn ask_body(c: &mut Canvas, ask: &Ask) -> Vec<String> {
+    wrap(c, &ask.body, 13, ASK.0 - ASK_TEXT - ASK_SIDE, 2)
+}
+
+/// How tall the ask is: a second line of text has room of its own.
+pub(super) fn ask_height(c: &mut Canvas, ask: &Ask) -> f32 {
+    ASK.1 + ASK_LINE * (ask_body(c, ask).len().max(1) - 1) as f32
 }
 
 /// A button's room round its label, as it likes it, and the least it
 /// gets when the line is tight; the gap between two.
 const ASK_PAD: (f32, f32) = (26., 16.);
-const ASK_GAP: f32 = 6.;
+const ASK_GAP: f32 = 8.;
 
 /// The ask's buttons: which (by place), label, left edge (from the
 /// banner's left) and width. Every one of them, on one line: none is ever
@@ -254,16 +297,27 @@ const ASK_GAP: f32 = 6.;
 /// take less room round their labels, then the widest labels are shortened
 /// to fit.
 fn ask_buttons(c: &mut Canvas, ask: &Ask) -> Vec<(usize, String, f32, f32)> {
-    let room = NOTICE.0 - 14. - FULL_TEXT;
+    let room = ASK.0 - ASK_SIDE - ASK_TEXT;
     let labels: Vec<String> = ask.buttons.iter().map(|l| fit(c, l, 12, 140.)).collect();
-    let widths: Vec<f32> = labels.iter().map(|l| c.width(l, 12)).collect();
+    // The main one is bold: measured so.
+    let mut width = |i: usize, l: &str| {
+        c.bold = i == 0;
+        let w = c.width(l, 12);
+        c.bold = false;
+        w
+    };
+    let widths: Vec<f32> = labels
+        .iter()
+        .enumerate()
+        .map(|(i, l)| width(i, l))
+        .collect();
     let n = labels.len() as f32;
     let gaps = ASK_GAP * (n - 1.).max(0.);
     let words: f32 = widths.iter().sum();
     let (most, least) = ASK_PAD;
     let pad = ((room - gaps - words) / n.max(1.)).clamp(least, most);
     let longest = level(&widths, room - gaps - pad * n);
-    let mut x = FULL_TEXT;
+    let mut x = ASK_TEXT;
     labels
         .into_iter()
         .zip(widths)
@@ -302,22 +356,24 @@ fn level(widths: &[f32], room: f32) -> f32 {
 
 /// Which of the ask's buttons is under `(x, y)` in the grown window.
 pub fn ask_hit(fonts: &mut Fonts, capsule: Shape, ask: &Ask, x: f32, y: f32) -> Option<usize> {
-    let lx = x - card_left(capsule, NOTICE.0);
-    let (top, h) = FULL_BUTTONS;
+    let lx = x - card_left(capsule, ASK.0);
+    let mut c = Canvas::new(fonts, 1, 1);
+    let (h, up) = ASK_BUTTONS;
+    let top = ask_height(&mut c, ask) - up - h;
     if !(top - 2. ..top + h + 2.).contains(&y) {
         return None;
     }
-    let mut c = Canvas::new(fonts, 1, 1);
     ask_buttons(&mut c, ask)
         .into_iter()
         .find(|(_, _, bx, bw)| (*bx - 2. ..*bx + bw + 2.).contains(&lx))
         .map(|(i, ..)| i)
 }
 
-/// What the island asks: its icon in a round tile (its countdown's ring
-/// running down round it), the title with its countdown or how many more
-/// wait, two lines of text, and its buttons, the main one tinted; its top
-/// left at `(ox, oy)`.
+/// What the island asks: its icon in a solid tile, the title with its
+/// countdown or how many more wait, up to two lines of text, and its
+/// buttons, the main one solid; its top left at `(ox, oy)`. With a
+/// countdown the main button fills up as it runs out: then it's as if
+/// pressed.
 pub(super) fn ask_content(
     c: &mut Canvas,
     k: &Colors,
@@ -326,32 +382,76 @@ pub(super) fn ask_content(
     (ox, oy): (f32, f32),
     now: Instant,
 ) {
-    let tone = ask_tone(k, ask.kind);
-    let (cx, cy, r) = (ox + 12. + 19., oy + 12. + 19., 19.);
-    c.circle(cx, cy, r, Color { a: 0.22, ..tone });
-    let icon = match ask.kind {
-        AskKind::Alert => Icon::Shield,
-        AskKind::Break => Icon::Eye,
-        AskKind::Share => Icon::Download,
-        AskKind::Attendo => Icon::Verified,
-        AskKind::Space => Icon::AlertTriangle,
-    };
-    c.icon(icon, cx as i32, cy as i32, 18, tone);
-    if let Some((until, total)) = ask.until {
-        let left = until.saturating_duration_since(now).as_secs_f32() / total.as_secs_f32().max(1.);
-        c.round_arc(cx, cy, r + 2.5, left.clamp(0., 1.), 2., tone);
+    let look = ask_look(ask.kind);
+    let (side, size) = ASK_TILE;
+    let (tx, ty) = (ox + side, oy + side);
+    let tile = (theme::rgb(look.tile.0), theme::rgb(look.tile.1));
+    if let Some(p) = round_path(tx, ty, size, size, 12.) {
+        let fill = between((tx, ty), (tx, ty + size), tile.0, tile.1);
+        c.img
+            .fill_path(&p, &fill, FillRule::Winding, Transform::identity(), None);
     }
-    banner_text(c, k, (ox, oy), &ask.title, &ask_meta(ask, now), &ask.body);
-    let (top, bh) = FULL_BUTTONS;
+    let mid = (tx + size / 2., ty + size / 2.);
+    c.icon(look.icon, mid.0 as i32, mid.1 as i32, 22, Color::WHITE);
+    // The words.
+    let meta = ask_meta(ask, now);
+    let mw = if meta.is_empty() {
+        0.
+    } else {
+        c.width(&meta, 12)
+    };
+    let soft = mix(k.secondary, k.text, 0.6);
+    let left = (ox + ASK_TEXT) as i32;
+    if mw > 0. {
+        let mx = (ox + ASK.0 - ASK_SIDE - mw) as i32;
+        c.text(&meta, mx, (oy + 25.) as i32, 12, soft);
+    }
+    c.bold = true;
+    let room = ASK.0 - ASK_TEXT - ASK_SIDE - if mw > 0. { mw + 8. } else { 0. };
+    let title = fit(c, &ask.title, 14, room);
+    c.text(&title, left, (oy + 25.) as i32, 14, k.text);
+    c.bold = false;
+    let body = ask_body(c, ask);
+    for (i, line) in body.iter().enumerate() {
+        let y = oy + 45. + ASK_LINE * i as f32;
+        c.text(line, left, y as i32, 13, soft);
+    }
+    // The buttons.
+    let (bh, up) = ASK_BUTTONS;
+    let top = oy + ask_height(c, ask) - up - bh;
+    let main = theme::rgb(look.main);
     for (i, label, bx, bw) in ask_buttons(c, ask) {
         let hot = hover == Some(i);
-        let fill = match (i, hot) {
-            (0, true) => Color { a: 0.4, ..tone },
-            (0, false) => Color { a: 0.26, ..tone },
-            (_, true) => faint(0.2),
-            _ => faint(0.09),
+        let x = ox + bx;
+        let ink = if i > 0 {
+            let fill = veil(k, if hot { 0.2 } else { 0.11 });
+            c.rect(x, top, bw, bh, bh / 2., fill);
+            k.text
+        } else {
+            let lit = if hot {
+                mix(main, Color::WHITE, 0.12)
+            } else {
+                main
+            };
+            c.rect(x, top, bw, bh, bh / 2., lit);
+            if let Some((until, total)) = ask.until {
+                let left = until.saturating_duration_since(now).as_secs_f32();
+                let left = (left / total.as_secs_f32().max(1.)).clamp(0., 1.);
+                // What's still to fill is darker.
+                let dark = mix(lit, Color::BLACK, 0.3);
+                c.split(x, top, bw, bh, bh / 2., (lit, dark), 1. - left);
+            }
+            theme::rgb(look.ink)
         };
-        c.button(ox + bx, oy + top, bw, bh, &label, fill, k.text);
+        c.bold = i == 0;
+        c.center(
+            &label,
+            (x + bw / 2.) as i32,
+            (top + bh / 2.) as i32,
+            12,
+            ink,
+        );
+        c.bold = false;
     }
 }
 
@@ -447,8 +547,9 @@ mod tests {
         let mut fonts = Fonts::new();
         let laid = ask_buttons(&mut Canvas::new(&mut fonts, 1, 1), &ask);
         assert_eq!(laid.len(), 3, "all three fit");
-        let left = card_left(capsule, NOTICE.0);
-        let (top, h) = FULL_BUTTONS;
+        let left = card_left(capsule, ASK.0);
+        let (h, up) = ASK_BUTTONS;
+        let top = ask_height(&mut Canvas::new(&mut fonts, 1, 1), &ask) - up - h;
         for (i, _, x, w) in &laid {
             assert_eq!(
                 ask_hit(&mut fonts, capsule, &ask, left + x + w / 2., top + h / 2.),
@@ -491,12 +592,17 @@ mod tests {
         assert_eq!(laid[2].1, "Dismiss all", "the short one is whole");
         assert!(laid[0].1.ends_with('…') && laid[1].1.ends_with('…'));
         let (_, _, x, w) = &laid[2];
-        assert!(x + w <= NOTICE.0 - 14. + 0.5, "all on the line ({})", x + w);
+        assert!(
+            x + w <= ASK.0 - ASK_SIDE + 0.5,
+            "all on the line ({})",
+            x + w
+        );
         for pair in laid.windows(2) {
             assert!(pair[0].2 + pair[0].3 < pair[1].2, "side by side");
         }
-        let left = card_left(capsule, NOTICE.0);
-        let (top, h) = FULL_BUTTONS;
+        let left = card_left(capsule, ASK.0);
+        let (h, up) = ASK_BUTTONS;
+        let top = ask_height(&mut Canvas::new(&mut fonts, 1, 1), &ask) - up - h;
         for (i, _, x, w) in &laid {
             assert_eq!(
                 ask_hit(&mut fonts, capsule, &ask, left + x + w / 2., top + h / 2.),
@@ -504,6 +610,33 @@ mod tests {
                 "each takes its clicks"
             );
         }
+    }
+
+    #[test]
+    fn a_second_line_of_text_has_room_and_the_buttons_move_with_it() {
+        let mut ask = Ask {
+            id: 1,
+            kind: AskKind::Space,
+            title: "Low on space".into(),
+            body: "One line.".into(),
+            buttons: vec!["Open the folder".into()],
+            meta: String::new(),
+            until: None,
+        };
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut fonts, 1, 1);
+        assert_eq!(ask_height(&mut c, &ask), ASK.1);
+        ask.body = "word ".repeat(40);
+        assert_eq!(ask_height(&mut c, &ask), ASK.1 + ASK_LINE);
+        ask.body.clear();
+        assert_eq!(ask_height(&mut c, &ask), ASK.1, "never less");
+        ask.body = "word ".repeat(40);
+        let capsule = Shape::default();
+        let x = card_left(capsule, ASK.0) + ASK_TEXT + 10.;
+        let last = ASK.1 + ASK_LINE - ASK_BUTTONS.1 - 4.;
+        assert_eq!(ask_hit(&mut fonts, capsule, &ask, x, last), Some(0));
+        ask.body.clear();
+        assert_eq!(ask_hit(&mut fonts, capsule, &ask, x, last), None);
     }
 
     #[test]

@@ -7,10 +7,12 @@ use super::{
     canvas::{fit, Canvas, Fonts},
     card_left,
     compose::put,
-    faint,
+    media_card::toggle_glyph,
     tabs::{draw_tabs, tabs_at, Tabs},
+    veil,
 };
-use crate::theme::Colors;
+use crate::theme::{mix, rgb, Colors};
+use iced::Color;
 use std::time::Instant;
 use tiny_skia::{Mask, Pixmap};
 
@@ -25,30 +27,52 @@ pub enum FocusHit {
 }
 
 // The Focus card's layout, from its top left.
-/// The ring's centre and radius.
-const F_RING: (f32, f32, f32) = (70., 110., 44.);
+/// The ring's centre and radius, and how thick it is.
+const F_RING: (f32, f32, f32) = (74., 110., 48.);
+const F_THICK: f32 = 7.;
+/// Where its light comes from: the ring's middle.
+pub(super) const FOCUS_LIGHT: (f32, f32) = (F_RING.0, F_RING.1);
 /// Where the task and buttons start.
-const F_TEXT: f32 = 140.;
-/// The buttons' line and height.
-const F_BUTTONS: (f32, f32) = (146., 28.);
+const F_TEXT: f32 = 150.;
+/// The buttons' line and height, and the room between two.
+const F_BUTTONS: (f32, f32) = (142., 36.);
+const F_GAP: f32 = 9.;
 
-/// The Focus card's buttons: which, their label, left edge and width.
-/// +5 min only on a countdown.
-fn focus_buttons(c: &mut Canvas, f: &FocusNow) -> Vec<(FocusHit, &'static str, f32, f32)> {
-    let mut list = vec![(FocusHit::Toggle, if f.running { "Pause" } else { "Resume" })];
+/// The Focus card's buttons: which, their left edge and width. Pause is
+/// solid, as on the player; +5 min only on a countdown.
+fn focus_buttons(c: &mut Canvas, f: &FocusNow) -> Vec<(FocusHit, f32, f32)> {
+    let mut list = vec![(FocusHit::Toggle, 44.)];
     if f.length_secs.is_some() {
-        list.push((FocusHit::More, "+5 min"));
+        list.push((FocusHit::More, c.width(MORE, 13) + 30.));
     }
-    list.push((FocusHit::Stop, "Stop"));
+    list.push((FocusHit::Stop, F_BUTTONS.1));
     let mut x = F_TEXT;
     list.into_iter()
-        .map(|(hit, label)| {
-            let w = c.width(label, 12) + 26.;
-            let b = (hit, label, x, w);
-            x += w + 6.;
+        .map(|(hit, w)| {
+            let b = (hit, x, w);
+            x += w + F_GAP;
             b
         })
         .collect()
+}
+
+const MORE: &str = "+5 min";
+
+/// What kind of timer it is, under the task: "Sprint · 25 min", with
+/// "Paused" first while it is. Without its length where that doesn't fit.
+fn kind(c: &mut Canvas, f: &FocusNow, room: f32) -> String {
+    let says = if f.running {
+        f.label.clone()
+    } else {
+        format!("Paused · {}", f.label)
+    };
+    if let Some(l) = f.length_secs {
+        let whole = format!("{says} · {} min", l.div_ceil(60));
+        if c.width(&whole, 12) <= room {
+            return whole;
+        }
+    }
+    fit(c, &says, 12, room)
 }
 
 /// What's under `(x, y)` in the grown window, on the open Focus card (but
@@ -68,7 +92,7 @@ pub fn focus_hit(
     let mut c = Canvas::new(fonts, 1, 1);
     focus_buttons(&mut c, f)
         .into_iter()
-        .find(|(_, _, bx, bw)| (*bx - 2. ..*bx + bw + 2.).contains(&lx))
+        .find(|(_, bx, bw)| (*bx - 2. ..*bx + bw + 2.).contains(&lx))
         .map(|(hit, ..)| hit)
 }
 
@@ -98,55 +122,108 @@ pub(super) fn focus_rows(
     put(out, g, (row(1), 0.), centre, mask, &mut |c| {
         let (rx, ry, r) = F_RING;
         let (cx, cy) = (ox + rx, oy + ry);
-        let tone = if f.running { k.accent } else { k.secondary };
-        c.round_arc(cx, cy, r, 1., 6., faint(0.1));
-        c.round_arc(cx, cy, r, f.progress(now), 6., tone);
-        c.center(&f.clock(now), cx as i32, (cy - 5.) as i32, 26, k.text);
-        let under = match (f.running, f.length_secs) {
-            (false, _) => "paused",
-            (true, Some(_)) => "left",
-            (true, None) => "so far",
+        // Warm, or cool on a break; dim while it's paused.
+        let (from, to) = if f.rest {
+            (0x8fd6d0, 0x5a93d8)
+        } else {
+            (0xffb27a, 0xe0674a)
         };
-        c.center(under, cx as i32, (cy + 18.) as i32, 11, k.secondary);
+        let dim = |c: Color, a: f32| Color {
+            a: if f.running { 1. } else { a },
+            ..c
+        };
+        let tones = (dim(rgb(from), 0.45), dim(rgb(to), 0.45));
+        c.round_arc(cx, cy, r, 1., F_THICK, veil(k, 0.12));
+        c.fading_arc((cx, cy), r, f.progress(now), F_THICK, tones);
+        let clock = f.clock(now);
+        let px = if clock.len() > 5 { 18 } else { 24 };
+        let ink = if f.running {
+            k.text
+        } else {
+            mix(k.secondary, k.text, 0.3)
+        };
+        c.bold = true;
+        c.center(&clock, cx as i32, cy as i32, px, ink);
+        c.bold = false;
     });
     put(out, g, (row(2), 0.), centre, mask, &mut |c| {
-        let room = FOCUS.0 - F_TEXT - 18.;
+        let room = FOCUS.0 - F_TEXT - 20.;
         let (title, ink) = match &f.task {
             Some(t) => (t.as_str(), k.text),
             None => ("No task attached", k.secondary),
         };
+        let left = (ox + F_TEXT) as i32;
         c.bold = true;
-        let title = fit(c, title, 14, room);
-        c.text(&title, (ox + F_TEXT) as i32, (oy + 88.) as i32, 14, ink);
+        let title = fit(c, title, 16, room);
+        c.text(&title, left, (oy + 76.) as i32, 16, ink);
         c.bold = false;
-        let label = fit(c, &f.label, 12, room);
-        c.text(
-            &label,
-            (ox + F_TEXT) as i32,
-            (oy + 110.) as i32,
-            12,
-            k.secondary,
-        );
+        let soft = mix(k.secondary, k.text, 0.5);
+        let kind = kind(c, f, room);
+        c.text(&kind, left, (oy + 98.) as i32, 12, soft);
     });
     put(out, g, (row(3), 0.), centre, mask, &mut |c| {
         let (line, h) = F_BUTTONS;
-        for (hit, label, x, w) in focus_buttons(c, f) {
+        for (hit, x, w) in focus_buttons(c, f) {
             let lit = hover == Some(hit);
-            c.rect(
-                ox + x,
-                oy + line - h / 2.,
-                w,
-                h,
-                h / 2.,
-                faint(if lit { 0.18 } else { 0.09 }),
-            );
-            c.center(
-                label,
-                (ox + x + w / 2.) as i32,
-                (oy + line) as i32,
-                12,
-                k.text,
-            );
+            let (cx, cy) = (ox + x + w / 2., oy + line);
+            let fill = match (hit, lit) {
+                (FocusHit::Toggle, false) => k.text,
+                (FocusHit::Toggle, true) => mix(k.text, Color::WHITE, 0.6),
+                (_, true) => veil(k, 0.2),
+                _ => veil(k, 0.11),
+            };
+            c.rect(ox + x, cy - h / 2., w, h, h / 2., fill);
+            match hit {
+                FocusHit::Toggle => {
+                    let ink = if k.dark { rgb(0x1f1b19) } else { Color::WHITE };
+                    toggle_glyph(c, cx, cy, 0.95, f.running, ink);
+                }
+                FocusHit::More => c.center(MORE, cx as i32, cy as i32, 13, k.text),
+                FocusHit::Stop => c.rect(cx - 5.5, cy - 5.5, 11., 11., 2.5, k.text),
+            }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn its_buttons_take_clicks_and_its_line_says_when_it_s_paused() {
+        let mut f = FocusNow {
+            length_secs: Some(25 * 60),
+            running: true,
+            label: "Sprint".into(),
+            ..Default::default()
+        };
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut fonts, 1, 1);
+        assert_eq!(kind(&mut c, &f, 226.), "Sprint · 25 min");
+        f.running = false;
+        assert_eq!(kind(&mut c, &f, 226.), "Paused · Sprint · 25 min");
+        f.label = "Pomodoro · round 2 of 4".into();
+        let whole = "Paused · Pomodoro · round 2 of 4";
+        assert_eq!(kind(&mut c, &f, 226.), whole, "no room for its length");
+        let capsule = Shape::default();
+        let left = card_left(capsule, FOCUS.0);
+        let mut hits = |f: &FocusNow| -> Vec<_> {
+            let laid = focus_buttons(&mut Canvas::new(&mut fonts, 1, 1), f);
+            assert!(laid.last().is_some_and(|(_, x, w)| x + w < FOCUS.0 - 18.));
+            for (hit, x, w) in &laid {
+                let at = left + x + w / 2.;
+                let y = F_BUTTONS.0;
+                assert_eq!(focus_hit(&mut fonts, capsule, f, at, y), Some(*hit));
+                assert_eq!(focus_hit(&mut fonts, capsule, f, at, y - 24.), None);
+            }
+            laid.iter().map(|b| b.0).collect()
+        };
+        use FocusHit::{More, Stop, Toggle};
+        assert_eq!(hits(&f), [Toggle, More, Stop]);
+        // Flow counts up: there's nothing to add to.
+        (f.length_secs, f.label) = (None, "Flow".into());
+        assert_eq!(hits(&f), [Toggle, Stop]);
+        let mut c = Canvas::new(&mut fonts, 1, 1);
+        assert_eq!(kind(&mut c, &f, 226.), "Paused · Flow");
+    }
 }

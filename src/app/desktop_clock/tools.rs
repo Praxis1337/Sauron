@@ -185,6 +185,17 @@ impl App {
         Some(id)
     }
 
+    /// An eye break begins (`now`), or was put off, from the island's note:
+    /// the pill says which.
+    pub(in crate::app) fn break_moment(&mut self, now: bool) {
+        let (title, detail) = if now {
+            ("Eye break", "20 seconds")
+        } else {
+            ("Snoozed", "10 minutes")
+        };
+        self.tell(Kind::Eyes, title, detail.into(), Instant::now());
+    }
+
     /// A tour just closed: the pill lights up once, where it sits.
     pub(in crate::app) fn island_here(&mut self) {
         self.tell(Kind::Here, "", String::new(), Instant::now());
@@ -683,6 +694,7 @@ impl App {
             ASK_BREAK if self.desktop_clock.note.is_some_and(|(n, _)| n == id) => {
                 use crate::eye_popup::WarningChoice;
                 self.desktop_clock.note = None;
+                self.break_moment(button == 0);
                 let choice = if button == 0 {
                     WarningChoice::Start
                 } else {
@@ -747,7 +759,12 @@ impl App {
         use crate::app::update::focus::FocusMsg;
         match cmd {
             model::FocusCmd::Toggle => return self.update(Msg::Flow(FocusMsg::Toggle)),
-            model::FocusCmd::Stop => return self.update(Msg::Flow(FocusMsg::Reset)),
+            model::FocusCmd::Stop => {
+                let minutes = (self.focus.timer.elapsed.max(0.) / 60.).round().max(1.) as u32;
+                let detail = format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" });
+                self.tell(Kind::Stopped, "Focus stopped", detail, Instant::now());
+                return self.update(Msg::Flow(FocusMsg::Reset));
+            }
             model::FocusCmd::More => self.focus.timer.more(300.),
         }
         Task::none()

@@ -4,7 +4,7 @@
 //! (`bloom`), so it gives the same [`Shine`] to draw. The app says what
 //! happened; the island shows it once the pill is free, one at a time.
 //! Pure state and timing, so it can be tested.
-use super::bloom::{ease_light, Colour, Melt, Shine, Words, LASTS, NAME_ENDS, SINK};
+use super::bloom::{ease_gather, ease_light, Colour, Melt, Shine, Words, LASTS, NAME_ENDS, SINK};
 use chrono::NaiveDate;
 use std::{
     collections::VecDeque,
@@ -19,23 +19,56 @@ const GOAL_WAITS: Duration = Duration::from_secs(30 * 60);
 /// How many ids are remembered, so none shows twice.
 const REMEMBERS: usize = 32;
 
+/// A small sign: the Status zone's one mark, and what stands before a
+/// moment's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sign {
+    /// Notifications are unseen.
+    Bell,
+    Camera,
+    Screen,
+    /// Do not disturb.
+    Moon,
+    /// A call: only before words.
+    Phone,
+}
+
 /// What happened, the first to show first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
+    /// An app started to use the camera, or a program to share the screen.
+    Uses { screen: bool },
+    /// The music paused for a call, or came back after it.
+    Call { on: bool },
+    /// Do not disturb was switched, on or off.
+    Quiet { on: bool },
     /// A file (or text) got there: sent, or received.
     Arrived { sent: bool },
     /// A Focus round or sprint is over, or its break.
     Focus,
     /// The same, and a break begins.
     Rest,
+    /// The Focus timer was stopped part way.
+    Stopped,
+    /// An eye break begins, or was put off.
+    Eyes,
     /// Today's target, or the week's goal.
     Goal,
     /// A tour just closed: the island is here. Light alone, the date stays.
     Here,
+    /// The camera, or the screen, is free again: light alone, drawn in.
+    Freed { screen: bool },
     /// A file is on its way: only its name and whose, no light of its own.
     /// Anything else to say goes before it.
     Starts,
 }
+
+/// Light in the colours of the Focus timer, of Do not disturb, of a break,
+/// and of what's fine.
+pub const WARM: [Colour; 3] = [[204., 92., 60.], [186., 60., 100.], [184., 112., 44.]];
+pub const NIGHT: [Colour; 3] = [[92., 98., 214.], [128., 82., 196.], [48., 96., 176.]];
+pub const COOL: [Colour; 3] = [[52., 112., 192.], [38., 136., 146.], [100., 86., 198.]];
+pub const LEAF: [Colour; 3] = [[52., 132., 86.], [150., 122., 42.], [38., 122., 128.]];
 
 /// The light of a file on its way: warm sending, cool receiving.
 pub fn way_tones(sent: bool) -> [Colour; 3] {
@@ -55,6 +88,15 @@ impl Kind {
             Kind::Focus | Kind::Here => [[217., 119., 87.], [226., 160., 80.], [190., 74., 96.]],
             Kind::Rest => [[217., 119., 87.], [120., 120., 200.], [70., 140., 214.]],
             Kind::Goal => [[92., 170., 104.], [212., 172., 72.], [70., 150., 130.]],
+            Kind::Uses { screen: false } | Kind::Freed { screen: false } => LEAF,
+            Kind::Uses { screen: true } | Kind::Freed { screen: true } => {
+                [[214., 150., 40.], [196., 104., 52.], [150., 120., 50.]]
+            }
+            Kind::Quiet { .. } => NIGHT,
+            // The song's own, when there's a cover to take them from.
+            Kind::Call { .. } => [[214., 96., 64.], [150., 70., 140.], [70., 80., 170.]],
+            Kind::Eyes => COOL,
+            Kind::Stopped => WARM,
         }
     }
 
@@ -62,12 +104,40 @@ impl Kind {
     /// the timer, or at the time logged.
     fn from(self) -> f32 {
         match self {
-            Kind::Focus | Kind::Rest => 0.7,
+            Kind::Focus | Kind::Rest | Kind::Stopped => 0.7,
             Kind::Goal => -0.1,
             // Where it was going: out on the right, in on the left.
             Kind::Arrived { sent: true } => 0.9,
             Kind::Arrived { sent: false } => -0.9,
             Kind::Starts | Kind::Here => 0.,
+            // At the sign before its words, or where the sign goes after.
+            Kind::Uses { .. } | Kind::Quiet { on: true } | Kind::Eyes => -0.82,
+            Kind::Freed { .. } | Kind::Quiet { on: false } | Kind::Call { .. } => 0.8,
+        }
+    }
+
+    /// Whether its light is drawn in, instead of opening: something went
+    /// quiet.
+    fn gathers(self) -> bool {
+        matches!(
+            self,
+            Kind::Quiet { on: true } | Kind::Call { on: true } | Kind::Freed { .. } | Kind::Stopped
+        )
+    }
+
+    /// Whether it's light alone: the date stays.
+    fn wordless(self) -> bool {
+        matches!(self, Kind::Here | Kind::Freed { .. })
+    }
+
+    /// The sign before its words.
+    fn sign(self) -> Option<Sign> {
+        match self {
+            Kind::Uses { screen: false } => Some(Sign::Camera),
+            Kind::Uses { screen: true } => Some(Sign::Screen),
+            Kind::Quiet { on: true } => Some(Sign::Moon),
+            Kind::Call { on: true } => Some(Sign::Phone),
+            _ => None,
         }
     }
 
@@ -87,6 +157,8 @@ pub struct Moment {
     /// "Focus done", and what there's to say of it: "25 minutes".
     pub title: String,
     pub detail: String,
+    /// Its light's colours, when they aren't its kind's.
+    pub tones: Option<[[u8; 3]; 3]>,
     /// When it's no longer worth showing.
     pub until: Instant,
 }
@@ -100,6 +172,7 @@ impl Moment {
             kind,
             title: title.to_owned(),
             detail,
+            tones: None,
             until: now + kind.waits(),
         }
     }
@@ -171,6 +244,18 @@ impl Moments {
         }
     }
 
+    /// One of the island's own: it waits its turn as the app's do. What it
+    /// said of the same thing before is over (Do not disturb switched on,
+    /// then off).
+    pub fn say(&mut self, m: Moment, now: Instant) {
+        let same = |k: Kind| std::mem::discriminant(&k) == std::mem::discriminant(&m.kind);
+        self.waiting.retain(|w| !same(w.kind));
+        if let Some(s) = self.now.as_mut().filter(|s| same(s.moment.kind)) {
+            s.ends = now;
+        }
+        self.waiting.push(m);
+    }
+
     /// Whether the pill says this one, did, or is about to: its
     /// notification needs no banner over it.
     pub fn tells(&self, id: u64) -> bool {
@@ -233,9 +318,13 @@ impl Moments {
             if let Some(m) = next.map(|i| self.waiting.remove(i)) {
                 remember(&mut self.shown, m.id);
                 // Light alone leaves the date where it is.
-                let named = m.kind != Kind::Here;
+                let named = !m.kind.wordless();
                 if named {
-                    let says = Words::Song(m.title.clone(), m.detail.clone());
+                    let (title, detail) = (m.title.clone(), m.detail.clone());
+                    let says = match m.kind.sign() {
+                        Some(sign) => Words::Sign(sign, title, detail),
+                        None => Words::Song(title, detail),
+                    };
                     let was = std::mem::replace(&mut self.words, says);
                     self.said.start(was, 0., 0.07, now);
                 }
@@ -272,8 +361,16 @@ impl Moments {
     /// The words in the date's place, to make room for.
     pub fn words(&self) -> Option<(&str, &str)> {
         match &self.words {
-            Words::Song(title, detail) => Some((title, detail)),
+            Words::Song(title, detail) | Words::Sign(_, title, detail) => Some((title, detail)),
             Words::Day => None,
+        }
+    }
+
+    /// The sign before them.
+    pub fn sign(&self) -> Option<Sign> {
+        match &self.words {
+            Words::Sign(sign, ..) => Some(*sign),
+            _ => None,
         }
     }
 
@@ -281,10 +378,17 @@ impl Moments {
     pub fn shine(&self, now: Instant) -> Option<Shine> {
         let s = self.now.as_ref()?;
         let since = |at: Instant| now.saturating_duration_since(at).as_secs_f32();
-        let mut shine = Shine::plain(s.moment.kind.tones(), self.words.clone());
+        let tones = s.moment.tones.map(|t| t.map(|c| c.map(f32::from)));
+        let tones = tones.unwrap_or_else(|| s.moment.kind.tones());
+        let mut shine = Shine::plain(tones, self.words.clone());
         if self.motion {
             let sinks = s.ends.saturating_duration_since(now).as_secs_f32() / SINK.as_secs_f32();
-            let light = ease_light(since(s.at), since(self.began), sinks, s.moment.kind.from());
+            let (age, t, from) = (since(s.at), since(self.began), s.moment.kind.from());
+            let light = if s.moment.kind.gathers() {
+                ease_gather(age, t, from)
+            } else {
+                ease_light(age, t, sinks, from)
+            };
             (shine.level, shine.reach, shine.spots, shine.sway) = light;
             if s.moment.kind == Kind::Starts {
                 shine.level = 0.;
