@@ -13,6 +13,7 @@
 - Creates a single 32-bit TrueColor ARGB `override_redirect` window spanning the entire virtual X11 desktop (`width_in_pixels × height_in_pixels`), covering multi-monitor setups and automatically resyncing when screen geometry changes.
 - Sets an **empty `SK::INPUT` shape** via both `XShape` and `XFixes`, making the overlay **100% click-through** — every mouse click, scroll, drag, and keyboard shortcut passes directly to windows underneath.
 - Sets EWMH hints (`_NET_WM_WINDOW_TYPE_DOCK`, `_NET_WM_STATE_ABOVE`, `_NET_WM_STATE_STICKY`, `_NET_WM_STATE_SKIP_TASKBAR`, `_NET_WM_STATE_SKIP_PAGER`) so it never steals focus or appears in Alt+Tab or the dock.
+- **Covers what opens after it**: a card of the island, a notification or an alert opens above the overlay. The X server says when a window is shown or moved, and the overlay goes back on top at once (at most 30 times a second, so it never races a window that keeps itself on top). GNOME's overview, its own menus and the mouse pointer are drawn above every window, so they stay bright.
 - **Automatic cleanup**: Because the window belongs to Sauron's own X11 connection, closing or crashing Sauron immediately destroys the overlay — you can never be stuck with a dimmed screen.
 - **No gamma changes**: Never modifies `xrandr` / RandR gamma LUTs.
 

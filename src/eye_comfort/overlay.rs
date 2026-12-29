@@ -5,9 +5,16 @@
 //! pointer and keyboard events pass straight through to windows underneath.
 //! Because the window lives on Sauron's own X11 connection, closing or
 //! crashing Sauron automatically destroys the overlay immediately.
+//!
+//! Whatever opens after it (the island's cards, a notification, a menu)
+//! opens above it. The X server says when that happens, and the overlay goes
+//! back on top at once, so nothing new stays bright.
 
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::shape;
 use x11rb::protocol::xfixes;
@@ -15,8 +22,17 @@ use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ColormapAlloc, ConfigureWindowAux, ConnectionExt,
     CreateWindowAux, EventMask, PropMode, StackMode, VisualClass, WindowClass,
 };
+use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
+
+/// The screen's size and what's on top are looked at this often anyway.
+const CHECK: Duration = Duration::from_secs(2);
+/// Raised at once this many times within [`RAISES_WITHIN`], then only at the
+/// next check: another program that keeps itself on top must not start an
+/// endless race with the overlay.
+const RAISES: u32 = 30;
+const RAISES_WITHIN: Duration = Duration::from_secs(1);
 
 enum OverlayCmd {
     /// Show/update the overlay with premultiplied ARGB pixel, or hide on `None`.
@@ -28,6 +44,8 @@ enum OverlayCmd {
 /// Handle owned by `App` to control the background X11 dimming overlay.
 pub struct OverlayHandle {
     tx: Option<Sender<OverlayCmd>>,
+    /// Wakes the thread, which sleeps on the X server too, for a command.
+    wake: Option<UnixStream>,
     last_argb: Option<u32>,
 }
 
@@ -41,19 +59,31 @@ impl OverlayHandle {
     /// Start the lightweight X11 overlay controller thread.
     /// In unit tests, stays a no-op so headless test runs never touch X11.
     pub fn new() -> Self {
-        if cfg!(test) {
-            return Self {
-                tx: None,
-                last_argb: None,
-            };
-        }
-        let (tx, rx) = mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("eye-overlay".into())
-            .spawn(move || overlay_worker(rx));
+        let started = if cfg!(test) { None } else { Self::start().ok() };
+        let (tx, wake) = started.unzip();
         Self {
-            tx: spawned.ok().map(|_| tx),
+            tx,
+            wake,
             last_argb: None,
+        }
+    }
+
+    fn start() -> std::io::Result<(Sender<OverlayCmd>, UnixStream)> {
+        let (wake, woken) = UnixStream::pair()?;
+        wake.set_nonblocking(true)?;
+        woken.set_nonblocking(true)?;
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("eye-overlay".into())
+            .spawn(move || overlay_worker(rx, woken))?;
+        Ok((tx, wake))
+    }
+
+    fn send(&self, cmd: OverlayCmd) {
+        if let (Some(tx), Some(mut wake)) = (&self.tx, self.wake.as_ref()) {
+            let _ = tx.send(cmd);
+            // Full: it's being woken already.
+            let _ = wake.write(&[1]);
         }
     }
 
@@ -74,17 +104,15 @@ impl OverlayHandle {
             return;
         }
         self.last_argb = argb;
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(OverlayCmd::Apply(argb));
-        }
+        self.send(OverlayCmd::Apply(argb));
     }
 
     /// Explicitly tear down the overlay (also called automatically on `Drop`).
     pub fn shutdown(&mut self) {
         self.last_argb = None;
-        if let Some(tx) = self.tx.take() {
-            let _ = tx.send(OverlayCmd::Shutdown);
-        }
+        self.send(OverlayCmd::Shutdown);
+        self.tx = None;
+        self.wake = None;
     }
 }
 
@@ -94,12 +122,48 @@ impl Drop for OverlayHandle {
     }
 }
 
+/// How often the overlay may go back on top at once.
+struct Raises {
+    since: Instant,
+    done: u32,
+}
+
+impl Raises {
+    fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            done: 0,
+        }
+    }
+
+    /// Whether it may be raised at once now; counts it if so.
+    fn allow(&mut self, now: Instant) -> bool {
+        if now.duration_since(self.since) >= RAISES_WITHIN {
+            *self = Self::new(now);
+        }
+        let allowed = self.done < RAISES;
+        self.done += u32::from(allowed);
+        allowed
+    }
+}
+
+/// Whether what the X server said can leave a window above `overlay`: one
+/// that's shown or moved, but never the overlay itself.
+fn may_cover(event: &Event, overlay: u32) -> bool {
+    match event {
+        Event::MapNotify(e) => e.window != overlay,
+        Event::ConfigureNotify(e) => e.window != overlay,
+        _ => false,
+    }
+}
+
 struct X11Overlay {
     conn: RustConnection,
-    screen_num: usize,
+    root: u32,
     win: u32,
     cmap: u32,
     mapped: bool,
+    raises: Raises,
     width: u16,
     height: u16,
 }
@@ -223,10 +287,11 @@ impl X11Overlay {
         let _ = conn.flush();
         Some(Self {
             conn,
-            screen_num,
+            root,
             win,
             cmap,
             mapped: false,
+            raises: Raises::new(Instant::now()),
             width,
             height,
         })
@@ -236,25 +301,75 @@ impl X11Overlay {
         let aux = ChangeWindowAttributesAux::new().background_pixel(argb);
         let _ = self.conn.change_window_attributes(self.win, &aux);
         if !self.mapped {
+            self.listen(true);
             let _ = self.conn.map_window(self.win);
             self.mapped = true;
         }
+        self.raise();
+        let _ = self.conn.clear_area(false, self.win, 0, 0, 0, 0);
+        let _ = self.conn.flush();
+    }
+
+    /// Hear of the windows shown and moved on the screen, only while the
+    /// overlay shows: hidden, it sleeps.
+    fn listen(&self, on: bool) {
+        let mask = if on {
+            EventMask::SUBSTRUCTURE_NOTIFY
+        } else {
+            EventMask::NO_EVENT
+        };
+        let aux = ChangeWindowAttributesAux::new().event_mask(mask);
+        let _ = self.conn.change_window_attributes(self.root, &aux);
+    }
+
+    fn raise(&self) {
         let _ = self.conn.configure_window(
             self.win,
             &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
         );
-        let _ = self.conn.clear_area(false, self.win, 0, 0, 0, 0);
-        let _ = self.conn.flush();
+    }
+
+    /// Go back on top of whatever just opened. False once the X server is
+    /// gone.
+    fn keep_on_top(&mut self) -> bool {
+        // Asking what's on top can bring more events in with the answer:
+        // none may be left unread, as the socket would not say so again.
+        loop {
+            let mut covered = false;
+            loop {
+                match self.conn.poll_for_event() {
+                    Ok(Some(event)) => covered |= may_cover(&event, self.win),
+                    Ok(None) => break,
+                    Err(_) => return false,
+                }
+            }
+            if !covered || !self.mapped {
+                return true;
+            }
+            if !self.on_top() && self.raises.allow(Instant::now()) {
+                self.raise();
+                let _ = self.conn.flush();
+            }
+        }
+    }
+
+    /// Whether nothing is above it. The X server lists the windows from the
+    /// bottom to the top.
+    fn on_top(&self) -> bool {
+        self.conn
+            .query_tree(self.root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|tree| tree.children.last() == Some(&self.win))
     }
 
     fn sync_screen_geometry(&mut self) {
         if !self.mapped {
             return;
         }
-        let root = self.conn.setup().roots[self.screen_num].root;
         if let Some(geom) = self
             .conn
-            .get_geometry(root)
+            .get_geometry(self.root)
             .ok()
             .and_then(|c| c.reply().ok())
         {
@@ -277,17 +392,15 @@ impl X11Overlay {
                 return;
             }
         }
-        // Raise it again on every check: a full-screen window, a menu or the
-        // unlock screen can end up above it, and nothing else brings it back.
-        let _ = self.conn.configure_window(
-            self.win,
-            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
-        );
+        // Raised again on every check too, in case it was above too often
+        // for `keep_on_top` to go on.
+        self.raise();
         let _ = self.conn.flush();
     }
 
     fn hide(&mut self) {
         if self.mapped {
+            self.listen(false);
             let _ = self.conn.unmap_window(self.win);
             let _ = self.conn.flush();
             self.mapped = false;
@@ -301,34 +414,131 @@ impl X11Overlay {
     }
 }
 
-fn overlay_worker(rx: Receiver<OverlayCmd>) {
+fn overlay_worker(rx: Receiver<OverlayCmd>, mut woken: UnixStream) {
     let mut overlay: Option<X11Overlay> = None;
+    let mut next_check = Instant::now() + CHECK;
     loop {
-        match rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(OverlayCmd::Apply(Some(argb))) => {
-                if overlay.is_none() {
-                    overlay = X11Overlay::create(argb);
+        loop {
+            match rx.try_recv() {
+                Ok(OverlayCmd::Apply(Some(argb))) => {
+                    if overlay.is_none() {
+                        overlay = X11Overlay::create(argb);
+                    }
+                    if let Some(ov) = overlay.as_mut() {
+                        ov.apply(argb);
+                    }
                 }
-                if let Some(ov) = overlay.as_mut() {
-                    ov.apply(argb);
+                Ok(OverlayCmd::Apply(None)) => {
+                    if let Some(ov) = overlay.as_mut() {
+                        ov.hide();
+                    }
                 }
-            }
-            Ok(OverlayCmd::Apply(None)) => {
-                if let Some(ov) = overlay.as_mut() {
-                    ov.hide();
+                Ok(OverlayCmd::Shutdown) | Err(TryRecvError::Disconnected) => {
+                    if let Some(ov) = overlay.take() {
+                        ov.destroy();
+                    }
+                    return;
                 }
-            }
-            Ok(OverlayCmd::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                if let Some(ov) = overlay.take() {
-                    ov.destroy();
-                }
-                break;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if let Some(ov) = overlay.as_mut() {
-                    ov.sync_screen_geometry();
-                }
+                Err(TryRecvError::Empty) => break,
             }
         }
+        let now = Instant::now();
+        if now >= next_check {
+            next_check = now + CHECK;
+            if let Some(ov) = overlay.as_mut() {
+                ov.sync_screen_geometry();
+            }
+        }
+        // Last before it sleeps: every answer above can bring events in.
+        if overlay.as_mut().is_some_and(|ov| !ov.keep_on_top()) {
+            overlay = None;
+        }
+        let x11 = overlay.as_ref().map(|ov| ov.conn.stream().as_raw_fd());
+        sleep(&woken, x11, next_check);
+        // A command's bytes, all at once; at its end, `rx` says it's over.
+        while matches!(woken.read(&mut [0; 64]), Ok(n) if n > 0) {}
+    }
+}
+
+/// Wait for a command or the X server, `until` at the latest.
+fn sleep(woken: &UnixStream, x11: Option<RawFd>, until: Instant) {
+    let on = |fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // A descriptor below zero is left out.
+    let mut fds = [on(woken.as_raw_fd()), on(x11.unwrap_or(-1))];
+    let ms = until
+        .saturating_duration_since(Instant::now())
+        .as_millis()
+        .min(CHECK.as_millis()) as i32
+        + 1;
+    // SAFETY: both descriptors stay open for this poll, and `fds` is a
+    // valid array of that length.
+    let said = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+    // Unless a signal cut it short, a poll that fails would fail at once
+    // every time.
+    if said < 0 && std::io::Error::last_os_error().kind() != ErrorKind::Interrupted {
+        std::thread::sleep(CHECK);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use x11rb::protocol::xproto::{ConfigureNotifyEvent, DestroyNotifyEvent, MapNotifyEvent};
+
+    #[test]
+    fn only_other_windows_shown_or_moved_can_cover_it() {
+        let shown = |window| {
+            Event::MapNotify(MapNotifyEvent {
+                window,
+                ..Default::default()
+            })
+        };
+        let moved = |window| {
+            Event::ConfigureNotify(ConfigureNotifyEvent {
+                window,
+                ..Default::default()
+            })
+        };
+        let gone = Event::DestroyNotify(DestroyNotifyEvent::default());
+        assert!(may_cover(&shown(7), 5));
+        assert!(may_cover(&moved(7), 5));
+        // Its own raise must not make it raise itself again.
+        assert!(!may_cover(&shown(5), 5));
+        assert!(!may_cover(&moved(5), 5));
+        assert!(!may_cover(&gone, 5));
+    }
+
+    #[test]
+    fn it_never_races_a_window_that_keeps_itself_on_top() {
+        let start = Instant::now();
+        let mut raises = Raises::new(start);
+        for _ in 0..RAISES {
+            assert!(raises.allow(start));
+        }
+        assert!(!raises.allow(start));
+        assert!(!raises.allow(start + RAISES_WITHIN / 2));
+        // Then it's at once again.
+        assert!(raises.allow(start + RAISES_WITHIN));
+    }
+
+    /// A closed handle ends the sleep at once, so the thread can end too.
+    #[test]
+    fn a_command_or_a_closed_handle_ends_the_sleep() {
+        let (mut wake, woken) = UnixStream::pair().unwrap();
+        let far = || Instant::now() + CHECK;
+        let quick = |woken: &UnixStream| {
+            let start = Instant::now();
+            sleep(woken, None, far());
+            start.elapsed() < CHECK / 2
+        };
+        wake.write_all(&[1]).unwrap();
+        assert!(quick(&woken));
+        (&woken).read_exact(&mut [0]).unwrap();
+        drop(wake);
+        assert!(quick(&woken));
     }
 }
