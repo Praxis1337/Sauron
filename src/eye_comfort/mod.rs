@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 /// Keeps the desktop readable even if both sliders are at 100%.
 pub const MAX_COMBINED_ALPHA: f32 = 0.78;
 
+/// The dimming to turn on when there's none to come back to.
+pub const DIM_AT_FIRST: u8 = 25;
+
 /// Maximum effective opacity contributed by the black dimming coat alone.
 pub const MAX_DIM_ALPHA: f32 = 0.75;
 
@@ -31,8 +34,8 @@ pub const INTERVAL_OPTIONS: [u16; 3] = [20, 30, 40];
 /// Color tint presets for the Eyes Comfort overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EyeTint {
-    Neutral,
     #[default]
+    Neutral,
     WarmAmber,
     Candle,
     CoolBlue,
@@ -123,8 +126,8 @@ impl Default for EyeComfortConfig {
     fn default() -> Self {
         Self {
             dim_enabled: false,
-            dim_level: 25,
-            tint: EyeTint::WarmAmber,
+            dim_level: DIM_AT_FIRST,
+            tint: EyeTint::default(),
             tint_strength: 35,
             reminder_enabled: false,
             interval_mins: 20,
@@ -238,10 +241,6 @@ impl BreakTimer {
         self.remaining_secs
     }
 
-    pub fn paused_by_lock(&self) -> bool {
-        self.paused_by_lock
-    }
-
     /// Whether to show the note before the break now: once per countdown,
     /// [`WARNING_SECS`] before it ends.
     pub fn warning_due(&mut self) -> bool {
@@ -273,6 +272,12 @@ impl BreakTimer {
         self.last_tick = now;
         self.warned = false;
         self.break_active = false;
+    }
+
+    /// The break itself begins: whatever was left of the countdown is over.
+    pub fn start_break(&mut self) {
+        self.break_active = true;
+        self.remaining_secs = 0;
     }
 
     /// Postpone the next break by `mins` minutes (e.g., 5, 10, 30, or 40 min).
@@ -410,9 +415,9 @@ mod tests {
 
         // Lock screen for 30s -> pauses, then resets to 1200s on unlock
         assert!(!timer.advance(t0 + Duration::from_secs(301), true, true));
-        assert!(timer.paused_by_lock());
+        assert!(timer.paused_by_lock);
         assert!(!timer.advance(t0 + Duration::from_secs(331), true, false));
-        assert!(!timer.paused_by_lock());
+        assert!(!timer.paused_by_lock);
         assert_eq!(timer.remaining_secs(), 1200);
 
         // Postpone to 30 min -> 1800s

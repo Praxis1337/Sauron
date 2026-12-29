@@ -9,7 +9,7 @@ use crate::{
         App, Msg,
     },
     icons::{icon, Icon},
-    theme::{alpha, bar_paint, boxed, button_paint, fill, pad, rail, Btn, Colors},
+    theme::{alpha, bar_paint, boxed, button_paint, fill, pad, rail, slim, Btn, Colors},
 };
 use iced::{
     widget::{button, column, container, progress_bar, row, scrollable, Column, Space},
@@ -68,10 +68,16 @@ impl App {
         let body = column![
             header,
             container(hline(k)).padding(pad(12., 0., 0., 0.)),
-            scrollable(list)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(rail(k)),
+            // Clear of the scrollbar, which would take the clicks.
+            scrollable(
+                container(list)
+                    .width(Length::Fill)
+                    .padding(pad(0., 16., 0., 0.))
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(slim())
+            .style(rail(k)),
         ]
         .height(Length::Fill);
 

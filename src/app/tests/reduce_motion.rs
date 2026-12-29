@@ -38,13 +38,10 @@ fn reduce_motion_stills_share_listening_and_phone_setup() {
     app.tab = Tab::Home;
     app.tab_changed = Instant::now() - Duration::from_secs(5);
     assert!(!app.animating());
-    // Listening draws a still picture under Reduce motion: no frames.
+    // Listening, which can last all day, is a still picture: no frames.
     app.share.receiving = true;
-    assert!(app.share.home_animating());
+    assert!(!app.share.home_animating());
     assert!(!app.animating());
-    app.system_calm = false;
-    assert!(app.animating());
-    app.system_calm = true;
     app.share.receiving = false;
 
     // The phone setup's pictures are still too, once the popup has shown.

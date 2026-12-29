@@ -1,12 +1,17 @@
 //! Eyes Comfort state and update handlers (dimming coat, color tint, 20-20-20 timer).
 
 use crate::{
-    app::{notify, off_runtime_result, App, Modal, Msg},
+    app::{
+        desktop_clock::{Eyes, EyesCmd, NextBreak},
+        dial::{self, Look, Settling},
+        notify, off_runtime_result, App, Modal, Msg,
+    },
     eye_popup::{self, EyeBreakChoice, WarningChoice},
     theme::Colors,
 };
 use iced::Task;
-use sauron::eye_comfort::{overlay::OverlayHandle, BreakTimer, EyeComfortConfig};
+use sauron::cli::Tab;
+use sauron::eye_comfort::{overlay::OverlayHandle, BreakTimer, EyeComfortConfig, EyeTint};
 use std::time::Instant;
 
 pub struct EyesState {
@@ -15,6 +20,16 @@ pub struct EyesState {
     /// A break window (or the note before it) is open: never open a second
     /// one (postponing or turning reminders off while it's up doesn't close it).
     pub popup_open: bool,
+    /// The page's dial, on its way or at rest.
+    pub dial: Settling,
+    /// Its ring is in the person's hand.
+    pub held: bool,
+    /// How long to put the break off shows.
+    pub later: bool,
+    /// When the island was last asked to show its slider.
+    pub taught: Option<Instant>,
+    /// The page is on screen, so its light is kept.
+    pub on_page: bool,
 }
 
 impl EyesState {
@@ -25,11 +40,87 @@ impl EyesState {
             overlay,
             timer: BreakTimer::new(cfg.interval_mins, Instant::now()),
             popup_open: false,
+            // How it looks is known once the page opens.
+            dial: Settling::new(Look {
+                level: 0.,
+                on: 0.,
+                light: [0.; 3],
+                full: 0.,
+                breaks: 0.,
+                rest: 0.,
+            }),
+            held: false,
+            later: false,
+            taught: None,
+            on_page: false,
         }
     }
 }
 
 impl App {
+    /// After every message: the Eyes page's dial goes where it should be.
+    /// Left, or hidden, the page forgets its light and what was open.
+    pub(super) fn follow_dial(&mut self, now: Instant) {
+        let on_page = self.tab == Tab::Eyes && !self.hidden;
+        let opens = on_page && !self.eyes.on_page;
+        if !on_page {
+            if std::mem::replace(&mut self.eyes.on_page, false) {
+                self.eyes.held = false;
+                self.eyes.later = false;
+                dial::forget();
+            }
+            return;
+        }
+        self.eyes.on_page = true;
+        let look = self.dial();
+        // A break is on, or something is in front: nothing is held any more.
+        if look.rest > 0. || self.modal.is_some() {
+            self.eyes.held = false;
+        }
+        // Out of focus nothing is drawn on the way, so it's there at once.
+        let still = opens || self.calm() || !self.focused;
+        self.eyes.dial.go(look, now, self.eyes.held, still);
+    }
+
+    /// Eyes as the island's pill shows it.
+    pub(in crate::app) fn island_eyes(&self) -> Eyes {
+        let ec = &self.c.eye_comfort;
+        let timer = &self.eyes.timer;
+        Eyes {
+            dim: ec.dim_enabled,
+            level: ec.dim_level,
+            tint: (ec.tint != EyeTint::Neutral).then(|| ec.tint.rgb()),
+            next: ec.reminder_enabled.then(|| NextBreak {
+                mins: timer.remaining_secs().div_ceil(60).clamp(1, 60) as u8,
+                done: (timer.progress() * 100.) as u8,
+            }),
+        }
+    }
+
+    /// The island's pill was slid, or a word of Eyes on it clicked.
+    pub(in crate::app) fn eyes_from_island(&mut self, cmd: EyesCmd) -> Task<Msg> {
+        self.know_slider();
+        match cmd {
+            EyesCmd::Dim { on, level } => {
+                let was = self.c.eye_comfort.dim_enabled;
+                let ec = &mut self.c.eye_comfort;
+                ec.dim_enabled = on;
+                ec.dim_level = level.clamp(1, 100);
+                self.eyes.held = false;
+                self.sync_eye_overlay();
+                if self.c.eye_comfort.dim_enabled != was {
+                    self.flipped = Some(("eye_dim".into(), Instant::now()));
+                }
+                self.ui_dirty_at = Some(Instant::now());
+                Task::none()
+            }
+            // Asked for twice, the countdown doesn't start over.
+            EyesCmd::Breaks(on) if on == self.c.eye_comfort.reminder_enabled => Task::none(),
+            EyesCmd::Breaks(on) => self.handle_eyes(Msg::EyeReminderToggle(on)),
+            EyesCmd::Known => Task::none(),
+        }
+    }
+
     pub(super) fn sync_eye_overlay(&mut self) {
         // "On" but drawing nothing (say, dimming at 0 and the tint at 0)
         // would show the switch on next to an "Off" badge: it's off.
@@ -41,6 +132,7 @@ impl App {
     }
 
     pub(in crate::app) fn tick_eye_break(&mut self) -> Task<Msg> {
+        self.teach_slider_once();
         let now = Instant::now();
         let enabled = self.c.eye_comfort.reminder_enabled;
         let locked = self.logtime.snap.currently_locked;
@@ -97,7 +189,8 @@ impl App {
     }
 
     fn launch_eye_break_popup(&mut self) -> Task<Msg> {
-        self.eyes.timer.break_active = true;
+        self.eyes.timer.start_break();
+        self.eyes.later = false;
         self.desktop_clock.note = None;
         // One break window at a time.
         if self.eyes.popup_open {
@@ -108,10 +201,12 @@ impl App {
             return Task::none();
         }
         let (dark, calm) = (Colors::new(self.appearance()).dark, self.calm());
+        // With breaks off nothing counts down, so "Later" would never come.
+        let later = self.c.eye_comfort.reminder_enabled;
         Task::perform(
             off_runtime_result("eye break window", move || {
                 let program = std::path::PathBuf::from(crate::app::SELF_EXE);
-                eye_popup::show(&program, dark, calm)
+                eye_popup::show(&program, dark, calm, later)
             }),
             Msg::EyeBreakClosed,
         )
@@ -121,9 +216,10 @@ impl App {
         match msg {
             Msg::EyeDimToggle(on) => {
                 self.flipped = Some(("eye_dim".into(), Instant::now()));
+                self.eyes.held = false;
                 self.c.eye_comfort.dim_enabled = on;
                 if on && self.c.eye_comfort.dim_level == 0 {
-                    self.c.eye_comfort.dim_level = 25;
+                    self.c.eye_comfort.dim_level = sauron::eye_comfort::DIM_AT_FIRST;
                 }
                 self.sync_eye_overlay();
                 self.ui_dirty_at = Some(Instant::now());
@@ -137,6 +233,16 @@ impl App {
                 self.sync_eye_overlay();
                 self.ui_dirty_at = Some(Instant::now());
             }
+            Msg::EyePull(level) => {
+                let was = self.c.eye_comfort.dim_enabled;
+                self.eyes.held = true;
+                let _ = self.handle_eyes(Msg::EyeDimLevel(level));
+                if self.c.eye_comfort.dim_enabled != was {
+                    self.flipped = Some(("eye_dim".into(), Instant::now()));
+                }
+            }
+            Msg::EyeLetGo => self.eyes.held = false,
+            Msg::EyeLater(on) => self.eyes.later = on,
             Msg::EyeTint(tint) => {
                 self.c.eye_comfort.tint = tint;
                 self.sync_eye_overlay();
@@ -148,6 +254,7 @@ impl App {
                 self.ui_dirty_at = Some(Instant::now());
             }
             Msg::EyeReminderToggle(on) => {
+                self.eyes.later = false;
                 self.flipped = Some(("eye_reminder".into(), Instant::now()));
                 self.c.eye_comfort.reminder_enabled = on;
                 if on {
@@ -160,17 +267,19 @@ impl App {
             Msg::EyeInterval(mins) => {
                 let norm = sauron::eye_comfort::normalize_interval(mins);
                 if self.c.eye_comfort.interval_mins != norm {
+                    let before = sauron::eye_comfort::INTERVAL_OPTIONS
+                        .iter()
+                        .position(|m| *m == self.c.eye_comfort.interval_mins);
+                    self.segment_moved = Some(("eye-every", before.unwrap_or(0), Instant::now()));
                     self.c.eye_comfort.interval_mins = norm;
                     self.eyes.timer.set_interval(norm, Instant::now());
                     self.save();
                 }
             }
             Msg::EyePostpone(mins) => {
+                self.eyes.later = false;
                 self.eyes.timer.postpone_mins(mins, Instant::now());
                 self.notice = format!("Next eye break postponed to {mins} min.");
-            }
-            Msg::EyeResetTimer => {
-                self.eyes.timer.reset(Instant::now());
             }
             Msg::EyeTakeBreakNow => {
                 if !self.eyes.popup_open {
@@ -201,12 +310,17 @@ impl App {
                 }
                 match res {
                     Ok(WarningChoice::Snooze(mins)) => {
+                        self.eyes.later = false;
                         self.eyes.timer.postpone_mins(mins, now);
                     }
                     // Time's up or "Start now" (or the note couldn't show):
                     // the break itself.
                     Ok(WarningChoice::Start) | Err(_) => return self.launch_eye_break_popup(),
                 }
+            }
+            Msg::EyeShowSlider if !self.pill_can_teach() => {}
+            Msg::EyeShowSlider => {
+                self.teach_slider();
             }
             Msg::EyeShowInfo => {
                 self.open(Modal::EyeRuleInfo);

@@ -2,8 +2,8 @@
 //! installing a release.
 
 use super::super::{
-    attendo::Status, check_updates, off_runtime_result, on_window, prepare_banner, system,
-    types::UpdateCard, App, Modal, Msg, Tab,
+    attendo::Status, check_updates, off_runtime_result, on_window, system, types::UpdateCard, App,
+    Modal, Msg, Tab,
 };
 use crate::update_card::link::{self, Heard, Offer, Say};
 use iced::Task;
@@ -151,7 +151,10 @@ impl App {
     pub(super) fn handle_updates(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::AskDevBuilds => {
-                self.confirm_dev_builds = self.c.update_channel == sauron::updates::Channel::Stable;
+                if self.c.update_channel == sauron::updates::Channel::Stable && self.modal.is_none()
+                {
+                    self.open(Modal::SwitchDev);
+                }
             }
             Msg::CheckUpdates => {
                 if self.update_busy || self.update_checking {
@@ -161,7 +164,6 @@ impl App {
                 self.update_anim_at = Instant::now();
                 self.update_checking = true;
                 self.update_release = None;
-                self.update_banner = None;
                 self.update_status = "Checking for updates…".into();
                 return check_updates(false, self.c.update_channel);
             }
@@ -224,7 +226,6 @@ impl App {
                                 format!("Version {} is available", release.version);
                         }
                         let ask = !auto || self.update_skipped != Some(build);
-                        self.update_banner = release.banner.as_deref().and_then(prepare_banner);
                         self.update_release = Some(release);
                         // Looked for by hand on Dev: it installs right away,
                         // or as soon as what runs is done.
@@ -247,7 +248,6 @@ impl App {
                     }
                     Ok(None) => {
                         self.update_release = None;
-                        self.update_banner = None;
                         self.update_status = "Up to date".into();
                     }
                     // Background checks fail quietly (offline, local build…).
@@ -501,7 +501,7 @@ impl App {
 
     /// The same, without a folder chooser left open somewhere.
     fn running(&self) -> bool {
-        let in_use = matches!(self.modal, Some(Modal::LockBusy(..)));
+        let in_use = matches!(self.modal, Some(Modal::LockBusy(..) | Modal::LockAll));
         // The programs that kept a folder open are closing, to lock it.
         let closing = in_use && self.lock_busy_closing.is_some();
         let typed = [&self.pass, &self.again, &self.current_password]
@@ -565,7 +565,7 @@ impl App {
             .chain(&self.modal)
             .chain(&self.alert_sent)
             .chain(&self.pending)
-            .filter(|m| self.alert_text(m).is_some())
+            .filter(|m| self.alert_told(m).is_some())
     }
 
     /// Note until when the alerts hold a restart (each new one has its time), and what the new copy says of it.
@@ -575,7 +575,8 @@ impl App {
             .unanswered()
             .count()
             .max(usize::from(self.alert.is_some()));
-        for (title, _) in self.unanswered().filter_map(|m| self.alert_text(m)) {
+        let told = self.unanswered().filter_map(|m| self.alert_told(m));
+        for title in told.map(|told| told.title) {
             if !titles.contains(&title) {
                 titles.push(title);
             }

@@ -98,6 +98,21 @@ impl View {
             Status::SigningIn | Status::Reviewing | Status::Refreshing | Status::Disconnecting
         )
     }
+    /// The last try to read Attendo went wrong.
+    pub fn trouble(&self) -> bool {
+        matches!(
+            self.status,
+            Status::Login
+                | Status::Blocked
+                | Status::Format
+                | Status::Offline
+                | Status::Unavailable
+                | Status::Storage
+                | Status::Tls
+                | Status::Renderer
+                | Status::Timeout
+        )
+    }
     /// Attendo wants the person to sign in again: nothing comes in until
     /// they do.
     pub fn needs_sign_in(&self) -> bool {

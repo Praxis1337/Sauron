@@ -80,7 +80,7 @@ fn the_bug_report_says_why_the_island_isn_t_shown() {
 }
 
 #[test]
-fn the_island_shows_nothing_during_a_tour_an_eye_break_or_a_lock() {
+fn the_island_asks_nothing_during_a_tour_an_eye_break_or_a_lock() {
     let (mut app, rx, home) = island_app("island-hidden");
     app.logtime.snap.currently_locked = false;
     app.eyes.popup_open = false;
@@ -89,17 +89,26 @@ fn the_island_shows_nothing_during_a_tour_an_eye_break_or_a_lock() {
         app.sync_clock();
         rx.borrow().ask.is_some()
     };
+    // The hours stay, over the desktop's clock, except on a locked screen.
+    let today = chrono::Local::now().date_naive();
+    app.desktop_clock.sample = Some(model::Sample::blank(today));
+    let shows = || (rx.borrow().sample.is_some(), rx.borrow().stay);
     assert!(asks(&app));
+    assert_eq!(shows(), (true, model::Stay::Whole));
     app.logtime.snap.currently_locked = true;
     assert!(!asks(&app), "the session is locked");
+    assert_eq!(shows(), (false, model::Stay::Locked));
     app.logtime.snap.currently_locked = false;
     app.eyes.popup_open = true;
     assert!(!asks(&app), "an eye break is on");
+    assert_eq!(shows(), (true, model::Stay::Quiet));
     app.eyes.popup_open = false;
     app.welcome = Some(crate::app::welcome::Welcome::intro(true));
     assert!(!asks(&app), "a tour is open");
+    assert_eq!(shows(), (true, model::Stay::Quiet));
     app.welcome = None;
     assert!(asks(&app), "back once it's over");
+    assert_eq!(shows(), (true, model::Stay::Whole));
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -151,7 +160,7 @@ fn monitor_alerts_ask_in_the_island_one_at_a_time_and_fall_back_to_their_window(
     let _ = app.update(Msg::Simulate);
     let ask = rx.borrow().ask.clone().expect("the island asks");
     assert_eq!(ask.kind, model::AskKind::Alert);
-    assert_eq!(ask.buttons, ["OK", "Show activity"]);
+    assert_eq!(ask.buttons, ["OK", "See activity"]);
     assert!(matches!(rx.borrow().live, Some(model::Live::Alert(_))));
     assert!(app.alert.is_none(), "no alert window");
     // A second one waits its turn behind it.
@@ -739,5 +748,110 @@ fn the_island_lights_up_only_after_a_tour_the_person_closed() {
     }));
     assert!(!told(|app| app.open(Modal::Discord)));
     assert!(!told(App::end_news));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// Slid or clicked on the island's pill, Eyes changes as on its page, and
+/// the island hears it back.
+#[test]
+fn the_island_s_pill_dims_the_screen_and_turns_breaks_on() {
+    use super::{Event, EyesCmd};
+    let (mut app, home) = test_app("eyes-island", |c| {
+        c.eye_comfort.dim_enabled = false;
+        c.eye_comfort.reminder_enabled = false;
+        c.eye_comfort.tint = sauron::eye_comfort::EyeTint::Neutral;
+    });
+    // As the island says it.
+    let _ = app.clock_event(Event::Eyes(EyesCmd::Dim {
+        on: true,
+        level: 60,
+    }));
+    let e = app.island_eyes();
+    assert_eq!((e.dim, e.level, e.tint, e.next), (true, 60, None, None));
+    assert!(app.c.eye_comfort.overlay_argb().is_some());
+    // Slid to nothing: off, and the level it goes back to is kept.
+    let _ = app.eyes_from_island(EyesCmd::Dim {
+        on: false,
+        level: 60,
+    });
+    let e = app.island_eyes();
+    assert_eq!((e.dim, e.level), (false, 60));
+    assert!(app.c.eye_comfort.overlay_argb().is_none());
+    let _ = app.update(Msg::EyeTint(sauron::eye_comfort::EyeTint::CoolBlue));
+    assert_eq!(app.island_eyes().tint, Some((0x4a, 0x90, 0xe2)));
+    // Breaks: on, counting down whole minutes; asked for again, the
+    // countdown goes on.
+    let _ = app.eyes_from_island(EyesCmd::Breaks(true));
+    let next = app.island_eyes().next.unwrap();
+    assert_eq!((next.mins, next.done), (20, 0));
+    app.eyes.timer.postpone_mins(5, std::time::Instant::now());
+    let _ = app.eyes_from_island(EyesCmd::Breaks(true));
+    assert_eq!(app.island_eyes().next.unwrap().mins, 5);
+    let _ = app.eyes_from_island(EyesCmd::Breaks(false));
+    assert!(app.island_eyes().next.is_none());
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// The pill says once that it dims the screen: the first time that's on,
+/// where it can be slid, and never to someone who did.
+#[test]
+fn the_pill_says_once_that_it_can_be_slid() {
+    use super::EyesCmd;
+    let told = |app: &App| {
+        let slides = |m: &&moment::Moment| m.kind == moment::Kind::Slides;
+        app.desktop_clock.moments.iter().filter(slides).count()
+    };
+    let (mut app, _rx, home) = island_app("teaches-slider");
+    let tick = |app: &mut App| drop(app.tick_eye_break());
+    app.c.eye_comfort.dim_enabled = false;
+    app.c.eye_comfort.reminder_enabled = false;
+    tick(&mut app);
+    assert_eq!(told(&app), 0, "nothing to dim");
+    // Not off the top bar, nor under the hand that turns the ring.
+    app.c.eye_comfort.dim_enabled = true;
+    app.c.desktop_clock.docked = false;
+    tick(&mut app);
+    app.c.desktop_clock.docked = true;
+    app.eyes.held = true;
+    tick(&mut app);
+    assert!(told(&app) == 0 && !app.c.eye_slider_seen);
+    app.eyes.held = false;
+    tick(&mut app);
+    tick(&mut app);
+    assert!(told(&app) == 1 && !app.c.eye_slider_seen);
+    // It never could: again, later. It did: never again.
+    let long_ago = || Instant::now().checked_sub(Duration::from_secs(400));
+    app.desktop_clock.moments.clear();
+    app.eyes.taught = long_ago();
+    tick(&mut app);
+    assert_eq!(told(&app), 1);
+    let _ = app.eyes_from_island(EyesCmd::Known);
+    app.eyes.taught = long_ago();
+    tick(&mut app);
+    assert!(told(&app) == 1 && app.c.eye_slider_seen);
+    // Asked for on the Eyes page: again, one at a time, and not while the
+    // island asks something.
+    app.desktop_clock.moments.clear();
+    let _ = app.update(Msg::EyeShowSlider);
+    let _ = app.update(Msg::EyeShowSlider);
+    assert_eq!(told(&app), 1);
+    app.desktop_clock.moments.clear();
+    assert!(app.island_note());
+    let _ = app.update(Msg::EyeShowSlider);
+    assert_eq!(told(&app), 0);
+    app.desktop_clock.note = None;
+    // Slid before it was said: known.
+    app.desktop_clock.moments.clear();
+    app.c.eye_slider_seen = false;
+    app.eyes.taught = None;
+    let _ = app.eyes_from_island(EyesCmd::Dim {
+        on: true,
+        level: 30,
+    });
+    tick(&mut app);
+    assert!(told(&app) == 0 && app.c.eye_slider_seen);
+    app.c.save_atomic(&app.p).unwrap();
+    let saved = sauron::config::Config::load(&app.p);
+    assert!(saved.is_ok_and(|c| c.eye_slider_seen));
     std::fs::remove_dir_all(home).unwrap();
 }

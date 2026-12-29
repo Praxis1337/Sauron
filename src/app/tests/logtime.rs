@@ -78,19 +78,26 @@ fn logtime_view_renders_clean_cards_and_home_summary() {
     let _ = app.update(Msg::Close);
     let _ = app.update(Msg::LogTimeHistory {
         previous: false,
-        index: 0,
+        index: None,
     });
     let _ = app.update(Msg::LogTimeHistory {
         previous: true,
-        index: 6,
+        index: Some(6),
     });
     assert!(matches!(
         app.modal,
         Some(Modal::LogTimeHistory {
             previous: true,
-            index: 6
+            index: Some(6)
         })
     ));
+    // Esc closes it, whatever it shows, and a second click sends it off at
+    // once as it fades.
+    app.focused = true;
+    app.system_calm = false;
+    let _ = app.update(Msg::Close);
+    let _ = app.view();
+    assert!(app.modal.is_none() && app.ask.leaving() && app.animating());
     let _ = app.update(Msg::Close);
     assert!(app.backdrop.since.is_none() && app.backdrop.image.is_none());
 

@@ -135,7 +135,7 @@ Options:
   sudo apt-get update
   sudo apt-get install -y build-essential pkg-config libdbus-1-dev libudev-dev
   ```
-- **Runtime dependencies for Vault encryption:** `rsync`, `/dev/fuse` with `fusermount3` (or `fusermount`), and `gocryptfs` (can be installed per-user directly from **Settings → Encrypted directories**).
+- **Runtime dependencies for Vault encryption:** `rsync`, `/dev/fuse` with `fusermount3` (or `fusermount`), and `gocryptfs` (can be installed per-user directly from **Settings → Encryption**).
 
 ### Build & Install
 

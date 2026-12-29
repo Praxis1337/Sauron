@@ -269,7 +269,7 @@ impl App {
             card_tone = TileTone::Normal;
             beam = None;
             rail_mode = None;
-            dot_color = alpha(k.success, pulse_alpha);
+            dot_color = k.success;
             // The code is the control instead.
             status = String::new();
             clickable_pin = !self.share.pin.is_empty();

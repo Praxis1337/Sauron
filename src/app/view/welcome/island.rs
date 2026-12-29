@@ -216,6 +216,8 @@ impl App {
                 clock: self.island_desk.clock,
                 bar: BAR_H,
                 doing: layer.doing,
+                eyes: Default::default(),
+                frost: self.island_desk.tour_frost.clone(),
             };
             // None while the painter reads its fonts: it comes a moment later.
             if let Some(picture) = island_picture(&scene, wall, layer.moved) {

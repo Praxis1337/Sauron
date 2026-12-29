@@ -1,6 +1,7 @@
 //! Message routing: update() wraps update_inner(), which sends each Msg
 //! group to its handler module.
 
+mod ask;
 mod browsers;
 pub(super) mod eyes;
 mod face;
@@ -22,8 +23,8 @@ mod vault;
 pub(super) use monitoring::IgnoredTally;
 #[cfg(test)]
 pub(super) use monitoring::{SUMMARY_EVENT, SUMMARY_EVERY};
-pub(in crate::app) use vault::lock_busy_who;
 
+use super::view::ask::AskMsg;
 use super::{
     off_runtime_result, on_window,
     types::{section, Backdrop, FramesDue},
@@ -37,6 +38,7 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         // Motion helpers read this; it may change while handling `msg`.
         super::view::set_calm(self.calm());
+        let frame = matches!(msg, Msg::Frame);
         // An update never restarts Sauron in the middle of this.
         if self.update_depth == 0 {
             self.update_door.hold();
@@ -53,15 +55,22 @@ impl App {
         // Before the popup's picture: a window shown again has its page back.
         let shown = self.follow_window();
         self.follow_face_done(Instant::now());
+        self.follow_question(Instant::now(), frame);
+        self.follow_said(Instant::now());
         self.follow_vault_lights(Instant::now());
+        if !frame {
+            self.follow_vault_side(Instant::now());
+            self.follow_dial(Instant::now());
+        }
         self.sync_news();
         super::view::set_calm(self.calm());
         let backdrop = self.sync_backdrop();
         let desk = self.sync_on_screen();
         let install = self.install_when_free();
         let card = self.sync_update_card();
+        let face = self.sync_face_saved();
         self.sync_clock();
-        let more = [shown, backdrop, desk, install, card];
+        let more = [shown, backdrop, desk, install, card, face];
         if more.iter().all(Option::is_none) {
             return task;
         }
@@ -220,7 +229,11 @@ impl App {
         let key = match (&self.modal, &self.palette) {
             (Some(_), _) => self.opened,
             (None, Some(p)) => p.at,
-            (None, None) if self.palette_showing() || self.face_done.is_some() => return None,
+            (None, None)
+                if self.palette_showing() || self.face_done.is_some() || self.ask.leaving() =>
+            {
+                return None
+            }
             (None, None) => {
                 self.backdrop = Backdrop::default();
                 return None;
@@ -350,7 +363,6 @@ impl App {
             }
             Msg::SettingsSection(i) => {
                 if self.settings_section != i {
-                    self.confirm_dev_builds = false;
                     self.section_changed = Instant::now();
                     // The island's preview starts from the island itself.
                     self.island_preview = (super::types::IslandRow::Show, Instant::now());
@@ -362,8 +374,12 @@ impl App {
                 if t != Tab::Home {
                     self.home_customize(false);
                 }
+                let mut top = Task::none();
                 if self.tab != t {
-                    self.confirm_dev_builds = false;
+                    top = iced::widget::operation::snap_to(
+                        crate::app::view::page_scroll(),
+                        iced::widget::scrollable::RelativeOffset::START,
+                    );
                     self.tab_changed = Instant::now();
                     self.side_visit(self.tab, t);
                     // The island's preview starts from the island itself.
@@ -403,10 +419,18 @@ impl App {
                     self.refresh_settings_trash();
                 }
                 if t == Tab::Vault {
-                    return self.refresh_browsers();
+                    return Task::batch([top, self.refresh_browsers()]);
                 }
+                return top;
+            }
+            Msg::VaultMore => self.vault_more = !self.vault_more,
+            Msg::NextNotice => self.vault_notice = self.vault_notice.wrapping_add(1),
+            Msg::SaidSeen => {
+                self.said = None;
+                self.notice.clear();
             }
             Msg::SelectVault(pick) => {
+                self.vault_more = false;
                 self.vault_selected = Some(pick);
             }
             Msg::OpenUrl(url) => {
@@ -434,6 +458,7 @@ impl App {
                 self.face_done = None;
                 super::halo::forget();
             }
+            Msg::Close if self.ask.leaving() => self.ask.dismiss(),
             Msg::SideArrow(step) if self.palette.is_some() => {
                 return self.update(Msg::PaletteMove(step));
             }
@@ -514,6 +539,9 @@ impl App {
                 return self.update(Msg::Flow(focus::FocusMsg::CloseTaskEditor));
             }
             // Esc does what these popups' Cancel does: go back a step.
+            Msg::Close if self.ask_steps_back() && !self.busy => {
+                return self.update(Msg::Ask(AskMsg::Back));
+            }
             Msg::Close
                 if matches!(self.modal, Some(Modal::ForgetFace | Modal::ResetFace))
                     && !self.busy =>
@@ -547,9 +575,13 @@ impl App {
                         sauron::vault::face::forget_look();
                     }
                     let was_alert = Self::is_alert(self.modal.as_ref());
+                    let alert = self.modal.as_ref().and_then(|m| self.alert_seen(m));
                     self.next();
-                    if was_alert && !Self::is_alert(self.modal.as_ref()) {
-                        self.unseen = 0;
+                    if was_alert {
+                        self.answered(alert);
+                        if !Self::is_alert(self.modal.as_ref()) {
+                            self.unseen = 0;
+                        }
                     }
                 }
             }
@@ -615,21 +647,31 @@ impl App {
             }
             Msg::Status(area) => self.open(Modal::Status(area)),
             Msg::ShowDiscord => self.open(Modal::Discord),
+            Msg::ShowHowKept => self.open(Modal::HowKept),
+            Msg::ShowStop => {
+                if !self.busy {
+                    self.refresh_vault();
+                    self.open(Modal::StopEncrypting);
+                }
+            }
             Msg::CopyDiscordLink => {
                 self.discord_copied_at = Some(Instant::now());
                 return iced::clipboard::write(super::DISCORD_INVITE.to_owned());
             }
             Msg::EyeDimToggle(..)
             | Msg::EyeDimLevel(..)
+            | Msg::EyePull(..)
+            | Msg::EyeLetGo
+            | Msg::EyeLater(..)
             | Msg::EyeTint(..)
             | Msg::EyeTintStrength(..)
             | Msg::EyeReminderToggle(..)
             | Msg::EyeInterval(..)
             | Msg::EyePostpone(..)
-            | Msg::EyeResetTimer
             | Msg::EyeTakeBreakNow
             | Msg::EyeBreakClosed(..)
             | Msg::EyeWarningClosed(..)
+            | Msg::EyeShowSlider
             | Msg::EyeShowInfo => return self.handle_eyes(msg),
             Msg::Flow(m) => return self.handle_focus(m),
             Msg::HomeCustomize(..)
@@ -680,6 +722,10 @@ impl App {
             | Msg::Network { .. }
             | Msg::Simulate
             | Msg::Ack
+            | Msg::AckArea(_)
+            | Msg::DismissAlerts
+            | Msg::ResumeChecks
+            | Msg::WatchArea(_)
             | Msg::ShowActivity
             | Msg::Screenshot(..)
             | Msg::Devices(..)
@@ -755,7 +801,6 @@ impl App {
             | Msg::FaceStop
             | Msg::FaceUsePassword
             | Msg::FaceUnlock
-            | Msg::UnlockKeyring
             | Msg::KeyringUnlocked(..)
             | Msg::FaceEnroll
             | Msg::ForgetFacePrompt
@@ -833,7 +878,7 @@ impl App {
                 }
                 self.open(Modal::AttendoDisconnect);
             }
-            Msg::AttendoDisconnect(erase) => return self.attendo_disconnect(erase),
+            Msg::Ask(ask) => return self.handle_ask(ask),
             Msg::AttendoResult(result) => {
                 self.attendo_result(result);
                 return self.attendo_tell();
@@ -852,6 +897,7 @@ impl App {
                 self.system_calm = look.calm;
             }
             Msg::Clock(change) => {
+                self.clock_slides(change);
                 // The preview in Settings shows what was just changed.
                 if let Some(row) = super::types::IslandRow::of(change) {
                     self.island_preview = (row, Instant::now());

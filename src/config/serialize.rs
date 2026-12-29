@@ -49,6 +49,7 @@ impl Config {
         let _ = writeln!(out, "screenshot_alerts={}", self.screenshot_alerts);
         let _ = writeln!(out, "device_alerts={}", self.device_alerts);
         let _ = writeln!(out, "browser_intro_seen={}", self.browser_intro_seen);
+        let _ = writeln!(out, "eye_slider_seen={}", self.eye_slider_seen);
         let _ = writeln!(out, "welcome_seen={}", self.welcome_seen);
         let _ = writeln!(out, "beta_intro_seen={}", self.beta_intro_revision > 0);
         let _ = writeln!(out, "beta_intro_revision={}", self.beta_intro_revision);

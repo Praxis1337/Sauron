@@ -21,7 +21,7 @@ use crate::{
 };
 use iced::{
     alignment,
-    widget::{column, container, row, slider, text, Column, Row, Space},
+    widget::{column, container, row, text, Column, Row, Space},
     Alignment, Color, Length,
 };
 use sauron::{
@@ -85,11 +85,12 @@ pub(super) fn card_head<'a>(
     }
     let mut col = column![top].spacing(4).width(Length::Fill);
     if let Some(v) = value {
-        col = col.push(
-            container(serif_line(v, VALUE_PX, k.text))
-                .width(Length::Fill)
-                .clip(true),
-        );
+        col = col.push(one_line(
+            v,
+            VALUE_PX,
+            k.text,
+            Some(crate::theme::serif_font()),
+        ));
     }
     col
 }
@@ -99,12 +100,9 @@ pub(super) fn serif_line<'a>(s: impl ToString, size: f32, color: Color) -> iced:
     serif(s, size, color).wrapping(iced::widget::text::Wrapping::None)
 }
 
-/// Text cut at the card's edge instead of wrapping.
+/// Text kept on one line, ending in "…" when the card is too narrow.
 pub(super) fn single_line<'a>(s: impl ToString, size: u16, color: Color) -> El<'a> {
-    container(label(s, size, color).wrapping(iced::widget::text::Wrapping::None))
-        .width(Length::Fill)
-        .clip(true)
-        .into()
+    one_line(s, f32::from(size), color, None)
 }
 
 /// A small rounded label with a dot.
@@ -159,7 +157,14 @@ impl App {
         let week_total = sauron::logtime::format_hm(week.total_secs, true);
         let locked = snap.currently_locked;
         let today_sub = row![
-            dot(if locked { k.warning } else { k.accent }, 6.),
+            dot(
+                if locked || snap.saving.losing() {
+                    k.warning
+                } else {
+                    k.accent
+                },
+                6.
+            ),
             label(
                 if locked {
                     "Logged today · locked"
@@ -178,7 +183,7 @@ impl App {
         } else {
             "this week"
         };
-        let status = if locked { "Locked" } else { "Counting" };
+        let status = self.logtime_word();
         match shape {
             Shape::Wide => {
                 let bars = self.week_bars(k, &week, (h - 70.).clamp(24., 48.), 12., 6.);
@@ -252,6 +257,22 @@ impl App {
                         k.secondary,
                     )),
             ),
+        }
+    }
+
+    /// Log time's state in a word, as its page tells it.
+    pub(super) fn logtime_word(&self) -> &'static str {
+        let snap = &self.logtime.snap;
+        if snap.saving.losing() {
+            "Not being saved"
+        } else if snap.currently_locked {
+            "Locked"
+        } else if self.log_time_hours().imported[0] {
+            "Synced"
+        } else if snap.today_first_start.is_some() {
+            "Counting"
+        } else {
+            "Waiting"
         }
     }
 
@@ -330,10 +351,10 @@ impl App {
             Shape::Large => return self.session_large(k, look),
             _ => {}
         }
-        let review: u32 = self.review.iter().sum();
-        let alert = review > 0 || self.unseen > 0;
+        let review = self.to_review();
+        let alert = review > 0;
         let (state, color) = if alert {
-            (format!("{} to review", review.max(1)), k.accent)
+            (format!("{} to review", review), k.accent)
         } else if !self.active() {
             ("Paused".to_string(), k.tertiary)
         } else if self.limited_coverage() {
@@ -493,9 +514,7 @@ impl App {
             .push(Space::new().height(Length::Fill));
             if any_open {
                 let action: Option<Msg> = (!look.editing).then_some(Msg::LockAll);
-                body = body.push(
-                    btn(k, Btn::Push, Some(Icon::Lock), "Lock all", action).width(Length::Fill),
-                );
+                body = body.push(btn_wide(k, Btn::Push, Some(Icon::Lock), "Lock all", action));
             }
             return card(k, false, look, [14, 16], body.height(Length::Fill));
         }
@@ -564,13 +583,11 @@ impl App {
                 label(format!("Screen coat · {}", ec.tint.label()), 11, k.tertiary).into()
             } else {
                 row![
-                    slider(
-                        0..=100,
+                    slide(
+                        k,
                         if ec.dim_enabled { ec.dim_level } else { 0 },
                         Msg::EyeDimLevel
-                    )
-                    .width(Length::Fill)
-                    .step(1u8),
+                    ),
                     label(ec.tint.label(), 11, k.secondary),
                 ]
                 .spacing(10)

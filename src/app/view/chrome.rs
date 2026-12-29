@@ -69,7 +69,7 @@ fn faded(k: Colors, a: f32) -> Colors {
     if a >= 1. {
         return k;
     }
-    let f = |c: Color| alpha(c, c.a * a.max(0.));
+    let f = |c: Color| alpha(c, a.max(0.));
     Colors {
         text: f(k.text),
         secondary: f(k.secondary),
@@ -98,7 +98,7 @@ fn badge<'a>(k: Colors, n: usize, pop: f32) -> El<'a> {
             .font(ui_font(Weight::Semibold)),
     )
     .padding([s, 6. * s])
-    .style(fill(alpha(k.accent, k.accent.a * pop), 999.))
+    .style(fill(alpha(k.accent, pop), 999.))
     .into()
 }
 
@@ -114,7 +114,7 @@ fn nav_paint(
         }
         let mut on = button_paint(k, Btn::Nav(true))(t, status);
         if let Some(iced::Background::Color(c)) = on.background {
-            on.background = Some(alpha(c, c.a * sel).into());
+            on.background = Some(alpha(c, sel).into());
         }
         on
     }
@@ -161,7 +161,10 @@ pub(super) fn name_text<'a>(
 fn blend(a: Color, b: Color, t: f32) -> Color {
     let solid = a.a + (b.a - a.a) * t;
     let share = if solid > 0. { b.a * t / solid } else { t };
-    alpha(mix(a, b, share), solid)
+    Color {
+        a: solid,
+        ..mix(a, b, share)
+    }
 }
 
 /// The fill behind a page: the selection's at `sel`, the pointer's, or
@@ -271,7 +274,7 @@ impl App {
     /// `2 to review`, `1 offered`.
     fn side_state(&self, tab: Tab) -> Option<String> {
         match tab {
-            Tab::Monitor if self.unseen > 0 => Some(format!("{} to review", self.unseen)),
+            Tab::Monitor if self.to_review() > 0 => Some(format!("{} to review", self.to_review())),
             Tab::Share if self.share.pending_offers() > 0 => {
                 Some(format!("{} offered", self.share.pending_offers()))
             }
@@ -373,6 +376,7 @@ impl App {
             search,
             scrollable(container(pages).padding(pad(0., 4., 8., 0.)))
                 .height(Length::Fill)
+                .direction(crate::theme::slim())
                 .style(crate::theme::rail(k)),
             container(footer).padding(pad(6., 0., 0., 0.)),
         ]
@@ -449,7 +453,7 @@ impl App {
             .style(move |t, status| {
                 let mut a = paint(t, status);
                 a.border.color = mix(k.field_edge, alpha(k.accent, 0.65), f);
-                a.border.width = 0.5 + f;
+                a.border.width = 1. + 0.5 * f;
                 a
             });
         let over = row![mini_glyph(MiniKind::Search, 14., k.tertiary), fill_w()]
@@ -468,7 +472,7 @@ impl App {
                 Color::TRANSPARENT,
                 alpha(k.accent, 0.18 * f),
                 3.,
-                9.,
+                15.,
             ))
             .into()
     }
@@ -476,7 +480,7 @@ impl App {
     /// A page's count: alerts to review, files offered.
     fn side_count(&self, tab: Tab) -> usize {
         match tab {
-            Tab::Monitor => self.unseen,
+            Tab::Monitor => self.to_review() as usize,
             Tab::Share => self.share.pending_offers(),
             _ => 0,
         }
@@ -552,7 +556,7 @@ impl App {
             // The pin fades up and slides the last 4px into place.
             let hp = ease_out(prog(self.side.hover_at, 0., HOVER));
             let pin_color = if pinned { k.accent } else { k.tertiary };
-            let pin_color = alpha(pin_color, pin_color.a * hp);
+            let pin_color = alpha(pin_color, hp);
             inner = inner
                 .push(
                     tooltip(
@@ -829,7 +833,7 @@ impl App {
             };
             list = list.push(container(row).padding(pad(2. * (1. - p), 0., 2. * p, 0.)));
         }
-        let hint = alpha(k.tertiary, k.tertiary.a * last);
+        let hint = alpha(k.tertiary, last);
         list.push(
             container(
                 label("↑↓ move · Enter open · Esc close", 11, hint)
@@ -1063,17 +1067,17 @@ impl App {
     pub(super) fn quiet_line(&self, k: Colors) -> El<'_> {
         let (color, state) = if !self.active() {
             (k.tertiary, "Checks are paused".to_string())
-        } else if self.unseen > 0 {
+        } else if self.to_review() > 0 {
             (
                 k.accent,
                 format!(
                     "{} thing{} to review",
-                    self.unseen,
-                    if self.unseen == 1 { "" } else { "s" }
+                    self.to_review(),
+                    if self.to_review() == 1 { "" } else { "s" }
                 ),
             )
         } else if self.limited_coverage() {
-            (k.warning, "Some checks can't run".to_string())
+            (k.warning, "Some checks can’t run".to_string())
         } else {
             (k.success, "All good on this post".to_string())
         };
@@ -1132,28 +1136,17 @@ impl App {
     }
 
     pub(super) fn status_bar(&self, k: Colors) -> El<'_> {
-        let note: El = if self.notice.is_empty() {
-            Space::new().width(0).height(0).into()
-        } else {
-            row![
-                icon(Icon::InfoCircle, 12).color(k.secondary),
-                label(&self.notice, 11, k.secondary)
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center)
-            .into()
-        };
         let grip = mouse_area(container(icon(Icon::Resize, 12).color(k.tertiary)).padding([4, 6]))
             .on_press(Msg::StartResize)
             .interaction(mouse::Interaction::Grab);
-        container(row![note, fill_w(), grip].align_y(Alignment::Center))
+        container(row![fill_w(), grip].align_y(Alignment::Center))
             .width(Length::Fill)
             .padding(pad(2., 4., 2., 16.))
             .into()
     }
 
     /// An indeterminate bar while a lock or unlock is running.
-    pub(super) fn working_bar(&self, k: Colors) -> El<'_> {
+    pub(super) fn working_bar<'a>(&self, k: Colors) -> El<'a> {
         let p = (self.t() / 1.3).fract();
         let lead = (ease_out(p) * 75.) as u16 + 1;
         let tail = 100u16.saturating_sub(lead + 24).max(1);
@@ -1185,7 +1178,7 @@ mod tests {
                     Some(iced::Background::Color(c)) => c,
                     _ => panic!("no fill"),
                 };
-                mix(k.sidebar, alpha(c, 1.), c.a).g
+                mix(k.sidebar, Color { a: 1., ..c }, c.a).g
             };
             let steps: Vec<f32> = (0..=10).map(|i| seen(i as f32 / 10.)).collect();
             let up = steps[10] > steps[0];

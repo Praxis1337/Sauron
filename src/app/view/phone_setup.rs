@@ -259,7 +259,23 @@ impl App {
         let header = if in_setup {
             self.phone_header(k, "Phone Passkey Unlock", Some(3))
         } else {
-            self.phone_header(k, "Use your phone", None)
+            let header = self.phone_header(k, "Use your phone", None);
+            if self.phone_may_answer() {
+                header
+            } else {
+                // It only fills the password in: nothing is deleted, or
+                // turned on, by an approval alone.
+                column![
+                    header,
+                    label(
+                        "Scan the code and approve. Then you still press the button here yourself.",
+                        13,
+                        k.secondary
+                    ),
+                ]
+                .spacing(6)
+                .into()
+            }
         };
         let stage: El<'a> = match run.stage {
             Stage::Qr => match &run.qr {

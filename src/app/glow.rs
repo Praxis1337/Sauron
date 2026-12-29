@@ -305,6 +305,7 @@ impl App {
             && self.welcome.is_none()
             // A face unlock's sheet is still in front of it.
             && self.face_done.as_ref().is_none_or(|d| d.going(now))
+            && self.ask.going(now)
         {
             let (browsers, folders) = self.vault_lists();
             let rows: Vec<Vec<PathBuf>> = browsers

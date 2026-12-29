@@ -90,10 +90,12 @@ pub fn show_warning(program: &Path, dark: bool, calm: bool) -> Result<WarningCho
 }
 
 /// Spawn `sauron --eye-break dark|light` and wait for the user's choice.
-pub fn show(program: &Path, dark: bool, calm: bool) -> Result<EyeBreakChoice, String> {
+/// Without `later` it can't be put off.
+pub fn show(program: &Path, dark: bool, calm: bool, later: bool) -> Result<EyeBreakChoice, String> {
     let mode = if dark { "dark" } else { "light" };
     let status = glass_card::command(program, calm)
         .args(["--eye-break", mode])
+        .args((!later).then_some("once"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -187,12 +189,13 @@ pub fn run_warning(mode: &str) -> ExitCode {
     ))
 }
 
-/// Entry point when launched as `sauron --eye-break dark|light`.
-pub fn run(mode: &str) -> ExitCode {
+/// Entry point when launched as `sauron --eye-break dark|light`, with `once`
+/// after it when it can't be put off.
+pub fn run(mode: &str, can_wait: bool) -> ExitCode {
     let calm = glass_card::from_app();
     let (out, heard) = unbounded();
     ended(glass_card::run(
-        Break::new(mode != "light", calm, out),
+        Break::new(mode != "light", calm, can_wait, out),
         heard,
     ))
 }
@@ -357,16 +360,19 @@ struct Break {
     stage: Stage<Msg>,
     time: Countdown,
     colours: Handle,
+    /// It can be put off.
+    can_wait: bool,
     /// "Later" was pressed: how much later?
     later: bool,
 }
 
 impl Break {
-    fn new(dark: bool, calm: bool, out: UnboundedSender<Msg>) -> Self {
+    fn new(dark: bool, calm: bool, can_wait: bool, out: UnboundedSender<Msg>) -> Self {
         let mut it = Self {
             stage: Stage::new(BREAK, dark, calm, out),
             time: Countdown::new(BREAK_DURATION_SECS),
             colours: Handle::from_rgba(1, 1, vec![0; 4]),
+            can_wait,
             later: false,
         };
         it.draw(1.);
@@ -486,10 +492,12 @@ impl Card for Break {
                 pill(k, "40 min", Msg::Finish(CODE_POSTPONE_40), false, 16.),
             ]
         } else {
-            row![
-                pill(k, "Done", Msg::Finish(CODE_DONE), true, 18.),
-                pill(k, "Later", Msg::Later, false, 18.),
-            ]
+            row![]
+                .push(
+                    self.can_wait
+                        .then(|| pill(k, "Later", Msg::Later, false, 18.)),
+                )
+                .push(pill(k, "Done", Msg::Finish(CODE_DONE), true, 18.))
         };
         let body = column![
             container(title).height(TITLE_H),
@@ -652,7 +660,8 @@ mod tests {
     #[test]
     fn the_break_and_its_note_are_as_tall_as_they_say() {
         as_tall_as_said(&Note::new(true, true, unbounded().0));
-        let mut it = Break::new(false, true, unbounded().0);
+        as_tall_as_said(&Break::new(false, true, false, unbounded().0));
+        let mut it = Break::new(false, true, true, unbounded().0);
         as_tall_as_said(&it);
         let _ = it.update(Msg::Later);
         assert!(it.later);
@@ -715,7 +724,7 @@ mod tests {
             _ => unreachable!(),
         };
         for calm in [true, false] {
-            let mut it = Break::new(true, calm, unbounded().0);
+            let mut it = Break::new(true, calm, true, unbounded().0);
             let before = bytes(&it);
             it.time.gone = 0.5;
             it.draw(1.);

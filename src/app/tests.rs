@@ -3,7 +3,6 @@
 //! (`vault_flows` and `home_grid` are named so they don't hide the app's
 //! `vault` and `home` modules.)
 
-use super::banner::{render_banner_rgba, BANNER_HEIGHT, BANNER_WIDTH};
 use super::subscriptions::browser_watch;
 use super::*;
 use iced::Subscription;
@@ -22,9 +21,11 @@ mod focus_notes;
 mod focus_saving;
 mod home_grid;
 mod logtime;
+mod monitor_page;
 mod monitoring;
 mod palette;
 mod reduce_motion;
+mod said_right;
 mod settings;
 mod share;
 mod shell;

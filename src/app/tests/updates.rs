@@ -15,15 +15,16 @@ fn dev_update_channel_requires_confirmation() {
     };
     let (mut app, _) = App::new((paths, config, Tab::Settings));
     let _ = app.update(Msg::AskDevBuilds);
-    assert!(app.confirm_dev_builds);
+    assert!(matches!(app.modal, Some(Modal::SwitchDev)));
     assert_eq!(app.c.update_channel, Channel::Stable);
-    let _ = app.update(Msg::Toggle(Switch::DevBuilds, false));
-    assert!(!app.confirm_dev_builds);
+    // Staying on Beta: nothing changes, and Dev has to be asked for again.
+    let _ = app.update(Msg::Close);
+    assert!(app.modal.is_none());
     let _ = app.update(Msg::Toggle(Switch::DevBuilds, true));
     assert_eq!(app.c.update_channel, Channel::Stable);
     let _ = app.update(Msg::AskDevBuilds);
     let _ = app.update(Msg::Toggle(Switch::DevBuilds, true));
-    assert!(!app.confirm_dev_builds);
+    assert!(app.modal.is_none());
     assert_eq!(Config::load(&app.p).unwrap().update_channel, Channel::Dev);
     let _ = app.update(Msg::Toggle(Switch::DevBuilds, false));
     assert_eq!(
@@ -41,10 +42,10 @@ fn a_background_update_check_never_blocks_locking_or_quitting() {
     let (mut app, _) = App::new((paths, Config::default(), Tab::Monitor));
     let _ = app.update(Msg::AutoCheckUpdates);
     assert!(app.update_checking && !app.update_busy);
-    // The unlock sheet still answers (here: asking for the passphrase).
+    // The unlock sheet still answers (here: asking for the password).
     app.modal = Some(Modal::Pass(Mode::Decrypt));
     let _ = app.update(Msg::Confirm);
-    assert_eq!(app.error, "Enter a passphrase.");
+    assert_eq!(app.error, "Enter your folder password.");
     // A second check waits for the first; its result ends the check.
     let _ = app.update(Msg::CheckUpdates);
     assert!(app.update_status.is_empty() || !app.update_status.starts_with("Checking"));
@@ -55,7 +56,9 @@ fn a_background_update_check_never_blocks_locking_or_quitting() {
 
 #[test]
 fn banner_decoding_crops_rounds_top_corners_and_rejects_garbage() {
-    assert!(render_banner_rgba(b"not a png").is_none());
+    const W: u32 = 880;
+    const H: u32 = 252;
+    assert!(super::super::fit_banner(b"not a png", W, H).is_none());
     let src = image::RgbaImage::from_pixel(64, 32, image::Rgba([10, 132, 255, 255]));
     let mut encoded = Vec::new();
     image::DynamicImage::ImageRgba8(src)
@@ -64,19 +67,21 @@ fn banner_decoding_crops_rounds_top_corners_and_rejects_garbage() {
             image::ImageFormat::Png,
         )
         .unwrap();
-    let rgba = render_banner_rgba(&encoded).unwrap();
-    assert_eq!(rgba.len(), (BANNER_WIDTH * BANNER_HEIGHT * 4) as usize);
-    let alpha_at = |x: u32, y: u32| rgba[((y * BANNER_WIDTH + x) * 4 + 3) as usize];
+    let mut rgba = super::super::fit_banner(&encoded, W, H).unwrap();
+    super::super::round_top_corners(&mut rgba, 36.);
+    let rgba = rgba.into_raw();
+    assert_eq!(rgba.len(), (W * H * 4) as usize);
+    let alpha_at = |x: u32, y: u32| rgba[((y * W + x) * 4 + 3) as usize];
     // Top corners are masked transparent; center and bottom corners stay opaque.
     assert_eq!(alpha_at(0, 0), 0);
-    assert_eq!(alpha_at(BANNER_WIDTH - 1, 0), 0);
-    assert_eq!(alpha_at(BANNER_WIDTH / 2, BANNER_HEIGHT / 2), 255);
-    assert_eq!(alpha_at(0, BANNER_HEIGHT - 1), 255);
-    assert_eq!(alpha_at(BANNER_WIDTH - 1, BANNER_HEIGHT - 1), 255);
+    assert_eq!(alpha_at(W - 1, 0), 0);
+    assert_eq!(alpha_at(W / 2, H / 2), 255);
+    assert_eq!(alpha_at(0, H - 1), 255);
+    assert_eq!(alpha_at(W - 1, H - 1), 255);
 }
 
 #[test]
-fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
+fn a_release_is_offered_with_or_without_a_banner() {
     let home = std::env::temp_dir().join(format!(
         "sauron-update-banner-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap()
@@ -100,7 +105,7 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
     assert!(app.update_checking);
     assert!(app.update_checked_at.is_none());
 
-    // 1. Release WITHOUT a banner on R2 -> `update_banner` is None (uses dynamic version hero).
+    // A release with no banner, then one with: both offered in the popup.
     let no_banner = sauron::updates::Release {
         channel: sauron::updates::Channel::Stable,
         build: 40,
@@ -115,10 +120,8 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
         Ok(Some(no_banner)),
     ));
     assert!(matches!(app.modal, Some(Modal::Update)));
-    assert!(app.update_banner.is_none());
     let _ = app.view();
 
-    // 2. Release WITH a verified banner on R2 -> `update_banner` is Some (renders picture only).
     let mut png = Vec::new();
     let img = ::image::RgbaImage::from_pixel(440, 126, ::image::Rgba([201, 100, 66, 255]));
     img.write_to(
@@ -140,7 +143,6 @@ fn update_sheet_uses_custom_banner_when_present_and_dynamic_hero_when_absent() {
         Ok(Some(with_banner)),
     ));
     assert!(matches!(app.modal, Some(Modal::Update)));
-    assert!(app.update_banner.is_some());
     let _ = app.view();
 
     std::fs::remove_dir_all(home).unwrap();
@@ -579,7 +581,7 @@ fn sauron_works_as_ever_while_an_update_downloads_by_itself() {
     // A sheet still answers, and closes.
     app.modal = Some(Modal::Pass(Mode::Decrypt));
     let _ = app.update(Msg::Confirm);
-    assert_eq!(app.error, "Enter a passphrase.");
+    assert_eq!(app.error, "Enter your folder password.");
     assert_eq!(app.update_door.now(), Restart::No);
     let _ = app.update(Msg::Close);
     assert!(app.modal.is_none());
@@ -623,6 +625,8 @@ fn sauron_works_as_ever_while_an_update_downloads_by_itself() {
     waits("a folder in use", &mut app, false);
     app.lock_busy_closing = Some(std::time::Instant::now());
     waits("its programs closing", &mut app, true);
+    app.modal = Some(Modal::LockAll);
+    waits("the same for everything at once", &mut app, true);
     app.modal = None;
     waits("that sheet gone", &mut app, false);
     app.lock_busy_closing = None;

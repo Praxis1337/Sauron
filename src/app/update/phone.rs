@@ -125,23 +125,18 @@ impl App {
                         let password =
                             result.and_then(|secret| vault::phone::password(&self.p, &secret));
                         match (password, fill) {
-                            (Ok(password), Some(PhoneFill::Current)) => {
-                                self.current_password = password;
-                                self.log("phone_used", "Your phone gave the folder password.");
-                            }
-                            // That sheet has several buttons for it: which
-                            // one is the person's choice.
-                            (Ok(password), _)
-                                if matches!(self.modal, Some(Modal::FaceSettings)) =>
-                            {
-                                self.pass = password;
+                            // Changing the password, the face unlock settings
+                            // and whatever deletes for good: the phone only
+                            // fills it in, and the button is still theirs.
+                            (Ok(password), fill) if !self.phone_may_answer() => {
+                                if fill == Some(PhoneFill::Current) {
+                                    self.current_password = password;
+                                } else {
+                                    self.pass = password;
+                                }
                                 self.log("phone_used", "Your phone gave the folder password.");
                             }
                             (Ok(password), _) => {
-                                if matches!(self.modal, Some(Modal::Pass(Mode::Encrypt))) {
-                                    self.again.zeroize();
-                                    *self.again = (*password).clone();
-                                }
                                 if matches!(self.modal, Some(Modal::Pass(m)) if m.decrypting()) {
                                     self.unlock_pending_how = Some(UnlockHow::Phone);
                                 }

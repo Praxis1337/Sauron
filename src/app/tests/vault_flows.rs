@@ -2,6 +2,7 @@
 //! password grace window, locking and removing encryption.
 
 use super::*;
+use crate::app::view::ask::{AskMsg, Step};
 
 #[test]
 fn setup_prompts_after_install_and_skips_an_existing_install() {
@@ -41,22 +42,27 @@ fn a_locked_keyring_keeps_the_password_sheet_and_offers_to_open_it() {
     // Typing the folder password keeps the reason on screen.
     let _ = app.update(Msg::Pass("folder".into()));
     assert_eq!(app.error, locked);
-    // The system dialog opens only from the button, once.
-    let _ = app.update(Msg::UnlockKeyring);
-    assert!(app.busy && app.error == locked);
+    // The system dialog opens only from its question's button.
+    let _ = app.update(Msg::ResetKeyringPrompt);
+    let _ = app.update(Msg::UnlockKeyringInstead);
+    assert_eq!(app.ask.step, Step::KeyringTyping);
+    assert!(!app.busy, "it can be left while that window waits");
     let _ = app.view();
-    // Cancelled there: back to the same sheet.
-    let _ = app.update(Msg::KeyringUnlocked(Err(locked.into())));
-    assert!(!app.busy && app.error == locked);
-    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
+    // Cancelled there: back to the question.
+    let _ = app.update(Msg::KeyringUnlocked(app.keyring_asked, Err(locked.into())));
+    assert_eq!(app.ask.step, Step::First);
+    assert!(!app.busy && app.error.contains("still locked"));
+    assert!(matches!(app.modal, Some(Modal::ResetKeyring(..))));
     // Opened: the face check goes ahead (or says the camera is off).
-    let _ = app.update(Msg::KeyringUnlocked(Ok(())));
+    let _ = app.update(Msg::UnlockKeyringInstead);
+    let _ = app.update(Msg::KeyringUnlocked(app.keyring_asked, Ok(())));
+    assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
     assert_ne!(app.error, locked);
     assert_eq!(app.busy, app.camera_on);
     // An answer after the sheet has gone starts nothing.
     app.busy = false;
     app.modal = None;
-    let _ = app.update(Msg::KeyringUnlocked(Ok(())));
+    let _ = app.update(Msg::KeyringUnlocked(app.keyring_asked, Ok(())));
     assert!(!app.busy && app.modal.is_none());
     std::fs::remove_dir_all(home).unwrap();
 }
@@ -87,10 +93,22 @@ fn a_locked_keyring_can_be_reset_from_the_unlock_sheet() {
     // The old password is known after all: the desktop's own dialog.
     let _ = app.update(Msg::ResetKeyringPrompt);
     let _ = app.update(Msg::UnlockKeyringInstead);
-    assert!(at_unlock(&app) && app.busy && app.error == locked);
-    let _ = app.update(Msg::KeyringUnlocked(Err(locked.into())));
-    // Never without the folder password.
+    assert_eq!(app.ask.step, Step::KeyringTyping);
+    // Left meanwhile: what that window says later starts nothing.
+    let _ = app.update(Msg::Close);
+    let _ = app.update(Msg::KeyringUnlocked(app.keyring_asked, Ok(())));
+    assert!(at_unlock(&app) && !app.busy && app.error == locked);
+    // Not known: a second page, and Esc goes back to the first.
     let _ = app.update(Msg::ResetKeyringPrompt);
+    let _ = app.update(Msg::Confirm);
+    assert!(!app.busy, "nothing is reset from the first page");
+    let _ = app.update(Msg::Ask(AskMsg::KeyringForgotten));
+    assert_eq!(app.ask.step, Step::KeyringReset);
+    let _ = app.update(Msg::Close);
+    assert_eq!(app.ask.step, Step::First);
+    assert!(matches!(app.modal, Some(Modal::ResetKeyring(..))));
+    let _ = app.update(Msg::Ask(AskMsg::KeyringForgotten));
+    // Never without the folder password.
     app.count = Ok(1);
     app.open_dirs.insert(home.join("Private"));
     let _ = app.update(Msg::Confirm);
@@ -900,7 +918,7 @@ fn unlocking_one_vault_item_asks_for_it_alone_and_forgets_it_when_closed() {
     app.next();
 
     // Within the 3-minute password session it unlocks at once, for that
-    // item, and says the others stay locked.
+    // item, and says which one opened.
     app.arm_pass_grace(Zeroizing::new("pw".into()));
     let _ = app.update(Msg::UnlockItem(
         "Documents".into(),
@@ -917,10 +935,7 @@ fn unlocking_one_vault_item_asks_for_it_alone_and_forgets_it_when_closed() {
         ..Default::default()
     })));
     assert!(!app.busy);
-    assert_eq!(
-        app.notice,
-        "Documents unlocked. Your other items stay locked."
-    );
+    assert_eq!(app.notice, "Documents is open.");
     assert_eq!(app.unlock_only, None);
 
     // A failure with no sheet open forgets the item too: the next unlock,
@@ -1012,7 +1027,7 @@ fn removing_encryption_separately_works_for_locked_items_and_picker() {
     ));
     let _ = app.view();
     let _ = app.update(Msg::Confirm);
-    assert!(!app.busy && app.error == "Enter your current directory password.");
+    assert!(!app.busy && app.error == "Enter your folder password.");
     app.next();
 
     // Settings -> "Choose…" opens the multi-item picker; toggling items builds
@@ -1118,7 +1133,6 @@ fn browser_and_share_unlocks_scope_to_their_own_folders() {
     let _ = app.update(Msg::OpenBrowser("zen".into(), Vec::new()));
     assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
     assert_eq!(app.unlock_only, Some(("Zen".into(), vec![zen.clone()])));
-    assert_eq!(app.notice, "Unlock to open Zen Browser.");
     let _ = app.view();
     let _ = app.update(Msg::Close);
     app.pending_browser = None;
@@ -1145,7 +1159,6 @@ fn browser_and_share_unlocks_scope_to_their_own_folders() {
     })));
     assert!(matches!(app.modal, Some(Modal::Pass(Mode::Decrypt))));
     assert_eq!(app.unlock_only, Some(("Zen".into(), vec![zen.clone()])));
-    assert_eq!(app.notice, "Unlock to open Zen Browser.");
     let _ = app.update(Msg::Close);
     app.pending_browser = None;
 
@@ -1211,7 +1224,7 @@ fn clear_folder_requires_password_or_grace_and_reopens_scoped_unlock() {
 
     // Without password or 3-minute grace, Confirm refuses.
     let _ = app.update(Msg::Confirm);
-    assert!(!app.busy && app.error == "Enter your current folder password.");
+    assert!(!app.busy && app.error == "Enter your folder password.");
 
     // Typing a password lets Confirm start clearing.
     let _ = app.update(Msg::Pass("pw".into()));
@@ -1234,7 +1247,7 @@ fn clear_folder_requires_password_or_grace_and_reopens_scoped_unlock() {
     let _ = app.update(Msg::ClearFolderAsk(docs.clone()));
     let _ = app.view();
     let _ = app.update(Msg::Confirm);
-    assert!(!app.busy && app.error == "Enter your current folder password.");
+    assert!(!app.busy && app.error == "Enter your folder password.");
     let _ = app.update(Msg::Pass("pw".into()));
     let _ = app.update(Msg::Confirm);
     assert!(app.busy && app.error.is_empty());
@@ -1300,9 +1313,6 @@ fn directory_setup_and_encrypt_folder_add_without_relocking_existing_vault() {
     app.legacy_vault = false;
     app.next();
 
-    // folders_to_add selects only unmanaged Beta when the vault already has Alpha.
-    assert_eq!(app.folders_to_add(), vec![beta.clone()]);
-
     // Encrypting Beta goes through the guided setup too, never the old
     // folder-and-password sheet, and nothing starts until it's run.
     let _ = app.update(Msg::Open(Mode::Encrypt));
@@ -1311,9 +1321,12 @@ fn directory_setup_and_encrypt_folder_add_without_relocking_existing_vault() {
     assert!(!app.busy);
     app.next();
 
-    // When all folders are managed, folders_to_add is empty so Lock behavior stays intact.
+    // With everything on the list encrypted, protecting another one is
+    // still the guided setup, not the Lock sheet.
     app.c.encrypt_dirs.retain(|d| d != &beta);
-    assert!(app.folders_to_add().is_empty());
+    let _ = app.update(Msg::Open(Mode::Encrypt));
+    assert!(matches!(app.modal, Some(Modal::BrowserSetup(_))));
+    app.next();
 
     std::fs::remove_dir_all(home).unwrap();
 }
@@ -1391,16 +1404,15 @@ fn locking_an_item_says_what_happened_and_waits_for_programs_using_it() {
     assert_eq!(app.locking, vec![docs.clone()]);
     let _ = app.view();
 
-    // Done: a green banner that fades, and the badge is back.
+    // Done: said once at the bottom of the page, and the badge is back.
     let _ = app.update(Msg::ItemLocked(
         "Documents".into(),
         vec![docs.clone()],
         Ok(()),
     ));
-    assert!(!app.busy && app.locking.is_empty());
-    let b = app.banner.clone().expect("a banner");
-    assert!(b.ok && b.visible() && b.retry.is_none());
-    assert_eq!(b.title, "Documents locked");
+    assert!(!app.busy && app.locking.is_empty() && app.banner.is_none());
+    assert_eq!(app.notice, "Documents is locked.");
+    assert!(app.said.as_ref().is_some_and(|said| !said.bad));
     let _ = app.view();
 
     // Failed: a red banner that stays, with "Try again".
@@ -2065,7 +2077,7 @@ fn the_phone_only_fills_the_password_in_face_unlock_settings() {
     let mut app = v.app();
     let _ = app.update(Msg::FaceSettings);
     let _ = app.update(Msg::FaceForget);
-    assert!(!app.busy && app.error.contains("to forget the saved password"));
+    assert!(!app.busy && app.error == "Enter your folder password.");
     let _ = app.update(Msg::PhoneUse(PhoneFill::Pass));
     let id = app.phone.as_ref().expect("asked the phone").id;
     let answer = Event::Secret(Ok(Zeroizing::new(secret)));
@@ -2105,17 +2117,19 @@ fn each_folder_says_how_it_was_opened_itself() {
     };
     let said = |app: &mut App, dir: &PathBuf| {
         let _ = app.update(Msg::SelectVault(VaultPick::Folder(dir.clone())));
+        // It's behind "More", and only while it's open.
+        app.vault_more = true;
         let texts = window_texts(app, WINDOW);
-        let i = texts.iter().position(|t| t == "Last opened").unwrap();
-        texts[i + 1].clone()
+        let i = texts.iter().position(|t| t == "Opened with");
+        i.map_or_else(String::new, |i| texts[i + 1].clone())
     };
-    let never = "Not since Sauron started";
+    let never = "";
     let mut app = start();
     assert_eq!(said(&mut app, &alpha), never);
     // Alpha alone, by each way in: Beta was never opened.
     for (how, words) in [
-        (UnlockHow::Password, "With password"),
-        (UnlockHow::Phone, "With your phone"),
+        (UnlockHow::Password, "Your password"),
+        (UnlockHow::Phone, "Your phone"),
     ] {
         app.unlock_pending_how = Some(how);
         let done = vault::unlock_only(&v.p, std::slice::from_ref(&alpha), pw(), None);
@@ -2125,24 +2139,60 @@ fn each_folder_says_how_it_was_opened_itself() {
         if how == UnlockHow::Password {
             lock();
             app.refresh_vault();
-            assert_eq!(said(&mut app, &alpha), words, "locked again");
+            assert_eq!(said(&mut app, &alpha), never, "locked again");
         }
     }
     // Then everything, with the face: Alpha was open already.
     app.unlock_pending_how = Some(UnlockHow::Face);
     let done = vault::execute(&v.p, Mode::Decrypt, &dirs, pw(), None);
     let _ = app.update(Msg::Done(done.map_err(|e| e.to_string())));
-    assert_eq!(said(&mut app, &alpha), "With your phone");
-    assert_eq!(said(&mut app, &beta), "With your face");
+    assert_eq!(said(&mut app, &alpha), "Your phone");
+    assert_eq!(said(&mut app, &beta), "Your face");
     assert_eq!(app.last_opened_how, Some(UnlockHow::Face), "Home's own");
     // Locked, then opened outside this window: the last way in isn't said.
     lock();
     app.refresh_vault();
     vault::unlock_only(&v.p, std::slice::from_ref(&alpha), pw(), None).unwrap();
     app.refresh_vault();
-    assert_eq!(said(&mut app, &alpha), "Open now");
+    assert_eq!(said(&mut app, &alpha), never);
     lock();
     // Started anew, it doesn't know.
     let mut app = start();
     assert_eq!(said(&mut app, &alpha), never);
+}
+
+#[test]
+#[ignore = "requires gocryptfs and a usable /dev/fuse"]
+fn locking_everything_goes_on_once_its_programs_have_closed() {
+    let v = RealVault::new("lock-all-after", &["Alpha", "Beta"]);
+    let mut app = v.app();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let _on = runtime.enter();
+    let alpha = v.home.join("Alpha");
+    let mut inside = std::process::Command::new("sleep")
+        .arg("30")
+        .current_dir(&alpha)
+        .spawn()
+        .unwrap();
+    let _ = app.update(Msg::LockAll);
+    assert!(matches!(app.modal, Some(Modal::LockAll)) && !app.busy);
+    assert_eq!(app.ask.users[0].0, alpha);
+    // Asked to close, and only then.
+    assert!(inside.try_wait().unwrap().is_none());
+    let _ = app.update(Msg::Confirm);
+    assert!(!inside.wait().unwrap().success());
+    // A browser that closed too is still locking by itself: it waits.
+    app.busy = true;
+    let _ = app.update(Msg::LockBusyCheck(app.lock_busy_gen));
+    assert!(matches!(app.modal, Some(Modal::LockAll)));
+    // Then everything locks, and an alert that came meanwhile isn't lost.
+    app.busy = false;
+    (app.c.auto_alert_modal, app.alert_window_failed) = (true, true);
+    app.pending.push_back(Modal::PhoneForget);
+    let _ = app.update(Msg::LockBusyCheck(app.lock_busy_gen));
+    assert!(app.busy && app.modal.is_none());
+    assert_eq!(app.pending.len(), 1);
 }

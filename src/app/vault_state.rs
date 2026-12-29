@@ -14,6 +14,8 @@ use std::{
 
 /// How often the "in use" sheet looks again at what keeps an item open.
 pub(super) const LOCK_BUSY_RECHECK: Duration = Duration::from_millis(700);
+/// How long programs asked to close get before the sheet says they didn't.
+pub(super) const LOCK_BUSY_WAIT: Duration = Duration::from_secs(15);
 
 /// The thread that reads the vault's state in the background, every few
 /// seconds. One reading at a time (`App::vault_reading`), so one thread.
@@ -26,6 +28,41 @@ pub(super) fn browser_title(b: &sauron::browsers::Browser) -> &'static str {
     } else {
         b.name
     }
+}
+
+/// Whether the browser itself runs, among the programs using its data
+/// (pid, name): not only a terminal or a backup reading its folder.
+pub(super) fn browser_itself(b: &sauron::browsers::Browser, users: &[(u32, String)]) -> bool {
+    users.iter().any(|(_, name)| browser_own(b, name))
+}
+
+/// Whether the program `name`, using the browser's data, is the browser or
+/// one of its parts.
+pub(super) fn browser_own(b: &sauron::browsers::Browser, name: &str) -> bool {
+    /// What browsers' own processes are called when it isn't their name.
+    const PARTS: &[&str] = &[
+        "web content",
+        "isolated web",
+        "isolated servic",
+        "webextensions",
+        "privileged cont",
+        "socket process",
+        "rdd process",
+        "utility process",
+        "forkserver",
+        "geckomain",
+        "mainthread",
+        "file:// content",
+        "crashhelper",
+        "chrome_crashpad",
+    ];
+    let names: &[&str] = match b.id {
+        "edge" => &["edge"],
+        "chromium" => &["chromium", "chrome"],
+        id => &[id],
+    };
+    let name = name.to_lowercase();
+    names.iter().any(|n| name.contains(n)) || PARTS.iter().any(|p| name.starts_with(p))
 }
 
 /// A folder's own name, or its whole path when it has none (like `/`).
@@ -178,12 +215,42 @@ impl App {
     ) -> Task<Msg> {
         self.open(Modal::LockBusy(name, folders));
         self.lock_busy_users = users;
+        self.watch_lock_busy()
+    }
+    /// The same for everything at once.
+    pub(super) fn open_lock_all(&mut self, busy: Vec<(PathBuf, Vec<(u32, String)>)>) -> Task<Msg> {
+        self.open(Modal::LockAll);
+        self.ask.users = busy;
+        self.watch_lock_busy()
+    }
+    fn watch_lock_busy(&mut self) -> Task<Msg> {
         self.lock_busy_closing = None;
         self.lock_busy_gen = self.lock_busy_gen.wrapping_add(1);
         let generation = self.lock_busy_gen;
         Task::perform(tokio::time::sleep(LOCK_BUSY_RECHECK), move |_| {
             Msg::LockBusyCheck(generation)
         })
+    }
+    /// The ways set up to unlock `folders`, the one to offer first at the
+    /// front: what opened them last, else the phone, the face, and always the
+    /// password.
+    pub(super) fn unlock_ways(&self, folders: &[PathBuf]) -> Vec<super::UnlockHow> {
+        let mut ways = Vec::new();
+        if self.phone_enrolled {
+            ways.push(super::UnlockHow::Phone);
+        }
+        if self.face_enrolled {
+            ways.push(super::UnlockHow::Face);
+        }
+        ways.push(super::UnlockHow::Password);
+        let last = folders.iter().find_map(|f| self.opened_how.get(f).copied());
+        if let Some(at) = last
+            .or(self.last_opened_how)
+            .and_then(|last| ways.iter().position(|w| *w == last))
+        {
+            ways[..=at].rotate_right(1);
+        }
+        ways
     }
     /// Start an unlock scoped only to `folders`, reusing the 3-minute password
     /// session or opening the password sheet titled "Unlock <name>".
@@ -267,74 +334,25 @@ impl App {
             .cloned()
             .collect()
     }
-    /// Unmanaged folders in `encrypt_dirs` that should be enrolled via
-    /// `vault::add_folders` when the vault already has encrypted folders
-    /// (so existing open folders are never relocked).
-    pub(super) fn folders_to_add(&self) -> Vec<PathBuf> {
-        if self.legacy_vault
-            || vault::registered_folders(&self.p)
-                .unwrap_or_default()
-                .is_empty()
-        {
-            return Vec::new();
-        }
-        self.c
-            .encrypt_dirs
-            .iter()
-            .filter(|d| !vault::managed(&self.p, d))
-            .cloned()
-            .collect()
-    }
-    pub(super) fn paths_in_use(folders: &[PathBuf]) -> Vec<(PathBuf, Vec<(u32, String)>)> {
-        folders
-            .iter()
-            .filter_map(|folder| {
-                let users: Vec<(u32, String)> =
-                    sauron::browsers::users_of(Path::new("/proc"), folder)
-                        .into_iter()
-                        .map(|pid| {
-                            let name = std::fs::read_to_string(format!("/proc/{pid}/comm"))
-                                .map(|n| n.trim().to_owned())
-                                .unwrap_or_else(|_| "a program".into());
-                            (pid, name)
-                        })
-                        .collect();
-                (!users.is_empty()).then(|| (folder.clone(), users))
-            })
-            .collect()
-    }
+    /// Programs use folders that must be closed first: say which, and
+    /// remember them for "Close it for me".
     pub(super) fn set_in_use_error(&mut self, busy: &[(PathBuf, Vec<(u32, String)>)]) {
-        let names: Vec<String> = busy
-            .iter()
-            .map(
-                |(folder, users)| match sauron::browsers::for_profile(&self.p.home_dir, folder) {
-                    Some(b) => b.name.to_string(),
-                    None => {
-                        let mut programs: Vec<&str> =
-                            users.iter().map(|(_, n)| n.as_str()).collect();
-                        programs.dedup();
-                        format!("{} (in {})", programs.join(", "), folder.display())
-                    }
-                },
-            )
-            .collect();
+        let names = self.in_use_names(busy);
+        let browsers = busy.iter().all(|(folder, users)| {
+            sauron::browsers::for_profile(&self.p.home_dir, folder)
+                .is_some_and(|b| users.iter().all(|(_, name)| browser_own(b, name)))
+        });
+        let who = super::view::ask::list(&names);
         self.close_pids = busy
             .iter()
             .flat_map(|(_, users)| users.iter().map(|(pid, _)| *pid))
             .collect();
-        self.error = format!(
-            "Close {} first: it still has files open.",
-            names.join(" and ")
-        );
-    }
-    pub(super) fn needs_passphrase(&self, mode: Mode) -> bool {
-        mode.decrypting()
-            || (mode == Mode::Encrypt
-                && self
-                    .c
-                    .encrypt_dirs
-                    .iter()
-                    .any(|dir| !vault::managed(&self.p, dir)))
+        self.error = match (browsers, names.len() == 1) {
+            (true, true) => format!("Close {who} first: it's still open."),
+            (true, false) => format!("Close {who} first: they're still open."),
+            (false, true) => format!("Close {who} first, and save your work in it."),
+            (false, false) => format!("Close {who} first, and save your work in them."),
+        };
     }
 
     /// Protected browsers and standalone encrypted folders that can have their

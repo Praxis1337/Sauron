@@ -16,6 +16,8 @@ use std::{
 const WAITS: Duration = Duration::from_secs(5);
 /// The day's goal is worth waiting longer for: a card may be open.
 const GOAL_WAITS: Duration = Duration::from_secs(30 * 60);
+/// What's said only once waits for a card to be closed.
+const ONCE_WAITS: Duration = Duration::from_secs(60);
 /// How many ids are remembered, so none shows twice.
 const REMEMBERS: usize = 32;
 
@@ -58,6 +60,8 @@ pub enum Kind {
     Here,
     /// The camera, or the screen, is free again: light alone, drawn in.
     Freed { screen: bool },
+    /// The pill dims the screen: how, before it shows it by itself.
+    Slides,
     /// A file is on its way: only its name and whose, no light of its own.
     /// Anything else to say goes before it.
     Starts,
@@ -95,7 +99,7 @@ impl Kind {
             Kind::Quiet { .. } => NIGHT,
             // The song's own, when there's a cover to take them from.
             Kind::Call { .. } => [[214., 96., 64.], [150., 70., 140.], [70., 80., 170.]],
-            Kind::Eyes => COOL,
+            Kind::Eyes | Kind::Slides => COOL,
             Kind::Stopped => WARM,
         }
     }
@@ -105,6 +109,8 @@ impl Kind {
     fn from(self) -> f32 {
         match self {
             Kind::Focus | Kind::Rest | Kind::Stopped => 0.7,
+            // At the time, where the pointer goes.
+            Kind::Slides => 0.6,
             Kind::Goal => -0.1,
             // Where it was going: out on the right, in on the left.
             Kind::Arrived { sent: true } => 0.9,
@@ -141,9 +147,18 @@ impl Kind {
         }
     }
 
+    /// How long it's up: longer when there's something to learn.
+    fn lasts(self) -> Duration {
+        match self {
+            Kind::Slides => LASTS + Duration::from_millis(1400),
+            _ => LASTS,
+        }
+    }
+
     fn waits(self) -> Duration {
         match self {
             Kind::Goal => GOAL_WAITS,
+            Kind::Slides => ONCE_WAITS,
             _ => WAITS,
         }
     }
@@ -239,6 +254,13 @@ impl Moments {
         for m in latest {
             if m.id > self.newest {
                 self.newest = m.id;
+                if m.kind == Kind::Slides {
+                    // Asked for again meanwhile: once is enough.
+                    if self.teaches() {
+                        continue;
+                    }
+                    self.waiting.retain(|w| w.kind != Kind::Slides);
+                }
                 self.waiting.push(m.clone());
             }
         }
@@ -271,6 +293,19 @@ impl Moments {
     /// Whether one is on the pill.
     pub fn showing(&self) -> bool {
         self.now.is_some()
+    }
+
+    /// Whether it's saying now that the pill dims the screen.
+    pub fn teaches(&self) -> bool {
+        let slides = |s: &Showing| s.moment.kind == Kind::Slides;
+        self.now.as_ref().is_some_and(slides)
+    }
+
+    /// The pointer is where it said: it has been read, and leaves early.
+    pub fn followed(&mut self, now: Instant) {
+        if let Some(s) = self.now.as_mut().filter(|s| s.moment.kind == Kind::Slides) {
+            s.ends = s.ends.min((s.at + READ).max(now) + SINK);
+        }
     }
 
     /// Time going by; `free`: nothing is over the pill or more pressing on
@@ -309,8 +344,17 @@ impl Moments {
                 changed = true;
             }
             if now >= s.ends {
+                // The slider comes next, before anything else that waits.
+                let slides = s.moment.kind == Kind::Slides;
                 self.now = None;
                 changed = true;
+                if slides {
+                    // They wait for that too.
+                    for w in &mut self.waiting {
+                        w.until = w.until.max(now + WAITS);
+                    }
+                    return changed;
+                }
             }
         }
         if self.now.is_none() {
@@ -329,9 +373,9 @@ impl Moments {
                     self.said.start(was, 0., 0.07, now);
                 }
                 self.now = Some(Showing {
-                    moment: m,
                     at: now,
-                    ends: now + LASTS,
+                    ends: now + m.kind.lasts(),
+                    moment: m,
                     named,
                 });
                 changed = true;
@@ -575,6 +619,42 @@ mod tests {
 
     fn one(kind: Kind, now: Instant) -> Moment {
         Moment::new(kind, "Focus done", "25 minutes".into(), now)
+    }
+
+    /// How to get to the slider is said once, however often it's asked for;
+    /// it leaves early once followed, and the slider comes before what else
+    /// waits.
+    #[test]
+    fn the_slider_s_words_make_way_for_it() {
+        let t = Instant::now();
+        let at = |n| t + ms(n);
+        let says = || Moment::new(Kind::Slides, "Point at the time", "to dim".into(), t);
+        let mut all = Moments::new(t);
+        all.bring(&[says()]);
+        all.bring(&[says(), says()]);
+        all.tick(true, t);
+        assert!(all.teaches() && all.waiting.is_empty());
+        all.bring(&[says()]);
+        assert!(all.waiting.is_empty());
+        assert_eq!(all.now.as_ref().unwrap().ends, at(4000));
+        // Something else happens, then the pointer gets to the time.
+        all.bring(&[one(Kind::Focus, at(1900))]);
+        all.followed(at(2000));
+        all.followed(at(2100));
+        let ends = at(2000) + SINK;
+        assert_eq!(all.now.as_ref().unwrap().ends, ends);
+        all.tick(true, ends - NAME_ENDS);
+        assert!(all.teaches() && all.words().is_none());
+        all.tick(true, ends);
+        assert!(!all.showing() && all.waiting.len() == 1);
+        // Still there once the slider has gone.
+        all.tick(false, ends + ms(16));
+        all.tick(true, ends + ms(4000));
+        assert!(all.showing() && !all.teaches() && all.missed().is_empty());
+        // Only its own words leave for a pointer.
+        let before = all.now.as_ref().unwrap().ends;
+        all.followed(ends + ms(4020));
+        assert_eq!(all.now.as_ref().unwrap().ends, before);
     }
 
     #[test]

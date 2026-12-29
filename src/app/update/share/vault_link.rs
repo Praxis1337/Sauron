@@ -199,6 +199,9 @@ impl App {
         match result {
             Ok(outcome) => {
                 self.commit_pending_grace();
+                if matches!(self.modal, Some(Modal::ShareVaultEnroll(_))) {
+                    self.ask.worked = Some("");
+                }
                 if !self.c.encrypt_dirs.contains(&path) {
                     self.c.encrypt_dirs.push(path);
                 }

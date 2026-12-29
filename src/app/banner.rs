@@ -2,27 +2,6 @@ use super::{off_runtime, off_runtime_result, App, Msg};
 use iced::Task;
 use sauron::vault;
 
-/// Decode a verified release banner, center-crop it to 2x HiDPI (`880x252`),
-/// and round its top corners to match the update sheet's 18 px radius.
-pub(super) fn prepare_banner(bytes: &[u8]) -> Option<iced::widget::image::Handle> {
-    let rgba = render_banner_rgba(bytes)?;
-    Some(iced::widget::image::Handle::from_rgba(
-        BANNER_WIDTH,
-        BANNER_HEIGHT,
-        rgba,
-    ))
-}
-
-pub(super) const BANNER_WIDTH: u32 = 880;
-pub(super) const BANNER_HEIGHT: u32 = 252;
-const BANNER_RADIUS: f32 = 36.;
-
-pub(super) fn render_banner_rgba(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut rgba = fit_banner(bytes, BANNER_WIDTH, BANNER_HEIGHT)?;
-    round_top_corners(&mut rgba, BANNER_RADIUS);
-    Some(rgba.into_raw())
-}
-
 /// A verified banner, decoded and center-cropped to `w × h`.
 pub(crate) fn fit_banner(bytes: &[u8], w: u32, h: u32) -> Option<image::RgbaImage> {
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes))

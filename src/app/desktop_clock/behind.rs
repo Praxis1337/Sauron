@@ -1,4 +1,4 @@
-//! What's behind the island's cards, for their frosted glass.
+//! What's behind the island's cards and its pill, for their frosted glass.
 //!
 //! A screenshot would show the cards themselves, so the glass couldn't
 //! follow what moves behind them. Instead the picture is rebuilt from each
@@ -6,7 +6,10 @@
 //! NameWindowPixmap), bottom to top, leaving Sauron's own out. Where no
 //! window covers, the wallpaper shows, and the top bar (drawn by GNOME, not a
 //! window) is filled with its colour.
-use super::wallpaper::{lay_wallpaper, Wallpaper};
+use super::{
+    model::{FLOAT_H, PILL_W},
+    wallpaper::{lay_wallpaper, Wallpaper},
+};
 use std::time::Instant;
 use x11rb::{
     connection::Connection,
@@ -99,6 +102,51 @@ struct Layer {
     solid: bool,
 }
 
+/// What's behind the pill, frosted, for its smoked glass.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frost {
+    pub picture: tiny_skia::Pixmap,
+    /// Where the picture lies from the pill window's corner, in full-size
+    /// pixels: left, top, width, height.
+    pub area: (i32, i32, i32, i32),
+    /// Counts the reads: the same number is the same picture.
+    pub read: u32,
+}
+
+impl Frost {
+    /// The frost of a pill at the top middle of `desk` (the wallpaper made
+    /// small) as it fills a stage `size` across, for the pictures of the
+    /// island in Settings and the tours.
+    pub fn on_stage(desk: &image::RgbaImage, size: (u32, u32)) -> Option<Self> {
+        let (sw, sh) = (size.0.max(1) as f32, size.1.max(1) as f32);
+        let (dw, dh) = (desk.width() as f32, desk.height() as f32);
+        let scale = (sw / dw.max(1.)).max(sh / dh.max(1.));
+        // As much of the stage as shows through the pill's window.
+        let reach = Frosting::DARK.reach();
+        let w = (PILL_W + 2 * reach).min(size.0 as i32);
+        let h = (FLOAT_H + reach).min(size.1 as i32);
+        let left = (dw - w as f32 / scale) / 2.;
+        let top = (dh - sh / scale) / 2.;
+        let (pw, ph) = ((w as f32 / scale) as u32, (h as f32 / scale) as u32);
+        if pw == 0 || ph == 0 {
+            return None;
+        }
+        let (left, top) = (left.max(0.) as u32, top.max(0.) as u32);
+        let part = image::imageops::crop_imm(desk, left, top, pw, ph);
+        let small = image::imageops::resize(
+            &*part,
+            (w as u32 / SHRINK).max(2),
+            (h as u32 / SHRINK).max(2),
+            image::imageops::FilterType::Triangle,
+        );
+        Some(Self {
+            picture: softened(&small, Frosting::DARK)?,
+            area: ((PILL_W - w) / 2, 0, w, h),
+            read: 1,
+        })
+    }
+}
+
 pub struct Behind {
     atoms: Atoms,
     wallpaper: Wallpaper,
@@ -186,6 +234,24 @@ impl Behind {
     /// Stop watching: the glass is closed.
     pub fn stop(&mut self, c: &RustConnection) {
         self.watch(c, &[]);
+    }
+
+    /// The wallpaper alone in `area` (monitor coordinates, all of it on the
+    /// monitor), frosted: for the pill docked in GNOME's top bar, where the
+    /// bar and its clock must not show through. None until it's read, which
+    /// this starts.
+    pub fn frost_wallpaper(
+        &self,
+        (x, y, w, h): (i32, i32, i32, i32),
+        how: Frosting,
+    ) -> Option<tiny_skia::Pixmap> {
+        if w < SMALLEST || h < SMALLEST {
+            return None;
+        }
+        let fitted = self.wallpaper.get(self.size, Instant::now())?;
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        lay_wallpaper(&fitted, &mut out, (x, y, w, h));
+        frosted(&out, w as u32, h as u32, how)
     }
 
     /// The screen at `(x, y)`, `w × h` (root coordinates) as it would look
@@ -457,7 +523,12 @@ fn frosted(bgra: &[u8], w: u32, h: u32, how: Frosting) -> Option<tiny_skia::Pixm
         (h / SHRINK).max(2),
         image::imageops::FilterType::Triangle,
     );
-    let mut soft = image::imageops::blur(&small, how.sigma);
+    softened(&small, how)
+}
+
+/// A picture already made small, blurred and tinted.
+fn softened(small: &image::RgbaImage, how: Frosting) -> Option<tiny_skia::Pixmap> {
+    let mut soft = image::imageops::blur(small, how.sigma);
     for p in soft.pixels_mut() {
         let [r, g, b, a] = p.0;
         let [r, g, b] = how.tint([r, g, b].map(f32::from));
@@ -513,6 +584,37 @@ mod tests {
         assert!(steps.is_sorted(), "brighter never comes out darker");
         assert!((105..=106).contains(&grey(Frosting::SOFT, 100.)));
         assert_eq!(grey(Frosting::SOFT, 255.), 255);
+    }
+
+    /// The pill's glass in Settings' preview: from the top middle of the
+    /// desk as it shows there, under the pill's window.
+    #[test]
+    fn the_stage_s_frost_is_what_shows_under_the_pill() {
+        // Red on the left, blue on the right; green where the wide stage
+        // crops the picture's top away.
+        let desk = image::RgbaImage::from_fn(1600, 900, |x, y| {
+            image::Rgba(match (x < 800, y < 200) {
+                (_, true) => [0, 255, 0, 255],
+                (true, _) => [255, 0, 0, 255],
+                (false, _) => [0, 0, 255, 255],
+            })
+        });
+        let wide = Frost::on_stage(&desk, (640, 180)).unwrap();
+        assert_eq!(wide.area, ((PILL_W - 640) / 2, 0, 640, 131));
+        let (w, h) = (wide.picture.width(), wide.picture.height());
+        let (left, right) = (
+            wide.picture.pixel(2, h / 2).unwrap(),
+            wide.picture.pixel(w - 3, h / 2).unwrap(),
+        );
+        assert!(left.red() > 60 && left.green() < 20 && left.blue() < 20);
+        assert!(right.blue() > 60 && right.green() < 20 && right.red() < 20);
+        // A tall one shows its top.
+        let tall = Frost::on_stage(&desk, (430, 490)).unwrap();
+        let top = tall.picture.pixel(tall.picture.width() / 2, 1).unwrap();
+        assert!(top.green() > 60 && top.red() < 20, "{top:?}");
+        // The narrower stage still lies over the pill's middle.
+        assert_eq!(tall.area.0 * 2 + tall.area.2, PILL_W);
+        assert!(Frost::on_stage(&image::RgbaImage::new(1, 1), (640, 180)).is_none());
     }
 
     #[test]

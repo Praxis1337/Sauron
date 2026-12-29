@@ -87,7 +87,7 @@ impl App {
     /// Add an entry to `audit.log`.
     pub(super) fn log(&mut self, event: &str, detail: &str) {
         if let Err(e) = self.audit.log_event(event, detail) {
-            self.notice = format!("Audit log: {e}");
+            self.notice = format!("The activity log can't be saved: {e}");
         }
     }
     /// Delete what the encrypted detailed log of earlier versions left.
@@ -113,6 +113,29 @@ impl App {
         if let Err(e) = self.c.save_atomic(&self.p) {
             self.notice = e.to_string();
         }
+    }
+    /// An island setting is about to change: its switch slides over, or its
+    /// chosen part does.
+    pub(super) fn clock_slides(&mut self, change: super::desktop_clock::Change) {
+        use super::desktop_clock::Change;
+        use sauron::config::{ClockPrefs, TimerShows};
+        let now = Instant::now();
+        if let Some(id) = change.switch() {
+            self.flipped = Some((id.into(), now));
+        }
+        let p = self.c.desktop_clock;
+        self.segment_moved = match change {
+            Change::Shows(_) => TimerShows::ALL
+                .iter()
+                .position(|v| *v == p.shows)
+                .map(|at| ("clock.shows", at, now)),
+            Change::NeedWeekdays(_) => Some(("clock.weekdays", usize::from(p.need_weekdays), now)),
+            Change::Warn(_) => ClockPrefs::WARN_CHOICES
+                .iter()
+                .position(|v| *v == p.warn_secs)
+                .map(|at| ("clock.warn", at, now)),
+            _ => return,
+        };
     }
     pub(super) fn open(&mut self, m: Modal) {
         if matches!(m, Modal::FaceSettings | Modal::FaceSetup(_)) {
@@ -140,9 +163,14 @@ impl App {
         self.phone = None;
         self.halo = None;
         self.face_done = None;
+        self.ask.reset();
+        if let Modal::ShareVaultEnroll(folder) = &m {
+            // Read once: a file arriving meanwhile must not move the field.
+            self.ask.had_files =
+                std::fs::read_dir(folder).is_ok_and(|mut files| files.next().is_some());
+        }
         self.face_facts = false;
         self.confirm_waiting = false;
-        self.no_backup_asked = false;
         self.erase_confirm.clear();
         self.close_pids.clear();
         self.remove_damaged = None;
@@ -154,6 +182,7 @@ impl App {
         self.modal = Some(m);
     }
     pub(super) fn next(&mut self) {
+        self.question_leaves();
         self.logtime.selected_days_ago = None;
         self.unlock_only = None;
         self.close_pids.clear();
@@ -165,6 +194,9 @@ impl App {
         self.halo = None;
         self.confirm_waiting = false;
         super::halo::forget();
+        if !self.ask.leaving() {
+            super::signs::forget();
+        }
         self.face_again = false;
         self.modal = None;
         self.error.clear();
@@ -193,7 +225,7 @@ impl App {
     }
     pub(super) fn save(&mut self) {
         self.notice = match self.c.save_atomic(&self.p) {
-            Ok(()) => "Settings saved".into(),
+            Ok(()) => super::said::SAVED.into(),
             Err(e) => e.to_string(),
         };
     }

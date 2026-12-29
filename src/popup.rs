@@ -4,30 +4,34 @@
 //! what's being typed can't dismiss an alert.
 //!
 //! The main app runs it as a separate process
-//! (`sauron --alert dark|light <button> [kind]`) and writes the title on the
-//! first line of stdin and the details after it, then a line holding only
-//! [`END`]. It keeps stdin open and sends each later alert as one line (see
-//! [`send`]) while the window is up. With more than one alert, each has a
-//! round button on the card's coloured top: the person picks any to read it,
-//! and OK takes it away.
+//! (`sauron --alert dark|light [kind]`) and writes the title on the first
+//! line of stdin, what happened on the second, and each fact after them (its
+//! name, a tab, its value), then a line holding only [`END`]. It keeps stdin
+//! open and sends each later alert as one line (see [`send`]) while the
+//! window is up. With more than one alert, the card says which one it is
+//! ("1 of 3") and Next shows another; OK takes the one on show away.
 //!
 //! On closing, the window prints `done` and the alerts the person dealt
 //! with, by their place in the order they were sent (0 is the first), and
-//! exits with [`SHOW_ACTIVITY`] when they asked to see the activity feed,
+//! exits with [`SHOW_ACTIVITY`] when they asked to see the activity,
 //! [`DISMISS_ALL`] when they dismissed every alert, and 0 otherwise.
 use crate::{
+    app::{
+        halo::Place,
+        signs::{self, Light, Sign},
+    },
     glass_card::{self, pill, soft, At, Band, Card as _, Event, Room, Stage, BUTTON_H},
-    icons::{icon, Icon},
-    theme::{alpha, fill, mix, pad, serif_font, ui_font},
+    theme::{alpha, boxed, pad, serif_font, ui_font},
 };
 use iced::{
     alignment,
     font::Weight,
     futures::channel::mpsc::{unbounded, UnboundedSender},
-    widget::{button, canvas, column, container, mouse_area, row, stack, text, Column, Space},
-    Alignment, Color, Element, Length, Point, Rectangle, Size, Subscription, Task, Theme,
+    widget::{button, column, container, image, mouse_area, row, text, Column, Space, Stack},
+    Alignment, Color, Element, Length, Subscription, Task, Theme,
 };
 use std::{
+    cell::RefCell,
     io::{BufRead, Read, Write},
     path::Path,
     process::{ChildStdin, ExitCode, Stdio},
@@ -38,7 +42,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Exit status meaning "show the activity feed".
+/// Exit status meaning "see the activity".
 pub const SHOW_ACTIVITY: i32 = 10;
 /// Exit status meaning "dismiss every alert".
 pub const DISMISS_ALL: i32 = 11;
@@ -60,7 +64,7 @@ static DONE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 pub enum Choice {
     /// OK: the alerts were dealt with one by one.
     Ok,
-    /// Show the activity feed.
+    /// See the activity, in Sauron.
     Activity,
     /// Dismiss every alert.
     DismissAll,
@@ -71,38 +75,54 @@ pub enum Choice {
 pub struct Item {
     /// Its place in the order the main app sent alerts (0 is the first).
     idx: usize,
-    kind: Kind,
+    sign: Sign,
     title: String,
-    detail: String,
-    /// The main button's text ("OK", or "Leave it running").
-    button: String,
-    arrived: Instant,
-    /// Shown at least once (it has no dot).
-    seen: bool,
+    says: String,
+    facts: Vec<(String, String)>,
 }
 
 impl Item {
-    fn new(idx: usize, kind: &str, button: &str, title: &str, detail: &str) -> Option<Self> {
-        let button: String = button
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(40)
-            .collect();
-        let (title, detail) = (title.trim().to_owned(), detail.trim().to_owned());
-        (!title.is_empty()).then(|| Item {
+    /// `detail` is what happened, then a line for each fact ([`detail`]).
+    fn new(idx: usize, kind: &str, title: &str, detail: &str) -> Option<Self> {
+        let title = title.trim().to_owned();
+        let (mut says, mut facts) = (String::new(), Vec::new());
+        for line in detail.lines() {
+            match line.split_once('\t') {
+                Some((name, value)) => facts.push((name.to_owned(), value.to_owned())),
+                None if says.is_empty() => says = line.trim().to_owned(),
+                None => says = format!("{says} {}", line.trim()),
+            }
+        }
+        (!title.is_empty()).then_some(Item {
             idx,
-            kind: Kind::parse(kind),
+            sign: sign(kind),
             title,
-            detail,
-            button: if button.is_empty() {
-                "OK".into()
-            } else {
-                button
-            },
-            arrived: Instant::now(),
-            seen: false,
+            says,
+            facts,
         })
     }
+}
+
+/// The sign for a kind of alert.
+fn sign(kind: &str) -> Sign {
+    match kind {
+        "person" => Sign::Person,
+        "camera" => Sign::Camera,
+        "microphone" => Sign::Mic,
+        "program" => Sign::App,
+        _ => Sign::Screen,
+    }
+}
+
+/// What happened and its facts, as [`Item::new`] reads them.
+fn detail(alert: &Alert) -> String {
+    // A name from another computer can't add a line of its own.
+    let plain = |s: &str| s.replace(char::is_control, " ");
+    let mut out = plain(alert.says);
+    for (name, value) in alert.facts {
+        out.push_str(&format!("\n{}\t{}", plain(name), plain(value)));
+    }
+    out
 }
 
 /// Keep a field on one line: backslash, newline and tab are escaped.
@@ -130,12 +150,12 @@ pub fn unescape(s: &str) -> String {
     out
 }
 
-/// A later alert as one line: `alert`, kind, button, title, detail.
-fn alert_line(kind: &str, button: &str, title: &str, detail: &str) -> String {
+/// A later alert as one line: `alert`, kind, nothing (it was the button's
+/// name), title, detail.
+fn alert_line(kind: &str, title: &str, detail: &str) -> String {
     format!(
-        "alert\t{}\t{}\t{}\t{}\n",
+        "alert\t{}\t\t{}\t{}\n",
         escape(kind),
-        escape(button),
         escape(title),
         escape(detail)
     )
@@ -146,110 +166,8 @@ fn parse_alert_line(line: &str, idx: usize) -> Option<Item> {
     if f.next()? != "alert" {
         return None;
     }
-    let (kind, button, title, detail) = (f.next()?, f.next()?, f.next()?, f.next()?);
-    Item::new(
-        idx,
-        &unescape(kind),
-        &unescape(button),
-        &unescape(title),
-        &unescape(detail),
-    )
-}
-
-/// The kind of alert, which gives it its icon and label.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
-    Remote,
-    Screen,
-    Camera,
-    Mic,
-    Program,
-}
-
-/// The camera and the microphone, which the icon font doesn't have: drawn
-/// with its lines, on its 24-point grid.
-struct Drawn {
-    mic: bool,
-    color: Color,
-}
-
-impl<M> canvas::Program<M> for Drawn {
-    type State = ();
-
-    fn draw(
-        &self,
-        _: &(),
-        pen: &iced::Renderer,
-        _: &Theme,
-        bounds: Rectangle,
-        _: iced::mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        use canvas::{LineCap, LineJoin, Path, Stroke};
-        let mut frame = canvas::Frame::new(pen, bounds.size());
-        frame.scale(bounds.width / 24.);
-        let at = Point::new;
-        let path = Path::new(|p| {
-            if self.mic {
-                p.rounded_rectangle(at(9., 2.), Size::new(6., 13.), 3.0.into());
-                p.move_to(at(5., 10.));
-                p.bezier_curve_to(at(5., 19.3), at(19., 19.3), at(19., 10.));
-                p.move_to(at(12., 17.));
-                p.line_to(at(12., 21.));
-                p.move_to(at(8., 21.));
-                p.line_to(at(16., 21.));
-            } else {
-                p.rounded_rectangle(at(3., 6.), Size::new(12., 12.), 2.0.into());
-                p.move_to(at(15., 10.));
-                p.line_to(at(21., 7.));
-                p.line_to(at(21., 17.));
-                p.line_to(at(15., 14.));
-            }
-        });
-        let stroke = Stroke::default()
-            .with_color(self.color)
-            .with_width(2. * bounds.width / 24.)
-            .with_line_cap(LineCap::Round)
-            .with_line_join(LineJoin::Round);
-        frame.stroke(&path, stroke);
-        vec![frame.into_geometry()]
-    }
-}
-
-impl Kind {
-    fn parse(s: &str) -> Self {
-        match s {
-            "screen" => Kind::Screen,
-            "camera" => Kind::Camera,
-            "microphone" => Kind::Mic,
-            "program" => Kind::Program,
-            _ => Kind::Remote,
-        }
-    }
-    /// Its sign, `size` points across.
-    fn sign<'a>(self, size: f32, color: Color) -> Element<'a, Msg> {
-        let glyph = match self {
-            Kind::Remote => Icon::Desktop,
-            Kind::Screen => Icon::ScreenShare,
-            Kind::Program => Icon::AlertTriangle,
-            Kind::Camera | Kind::Mic => {
-                let drawn = Drawn {
-                    mic: self == Kind::Mic,
-                    color,
-                };
-                return canvas(drawn).width(size).height(size).into();
-            }
-        };
-        icon(glyph, size as u16).color(color).into()
-    }
-    fn label(self) -> &'static str {
-        match self {
-            Kind::Remote => "Remote access",
-            Kind::Screen => "Your screen",
-            Kind::Camera => "Camera",
-            Kind::Mic => "Microphone",
-            Kind::Program => "Screen sharing",
-        }
-    }
+    let (kind, _, title, detail) = (f.next()?, f.next()?, f.next()?, f.next()?);
+    Item::new(idx, &unescape(kind), &unescape(title), &unescape(detail))
 }
 
 #[derive(Debug, Clone)]
@@ -261,14 +179,14 @@ pub enum Msg {
     Ok,
     Activity,
     DismissAll,
-    /// Show this alert (its place in the row).
-    Pick(usize),
+    /// Show the next one.
+    Next,
+    /// Show or hide the details.
+    More,
     /// The details were scrolled this far.
     Scrolled(f32),
     /// Pressed outside the buttons: move the window.
     Drag,
-    /// Time passed: "4 min ago".
-    Tick,
 }
 
 impl From<Event> for Msg {
@@ -277,32 +195,49 @@ impl From<Event> for Msg {
     }
 }
 
-/// The card, its coloured top, and the parts under it, in points.
+/// The card and its parts, in points.
 const CARD_W: f32 = 420.;
-const HERO_H: f32 = 128.;
-const SIDE: f32 = 22.;
+const SIDE: f32 = 24.;
 const RADIUS: f32 = 24.;
-const TOP: f32 = 16.;
-const GAP: f32 = 16.;
+const EDGE: f32 = 16.;
+/// The room its sign has, and how far down the light reaches.
+const TOP: f32 = 104.;
+const LIT: f32 = 190.;
+const SIGN: u16 = 48;
+const GAP: f32 = 18.;
 const BOTTOM: f32 = 20.;
 const TITLE_H: f32 = 29.;
-const LINE_H: f32 = 18.;
-/// Lines of title at most, and of details before they scroll.
+const LINE_H: f32 = 19.;
+/// "1 of 3".
+const COUNT_H: f32 = 20.;
+const FACT_H: f32 = 22.;
+/// The gap over the sentence, over "1 of 3" and over the details.
+const UNDER: f32 = 6.;
+const OVER: f32 = 12.;
+/// How far the light may go on under the words: clear of what follows, as
+/// each part of a moving card is laid down on its own.
+const PAST: f32 = 8.;
+/// Lines of title and of what happened at most, and of details before they
+/// scroll.
 const TITLE_LINES: usize = 4;
-const DETAIL_LINES: usize = 10;
-const TALLEST: f32 = HERO_H
+const SAYS_LINES: usize = 5;
+const FACT_LINES: usize = 9;
+const TALLEST: f32 = EDGE
     + TOP
     + TITLE_LINES as f32 * TITLE_H
-    + 6.
-    + DETAIL_LINES as f32 * LINE_H
+    + UNDER
+    + SAYS_LINES as f32 * LINE_H
+    + OVER
+    + COUNT_H
+    + OVER
+    + FACT_LINES as f32 * FACT_H
     + GAP
     + BUTTON_H
     + BOTTOM;
-/// An alert's round button, and how many fit in the row.
-const TAB: f32 = 34.;
-const TABS: usize = 6;
 /// A second press this soon after OK was meant for the alert before.
 const TWICE: Duration = Duration::from_millis(450);
+/// A press this soon after a button became another was meant for the first.
+pub const TURNS: Duration = Duration::from_millis(700);
 
 const ROOM: Room = Room {
     width: CARD_W,
@@ -320,18 +255,15 @@ struct Popup {
     items: Vec<Item>,
     /// The alert on show.
     sel: usize,
+    /// Its details are open.
+    more: bool,
     scrolled: f32,
     /// When OK last took an alert away.
     ok_at: Option<Instant>,
-}
-
-/// "just now", "4 min ago", "2 h ago".
-fn when(t: Instant) -> String {
-    match t.elapsed().as_secs() / 60 {
-        0 => "just now".into(),
-        m if m < 60 => format!("{m} min ago"),
-        m => format!("{} h ago", m / 60),
-    }
+    /// When "Dismiss all" took the place of "See activity".
+    turned_at: Option<Instant>,
+    /// Its light, and how tall that was drawn.
+    lit: RefCell<Option<(f32, image::Handle)>>,
 }
 
 /// The details' scroller, to find it again.
@@ -339,23 +271,38 @@ fn detail_id() -> iced::widget::Id {
     iced::widget::Id::new("alert-detail")
 }
 
-/// Which `TABS` of `all` alerts have a button, with `sel` among them.
-fn tabs(all: usize, sel: usize) -> std::ops::Range<usize> {
-    let from = (sel + 1).saturating_sub(TABS).min(all.saturating_sub(TABS));
-    from..(from + TABS).min(all)
+/// One line of the details.
+enum Fact {
+    /// A name, and its value at the right.
+    Pair(String, String),
+    /// A part of a value too long for that, under its name.
+    Long(String),
+}
+
+fn fact_lines(facts: &[(String, String)]) -> Vec<Fact> {
+    let mut out = Vec::new();
+    for (name, value) in facts {
+        if name.chars().count() + value.chars().count() <= PAIR_WIDTH {
+            out.push(Fact::Pair(name.clone(), value.clone()));
+        } else {
+            out.push(Fact::Pair(name.clone(), String::new()));
+            out.extend(wrap(value, SAYS_WIDTH).into_iter().map(Fact::Long));
+        }
+    }
+    out
 }
 
 impl Popup {
     fn new(first: Item, dark: bool, calm: bool, out: UnboundedSender<Msg>) -> Self {
         Self {
             stage: Stage::new(ROOM, dark, calm, out),
-            items: vec![Item {
-                seen: true,
-                ..first
-            }],
+            items: vec![first],
             sel: 0,
+            more: false,
             scrolled: 0.,
             ok_at: None,
+            turned_at: None,
+            lit: RefCell::new(None),
         }
     }
 
@@ -364,26 +311,49 @@ impl Popup {
     }
 
     fn title(&self) -> Vec<String> {
-        at_most(wrap(&self.shown().title, TITLE_WIDTH), Some(TITLE_LINES))
+        at_most(
+            balanced(&self.shown().title, TITLE_WIDTH),
+            Some(TITLE_LINES),
+        )
     }
 
-    /// The details' lines, and the room they get.
-    fn detail(&self) -> (Vec<String>, f32) {
-        let lines = wrap(&self.shown().detail, DETAIL_WIDTH);
-        let room = lines.len().min(DETAIL_LINES) as f32 * LINE_H;
+    fn says(&self) -> Vec<String> {
+        at_most(balanced(&self.shown().says, SAYS_WIDTH), Some(SAYS_LINES))
+    }
+
+    /// The open details' lines, and the room they get.
+    fn facts(&self) -> (Vec<Fact>, f32) {
+        if !self.more {
+            return (Vec::new(), 0.);
+        }
+        let lines = fact_lines(&self.shown().facts);
+        let room = lines.len().min(FACT_LINES) as f32 * FACT_H;
         (lines, room)
     }
 
-    fn select(&mut self, i: usize) {
-        self.go(|popup| {
-            popup.sel = i;
-            popup.items[i].seen = true;
-            popup.scrolled = 0.;
-        });
+    /// How far down the sign and what it says go.
+    fn head(&self) -> f32 {
+        let (title, says) = (self.title().len() as f32, self.says().len() as f32);
+        let under = if says > 0. { UNDER } else { 0. };
+        EDGE + TOP + title * TITLE_H + under + says * LINE_H
+    }
+
+    /// Its parts from the top: each with the gap over it, and its height.
+    fn parts(&self) -> Vec<(f32, f32)> {
+        let mut all = vec![(0., self.head())];
+        if self.items.len() > 1 {
+            all.push((OVER, COUNT_H));
+        }
+        let facts = self.facts().1;
+        if facts > 0. {
+            all.push((OVER, facts));
+        }
+        all.push((GAP, BUTTON_H));
+        all
     }
 
     /// Every alert left is done: fold away, noting what was chosen in
-    /// `flag` (Show activity, Dismiss all), if anything.
+    /// `flag` (See activity, Dismiss all), if anything.
     fn finish(&mut self, flag: Option<&AtomicBool>) -> Task<Msg> {
         if let Some(flag) = flag {
             flag.store(true, Ordering::Relaxed);
@@ -394,110 +364,72 @@ impl Popup {
         self.leave()
     }
 
-    /// The coloured top: the kind of alert drawn large, and with several, a
-    /// round button for each.
-    fn hero(&self) -> Element<'_, Msg> {
-        let accent = self.stage.colors().accent;
-        let cur = self.shown();
-        let back = container(Space::new().width(CARD_W).height(HERO_H)).style(move |_: &Theme| {
-            let side = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
-                .add_stop(0., mix(accent, Color::BLACK, 0.4))
-                .add_stop(1., mix(accent, Color::BLACK, 0.1));
-            container::Style {
-                background: Some(iced::Gradient::Linear(side).into()),
-                border: iced::Border {
-                    radius: iced::border::top(RADIUS),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        });
-        let sign = container(cur.kind.sign(112., alpha(Color::WHITE, 0.24)))
-            .width(CARD_W)
-            .height(HERO_H)
-            .padding(pad(0., 16., 0., 0.))
-            .align_x(alignment::Horizontal::Right)
-            .align_y(alignment::Vertical::Center);
-        let said = |s: String, weight, a| {
-            text(s)
-                .size(13)
-                .font(ui_font(weight))
-                .color(alpha(Color::WHITE, a))
-                .wrapping(text::Wrapping::None)
-        };
-        let mut words = column![
-            said(cur.kind.label().into(), Weight::Semibold, 1.),
-            said(when(cur.arrived), Weight::Medium, 0.85),
-        ]
-        .spacing(2);
-        if self.items.len() > 1 {
-            words = words
-                .push(Space::new().height(Length::Fill))
-                .push(self.tabs());
-        }
-        let words = container(words)
-            .width(CARD_W)
-            .height(HERO_H)
-            .padding(pad(16., SIDE, 14., SIDE));
-        stack![back, sign, words].into()
+    /// Only words, to press.
+    fn link<'a>(&self, name: &'a str, msg: Msg) -> Element<'a, Msg> {
+        let k = self.stage.colors();
+        button(
+            container(text(name).size(13).font(ui_font(Weight::Semibold))).center_y(Length::Fill),
+        )
+        .height(Length::Fill)
+        .padding(0)
+        .on_press(msg)
+        .style(move |_: &Theme, status| button::Style {
+            text_color: match status {
+                button::Status::Hovered => alpha(k.accent, 0.8),
+                _ => k.accent,
+            },
+            ..Default::default()
+        })
+        .into()
     }
 
-    fn tabs(&self) -> Element<'_, Msg> {
-        let shown = tabs(self.items.len(), self.sel);
-        let accent = self.stage.colors().accent;
-        let mut all = row![].spacing(8).align_y(Alignment::Center);
-        for i in shown.clone() {
-            let (it, picked) = (&self.items[i], i == self.sel);
-            let ink = if picked {
-                mix(accent, Color::BLACK, 0.4)
-            } else {
-                Color::WHITE
+    /// The sign over its light.
+    fn sign(&self) -> Element<'_, Msg> {
+        let side = signs::room(SIGN);
+        let ink = Light::Amber.ink(self.stage.colors().dark);
+        let sign = image(signs::picture(self.shown().sign, SIGN, 0., ink))
+            .width(side)
+            .height(side);
+        // The thin ring round it, as in Sauron's own popups.
+        let k = self.stage.colors();
+        let ink = if k.dark {
+            Color::from_rgb8(0xff, 0xe2, 0xd0)
+        } else {
+            k.accent
+        };
+        let wide = 2. * signs::RING;
+        let ring = container(Space::new().width(wide).height(wide)).style(boxed(
+            Color::TRANSPARENT,
+            alpha(ink, 0.17),
+            1.4,
+            signs::RING,
+        ));
+        Stack::new()
+            .width(Length::Fill)
+            .height(TOP)
+            .push(container(ring).center(Length::Fill))
+            .push(container(sign).center(Length::Fill))
+            .into()
+    }
+
+    /// The light, from the card's top.
+    fn light(&self) -> Element<'_, Msg> {
+        let height = LIT.min(self.head() + PAST).floor();
+        let mut kept = self.lit.borrow_mut();
+        if kept.as_ref().is_none_or(|(of, _)| *of != height) {
+            let place = Place {
+                width: CARD_W,
+                height,
+                cy: EDGE + TOP / 2.,
+                spread: 1.,
             };
-            let face = button(
-                container(it.kind.sign(18., ink))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-            )
-            .width(TAB)
-            .height(TAB)
-            .padding(0)
-            .on_press(Msg::Pick(i))
-            .style(move |_: &Theme, status| {
-                let a = match status {
-                    _ if picked => 1.,
-                    button::Status::Hovered => 0.34,
-                    button::Status::Pressed => 0.42,
-                    _ => 0.2,
-                };
-                button::Style {
-                    background: Some(alpha(Color::WHITE, a).into()),
-                    border: iced::Border {
-                        radius: (TAB / 2.).into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }
-            });
-            // Not read yet: a dot at its corner.
-            let dot = if it.seen { 0. } else { 1. };
-            let dot = container(
-                container(Space::new().width(8).height(8))
-                    .style(fill(alpha(Color::WHITE, dot), 4.)),
-            )
-            .width(TAB)
-            .align_x(alignment::Horizontal::Right);
-            all = all.push(stack![face, dot]);
+            let dark = self.stage.colors().dark;
+            *kept = Some((height, signs::on_card(place, Light::Amber, dark)));
         }
-        let more = self.items.len() - shown.len();
-        if more > 0 {
-            all = all.push(
-                text(format!("+{more}"))
-                    .size(13)
-                    .font(ui_font(Weight::Semibold))
-                    .color(Color::WHITE),
-            );
-        }
-        all.into()
+        let light = kept.as_ref().map(|(_, light)| light.clone());
+        light
+            .map(|light| image(light).width(CARD_W).height(height).into())
+            .unwrap_or_else(|| Space::new().into())
     }
 }
 
@@ -515,19 +447,21 @@ impl glass_card::Card for Popup {
     }
 
     fn height(&self) -> f32 {
-        let title = self.title().len() as f32 * TITLE_H;
-        HERO_H + TOP + title + 6. + self.detail().1 + GAP + BUTTON_H + BOTTOM
+        self.parts().iter().map(|(gap, h)| gap + h).sum::<f32>() + BOTTOM
     }
 
     fn bands(&self) -> Vec<Band> {
-        let band = |y, h| Band { y, h };
-        let title = self.title().len() as f32 * TITLE_H;
-        let (y, detail) = (HERO_H + TOP, self.detail().1);
-        let mut all = vec![band(0., HERO_H), band(y, title)];
-        if detail > 0. {
-            all.push(band(y + title + 6., detail));
-        }
-        all.push(band(y + title + 6. + detail + GAP, BUTTON_H));
+        let mut y = 0.;
+        let mut all: Vec<Band> = self
+            .parts()
+            .into_iter()
+            .map(|(gap, h)| {
+                let band = Band { y: y + gap, h };
+                y += gap + h;
+                band
+            })
+            .collect();
+        all[0].h += PAST;
         all
     }
 
@@ -545,14 +479,22 @@ impl glass_card::Card for Popup {
             Msg::Came(item) => {
                 // It waits its turn: what's being read stays.
                 if self.items.len() <= MAX_WAITING {
+                    if self.items.len() == 1 {
+                        self.turned_at = Some(Instant::now());
+                    }
                     self.go(|popup| popup.items.push(item));
                 }
             }
-            Msg::Pick(i) => {
-                if i < self.items.len() && i != self.sel {
-                    self.select(i);
+            Msg::Next => {
+                let next = (self.sel + 1) % self.items.len();
+                if next != self.sel {
+                    self.go(|popup| popup.show(next));
                 }
             }
+            Msg::More => self.go(|popup| {
+                popup.more = !popup.more;
+                popup.scrolled = 0.;
+            }),
             Msg::Ok => {
                 if self.ok_at.is_some_and(|at| at.elapsed() < TWICE) {
                     return Task::none();
@@ -566,91 +508,148 @@ impl glass_card::Card for Popup {
                     DONE.lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .push(done.idx);
-                    popup.sel = popup.sel.min(popup.items.len() - 1);
-                    popup.items[popup.sel].seen = true;
-                    popup.scrolled = 0.;
+                    popup.show(popup.sel.min(popup.items.len() - 1));
                 });
             }
-            Msg::DismissAll => return self.finish(Some(&ALL)),
+            Msg::DismissAll => {
+                if self.turned_at.is_some_and(|at| at.elapsed() < TURNS) {
+                    return Task::none();
+                }
+                return self.finish(Some(&ALL));
+            }
             Msg::Activity => return self.finish(Some(&ACTIVITY)),
             Msg::Scrolled(y) => self.scrolled = y,
             Msg::Drag => self.stage.drag(),
-            Msg::Tick => {}
         }
         Task::none()
     }
 
     fn watch(&self) -> Subscription<Msg> {
-        iced::time::every(Duration::from_secs(20)).map(|_| Msg::Tick)
+        Subscription::none()
     }
 
     fn words(&self) -> Element<'_, Msg> {
         let k = self.stage.colors();
         let soft = soft(k);
-        let mut title = Column::new();
+        let centred =
+            |line: Element<'static, Msg>, h: f32| container(line).center_x(Length::Fill).height(h);
+        // One part, however many alerts: what's under it keeps its place, so
+        // open details stay scrolled where they were.
+        let mut head = column![Space::new().height(EDGE), self.sign()].width(Length::Fill);
         for line in self.title() {
-            title = title.push(
-                container(
-                    text(line)
-                        .size(23)
-                        .font(serif_font())
-                        .color(k.text)
-                        .wrapping(text::Wrapping::None),
-                )
-                .height(TITLE_H),
-            );
+            let line = text(line)
+                .size(23)
+                .font(serif_font())
+                .color(k.text)
+                .wrapping(text::Wrapping::None);
+            head = head.push(centred(line.into(), TITLE_H));
         }
-        let (lines, room) = self.detail();
-        let scrolls = lines.len() > DETAIL_LINES;
-        let mut detail = Column::new().width(Length::Fill);
-        for line in lines {
-            detail = detail.push(
-                container(
-                    text(line)
-                        .size(13)
-                        .color(soft)
-                        .wrapping(text::Wrapping::None),
-                )
-                .height(LINE_H),
-            );
+        let says = self.says();
+        if !says.is_empty() {
+            head = head.push(Space::new().height(UNDER));
         }
-        let detail: Element<'_, Msg> = if scrolls {
-            glass_card::scroller(k, detail_id(), detail, room, Msg::Scrolled, self.stage.calm)
-        } else {
-            detail.into()
-        };
-        let mut buttons = row![
-            pill(k, &self.shown().button, Msg::Ok, true, 14.),
-            pill(k, "Show activity", Msg::Activity, false, 14.),
-        ]
-        .spacing(8);
+        for line in says {
+            let line = text(line)
+                .size(13.5)
+                .color(soft)
+                .wrapping(text::Wrapping::None);
+            head = head.push(centred(line.into(), LINE_H));
+        }
         if self.items.len() > 1 {
-            buttons = buttons.push(Space::new().width(Length::Fill)).push(pill(
-                k,
-                "Dismiss all",
-                Msg::DismissAll,
-                false,
-                14.,
-            ));
+            let count = text(format!("{} of {}", self.sel + 1, self.items.len()))
+                .size(13)
+                .font(ui_font(Weight::Semibold))
+                .color(k.text);
+            let count = row![count, self.link("Next ›", Msg::Next)]
+                .spacing(10)
+                .align_y(Alignment::Center);
+            head = head
+                .push(Space::new().height(OVER))
+                .push(container(count).center_x(Length::Fill).height(COUNT_H));
         }
-        let body = column![
-            title,
-            Space::new().height(6),
-            detail,
-            Space::new().height(GAP),
-            buttons
-        ];
-        let card = column![
-            self.hero(),
-            container(body).padding(pad(TOP, SIDE, BOTTOM, SIDE))
-        ];
+        let mut body = column![head];
+        let (facts, room) = self.facts();
+        if !facts.is_empty() {
+            let scrolls = facts.len() > FACT_LINES;
+            // Clear of the scroller's bar.
+            let right = if scrolls { 12. } else { 0. };
+            let mut list = Column::new()
+                .width(Length::Fill)
+                .padding(pad(0., right, 0., 0.));
+            let words = |s: String, ink| text(s).size(13).color(ink).wrapping(text::Wrapping::None);
+            for fact in facts {
+                let line: Element<'_, Msg> = match fact {
+                    Fact::Pair(name, value) => row![
+                        words(name, soft),
+                        Space::new().width(Length::Fill),
+                        words(value, k.text),
+                    ]
+                    .into(),
+                    Fact::Long(part) => words(part, k.text).into(),
+                };
+                list = list.push(container(line).width(Length::Fill).height(FACT_H));
+            }
+            body = body.push(Space::new().height(OVER));
+            body = body.push(if scrolls {
+                glass_card::scroller(k, detail_id(), list, room, Msg::Scrolled, self.stage.calm)
+            } else {
+                list.into()
+            });
+        }
+        let mut buttons = row![].spacing(8).height(BUTTON_H);
+        let details = !self.shown().facts.is_empty();
+        if details {
+            let name = if self.more { "Show less" } else { "Details" };
+            buttons = buttons
+                .push(self.link(name, Msg::More))
+                .push(Space::new().width(Length::Fill));
+        }
+        // With several, what's left to do with all of them.
+        buttons = buttons.push(if self.items.len() > 1 {
+            pill(k, "Dismiss all", Msg::DismissAll, false, 16.)
+        } else {
+            pill(k, "See activity", Msg::Activity, false, 16.)
+        });
+        let buttons = container(buttons.push(pill(k, "OK", Msg::Ok, true, 20.)))
+            .width(Length::Fill)
+            .align_x(if details {
+                alignment::Horizontal::Left
+            } else {
+                alignment::Horizontal::Center
+            });
+        let body = body
+            .push(Space::new().height(GAP))
+            .push(buttons)
+            .width(Length::Fill)
+            .padding(pad(0., SIDE, BOTTOM, SIDE));
+        let card = Stack::new().push(body).push_under(self.light());
         mouse_area(card).on_press(Msg::Drag).into()
     }
 }
 
-/// Characters per line of the title (large serif) and of the detail.
+impl Popup {
+    /// Another alert is on show, its details closed.
+    fn show(&mut self, i: usize) {
+        self.sel = i;
+        self.more = false;
+        self.scrolled = 0.;
+    }
+}
+
+/// Characters per line of the title (large serif), of what happened, and of
+/// a fact with its name.
 const TITLE_WIDTH: usize = 30;
-const DETAIL_WIDTH: usize = 58;
+const SAYS_WIDTH: usize = 50;
+const PAIR_WIDTH: usize = 46;
+
+/// `text` on as few lines as it takes, all about as long.
+pub fn balanced(text: &str, width: usize) -> Vec<String> {
+    let lines = wrap(text, width);
+    let least = (width / 3..width)
+        .map(|w| wrap(text, w))
+        .find(|l| l.len() == lines.len());
+    least.unwrap_or(lines)
+}
 
 /// Break text into lines of at most `width` characters at spaces, keeping
 /// the line breaks it already has. A word longer than a line is cut.
@@ -710,7 +709,7 @@ fn read_line(input: &mut impl BufRead) -> Option<String> {
     }
 }
 
-/// Read the first alert from stdin: the title, then details, up to a line
+/// Read the first alert from stdin: the title, then the rest, up to a line
 /// holding only [`END`] (or the end of input). Later alerts are read as they
 /// come, until the app closes the pipe.
 fn read_alert(out: UnboundedSender<Msg>) -> Option<(String, String)> {
@@ -747,12 +746,12 @@ fn read_alert(out: UnboundedSender<Msg>) -> Option<(String, String)> {
     (!title.is_empty()).then_some((title, detail))
 }
 
-/// Entry point for `sauron --alert <dark|light> [button] [kind]`.
-pub fn run(mode: &str, button: &str, kind: &str) -> ExitCode {
+/// Entry point for `sauron --alert <dark|light> [kind]`.
+pub fn run(mode: &str, kind: &str) -> ExitCode {
     let calm = glass_card::from_app();
     let (out, heard) = unbounded();
-    let Some(first) = read_alert(out.clone())
-        .and_then(|(title, detail)| Item::new(0, kind, button, &title, &detail))
+    let Some(first) =
+        read_alert(out.clone()).and_then(|(title, detail)| Item::new(0, kind, &title, &detail))
     else {
         return ExitCode::FAILURE;
     };
@@ -776,12 +775,13 @@ pub fn run(mode: &str, button: &str, kind: &str) -> ExitCode {
 /// Where the main app writes later alerts to the open alert window.
 pub type Feed = Arc<Mutex<Option<ChildStdin>>>;
 
-/// One alert: title, details, main button text, and kind (remote, screen,
-/// camera, microphone, program), which gives it its sign.
+/// One alert: its title, what happened, the facts behind Details, and its
+/// kind (remote, person, screen, camera, microphone, program), which gives
+/// it its sign.
 pub struct Alert<'a> {
     pub title: &'a str,
-    pub detail: &'a str,
-    pub button: &'a str,
+    pub says: &'a str,
+    pub facts: &'a [(String, String)],
     pub kind: &'a str,
 }
 
@@ -792,9 +792,9 @@ pub fn send(feed: &Feed, alert: &Alert) -> bool {
     let Some(stdin) = feed.as_mut() else {
         return false;
     };
-    let line = alert_line(alert.kind, alert.button, alert.title, alert.detail);
+    let line = alert_line(alert.kind, alert.title, &detail(alert));
     if line.len() as u64 > MAX_INPUT {
-        let short = alert_line(alert.kind, alert.button, alert.title, "");
+        let short = alert_line(alert.kind, alert.title, alert.says);
         return writeln_ok(stdin, &short);
     }
     writeln_ok(stdin, &line)
@@ -819,12 +819,7 @@ pub fn show(
     feed: &Feed,
 ) -> Result<(Choice, Option<Vec<usize>>), String> {
     let mut child = glass_card::command(program, calm)
-        .args([
-            "--alert",
-            if dark { "dark" } else { "light" },
-            alert.button,
-            alert.kind,
-        ])
+        .args(["--alert", if dark { "dark" } else { "light" }, alert.kind])
         .env_remove("SAURON_LOGIN")
         .env_remove("SCREENGUARD_LOGIN")
         .stdin(Stdio::piped())
@@ -836,7 +831,7 @@ pub fn show(
     // Passed on stdin, not the command line, so other accounts can't read it in ps.
     // Never more than the window reads: a longer message would fill the pipe
     // and leave this waiting forever. Cut on a character boundary.
-    let mut message = format!("{}\n{}", alert.title, alert.detail);
+    let mut message = format!("{}\n{}", alert.title, detail(alert));
     let room = MAX_INPUT as usize - 64;
     if message.len() > room {
         let mut end = room - 3;
@@ -906,7 +901,7 @@ mod tests {
     }
 
     fn item(idx: usize, title: &str, detail: &str) -> Item {
-        Item::new(idx, "camera", "Leave it running", title, detail).unwrap()
+        Item::new(idx, "camera", title, detail).unwrap()
     }
 
     fn popup(detail: &str) -> Popup {
@@ -917,15 +912,25 @@ mod tests {
     #[test]
     fn the_card_is_as_tall_as_it_says_whatever_the_text() {
         use crate::glass_card::tests::{as_tall_as_said, words_end_as_they_stand};
-        for detail in ["", "Zen is using it.", &"word ".repeat(200)] {
+        let long = format!(
+            "{}\nHow\tVNC\nCommand\t{}",
+            "word ".repeat(200),
+            "part ".repeat(150)
+        );
+        for detail in ["", "Zen is using it.\nRun by\tyou", &long] {
             let mut p = popup(detail);
+            as_tall_as_said(&p);
+            let _ = p.update(Msg::More);
             as_tall_as_said(&p);
             for i in 1..9 {
                 let _ = p.update(Msg::Came(item(i, &"A long title ".repeat(20), detail)));
             }
             as_tall_as_said(&p);
-            let _ = p.update(Msg::Pick(8));
+            let _ = p.update(Msg::Next);
             as_tall_as_said(&p);
+            let _ = p.update(Msg::More);
+            as_tall_as_said(&p);
+            assert!(p.height() <= TALLEST);
             words_end_as_they_stand(p);
         }
     }
@@ -937,51 +942,85 @@ mod tests {
             let _ = p.update(Msg::Came(item(i, "Another", "")));
         }
         // A new alert waits: what's being read stays on show.
-        assert_eq!((p.shown().idx, p.items[1].seen), (0, false));
-        let _ = p.update(Msg::Pick(2));
-        assert_eq!((p.shown().idx, p.shown().seen), (2, true));
+        assert_eq!(p.shown().idx, 0);
+        let _ = p.update(Msg::Next);
+        let _ = p.update(Msg::Next);
+        assert_eq!(p.shown().idx, 2);
         let _ = p.update(Msg::Ok);
         let _ = p.update(Msg::Ok);
         let left: Vec<usize> = p.items.iter().map(|it| it.idx).collect();
         assert_eq!((left, p.shown().idx), (vec![0, 1, 3], 3));
+        // After the last one, Next goes back to the first.
+        let _ = p.update(Msg::Next);
+        assert_eq!(p.shown().idx, 0);
         p.ok_at = None;
         let _ = p.update(Msg::Ok);
         assert_eq!((p.items.len(), p.shown().idx), (2, 1));
         assert!(!p.stage.leaving());
+        // Pressed as the second one came in: meant for "See activity".
+        let _ = p.update(Msg::DismissAll);
+        assert!(!p.stage.leaving());
+        p.turned_at = None;
         let _ = p.update(Msg::DismissAll);
         assert!(p.stage.leaving());
     }
 
     #[test]
-    fn the_alert_on_show_always_has_its_button() {
-        for all in 1..12 {
-            for sel in 0..all {
-                let shown = tabs(all, sel);
-                assert!(shown.contains(&sel) && shown.len() == all.min(TABS));
-            }
-        }
+    fn details_open_for_the_alert_on_show_only() {
+        let mut p = popup("Zen is using it.\nRun by\tyou");
+        let _ = p.update(Msg::Came(item(1, "Another", "Said\nHow\tSSH")));
+        let closed = p.height();
+        let _ = p.update(Msg::More);
+        assert_eq!(p.height(), closed + OVER + FACT_H);
+        let _ = p.update(Msg::Next);
+        assert!(!p.more);
+        // A long value goes under its name, whole.
+        let long = "part ".repeat(40);
+        let lines = fact_lines(&[("Command".into(), long.clone())]);
+        assert!(
+            matches!(&lines[0], Fact::Pair(name, value) if name == "Command" && value.is_empty())
+        );
+        let whole: Vec<&str> = lines[1..]
+            .iter()
+            .map(|l| match l {
+                Fact::Long(part) => part.as_str(),
+                Fact::Pair(..) => panic!("its own line"),
+            })
+            .collect();
+        assert_eq!(whole.join(" "), long.trim());
     }
 
     const ALERT: Alert = Alert {
         title: "Title",
-        detail: "Details",
-        button: "OK",
+        says: "Said",
+        facts: &[],
         kind: "remote",
     };
 
     #[test]
     fn later_alerts_survive_the_trip_on_one_line() {
-        let line = alert_line("screen", "OK", "A\ttab\\", "two\nlines");
+        let facts = [("Command".to_owned(), "a\nb\tc".to_owned())];
+        let sent = Alert {
+            facts: &facts,
+            ..ALERT
+        };
+        let line = alert_line("camera", "A\ttab\\", &detail(&sent));
         assert_eq!(line.matches('\n').count(), 1);
         let item = parse_alert_line(&line, 3).unwrap();
-        assert_eq!(item.idx, 3);
-        assert!(item.kind == Kind::Screen);
-        assert_eq!(
-            (item.title.as_str(), item.detail.as_str()),
-            ("A\ttab\\", "two\nlines")
-        );
+        assert_eq!((item.idx, item.sign), (3, Sign::Camera));
+        assert_eq!((&*item.title, &*item.says), ("A\ttab\\", "Said"));
+        // What another computer sent can't pass for a fact of its own.
+        assert_eq!(item.facts, [("Command".to_owned(), "a b c".to_owned())]);
         assert!(parse_alert_line("waiting 3\n", 1).is_none());
         assert!(parse_alert_line("alert\tremote\tOK\t \tx\n", 1).is_none());
+    }
+
+    #[test]
+    fn an_older_sauron_s_alert_still_reads() {
+        let line = "alert\tscreen\tOK\tTitle\tVNC · 1.2.3.4\\nDetected now\n";
+        let item = parse_alert_line(line, 1).unwrap();
+        assert_eq!(item.says, "VNC · 1.2.3.4 Detected now");
+        assert!(item.facts.is_empty());
     }
 
     #[test]

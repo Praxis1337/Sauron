@@ -123,9 +123,9 @@ impl App {
                 body = body
                     .push(story(story::Scene::Vault))
                     .push(strong("How encrypted folders work", 14, k.text))
-                    .push(fact(Icon::Lock, "Locked", "Your files are stored scrambled with your password. Without it they're unreadable, to other students, to anyone with a copy of your home folder, and to the school's backups.".into()))
-                    .push(fact(Icon::LockOpen, "Unlocked", "Enter your password (or use face unlock) and the files are back at their usual place, readable as normal, for as long as you need them.".into()))
-                    .push(fact(Icon::Key, "Your password", "It's never saved anywhere unless you turn on face unlock. Forget it and the files can't be recovered, so choose one you'll remember.".into()))
+                    .push(fact(Icon::Lock, "Locked", "Locked files are scrambled. Nobody can read them without you: not other students, not from a copy of your home folder or the school's backups.".into()))
+                    .push(fact(Icon::LockOpen, "Unlocked", "Use your password, phone or face, and your files are back in their usual place, for as long as you need them.".into()))
+                    .push(fact(Icon::Key, "Your password", "Sauron remembers it for 3 minutes after you unlock, then forgets it. Phone and face unlock keep a copy on this computer. Without them, forget it and your files can't be recovered.".into()))
                     .push(row![fill_w(), cancel, next("Next", true)].spacing(8));
             }
             Guide::Browsers => {
@@ -133,7 +133,7 @@ impl App {
                     .push(story(story::Scene::Browser))
                     .push(strong("Why protect your browser", 14, k.text))
                     .push(fact(Icon::Key, "What's inside", "Your saved passwords, logged-in sessions (cookies), history and autofill all live in the browser's profile folder. Whoever copies it can be you on every site.".into()))
-                    .push(fact(Icon::World, "Using it", "Open the browser as usual. If its profile is locked, Sauron asks for your password or face first, then opens it. When you close the browser, its profile locks again and its cache is cleared.".into()))
+                    .push(fact(Icon::World, "Using it", "Open the browser as usual. If its profile is locked, Sauron asks for your password, phone or face first, then opens it. When you close the browser, its profile locks again and its cache is cleared.".into()))
                     .push(fact(Icon::Trash, "Caches stay out", "Cached pages are left out of the encrypted copy (the browser rebuilds them), which keeps it small and fast, and they're deleted every time it locks.".into()))
                     .push(row![fill_w(), back, next("Next", true)].spacing(8));
             }
@@ -142,7 +142,7 @@ impl App {
                 // them; only an old-style vault does.
                 let locked = self.legacy_vault;
                 body = body.push(para(
-                    "Choose the browsers to protect. Close them before going on.",
+                    "Choose the browsers and folders to protect. Close what uses them before going on.",
                 ));
                 if locked {
                     body = body.push(label("An older encrypted vault is still locked. Unlock it first, so it moves over, then start this setup again.", 12, k.warning))
@@ -392,7 +392,7 @@ impl App {
             Guide::Password => {
                 let first_time = !self.has_encrypted_folders();
                 body = body.push(para(if first_time {
-                    "Choose your folder password. You'll use it (or your face) to open your protected browsers and folders."
+                    "Choose your folder password. You'll use it, your phone or your face to open your protected browsers and folders."
                 } else {
                     "Enter your folder password, the one you already use for your encrypted folders."
                 }));
@@ -409,18 +409,36 @@ impl App {
                 body = body
                     .push(story(story::Scene::Working))
                     .push(strong(format!("Protecting {}…", self.guide_names().join(" and ")), 14, k.text))
-                    .push(para("Copying the browser data into encrypted storage, checking every byte, then putting the original in the backup. Don't open the browsers until this finishes."))
+.push(para(if self.guide_picked.is_empty() {
+                        "Copying your files into their encrypted folder and checking each one. Don't use them until this finishes."
+                    } else {
+                        "Copying everything into its encrypted folder and checking each file. Don't open the browsers until this finishes."
+                    }))
                     .push(self.working_bar(k));
             }
             Guide::Done => {
                 let names = self.guide_names().join(" and ");
-                body = body
-                    .push(story(story::Scene::Done))
-                    .push(strong(format!("{names} protected"), 14, k.text))
-                    .push(fact(Icon::World, "Open them as usual", "From the dock, the app menu or a link. When a protected browser's data is locked, Sauron asks for your password or face first.".into()))
-                    .push(fact(Icon::Lock, "Closing locks them", "When you close the browser, its data locks again and its cache is cleared.".into()));
+                body = body.push(story(story::Scene::Done)).push(strong(
+                    format!("{names} protected"),
+                    14,
+                    k.text,
+                ));
+                // Browsers lock by themselves; a folder stays open until told.
+                if !self.guide_picked.is_empty() {
+                    body = body
+                        .push(fact(Icon::World, "Open them as usual", "From the dock, the app menu or a link. When a protected browser's data is locked, Sauron asks for your password, phone or face first.".into()))
+                        .push(fact(Icon::Lock, "Closing locks them", "When you close the browser, its data locks again and its cache is cleared.".into()));
+                }
+                if !self.guide_folders.is_empty() {
+                    body = body.push(fact(Icon::Lock, "Lock it when you're done", "Your folder is open now. Lock it from the Vault page; logging out locks it too.".into()));
+                }
                 for note in &self.guide_notes {
-                    body = body.push(fact(Icon::AlertCircle, "Your backup", note.clone()));
+                    let name = if note.contains("no backup") {
+                        "No backup"
+                    } else {
+                        "Your backup"
+                    };
+                    body = body.push(fact(Icon::AlertCircle, name, note.clone()));
                 }
                 body = body.push(
                     row![

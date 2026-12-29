@@ -37,7 +37,6 @@ struct RowLook {
     /// How lit its highlight is, 0 to 1 (it fades between rows).
     lit: f32,
     /// How far right it still sits while arriving.
-    nudge: f32,
     /// False for the copy fading out after closing: no clicks.
     live: bool,
 }
@@ -72,11 +71,7 @@ impl App {
         // Over the blurred page: it shows once the page's picture is taken.
         let behind = self.backdrop_fade(p.at);
         let e = if live { behind } else { 1. };
-        let lift = if live {
-            8. * (1. - e)
-        } else {
-            6. * (1. - left)
-        };
+        let k = if live { k.faded(behind) } else { k };
         let field = text_input("Search commands, pages, or notes…", &p.query)
             .id(PALETTE_FIELD)
             .on_input_maybe(live.then_some(Msg::PaletteQuery))
@@ -133,7 +128,6 @@ impl App {
                 RowLook {
                     on: i == p.cursor,
                     lit,
-                    nudge: 4. * (1. - arrive),
                     live,
                 },
             ));
@@ -170,7 +164,7 @@ impl App {
             Some(image) => Stack::new().push(image).push(scrim).into(),
             None => scrim.into(),
         };
-        let top = pad(56. - lift, 0., 0., 0.);
+        let top = pad(56., 0., 0., 0.);
         if !live {
             // Fading out: clicks go through to the page under it.
             return Stack::new()
@@ -192,8 +186,11 @@ impl App {
         // would make the stack leave it out.)
         let max_height = if e <= 0. { 0. } else { f32::INFINITY };
         Stack::new()
-            // A click anywhere else closes it.
-            .push(mouse_area(scrim).on_press(Msg::PaletteClose))
+            // A click anywhere else closes it. The page under it gets neither
+            // the pointer nor the keys meant for what's pointed at.
+            .push(iced::widget::opaque(
+                mouse_area(scrim).on_press(Msg::PaletteClose),
+            ))
             .push(
                 container(iced::widget::opaque(panel))
                     .width(Length::Fill)
@@ -284,12 +281,7 @@ impl App {
         i: usize,
         look: RowLook,
     ) -> El<'_> {
-        let RowLook {
-            on,
-            lit,
-            nudge,
-            live,
-        } = look;
+        let RowLook { on, lit, live } = look;
         let fg = crate::theme::mix(
             k.secondary,
             k.text,
@@ -327,7 +319,7 @@ impl App {
         let shade = if k.dark { Color::WHITE } else { Color::BLACK };
         button(container(inner).clip(true))
             .width(Length::Fill)
-            .padding(pad(8., 10., 8., 10. + nudge))
+            .padding(pad(8., 10., 8., 10.))
             .on_press_maybe(live.then_some(Msg::PalettePick(i)))
             .style(move |_, status| {
                 let hover = live && matches!(status, button::Status::Hovered);

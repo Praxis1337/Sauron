@@ -8,7 +8,7 @@ use crate::{
         App, Msg,
     },
     icons::{icon, Icon},
-    theme::{alpha, boxed, button_paint, entry_paint, pad, rail, Btn, Colors},
+    theme::{alpha, boxed, button_paint, entry_paint, pad, rail, slim, Btn, Colors},
 };
 use iced::{
     alignment,
@@ -280,10 +280,16 @@ impl App {
         let body = column![
             header,
             container(hline(k)).padding(pad(12., 0., 0., 0.)),
-            scrollable(list)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(rail(k)),
+            // Clear of the scrollbar, which would take the clicks.
+            scrollable(
+                container(list)
+                    .width(Length::Fill)
+                    .padding(pad(0., 16., 0., 0.))
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(slim())
+            .style(rail(k)),
             container(hline(k)).padding(pad(8., 0., 10., 0.)),
             add_row,
         ]

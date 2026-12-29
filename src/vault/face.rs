@@ -684,7 +684,7 @@ fn forget_face_unchecked(p: &AppPaths) -> Result<()> {
         Err(e) => return Err(format!("Could not remove the face profile: {e}")),
     }
     keyring_forget(p).map_err(|e| {
-        format!("Face profile removed. Use Forget saved password to retry keyring cleanup. {e}")
+        format!("Your face is removed, but its saved password isn't. Try again. {e}")
     })?;
     Ok(())
 }
@@ -782,6 +782,22 @@ fn keyring_read(p: &AppPaths) -> Result<Zeroizing<String>> {
             Zeroizing::new(e.into_bytes());
             "Invalid keyring entry.".to_string()
         })
+}
+
+/// Whether face unlock is on: a folder password is saved for it. Never
+/// opens a window; [`KEYRING_LOCKED`] when the login keyring is locked.
+pub fn password_saved(p: &AppPaths) -> Result<bool> {
+    let mut keys = vec![vault_key(p)?.to_string()];
+    keys.extend(legacy_vault_keys(p));
+    for key in keys {
+        match keyring::saved_quietly(&key) {
+            Ok(()) => return Ok(true),
+            Err(e) if e == keyring::NOT_SET_UP => (),
+            Err(e) if e == keyring::LOCKED => return Err(KEYRING_LOCKED.into()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a password is saved, under the current or a pre-rename key.

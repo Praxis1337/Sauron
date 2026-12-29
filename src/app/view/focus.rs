@@ -663,7 +663,7 @@ impl App {
         ]
         .spacing(16)
         .align_y(Alignment::End);
-        let side = if fo.inspector {
+        let side = if self.focus_side_open() {
             self.focus_inspector(k)
         } else {
             self.focus_rail(k)
@@ -721,12 +721,20 @@ impl App {
 
     /// About how wide one task column is.
     fn focus_column_w(&self) -> f32 {
-        let side = if self.focus.inspector {
+        let side = if self.focus_side_open() {
             self.focus_inspector_w()
         } else {
             RAIL_W
         };
         ((self.focus_width() - side - 16. - 24.) / 3.).max(COLUMN_MIN)
+    }
+
+    /// Whether the side panel shows, not its slim rail with the clock. It
+    /// folds by itself when the board's three columns wouldn't fit beside it,
+    /// unless it was asked for.
+    pub(in crate::app) fn focus_side_open(&self) -> bool {
+        let beside = self.focus_width() - self.focus_inspector_w() - 16. - 24.;
+        self.focus.inspector && (self.focus.inspector_asked || beside / 3. >= COLUMN_MIN)
     }
 
     fn focus_inspector_w(&self) -> f32 {
@@ -824,6 +832,7 @@ impl App {
             );
         }
         let middle: El<'_> = scrollable(chips)
+            .style(crate::theme::rail(k))
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new().width(2).scroller_width(2),
             ))
@@ -831,7 +840,7 @@ impl App {
             .into();
         // The inspector's button: a window with its right pane filled in
         // while the inspector shows, as on macOS.
-        let open = fo.inspector;
+        let open = self.focus_side_open();
         let ic = k.secondary;
         let glyph = container(
             row![
@@ -946,7 +955,7 @@ impl App {
             .is_some_and(|at| at.elapsed().as_secs_f32() < 4.);
         // In a narrow window the columns keep a readable width and scroll
         // sideways instead of squeezing.
-        let side = if fo.inspector {
+        let side = if self.focus_side_open() {
             self.focus_inspector_w()
         } else {
             RAIL_W
@@ -1035,40 +1044,48 @@ impl App {
                     .padding([4, 2]),
                 );
             }
-            let portion = if s == Section::Done && fo.inspector {
+            let portion = if s == Section::Done && self.focus_side_open() {
                 4
             } else {
                 5
             };
-            let column =
-                container(column![header, scrollable(cards).height(Length::Fill)].spacing(8))
-                    .padding(10)
-                    .width(if tight {
-                        Length::Fixed(COLUMN_MIN)
+            let column = container(
+                column![
+                    header,
+                    scrollable(cards)
+                        .direction(crate::theme::slim())
+                        .style(crate::theme::rail(k))
+                        .height(Length::Fill)
+                ]
+                .spacing(8),
+            )
+            .padding(10)
+            .width(if tight {
+                Length::Fixed(COLUMN_MIN)
+            } else {
+                Length::FillPortion(portion)
+            })
+            .height(Length::Fill)
+            .style(move |_: &Theme| container::Style {
+                background: Some(
+                    if target {
+                        alpha(k.accent, if k.dark { 0.14 } else { 0.08 })
                     } else {
-                        Length::FillPortion(portion)
-                    })
-                    .height(Length::Fill)
-                    .style(move |_: &Theme| container::Style {
-                        background: Some(
-                            if target {
-                                alpha(k.accent, if k.dark { 0.14 } else { 0.08 })
-                            } else {
-                                return boxed_light(k, light);
-                            }
-                            .into(),
-                        ),
-                        border: iced::Border {
-                            color: if target {
-                                alpha(k.accent, 0.45)
-                            } else {
-                                Color::TRANSPARENT
-                            },
-                            width: 1.,
-                            radius: 12.into(),
-                        },
-                        ..Default::default()
-                    });
+                        return boxed_light(k, light);
+                    }
+                    .into(),
+                ),
+                border: iced::Border {
+                    color: if target {
+                        alpha(k.accent, 0.45)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: 1.,
+                    radius: 12.into(),
+                },
+                ..Default::default()
+            });
             cols = cols.push(if lifted.is_some() {
                 El::from(mouse_area(column).on_move(move |_| f(FocusMsg::CardOverColumn(s))))
             } else {
@@ -1077,6 +1094,7 @@ impl App {
         }
         let cols: El<'_> = if tight {
             scrollable(cols)
+                .style(crate::theme::rail(k))
                 .direction(scrollable::Direction::Horizontal(
                     scrollable::Scrollbar::new().width(4).scroller_width(4),
                 ))
@@ -1222,10 +1240,9 @@ impl App {
         if !done {
             if let Some(first_line) = t.description.lines().map(str::trim).find(|l| !l.is_empty()) {
                 c = c.push(
-                    container(label(first_line, 11, k.secondary).wrapping(text::Wrapping::None))
+                    container(super::widgets::one_line(first_line, 11., k.secondary, None))
                         .padding(pad(0., 0., 0., 28.))
-                        .width(Length::Fill)
-                        .clip(true),
+                        .width(Length::Fill),
                 );
             }
         }
@@ -1750,7 +1767,7 @@ impl App {
             .width(Length::Fill)
             .style(card_style(k))
             .into(),
-            None => btn(
+            None => super::widgets::btn_wide(
                 k,
                 Btn::Push,
                 None,
@@ -1761,7 +1778,6 @@ impl App {
                 },
                 Some(f(FocusMsg::TaskPicker(!fo.task_picker))),
             )
-            .width(Length::Fill)
             .padding([6, 12])
             .into(),
         };
@@ -1814,11 +1830,16 @@ impl App {
                 );
             }
             c = c.push(
-                container(scrollable(rows).height(Length::Shrink))
-                    .width(Length::Fill)
-                    .max_height(180)
-                    .padding(4)
-                    .style(card_style(k)),
+                container(
+                    scrollable(rows)
+                        .direction(crate::theme::slim())
+                        .style(crate::theme::rail(k))
+                        .height(Length::Shrink),
+                )
+                .width(Length::Fill)
+                .max_height(180)
+                .padding(4)
+                .style(card_style(k)),
             );
         }
         c = c
@@ -1826,7 +1847,11 @@ impl App {
             .push(modes)
             .push(label(mode_hint, 11, k.tertiary))
             .push(lengths);
-        scrollable(c).height(Length::Fill).into()
+        scrollable(c)
+            .direction(crate::theme::slim())
+            .style(crate::theme::rail(k))
+            .height(Length::Fill)
+            .into()
     }
 
     fn focus_notes<'a>(&'a self, k: Colors) -> El<'a> {
@@ -1835,7 +1860,7 @@ impl App {
         let new_btn = button(
             row![
                 icon(Icon::Plus, 12).color(Color::WHITE),
-                text("New").size(13).color(Color::WHITE),
+                strong("New", 13, Color::WHITE),
                 super::widgets::mini_glyph(
                     super::widgets::MiniKind::Chevron(if fo.new_menu { 1. } else { 0. }),
                     9.,
@@ -2442,6 +2467,7 @@ impl App {
                 column![
                     caps("Linked from", k.secondary),
                     scrollable(chips)
+                        .style(crate::theme::rail(k))
                         .direction(scrollable::Direction::Horizontal(
                             scrollable::Scrollbar::new().width(2).scroller_width(2),
                         ))
@@ -2514,7 +2540,12 @@ impl App {
         // carried note under the pointer, and shows Undo after a move.
         let list_area: El<'_> = {
             let mut layers = Stack::new()
-                .push(scrollable(list).height(Length::Fill))
+                .push(
+                    scrollable(list)
+                        .direction(crate::theme::slim())
+                        .style(crate::theme::rail(k))
+                        .height(Length::Fill),
+                )
                 .width(Length::Fill)
                 .height(Length::Fill);
             if let Some(d) = carrying {
@@ -2816,11 +2847,20 @@ impl App {
                 container(Space::new().width(Length::Fill).height(1)).style(fill(k.separator, 0.)),
             );
         }
-        container(column![head, scrollable(rows).height(Length::Fill)].spacing(12))
-            .padding([16, 20])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        container(
+            column![
+                head,
+                scrollable(rows)
+                    .direction(crate::theme::slim())
+                    .style(crate::theme::rail(k))
+                    .height(Length::Fill)
+            ]
+            .spacing(12),
+        )
+        .padding([16, 20])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     }
 
     /// The right-click menu of a note in the list.
@@ -3282,6 +3322,8 @@ impl App {
             col = col.push(code_block(&lines));
         }
         scrollable(container(col).padding([16, 20]).width(Length::Fill))
+            .direction(crate::theme::slim())
+            .style(crate::theme::rail(k))
             .id(NOTE_READ_SCROLL)
             .height(Length::Fill)
             .into()
@@ -3784,7 +3826,11 @@ impl App {
         if armed {
             c = c.push(label("Press again to delete this task.", 11, k.danger));
         }
-        scrollable(c).height(Length::Fill).into()
+        scrollable(c)
+            .direction(crate::theme::slim())
+            .style(crate::theme::rail(k))
+            .height(Length::Fill)
+            .into()
     }
 }
 

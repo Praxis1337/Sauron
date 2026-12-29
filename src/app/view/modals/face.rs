@@ -2,11 +2,11 @@
 //! with what to say under it, the unlock sheet made of only that, the
 //! guided enrollment mirror, and the camera-off warning.
 
-use super::super::super::{glass, halo, App, FaceCheck, Modal, Msg};
-use super::super::{widgets::*, El, BAR};
+use super::super::super::{halo, App, FaceCheck, Modal, Msg};
+use super::super::{widgets::*, El};
 use crate::{
     icons::{icon, Icon},
-    theme::{alpha, boxed, fill, pad, Btn, Colors},
+    theme::{alpha, boxed, pad, Btn, Colors},
 };
 use iced::{
     alignment,
@@ -174,7 +174,9 @@ impl App {
                     vault::face::PAUSED.into()
                 } else if self.error == vault::face::NO_MATCH {
                     match purpose {
-                        FaceCheck::Unlock => "Try again, or type your password.",
+                        FaceCheck::Unlock => {
+                            "Look straight at the camera and try again, or use your password."
+                        }
                         _ => "That didn't look like the face you saved. Try again.",
                     }
                     .into()
@@ -207,35 +209,6 @@ impl App {
             .push(face_title(k, title))
             .push(detail(k, &line))
             .into()
-    }
-
-    /// The face check with its words, among a form's other rows, while one
-    /// runs or has just finished.
-    pub(in crate::app::view) fn halo_block<'a>(&self, k: Colors) -> Option<El<'a>> {
-        let (_, _, purpose) = self.halo?;
-        let face = self.face_now(k)?;
-        if purpose == FaceCheck::Enroll {
-            return Some(self.scan_block(&face));
-        }
-        let place = halo::Place {
-            width: super::FORM_INSIDE,
-            height: 150.,
-            cy: 75.,
-            spread: 0.5,
-        };
-        Some(
-            Column::new()
-                .spacing(4)
-                .width(Length::Fill)
-                .push(over_light(
-                    face.light(place, None),
-                    place,
-                    1.,
-                    face_icons(&face, 150., 1.),
-                ))
-                .push(self.face_says(&face, purpose, 1.))
-                .into(),
-        )
     }
 
     /// Whether the unlock sheet is only the face check: while it runs, and
@@ -333,47 +306,8 @@ impl App {
     pub(in crate::app::view) fn face_leaving(&self, k: Colors, leaving: &halo::Leaving) -> El<'_> {
         let left = leaving.left(Instant::now());
         let face = self.face_at(k.faded(left), halo::Kind::Matched, leaving.at, leaving.from);
-        let panel = container(glass::float(
-            k.faded(left),
-            super::CORNER,
-            None,
-            self.backdrop.image.is_some(),
-            self.face_card(&face, FaceCheck::Unlock, left, Space::new().into()),
-        ))
-        .max_width(FACE_WIDTH);
-        let mut layers = Stack::new().width(Length::Fill).height(Length::Fill);
-        if let Some(page) = self.backdrop_image(left) {
-            layers = layers.push(page);
-        }
-        let tint = self.backdrop_tint();
-        layers = layers.push(
-            container(panel)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(alignment::Horizontal::Center)
-                .padding(pad(BAR + super::TOP_GAP - 10. * (1. - left), 20., 20., 20.))
-                .style(fill(alpha(Color::BLACK, tint * left), 0.)),
-        );
-        iced::widget::opaque(iced::widget::mouse_area(layers).on_press(Msg::Close))
-    }
-
-    /// The guided enrollment: the round camera mirror inside its band of
-    /// light, with what to do next underneath. The light is the sheet's, or
-    /// its own where the sheet has none (see `face_setup`).
-    pub(in crate::app::view) fn scan_block<'a>(&self, face: &halo::Face) -> El<'a> {
-        let place = halo::Place {
-            width: super::FORM_INSIDE,
-            height: 280.,
-            cy: 140.,
-            spread: 0.8,
-        };
-        let light = face.light(place, self.scan_band().as_ref());
-        over_light(
-            light,
-            place,
-            1.,
-            container(self.scan_inside(face)).padding(pad(22., 0., 0., 0.)),
-        )
+        let body = self.face_card(&face, FaceCheck::Unlock, left, Space::new().into());
+        self.leaving_panel(k, left, FACE_WIDTH, body)
     }
 
     /// The band of light round the mirror now.

@@ -841,6 +841,7 @@ mod tests {
                 Kind::Rest,
                 Kind::Goal,
                 Kind::Here,
+                Kind::Slides,
             ] {
                 let mut all = Moments::new(t0);
                 all.bring(&[Moment::new(kind, "Focus done", String::new(), t0)]);
@@ -990,6 +991,66 @@ mod tests {
                     for (i, ink_of) in inks.into_iter().enumerate() {
                         let c = contrast(over(ink_of, ink(under, 1.)), under);
                         assert!(c >= 4.5, "{mode:?} {tones:?} ink {i} at {x},{y}, {ms}: {c}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Over Eyes' light in the pill's glass, each tint however strong, with
+    /// a dark wallpaper behind or a white one: at rest and as the slider.
+    #[test]
+    fn words_read_over_eyes_light() {
+        use super::super::{eyes, pill::SMOKE};
+        use crate::app::desktop_clock::{
+            eyes::{Lit, Row},
+            model::Eyes,
+        };
+        use sauron::eye_comfort::EyeTint;
+        let k = Colors::new(ThemeMode::Dark);
+        let (w, h) = (270u32, 23u32);
+        let (size, tall) = ((0., w as f32), (0., h as f32));
+        let orange = crate::theme::mix(rgb([0xd9, 0x77, 0x57]), Color::WHITE, 0.12);
+        for frost in [30u8, 110] {
+            let base = ink(over(SMOKE, Color::from_rgb8(frost, frost, frost)), 1.);
+            let unlit = contrast(over(orange, base), over(base, base));
+            for tint in EyeTint::ALL {
+                for level in [1, 40, 100] {
+                    let rest = Lit::still(Eyes {
+                        dim: true,
+                        level,
+                        tint: (tint != EyeTint::Neutral).then(|| tint.rgb()),
+                        next: None,
+                    });
+                    let open = Lit {
+                        row: Row::Open,
+                        glow: 0.12,
+                        fill: 1.,
+                        ..rest
+                    };
+                    for (e, open) in [(rest, false), (open, true)] {
+                        let mut img = Pixmap::new(w, h).unwrap();
+                        eyes::glass_light(&mut img, &e, size, tall, 1.);
+                        let mut lit = false;
+                        for x in 1..w - 1 {
+                            let p = img.pixel(x, h / 2).unwrap().demultiply();
+                            let a = f32::from(p.alpha()) / 255.;
+                            let p = Color::from_rgba8(p.red(), p.green(), p.blue(), a);
+                            let under = over(p, base);
+                            lit |= a > 0.2;
+                            let reads = |tone: Color| contrast(over(tone, ink(under, 1.)), under);
+                            let what = format!("{tint:?} {level} on {frost} at {x}");
+                            assert!(reads(eyes::time_tone(&k, &e)) >= 4.5, "{what}");
+                            if open {
+                                assert!(reads(Color { a: 0.9, ..k.text }) >= 4.5, "{what}");
+                                continue;
+                            }
+                            let grey = reads(eyes::over_glass(k.secondary, &k, &e));
+                            assert!(grey >= 4.5, "{what}: {grey}");
+                            let hours = reads(eyes::hours_tone(orange, &k, &e));
+                            assert!(hours >= unlit.min(4.5), "{what}: {hours}, {unlit}");
+                        }
+                        assert!(lit, "{tint:?} {level}: it shows");
                     }
                 }
             }

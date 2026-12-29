@@ -1,9 +1,10 @@
 mod notices;
+pub(in crate::app) mod side;
 
 use super::super::{
     glass,
     glow::{Light, Opened, Side},
-    App, Modal, Msg, UnlockHow, VaultPick,
+    App, Modal, Msg, VaultPick,
 };
 use super::{widgets::*, El};
 use crate::{
@@ -197,7 +198,7 @@ impl App {
             ))
             .into()
         });
-        let about = "Encrypted folders and browsers. Locked items can't be read without you.";
+        let about = "What's locked can't be read without you.";
         let actions = row![unlock_all, lock_all]
             .spacing(8)
             .align_y(Alignment::Center);
@@ -213,23 +214,60 @@ impl App {
             ]
             .into()
         } else {
-            row![
-                container(page_intro(k, "Vault", about)).width(Length::Fill),
-                column![actions]
-                    .push(session)
-                    .spacing(8)
-                    .align_x(Alignment::End),
+            // Room for a second line when it's narrow, so the session never
+            // moves the page.
+            let under = if self.vault_list_width() < 450. {
+                38.
+            } else {
+                28.
+            };
+            column![
+                row![serif("Vault", 40., k.text), fill_w(), actions]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                row![container(label(about, 14, k.secondary))
+                    .width(Length::Fill)
+                    .padding(pad(2., 4., 0., 1.))]
+                .push(session)
+                .height(under),
             ]
-            .spacing(12)
-            .align_y(Alignment::Start)
             .into()
         };
         let mut page = Column::new().spacing(10).push(header);
         if let Some(b) = self.banner.as_ref().filter(|b| b.visible()) {
             page = page.push(self.vault_banner(k, b));
         }
+        // One at a time, the most pressing first.
+        let mut notices: Vec<El<'_>> = Vec::new();
+        notices.extend(self.program_notice(k, false));
+        notices.extend(
+            self.unfinished
+                .iter()
+                .map(|left| self.unfinished_notice(k, left)),
+        );
+        notices.extend(
+            self.backups
+                .iter()
+                .map(|(dir, backup)| self.backup_notice(k, dir, backup)),
+        );
         if self.face_old && !self.c.face_again_dismissed {
-            page = page.push(self.face_again_notice(k));
+            notices.push(self.face_again_notice(k));
+        }
+        let all = notices.len();
+        let at = self.vault_notice % all.max(1);
+        if let Some(one) = notices.into_iter().nth(at) {
+            page = page.push(one);
+        }
+        if all > 1 {
+            let next = button(strong("Next", 12, k.accent))
+                .padding([2, 4])
+                .on_press(Msg::NextNotice)
+                .style(button_paint(k, Btn::Plain));
+            page = page.push(
+                row![label(format!("{} of {all}", at + 1), 12, k.tertiary), next]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+            );
         }
 
         if !browsers.is_empty() {
@@ -265,14 +303,14 @@ impl App {
 
                 let locking = b_folders.iter().any(|f| self.locking.contains(f));
                 let (pill_state, pill_text) = match op {
-                    _ if missing => (BadgeState::Neutral, "Data missing"),
+                    _ if missing => (BadgeState::Neutral, "Files gone"),
                     _ if locking => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Encrypt) if *protected => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Decrypt | Mode::Startup) if *protected && unlocking(b_folders) => {
                         (BadgeState::Unlocked, "Unlocking…")
                     }
-                    _ if !protected => (BadgeState::Neutral, "Unprotected"),
-                    _ if open => (BadgeState::Unlocked, "Unlocked"),
+                    _ if !protected => (BadgeState::Neutral, "Not protected"),
+                    _ if open => (BadgeState::Unlocked, "Open"),
                     _ if partly => (BadgeState::Unlocked, "Partly open"),
                     _ => (BadgeState::Locked, "Locked"),
                 };
@@ -340,7 +378,7 @@ impl App {
 
                 let locking = self.locking.contains(dir);
                 let (pill_state, pill_text) = match op {
-                    _ if vault::orphaned(&self.p, dir) => (BadgeState::Neutral, "Data missing"),
+                    _ if vault::orphaned(&self.p, dir) => (BadgeState::Neutral, "Files gone"),
                     _ if locking => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Encrypt) => (BadgeState::Locked, "Locking…"),
                     Some(Mode::Decrypt | Mode::Startup)
@@ -349,7 +387,7 @@ impl App {
                         (BadgeState::Unlocked, "Unlocking…")
                     }
                     _ if !is_managed => (BadgeState::Neutral, "Not encrypted"),
-                    _ if open => (BadgeState::Unlocked, "Unlocked"),
+                    _ if open => (BadgeState::Unlocked, "Open"),
                     _ => (BadgeState::Locked, "Locked"),
                 };
 
@@ -374,29 +412,10 @@ impl App {
             }
         }
 
-        if browsers.is_empty() && folders.is_empty() {
-            page = page.push(glass::tile(
-                k,
-                16.,
-                None,
-                container(label(
-                    "Nothing protected yet. Protect a browser profile or any folder inside your home folder below.",
-                    13,
-                    k.secondary,
-                ))
-                .padding([16, 18])
-                .width(Length::Fill),
-            ));
-        }
-
         let add_row = glass::tile(
             k,
             16.,
-            Some(if k.dark {
-                Color::from_rgba8(42, 43, 51, 0.70)
-            } else {
-                Color::from_rgba(1., 1., 1., 0.50)
-            }),
+            None,
             button(
                 container(
                     row![
@@ -421,478 +440,8 @@ impl App {
             page = page.push(label(&self.dir_error, 12, k.danger));
         }
 
-        if let Some(notice) = self.helper_notice(k) {
-            page = page.push(notice);
-        }
-        for left in &self.unfinished {
-            page = page.push(self.unfinished_notice(k, left));
-        }
-        for (dir, backup) in &self.backups {
-            page = page.push(self.backup_notice(k, dir, backup));
-        }
         page.into()
     }
-
-    /// The Vault's right-hand inspector: details for the selected browser or
-    /// folder, 2×2 metadata cards, and phone / face / password actions.
-    pub(super) fn vault_inspector<'a>(&'a self, k: Colors) -> El<'a> {
-        let (browsers, folders) = self.vault_lists();
-        let active = self.active_vault_pick(&browsers, &folders);
-
-        let meta_tile = |title_str: &'static str, value_str: String| -> El<'a> {
-            container(
-                column![
-                    label(title_str, 12, k.secondary),
-                    strong(value_str, 14, k.text)
-                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                ]
-                .spacing(4),
-            )
-            .width(Length::FillPortion(1))
-            .height(Length::Fill)
-            .padding([12, 13])
-            .clip(true)
-            .style(glass::card(k, 14., None))
-            .into()
-        };
-
-        let last_opened = |folders: &[PathBuf], open: bool| -> String {
-            match folders.iter().find_map(|f| self.opened_how.get(f)) {
-                Some(UnlockHow::Phone) => "With your phone".into(),
-                Some(UnlockHow::Face) => "With your face".into(),
-                Some(UnlockHow::Password) => "With password".into(),
-                None if open => "Open now".into(),
-                None => "Not since Sauron started".into(),
-            }
-        };
-
-        let primary_pill = |glyph: Option<El<'a>>, txt: String, msg: Option<Msg>| -> El<'a> {
-            let mut inner = Row::new().spacing(8).align_y(Alignment::Center);
-            if let Some(g) = glyph {
-                inner = inner.push(g);
-            }
-            inner = inner.push(strong(txt, 15, Color::WHITE));
-            button(
-                container(inner)
-                    .width(Length::Fill)
-                    .align_x(alignment::Horizontal::Center),
-            )
-            .width(Length::Fill)
-            .padding([12, 18])
-            .on_press_maybe(msg)
-            .style(button_paint(k, Btn::Primary))
-            .into()
-        };
-
-        let secondary_pair = |l_txt: &'static str,
-                              l_msg: Option<Msg>,
-                              r_txt: &'static str,
-                              r_msg: Option<Msg>|
-         -> El<'a> {
-            let pill = |txt: &'static str, m: Option<Msg>| -> El<'a> {
-                button(
-                    container(label(txt, 14, k.text).font(ui_font(Weight::Medium)))
-                        .width(Length::Fill)
-                        .align_x(alignment::Horizontal::Center),
-                )
-                .width(Length::FillPortion(1))
-                .padding([10, 12])
-                .on_press_maybe(m)
-                .style(button_paint(k, Btn::Push))
-                .into()
-            };
-            row![pill(l_txt, l_msg), pill(r_txt, r_msg)]
-                .spacing(10)
-                .into()
-        };
-
-        // Unlocks only this item (a browser: all its folders); the others
-        // stay locked. "Unlock all" at the top opens everything.
-        let locked_actions = |name: String, folders: Vec<PathBuf>| -> El<'a> {
-            let unlock = |how: UnlockHow| {
-                (!self.busy).then(|| Msg::UnlockItem(name.clone(), folders.clone(), how))
-            };
-            let face_msg = if self.face_enrolled {
-                unlock(UnlockHow::Face)
-            } else {
-                (!self.busy).then_some(Msg::FaceSetup)
-            };
-            let phone_text = if name.chars().count() <= 14 {
-                format!("Unlock {name} with phone")
-            } else {
-                "Unlock with phone".to_string()
-            };
-            column![
-                row![
-                    icon(Icon::InfoCircle, 13).color(k.secondary),
-                    label(
-                        format!("Only {name} opens. The others stay locked."),
-                        12,
-                        k.secondary
-                    )
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-                primary_pill(
-                    Some(mini_glyph(MiniKind::Phone, 18., Color::WHITE)),
-                    phone_text,
-                    unlock(UnlockHow::Phone),
-                ),
-                secondary_pair(
-                    "Use face",
-                    face_msg,
-                    "Use password",
-                    unlock(UnlockHow::Password)
-                ),
-                button(
-                    container(
-                        row![
-                            icon(Icon::LockOpen, 13).color(k.secondary),
-                            label("Remove encryption…", 13, k.secondary)
-                                .font(ui_font(Weight::Medium)),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    )
-                    .width(Length::Fill)
-                    .align_x(alignment::Horizontal::Center),
-                )
-                .width(Length::Fill)
-                .padding([8, 12])
-                .on_press_maybe(
-                    (!self.busy).then(|| Msg::UnprotectItem(name.clone(), folders.clone())),
-                )
-                .style(button_paint(k, Btn::Plain)),
-            ]
-            .spacing(10)
-            .into()
-        };
-
-        // Nothing left to unlock: the only way on is to start fresh.
-        let orphan_actions = |what: String, name: String, orphans: Vec<PathBuf>| -> El<'a> {
-            column![
-                row![
-                    icon(Icon::AlertCircle, 13).color(k.warning),
-                    label(
-                        format!("{name}'s encrypted files were deleted, so it can't be unlocked."),
-                        12,
-                        k.secondary
-                    )
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-                primary_pill(
-                    None,
-                    what,
-                    (!self.busy).then_some(Msg::UnprotectItem(name, orphans)),
-                ),
-            ]
-            .spacing(10)
-            .into()
-        };
-
-        match active {
-            Some(VaultPick::Browser(id)) => {
-                let Some((browser, b_folders, whole, protected, size)) =
-                    browsers.into_iter().find(|(b, ..)| b.id == id)
-                else {
-                    return Space::new().into();
-                };
-                let open = protected
-                    && !b_folders.is_empty()
-                    && b_folders.iter().all(|f| self.shows_open(f));
-                let header = row![
-                    self.browser_badge(k, browser, 52., 26., 16.),
-                    column![
-                        section_title(k, browser_title(browser)),
-                        label("Passwords, history and cookies", 13, k.secondary),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                ]
-                .spacing(14)
-                .align_y(Alignment::Center);
-
-                let orphans = self.orphans(&b_folders);
-                let status_val = if !protected {
-                    "Unprotected".to_string()
-                } else if !orphans.is_empty() {
-                    "Data missing".into()
-                } else if !whole {
-                    if open {
-                        "Partly open".into()
-                    } else {
-                        "Partly locked".into()
-                    }
-                } else if open {
-                    "Unlocked".into()
-                } else {
-                    "Locked".into()
-                };
-                let profile = browser.profile_dir(&self.p.home_dir);
-                let profile_str = short_meta_path(&tilde_path(&self.p.home_dir, &profile), 28);
-                let grid = column![
-                    row![
-                        meta_tile("Status", status_val),
-                        meta_tile("Profile", profile_str),
-                    ]
-                    .spacing(12)
-                    .height(82),
-                    row![
-                        meta_tile(
-                            "Last opened",
-                            if protected {
-                                last_opened(&b_folders, open)
-                            } else {
-                                "Not protected".into()
-                            }
-                        ),
-                        meta_tile("On close", "Lock + clear cache".into()),
-                    ]
-                    .spacing(12)
-                    .height(82),
-                ]
-                .spacing(12);
-
-                let bottom: El = if !orphans.is_empty() {
-                    orphan_actions(
-                        "Reset browser…".into(),
-                        browser_title(browser).to_owned(),
-                        orphans,
-                    )
-                } else if !protected {
-                    column![
-                        primary_pill(
-                            Some(icon(Icon::ShieldLock, 16).color(Color::WHITE).into()),
-                            format!("Protect {}", browser_title(browser)),
-                            (!self.busy && size.is_some())
-                                .then_some(Msg::ProtectBrowser(browser.id)),
-                        ),
-                        button(
-                            container(
-                                label("Choose multiple…", 14, k.text)
-                                    .font(ui_font(Weight::Medium))
-                            )
-                            .width(Length::Fill)
-                            .align_x(alignment::Horizontal::Center),
-                        )
-                        .width(Length::Fill)
-                        .padding([10, 14])
-                        .on_press_maybe((!self.busy).then_some(Msg::BrowserGuide(None)))
-                        .style(button_paint(k, Btn::Push)),
-                    ]
-                    .spacing(10)
-                    .into()
-                } else if open {
-                    column![
-                        primary_pill(
-                            Some(icon(Icon::ExternalLink, 16).color(Color::WHITE).into()),
-                            format!("Open {}", browser_title(browser)),
-                            (!self.busy)
-                                .then_some(Msg::OpenBrowser(browser.id.to_owned(), Vec::new())),
-                        ),
-                        secondary_pair(
-                            if b_folders.iter().any(|f| self.locking.contains(f)) {
-                                "Locking…"
-                            } else {
-                                "Lock now"
-                            },
-                            (!self.busy).then_some(Msg::LockItem(
-                                browser_title(browser).to_owned(),
-                                b_folders.clone(),
-                            )),
-                            "Unprotect…",
-                            (!self.busy).then(|| Msg::UnprotectItem(
-                                browser_title(browser).to_owned(),
-                                b_folders,
-                            )),
-                        ),
-                    ]
-                    .spacing(10)
-                    .into()
-                } else {
-                    locked_actions(browser_title(browser).to_owned(), b_folders)
-                };
-
-                column![header, grid, Space::new().height(Length::Fill), bottom]
-                    .spacing(16)
-                    .height(Length::Fill)
-                    .into()
-            }
-            Some(VaultPick::Folder(dir)) => {
-                let idx = folders
-                    .iter()
-                    .find(|(_, p)| p == &dir)
-                    .map(|(i, _)| *i);
-                let is_managed = vault::managed(&self.p, &dir);
-                let open = self.shows_open(&dir);
-                let missing = is_managed && !open && !dir.exists();
-                let (badge_bg, badge_fg) = folder_palette(k);
-                let title_str = dir.file_name().map_or_else(
-                    || tilde_path(&self.p.home_dir, &dir),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                let orphaned = vault::orphaned(&self.p, &dir);
-                let sub_str = if orphaned {
-                    "Encrypted files deleted"
-                } else if !is_managed {
-                    "Added · encrypt to protect its files"
-                } else if missing {
-                    "Folder deleted while locked · files safe"
-                } else {
-                    "Encrypted folder"
-                };
-
-                let header = row![
-                    container(icon(Icon::Folder, 26).color(badge_fg))
-                        .width(52)
-                        .height(52)
-                        .align_x(alignment::Horizontal::Center)
-                        .align_y(alignment::Vertical::Center)
-                        .style(fill(badge_bg, 16.)),
-                    column![
-                        section_title(k, &title_str),
-                        label(sub_str, 13, k.secondary),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                ]
-                .spacing(14)
-                .align_y(Alignment::Center);
-
-                let status_val = if orphaned {
-                    "Data missing".to_string()
-                } else if !is_managed {
-                    "Not encrypted".to_string()
-                } else if open {
-                    "Unlocked".into()
-                } else {
-                    "Locked".into()
-                };
-                let folder_str = short_meta_path(&tilde_path(&self.p.home_dir, &dir), 28);
-                let grid = column![
-                    row![
-                        meta_tile("Status", status_val),
-                        meta_tile("Folder", folder_str),
-                    ]
-                    .spacing(12)
-                    .height(82),
-                    row![
-                        meta_tile(
-                            "Last opened",
-                            if is_managed {
-                                last_opened(std::slice::from_ref(&dir), open)
-                            } else {
-                                "Not yet".into()
-                            }
-                        ),
-                        meta_tile("On close", format!("Lock {title_str} or Lock all")),
-                    ]
-                    .spacing(12)
-                    .height(82),
-                ]
-                .spacing(12);
-
-                let bottom: El = if orphaned {
-                    orphan_actions("Reset folder…".into(), title_str, vec![dir])
-                } else if !is_managed {
-                    column![
-                        primary_pill(
-                            Some(icon(Icon::Lock, 16).color(Color::WHITE).into()),
-                            "Encrypt folder…".into(),
-                            (!self.busy).then_some(Msg::Open(Mode::Encrypt)),
-                        ),
-                        button(
-                            container(
-                                label("Remove from list", 14, k.text)
-                                    .font(ui_font(Weight::Medium))
-                            )
-                            .width(Length::Fill)
-                            .align_x(alignment::Horizontal::Center),
-                        )
-                        .width(Length::Fill)
-                        .padding([10, 14])
-                        .on_press_maybe((!self.busy).then_some(()).and(idx.map(Msg::Remove)))
-                        .style(button_paint(k, Btn::Push)),
-                    ]
-                    .spacing(10)
-                    .into()
-                } else if open {
-                    column![
-                        primary_pill(
-                            Some(icon(Icon::Lock, 16).color(Color::WHITE).into()),
-                            if self.locking.contains(&dir) {
-                                format!("Locking {title_str}…")
-                            } else {
-                                format!("Lock {title_str}")
-                            },
-                            (!self.busy).then_some(Msg::LockItem(
-                                title_str.clone(),
-                                vec![dir.clone()],
-                            )),
-                        ),
-                        secondary_pair(
-                            "Show in Files",
-                            // Not at its path when it was moved while open.
-                            self.open_dirs
-                                .contains(&dir)
-                                .then(|| Msg::OpenFolder(dir.clone())),
-                            "Unprotect…",
-                            (!self.busy)
-                                .then(|| Msg::UnprotectItem(title_str.clone(), vec![dir])),
-                        ),
-                    ]
-                    .spacing(10)
-                    .into()
-                } else {
-                    locked_actions(title_str, vec![dir])
-                };
-
-                column![header, grid, Space::new().height(Length::Fill), bottom]
-                    .spacing(16)
-                    .height(Length::Fill)
-                    .into()
-            }
-            None => column![
-                container(icon(Icon::Shield, 26).color(k.accent))
-                    .width(52)
-                    .height(52)
-                    .align_x(alignment::Horizontal::Center)
-                    .align_y(alignment::Vertical::Center)
-                    .style(fill(k.tint(k.accent), 16.)),
-                section_title(k, "Nothing protected yet"),
-                label(
-                    "Protect a browser profile or any folder in your home directory so nobody can read your cookies, sessions or private files while locked.",
-                    13,
-                    k.secondary,
-                ),
-                Space::new().height(Length::Fill),
-                primary_pill(
-                    Some(icon(Icon::Plus, 16).color(Color::WHITE).into()),
-                    "Protect a browser or folder".into(),
-                    (!self.busy).then_some(Msg::BrowserGuide(None)),
-                ),
-            ]
-            .spacing(12)
-            .height(Length::Fill)
-            .into(),
-        }
-    }
-}
-
-/// Middle-truncate long paths so they stay within 2 lines inside Vault inspector tiles.
-fn short_meta_path(path: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = path.chars().collect();
-    if chars.len() <= max_chars {
-        return path.to_owned();
-    }
-    let tail = (max_chars / 2).max(8);
-    let head = max_chars.saturating_sub(tail + 1);
-    let prefix: String = chars[..head].iter().collect();
-    let suffix: String = chars[chars.len() - tail..].iter().collect();
-    format!("{prefix}…{suffix}")
 }
 
 impl App {
@@ -976,21 +525,10 @@ enum BadgeState {
 
 /// Its words fade in (`come`, 0 to 1) when they've just changed.
 fn vault_badge<'a>(k: Colors, state: BadgeState, label_str: &str, come: f32) -> El<'a> {
+    // The same everywhere: green is safe, amber is open.
     let (fg, bg) = match state {
-        BadgeState::Locked => {
-            if k.dark {
-                (rgb(0xffd479), Color::from_rgba8(255, 185, 70, 0.22))
-            } else {
-                (rgb(0x8a4b00), Color::from_rgba8(255, 200, 120, 0.48))
-            }
-        }
-        BadgeState::Unlocked => {
-            if k.dark {
-                (rgb(0x6ee7b7), Color::from_rgba8(74, 222, 128, 0.22))
-            } else {
-                (rgb(0x0f5b33), Color::from_rgba8(120, 220, 160, 0.48))
-            }
-        }
+        BadgeState::Locked => (k.success, k.tint(k.success)),
+        BadgeState::Unlocked => (k.warning, k.tint(k.warning)),
         BadgeState::Neutral => (k.secondary, alpha(k.secondary, 0.14)),
     };
     let fg = alpha(fg, come);

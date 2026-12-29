@@ -9,7 +9,7 @@ use crate::{
     app::{App, Msg},
     icons::{icon, Icon},
     layers::clean_canvas,
-    theme::{alpha, boxed, button_paint, entry_paint, fill, pad, rail, Btn, Colors},
+    theme::{alpha, boxed, button_paint, entry_paint, fill, pad, rail, slim, Btn, Colors},
 };
 use iced::{
     alignment,
@@ -218,8 +218,10 @@ impl App {
                     .width(Length::Fill)
                     .padding(pad(0., 6., 12., 0.)),
             )
+            .id(super::page_scroll())
             .width(Length::Fill)
             .height(Length::Fill)
+            .direction(slim())
             .style(rail(k))
             .into()
         } else {
@@ -423,6 +425,7 @@ impl App {
                 inner = inner.push(
                     row![
                         scrollable(chips)
+                            .style(rail(k))
                             .direction(scrollable::Direction::Horizontal(
                                 scrollable::Scrollbar::new().width(4).scroller_width(4),
                             ))

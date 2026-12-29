@@ -116,6 +116,8 @@ impl App {
                 clock: self.island_desk.clock,
                 bar: BAR_H,
                 doing,
+                eyes: self.island_eyes(),
+                frost: self.island_desk.frost.clone(),
             };
             let moved = (!self.calm()).then(|| since_when.elapsed());
             island_picture(&scene, wall, moved)
@@ -191,6 +193,14 @@ impl App {
                     TimerShows::ToGo => "What's left of today's target",
                     TimerShows::Week => "The week's total so far",
                 },
+            ),
+            IslandRow::Swap if p.timer_first => (
+                Doing::Nothing,
+                "The timer first, the total under the pointer",
+            ),
+            IslandRow::Swap => (
+                Doing::Nothing,
+                "The total first, the timer under the pointer",
             ),
             IslandRow::Seconds if p.seconds => (Doing::Nothing, "The timer counts the seconds"),
             IslandRow::Seconds => (Doing::Nothing, "The timer counts the minutes"),

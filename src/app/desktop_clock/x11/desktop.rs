@@ -1,7 +1,7 @@
 //! The display the island lives on: the X11 connection, the primary
 //! monitor and its top bar, where the pill sits on it, GNOME's clock as it
 //! shows it there, and the screen behind the cards, frosted.
-use super::{permanent, Result};
+use super::{permanent, pointer::Rect, Result};
 use crate::app::desktop_clock::{
     behind::{Behind, Frosting},
     dconf::{Changed, UNHEARD_LOOK},
@@ -24,6 +24,12 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
+/// Whether a fullscreen window is on this monitor: over all of it, or, not
+/// resized yet, with its middle there.
+fn is_on(w: Rect, monitor: Rect) -> bool {
+    fills(w, monitor) || middle_in(w, monitor)
+}
+
 /// The X11 connection and the primary monitor the island lives on: its
 /// place and size on the screen, and its top bar's height (`top`, 0 when
 /// there's none to dock on).
@@ -33,7 +39,7 @@ pub(super) struct Desktop {
     pub(super) screen_size: (u16, u16),
     pub(super) compositor: Atom,
     pub(super) active: Atom,
-    state: Atom,
+    pub(super) state: Atom,
     fullscreen: Atom,
     pub(super) area: Atom,
     pub(super) visual: u32,
@@ -67,6 +73,39 @@ fn work_top(each: &[u32], whole: &[u32], (x, y, w, h): (i32, i32, i32, i32)) -> 
     });
     let top = own.map(|r| r[1]).or_else(|| whole.get(1).copied())?;
     Some(top as i32 - y)
+}
+/// The same as the desktop says it now. GNOME writes each monitor's before
+/// the one for all, whose change is what sets the island up again.
+fn work_area(c: &RustConnection, root: Window, monitor: Rect) -> Result<Option<i32>> {
+    Ok(work_top(
+        &cardinals(c, root, "_GTK_WORKAREAS_D0")?,
+        &cardinals(c, root, "_NET_WORKAREA")?,
+        monitor,
+    ))
+}
+/// Where the primary monitor (else the first) is on the root window.
+fn primary(c: &RustConnection, root: Window) -> Result<Rect> {
+    let monitors = randr::get_monitors(c, root, true)?.reply()?.monitors;
+    let m = monitors
+        .iter()
+        .find(|m| m.primary)
+        .or_else(|| monitors.first())
+        .ok_or("No monitor")?;
+    Ok((
+        i32::from(m.x),
+        i32::from(m.y),
+        i32::from(m.width),
+        i32::from(m.height),
+    ))
+}
+/// Whether the middle of `w` is on the monitor `m`.
+fn middle_in(w: Rect, m: Rect) -> bool {
+    let (x, y) = (w.0 + w.2 / 2, w.1 + w.3 / 2);
+    (m.0..m.0 + m.2).contains(&x) && (m.1..m.1 + m.3).contains(&y)
+}
+/// Whether `w` covers all of the monitor `m`.
+fn fills(w: Rect, m: Rect) -> bool {
+    w.0 <= m.0 && w.1 <= m.1 && w.0 + w.2 >= m.0 + m.2 && w.1 + w.3 >= m.1 + m.3
 }
 /// The root window's CARDINAL property `name`; empty without it.
 pub(super) fn cardinals(c: &RustConnection, root: Window, name: &str) -> Result<Vec<u32>> {
@@ -168,13 +207,7 @@ impl Desktop {
             root,
             &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
         )?;
-        let monitors = randr::get_monitors(&c, root, true)?.reply()?.monitors;
-        let m = monitors
-            .iter()
-            .find(|m| m.primary)
-            .or_else(|| monitors.first())
-            .ok_or("No monitor")?;
-        let (x, y, w, h) = (m.x as i32, m.y as i32, m.width as i32, m.height as i32);
+        let (x, y, w, h) = primary(&c, root)?;
         let (min_w, min_h) = min_display();
         if w < min_w || h < min_h {
             return Err(permanent(format!(
@@ -182,13 +215,7 @@ impl Desktop {
             )));
         }
         let area = c.intern_atom(false, b"_NET_WORKAREA")?.reply()?.atom;
-        // GNOME writes each monitor's before the one for all, whose change
-        // is what sets the island up again.
-        let found = work_top(
-            &cardinals(&c, root, "_GTK_WORKAREAS_D0")?,
-            &cardinals(&c, root, "_NET_WORKAREA")?,
-            (x, y, w, h),
-        );
+        let found = work_area(&c, root, (x, y, w, h))?;
         let scale = text_scale(text_dpi(&c, root)?.as_deref());
         let top = found
             .filter(|top| bar_heights(scale).contains(top))
@@ -220,17 +247,41 @@ impl Desktop {
             scale,
         })
     }
-    pub(super) fn fullscreen(&self) -> bool {
-        let Ok(Some(id)) = self
+    /// The active window, if it's fullscreen on the island's monitor.
+    /// `heard` is the one whose leaving fullscreen is listened for (its
+    /// `_NET_WM_STATE`), so the island is back over the bar at once.
+    pub(super) fn fullscreen(&self, heard: &mut Option<Window>) -> bool {
+        let found = self.active_window().filter(|id| self.is_fullscreen(*id));
+        if found != *heard {
+            // A window's other changes would wake the island for nothing:
+            // only a fullscreen one is listened to. Either may be gone.
+            for (id, mask) in [
+                (*heard, EventMask::NO_EVENT),
+                (found, EventMask::PROPERTY_CHANGE),
+            ] {
+                let Some(id) = id else { continue };
+                let aux = ChangeWindowAttributesAux::new().event_mask(mask);
+                if let Ok(asked) = self.c.change_window_attributes(id, &aux) {
+                    let _ = asked.check();
+                }
+            }
+            *heard = found;
+        }
+        // Asked again: it may have left before it was listened to.
+        found.is_some_and(|id| self.is_fullscreen(id) && self.on_monitor(id))
+    }
+    fn active_window(&self) -> Option<Window> {
+        let id = self
             .c
             .get_property(false, self.root, self.active, AtomEnum::WINDOW, 0, 1)
-            .map(|cookie| cookie.reply().ok().and_then(|r| r.value32()?.next()))
-        else {
-            return false;
-        };
-        if id == 0 {
-            return false;
-        }
+            .ok()?
+            .reply()
+            .ok()?
+            .value32()?
+            .next()?;
+        (id != 0).then_some(id)
+    }
+    fn is_fullscreen(&self, id: Window) -> bool {
         self.c
             .get_property(false, id, self.state, AtomEnum::ATOM, 0, 128)
             .ok()
@@ -239,6 +290,33 @@ impl Desktop {
                 r.value32()
                     .is_some_and(|mut v| v.any(|a| a == self.fullscreen))
             })
+    }
+    /// Whether a window is on the island's monitor: one that fills another
+    /// leaves the bar where it is. When it can't be told, it is.
+    fn on_monitor(&self, id: Window) -> bool {
+        let place = || -> Option<Rect> {
+            let size = self.c.get_geometry(id).ok()?.reply().ok()?;
+            let at = self.c.translate_coordinates(id, self.root, 0, 0).ok()?;
+            let at = at.reply().ok()?;
+            Some((
+                at.dst_x.into(),
+                at.dst_y.into(),
+                size.width.into(),
+                size.height.into(),
+            ))
+        };
+        place().is_none_or(|w| is_on(w, (self.x, self.y, self.w, self.h)))
+    }
+    /// Whether the monitor or its bar changed since the island was set up.
+    /// GNOME says its work areas again whenever a workspace comes or goes,
+    /// with the bar where it was.
+    pub(super) fn moved(&self) -> bool {
+        let found = || -> Result<_> {
+            let at = primary(&self.c, self.root)?;
+            Ok((at, work_area(&self.c, self.root, at)?))
+        };
+        let was = ((self.x, self.y, self.w, self.h), self.found);
+        !found().is_ok_and(|now| now == was)
     }
     pub(super) fn idle(&self) -> Option<u32> {
         Some(
@@ -305,6 +383,16 @@ impl Desktop {
             .child;
         let windows = c.query_tree(self.root).ok()?.reply().ok()?.children;
         windows.contains(&hit).then_some(hit)
+    }
+    /// The same, and whether it's over the whole monitor: a lock screen, or
+    /// anything else that fills it.
+    pub(super) fn covered(&self) -> Option<bool> {
+        let id = self.over_bar()?;
+        let size = self.c.get_geometry(id).ok().and_then(|a| a.reply().ok());
+        Some(size.is_some_and(|s| {
+            let at = (s.x.into(), s.y.into(), s.width.into(), s.height.into());
+            fills(at, (self.x, self.y, self.w, self.h))
+        }))
     }
     /// Whether the desktop's text changed size since the island was set up.
     pub(super) fn rescaled(&self) -> bool {
@@ -519,6 +607,23 @@ mod tests {
         );
         assert!(d.gap().is_some());
         assert!(!d.rescaled());
+    }
+
+    #[test]
+    fn only_a_window_on_the_island_s_monitor_counts() {
+        let one = (0, 0, 1920, 1080);
+        let two = (1920, 0, 2560, 1440);
+        assert!(middle_in(one, one) && !middle_in(two, one));
+        // A window dragged half way is where its middle is.
+        assert!(middle_in((900, 27, 1000, 800), one));
+        assert!(!middle_in((1500, 27, 1000, 800), one));
+        // A lock screen fills it, over both or a little past it.
+        assert!(fills(one, one) && fills((-1, -1, 4482, 1442), one));
+        assert!(!fills((0, 27, 1920, 1053), one), "a maximized window");
+        // Fullscreen over both monitors, its middle is on neither's own.
+        let both = (0, 0, 3840, 1080);
+        assert!(is_on(both, one) && is_on(both, (1920, 0, 1920, 1080)));
+        assert!(!is_on(two, one));
     }
 
     #[test]

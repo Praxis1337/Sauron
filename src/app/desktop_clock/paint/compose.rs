@@ -6,7 +6,7 @@
 //! that box can reach: everywhere else the layer is clear, and a clear
 //! pixel laid over another leaves it exactly as it was, so the picture is
 //! the same to the byte as laying the whole layer, for far less work.
-use super::super::island::spring;
+use super::super::{behind::Frost, island::spring};
 use super::canvas::{round_path, smooth_path, Canvas, Fonts};
 use super::kept::{mask_part, part};
 use tiny_skia::{
@@ -292,6 +292,45 @@ pub(super) fn frost(
         None => out.draw_pixmap(0, 0, backdrop.as_ref(), &paint, place, None),
     }
     out
+}
+
+/// The pill's frost, its window's corner at `(x, y)`, laid over what
+/// `mask` lets through, at `opacity`. Past its own edges it goes on as it is
+/// there.
+pub(super) fn lay_frost(
+    out: &mut Pixmap,
+    frost: &Frost,
+    (x, y): (f32, f32),
+    opacity: f32,
+    mask: Option<&Mask>,
+) {
+    let part = match mask.map(mask_part) {
+        Some(Some(part)) => part.to_rect(),
+        Some(None) => return,
+        None => match Rect::from_xywh(0., 0., out.width() as f32, out.height() as f32) {
+            Some(all) => all,
+            None => return,
+        },
+    };
+    let (left, top, w, h) = frost.area;
+    let picture = &frost.picture;
+    let place = Transform::from_scale(
+        w as f32 / picture.width() as f32,
+        h as f32 / picture.height() as f32,
+    )
+    .post_translate(x + left as f32, y + top as f32);
+    let paint = Paint {
+        shader: Pattern::new(
+            picture.as_ref(),
+            SpreadMode::Pad,
+            FilterQuality::Bilinear,
+            opacity,
+            place,
+        ),
+        anti_alias: false,
+        ..Default::default()
+    };
+    out.fill_rect(part, &paint, Transform::identity(), mask);
 }
 
 /// Light on glass: a soft white fading down the top of the shape, and its

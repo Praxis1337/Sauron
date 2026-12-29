@@ -5,10 +5,12 @@
 //! cargo test --release --locked --bin sauron grown_frame_cost -- --ignored --nocapture
 //! SHOTS=<dir> cargo test --release --locked --bin sauron grown_pictures -- --ignored --nocapture
 use super::super::{
+    behind::Frost,
     bloom::Shine,
+    eyes::Lit,
     island::{Alert, Grow, Island, Mode, Shape, FOCUS, GROWN_H, GROWN_W, MEDIA},
     media::Playing,
-    model::{Ask, AskKind, Clock, FocusNow, Privacy, Sample, Totals, FLOAT_H},
+    model::{Ask, AskKind, Clock, Eyes, FocusNow, Privacy, Sample, Totals, FLOAT_H, PILL_W},
     notify::{BannerLight, Notice, Tray},
     picture,
     turning::CalNow,
@@ -35,6 +37,8 @@ struct World {
     tray: Tray,
     capsule: Shape,
     glass: Pixmap,
+    /// The pill's own.
+    frost: Option<Frost>,
     /// How many times the screen behind has changed.
     stirs: u8,
     playing: Playing,
@@ -65,6 +69,8 @@ struct Shot {
     /// The screen behind changed since the last frame: a video playing,
     /// a terminal scrolling.
     stir: bool,
+    /// The screen is dimmed: the pill is lit as a card grows out of it.
+    dimmed: bool,
     /// Grown up from a pill low on the screen.
     up: bool,
     /// The lights on the cards.
@@ -177,6 +183,7 @@ fn world_with(mut fonts: Fonts) -> World {
         super::Lights::default(),
         false,
         None,
+        None,
         t0,
     );
     // The cards are over the middle, wherever the pill is.
@@ -251,6 +258,7 @@ fn world_with(mut fonts: Fonts) -> World {
         tray,
         capsule,
         glass: backdrop(),
+        frost: None,
         stirs: 0,
         playing,
         ask,
@@ -321,6 +329,17 @@ fn draw_look(w: &mut World, s: &Shot, cal: &CalNow) -> (Pixmap, Shape, (f32, f32
         ask_hover: None,
         sparks: s.sparks,
     };
+    w.look.eyes = if s.dimmed {
+        Lit::still(Eyes {
+            dim: true,
+            level: 60,
+            tint: Some((255, 179, 71)),
+            next: None,
+        })
+    } else {
+        Lit::default()
+    };
+    let over_grown = ((GROWN_W - PILL_W) as f32 / 2., 0.);
     let (img, (rx, _, rw, rh, rr), settled, _) = grown(
         &w.clock,
         &mut w.fonts,
@@ -335,6 +354,7 @@ fn draw_look(w: &mut World, s: &Shot, cal: &CalNow) -> (Pixmap, Shape, (f32, f32
         s.glass.then_some(&w.glass),
         w.capsule,
         s.grow.unwrap_or(if s.up { Grow::UP } else { Grow::DOWN }),
+        w.frost.as_ref().map(|f| (f, over_grown)),
         w.t0 + s.at,
     );
     let shape = Shape {
@@ -603,6 +623,27 @@ fn runs(w: &World) -> Vec<Run> {
         name: "still",
         steps,
     });
+    // A card growing out of the pill and folding back, as the first run
+    // does; then with the screen dimmed: the light costs next to nothing.
+    for (name, dimmed, start) in [("fold", false, 28_000), ("fold-dimmed", true, 32_000)] {
+        let shot = Shot {
+            dimmed,
+            ..glass.clone()
+        };
+        let mut steps = vec![(Some(Change::Still(false)), shot.clone())];
+        steps[0].1.at = ms(start);
+        for (mode, after) in [
+            (Mode::Compact, 100),
+            (Mode::Card, 1500),
+            (Mode::Compact, 2500),
+        ] {
+            steps.extend(with(
+                Some(Change::Mode(mode)),
+                frames(ms(start + after), 40, &shot, |_, _| {}),
+            ));
+        }
+        runs.push(Run { name, steps });
+    }
     runs
 }
 
@@ -1074,4 +1115,93 @@ fn off_the_window_s_middle_shapes_grow_under_the_capsule_and_stay_in() {
             shape.w
         );
     }
+}
+
+/// The pill's own glass: the same picture a third of the size, around it.
+fn frost() -> Frost {
+    Frost {
+        picture: backdrop(),
+        area: (-93, 0, PILL_W + 186, FLOAT_H + 93),
+        read: 1,
+    }
+}
+
+/// The pill as it's drawn in its own window.
+fn drawn_pill(w: &mut World) -> (Pixmap, Shape) {
+    let mut island = Island::new(w.t0);
+    let (img, shape, _) = pill(
+        &w.clock,
+        &mut w.fonts,
+        &w.look,
+        FLOAT_H,
+        &mut island,
+        None,
+        &Shine::still(&w.playing),
+        super::Lights::default(),
+        true,
+        None,
+        w.frost.as_ref(),
+        w.t0,
+    );
+    (img, shape)
+}
+
+/// A card folds back into the pill's own glass: its last frame is the pill
+/// as its window then draws it, on dark glass and on light.
+#[test]
+fn a_card_folds_into_the_pill_s_own_glass() {
+    for light in [false, true] {
+        let mut w = world();
+        w.clock.frame.light = light;
+        w.frost = Some(frost());
+        let (alone, shape) = drawn_pill(&mut w);
+        let shot = Shot {
+            at: ms(3000),
+            glass: true,
+            ..Shot::default()
+        };
+        let (folded, _) = draw(&mut w, &shot);
+        let off = ((GROWN_W - PILL_W) / 2) as u32;
+        let half = shape.w / 2. - shape.r;
+        let mut seen = 0;
+        for y in 2..FLOAT_H as u32 - 2 {
+            for x in (PILL_W as f32 / 2. - half) as u32..(PILL_W as f32 / 2. + half) as u32 {
+                let (a, b) = (
+                    alone.pixel(x, y).unwrap(),
+                    folded.pixel(x + off, y).unwrap(),
+                );
+                assert_eq!((a.alpha(), b.alpha()), (255, 255), "({x}, {y})");
+                let far = |a: u8, b: u8| a.abs_diff(b);
+                let most = far(a.red(), b.red())
+                    .max(far(a.green(), b.green()))
+                    .max(far(a.blue(), b.blue()));
+                assert!(most <= 3, "light {light} ({x}, {y}): {a:?} {b:?}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 1000);
+    }
+}
+
+/// The pill hides what's under it, its colour is its frost's, darker; and
+/// it's black while there's none.
+#[test]
+fn the_pill_is_smoked_glass() {
+    let mut w = world();
+    let bare = |img: &Pixmap, shape: Shape| {
+        // Just inside its top, clear of its words.
+        let p = img.pixel((PILL_W as f32 / 2. + shape.x) as u32, 3).unwrap();
+        (p.red(), p.green(), p.blue(), p.alpha())
+    };
+    let (img, shape) = drawn_pill(&mut w);
+    let (r, g, b, _) = bare(&img, shape);
+    assert_eq!((r, g, b), (0, 0, 0));
+    let mut red = frost();
+    red.picture
+        .fill(tiny_skia::Color::from_rgba8(110, 20, 20, 255));
+    w.frost = Some(red);
+    let (img, shape) = drawn_pill(&mut w);
+    let (r, g, b, a) = bare(&img, shape);
+    assert_eq!(a, 255);
+    assert!((50..=70).contains(&r) && g < 25 && b < 25, "{r} {g} {b}");
 }

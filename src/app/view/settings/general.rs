@@ -7,11 +7,10 @@ use crate::{
         view::{widgets::*, El},
         App, Msg, Switch,
     },
-    icons::{icon, Icon},
+    icons::Icon,
     theme::{alpha, boxed, pad, Btn, Colors},
 };
 use iced::{
-    alignment,
     widget::{column, container, row, Space},
     Alignment, Color, Length,
 };
@@ -103,7 +102,7 @@ impl App {
             ("Help", vec![
                 setting(
                     k,
-                    "Audit log",
+                    "Activity log",
                     Some("Full log of all monitored connections (including ignored ones), SSH commands, and alerts.".into()),
                     btn(
                         k,
@@ -142,7 +141,7 @@ impl App {
         };
         // The status line rises into place whenever it changes.
         let rise = ease_out(since(self.update_anim_at, 0.3));
-        let status = container(label(update_text, 11, alpha(update_color, rise))).padding(pad(
+        let status = container(label(update_text, 12, alpha(update_color, rise))).padding(pad(
             (1. - rise) * 4.,
             0.,
             0.,
@@ -151,7 +150,7 @@ impl App {
         let mut version_col = column![row![
             column![
                 row![
-                    label(
+                    strong(
                         format!("Sauron {}", sauron::updates::installed()),
                         13,
                         k.text
@@ -175,7 +174,7 @@ impl App {
         ]
         .spacing(10)
         .align_y(Alignment::Center)
-        .padding([8, 12])];
+        .padding([10, 14])];
         if self.update_busy {
             // The install's progress, along the row's bottom edge.
             version_col = version_col.push(container(self.install_bar(k)).padding([0, 12]));
@@ -275,13 +274,8 @@ impl App {
             .style(boxed(Color::TRANSPARENT, k.control_edge, 1., 8.))
             .into()
         } else if self.update_release.is_some() && released {
-            // Ready: the Update button, with a soft pulse around it.
-            // Reduce motion: a steady glow.
-            let glow = if self.calm() {
-                1.
-            } else {
-                0.5 - 0.5 * (t * std::f32::consts::TAU / 2.2).cos()
-            };
+            // Ready: the Update button, in a soft light that settles.
+            let (glow, _) = self.update_glow();
             row![
                 // The release notes, in the update pop-up.
                 btn(k, Btn::Plain, None, "What's new", Some(Msg::ShowUpdates)),
@@ -321,7 +315,7 @@ impl App {
         }
     }
 
-    /// The update channel, and the question asked before moving to Dev.
+    /// The update channel. Moving to Dev asks first.
     fn channel_row(&self, k: Colors) -> El<'_> {
         let released = sauron::updates::is_released();
         let dev_channel = self.c.update_channel == sauron::updates::Channel::Dev;
@@ -348,10 +342,10 @@ impl App {
         };
         // Laid out like every other setting (title, then its line right
         // under it), the line fading in fresh when the channel changes.
-        let channel_row: El = row![
+        row![
             column![
-                label("Update channel", 13, k.text),
-                container(label(channel_text, 11, alpha(k.secondary, fade))).padding(pad(
+                strong("Update channel", 13, k.text),
+                container(label(channel_text, 12, alpha(k.secondary, fade))).padding(pad(
                     (1. - fade) * 3.,
                     0.,
                     0.,
@@ -364,67 +358,7 @@ impl App {
         ]
         .spacing(10)
         .align_y(Alignment::Center)
-        .padding([8, 12])
-        .into();
-        if released && self.confirm_dev_builds {
-            let warning = column![
-                row![
-                    icon(Icon::AlertTriangle, 16).color(k.warning),
-                    strong("Switch to Dev builds?", 13, k.text),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                label(
-                    "Dev builds get less testing. Features may break or Sauron may crash.",
-                    12,
-                    k.secondary
-                ),
-                label(
-                    "New ones install by themselves, without asking.",
-                    12,
-                    k.secondary
-                ),
-                label(
-                    "If you switch back, Beta updates resume once Beta has a higher build number.",
-                    12,
-                    k.secondary
-                ),
-                row![
-                    btn(
-                        k,
-                        Btn::Push,
-                        None,
-                        "Stay on Beta",
-                        Some(Msg::Toggle(Switch::DevBuilds, false))
-                    ),
-                    btn(
-                        k,
-                        Btn::Primary,
-                        None,
-                        "Switch to Dev",
-                        Some(Msg::Toggle(Switch::DevBuilds, true))
-                    ),
-                ]
-                .spacing(8)
-                .width(Length::Fill)
-                .wrap()
-                .align_x(alignment::Horizontal::Right),
-            ]
-            .spacing(6)
-            .padding(12);
-            column![
-                channel_row,
-                container(container(warning).width(Length::Fill).style(boxed(
-                    alpha(k.warning, 0.06),
-                    alpha(k.warning, 0.2),
-                    1.,
-                    8.,
-                )))
-                .padding(pad(0., 12., 12., 12.)),
-            ]
-            .into()
-        } else {
-            channel_row
-        }
+        .padding([10, 14])
+        .into()
     }
 }

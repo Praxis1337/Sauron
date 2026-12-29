@@ -37,6 +37,7 @@ impl Config {
         let mut parsed_screenshot_alerts: Option<bool> = None;
         let mut parsed_device_alerts: Option<bool> = None;
         let mut parsed_browser_intro_seen: Option<bool> = None;
+        let mut parsed_eye_slider_seen: Option<bool> = None;
         let mut parsed_welcome_seen: Option<bool> = None;
         let mut legacy_beta_intro_seen = false;
         let mut beta_intro_revision = None;
@@ -244,6 +245,13 @@ impl Config {
                     Ok(v) => parsed_browser_intro_seen = Some(v),
                     Err(err) if lenient => {
                         warnings.push(format!("{err}; using default browser_intro_seen"))
+                    }
+                    Err(err) => return Err(err),
+                },
+                "eye_slider_seen" => match parse_bool(val_bytes, line_num) {
+                    Ok(v) => parsed_eye_slider_seen = Some(v),
+                    Err(err) if lenient => {
+                        warnings.push(format!("{err}; using default eye_slider_seen"))
                     }
                     Err(err) => return Err(err),
                 },
@@ -669,6 +677,9 @@ impl Config {
         }
         if let Some(v) = parsed_browser_intro_seen {
             cfg.browser_intro_seen = v;
+        }
+        if let Some(v) = parsed_eye_slider_seen {
+            cfg.eye_slider_seen = v;
         }
         if let Some(v) = parsed_welcome_seen {
             cfg.welcome_seen = v;

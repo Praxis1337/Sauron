@@ -5,7 +5,7 @@ use super::ease_in_out;
 use crate::{
     app::Msg,
     icons::{icon, Icon},
-    theme::{alpha, button_paint, entry_paint, fill, rgb, ui_font, Btn, Colors},
+    theme::{alpha, button_paint, entry_paint, fill, rgb, slide_paint, ui_font, Btn, Colors},
 };
 use iced::{
     alignment,
@@ -21,21 +21,47 @@ pub(in crate::app::view) fn btn<'a>(
     s: &str,
     msg: Option<Msg>,
 ) -> iced::widget::Button<'a, Msg> {
+    button(btn_words(k, kind, glyph, s, msg.is_some()))
+        .on_press_maybe(msg)
+        .padding([7, 16])
+        .style(button_paint(k, kind))
+}
+
+/// [`btn`] as wide as there's room for, its words in the middle.
+pub(in crate::app::view) fn btn_wide<'a>(
+    k: Colors,
+    kind: Btn,
+    glyph: Option<Icon>,
+    s: &str,
+    msg: Option<Msg>,
+) -> iced::widget::Button<'a, Msg> {
+    let words = btn_words(k, kind, glyph, s, msg.is_some());
+    button(container(words).center_x(Length::Fill))
+        .on_press_maybe(msg)
+        .padding([7, 16])
+        .style(button_paint(k, kind))
+}
+
+/// A button's icon and name. One that can't be pressed (`on` is false) fades
+/// whole: its style fades the name, so the icon has to fade here.
+fn btn_words<'a>(k: Colors, kind: Btn, glyph: Option<Icon>, s: &str, on: bool) -> Row<'a, Msg> {
     let fg = match kind {
-        Btn::Primary | Btn::Destructive => Color::WHITE,
+        Btn::Primary | Btn::Destructive => alpha(Color::WHITE, k.window.a),
         _ => k.text,
     };
     let mut content = Row::new().spacing(5).align_y(Alignment::Center);
     if let Some(g) = glyph {
-        content = content.push(icon(g, 13).color(fg));
+        content = content.push(icon(g, 13).color(if on { fg } else { alpha(fg, 0.4) }));
     }
     if !s.is_empty() {
-        content = content.push(text(s.to_owned()).size(13));
+        content = content.push(
+            text(s.to_owned())
+                .size(13)
+                .font(ui_font(Weight::Semibold))
+                .wrapping(iced::widget::text::Wrapping::None),
+        );
     }
-    button(content)
-        .on_press_maybe(msg)
-        .padding([6, 16])
-        .style(button_paint(k, kind))
+    content
 }
 
 /// An on/off switch whose knob slides and whose colour blends to the
@@ -52,7 +78,12 @@ pub(in crate::app::view) fn switch<'a>(
     let knob = h - 4.;
     // 0 is off, 1 is on.
     let pos = if on { t } else { 1. - t };
-    let off_track = if k.dark { rgb(0x464440) } else { k.track };
+    let left = k.window.a;
+    let off_track = if k.dark {
+        alpha(rgb(0x464440), left)
+    } else {
+        k.track
+    };
     let track = crate::theme::mix(off_track, k.accent, pos);
     let edge = crate::theme::mix(
         alpha(k.text, if k.dark { 0.24 } else { 0.20 }),
@@ -64,6 +95,7 @@ pub(in crate::app::view) fn switch<'a>(
         Color::WHITE,
         pos,
     );
+    let knob_color = alpha(knob_color, left);
     let knob_view =
         container(Space::new().width(knob).height(knob)).style(move |_: &Theme| container::Style {
             background: Some(knob_color.into()),
@@ -206,4 +238,14 @@ fn segment_control<'a>(
 pub(in crate::app::view) fn segmented_width(names: &[&str]) -> f32 {
     let longest = names.iter().map(|n| n.chars().count()).max().unwrap_or(4);
     (longest as f32 * 7. + 30.) * names.len() as f32 + 6.
+}
+
+/// A slider from 0 to 100.
+pub(in crate::app::view) fn slide<'a>(k: Colors, at: u8, msg: fn(u8) -> Msg) -> El<'a> {
+    iced::widget::slider(0..=100, at, msg)
+        .width(Length::Fill)
+        .height(22)
+        .step(1u8)
+        .style(slide_paint(k))
+        .into()
 }

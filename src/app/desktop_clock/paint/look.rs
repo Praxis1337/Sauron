@@ -1,6 +1,7 @@
 //! What the capsule says, worked out and measured once a frame (but not
 //! drawn): the Day, Now and Status zones.
 use super::super::{
+    eyes::{Lit, Row},
     island::{Alert, Island, Peek, SignNow, GROWN_W},
     model::{Clock, Frame, Live, Totals, PILL_W},
     moment::Sign,
@@ -23,10 +24,14 @@ pub struct Look {
     pub alert: Option<Alert>,
     /// The island sits on the top bar.
     pub docked: bool,
+    /// Only the date and the time are on it, in its middle.
+    pub(super) bare: bool,
+    /// What covers the desktop's clock, sign included (docked).
+    pub(super) least: f32,
     /// The desktop's own date and time (docked).
     pub(super) date: Option<String>,
     pub(super) time: Option<String>,
-    /// The hours under the pointer: "3h 51m", and which they are.
+    /// The timer's hours, under the pointer unless they're swapped: "3h 51m", and which they are.
     pub(super) timer: String,
     pub(super) note: &'static str,
     /// The week's (or Attendo's period's) hours and its goal, and how much
@@ -42,8 +47,10 @@ pub struct Look {
     pub(super) sign: SignNow,
     /// The volume in the bars' place, and how far its line is there.
     pub(super) level: Option<(u8, f32)>,
-    /// Whether it says today's hours, under the pointer.
+    /// Whether the pointer is on it, for the other hours; and whether
+    /// that's the period's, the timer's being there at rest.
     pub(super) peek: Peek,
+    pub(super) timer_first: bool,
     /// The timed thing in the capsule beside the island (an alert, an eye
     /// break, a file, the Focus timer), and how wide that capsule is (0
     /// when there's none).
@@ -59,6 +66,26 @@ pub struct Look {
     /// How wide the capsule and the alert want to be.
     pub compact_w: f32,
     pub alert_w: f32,
+    /// Half of the desktop's own clock's words under it, and how large they
+    /// are drawn (0 with none there).
+    own: (f32, f32),
+    /// Eyes: the light in its glass, and the slider it turns into.
+    pub(super) eyes: Lit,
+}
+
+/// Where the sign of the desktop's own clock can be past its words, in any
+/// of the usual themes.
+const OWN_SIGN_AT: (f32, f32) = (2., 36.);
+
+impl Look {
+    /// Whether that sign would show between the island, which ends `right`
+    /// of the middle, and the capsule beside it. Their round ends show a
+    /// little more of it.
+    pub(super) fn shows_between(&self, right: f32) -> bool {
+        let (words, scale) = self.own;
+        let (from, to) = (right - words - 3., right - words + APART + 3.);
+        words > 0. && from < OWN_SIGN_AT.1 * scale && to > OWN_SIGN_AT.0 * scale
+    }
 }
 
 #[cfg(test)]
@@ -330,6 +357,21 @@ fn time_w(g: &mut Canvas, time: &str) -> f32 {
     w
 }
 
+/// The room GNOME's clock takes on its bar beside its text: on the right its
+/// sign (Do not disturb, or something unseen), as much on the left (the
+/// clock is in the middle), and the pill's round ends.
+const OWN_SIGN: f32 = 80.;
+
+/// How wide the desktop's own clock's words are under the island, at their
+/// usual size.
+fn own_clock_w(g: &mut Canvas, clock: Option<&str>) -> f32 {
+    let Some(clock) = clock else { return 0. };
+    let was = std::mem::replace(&mut g.bold, true);
+    let w = g.width(clock, 15);
+    g.bold = was;
+    w
+}
+
 /// The room between a moment's words, or a song's title, and what follows.
 pub(super) const WORDS_GAP: f32 = 8.;
 
@@ -426,6 +468,17 @@ pub fn look(
         format!("of {}", goal_text(goal)),
     );
     let mut live = NowShow::of(&m.frame, now);
+    // With no hours there's nothing to open: no signs either.
+    let marks = if m.bare {
+        Marks {
+            media: marks.media,
+            level: marks.level,
+            hushed: marks.hushed,
+            ..Marks::default()
+        }
+    } else {
+        marks
+    };
     // One thing at a time: what's playing only when nothing else is.
     let marks = Marks {
         media: marks.media && live.is_none(),
@@ -439,16 +492,22 @@ pub fn look(
         let trail = if trail > 0. { BETWEEN + trail } else { 0. };
         lead + trail + ENDS.2
     };
-    // Under the pointer it says today's hours in the period's place.
+    // Today's hours and the period's take each other's place.
     let note = if note.is_empty() { "today" } else { note };
     let note_w = NOTE_GAP + g.width(note, 12);
     let ring_w = ENDS.0 + RING + RING_GAP;
-    let timer_lead = ring_w + hours_w(&mut g, &timer) + note_w;
+    let timer_lead = if m.bare {
+        0.
+    } else {
+        ring_w + hours_w(&mut g, &timer) + note_w
+    };
     let at_rest = around(timer_lead, time_w);
     let full = now_w(&mut g, live.as_ref(), marks.media);
     // Docked it hides the desktop's clock, as far as there's room.
+    let own = own_clock_w(&mut g, clock.as_deref()) * m.bar_scale;
+    let own_sign = if own > 0. { OWN_SIGN * m.bar_scale } else { 0. };
     let least = if docked {
-        docked_least(m.bar_scale)
+        docked_least(m.bar_scale).max(own + own_sign).min(WIDEST)
     } else {
         84.
     };
@@ -458,12 +517,23 @@ pub fn look(
     } else {
         full.min(MUSIC_LINE)
     };
-    let least = if full > 0. {
-        least.min(WIDEST - 2. * (APART + beside))
+    let rest_w = at_rest.max(if full > 0. && docked {
+        // The capsule beside it covers the sign of the desktop's clock, so
+        // it keeps the room its buttons, or its words, need.
+        let needs = if marks.media {
+            MUSIC_OPEN + 0.1 * 2. * ARROW
+        } else {
+            full
+        };
+        let own = (own + own_sign)
+            .min(WIDEST - 2. * (APART + needs))
+            .max(own + 2. * APART);
+        docked_least(m.bar_scale)
+            .max(own)
+            .min(WIDEST - 2. * (APART + beside))
     } else {
         least
-    };
-    let rest_w = at_rest.max(least);
+    });
     // The capsule beside it has what's left on the right: what it says is
     // cut for it.
     let by = full - (WIDEST / 2. - rest_w / 2. - APART);
@@ -484,7 +554,11 @@ pub fn look(
     // The period and the date, if there's room for it; as wide whichever
     // hours it says, so nothing moves under the pointer.
     let peek = island.peek(now, p.motion);
-    let period_lead = ring_w + hours_w(&mut g, &period.0) + NOTE_GAP + g.width(&period.1, 12);
+    let period_lead = if m.bare {
+        0.
+    } else {
+        ring_w + hours_w(&mut g, &period.0) + NOTE_GAP + g.width(&period.1, 12)
+    };
     let lead = period_lead.max(timer_lead);
     let date_w = date.as_deref().map_or(0., |d| g.width(d, 12) + DATE_GAP);
     if around(lead, time_w + date_w) > most {
@@ -506,6 +580,8 @@ pub fn look(
     let alert_w = alert_w + 36.;
     Look {
         docked,
+        bare: m.bare,
+        least,
         tone,
         alert,
         date,
@@ -520,6 +596,7 @@ pub fn look(
         sign: island.sign(now, p.motion),
         level: island.level(now, p.motion),
         peek,
+        timer_first: p.timer_first,
         live,
         now_w,
         #[cfg(test)]
@@ -527,6 +604,24 @@ pub fn look(
         rest_w,
         compact_w,
         alert_w: alert_w.clamp(220., GROWN_W as f32 - 8.),
+        own: if docked {
+            (own / 2., m.bar_scale)
+        } else {
+            (0., 0.)
+        },
+        // It's slid only on the bar, by its time, and with its hours there.
+        eyes: if m.bare || !docked {
+            Lit {
+                row: Row::Hours,
+                come: 1.,
+                was: None,
+                fill: 0.,
+                grip: 0.,
+                ..m.eyes
+            }
+        } else {
+            m.eyes
+        },
     }
 }
 
@@ -598,6 +693,58 @@ mod tests {
             0.,
             "notifications off"
         );
+    }
+
+    /// GNOME's clock and its crossed bell are under the island, whatever
+    /// it shows: with no hours yet, or grown into a short banner.
+    #[test]
+    fn the_island_is_wider_than_the_clock_under_it() {
+        let mut fonts = Fonts::new();
+        let now = Instant::now();
+        for (clock, own) in [
+            // As GNOME 42 draws them, the bell on both sides.
+            ("Dec 29\u{2002}20:55:22", 186.),
+            ("Mon Dec 29\u{2002}20:55:22", 218.),
+        ] {
+            for bare in [true, false] {
+                for media in [false, true] {
+                    let mut m = Clock::new();
+                    m.bare = bare;
+                    let marks = Marks {
+                        media,
+                        bell: true,
+                        moon: true,
+                        ..Marks::default()
+                    };
+                    let t = Totals::default();
+                    let mut island = Island::new(now);
+                    let clock = Some(clock.to_owned());
+                    let l = look(
+                        &m,
+                        &mut fonts,
+                        &t,
+                        &mut island,
+                        true,
+                        clock,
+                        marks,
+                        None,
+                        now,
+                    );
+                    assert!(l.least >= own, "{} for {own}", l.least);
+                    if media {
+                        // The music's buttons still have their room, and
+                        // its capsule is over the bell.
+                        assert!(l.arrows_fit(), "{}", l.rest_w);
+                        assert!(l.rest_w / 2. + APART + MUSIC_REST > own / 2.);
+                    } else {
+                        assert!(l.rest_w >= l.least && l.compact_w >= l.least);
+                    }
+                    assert_eq!(l.marks.mark().is_none(), bare);
+                    // The date is there as well.
+                    assert!(l.date.is_some());
+                }
+            }
+        }
     }
 
     /// Whatever the desktop's clock says, however long, and whatever is

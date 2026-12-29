@@ -1,7 +1,7 @@
 //! Detector results to alerts: sessions, logins, programs, network,
 //! screenshots, devices; and the periodic Tick.
 
-use super::super::{halo, App, Detector, Modal, Msg};
+use super::super::{halo, told::Told, App, Detector, Modal, Msg, Switch};
 use iced::Task;
 use sauron::{
     cli::Tab,
@@ -73,10 +73,11 @@ impl App {
                         }
                         let detail =
                             format!("Someone is signed in to this computer remotely: {id}.");
-                        self.alert(detail.clone(), Detector::Sessions);
+                        let told = Told::session(&id);
+                        self.alert(detail.clone(), Detector::Sessions, &told);
                         self.log("remote_session", &detail);
                         if self.c.auto_alert_modal {
-                            windows.push(self.raise(Modal::Session(detail)));
+                            windows.push(self.raise(Modal::Session(told)));
                         }
                     }
                     return Task::batch(windows);
@@ -106,9 +107,10 @@ impl App {
                     return Task::none();
                 }
                 let detail = activity.summary();
-                self.alert(detail.clone(), Detector::Sessions);
+                let told = Told::foreign(&activity);
+                self.alert(detail, Detector::Sessions, &told);
                 if self.c.auto_alert_modal {
-                    return self.raise(Modal::Foreign(detail));
+                    return self.raise(Modal::Foreign(told));
                 }
             }
             Msg::Login(login) => {
@@ -137,9 +139,10 @@ impl App {
                 let detail = format!(
                     "{words}. It's in the computer's login records, even if it already ended."
                 );
-                self.alert(detail.clone(), Detector::Sessions);
+                let told = Told::login(&login, &self.user_name);
+                self.alert(detail, Detector::Sessions, &told);
                 if self.c.auto_alert_modal {
-                    return self.raise(Modal::Session(detail));
+                    return self.raise(Modal::Session(told));
                 }
             }
             Msg::Processes(generation, result) => {
@@ -190,7 +193,8 @@ impl App {
                 let mut windows = Vec::new();
                 for sharer in fresh {
                     let detail = sharer.detail();
-                    self.alert(detail.clone(), Detector::Programs);
+                    let told = Told::sharer(&sharer);
+                    self.alert(detail.clone(), Detector::Programs, &told);
                     self.log("sharing_program", &detail);
                     // Its screenshot alert already put up a window.
                     let shown = self
@@ -198,7 +202,7 @@ impl App {
                         .get(&sharer.pid)
                         .is_some_and(|t| t.elapsed() < SHOT_MEMORY);
                     if self.c.auto_alert_modal && !shown {
-                        windows.push(self.raise(Modal::Program(detail)));
+                        windows.push(self.raise(Modal::Program(told)));
                     }
                 }
                 return Task::batch(windows);
@@ -317,10 +321,11 @@ impl App {
                         continue;
                     }
                     let detail = format!("x11vnc screen sharing activity: {line}");
-                    self.alert(detail.clone(), Detector::Vnc);
+                    let told = Told::viewer(&line);
+                    self.alert(detail, Detector::Vnc, &told);
                     self.log("x11vnc", &line);
                     if self.c.auto_alert_modal {
-                        windows.push(self.raise(Modal::Program(detail)));
+                        windows.push(self.raise(Modal::Program(told)));
                     }
                 }
                 for peer in peers {
@@ -331,10 +336,13 @@ impl App {
                             detail = format!("{detail} · {label}");
                         }
                     }
-                    self.alert(detail.clone(), Detector::for_protocol(peer.protocol));
+                    let detector = Detector::for_protocol(peer.protocol);
+                    let threat = Modal::Threat(peer, time);
+                    let told = self.alert_told(&threat).unwrap_or_default();
+                    self.alert(detail.clone(), detector, &told);
                     self.log("remote_connection", &detail);
                     if self.c.auto_alert_modal {
-                        windows.push(self.raise(Modal::Threat(peer, time)));
+                        windows.push(self.raise(threat));
                     }
                 }
                 return Task::batch(windows);
@@ -350,19 +358,46 @@ impl App {
                     state: "ESTAB",
                     owner: None,
                 };
-                self.alert(format!("Test alert · {}", peer.detail()), Detector::Vnc);
-                return self.raise(Modal::Threat(
-                    peer,
-                    chrono::Local::now().format(ALERT_TIME_FMT).to_string(),
-                ));
+                let detail = format!("Test alert · {}", peer.detail());
+                let time = chrono::Local::now().format(ALERT_TIME_FMT).to_string();
+                let threat = Modal::Threat(peer, time);
+                let told = self.alert_told(&threat).unwrap_or_default();
+                self.alert(detail, Detector::Vnc, &told);
+                return self.raise(threat);
             }
-            Msg::Ack => {
-                self.unseen = 0;
-                self.review = [0; 3];
+            Msg::Ack => self.all_seen(),
+            Msg::AckArea(area) => {
+                self.area_seen(area.min(2));
+                if matches!(self.modal, Some(Modal::Status(_))) {
+                    self.ask.worked = Some("All seen");
+                    self.next();
+                }
             }
             Msg::ShowActivity => {
+                // Gone to look: it stays marked there until it's seen.
+                let area = self.modal.as_ref().and_then(Self::alert_area);
+                self.modal = None;
                 let go = self.update(Msg::Tab(Tab::Monitor));
-                return Task::batch([go, self.update(Msg::Close)]);
+                self.next();
+                return Task::batch([go, self.show_area(area)]);
+            }
+            Msg::DismissAlerts => {
+                self.pending.clear();
+                self.all_seen();
+                return self.update(Msg::Close);
+            }
+            Msg::ResumeChecks => {
+                return self.update(Msg::Toggle(Switch::Monitoring, true));
+            }
+            Msg::WatchArea(area) => {
+                let switches: &[Switch] = match area {
+                    0 => &[Switch::Vnc, Switch::Ssh, Switch::Tools, Switch::Sessions],
+                    1 => &[Switch::Processes],
+                    _ => &[Switch::Devices, Switch::Screenshots],
+                };
+                let on = switches.iter().map(|s| Msg::Toggle(*s, true));
+                let tasks: Vec<_> = on.map(|msg| self.update(msg)).collect();
+                return Task::batch(tasks);
             }
             Msg::Screenshot(event) => {
                 use sauron::screenshots::Event;
@@ -376,7 +411,8 @@ impl App {
                     }
                     Event::Saved(saved) => {
                         let detail = saved.detail();
-                        self.alert(detail.clone(), Detector::Screenshots);
+                        let told = Told::saved(&saved);
+                        self.alert(detail.clone(), Detector::Screenshots, &told);
                         self.log(
                             if saved.recording {
                                 "screen_recording"
@@ -387,19 +423,20 @@ impl App {
                         );
                         if self.c.auto_alert_modal {
                             let alert = if saved.recording {
-                                Modal::Recording(detail)
+                                Modal::Recording(told)
                             } else {
-                                Modal::Screenshot(detail)
+                                Modal::Screenshot(told)
                             };
                             return self.raise(alert);
                         }
                     }
                     Event::RecordingAsked(shot) => {
                         let detail = shot.recording_detail();
-                        self.alert(detail.clone(), Detector::Screenshots);
+                        let told = Told::recorder(&shot);
+                        self.alert(detail.clone(), Detector::Screenshots, &told);
                         self.log("screen_recording", &detail);
                         if self.c.auto_alert_modal {
-                            return self.raise(Modal::Recording(detail));
+                            return self.raise(Modal::Recording(told));
                         }
                     }
                     Event::Unavailable(why) => {
@@ -424,10 +461,11 @@ impl App {
                             self.recent_shots.insert(pid, now);
                         }
                         let detail = shot.detail();
-                        self.alert(detail.clone(), Detector::Screenshots);
+                        let told = Told::shot(&shot);
+                        self.alert(detail.clone(), Detector::Screenshots, &told);
                         self.log("screenshot", &detail);
                         if self.c.auto_alert_modal {
-                            return self.raise(Modal::Screenshot(detail));
+                            return self.raise(Modal::Screenshot(told));
                         }
                     }
                 }
@@ -500,10 +538,15 @@ impl App {
                                 format!("{} is using your {what}.", names.join(", "))
                             }
                         };
-                        self.alert(who.clone(), Detector::Devices);
+                        let using: Vec<_> = others
+                            .iter()
+                            .map(|u| (u.program.clone(), u.pid, u.uid))
+                            .collect();
+                        let told = Told::device(what, &using, stopped);
+                        self.alert(who.clone(), Detector::Devices, &told);
                         self.log("device_on", &who);
                         if self.c.auto_alert_modal {
-                            return self.raise(Modal::Device(device, who));
+                            return self.raise(Modal::Device(device, told));
                         }
                     }
                     Event::Off(device) => {
@@ -532,8 +575,28 @@ impl App {
                     .chain(self.alert_sent.drain(..))
                     .collect();
                 let mut commands = Vec::new();
+                // The window names the alert that was on show last.
+                let looked = match &result {
+                    Ok((_, Some(done))) => done.last().copied().unwrap_or(0),
+                    _ => 0,
+                };
+                let area = held.get(looked).and_then(Self::alert_area);
                 match result {
                     Ok((choice, done)) => {
+                        // Gone to look at one instead: Monitor still shows
+                        // that one, but not those answered before it.
+                        let look = choice == crate::popup::Choice::Activity;
+                        if choice != crate::popup::Choice::DismissAll {
+                            let dealt = |i: usize| match &done {
+                                Some(done) => done.contains(&i) && !(look && i == looked),
+                                None => !look,
+                            };
+                            for (i, m) in held.iter().enumerate() {
+                                if dealt(i) {
+                                    self.answered(self.alert_seen(m));
+                                }
+                            }
+                        }
                         // Any the window closed without dealing with wait
                         // their turn again, in the order they came.
                         if let Some(done) = done {
@@ -549,6 +612,7 @@ impl App {
                         }
                         if choice == crate::popup::Choice::DismissAll {
                             self.pending.clear();
+                            self.all_seen();
                         }
                         if self.pending.is_empty() {
                             self.unseen = 0;
@@ -557,6 +621,7 @@ impl App {
                             self.end_news();
                             commands.push(self.update(Msg::Tab(Tab::Monitor)));
                             self.focused = true;
+                            commands.push(self.show_area(area));
                             commands.push(crate::app::show_window());
                         }
                     }
@@ -596,7 +661,7 @@ impl App {
     /// Write the ignored connections counted so far to the audit log.
     pub(in crate::app) fn write_ignored(&mut self) {
         if let Err(e) = self.ignored.write(&self.audit) {
-            self.notice = format!("Audit log: {e}");
+            self.notice = format!("The activity log can't be saved: {e}");
         }
     }
 

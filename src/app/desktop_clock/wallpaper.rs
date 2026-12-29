@@ -9,8 +9,9 @@ use std::{
 };
 
 /// How often the wallpaper settings are read again while the glass is in
-/// use.
-const WALLPAPER_RECHECK: Duration = Duration::from_secs(30);
+/// use, in case a change to them went unheard ([`Wallpaper::changed`]), or
+/// the picture's file was saved over.
+pub(super) const WALLPAPER_RECHECK: Duration = Duration::from_secs(60);
 
 /// How much memory decoding the wallpaper may take: an 8K photo takes about
 /// 100 MiB. A larger one isn't read, and the glass shows the background
@@ -20,9 +21,8 @@ const WALLPAPER_DECODE_MOST: u64 = 128 << 20;
 /// The desktop's wallpaper, fitted to the monitor as GNOME fits it, kept at
 /// a third of the monitor's size: the glass shrinks what's behind it to a
 /// third and blurs it anyway. Read on a thread of its own the first time
-/// the pointer comes onto the island (or the glass shows it), not before:
-/// started there, it's usually in by the time a card opens. Looked at
-/// again at most every [`WALLPAPER_RECHECK`] while the glass is in use:
+/// the glass shows it: as the island comes up, for its pill. Looked at
+/// again when GNOME says it changed, and every [`WALLPAPER_RECHECK`]:
 /// read again only when GNOME's settings for it, its file, or the
 /// monitor's size, changed. One is kept for the island's whole run, across
 /// rebuilds of its windows.
@@ -38,6 +38,8 @@ struct Kept {
     /// way.
     looked: Option<Instant>,
     looking: bool,
+    /// The settings changed during that look: it looks once more.
+    again: bool,
     /// Counts the pictures read, so the island can tell a new one came.
     version: u64,
 }
@@ -105,6 +107,24 @@ impl Wallpaper {
         }
     }
 
+    /// GNOME's settings for it changed: look at them now.
+    pub fn changed(&self, size: (u32, u32), now: Instant) {
+        self.changed_with(size, now, settings);
+    }
+
+    /// [`Wallpaper::changed`], reading the settings with `read`.
+    fn changed_with(&self, size: (u32, u32), now: Instant, read: ReadSettings) {
+        {
+            let mut k = self.kept();
+            if k.looking {
+                k.again = true;
+                return;
+            }
+            k.looked = None;
+        }
+        let _ = self.get_with(size, now, read);
+    }
+
     /// [`Wallpaper::get`], reading the settings with `read`.
     fn get_with(&self, size: (u32, u32), now: Instant, read: ReadSettings) -> Option<Arc<Fitted>> {
         let mut k = self.kept();
@@ -126,10 +146,21 @@ impl Wallpaper {
     }
 
     /// Read the settings, and the wallpaper again if they, or its file,
-    /// changed.
+    /// changed: once more if they changed meanwhile.
     fn look(&self, size: (u32, u32), read: ReadSettings) {
+        loop {
+            self.look_once(size, read);
+            let mut k = self.kept();
+            k.looking = std::mem::take(&mut k.again);
+            if !k.looking {
+                return;
+            }
+        }
+    }
+
+    fn look_once(&self, size: (u32, u32), read: ReadSettings) {
         // Settings that crash their reading count as none (black), until
-        // the next look half a minute on.
+        // the next look a minute on.
         let source = std::panic::catch_unwind(|| read(size)).unwrap_or_else(|_| {
             Some(Source {
                 size,
@@ -138,7 +169,6 @@ impl Wallpaper {
         });
         // Settings that didn't answer: the last picture stays.
         let Some(source) = source else {
-            self.kept().looking = false;
             return;
         };
         let from = DeskFrom::of(source);
@@ -154,7 +184,6 @@ impl Wallpaper {
             .unwrap_or_else(|_| Fitted::plain(&from.source.colour, size))
         });
         let mut k = self.kept();
-        k.looking = false;
         if let Some(fitted) = fitted {
             k.from = Some(from);
             k.fitted = Some(Arc::new(fitted));
@@ -768,7 +797,7 @@ mod tests {
         settled(&wall);
         assert_eq!(wall.version(), 2);
         assert_eq!(wall.get_with((60, 30), t, plain).unwrap().size, (60, 30));
-        // Half a minute on, the settings are looked at again: unchanged,
+        // A minute on, the settings are looked at again: unchanged,
         // it isn't read again.
         let later = t + WALLPAPER_RECHECK;
         assert!(wall.get_with((60, 30), later, plain).is_some());
@@ -796,6 +825,40 @@ mod tests {
         settled(&wall);
         assert_eq!(wall.version(), 2);
         assert!(wall.get_with((60, 30), later, plain).is_some());
+    }
+
+    /// GNOME says the settings changed: looked at right away, and again
+    /// when they change during that look.
+    #[test]
+    fn a_change_said_by_gnome_is_looked_at_at_once() {
+        let wall = Wallpaper::default();
+        let t = Instant::now();
+        wall.get_with((30, 30), t, plain);
+        settled(&wall);
+        // The same settings: looked at, not read again.
+        let soon = t + Duration::from_secs(1);
+        wall.changed_with((30, 30), soon, plain);
+        settled(&wall);
+        assert_eq!(wall.kept().looked, Some(soon));
+        assert_eq!(wall.version(), 1);
+        // Others: read.
+        let other = |size| {
+            plain(size).map(|s| Source {
+                colour: "#ffffff".into(),
+                ..s
+            })
+        };
+        wall.changed_with((30, 30), soon, other);
+        settled(&wall);
+        assert_eq!(wall.version(), 2);
+        // During a look: it looks once more before it's done.
+        wall.kept().looking = true;
+        wall.changed_with((30, 30), soon, plain);
+        assert!(wall.kept().again);
+        wall.look((30, 30), plain);
+        assert!(!wall.kept().looking);
+        assert!(!wall.kept().again);
+        assert_eq!(wall.version(), 3);
     }
 
     /// Settings whose reading crashes.

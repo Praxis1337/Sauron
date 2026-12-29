@@ -779,6 +779,12 @@ pub fn saved(vault: &str) -> Result<(), String> {
     run(Access::Interactive, vault, Kind::Password, Action::Exists).map(|_| ())
 }
 
+/// [`saved`], without ever opening a window: [`LOCKED`] when the login
+/// keyring is.
+pub fn saved_quietly(vault: &str) -> Result<(), String> {
+    run(Access::Background, vault, Kind::Password, Action::Exists).map(|_| ())
+}
+
 /// Delete the saved folder password for this vault. Nothing saved is not an error.
 pub fn forget(vault: &str) -> Result<(), String> {
     run(Access::Interactive, vault, Kind::Password, Action::Forget).map(|_| ())

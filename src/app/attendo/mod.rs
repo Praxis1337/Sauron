@@ -201,18 +201,22 @@ impl App {
             Msg::AttendoResult,
         )
     }
-    /// Erase hours or Keep hours on the Disconnect sheet. While a sync
-    /// runs the sheet stays open (its buttons wait, see the form): a
-    /// Disconnect can't start then, and the choice would be lost.
+    /// The Disconnect question's answer. It stays open until that's done,
+    /// or says why it didn't work. While a sync runs a Disconnect can't
+    /// start: its button waits (see `ask_attendo`).
     pub(super) fn attendo_disconnect(&mut self, erase: bool) -> Task<Msg> {
         if self.attendo.view.busy() {
             return Task::none();
         }
-        self.modal = None;
+        self.error.clear();
         let task = self.attendo_command(Command::Disconnect);
+        let started = self.attendo.pending == Some(Command::Disconnect);
         // Only a Disconnect that started erases, once it's done: a stale
         // choice must never erase on a later one.
-        self.attendo.erase_days = erase && self.attendo.pending == Some(Command::Disconnect);
+        self.attendo.erase_days = erase && started;
+        if !started {
+            self.error = DISCONNECT_FAILED.into();
+        }
         task
     }
     /// The session ran out: say so once, with a way to sign in.
@@ -287,9 +291,21 @@ impl App {
             self.c.desktop_clock.attendo_linked = v.linked;
             self.save();
         }
+        if pending == Some(Command::Disconnect)
+            && matches!(self.modal, Some(super::Modal::AttendoDisconnect))
+        {
+            if self.attendo.view.linked {
+                self.error = DISCONNECT_FAILED.into();
+            } else {
+                self.next();
+            }
+        }
         self.clock_anchor();
     }
 }
+
+/// Under the Disconnect question.
+const DISCONNECT_FAILED: &str = "Couldn't disconnect. Try again.";
 
 #[cfg(test)]
 mod tests {
@@ -557,18 +573,27 @@ mod tests {
         let _ = app.attendo_command(Command::Refresh);
         assert_eq!(app.attendo.view.status, Status::Refreshing);
         let _ = app.view();
-        // Erase hours meanwhile: nothing starts, nothing is remembered, and
+        // Answered meanwhile: nothing starts, nothing is remembered, and
         // the sheet stays to be answered.
-        let _ = app.update(Msg::AttendoDisconnect(true));
+        app.ask.erase_days = true;
+        let _ = app.update(Msg::Confirm);
         assert!(matches!(app.modal, Some(Modal::AttendoDisconnect)));
         assert!(!app.attendo.erase_days);
         assert_eq!(app.attendo.view.status, Status::Refreshing);
         // The sync ends: the same choice now disconnects and erases.
         app.attendo_result(Err(Failure::new(Status::Offline)));
-        let _ = app.update(Msg::AttendoDisconnect(true));
-        assert!(app.modal.is_none());
+        let _ = app.update(Msg::Confirm);
         assert_eq!(app.attendo.view.status, Status::Disconnecting);
         assert!(app.attendo.erase_days);
+        // It stays until that's done, and says when it didn't work.
+        assert!(matches!(app.modal, Some(Modal::AttendoDisconnect)));
+        app.attendo_result(Err(Failure::new(Status::Offline)));
+        assert!(matches!(app.modal, Some(Modal::AttendoDisconnect)));
+        assert_eq!(app.error, DISCONNECT_FAILED);
+        let _ = app.update(Msg::Confirm);
+        assert!(app.error.is_empty());
+        app.attendo_result(Ok(None));
+        assert!(app.modal.is_none() && !app.attendo.view.linked);
         drop(app);
         fs::remove_dir_all(home).unwrap();
     }

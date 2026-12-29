@@ -1,6 +1,7 @@
 //! Messages, sheets (Modal), setup steps and small value types shared by
 //! update and view.
 
+use super::told::Told;
 use iced::{Element, Size};
 use sauron::{
     cli::Tab,
@@ -66,6 +67,15 @@ pub enum Msg {
     Tab(Tab),
     /// Select an item in the Vault split inspector.
     SelectVault(VaultPick),
+    /// The Vault page's "More" about the picked item.
+    VaultMore,
+    /// The next of the Vault page's notices.
+    NextNotice,
+    /// Settings › Encryption: how it works, and the ways to stop.
+    ShowHowKept,
+    ShowStop,
+    /// The message at the bottom of the page was read.
+    SaidSeen,
     /// Open the unlock sheet and start phone passkey unlock straight away.
     QuickPhone,
     /// Lock every open folder (or open setup if new folders need a password).
@@ -201,8 +211,7 @@ pub enum Msg {
     FaceSettings,
     FaceUnlock,
     /// Open the login keyring in the desktop's own dialog, then try the face.
-    UnlockKeyring,
-    KeyringUnlocked(Result<(), String>),
+    KeyringUnlocked(u64, Result<(), String>),
     FaceForget,
     /// Phone unlock: guided setup, navigation, remove, use for a prompt, cancel.
     PhoneSetup,
@@ -331,6 +340,14 @@ pub enum Msg {
     SetAccent(sauron::config::Accent),
     /// Mark current alerts as seen.
     Ack,
+    /// The same for one of Monitor's areas.
+    AckArea(usize),
+    /// "Dismiss all" on an alert inside Sauron.
+    DismissAlerts,
+    /// The checks are paused: go on with them.
+    ResumeChecks,
+    /// Turn one of Monitor's areas on.
+    WatchArea(usize),
     /// Close an alert and show the activity feed.
     ShowActivity,
     /// News from the screenshot watcher.
@@ -472,8 +489,8 @@ pub enum Msg {
     Attendo(super::attendo::Command),
     /// Disconnect Attendo, asking first whether to keep the imported hours.
     AttendoAskDisconnect,
-    /// Disconnect Attendo; `true` erases the imported hours too.
-    AttendoDisconnect(bool),
+    /// A question's own controls (see `view::ask`).
+    Ask(super::view::ask::AskMsg),
     AttendoResult(super::attendo::Reply),
     SystemThemeChanged(iced::theme::Mode),
     /// GNOME's look, now or after it changed (see `desktop_look_watch`).
@@ -502,7 +519,7 @@ pub enum Msg {
     IslandSettings,
     LogTimeHistory {
         previous: bool,
-        index: u8,
+        index: Option<u8>,
     },
     /// The page behind the popups, blurred, for the stack begun at this time.
     Backdrop(Instant, Option<iced::widget::image::Handle>),
@@ -530,17 +547,25 @@ pub enum Msg {
     /// Eyes Comfort: toggle dimming coat, adjust dimming/tint, and 20-20-20 reminder.
     EyeDimToggle(bool),
     EyeDimLevel(u8),
+    /// The Eyes page's ring is turned here (the dimming, 0 to 100): it's
+    /// still held.
+    EyePull(u8),
+    /// It was let go.
+    EyeLetGo,
+    /// Eyes: show, or hide, how long to put the break off.
+    EyeLater(bool),
     EyeTint(sauron::eye_comfort::EyeTint),
     EyeTintStrength(u8),
     EyeReminderToggle(bool),
     EyeInterval(u16),
     EyePostpone(u16),
-    EyeResetTimer,
     EyeTakeBreakNow,
     EyeBreakClosed(Result<crate::eye_popup::EyeBreakChoice, String>),
     /// The note shown 30 seconds before a break closed.
     EyeWarningClosed(Result<crate::eye_popup::WarningChoice, String>),
     EyeShowInfo,
+    /// Have the island's pill show that it dims the screen.
+    EyeShowSlider,
 }
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -686,6 +711,7 @@ pub enum IslandRow {
     Show,
     Dock,
     Timer,
+    Swap,
     Seconds,
     Notifications,
     Dnd,
@@ -706,6 +732,7 @@ impl IslandRow {
             Change::Enable(_) => Self::Show,
             Change::Dock | Change::Reset => Self::Dock,
             Change::Shows(_) => Self::Timer,
+            Change::TimerFirst(_) => Self::Swap,
             Change::Seconds => Self::Seconds,
             Change::Notifications(_) => Self::Notifications,
             Change::Dnd(_) => Self::Dnd,
@@ -729,6 +756,10 @@ impl IslandRow {
 pub(super) struct IslandDesk {
     /// None when there's none to show (or none read yet).
     pub picture: Option<iced::widget::image::Handle>,
+    /// The same behind the pill, for its glass: in Settings' preview, and in
+    /// the tours, which show the desk's full height.
+    pub frost: Option<std::sync::Arc<crate::app::desktop_clock::Frost>>,
+    pub tour_frost: Option<std::sync::Arc<crate::app::desktop_clock::Frost>>,
     /// GNOME's own defaults until its settings are read.
     pub clock: crate::app::desktop_clock::GnomeClock,
     /// What `picture` was read from.
@@ -784,6 +815,12 @@ impl IslandDesk {
         }
         if let Desk::Read(from, picture) = desk {
             self.from = Some(from);
+            // About as large as the two show it; the blur hides the rest.
+            let frost = |size| {
+                let desk = picture.as_ref()?;
+                crate::app::desktop_clock::Frost::on_stage(desk, size).map(std::sync::Arc::new)
+            };
+            (self.frost, self.tour_frost) = (frost((640, 180)), frost((430, 490)));
             self.picture = picture.map(|p| {
                 let (w, h) = p.dimensions();
                 iced::widget::image::Handle::from_rgba(w, h, p.into_raw())
@@ -904,6 +941,8 @@ pub(super) enum Modal {
     /// An item couldn't be locked because programs use it: who, and an
     /// offer to close them and lock.
     LockBusy(String, Vec<PathBuf>),
+    /// Lock everything: programs still use folders. Closes them, then locks.
+    LockAll,
     /// Deleting the unencrypted copy of a folder kept from setup.
     DeleteBackup(PathBuf),
     /// Deleting what appeared inside a locked folder, and how many items.
@@ -920,19 +959,23 @@ pub(super) enum Modal {
     Status(Option<usize>),
     ChangePassword,
     Threat(Peer, String),
-    Session(String),
+    Session(Told),
     /// Another account on a terminal, or running a watching tool.
-    Foreign(String),
-    Program(String),
+    Foreign(Told),
+    Program(Told),
     /// A program took a picture of the screen.
-    Screenshot(String),
+    Screenshot(Told),
     /// The camera or microphone turned on.
-    Device(sauron::devices::Device, String),
+    Device(sauron::devices::Device, Told),
     /// GNOME started recording the screen.
-    Recording(String),
+    Recording(Told),
     Pass(Mode),
     RemoveAll,
     EraseVault,
+    /// How encrypted folders are kept safe.
+    HowKept,
+    /// The ways to stop encrypting: some, all, or erase.
+    StopEncrypting,
     /// Guided face unlock setup.
     FaceSetup(Setup),
     /// Guided browser protection setup.
@@ -945,11 +988,13 @@ pub(super) enum Modal {
     Discord,
     /// First-time Log time setup popup (how it works, limitations, week start).
     LogTimeSetup(LogTimeStep),
+    /// Move to the Dev builds?
+    SwitchDev,
     LogTimeDay,
     LogTimeClock,
     LogTimeHistory {
         previous: bool,
-        index: u8,
+        index: Option<u8>,
     },
     /// "How it works" explanation for the 20-20-20 rule and non-gamma dimming.
     EyeRuleInfo,
@@ -975,6 +1020,14 @@ impl Banner {
     pub(super) fn visible(&self) -> bool {
         !self.ok || self.at.elapsed() < Self::FADE
     }
+}
+
+/// An alert not looked at yet, as Monitor lists it.
+pub(crate) struct Happened {
+    pub(super) area: usize,
+    pub(super) sign: super::signs::Sign,
+    pub(super) title: String,
+    pub(super) says: String,
 }
 
 /// How often an area raised an alert today, and when it last did.

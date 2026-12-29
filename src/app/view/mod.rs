@@ -3,9 +3,11 @@
 //! Animations are pure functions of time: each frame reads `App::clock` (or an
 //! event's own timestamp) and derives sizes, colors and offsets from it.
 
+pub(super) mod ask;
 mod browser_setup;
 mod chrome;
 mod credits;
+mod dial;
 mod dormant;
 mod eyes;
 mod face_setup;
@@ -24,10 +26,12 @@ mod vault;
 mod welcome;
 mod widgets;
 
+pub(in crate::app) use vault::side::Holds;
+
 use super::{glass, types::Switch, App, Msg};
 use crate::{
     layers::Layers,
-    theme::{pad, rail, Colors},
+    theme::{pad, rail, slim, Colors},
 };
 use iced::{
     alignment,
@@ -73,6 +77,19 @@ pub(super) const MAX_CONTENT: f32 = 1000.;
 pub(super) const MAX_CONTENT_WIDE: f32 = 1320.;
 pub(super) const BAR: f32 = 40.;
 
+/// How long a page, or a Settings section, takes to fade in.
+pub(super) const FADES: f32 = 0.3;
+
+/// `page` fading in, `t` of the way, on a plain `ground`: a veil of the
+/// ground's own colour clears over it. Always the same widgets, so nothing
+/// typed or scrolled in the page is lost as it ends.
+fn veiled<'a>(page: impl Into<El<'a>>, ground: iced::Color, t: f32) -> El<'a> {
+    let left = 1. - ease_out(t);
+    let veil = container(Space::new().width(Length::Fill).height(Length::Fill))
+        .style(crate::theme::fill(crate::theme::alpha(ground, left), 0.));
+    iced::widget::Stack::new().push(page).push(veil).into()
+}
+
 /// Which tile an alert belongs to, so that tile can flash.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Detector {
@@ -104,6 +121,12 @@ impl Detector {
             _ => Detector::Tools,
         }
     }
+}
+
+/// The scroller of a page that is one: the pages share it, so another one
+/// opens where the last was left, unless it's sent to its top.
+pub(super) fn page_scroll() -> iced::widget::Id {
+    iced::widget::Id::new("page")
 }
 
 impl App {
@@ -181,6 +204,11 @@ impl App {
         }
     }
 
+    /// The same for one of the island's own settings.
+    pub(super) fn flip_clock(&self, change: crate::app::desktop_clock::Change) -> f32 {
+        change.switch().map_or(1., |id| self.flip(id))
+    }
+
     /// Where a segmented control's pill was before its last change, and how
     /// far the slide has played.
     pub(super) fn slid(&self, id: &str) -> Option<(usize, f32)> {
@@ -222,12 +250,11 @@ impl App {
     /// Everything in the window: sidebar, page, popups and the intro.
     fn page(&self) -> El<'_> {
         let k = self.k();
-        let slide = (1. - ease_out(since(self.tab_changed, 0.22))) * 8.;
         let body: El = match self.tab {
             Tab::Home => self.home(k),
             Tab::Monitor => self.monitor(k),
             Tab::LogTime => self.log_time(k),
-            Tab::Vault => self.split(k, self.vault(k), self.vault_inspector(k)),
+            Tab::Vault => self.split(k, self.vault(k), |w| self.vault_inspector(k, w)),
             Tab::Share => self.share(k),
             Tab::Eyes => self.eyes(k),
             Tab::Focus => self.focus_page(k),
@@ -249,7 +276,7 @@ impl App {
             container(
                 // Home's widgets use the whole window; other pages stop
                 // growing so lines stay readable.
-                container(body)
+                container(veiled(body, k.window, since(self.tab_changed, FADES)))
                     .max_width(match self.tab {
                         Tab::Home => f32::INFINITY,
                         // Focus columns and Notes vault/graph need room.
@@ -262,7 +289,7 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(alignment::Horizontal::Center)
-            .padding(pad(slide, 36., 0., 36.)),
+            .padding(pad(0., 36., 0., 36.)),
             self.status_bar(k),
         ]
         .width(Length::Fill)
@@ -281,6 +308,7 @@ impl App {
         if self.palette_showing() && self.modal.is_none() {
             base = base.push(self.palette_view(k));
         }
+        base = base.push(self.said_bar(k));
         let base: El = base.into();
         let page = match &self.modal {
             Some(m) => Element::new(Layers {
@@ -293,7 +321,11 @@ impl App {
                     base,
                     dialog: self.face_leaving(k, leaving),
                 }),
-                None => base,
+                // Answered: its question is on its way out.
+                None => match self.ask_leaving(k) {
+                    Some(dialog) => Element::new(Layers { base, dialog }),
+                    None => base,
+                },
             },
         };
         match &self.welcome {
@@ -323,8 +355,69 @@ impl App {
         }
     }
 
+    /// The message at the bottom of the page: what was just done, or what
+    /// went wrong. It covers nothing being read, and goes by itself.
+    fn said_bar(&self, k: Colors) -> El<'_> {
+        let level = self
+            .said
+            .as_ref()
+            .map_or(0., |said| said.level(self.calm()));
+        let bar: El = match &self.said {
+            Some(said) if level > 0. => {
+                let tone = if said.bad {
+                    widgets::Tone::Danger
+                } else {
+                    widgets::Tone::Success
+                };
+                let k = k.faded(level);
+                // What's under it can't be pressed through it.
+                iced::widget::opaque(
+                    container(widgets::message_bar(
+                        k,
+                        tone,
+                        None,
+                        &said.text,
+                        None,
+                        Some(Msg::SaidSeen),
+                    ))
+                    .max_width(560)
+                    .style(move |_: &Theme| container::Style {
+                        // Solid under its tint: the page never shows through.
+                        background: Some(k.card.into()),
+                        border: iced::Border {
+                            radius: 14.into(),
+                            ..Default::default()
+                        },
+                        shadow: iced::Shadow {
+                            color: crate::theme::alpha(
+                                iced::Color::BLACK,
+                                if k.dark { 0.4 } else { 0.14 } * level,
+                            ),
+                            offset: iced::Vector::new(0., 8.),
+                            blur_radius: 26.,
+                        },
+                        ..Default::default()
+                    }),
+                )
+            }
+            _ => Space::new().into(),
+        };
+        container(bar)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Bottom)
+            .padding(pad(0., 36., 30., self.side_width() + 36.))
+            .into()
+    }
+
     /// The page on the left (scrolling) and the inspector card on the right.
-    pub(super) fn split<'a>(&'a self, k: Colors, page: El<'a>, inspector: El<'a>) -> El<'a> {
+    pub(super) fn split<'a>(
+        &'a self,
+        k: Colors,
+        page: El<'a>,
+        inspector: impl FnOnce(f32) -> El<'a>,
+    ) -> El<'a> {
         let left = scrollable(
             container(page)
                 .width(Length::Fill)
@@ -332,37 +425,50 @@ impl App {
         )
         .width(Length::Fill)
         .height(Length::Fill)
+        .direction(slim())
         .style(rail(k));
+        let width = if self.content_width() < 720. {
+            INSPECTOR_NARROW
+        } else {
+            INSPECTOR
+        };
+        // It pads itself: its light goes to the card's edges.
         let right = container(glass::panel(
             k,
             16.,
             None,
-            container(inspector)
-                .padding(20)
+            container(inspector(width - 2.))
+                .padding(1)
                 .width(Length::Fill)
                 .height(Length::Fill),
         ))
         .padding(pad(0., 0., 8., 0.))
-        .width(if self.content_width() < 720. {
-            INSPECTOR_NARROW
-        } else {
-            INSPECTOR
-        })
+        .width(width)
         .height(Length::Fill);
         row![left, right].spacing(18).height(Length::Fill).into()
     }
 
     /// A page on its own card, scrolling inside it, under `top` (which
     /// stays in view while the page scrolls).
+    /// `come` is how far the page has faded in.
     pub(super) fn sheet_panel<'a>(
         &'a self,
         k: Colors,
+        come: f32,
         top: Option<El<'a>>,
         page: El<'a>,
     ) -> El<'a> {
-        let rows = scrollable(container(page).width(Length::Fill).padding(22))
-            .height(Length::Fill)
-            .style(rail(k));
+        // The rows end a little before the card does: its round corners stay
+        // clear of the scrollbar.
+        let rows = scrollable(
+            container(page)
+                .width(Length::Fill)
+                .padding(pad(14., 22., 14., 22.)),
+        )
+        .height(Length::Fill)
+        .direction(slim())
+        .style(rail(k));
+        let rows = container(veiled(rows, k.card, come)).padding([8, 0]);
         let inside = match top {
             Some(top) => column![container(top).padding(pad(22., 22., 0., 22.)), rows].into(),
             None => El::from(rows),

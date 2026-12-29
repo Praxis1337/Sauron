@@ -20,14 +20,14 @@ use super::{
     calendar::{cal_left, cal_rows, day_left, day_size, Here},
     canvas::{path_mask, smooth_path, Canvas, Fonts},
     capsule_palette, card_left,
-    compose::{frost, lay, lay_slide, lay_soft, layered, rim, shadow, sheen, Drawn},
+    compose::{frost, lay, lay_frost, lay_slide, lay_soft, layered, rim, shadow, sheen, Drawn},
     focus_card::{focus_rows, FocusHit, FOCUS_LIGHT},
     glass, island_palette,
     list::{Laid, List, LIST_SHIFT, TOOLS},
     list_draw::notice_rows,
     look::Look,
     media_card::{media_light, media_rows, MediaHit, MediaUi},
-    pill::{alert_content, beside, docked_least, main_content, NowPlaying, Places, Zones},
+    pill::{alert_content, beside, main_content, NowPlaying, Places, Smoked, Zones, SMOKE},
     rgb,
     tabs::{page_shift, page_top, Tabs},
 };
@@ -89,6 +89,7 @@ fn hiding(s: Shape, w: f32, h: f32) -> Shape {
 /// behind tabs; switching slides them sideways. Returns the picture, the
 /// shape's rectangle now, and the rectangle it's going to (the same once it
 /// settles), so the pointer can be held by where the island is going.
+/// `smoked` is the pill's own glass, which the cards' melts into.
 #[allow(clippy::too_many_arguments)]
 pub fn grown(
     m: &Clock,
@@ -104,6 +105,7 @@ pub fn grown(
     backdrop: Option<&Pixmap>,
     capsule: Shape,
     grow: Grow,
+    smoked: Smoked,
     now: Instant,
 ) -> (Pixmap, GrownRect, (f32, f32, f32, f32), Option<Zones>) {
     let (ew, eh) = (GROWN_W, GROWN_H);
@@ -123,11 +125,11 @@ pub fn grown(
         h: now_card_h(page, h, grow.up, playing, focusing),
         r: 26.,
     };
-    // The small shapes hide the desktop's clock as the pill did, where its
-    // text is larger than usual.
+    // The small shapes hide the desktop's clock, and the sign beside it, as
+    // the pill did.
     let over_clock = |s: Shape| {
-        if docked && m.bar_scale > 1. {
-            hiding(s, docked_least(m.bar_scale), capsule.h)
+        if docked {
+            hiding(s, l.least, capsule.h)
         } else {
             s
         }
@@ -235,13 +237,24 @@ pub fn grown(
     };
     // Over the overview it would come out as a solid block.
     let cast = if m.in_overview { 0. } else { lifted };
-    line.a *= 1. - lifted;
     let tint = alert.map_or(0., |(_, a)| a * 0.16);
-    // Black as the pill where it starts and ends, glass on the way.
-    let glass_color = Color {
-        a: open + (closed - open) * compact,
-        ..mix(mix(base, l.tone, tint), Color::BLACK, compact)
+    // As the pill where it starts and ends (its smoked glass, or black),
+    // the card's glass on the way.
+    let pill = match smoked {
+        Some(_) => SMOKE,
+        None => Color {
+            a: closed,
+            ..Color::BLACK
+        },
     };
+    let glass_color = Color {
+        a: open + (pill.a - open) * compact,
+        ..mix(mix(base, l.tone, tint), pill, compact)
+    };
+    // The pill's edge is lit from above as the cards'.
+    let smoked = smoked.filter(|_| compact > 0.);
+    let rimmed = lifted + if smoked.is_some() { compact } else { 0. };
+    line.a *= 1. - rimmed;
     let pulse = match alert {
         Some((Alert::Idle, a)) if motion => {
             a * (0.5 + 0.5 * (island.since.elapsed().as_secs_f32() * TAU).cos())
@@ -282,7 +295,10 @@ pub fn grown(
     let look = [
         [ew as u32, eh as u32, x.to_bits(), y.to_bits()],
         [sw.to_bits(), sh.to_bits(), r.to_bits(), compact.to_bits()],
-        [cast.to_bits(), 0, 0, 0],
+        match smoked {
+            Some((f, (x, y))) => [cast.to_bits(), f.read, x.to_bits(), y.to_bits()],
+            None => [cast.to_bits(), 0, 0, 0],
+        },
         c4(glass_color),
         c4(edge),
     ]
@@ -296,6 +312,9 @@ pub fn grown(
                 Some(b) => frost(b, ew, eh, mask.as_ref(), 1.),
                 None => Pixmap::new(ew as u32, eh as u32).unwrap(),
             };
+            if let Some((frost, at)) = smoked {
+                lay_frost(&mut out, frost, at, compact, mask.as_ref());
+            }
             layered(
                 &mut out,
                 g.fonts,
@@ -306,9 +325,10 @@ pub fn grown(
                     if let Some(p) = smooth_path(x + 0.5, y + 0.5, sw - 1., sh - 1., r - 0.5) {
                         c.stroke(&p, 1., edge);
                     }
-                    if k.dark {
-                        rim(&mut c.img, (x, y, sw, sh, r), lifted);
-                    } else if backdrop.is_some() {
+                    if rimmed > 0. {
+                        rim(&mut c.img, (x, y, sw, sh, r), rimmed);
+                    }
+                    if !k.dark && backdrop.is_some() {
                         // Light glass: a bright top edge and a soft sheen
                         // fading down it.
                         sheen(&mut c.img, x, y, sw, sh, r, 1. - compact);
@@ -340,6 +360,7 @@ pub fn grown(
             main: (x, sw),
             side: None,
             cy: centre.1,
+            tall: (y, sh),
         };
         layered(
             &mut out,
@@ -356,14 +377,15 @@ pub fn grown(
             let h = capsule.h;
             let mut side = Canvas::new(&mut *g.fonts, ew, h.ceil() as i32);
             let all = zones.unwrap_or_default();
-            zones = Some(beside(&mut side, l, playing, ((x, sw), h), all));
+            let y = top(h).round();
+            let glass = smoked.map(|(f, (gx, gy))| (f, (gx, gy - y)));
+            zones = Some(beside(&mut side, l, playing, ((x, sw), h), all, glass));
             let paint = PixmapPaint {
                 opacity: compact * compact,
                 ..Default::default()
             };
-            let y = top(h).round() as i32;
             let none = Transform::identity();
-            out.draw_pixmap(0, y, side.img.as_ref(), &paint, none, None);
+            out.draw_pixmap(0, y as i32, side.img.as_ref(), &paint, none, None);
         }
     }
     if let Some((_, a)) = alert.filter(|(_, a)| *a > 0.) {

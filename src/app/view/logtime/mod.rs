@@ -2,8 +2,8 @@
 //! portal records and clock settings open in focused sheets.
 //!
 //! - this file: the page (week bars, month calendar, Attendo row).
-//! - [`sheets`]: the "Your week" and Attendo history popups.
-//! - [`session`]: the popup with one day's session timeline.
+//! - [`session`]: a day's timeline, in its popup (`ask::hours`).
+//! - [`sheets`]: the days of the week to choose from.
 //! - [`setup`]: the first-time setup popup.
 //! - [`drawings`]: the goal ring and the timeline bar (canvas drawings).
 
@@ -28,28 +28,19 @@ use crate::{
     theme::{button_paint, fill, mix, pad, Btn, Colors},
 };
 use chrono::{Datelike, Duration, NaiveDate};
+pub(in crate::app::view) use drawings::format_clock as clock;
 use drawings::{format_clock, GoalRing};
 use iced::{
     widget::{button, canvas, column, container, mouse_area, row, Column, Row, Space},
     Alignment, Border, Length,
 };
 use sauron::logtime::{format_hm, WEEKDAY_NAMES};
-pub(in crate::app::view) use sheets::week_start_pills;
+pub(in crate::app) use session::Timeline;
+pub(in crate::app::view) use sheets::week_days;
+use sheets::week_start_pills;
 
 fn offset(today: NaiveDate, start: u8) -> u32 {
     (today.weekday().num_days_from_monday() + 7 - u32::from(start % 7)) % 7
-}
-
-/// A popup's title. `closable` adds the × for popups with no Done button.
-fn heading<'a>(k: Colors, name: impl ToString, closable: bool) -> El<'a> {
-    let title = row![serif(name, 28., k.text), fill_w()].align_y(Alignment::Center);
-    if closable {
-        title
-            .push(btn(k, Btn::Plain, Some(Icon::X), "", Some(Msg::Close)).padding(7))
-            .into()
-    } else {
-        title.into()
-    }
 }
 
 fn value<'a>(k: Colors, seconds: u64, size: u16) -> El<'a> {
@@ -694,7 +685,7 @@ impl App {
         .style(button_paint(k, Btn::Card(false)))
         .on_press(Msg::LogTimeHistory {
             previous: false,
-            index: 0,
+            index: None,
         })
         .into()
     }

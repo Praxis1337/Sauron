@@ -671,9 +671,10 @@ impl App {
             }
             FocusMsg::Pane(p) => self.focus_pane(p),
             FocusMsg::Inspector(open) => {
+                let was = self.focus_side_open();
                 let f = &mut self.focus;
-                if f.inspector != open {
-                    f.inspector = open;
+                (f.inspector, f.inspector_asked) = (open, open);
+                if was != open {
                     f.inspector_at = Instant::now();
                 }
                 f.task_picker = false;

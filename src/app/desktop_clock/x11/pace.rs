@@ -12,6 +12,9 @@ pub(super) const GLASS_POLL: Duration = Duration::from_secs(1);
 /// second. The glass is blurred about 15 px, and each read pulls the
 /// windows' pictures back from the X server.
 pub(super) const GLASS_FOLLOW: Duration = Duration::from_millis(200);
+/// The same for the floating pill's glass, a small one that's always there.
+const PILL_POLL: Duration = Duration::from_secs(2);
+const PILL_FOLLOW: Duration = Duration::from_millis(500);
 /// An eye break's countdown ring moves on this often: 10 times a second.
 pub(super) const RING: Duration = Duration::from_millis(100);
 
@@ -26,6 +29,10 @@ pub(super) enum GlassRead {
 
 /// When an open card's glass is next read.
 pub(super) struct GlassPace {
+    /// How often it's read at least, and how often a change is followed at
+    /// most.
+    poll: Duration,
+    follow: Duration,
     /// Something behind the card changed since the last read.
     dirty: bool,
     /// A change was let be since the last read: it didn't show through the
@@ -40,7 +47,18 @@ pub(super) struct GlassPace {
 
 impl GlassPace {
     pub(super) fn new(now: Instant) -> Self {
+        Self::every(GLASS_POLL, GLASS_FOLLOW, now)
+    }
+
+    /// The floating pill's: slower, as it's always on screen.
+    pub(super) fn pill(now: Instant) -> Self {
+        Self::every(PILL_POLL, PILL_FOLLOW, now)
+    }
+
+    fn every(poll: Duration, follow: Duration, now: Instant) -> Self {
         Self {
+            poll,
+            follow,
             dirty: false,
             missed: false,
             next_poll: now,
@@ -87,9 +105,9 @@ impl GlassPace {
         // is told again.
         self.dirty = false;
         self.missed = false;
-        self.next_follow = now + GLASS_FOLLOW;
+        self.next_follow = now + self.follow;
         if why == GlassRead::Poll || redrawn {
-            self.next_poll = now + GLASS_POLL;
+            self.next_poll = now + self.poll;
         }
     }
 
@@ -122,7 +140,7 @@ pub(super) fn shows_through(damage: Rect, region: Rect, cards: &[Rect], reach: i
 }
 
 /// Where two rectangles overlap, if they do.
-fn overlap(a: Rect, b: Rect) -> Option<Rect> {
+pub(super) fn overlap(a: Rect, b: Rect) -> Option<Rect> {
     let (left, top) = (a.0.max(b.0), a.1.max(b.1));
     let (right, bottom) = ((a.0 + a.2).min(b.0 + b.2), (a.1 + a.3).min(b.1 + b.3));
     (right > left && bottom > top).then_some((left, top, right - left, bottom - top))

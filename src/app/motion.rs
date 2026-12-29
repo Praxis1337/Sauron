@@ -54,7 +54,8 @@ impl App {
             || self.welcome.as_ref().is_some_and(|w| !calm || w.leaving.is_some())
             || (!calm
                 && self.tab == Tab::Vault
-                && self.vault_lights.moving(std::time::Instant::now()))
+                && (self.vault_lights.moving(std::time::Instant::now())
+                    || self.vault_side_moving()))
             || self.work_showing(calm)
             || self.feedback_showing(calm)
     }
@@ -108,6 +109,7 @@ impl App {
                 && (self.tab_changed.elapsed() < Duration::from_millis(950)
                     || self.logtime.week_changed_at.elapsed() < Duration::from_millis(660)))
             || self.logtime.view_changed_at.elapsed() < Duration::from_millis(360)
+            || (self.tab == Tab::Eyes && self.eyes.dial.moving())
             || self
                 .feed
                 .front()
@@ -115,13 +117,16 @@ impl App {
             || self.update_anim_at.elapsed() < Duration::from_millis(350)
             || (self.tab == Tab::Settings
                 && self.settings_section == super::types::section::GENERAL
-                && self.update_release.is_some())
+                && self.update_release.is_some()
+                && self.update_glow().1)
             || self
                 .halo
                 .is_some_and(|(_, since, _)| since.elapsed() < super::halo::SETTLES)
             || (matches!(self.modal, Some(Modal::FaceSetup(_)))
                 && self.opened.elapsed() < super::halo::SETTLES)
             || self.face_done.is_some()
+            || self.ask.moving()
+            || self.said.as_ref().is_some_and(|said| said.moving())
             // The setup's little stories move the whole time it's open.
             || matches!(
                 self.modal,
@@ -132,9 +137,20 @@ impl App {
                 .flash
                 .is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(3))
     }
+    /// The light round General's Update button (0 to 1), and whether it still
+    /// moves: it breathes as the page opens, then stays lit.
+    pub(super) fn update_glow(&self) -> (f32, bool) {
+        let open_for = self.tab_changed.max(self.section_changed).elapsed();
+        let breaths = open_for.as_secs_f32() / 2.2;
+        if self.calm() || breaths >= 1.5 {
+            return (1., false);
+        }
+        (0.5 - 0.5 * (breaths * std::f32::consts::TAU).cos(), true)
+    }
     /// Work is going on: a job, an update, the phone, encrypting.
     fn work_showing(&self, calm: bool) -> bool {
         self.busy
+            || self.ask.working()
             || self.update_busy
             || self.update_checking
             // Reduce motion holds the phone's pictures still, but for the

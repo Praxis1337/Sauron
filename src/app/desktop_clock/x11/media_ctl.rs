@@ -509,6 +509,7 @@ mod tests {
             next: Some((170, 200)),
             pause: Some((150, 170)),
             status: Some((200, 230)),
+            ..Zones::default()
         };
         assert_eq!(out.at(129), Some(Zone::Back));
         assert_eq!(out.at(130), Some(Zone::Now));

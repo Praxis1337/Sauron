@@ -1,28 +1,25 @@
-//! The session popup: one day's Attendo lines, then its timeline of in
-//! use and locked stretches.
+//! A day's timeline of in use and locked stretches, in the popup of that
+//! day (`ask::hours`).
 
 use super::super::{
-    widgets::{btn, chart_segments, ease_in_out, fill_w, label, since, strong},
+    widgets::{chart_segments, ease_in_out, label, since},
     El,
 };
 use crate::{
-    app::{attendo::Command, attendo::Hours, App, Msg, TimelineView},
-    icons::{icon, Icon},
+    app::{App, Msg, TimelineView},
     layers::clean_canvas,
-    theme::{alpha, fill, pad, Btn, Colors},
+    theme::{fill, Colors},
 };
 use chrono::{Duration, Local, NaiveDate, TimeZone, Timelike};
 use iced::{
     alignment,
-    widget::{canvas, column, container, row, Column, Row, Space},
+    widget::{canvas, column, container, row, Row, Space},
     Alignment, Length,
 };
-use sauron::logtime::{format_hm, DayTimeline, TimelineSegment};
+use sauron::logtime::{format_hm, TimelineSegment};
+use std::time::Instant;
 
-use super::{
-    drawings::{format_clock, StripedSwatch, TimelineProgram, TIMELINE_CANVAS_H},
-    heading,
-};
+use super::drawings::{format_clock, StripedSwatch, TimelineProgram, TIMELINE_CANVAS_H};
 
 fn local_hour_ts(date: NaiveDate, hour: u32) -> Option<i64> {
     date.and_hms_opt(hour, 0, 0)
@@ -55,283 +52,143 @@ fn session_window(
     (start, start + hours * 3600)
 }
 
-impl App {
-    pub(in crate::app::view) fn session_sheet(&self, k: Colors) -> El<'_> {
-        let snap = &self.logtime.snap;
-        let ago = self.logtime.selected_days_ago.unwrap_or(0);
-        let now_dt = Local::now();
-        let now_ts = now_dt.timestamp();
-        let target_date = self.logtime.calendar_date() - Duration::days(i64::from(ago));
-        let is_past_day = ago != 0;
-        let day = &snap.timelines[usize::from(ago)];
-        let heading_text = if is_past_day {
-            target_date.format("%a, %b %-d").to_string()
-        } else {
-            "Today’s session".into()
-        };
-        let first_start = day.first_start;
-        let (in_use_secs, locked_secs) = (day.active_secs, day.locked_secs);
-        let segments = day.segments.as_slice();
-        let hosts = &day.hosts;
-        let hours = self.log_time_hours();
-        let mut content = column![heading(k, heading_text, true)].spacing(10);
-        let i = usize::from(ago);
-        let uncounted = hours.uncounted[i];
-        let attendo_day = hours.imported[i] || uncounted;
-        if attendo_day {
-            content = self.session_attendo_rows(k, content, ago, target_date, &hours, day);
-        }
-        if segments.is_empty() {
-            let note = if attendo_day {
-                "Attendo reports daily totals only. No local timeline is available."
-            } else {
-                "No session recorded on this day."
-            };
-            return content.push(label(note, 13, k.secondary)).into();
-        }
-        let view = self.logtime.timeline_view.unwrap_or(TimelineView::Session);
-        let view_from = self.logtime.view_from;
-        let t = ease_in_out(since(self.logtime.view_changed_at, 0.34));
-        let day_midnight = local_hour_ts(target_date, 0)
-            .unwrap_or_else(|| now_ts - (now_dt.num_seconds_from_midnight() as i64));
-        let next_midnight =
-            local_hour_ts(target_date + Duration::days(1), 0).unwrap_or(day_midnight + 24 * 3600);
-        // For past days, anchor the Session window to that day's last segment
-        // and place the live "now" marker outside the window so it stays hidden.
-        let ref_end = if is_past_day {
-            segments
-                .iter()
-                .map(|s| s.end)
-                .max()
-                .unwrap_or(day_midnight + 12 * 3600)
-        } else {
-            now_ts
-        };
-        let canvas_now = if is_past_day {
-            next_midnight + 3600
-        } else {
-            now_ts
-        };
+/// What a day's popup draws of its timeline.
+#[derive(Clone)]
+pub(in crate::app) struct Timeline {
+    segments: Vec<TimelineSegment>,
+    /// The time shown before the last switch, the time shown now, and when
+    /// they were switched.
+    from: (i64, i64),
+    to: (i64, i64),
+    moved: Instant,
+    now: i64,
+    ticks: [String; 5],
+    /// The whole day shows, and not only the session.
+    full: bool,
+    /// The switch's pill, on its way since the last switch.
+    slid: Option<(usize, Instant)>,
+    in_use: u64,
+    locked: u64,
+}
 
-        let window = |v: TimelineView| match v {
-            TimelineView::Session => session_window(segments, first_start, ref_end, day_midnight),
-            TimelineView::FullDay => (day_midnight, next_midnight),
+impl App {
+    /// The timeline of the day `ago` days back, when Sauron tracked it.
+    pub(in crate::app::view) fn day_timeline(&self, ago: u8, date: NaiveDate) -> Option<Timeline> {
+        let day = &self.logtime.snap.timelines[usize::from(ago)];
+        let segments = &day.segments;
+        let last = segments.iter().map(|s| s.end).max()?;
+        let now = Local::now();
+        let midnight = local_hour_ts(date, 0)
+            .unwrap_or_else(|| now.timestamp() - i64::from(now.num_seconds_from_midnight()));
+        let next = local_hour_ts(date + Duration::days(1), 0).unwrap_or(midnight + 24 * 3600);
+        // A past day ends with its last stretch, and its "now" is past the
+        // end, where it doesn't show.
+        let (end, now) = if ago == 0 {
+            (now.timestamp(), now.timestamp())
+        } else {
+            (last, next + 3600)
         };
-        // After a switch the window slides from the old range to the new one, so
-        // the stretches and the now line glide into place.
-        let (to_start, to_end) = window(view);
-        let (from_start, from_end) = window(view_from);
-        let lerp = |a: i64, b: i64| a + ((b - a) as f64 * f64::from(t)).round() as i64;
-        let (win_start, win_end) = (lerp(from_start, to_start), lerp(from_end, to_end));
-        let tick_at = |i: i64| to_start + (to_end - to_start) * i / 4;
-        let ticks: [String; 5] = match view {
+        let window = |v: TimelineView| match v {
+            TimelineView::Session => session_window(segments, day.first_start, end, midnight),
+            TimelineView::FullDay => (midnight, next),
+        };
+        let view = self.logtime.timeline_view.unwrap_or(TimelineView::Session);
+        let to = window(view);
+        let ticks = match view {
             TimelineView::FullDay => {
                 ["00:00", "06:00", "12:00", "18:00", "24:00"].map(String::from)
             }
-            TimelineView::Session => [0, 1, 2, 3, 4].map(|i| format_clock(tick_at(i))),
+            TimelineView::Session => {
+                [0, 1, 2, 3, 4].map(|i| format_clock(to.0 + (to.1 - to.0) * i / 4))
+            }
         };
+        Some(Timeline {
+            segments: segments.clone(),
+            from: window(self.logtime.view_from),
+            to,
+            moved: self.logtime.view_changed_at,
+            now,
+            ticks,
+            full: view == TimelineView::FullDay,
+            slid: self
+                .segment_moved
+                .filter(|(key, ..)| *key == "log-session")
+                .map(|(_, before, at)| (before, at)),
+            in_use: day.active_secs,
+            locked: day.locked_secs,
+        })
+    }
+}
 
-        let range_switch = chart_segments(
-            k,
-            vec![
-                (
-                    "Session",
-                    Msg::LogTimeTimelineView(TimelineView::Session),
-                    view == TimelineView::Session,
-                ),
-                (
-                    "Full day",
-                    Msg::LogTimeTimelineView(TimelineView::FullDay),
-                    view == TimelineView::FullDay,
-                ),
-            ],
-            self.slid("log-session"),
-            161.,
-        );
-        let period = format!(
-            "{} – {}",
-            format_clock(first_start.unwrap_or(ref_end)),
-            format_clock(ref_end)
-        );
-        let top =
-            row![label(period, 12, k.secondary), fill_w(), range_switch].align_y(Alignment::Center);
-        let bar_canvas = clean_canvas(
+impl Timeline {
+    pub(in crate::app::view) fn show<'a>(&self, k: Colors) -> El<'a> {
+        // After a switch the window slides from the old range to the new
+        // one, so the stretches and the now line glide into place.
+        let t = f64::from(ease_in_out(since(self.moved, 0.34)));
+        let lerp = |a: i64, b: i64| a + ((b - a) as f64 * t).round() as i64;
+        let bar = clean_canvas(
             canvas::Canvas::new(TimelineProgram {
                 k,
-                win_start,
-                win_end,
-                now: canvas_now,
-                segments: segments.to_vec(),
+                win_start: lerp(self.from.0, self.to.0),
+                win_end: lerp(self.from.1, self.to.1),
+                now: self.now,
+                segments: self.segments.clone(),
             })
             .width(Length::Fill)
             .height(Length::Fixed(TIMELINE_CANVAS_H)),
         );
-
-        // 5 axis ticks placed at exact 0%, 25%, 50%, 75%, 100% of the bar
-        // (portions 1 + 2 + 2 + 2 + 1 = 8 so intermediate ticks align cleanly).
-        let mut ticks_row = Row::new().width(Length::Fill);
-        for (i, (portion, align)) in [
-            (1u16, alignment::Horizontal::Left),
-            (2, alignment::Horizontal::Center),
-            (2, alignment::Horizontal::Center),
-            (2, alignment::Horizontal::Center),
-            (1, alignment::Horizontal::Right),
+        let views = [
+            ("Session", TimelineView::Session, !self.full),
+            ("Full day", TimelineView::FullDay, self.full),
         ]
-        .into_iter()
-        .enumerate()
-        {
-            ticks_row = ticks_row.push(
-                container(label(ticks[i].clone(), 11, k.secondary))
+        .map(|(name, view, on)| (name, Msg::LogTimeTimelineView(view), on));
+        let slid = self.slid.map(|(before, at)| (before, since(at, 0.22)));
+        // Ticks at exactly 0, 25, 50, 75 and 100% of the bar (portions
+        // 1 + 2 + 2 + 2 + 1, so the ones between align cleanly).
+        let mut ticks = Row::new().width(Length::Fill);
+        for (i, tick) in self.ticks.iter().enumerate() {
+            let (portion, align) = match i {
+                0 => (1, alignment::Horizontal::Left),
+                4 => (1, alignment::Horizontal::Right),
+                _ => (2, alignment::Horizontal::Center),
+            };
+            ticks = ticks.push(
+                container(label(tick, 11, k.secondary))
                     .width(Length::FillPortion(portion))
                     .align_x(align),
             );
         }
-
-        let mut legend = row![
+        let named = |swatch: El<'a>, name: &str, secs: u64| {
             row![
-                container(Space::new().width(11).height(11)).style(fill(k.accent, 3.)),
+                swatch,
                 label(
-                    format!("In use · {}", format_hm(in_use_secs, false)),
+                    format!("{name} {}", format_hm(secs, false)),
                     12,
                     k.secondary
-                ),
+                )
             ]
             .spacing(7)
-            .align_y(Alignment::Center),
-            row![
-                clean_canvas(
-                    canvas::Canvas::new(StripedSwatch { k })
-                        .width(Length::Fixed(12.))
-                        .height(Length::Fixed(12.)),
-                ),
-                label(
-                    format!("Locked · {}", format_hm(locked_secs, false)),
-                    12,
-                    k.secondary
-                ),
-            ]
-            .spacing(7)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(18)
-        .align_y(Alignment::Center);
-        if is_past_day && !hosts.is_empty() {
-            legend = legend
-                .push(fill_w())
-                .push(label(hosts.join(", "), 11, k.tertiary));
-        }
-
-        content
-            .push(top)
-            .push(bar_canvas)
-            .push(ticks_row)
-            .push(container(legend).padding(pad(6., 0., 0., 0.)))
-            .into()
-    }
-
-    /// The Attendo lines at the top of the session popup, for a day
-    /// Attendo reported or Sauron saved a reading of.
-    fn session_attendo_rows<'a>(
-        &'a self,
-        k: Colors,
-        mut content: Column<'a, Msg>,
-        ago: u8,
-        target_date: NaiveDate,
-        hours: &Hours,
-        day: &DayTimeline,
-    ) -> Column<'a, Msg> {
-        let segments = day.segments.as_slice();
-        let i = usize::from(ago);
-        let report = self.attendo.view.report.as_deref();
-        let record = report.and_then(|r| r.day(target_date));
-        let saved = self.attendo.days.get(&target_date).copied();
-        let uncounted = hours.uncounted[i];
-        let counted = record.map_or(saved.and_then(|d| d.counted), |d| d.counted);
-        let reported = record.map_or(saved.and_then(|d| d.seconds), |d| d.seconds);
-        let note = if let Some(d) = record {
-            [Some(d.status()), d.sponsored.map(|_| d.sponsorship())]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ")
-        } else if ago == 0 {
-            "Daily total with live tracking".to_string()
-        } else {
-            match counted {
-                Some(true) => "Counted",
-                Some(false) => "Not counted",
-                None => "Saved reading",
-            }
-            .to_string()
-        };
-        let shown = if ago == 0 {
-            Some(hours.days[i])
-        } else {
-            reported
-        };
-        content = content.push(
-            row![
-                icon(Icon::Verified, 17).color(k.accent),
-                strong(
-                    format!(
-                        "Attendo · {}",
-                        shown.map_or_else(|| "—".into(), |s| format_hm(s, true))
-                    ),
-                    14,
-                    k.text
-                ),
-                fill_w(),
-                label(note, 12, k.secondary)
-            ]
             .align_y(Alignment::Center)
-            .spacing(7),
+        };
+        let used = container(Space::new().width(11).height(11)).style(fill(k.accent, 3.));
+        let locked = clean_canvas(
+            canvas::Canvas::new(StripedSwatch { k })
+                .width(Length::Fixed(12.))
+                .height(Length::Fixed(12.)),
         );
-        if uncounted {
-            content = content.push(
-                row![
-                    container(label("Not counted by Attendo", 12, k.secondary))
-                        .padding([2, 8])
-                        .style(fill(alpha(k.tertiary, 0.25), 6.)),
-                    label(
-                        format!(
-                            "{} · still counts toward your goal",
-                            format_hm(hours.days[i], true)
-                        ),
-                        12,
-                        k.tertiary
-                    )
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-        } else if hours.imported[i] && ago != 0 && hours.days[i] != day.active_secs {
-            content = content.push(label(
-                format!(
-                    "Tracked here · {}. Log time uses Attendo’s total.",
-                    format_hm(day.active_secs, true)
-                ),
-                12,
-                k.secondary,
-            ));
-        }
-        if let Some(d) = record {
-            if let Some(meals) = &d.meals {
-                content = content.push(label(format!("Meals · {meals}"), 12, k.secondary));
-            }
-            if d.can_review() {
-                content = content.push(btn(
-                    k,
-                    Btn::Push,
-                    Some(Icon::ExternalLink),
-                    "Count in Attendo",
-                    (!self.attendo.view.busy() && self.attendo.view.command() == Command::Refresh)
-                        .then_some(Msg::Attendo(Command::Profile)),
-                ));
-            }
-        }
-        if !segments.is_empty() {
-            content = content.push(strong("Local session", 12, k.secondary));
-        }
-        content
+        let legend = row![
+            named(used.into(), "In use", self.in_use),
+            named(locked, "Locked", self.locked)
+        ]
+        .spacing(18);
+        column![
+            container(chart_segments(k, views.into(), slid, 180.)).center_x(Length::Fill),
+            bar,
+            Space::new().height(4),
+            ticks,
+            Space::new().height(8),
+            container(legend).center_x(Length::Fill),
+        ]
+        .into()
     }
 }

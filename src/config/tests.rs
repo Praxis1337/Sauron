@@ -472,6 +472,7 @@ fn unit_eye_comfort_settings_default_clamp_and_roundtrip() {
     let mut cfg = Config::default();
     assert!(!cfg.eye_comfort.dim_enabled);
     assert_eq!(cfg.eye_comfort.interval_mins, 20);
+    assert_eq!(cfg.eye_comfort.tint, crate::eye_comfort::EyeTint::Neutral);
 
     cfg.eye_comfort.dim_enabled = true;
     cfg.eye_comfort.dim_level = 45;
@@ -621,6 +622,7 @@ fn desktop_clock_round_trip_and_validation() {
         show_need: false,
         need_weekdays: true,
         shows: crate::config::TimerShows::Week,
+        timer_first: true,
         click_away: false,
         notifications: false,
         dnd: true,
@@ -658,6 +660,7 @@ fn desktop_clock_round_trip_and_validation() {
         "clock_warn_secs=20",
         "clock_shows=3",
         "clock_click_away=sometimes",
+        "clock_timer_first=both",
         "clock_notifications=perhaps",
         "clock_dnd=2",
         "clock_pause_in_calls=2",

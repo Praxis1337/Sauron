@@ -384,6 +384,7 @@ impl App {
                 }
             }
             FocusMsg::CreateTask(sec) => {
+                let folded = !self.focus_side_open();
                 self.finish_new_card();
                 let f = &mut self.focus;
                 let id = f.next_id;
@@ -409,8 +410,8 @@ impl App {
                 f.inline_editing = Some(id);
                 f.task_editor = Some(TaskDraft::from_task(&task));
                 f.clear_done_armed = None;
-                if !f.inspector {
-                    f.inspector = true;
+                if folded {
+                    (f.inspector, f.inspector_asked) = (true, true);
                     f.inspector_at = Instant::now();
                 }
                 self.focus_pane(Pane::Task);
@@ -423,6 +424,8 @@ impl App {
                 }
             }
             FocusMsg::EditTask(id) => {
+                // Its date, list and Delete are only in the side panel.
+                let folded = !self.focus_side_open();
                 if self.focus.task_editor.as_ref().is_some_and(|d| d.id != id) {
                     self.flush_pending_subtask();
                 }
@@ -446,8 +449,8 @@ impl App {
                         }
                         None => f.task_editor = Some(TaskDraft::from_task(&t)),
                     }
-                    if !f.inspector {
-                        f.inspector = true;
+                    if folded {
+                        (f.inspector, f.inspector_asked) = (true, true);
                         f.inspector_at = Instant::now();
                     }
                     self.focus_pane(Pane::Task);

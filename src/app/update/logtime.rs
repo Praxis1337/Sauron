@@ -183,7 +183,7 @@ impl App {
             Msg::LogTimeHistory { previous, index } => {
                 let sheet = Modal::LogTimeHistory {
                     previous,
-                    index: index.min(6),
+                    index: index.map(|i| i.min(6)),
                 };
                 if let Some(Modal::LogTimeHistory { previous: old, .. }) = self.modal {
                     if old != previous {

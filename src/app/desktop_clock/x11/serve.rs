@@ -8,9 +8,11 @@ use super::{
     desktop::{glass, ClockLook, Desktop},
     dock::Dock,
     list::{laid_list, list_of, note_at, ListMoves, Press, SWIPE_AWAY, SWIPE_START, WHEEL},
+    lock::LockWatch,
     media_ctl::{folding_zone, now_is_music, pill_card, MediaCtl, Pressed},
     pace::{shows_through, GlassPace, GlassRead, RING},
     paint,
+    pill_glass::{PillGlass, Place},
     pointer::{over_any, Drag, Hold, Rect},
     surface::{draw_edge, Rounded, Surface, EDGE},
     trace::{no_bar, placed},
@@ -20,10 +22,12 @@ use crate::app::desktop_clock::{
     behind::{Behind, Frosting},
     bloom::{Bloom, Click, Side},
     dconf::Changed,
+    eyes::EyesPill,
     island::{spot, Island, Mode, Shape, GROWN_H, GROWN_W, REMINDER},
     media::{Command, Media, Playing},
     model::{
-        reminder, Ask, Change, Clock, FocusCmd, Frame, Live, Privacy, FLOAT_H, PILL_W, TEST_ALERT,
+        reminder, Ask, Change, Clock, EyesCmd, FocusCmd, Frame, Live, Privacy, Sample, Stay,
+        Totals, FLOAT_H, PILL_W, TEST_ALERT,
     },
     moment::{Kind, Moment, Moments, Way, COOL, NIGHT, WARM},
     notify::{self, GnomeBanners, Notice, Notices, Tray},
@@ -45,15 +49,49 @@ use x11rb::{
     protocol::{xproto::*, Event},
 };
 
+/// Whether a button was let go of over the pill, `at` this place.
+fn over_pill(e: &ButtonReleaseEvent, d: &Desktop, at: Rect) -> bool {
+    let p = (i32::from(e.root_x) - d.x, i32::from(e.root_y) - d.y);
+    over_any(p, &[at], 0)
+}
+
 /// What the island finds as it comes up (Do not disturb on, the camera in
 /// use) is how things are, not something that just happened: for this long
 /// the pill doesn't say it.
 const FINDS: Duration = Duration::from_secs(3);
 
+/// The last hours stay on the bar this long when there are no newer ones
+/// yet: past midnight, or after the clock was set. Then only the time does.
+const KEEPS: Duration = Duration::from_secs(4);
+
 /// How far the idle reminder's window sits above the screen's bottom (its
 /// top), and how often its glass is read.
 const REMINDER_LIFT: i32 = 185;
 const REMINDER_LOOK: Duration = Duration::from_millis(200);
+
+/// The buttons of what the island asks, as they're laid out now.
+#[derive(Default)]
+struct Laid {
+    of: Option<(u64, usize)>,
+    /// When a button joined the ones already there.
+    turned: Option<Instant>,
+}
+
+impl Laid {
+    /// Whether they've been where they are long enough to be pressed: one
+    /// more ("Dismiss all") takes the place of another, and a press on its
+    /// way to that one must not answer every alert.
+    fn still(&mut self, ask: Option<&Ask>, now: Instant) -> bool {
+        let of = ask.map(|a| (a.id, a.buttons.len()));
+        if of != self.of {
+            let joined = matches!((self.of, of), (Some(a), Some(b)) if a.0 == b.0);
+            self.turned = joined.then_some(now);
+            self.of = of;
+        }
+        self.turned
+            .is_none_or(|at| now.saturating_duration_since(at) >= crate::popup::TURNS)
+    }
+}
 
 /// Show the island on `d` and run its event loop, until the app stops it
 /// or the windows must be set up again.
@@ -62,11 +100,12 @@ pub(super) fn serve(
     wake: &mut UnixStream,
     (updates, (moments, way)): (&mut watch::Receiver<Frame>, &mut (Moments, Way)),
     fonts: &mut paint::Fonts,
-    (media, wallpaper, beat, clock_changes, overview): (
+    (media, wallpaper, beat, clock_changes, wallpaper_changes, overview): (
         &Media,
         &Wallpaper,
         &Beat,
         &Changed,
+        &[Changed; 2],
         &Overview,
     ),
     (notices, tray, banners): (&mut Notices, &mut Tray, &mut GnomeBanners),
@@ -103,6 +142,12 @@ pub(super) fn serve(
     let mut focus_hover: Option<paint::FocusHit> = None;
     // The pointer on the music: the bars held, the volume set.
     let mut ctl = MediaCtl::default();
+    // Eyes on the pill, and the pill as its slider; and where across the
+    // pill's window the pointer is, while it's on it.
+    let mut eyes = EyesPill::new(Instant::now());
+    // It's about to show itself, having said how to get to it.
+    let mut shows = false;
+    let mut over_x: Option<i32> = None;
     // The music on the pill: its arrows, its light, a song's change; and
     // whether the pill, as last drawn, has room for the arrows.
     let mut bloom = Bloom::new(Instant::now());
@@ -112,6 +157,8 @@ pub(super) fn serve(
     // again while the app catches up), and its button under the pointer.
     let mut last_ask: Option<Ask> = None;
     let mut answered: Option<u64> = None;
+    // The ask's buttons, and since when: one more moves the others.
+    let mut laid = Laid::default();
     // The ask the app was told is on show with the pointer off it.
     let mut unheld_told: Option<u64> = None;
     let mut ask_hover: Option<usize> = None;
@@ -171,6 +218,8 @@ pub(super) fn serve(
     // What's behind the cards, rebuilt from the windows so their glass
     // follows it while they're open.
     let mut behind = Behind::new(&d.c, wallpaper, (d.w, d.h));
+    // The pill's own glass, there while no card is over it.
+    let mut pill_glass = PillGlass::new(&d, wallpaper, wallpaper_changes, Instant::now());
     // The wallpaper last shown in the glass: a new one (the first, read
     // when the glass first wanted it, or a changed one) reads the glass
     // again.
@@ -237,6 +286,11 @@ pub(super) fn serve(
     let mut was_animating = false;
     let mut next_tick = Instant::now();
     let mut fullscreen = false;
+    // The fullscreen window whose leaving it is listened for.
+    let mut heard_full: Option<Window> = None;
+    let mut lock = LockWatch::new(Instant::now());
+    // The last hours shown, and since when they're the last.
+    let mut kept: Option<(Instant, (Sample, Totals))> = None;
     let mut last_value = None;
     let mut next_idle = Instant::now();
     let mut test_seen = None;
@@ -298,7 +352,7 @@ pub(super) fn serve(
             None => d.c.poll_for_event()?,
         } {
             let now = Instant::now();
-            if clock.frame.sample.is_none()
+            if (clock.frame.sample.is_none() || clock.frame.stay != Stay::Whole)
                 && matches!(
                     event,
                     Event::ButtonPress(_)
@@ -327,7 +381,7 @@ pub(super) fn serve(
                 Event::RandrScreenChangeNotify(e) if (e.width, e.height) != d.screen_size => {
                     return Ok(Served::Rebuild)
                 }
-                Event::RandrNotify(_) => return Ok(Served::Rebuild),
+                Event::RandrNotify(_) if d.moved() => return Ok(Served::Rebuild),
                 // A window behind changed: the glass is read again only when
                 // the change can show through the card.
                 Event::DamageNotify(e) if grown.visible => {
@@ -348,13 +402,29 @@ pub(super) fn serve(
                         glass_pace.ignored();
                     }
                 }
-                Event::PropertyNotify(e) if e.atom == d.area => return Ok(Served::Rebuild),
+                // The same for the floating pill's own glass.
+                Event::DamageNotify(e) => pill_glass.damaged(
+                    (
+                        i32::from(e.geometry.x) + i32::from(e.area.x) - d.x,
+                        i32::from(e.geometry.y) + i32::from(e.area.y) - d.y,
+                        i32::from(e.area.width),
+                        i32::from(e.area.height),
+                    ),
+                    (d.w, d.h),
+                ),
+                Event::PropertyNotify(e) if e.atom == d.area && d.moved() => {
+                    return Ok(Served::Rebuild)
+                }
                 Event::PropertyNotify(e)
                     if e.atom == u32::from(AtomEnum::RESOURCE_MANAGER) && d.rescaled() =>
                 {
                     return Ok(Served::Rebuild)
                 }
-                Event::PropertyNotify(e) if e.atom == d.active => next_tick = now,
+                // Another window, or one that left fullscreen: the bar may be
+                // back.
+                Event::PropertyNotify(e) if e.atom == d.active || e.atom == d.state => {
+                    next_tick = now
+                }
                 Event::Expose(e) => {
                     for s in [&pill, &grown, &reminder_card].into_iter().chain(&edges) {
                         if e.window == s.id && s.visible && e.count == 0 {
@@ -364,10 +434,24 @@ pub(super) fn serve(
                 }
                 Event::ButtonPress(e) => {
                     test_until = None;
-                    right_press = e.detail == 3 && drag.is_none();
+                    right_press = e.detail == 3 && drag.is_none() && !eyes.held();
                     if pill.owns(e.event) {
+                        let on = zones.and_then(|z| z.at(i32::from(e.event_x)));
+                        // With Eyes' words there the pill itself is the
+                        // slider, from the time too: the pointer is on it
+                        // as they come. Not slid, that's a click on it.
+                        let part = match on {
+                            Some(paint::Zone::Eyes(part)) if eyes.takes(now) => Some(part),
+                            _ => None,
+                        };
                         if e.detail == 1 {
-                            bloom.press(zones.and_then(|z| z.at(i32::from(e.event_x))), now);
+                            let music = on.is_some_and(paint::Zone::is_music);
+                            if eyes.open() && on.is_some() && !music {
+                                eyes.press(part, i32::from(e.root_x));
+                            }
+                            if part.is_none() {
+                                bloom.press(on, now);
+                            }
                         }
                         // A pointer already resting on it sent no motion:
                         // the press starts the wallpaper's read, before
@@ -375,7 +459,7 @@ pub(super) fn serve(
                         if let Some(b) = &behind {
                             b.ready();
                         }
-                        if e.detail == 1 {
+                        if e.detail == 1 && part.is_none() {
                             drag = Some(Drag {
                                 start: (e.root_x as i32, e.root_y as i32),
                                 from: pill.at,
@@ -384,9 +468,7 @@ pub(super) fn serve(
                         }
                         // The wheel on the music's bars: the volume, its
                         // level shown there a moment; nothing opens.
-                        let on_now = zones
-                            .and_then(|z| z.at(i32::from(e.event_x)))
-                            .is_some_and(paint::Zone::is_music);
+                        let on_now = on.is_some_and(paint::Zone::is_music);
                         let music = now_is_music(&clock.frame, last_playing.is_some());
                         if matches!(e.detail, 4 | 5) && on_now && music {
                             let up = e.detail == 4;
@@ -394,6 +476,10 @@ pub(super) fn serve(
                             if let Some(c) = md.and_then(|md| ctl.wheel(up, md, true, now)) {
                                 media.send(c)
                             }
+                        } else if matches!(e.detail, 4 | 5) && !on_now {
+                            // Over Eyes' words, or the time by them: the
+                            // screen's dimming.
+                            eyes.wheel(e.detail == 4, now);
                         }
                     } else if grown.owns(e.event) {
                         // The grown island is the island. On a card a click
@@ -688,7 +774,8 @@ pub(super) fn serve(
                             // A button on what the island asks: the app
                             // answers it.
                             let ask = clock.frame.ask.as_ref().filter(|a| Some(a.id) != answered);
-                            if let Some(a) = ask {
+                            let still = laid.still(clock.frame.ask.as_ref(), Instant::now());
+                            if let Some(a) = ask.filter(|_| still) {
                                 if let Some(i) = paint::ask_hit(fonts, capsule_shape, a, ex, ey) {
                                     answered = Some(a.id);
                                     send(Output::Answer(a.id, i));
@@ -707,6 +794,14 @@ pub(super) fn serve(
                     }
                     // The capsule's zone under the pointer lights up.
                     let on_pill = pill.owns(e.event);
+                    if on_pill {
+                        let at = (i32::from(e.root_x) - d.x, i32::from(e.root_y) - d.y);
+                        over_x = over_any(at, &[capsule_rect], 0).then(|| i32::from(e.event_x));
+                        // Held, it follows the pointer, off it too.
+                        if eyes.slide(i32::from(e.root_x), capsule_shape.w, now) {
+                            drag = None;
+                        }
+                    }
                     // A click may open a card, whose glass shows the
                     // wallpaper: the first time, its read starts now, on
                     // the way to the click, not as the card opens.
@@ -743,10 +838,22 @@ pub(super) fn serve(
                     }
                 }
                 Event::LeaveNotify(e) if pill.owns(e.event) => {
+                    over_x = None;
                     bloom.left(now);
                     if zone_hover.take().is_some() {
                         dirty = true;
                     }
+                }
+                Event::ButtonRelease(e)
+                    if e.detail == 1
+                        && eyes.held()
+                        && !(over_pill(&e, &d, capsule_rect)
+                            && eyes.clicks_through(i32::from(e.root_x))) =>
+                {
+                    // A quick slide can end before its motion is heard.
+                    eyes.slide(i32::from(e.root_x), capsule_shape.w, now);
+                    eyes.release(over_pill(&e, &d, capsule_rect), now);
+                    drag = None;
                 }
                 Event::ButtonRelease(e) if e.detail == 1 && ctl.grabbing().is_some() => {
                     // A bar let go: the seek goes to the player, once; the
@@ -793,6 +900,8 @@ pub(super) fn serve(
                     dirty = true;
                 }
                 Event::ButtonRelease(e) if e.detail == 1 => {
+                    // On the time, not slid: a click like any other.
+                    eyes.release(false, now);
                     if let Some(mut g) = drag.take() {
                         // A quick drag can finish before a separate motion event arrives.
                         g.update(e.root_x, e.root_y, &clock, &mut pos);
@@ -890,6 +999,10 @@ pub(super) fn serve(
         // GNOME's overview takes every click: an open card folds, and the
         // island dims until it closes. The idle countdown stays lit.
         let in_overview = overview.open();
+        if clock.in_overview && !in_overview {
+            // A fullscreen window under it is back, over the bar.
+            next_tick = now;
+        }
         clock.in_overview = in_overview;
         if in_overview && open_card.take().is_some() {
             dirty = true;
@@ -900,6 +1013,15 @@ pub(super) fn serve(
             dirty = true;
             if let Some(a) = &mut above {
                 a.look_again(now);
+            } else if away && pill.visible && !above_failed {
+                // GNOME hid the pill already: over it at once, as it was,
+                // before anything else is worked out.
+                above = Above::new(&d, now).ok();
+                above_failed = above.is_none();
+                if let Some(a) = &mut above {
+                    a.show(&d, [&pill, &grown], 0., now)?;
+                    d.c.flush()?;
+                }
             }
         }
         island.set_away(away, now, clock.frame.prefs.motion);
@@ -910,7 +1032,7 @@ pub(super) fn serve(
             if d.c.get_selection_owner(d.compositor)?.reply()?.owner == 0 {
                 return Err("X11 compositor stopped".into());
             }
-            fullscreen = d.fullscreen();
+            fullscreen = d.fullscreen(&mut heard_full);
             next_tick = now
                 + Duration::from_millis(
                     1001u64
@@ -918,16 +1040,47 @@ pub(super) fn serve(
                         .max(1),
                 );
         }
-        let data = clock
-            .frame
-            .sample
-            .filter(|_| !fullscreen)
-            .and_then(|sample| {
-                sample
-                    .project(now, wall, clock.frame.weekly_goal_secs())
-                    .map(|totals| (sample, totals))
-            });
-        if data.is_none() {
+        // The overview has GNOME's bar even over a fullscreen window.
+        let covered = fullscreen && !in_overview;
+        let stay = clock.frame.stay;
+        let on_bar = clock.docked();
+        // During an eye break or a tour the island only covers the clock.
+        let quiet_now = stay == Stay::Quiet;
+        let new = clock.frame.sample.and_then(|sample| {
+            sample
+                .project(now, wall, clock.frame.weekly_goal_secs())
+                .map(|totals| (sample, totals))
+        });
+        if new.is_some() {
+            kept = new.map(|hours| (now, hours));
+        }
+        let old = kept.filter(|(at, _)| {
+            on_bar && clock.frame.sample.is_some() && now.saturating_duration_since(*at) < KEEPS
+        });
+        let data = new
+            .or(old.map(|(_, hours)| hours))
+            .filter(|_| !covered && (stay == Stay::Whole || quiet_now && on_bar));
+        // Without hours it still covers the bar's clock, with the time; but
+        // never a lock screen, which may be there before the app knows.
+        if stay != Stay::Locked {
+            lock = LockWatch::new(now);
+        } else if on_bar && lock.due(now) {
+            lock.look(overview.locked(), d.covered());
+        }
+        let bare = data.is_none()
+            && on_bar
+            && !covered
+            && !overview.locked()
+            && match stay {
+                Stay::Whole | Stay::Quiet => pill.visible || d.covered().is_none(),
+                Stay::Locked => lock.lifted(),
+                Stay::Unknown => false,
+            };
+        dirty |= bare != clock.bare;
+        clock.bare = bare;
+        // Whether it can ask, open and say things.
+        let whole = data.is_some() && !quiet_now;
+        if !whole {
             // Off screen: an open card is closed, so it doesn't come back by
             // itself and count what came meanwhile as seen.
             open_card = None;
@@ -936,10 +1089,12 @@ pub(super) fn serve(
             test_until = None;
             idle_left = None;
             dirty |= clock.set_warning(now, None);
+        }
+        if data.is_none() && !bare {
             last_value = None;
         }
         if now >= next_idle {
-            idle_left = if data.is_some() && prefs.reminder {
+            idle_left = if whole && prefs.reminder {
                 reminder(d.idle(), prefs.idle_mins, prefs.warn_secs)
             } else {
                 None
@@ -1208,9 +1363,49 @@ pub(super) fn serve(
                 moments.say(m, now);
             }
         }
+        // Eyes on the pill: the pointer resting on the time brings its words,
+        // with nothing else open or said there.
+        let slides = on_bar
+            && whole
+            && closed
+            && !dim
+            && clock.warning.is_none()
+            // Open, it stays through a song's change. A press on the time
+            // before that is a click on it.
+            && (eyes.open()
+                || drag.is_none() && !moments.showing() && bloom.names().is_none());
+        let on = over_x.zip(zones);
+        let at = on.and_then(|(x, z)| z.at(x));
+        let on_time = on.is_some_and(|(x, z)| z.on_time(x));
+        let on_pill = at.is_some_and(|z| !z.is_music());
+        eyes.set_motion(motion);
+        eyes.point(match at {
+            Some(paint::Zone::Eyes(part)) => Some(part),
+            _ => None,
+        });
+        dirty |= eyes.tick(clock.frame.eyes, (on_time, on_pill), slides, now);
+        // It really showed itself: no need to say it again.
+        if std::mem::take(&mut shows) && eyes.open() {
+            send(Output::Eyes(EyesCmd::Known));
+        }
+        if on_time {
+            moments.followed(now);
+        }
+        if let Some(cmd) = eyes.told(now) {
+            send(Output::Eyes(cmd));
+        }
         let pressing = matches!(clock.frame.live, Some(Live::Alert(_) | Live::Break(_)));
-        let free = closed && !dim && data.is_some() && clock.warning.is_none();
-        dirty |= moments.tick(free && !pressing && clock.frame.ask.is_none(), now);
+        // What just happened waits while the pill is a slider.
+        let free = closed && !dim && whole && clock.warning.is_none() && !eyes.open();
+        let free = free && !pressing && clock.frame.ask.is_none();
+        let taught = moments.teaches();
+        dirty |= moments.tick(free, now);
+        // It said how to get to the slider: now it shows it.
+        if taught && free && !moments.teaches() {
+            eyes.show(now);
+            shows = true;
+            dirty = true;
+        }
         // A file on its way lights as much of it as is done.
         way.set_motion(motion);
         let file = match clock.frame.live {
@@ -1225,7 +1420,7 @@ pub(super) fn serve(
             && !moments.showing()
             && arrows_fit
             && !dim
-            && data.is_some()
+            && whole
             && clock.warning.is_none();
         dirty |= bloom.allow(out, now);
         dirty |= bloom.tick(now);
@@ -1262,12 +1457,13 @@ pub(super) fn serve(
         }
         // The app hears whether the island is on screen: while it isn't,
         // Sauron's own windows stand in for it.
-        let on_screen = data.is_some();
+        let on_screen = whole;
         if shown_told != Some(on_screen) && send(Output::Shown(on_screen)) {
             shown_told = Some(on_screen);
         }
         // What the island asks, until it's answered. In the overview it
         // waits: it couldn't be answered, and would cover GNOME's search.
+        laid.still(clock.frame.ask.as_ref(), now);
         if answered.is_some_and(|id| clock.frame.ask.as_ref().is_none_or(|a| a.id != id)) {
             answered = None;
         }
@@ -1275,7 +1471,9 @@ pub(super) fn serve(
             .frame
             .ask
             .clone()
-            .filter(|a| Some(a.id) != answered && data.is_some() && !in_overview && !dim);
+            .filter(|a| Some(a.id) != answered && whole && !in_overview && !dim)
+            // Nothing comes over the pill while it's slid.
+            .filter(|_| !eyes.held());
         let new_ask = match (&ask, &last_ask) {
             (Some(a), Some(b)) => a.id != b.id,
             (a, _) => a.is_some(),
@@ -1322,10 +1520,10 @@ pub(super) fn serve(
         // In the overview they're GNOME's own, which can be clicked there.
         let quiet = notify::banners_pass(
             banners,
-            notices.stands_in() && data.is_some() && shows_notes && !dim,
+            notices.stands_in() && whole && shows_notes && !dim,
             tray,
             now,
-            (data.is_some(), open_card.is_some()),
+            (whole, open_card.is_some()),
         );
         // Do not disturb switched in Settings reaches the island; switched
         // on the island (or in GNOME), it's told to Settings.
@@ -1409,7 +1607,12 @@ pub(super) fn serve(
             banner_hover = hover;
             dirty = true;
         }
-        let banner = tray.banner_now(now, quiet && !dim, ask.is_some() || dim, held);
+        let banner = tray.banner_now(
+            now,
+            quiet && !dim,
+            ask.is_some() || dim || eyes.held(),
+            held,
+        );
         let new_banner = match (&banner, &last_banner) {
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
             (a, _) => a.is_some(),
@@ -1466,11 +1669,14 @@ pub(super) fn serve(
         island.set_level(marks.level, now);
         // Under the pointer the island says today's hours: not under a card
         // or a drag.
-        let on = matches!(zone_hover, Some(paint::Zone::Day | paint::Zone::Status));
+        // Nor on the time, where Eyes' words come instead.
+        let on = matches!(zone_hover, Some(paint::Zone::Day | paint::Zone::Status))
+            && !on_time
+            && !eyes.open();
         let busy = open_card.is_some()
             || island.mode != Mode::Compact
             || drag.as_ref().is_some_and(|g| g.moved);
-        island.ask_peek(on && !busy && !dim, now);
+        island.ask_peek(on && !busy && !dim && !bare, now);
         dirty |= island.tick_peek(now);
         sparks.tick(motion, now);
         if tray.version != tray_version {
@@ -1487,6 +1693,7 @@ pub(super) fn serve(
             || sparks.on(island.mode)
             // Under any other card nothing shows of it.
             || island.mode == Mode::Media && bloom.card_moving(now)
+            || eyes.moving(now)
             || !island.grown(now, motion) && (bloom.moving(now) || moments.moving());
         // The music bars dance while something plays, and an alert's
         // capsule throbs.
@@ -1554,7 +1761,19 @@ pub(super) fn serve(
         }
         gnome_clock.update(now);
         let counting = data.is_some();
-        if let Some((sample, t)) = data {
+        if bare && (grown.visible || island.mode != Mode::Compact) {
+            // What was open is gone with the hours it showed.
+            grown.hide(&d)?;
+            grown_frost = None;
+            if let Some(b) = behind.as_mut() {
+                b.stop(&d.c);
+            }
+            island.set_mode(Mode::Compact, grown_shape, now);
+            island.settle();
+        }
+        let drawn =
+            data.or_else(|| bare.then(|| (Sample::blank(wall.date_naive()), Totals::default())));
+        if let Some((sample, t)) = drawn {
             let value = if prefs.seconds {
                 t.active
             } else {
@@ -1569,6 +1788,20 @@ pub(super) fn serve(
             } else {
                 Frosting::SOFT
             };
+            // The pill's glass, read again when it's due; under a card it
+            // rests until the card folds.
+            if grown.visible && island.mode != Mode::Compact {
+                pill_glass.rest(&d);
+            } else {
+                let place = Place {
+                    x,
+                    y,
+                    h: ph,
+                    docked,
+                };
+                let moving = island.moving(now, motion);
+                dirty |= pill_glass.keep_up(&d, &[pill.id, grown.id], place, moving, now);
+            }
             // Docked, the island sits over the desktop's own clock: it
             // shows it, as GNOME would.
             let bar_clock = docked.then(|| gnome_clock.format(wall));
@@ -1646,8 +1879,9 @@ pub(super) fn serve(
                     pill.free(&d)?;
                     pill = Surface::new(&d, "Sauron desktop clock", PILL_W, ph, true)?;
                 }
+                clock.eyes = eyes.lit(now);
                 // A song just come has the room its name needs.
-                let names = bloom.names().filter(|_| marks.media);
+                let names = bloom.names().filter(|_| marks.media && !eyes.open());
                 let look = paint::look(
                     &clock,
                     fonts,
@@ -1678,6 +1912,7 @@ pub(super) fn serve(
                     &shine,
                     lights,
                     false,
+                    None,
                     None,
                     now,
                 );
@@ -1771,11 +2006,20 @@ pub(super) fn serve(
                         lights,
                         true,
                         hover,
+                        pill_glass.frost(),
                         now,
                     );
                     (img, at_zones)
                 };
-                pill.show(&d, x, y, img)?;
+                // As it grows, the capsule is emptied only once the island
+                // is up over it: the bar's clock never shows between.
+                let late = grown_now && !grown.visible && pill.visible && !resized;
+                let emptied = if late {
+                    Some(img)
+                } else {
+                    pill.show(&d, x, y, img)?;
+                    None
+                };
                 if resized && docked {
                     if let Err(e) = pill.attach_dock_input(&d) {
                         // Preserve the preference, but never leave an unclickable timer.
@@ -1864,6 +2108,9 @@ pub(super) fn serve(
                             grown_frost.as_ref(),
                             capsule_shape,
                             spot.grow,
+                            pill_glass
+                                .frost()
+                                .map(|f| (f, ((x - gx) as f32, (y - gy) as f32))),
                             now,
                         );
                         // The pill's content as it's drawn on the way back.
@@ -1924,10 +2171,14 @@ pub(super) fn serve(
                         b.stop(&d.c);
                     }
                 }
+                if let Some(img) = emptied {
+                    pill.show(&d, x, y, img)?;
+                }
             }
         } else {
             pill.hide(&d)?;
             grown.hide(&d)?;
+            pill_glass.rest(&d);
             grown_frost = None;
             if let Some(b) = behind.as_mut() {
                 b.stop(&d.c);
@@ -2023,6 +2274,9 @@ pub(super) fn serve(
                 .max(1)
         } else {
             let mut soonest = next_tick.min(next_idle);
+            if on_bar && stay == Stay::Locked {
+                soonest = soonest.min(lock.next);
+            }
             // A banner runs out; one that can't show now waits as it is.
             if let Some(until) = tray.until().filter(|_| !quiet || dim) {
                 soonest = soonest.min(until);
@@ -2030,6 +2284,9 @@ pub(super) fn serve(
             // Nothing moves under a fullscreen window (`data` is none).
             if waves {
                 soonest = soonest.min(next_wave);
+            }
+            if let Some(at) = eyes.next() {
+                soonest = soonest.min(at);
             }
             if let Some(at) = island.next_peek() {
                 soonest = soonest.min(at);
@@ -2050,6 +2307,9 @@ pub(super) fn serve(
             }
             // A volume waits its turn, a drag's next frame.
             if let Some(at) = ctl.next() {
+                soonest = soonest.min(at);
+            }
+            if let Some(at) = pill_glass.next(now) {
                 soonest = soonest.min(at);
             }
             if grown.visible && island.mode.is_card() {
@@ -2124,4 +2384,31 @@ impl Sparks {
 fn on_grown(grown: &Surface, top: f32, p: (i32, i32)) -> (f32, f32) {
     let (x, y) = grown.local(p);
     (x, y - top)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_press_as_a_button_joins_the_others_answers_nothing() {
+        let ask = |id, buttons: &[&str]| Ask {
+            id,
+            kind: crate::app::desktop_clock::model::AskKind::Alert,
+            title: "Someone signed in remotely".into(),
+            body: String::new(),
+            buttons: buttons.iter().map(|b| b.to_string()).collect(),
+            meta: String::new(),
+            until: None,
+        };
+        let one = ask(1, &["OK", "See activity"]);
+        let more = ask(1, &["OK", "See activity", "Dismiss all"]);
+        let start = Instant::now();
+        let mut laid = Laid::default();
+        assert!(laid.still(Some(&one), start));
+        assert!(!laid.still(Some(&more), start));
+        assert!(laid.still(Some(&more), start + crate::popup::TURNS));
+        // Another alert's buttons can be pressed at once.
+        assert!(laid.still(Some(&ask(2, &["OK"])), start));
+    }
 }

@@ -392,8 +392,10 @@ fn focus_inspector_follows_the_selected_task_and_folds_to_a_rail() {
     let _ = app.update(Msg::Flow(FocusMsg::Inspector(false)));
     assert!(!app.focus.inspector);
     let _ = app.view();
+    // Even where the board would rather have the room.
+    app.window_size = iced::Size::new(980., 700.);
     let _ = app.update(Msg::Flow(FocusMsg::EditTask(id)));
-    assert!(app.focus.inspector);
+    assert!(app.focus.inspector && app.focus_side_open());
     assert_eq!(app.focus.pane, Pane::Task);
     assert_eq!(app.focus.task_editor.as_ref().map(|d| d.id), Some(id));
     let _ = app.view();

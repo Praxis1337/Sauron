@@ -4,10 +4,15 @@
 //! show: where the seconds go, what a floating pill holds, the moon in Do
 //! not disturb, how a banner grows.
 use super::{
+    behind::Frost,
     bloom::{Button, Shine},
+    eyes::Lit,
     island::{ease, Grow, Island, Mode, Shape, GROWN_W, MORPH_FOR},
     media::Playing,
-    model::{docked_height, Ask, Clock, FocusNow, Frame, Live, Privacy, Sample, Totals, FLOAT_H},
+    model::{
+        docked_height, Ask, Clock, Eyes, FocusNow, Frame, Live, Privacy, Sample, Totals, FLOAT_H,
+        PILL_W,
+    },
     moment::{Kind, Moment, Moments},
     notify::Notice,
     paint::{self, Calendar, Cards, Fonts, List, Marks, Notes},
@@ -99,6 +104,10 @@ pub struct Scene {
     pub clock: GnomeClock,
     pub bar: i32,
     pub doing: Doing,
+    /// The screen's dimming and the breaks, as the pill shows them.
+    pub eyes: Eyes,
+    /// What's behind the pill there, for its glass; it's black without.
+    pub frost: Option<Arc<Frost>>,
 }
 
 /// The island's picture, at the size it's drawn on screen.
@@ -239,6 +248,7 @@ impl Painter {
             None => example_day(wall, now, p)?,
         };
         let mut clock = Clock::new();
+        clock.eyes = Lit::still(scene.eyes);
         clock.frame = Frame {
             sample: Some(sample),
             focus: (scene.doing == Doing::Focus).then(example_focus),
@@ -331,6 +341,7 @@ impl Painter {
             },
             !grows,
             None,
+            scene.frost.as_deref(),
             now,
         );
         if !grows {
@@ -379,6 +390,8 @@ impl Painter {
             let filling = m.saturating_sub(GROWS_FOR / 2).as_secs_f32();
             cal.swept = ease(filling / RING_FILLS.as_secs_f32());
         }
+        // The pill's window lies over the grown one's middle.
+        let over_grown = ((GROWN_W - PILL_W) as f32 / 2., 0.);
         let (img, _, (_, _, w, h), _) = paint::grown(
             &clock,
             fonts,
@@ -393,6 +406,7 @@ impl Painter {
             None,
             capsule,
             Grow::DOWN,
+            scene.frost.as_deref().map(|f| (f, over_grown)),
             now,
         );
         // Room for the whole of it, and for springing a little past: the
@@ -575,6 +589,8 @@ mod tests {
             clock: GnomeClock::default(),
             bar: 26,
             doing,
+            eyes: Eyes::default(),
+            frost: None,
         }
     }
 

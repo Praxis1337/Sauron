@@ -38,7 +38,7 @@ impl App {
                             Ok(())
                         } else {
                             Err(format!(
-                                "Couldn't open a text editor. The audit log is at {}.",
+                                "Couldn't open a text editor. The activity log is at {}.",
                                 path.display()
                             ))
                         }

@@ -8,22 +8,26 @@ mod banner;
 mod browser_guide;
 mod credits;
 mod desktop_clock;
+mod dial;
 mod face_phone;
 mod focus;
 mod focus_graph;
 mod glass;
 mod glow;
-mod halo;
+pub(crate) mod halo;
 mod helpers;
 mod home;
 mod motion;
 mod pass_grace;
 mod qr;
+mod said;
+pub(crate) mod signs;
 mod story;
 mod subscriptions;
 mod system;
 #[cfg(test)]
 mod tests;
+mod told;
 mod types;
 mod update;
 mod vault_state;
@@ -41,7 +45,7 @@ use system::{
 };
 
 use crate::theme::Colors;
-use banner::{check_updates, prepare_banner};
+use banner::check_updates;
 pub(crate) use banner::{fit_banner, round_top_corners};
 pub(crate) use desktop_clock::{ease, lay_part, reach, spring, Behind, Wallpaper};
 use iced::{theme, Size, Task, Theme};
@@ -196,7 +200,6 @@ pub struct App {
     /// Checking for an update: only further checks and installs wait, so a
     /// slow network never holds up locking, unlocking or quitting.
     update_checking: bool,
-    confirm_dev_builds: bool,
     /// When the last update check finished, for "checked 4 min ago".
     update_checked_at: Option<Instant>,
     /// When the Updates row's status last changed, so the new line rises in.
@@ -204,8 +207,6 @@ pub struct App {
     /// Why the last manual check or install failed, shown in the Updates row.
     update_failed: Option<String>,
     update_release: Option<sauron::updates::Release>,
-    /// Decoded hero banner image for `update_release`, cached with rounded top corners.
-    update_banner: Option<iced::widget::image::Handle>,
     /// Offer the update as soon as nothing more urgent is on screen.
     update_prompt: bool,
     /// The update card: a window of its own that offers `update_release`.
@@ -276,6 +277,8 @@ pub struct App {
     halo_from: Option<(halo::Kind, f32)>,
     /// A face unlock that worked: its sheet, on its way out.
     face_done: Option<halo::Leaving>,
+    /// The question the open popup asks, and what belongs to it.
+    ask: view::ask::Ask,
     /// A camera job was told to end and hasn't yet: nobody waits for what
     /// it finds.
     face_stopping: bool,
@@ -310,6 +313,8 @@ pub struct App {
     /// Unseen alerts per area: remote access, suspicious actions, camera
     /// and screen.
     review: [u32; 3],
+    /// What there is to review, newest last.
+    happened: Vec<types::Happened>,
     /// Where a running update is (`sauron::updates::DOWNLOADING`…).
     update_stage: std::sync::Arc<std::sync::atomic::AtomicU8>,
     /// The download: bytes here, and of how many (0 while unknown).
@@ -355,8 +360,6 @@ pub struct App {
     focus: focus::FocusUi,
     /// What the person typed to confirm erasing the vault.
     erase_confirm: String,
-    /// There was no room for a backup: encrypting again needs a typed DELETE.
-    no_backup_asked: bool,
     /// When the last reminder about unencrypted backups was shown.
     backup_reminded: Option<Instant>,
     /// Installed browsers and the size of their profile (None: no profile
@@ -403,6 +406,19 @@ pub struct App {
     lock_busy_closing: Option<Instant>,
     /// Counts "in use" sheets: only the latest one's checks keep going.
     lock_busy_gen: u64,
+    /// The message at the bottom of the page, and the last one looked at.
+    said: Option<said::Said>,
+    said_last: String,
+    /// "More" is open on the Vault page's side.
+    vault_more: bool,
+    /// Which of the Vault page's notices shows.
+    vault_notice: usize,
+    /// What the Vault's side shows, and since when.
+    vault_look: Option<((String, view::Holds), Instant)>,
+    /// Whether face unlock is on is being looked at.
+    face_reading: bool,
+    /// Which try the desktop's keyring window was opened for.
+    keyring_asked: u64,
     /// A browser to open once its profile is unlocked.
     pending_browser: Option<(String, Vec<String>)>,
     /// A browser asked for while Sauron was busy (locking its data, say):
@@ -495,12 +511,10 @@ impl App {
             browsers_to_lock: Default::default(),
             update_busy: false,
             update_checking: false,
-            confirm_dev_builds: false,
             update_checked_at: None,
             update_anim_at: Instant::now(),
             update_failed: None,
             update_release: None,
-            update_banner: None,
             update_prompt: false,
             update_card: Default::default(),
             update_link: Default::default(),
@@ -546,6 +560,7 @@ impl App {
             scan: None,
             halo_from: None,
             face_done: None,
+            ask: Default::default(),
             face_stopping: false,
             confirm_waiting: false,
             face_facts: false,
@@ -608,6 +623,7 @@ impl App {
             last_alert: None,
             flash: None,
             review: [0; 3],
+            happened: Vec::new(),
             // Shown once on first launch (not in tests), then remembered in
             // settings.ini.
             welcome: show_welcome.then(|| {
@@ -642,7 +658,6 @@ impl App {
             home: Default::default(),
             focus,
             erase_confirm: String::new(),
-            no_backup_asked: false,
             backup_reminded: None,
             browsers: Vec::new(),
             vault_selected: None,
@@ -663,6 +678,13 @@ impl App {
             lock_busy_users: Vec::new(),
             lock_busy_closing: None,
             lock_busy_gen: 0,
+            said: None,
+            said_last: String::new(),
+            vault_more: false,
+            vault_notice: 0,
+            vault_look: None,
+            face_reading: false,
+            keyring_asked: 0,
             pending_browser: None,
             waiting_browser: None,
             pending_lock_ask: None,

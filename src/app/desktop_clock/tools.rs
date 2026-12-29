@@ -4,6 +4,7 @@
 use super::{
     model,
     moment::{Hours, Kind, Moment, Reached},
+    x11,
 };
 use crate::app::update::share::ShareTransfer;
 use crate::app::{App, Msg};
@@ -24,6 +25,9 @@ const ASK_KIND: u64 = 0xf << 60;
 
 /// How long the note before an eye break shows: the break starts then.
 const BREAK_NOTE: Duration = Duration::from_secs(sauron::eye_comfort::WARNING_SECS as u64);
+
+/// How long after the pill couldn't say that it can be slid it tries again.
+const TEACHES_AGAIN: Duration = Duration::from_secs(5 * 60);
 
 /// How long an alert that hides by itself shows, once it's on screen.
 const ALERT_NOTE: Duration = Duration::from_secs(10);
@@ -201,6 +205,56 @@ impl App {
         self.tell(Kind::Here, "", String::new(), Instant::now());
     }
 
+    /// Whether the pill can be slid to dim the screen: on the top bar, and
+    /// there to be seen.
+    pub(in crate::app) fn pill_slides(&self) -> bool {
+        let placed = matches!(x11::last_placed(), Some(x11::Placed::TopBar));
+        // (Tests draw no island.)
+        self.c.desktop_clock.docked && (placed || cfg!(test)) && self.island_shows(true)
+    }
+
+    /// Whether the pill could say so now: it asks nothing, and nothing
+    /// keeps it quiet.
+    pub(in crate::app) fn pill_can_teach(&self) -> bool {
+        self.pill_slides() && self.island_hidden().is_none() && self.island_ask().is_none()
+    }
+
+    /// The pill says that it dims the screen, and how; then it shows it.
+    pub(in crate::app) fn teach_slider(&mut self) {
+        let now = Instant::now();
+        self.eyes.taught = Some(now);
+        // One is enough.
+        self.desktop_clock
+            .moments
+            .retain(|m| m.kind != Kind::Slides);
+        self.tell(Kind::Slides, "Point at the time", "to dim".into(), now);
+    }
+
+    /// The first time the screen is dimmed or breaks are on, the pill says
+    /// so by itself, once. Something else had the pill all along: again
+    /// later, until it's back to say it did ([`model::EyesCmd::Known`]).
+    pub(in crate::app) fn teach_slider_once(&mut self) {
+        let ec = &self.c.eye_comfort;
+        let on = ec.dim_enabled || ec.reminder_enabled;
+        let said = |t: Instant| t.elapsed() < TEACHES_AGAIN;
+        if self.c.eye_slider_seen
+            || !on
+            || self.eyes.held
+            || self.eyes.taught.is_some_and(said)
+            || !self.pill_can_teach()
+        {
+            return;
+        }
+        self.teach_slider();
+    }
+
+    /// It's known from here on: no need to say it.
+    pub(in crate::app) fn know_slider(&mut self) {
+        if !std::mem::replace(&mut self.c.eye_slider_seen, true) {
+            self.ui_dirty_at = Some(Instant::now());
+        }
+    }
+
     /// The Focus timer came to the end of something `planned` minutes long.
     pub(in crate::app) fn focus_moment(
         &mut self,
@@ -290,7 +344,7 @@ impl App {
     ) -> Result<(), crate::app::Modal> {
         if !self.island_shows(self.c.desktop_clock.tools.alerts)
             || self.desktop_clock.alert.is_some()
-            || self.alert_text(&m).is_none()
+            || self.alert_told(&m).is_none()
         {
             return Err(m);
         }
@@ -457,16 +511,16 @@ impl App {
 
     /// The island asking about the alert `m`, with `waiting` more behind it.
     fn alert_ask(&self, id: u64, m: &crate::app::Modal, waiting: usize) -> Option<model::Ask> {
-        let (title, detail) = self.alert_text(m)?;
-        let mut buttons = vec![Self::alert_button(m).to_owned(), "Show activity".to_owned()];
+        let told = self.alert_told(m)?;
+        let mut buttons = vec!["OK".to_owned(), "See activity".to_owned()];
         if waiting > 0 {
             buttons.push("Dismiss all".to_owned());
         }
         Some(model::Ask {
             id,
             kind: model::AskKind::Alert,
-            title,
-            body: detail.lines().map(str::trim).collect::<Vec<_>>().join("  "),
+            title: told.title,
+            body: told.says,
             buttons,
             meta: if waiting > 0 {
                 format!("1 of {}", waiting + 1)
@@ -523,9 +577,7 @@ impl App {
         use model::{AskKind, Live};
         match of {
             AskKind::Alert => {
-                let m = crate::app::Modal::Session(
-                    "bocal signed in from 10.23.1.3 on pts/0 at 14:05".into(),
-                );
+                let m = crate::app::Modal::Session("From 10.23.1.3, at 14:05.".into());
                 let live = Live::Alert(Self::alert_short(&m));
                 (self.alert_ask(ASK_ALERT, &m, 0), Some(live))
             }
@@ -670,18 +722,27 @@ impl App {
                     .as_ref()
                     .is_some_and(|(a, _)| *a == id) =>
             {
-                self.desktop_clock.alert = None;
+                let alert = self.desktop_clock.alert.take();
                 let mut tasks = Vec::new();
                 match button {
                     // OK: this one is done.
-                    0 => {}
-                    // Show activity: Monitor, in Sauron's window.
+                    0 => {
+                        if let Some((_, alert)) = alert {
+                            self.answered(self.alert_seen(&alert));
+                        }
+                    }
+                    // See activity: what it's about, in Sauron's window.
                     1 => {
                         self.focused = true;
                         tasks.push(self.bring_up(Tab::Monitor));
+                        let area = alert.as_ref().and_then(|(_, m)| Self::alert_area(m));
+                        tasks.push(self.show_area(area));
                     }
                     // Dismiss all.
-                    _ => self.pending.clear(),
+                    _ => {
+                        self.pending.clear();
+                        self.all_seen();
+                    }
                 }
                 if self.pending.is_empty() {
                     self.unseen = 0;

@@ -123,7 +123,7 @@ fn medium_fixes_occupied_grace_outgoing_share_send_change_busy_and_ui_labels() {
     app.refresh_vault();
 
     // #6: 3-minute-session unlock that fails with OCCUPIED opens Modal::Pass(Decrypt)
-    // keeping unlock_only (and the active grace session) so "Clear folder…" is one click away.
+    // keeping unlock_only (and the active grace session) so "Delete them…" is one click away.
     app.arm_pass_grace(Zeroizing::new("pw".into()));
     let _ = app.update(Msg::UnlockItem(
         "Alpha".into(),
@@ -384,6 +384,8 @@ fn every_popup_and_the_palette_sit_over_one_blurred_page() {
     assert!(app.backdrop.image.is_some());
     // A late picture for an older stack is ignored.
     let _ = app.update(Msg::Close);
+    // (It fades out first: a second click, or Esc, sends it off at once.)
+    let _ = app.update(Msg::Close);
     assert!(app.backdrop.since.is_none() && app.backdrop.image.is_none());
     let _ = app.update(Msg::Backdrop(first, picture()));
     assert!(app.backdrop.image.is_none());
@@ -635,12 +637,14 @@ fn go(app: &mut App, tabs: &[Tab]) {
     }
 }
 
-/// An alert, and Show activity in its own window.
+/// An alert, and See activity in its own window.
 fn activity_from_the_window(app: &mut App) {
     app.c.auto_alert_modal = true;
     let _ = app.update(Msg::Simulate);
     assert!(app.alert.is_some());
     let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Activity, None))));
+    assert!(matches!(app.modal, Some(Modal::Status(Some(0)))));
+    let _ = app.update(Msg::Close);
 }
 
 /// The same with no window for it: the alert shows inside Sauron.
@@ -650,7 +654,8 @@ fn activity_from_the_sheet(app: &mut App) {
     let _ = app.update(Msg::AlertClosed(Err("no display".into())));
     assert!(matches!(app.modal, Some(Modal::Threat(..))));
     let _ = app.update(Msg::ShowActivity);
-    assert!(app.modal.is_none());
+    assert!(matches!(app.modal, Some(Modal::Status(Some(0)))));
+    let _ = app.update(Msg::Close);
 }
 
 #[test]

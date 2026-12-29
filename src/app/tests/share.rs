@@ -85,10 +85,10 @@ fn home_share_card_tracks_send_receive_progress_and_completion() {
     assert!(!app.share.home_animating());
     let _ = app.view();
 
-    // Listening mode animates radar + clickable PIN chip on Home.
+    // Listening can last all day: its dot is still, so Home isn't redrawn.
     app.share.pin = "982141".into();
     let _ = app.update(Msg::ShareToggleReceive(true));
-    assert!(app.share.home_animating());
+    assert!(app.share.receiving && !app.share.home_animating());
     let _ = app.view();
 
     // Incoming offer surfaces on Home.

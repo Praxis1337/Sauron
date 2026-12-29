@@ -119,7 +119,7 @@ impl TimelineProgram {
 }
 
 /// A timestamp as local `HH:MM`.
-pub(super) fn format_clock(ts: i64) -> String {
+pub(in crate::app::view) fn format_clock(ts: i64) -> String {
     match Local.timestamp_opt(ts, 0).single() {
         Some(dt) => format!("{:02}:{:02}", dt.hour(), dt.minute()),
         None => "--:--".to_string(),

@@ -19,7 +19,8 @@ impl App {
         use sauron::config::TimerShows;
         let p = self.c.desktop_clock;
         let on = |v: bool, change: fn(bool) -> Change| {
-            switch(k, v, 18, 1., move |v| Msg::Clock(change(v)))
+            let t = self.flip_clock(change(v));
+            switch(k, v, 18, t, move |v| Msg::Clock(change(v)))
         };
         // Each row tells the preview above when the pointer comes over it.
         let shows = |row: IslandRow, el: El<'a>| -> El<'a> {
@@ -45,7 +46,9 @@ impl App {
                 k,
                 "Sit in the top bar",
                 Some("Floats under it when the bar has no room.".into()),
-                switch(k, p.docked, 18, 1., |_| Msg::Clock(Change::Dock)),
+                switch(k, p.docked, 18, self.flip_clock(Change::Dock), |_| {
+                    Msg::Clock(Change::Dock)
+                }),
             ),
         ));
         bar.push(shows(
@@ -75,8 +78,24 @@ impl App {
                         }
                         .into(),
                     ),
-                    segmented(k, choices, None, None),
+                    segmented(k, choices, self.slid("clock.shows"), None),
                     self.stack(segmented_width(&["Today", "To go", "Week"])),
+                ),
+            ),
+            shows(
+                IslandRow::Swap,
+                setting(
+                    k,
+                    "Swap the total and today's hours",
+                    Some(
+                        if p.timer_first {
+                            "The timer is on the island. Point at it for the total."
+                        } else {
+                            "The total is on the island. Point at it for the timer."
+                        }
+                        .into(),
+                    ),
+                    on(p.timer_first, Change::TimerFirst),
                 ),
             ),
             shows(
@@ -85,7 +104,9 @@ impl App {
                     k,
                     "Show seconds",
                     None,
-                    switch(k, p.seconds, 18, 1., |_| Msg::Clock(Change::Seconds)),
+                    switch(k, p.seconds, 18, self.flip_clock(Change::Seconds), |_| {
+                        Msg::Clock(Change::Seconds)
+                    }),
                 ),
             ),
         ];
@@ -150,7 +171,9 @@ impl App {
                     name,
                     mark(),
                     Some(about.into()),
-                    switch(k, v, 18, 1., move |v| Msg::Clock(Change::Tool(t, v))),
+                    switch(k, v, 18, self.flip_clock(Change::Tool(t, v)), move |v| {
+                        Msg::Clock(Change::Tool(t, v))
+                    }),
                 ),
             )
         };
@@ -158,7 +181,7 @@ impl App {
         let also = vec![
             tool(
                 "Focus timer",
-                "Its countdown in the pill's Now zone while it runs.",
+                "Its countdown on the island while it runs.",
                 Tool::Focus,
                 tools.focus,
             ),
@@ -170,7 +193,7 @@ impl App {
             ),
             tool(
                 "Camera and screen in use",
-                "A chip in the pill's Status zone while an app uses them.",
+                "A small sign while an app uses them.",
                 Tool::Privacy,
                 tools.privacy,
             ),

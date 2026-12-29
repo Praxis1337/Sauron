@@ -1,7 +1,8 @@
 //! Vault page actions: lock/unlock items, removal, backups, and the
 //! Confirm/Done flow of the password sheet.
 
-use super::super::vault_state::LOCK_BUSY_RECHECK;
+use super::super::vault_state::{LOCK_BUSY_RECHECK, LOCK_BUSY_WAIT};
+use super::super::view::ask::Step;
 use super::super::{
     halo, off_runtime, off_runtime_result, App, FaceCheck, Modal, Msg, PhoneStep, Setup, UnlockHow,
 };
@@ -11,10 +12,7 @@ use sauron::{
     config::Config,
     vault::{self, Mode},
 };
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, time::Instant};
 use zeroize::{Zeroize, Zeroizing};
 
 impl App {
@@ -22,7 +20,7 @@ impl App {
         match msg {
             Msg::ClearPassGrace => {
                 self.clear_pass_grace();
-                self.notice = "Password session cleared.".into();
+                self.notice = "Sauron forgot your password.".into();
             }
             Msg::LockAll => {
                 if self.busy || self.update_blocks() {
@@ -63,30 +61,9 @@ impl App {
                 }
                 let busy = vault::in_use(&self.p).unwrap_or_default();
                 if !busy.is_empty() {
-                    self.open(Modal::Pass(Mode::Encrypt));
-                    let names: Vec<String> = busy
-                        .iter()
-                        .map(|(folder, users)| {
-                            match sauron::browsers::for_profile(&self.p.home_dir, folder) {
-                                Some(b) => b.name.to_string(),
-                                None => {
-                                    let mut programs: Vec<&str> =
-                                        users.iter().map(|(_, n)| n.as_str()).collect();
-                                    programs.dedup();
-                                    format!("{} (in {})", programs.join(", "), folder.display())
-                                }
-                            }
-                        })
-                        .collect();
-                    self.close_pids = busy
-                        .iter()
-                        .flat_map(|(_, users)| users.iter().map(|(pid, _)| *pid))
-                        .collect();
-                    self.error = format!(
-                        "Close {} first: it still has files open.",
-                        names.join(" and ")
-                    );
-                    return Task::none();
+                    // Closes them, then locks: the same question looks again
+                    // until nothing uses them.
+                    return self.open_lock_all(busy);
                 }
                 self.busy = true;
                 self.locking = self.open_dirs.union(&self.moved_open).cloned().collect();
@@ -141,30 +118,45 @@ impl App {
                 );
             }
             Msg::LockBusyCheck(generation) => {
-                let Some(Modal::LockBusy(name, folders)) = &self.modal else {
-                    return Task::none();
-                };
                 if generation != self.lock_busy_gen {
                     return Task::none();
                 }
-                let (name, folders) = (name.clone(), folders.clone());
-                let users = self.users_in(&folders);
-                if users.is_empty() {
-                    // Closed (by Sauron or by you): lock it now.
-                    self.next();
-                    return self.update(Msg::LockItem(name, folders));
+                // Closed (by Sauron or by you): lock now. Not while another
+                // job runs (a browser that just closed locks by itself): the
+                // question stays, and looks again after it.
+                let free = !self.busy && !self.update_blocks();
+                let mut open = true;
+                match &self.modal {
+                    Some(Modal::LockBusy(name, folders)) => {
+                        let (name, folders) = (name.clone(), folders.clone());
+                        let users = self.users_in(&folders);
+                        open = !users.is_empty();
+                        if open {
+                            self.lock_busy_users = users;
+                        } else if free {
+                            self.next();
+                            return self.update(Msg::LockItem(name, folders));
+                        }
+                    }
+                    Some(Modal::LockAll) => {
+                        // Unreadable just now: they may still be open.
+                        match vault::in_use(&self.p) {
+                            Ok(busy) if !busy.is_empty() => self.ask.users = busy,
+                            Ok(_) if free => return self.lock_all_now(),
+                            Ok(_) => open = false,
+                            Err(_) => (),
+                        }
+                    }
+                    _ => return Task::none(),
                 }
-                if self
-                    .lock_busy_closing
-                    .is_some_and(|since| since.elapsed() >= Duration::from_secs(15))
+                if open
+                    && self
+                        .lock_busy_closing
+                        .is_some_and(|since| since.elapsed() >= LOCK_BUSY_WAIT)
                 {
                     self.lock_busy_closing = None;
-                    self.error = format!(
-                        "{} didn't close. Close it yourself (save your work first), or try again.",
-                        lock_busy_who(&self.p, &folders, &users)
-                    );
+                    self.ask.stuck = true;
                 }
-                self.lock_busy_users = users;
                 return Task::perform(tokio::time::sleep(LOCK_BUSY_RECHECK), move |_| {
                     Msg::LockBusyCheck(generation)
                 });
@@ -173,6 +165,10 @@ impl App {
             Msg::UnlockItem(name, folders, how) => {
                 if self.busy || self.update_blocks() || folders.is_empty() {
                     return Task::none();
+                }
+                // Its files are back from the trash: that question is over.
+                if matches!(self.modal, Some(Modal::StartFresh(..))) {
+                    self.close_question();
                 }
                 let next = match how {
                     UnlockHow::Phone => Msg::QuickPhone,
@@ -273,16 +269,12 @@ impl App {
                             .first()
                             .and_then(|f| sauron::browsers::for_profile(&self.p.home_dir, f))
                             .is_some();
-                        self.say(
-                            true,
-                            format!("{name} locked"),
-                            if browser {
-                                "Its data is encrypted again and its cache was cleared."
-                            } else {
-                                "Its files are encrypted again."
-                            },
-                            None,
-                        );
+                        self.banner = None;
+                        self.notice = if browser {
+                            format!("{name} is locked, and its cache was cleared.")
+                        } else {
+                            format!("{name} is locked.")
+                        };
                         self.log("folder_locked", &note);
                     }
                     // Opened again meanwhile: who has it, and an offer to close them.
@@ -418,6 +410,10 @@ impl App {
             }
             Msg::BackupOpened(result) => {
                 if let Err(error) = result {
+                    // Behind a question, the status line isn't seen.
+                    if self.modal.is_some() {
+                        self.ask.note = error.clone();
+                    }
                     self.notice = error;
                 }
             }
@@ -455,10 +451,16 @@ impl App {
                             self.error.clear();
                         } else {
                             self.error = err.message;
+                            self.forget_damage_done();
                         }
+                        let mut left = Vec::new();
                         if let Some(Modal::RemoveEncryption(_, remaining)) = &mut self.modal {
                             remaining.retain(|f| vault::managed(&self.p, f));
+                            left = remaining.clone();
                         }
+                        let left: Vec<String> =
+                            left.iter().map(|f| self.folder_display_name(f)).collect();
+                        self.name_restored(&left);
                     }
                 }
                 return measure;
@@ -471,9 +473,7 @@ impl App {
                     return Task::none();
                 };
                 if self.pass.is_empty() {
-                    self.error =
-                        "Enter your current directory password to confirm skipping damaged files."
-                            .into();
+                    self.error = "Enter your folder password.".into();
                     return Task::none();
                 }
                 if matches!(self.modal, Some(Modal::RemoveAll)) {
@@ -481,71 +481,22 @@ impl App {
                 }
                 return self.start_remove_encryption(vec![(damaged.folder, damaged.files)]);
             }
-            // Setting up goes through the guided setup, never the old
-            // folder-and-password sheet.
-            Msg::Open(Mode::Encrypt) if self.vault_setup_needed() && !self.busy => {
+            // Protecting a folder always goes through the guided setup.
+            Msg::Open(Mode::Encrypt) => {
+                if self.busy || self.update_blocks() {
+                    return Task::none();
+                }
                 self.tab = Tab::Vault;
                 return self.update(Msg::BrowserGuide(None));
             }
             Msg::Open(m) => {
-                let grace_eligible = !self.busy
-                    && !self.update_blocks()
-                    && (m.decrypting()
-                        || (m == Mode::Encrypt
-                            && self.has_encrypted_folders()
-                            && self.needs_passphrase(m)));
-                if grace_eligible {
+                if !self.busy && !self.update_blocks() {
                     if let Some(cached) = self.cached_pass() {
-                        let add = if m == Mode::Encrypt {
-                            self.folders_to_add()
-                        } else {
-                            Vec::new()
-                        };
-                        if !add.is_empty() {
-                            let busy = Self::paths_in_use(&add);
-                            if !busy.is_empty() {
-                                self.open(Modal::Pass(Mode::Encrypt));
-                                self.set_in_use_error(&busy);
-                                return Task::none();
-                            }
-                        }
                         // Reuse the 3-minute in-memory password session without re-prompting.
                         self.busy = true;
-                        if m.decrypting() {
-                            self.unlock_pending_how = Some(UnlockHow::Password);
-                        }
+                        self.unlock_pending_how = Some(UnlockHow::Password);
                         self.error.clear();
-                        let p = self.p.clone();
-                        let dirs = self.c.encrypt_dirs.clone();
-                        let audit = self.audit.clone();
-                        let only = self
-                            .unlock_only
-                            .as_ref()
-                            .filter(|_| m.decrypting())
-                            .map(|(_, folders)| folders.clone());
-                        return Task::perform(
-                            async move {
-                                tokio::task::spawn_blocking(move || match (only, add.is_empty()) {
-                                    (Some(only), _) => {
-                                        vault::unlock_only(&p, &only, cached, Some(&audit))
-                                    }
-                                    (None, false) => {
-                                        vault::add_folders(&p, &add, cached, Some(&audit), false)
-                                    }
-                                    (None, true) => vault::execute_with(
-                                        &p,
-                                        m,
-                                        &dirs,
-                                        cached,
-                                        Some(&audit),
-                                        false,
-                                    ),
-                                })
-                                .await
-                                .map_err(|e| e.to_string())?
-                            },
-                            Msg::Done,
-                        );
+                        return self.start_unlock(m, cached);
                     }
                 }
                 self.open(Modal::Pass(m));
@@ -574,7 +525,12 @@ impl App {
                 match result {
                     Ok(()) => {
                         self.clear_pass_grace();
-                        self.notice = "Directory password changed.".into();
+                        if matches!(self.modal, Some(Modal::ChangePassword)) {
+                            self.ask.worked = Some("");
+                        }
+                        // It may be off now: read again when it's next shown.
+                        self.ask.face = None;
+                        self.notice = "Folder password changed.".into();
                         // The phone's record holds the old password: it
                         // can't be updated without the phone, so it goes.
                         if self.phone_enrolled
@@ -615,6 +571,8 @@ impl App {
             Msg::EraseText(v) => self.erase_confirm = v,
             Msg::Reset(result) => {
                 self.busy = false;
+                // Face unlock is off now, or may be.
+                self.ask.face = None;
                 self.refresh_vault();
                 // Both operations rewrite the folder list on disk, even when they stop part-way.
                 if let Ok(saved) = Config::load(&self.p) {
@@ -644,6 +602,15 @@ impl App {
                             self.error.clear();
                         } else {
                             self.error = err.message;
+                            self.forget_damage_done();
+                        }
+                        if matches!(self.modal, Some(Modal::RemoveAll)) {
+                            let left: Vec<String> = self
+                                .protected_items()
+                                .into_iter()
+                                .map(|(_, name, _)| name)
+                                .collect();
+                            self.name_restored(&left);
                         }
                     }
                 }
@@ -655,14 +622,27 @@ impl App {
                 }
                 // "Close … and lock": the sheet keeps looking, and locks once
                 // they're gone.
-                if matches!(self.modal, Some(Modal::LockBusy(..))) {
+                let closing: Option<Vec<u32>> = match self.modal {
+                    Some(Modal::LockBusy(..)) => {
+                        Some(self.lock_busy_users.iter().map(|(pid, _)| *pid).collect())
+                    }
+                    Some(Modal::LockAll) => {
+                        let users = self.ask.users.iter().flat_map(|(_, users)| users);
+                        Some(users.map(|(pid, _)| *pid).collect())
+                    }
+                    _ => None,
+                };
+                if let Some(pids) = closing {
                     if self.lock_busy_closing.is_none() {
-                        let pids: Vec<u32> = self.lock_busy_users.iter().map(|(p, _)| *p).collect();
                         sauron::browsers::close(&pids);
                         self.lock_busy_closing = Some(Instant::now());
+                        self.ask.stuck = false;
                         self.error.clear();
                     }
                     return Task::none();
+                }
+                if matches!(self.modal, Some(Modal::AttendoDisconnect)) {
+                    return self.attendo_disconnect(self.ask.erase_days);
                 }
                 if matches!(self.modal, Some(Modal::RemoveAll)) && !self.busy {
                     self.remove_damaged = None;
@@ -712,7 +692,7 @@ impl App {
                 }
                 if matches!(self.modal, Some(Modal::PhoneForget)) && !self.busy {
                     if self.has_encrypted_folders() && self.pass.is_empty() {
-                        self.error = "Enter your folder password to turn phone unlock off.".into();
+                        self.error = "Enter your folder password.".into();
                         return Task::none();
                     }
                     self.busy = true;
@@ -730,11 +710,12 @@ impl App {
                     return self.update(Msg::ResetKeyringBack);
                 }
                 if matches!(self.modal, Some(Modal::ResetKeyring(..))) {
-                    if self.busy {
+                    // Only its second page resets anything.
+                    if self.busy || self.ask.step != Step::KeyringReset {
                         return Task::none();
                     }
                     if self.has_encrypted_folders() && self.pass.is_empty() {
-                        self.error = "Enter your folder password to reset the keyring.".into();
+                        self.error = "Enter your folder password.".into();
                         return Task::none();
                     }
                     self.busy = true;
@@ -751,12 +732,7 @@ impl App {
                 if matches!(self.modal, Some(Modal::ForgetFace | Modal::ResetFace)) && !self.busy {
                     let reset = matches!(self.modal, Some(Modal::ResetFace));
                     if self.has_encrypted_folders() && self.pass.is_empty() {
-                        self.error = if reset {
-                            "Enter your folder password to reset face unlock."
-                        } else {
-                            "Enter your folder password to forget your face."
-                        }
-                        .into();
+                        self.error = "Enter your folder password.".into();
                         return Task::none();
                     }
                     // Enrolling again: the face that works is kept until
@@ -795,8 +771,11 @@ impl App {
                     if self.busy {
                         return Task::none();
                     }
+                    if self.ask.step == Step::FaceOff {
+                        return self.update(Msg::FaceForget);
+                    }
                     if self.pass.is_empty() {
-                        self.error = "Enter your current directory password.".into();
+                        self.error = "Enter your folder password.".into();
                         return Task::none();
                     }
                     let paths = self.p.clone();
@@ -820,7 +799,7 @@ impl App {
                     // Deleting can't be undone, so it always takes the typed
                     // password: an open 3-minute session isn't enough.
                     if self.pass.is_empty() {
-                        self.error = "Enter your current folder password.".into();
+                        self.error = "Enter your folder password.".into();
                         return Task::none();
                     }
                     let pass = std::mem::take(&mut self.pass);
@@ -848,7 +827,7 @@ impl App {
                         return Task::none();
                     }
                     if self.pass.is_empty() && self.has_encrypted_folders() {
-                        self.error = "Enter your current folder password.".into();
+                        self.error = "Enter your folder password.".into();
                         return Task::none();
                     }
                     let path = path.clone();
@@ -896,13 +875,17 @@ impl App {
                 if matches!(self.modal, Some(Modal::ChangePassword)) && !self.busy {
                     if self.current_password.is_empty()
                         || self.pass.is_empty()
-                        || self.pass != self.again
+                        || self.again.is_empty()
                     {
-                        self.error =
-                            "Enter the current password and confirm the new password.".into();
+                        self.error = "Fill in all three first.".into();
+                        return Task::none();
+                    }
+                    if self.pass != self.again {
+                        self.error = "The two new passwords aren't the same.".into();
                         return Task::none();
                     }
                     self.busy = true;
+                    self.error.clear();
                     let paths = self.p.clone();
                     let old = std::mem::take(&mut self.current_password);
                     let new = std::mem::take(&mut self.pass);
@@ -927,6 +910,24 @@ impl App {
                         return Task::none();
                     }
                     let target = target.clone();
+                    // Not in the vault yet, so asked of the system itself.
+                    let users = sauron::browsers::users_of(std::path::Path::new("/proc"), &target);
+                    let names = super::super::view::ask::once(users.iter().filter_map(|pid| {
+                        let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+                        Some(name.trim().to_string())
+                    }));
+                    if !names.is_empty() {
+                        let has = if names.len() == 1 {
+                            "it has"
+                        } else {
+                            "they have"
+                        };
+                        self.error = format!(
+                            "Close {} first: {has} files open in this folder.",
+                            super::super::view::ask::list(&names)
+                        );
+                        return Task::none();
+                    }
                     let paths = self.p.clone();
                     let pass = std::mem::take(&mut self.pass);
                     self.pending_grace_pass = Some(Zeroizing::new((*pass).clone()));
@@ -956,87 +957,18 @@ impl App {
                     }
                     // Another way in: a face check that failed is over.
                     self.halo = None;
-                    let add = if mode == Mode::Encrypt {
-                        self.folders_to_add()
-                    } else {
-                        Vec::new()
-                    };
-                    // Programs with files open in a folder keep it from locking
-                    // or being imported: when adding beside an existing vault,
-                    // check only the new folders so already-open items stay open.
-                    if !add.is_empty() {
-                        let busy = Self::paths_in_use(&add);
-                        if !busy.is_empty() {
-                            self.set_in_use_error(&busy);
-                            return Task::none();
-                        }
-                    } else if mode == Mode::Encrypt && self.something_open() {
-                        let busy = vault::in_use(&self.p).unwrap_or_default();
-                        if !busy.is_empty() {
-                            self.set_in_use_error(&busy);
-                            return Task::none();
-                        }
-                    }
-                    if mode == Mode::Encrypt && self.c.encrypt_dirs.is_empty() {
-                        self.error = "Add a directory before confirming.".into();
+                    if self.pass.is_empty() {
+                        self.error = "Enter your folder password.".into();
                         return Task::none();
                     }
-                    let needs_pass = self.needs_passphrase(mode);
-                    let allow_no_backup = self.no_backup_asked && mode == Mode::Encrypt;
-                    if needs_pass && self.pass.is_empty() {
-                        self.error = "Enter a passphrase.".into()
-                    } else if needs_pass && !mode.decrypting() && self.pass != self.again {
-                        self.error = "The passphrases do not match.".into()
-                    } else if allow_no_backup && self.erase_confirm.trim() != "DELETE" {
-                        self.error = "Type DELETE to encrypt without a backup.".into()
-                    } else {
-                        self.erase_confirm.clear();
-                        self.busy = true;
-                        if mode.decrypting() && self.unlock_pending_how.is_none() {
-                            self.unlock_pending_how = Some(UnlockHow::Password);
-                        }
-                        self.error.clear();
-                        let p = self.p.clone();
-                        let dirs = self.c.encrypt_dirs.clone();
-                        let pass = std::mem::take(&mut self.pass);
-                        if needs_pass && !pass.is_empty() {
-                            self.pending_grace_pass = Some(Zeroizing::new((*pass).clone()));
-                        }
-                        let audit = self.audit.clone();
-                        self.again.zeroize();
-                        let only = self
-                            .unlock_only
-                            .as_ref()
-                            .filter(|_| mode.decrypting())
-                            .map(|(_, folders)| folders.clone());
-                        return Task::perform(
-                            async move {
-                                tokio::task::spawn_blocking(move || match (only, add.is_empty()) {
-                                    (Some(only), _) => {
-                                        vault::unlock_only(&p, &only, pass, Some(&audit))
-                                    }
-                                    (None, false) => vault::add_folders(
-                                        &p,
-                                        &add,
-                                        pass,
-                                        Some(&audit),
-                                        allow_no_backup,
-                                    ),
-                                    (None, true) => vault::execute_with(
-                                        &p,
-                                        mode,
-                                        &dirs,
-                                        pass,
-                                        Some(&audit),
-                                        allow_no_backup,
-                                    ),
-                                })
-                                .await
-                                .map_err(|e| e.to_string())?
-                            },
-                            Msg::Done,
-                        );
+                    self.busy = true;
+                    if self.unlock_pending_how.is_none() {
+                        self.unlock_pending_how = Some(UnlockHow::Password);
                     }
+                    self.error.clear();
+                    let pass = std::mem::take(&mut self.pass);
+                    self.pending_grace_pass = Some(Zeroizing::new((*pass).clone()));
+                    return self.start_unlock(mode, pass);
                 }
             }
             Msg::Done(result) => {
@@ -1059,6 +991,10 @@ impl App {
                 match result {
                     Ok(outcome) => {
                         self.commit_pending_grace();
+                        // Only the question that asked for it gets the tick.
+                        if outcome.decrypted && matches!(self.modal, Some(Modal::Pass(_))) {
+                            self.ask.worked = Some("");
+                        }
                         let mut launch_error = None;
                         let mut lock_prompt = None;
                         let mut share_accept = Task::none();
@@ -1102,9 +1038,13 @@ impl App {
                         self.notice = if !outcome.warnings.is_empty() {
                             outcome.warnings.join(" | ")
                         } else if let Some((name, _)) = one {
-                            format!("{name} unlocked. Your other items stay locked.")
+                            format!("{name} is open.")
+                        } else if outcome.decrypted {
+                            "Your folders are open.".into()
+                        } else if outcome.encrypted {
+                            "Everything is locked.".into()
                         } else {
-                            "Directory operation completed.".into()
+                            "Done.".into()
                         };
                         // Shown rather than covered by the line above.
                         if let Some(e) = launch_error {
@@ -1133,7 +1073,7 @@ impl App {
                         if self.modal.is_none() && vault::occupied_path(&e).is_some() {
                             // A 3-minute-session unlock hit stray files: open the
                             // password sheet keeping `unlock_only` (and the valid
-                            // password session) so "Clear folder…" is one click away.
+                            // password session) so "Delete them…" is one click away.
                             self.unlock_item_starting = true;
                             self.open(Modal::Pass(Mode::Decrypt));
                             self.unlock_item_starting = false;
@@ -1148,15 +1088,19 @@ impl App {
                                 self.unlock_only = None;
                                 self.pending_browser = None;
                             }
-                            if self.modal.is_none() {
+                            let alone = self.modal.is_none();
+                            if alone {
                                 self.notice = e.clone();
                                 self.clear_pass_grace();
+                                // What waited for this job to end shows now.
+                                self.next();
                             }
                             self.log("vault_error", &e);
-                            // Ask for a typed DELETE before going on without a backup.
-                            self.no_backup_asked = e == vault::NO_BACKUP;
-                            self.error = e;
-                            self.halo_failed();
+                            // Never on a popup that isn't about it.
+                            if !alone || self.modal.is_none() {
+                                self.error = e;
+                                self.halo_failed();
+                            }
                         }
                     }
                 }
@@ -1165,6 +1109,63 @@ impl App {
             _ => unreachable!(),
         }
         Task::none()
+    }
+
+    /// Unlock everything, or only the item asked for, with `pass`.
+    fn start_unlock(&mut self, mode: Mode, pass: Zeroizing<String>) -> Task<Msg> {
+        let p = self.p.clone();
+        let dirs = self.c.encrypt_dirs.clone();
+        let audit = self.audit.clone();
+        let only = self
+            .unlock_only
+            .as_ref()
+            .map(|(_, folders)| folders.clone());
+        Task::perform(
+            off_runtime_result("unlock", move || match only {
+                Some(only) => vault::unlock_only(&p, &only, pass, Some(&audit)),
+                None => vault::execute_with(&p, mode, &dirs, pass, Some(&audit), false),
+            }),
+            Msg::Done,
+        )
+    }
+
+    /// Removing encryption stopped halfway: which items are done, by name,
+    /// with `left` still encrypted.
+    fn name_restored(&mut self, left: &[String]) {
+        let done = self.ask.items.iter().filter(|name| !left.contains(name));
+        self.ask.restored = done.cloned().collect();
+    }
+
+    /// Its damaged files were left out and that folder is back to normal:
+    /// what stopped after it is about the others.
+    fn forget_damage_done(&mut self) {
+        let done = |d: &vault::DamagedFiles| !vault::managed(&self.p, &d.folder);
+        if self.remove_damaged.as_ref().is_some_and(done) {
+            self.remove_damaged = None;
+        }
+    }
+
+    /// Close the open question to go straight on with what it was about:
+    /// what waited behind it (an alert, another question) isn't shown yet,
+    /// and still is once that's done.
+    fn close_question(&mut self) {
+        let waiting = std::mem::take(&mut self.pending);
+        let ask = self.pending_lock_ask.take();
+        let setup = std::mem::take(&mut self.setup_pending);
+        self.next();
+        self.setup_pending = setup;
+        self.pending = waiting;
+        self.pending_lock_ask = ask;
+    }
+
+    /// Nothing is in the way of "Lock everything" any more.
+    fn lock_all_now(&mut self) -> Task<Msg> {
+        self.close_question();
+        let task = self.update(Msg::LockAll);
+        if !self.busy && self.modal.is_none() {
+            self.next();
+        }
+        task
     }
 
     fn start_remove_encryption(&mut self, skip_damaged: Vec<(PathBuf, Vec<String>)>) -> Task<Msg> {
@@ -1189,39 +1190,24 @@ impl App {
         }
         let busy = vault::in_use_in(&self.p, &folders).unwrap_or_default();
         if !busy.is_empty() {
-            let names: Vec<String> = busy
-                .iter()
-                .map(|(folder, users)| {
-                    match sauron::browsers::for_profile(&self.p.home_dir, folder) {
-                        Some(b) => b.name.to_string(),
-                        None => {
-                            let mut programs: Vec<&str> =
-                                users.iter().map(|(_, n)| n.as_str()).collect();
-                            programs.dedup();
-                            format!("{} (in {})", programs.join(", "), folder.display())
-                        }
-                    }
-                })
-                .collect();
-            self.close_pids = busy
-                .iter()
-                .flat_map(|(_, users)| users.iter().map(|(pid, _)| *pid))
-                .collect();
-            self.error = format!(
-                "Close {} first: it still has files open.",
-                names.join(" and ")
-            );
+            self.set_in_use_error(&busy);
             return Task::none();
         }
         if self.pass.is_empty() {
-            self.error = "Enter your current directory password.".into();
+            self.error = "Enter your folder password.".into();
             return Task::none();
+        }
+        if self.ask.items.is_empty() {
+            self.ask.items =
+                super::super::view::ask::once(folders.iter().map(|f| self.folder_display_name(f)));
+            self.ask.had_phone = self.phone_enrolled;
         }
         let paths = self.p.clone();
         let pass = std::mem::take(&mut self.pass);
         self.busy = true;
         self.close_pids.clear();
         self.error.clear();
+        self.ask.note.clear();
         Task::perform(
             async move {
                 let selected = folders.clone();
@@ -1240,12 +1226,24 @@ impl App {
         if self.busy {
             return Task::none();
         }
+        let busy = vault::in_use(&self.p).unwrap_or_default();
+        if !busy.is_empty() {
+            self.set_in_use_error(&busy);
+            return Task::none();
+        }
         if self.pass.is_empty() {
             self.error = "Enter your folder password.".into();
             return Task::none();
         }
+        if self.ask.items.is_empty() {
+            let items = self.protected_items().into_iter();
+            self.ask.items = items.map(|(_, name, _)| name).collect();
+            self.ask.had_phone = self.phone_enrolled;
+        }
         self.busy = true;
+        self.close_pids.clear();
         self.error.clear();
+        self.ask.note.clear();
         let paths = self.p.clone();
         let pass = std::mem::take(&mut self.pass);
         Task::perform(
@@ -1258,28 +1256,5 @@ impl App {
             },
             Msg::Reset,
         )
-    }
-}
-
-/// Who uses an item, in words: its browser's name for a browser profile,
-/// otherwise the programs' names.
-pub(in crate::app) fn lock_busy_who(
-    p: &sauron::config::AppPaths,
-    folders: &[PathBuf],
-    users: &[(u32, String)],
-) -> String {
-    if let Some(b) = folders
-        .first()
-        .and_then(|f| sauron::browsers::for_profile(&p.home_dir, f))
-    {
-        return b.name.to_string();
-    }
-    let mut names: Vec<&str> = users.iter().map(|(_, n)| n.as_str()).collect();
-    names.sort_unstable();
-    names.dedup();
-    match names.as_slice() {
-        [] => "It".into(),
-        [one] => (*one).to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }

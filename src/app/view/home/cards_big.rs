@@ -22,7 +22,7 @@ use crate::{
 };
 use iced::{
     alignment,
-    widget::{button, column, container, row, slider, Column, Row, Space},
+    widget::{button, column, container, row, Column, Row, Space},
     Alignment, Color, Length,
 };
 use sauron::{
@@ -151,12 +151,19 @@ impl App {
                     k,
                     Widget::LogTime,
                     false,
-                    if locked { "Locked" } else { "Counting" },
+                    self.logtime_word(),
                     None,
                     Some(sauron::logtime::format_hm(hours.days[0], true)),
                 ),
                 row![
-                    dot(if locked { k.warning } else { k.accent }, 6.),
+                    dot(
+                        if locked || snap.saving.losing() {
+                            k.warning
+                        } else {
+                            k.accent
+                        },
+                        6.
+                    ),
                     label(
                         if locked {
                             "Logged today · locked"
@@ -194,10 +201,10 @@ impl App {
     // ------------------------------------------------------------- Session
 
     fn session_info(&self) -> SessionInfo {
-        let review: u32 = self.review.iter().sum();
-        let alert = review > 0 || self.unseen > 0;
+        let review = self.to_review();
+        let alert = review > 0;
         let state = if alert {
-            format!("{} to review", review.max(1))
+            format!("{} to review", review)
         } else if !self.active() {
             "Paused".to_string()
         } else if self.limited_coverage() {
@@ -429,7 +436,10 @@ impl App {
         } else if item.open {
             Msg::LockItem(item.name.clone(), item.folders.clone())
         } else {
-            let how = self.last_opened_how.unwrap_or(if self.face_enrolled {
+            // The way that worked last, unless it was turned off since.
+            let ways = self.unlock_ways(&item.folders);
+            let last = self.last_opened_how.filter(|how| ways.contains(how));
+            let how = last.unwrap_or(if self.face_enrolled {
                 UnlockHow::Face
             } else if self.phone_enrolled {
                 UnlockHow::Phone
@@ -668,19 +678,16 @@ impl App {
         r.into()
     }
 
-    fn coat_slider<'a>(&self, editing: bool) -> El<'a> {
+    fn coat_slider<'a>(&self, k: Colors, editing: bool) -> El<'a> {
         let ec = &self.c.eye_comfort;
         if editing {
-            return Space::new().height(16).into();
+            return Space::new().height(22).into();
         }
-        slider(
-            0..=100,
+        slide(
+            k,
             if ec.dim_enabled { ec.dim_level } else { 0 },
             Msg::EyeDimLevel,
         )
-        .width(Length::Fill)
-        .step(1u8)
-        .into()
     }
 
     /// Eyes Tall: break countdown header, Screen coat group, and Breaks group.
@@ -777,7 +784,7 @@ impl App {
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
-                        self.coat_slider(look.editing),
+                        self.coat_slider(k, look.editing),
                         container(self.tint_swatches(k, 14., look.editing))
                             .width(Length::Fill)
                             .align_x(alignment::Horizontal::Center),
@@ -889,7 +896,7 @@ impl App {
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
-                        self.coat_slider(look.editing),
+                        self.coat_slider(k, look.editing),
                         row![
                             label("Warmth", 11, k.tertiary),
                             fill_w(),
@@ -933,10 +940,10 @@ mod tests {
         app.sessions_unavailable = false;
         let k = app.k();
         let area = |app: &crate::app::App| app.area_state(k, 0).0;
-        assert_ne!(area(&app), "Some checks can't run");
+        assert_ne!(area(&app), "Some checks can’t run");
         app.sessions_unavailable = true;
         assert_eq!(app.session_info().state, "Some checks off");
-        assert_eq!(area(&app), "Some checks can't run");
+        assert_eq!(area(&app), "Some checks can’t run");
         // Paused comes first.
         app.c.monitoring = false;
         assert_eq!(app.session_info().state, "Paused");

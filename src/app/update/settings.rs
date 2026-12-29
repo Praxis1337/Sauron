@@ -1,7 +1,7 @@
 //! Settings: the protection switches and presets, port and ignore rules,
 //! theme and accent, and pinning Sauron to the dock.
 
-use super::super::{off_runtime_result, types::section, App, Msg, Switch};
+use super::super::{off_runtime_result, types::section, App, Modal, Msg, Switch};
 use iced::Task;
 use sauron::{
     cli::Tab,
@@ -130,9 +130,13 @@ impl App {
                     }
                     Switch::DevBuilds => {
                         let was_dev = self.c.update_channel == sauron::updates::Channel::Dev;
-                        let confirmed = std::mem::take(&mut self.confirm_dev_builds);
+                        let confirmed = matches!(self.modal, Some(Modal::SwitchDev));
                         if v == was_dev || (v && !confirmed) {
                             return Task::none();
+                        }
+                        if confirmed {
+                            self.ask.worked = Some("You’re on Dev");
+                            self.next();
                         }
                         let before = usize::from(was_dev);
                         self.segment_moved = Some(("channel", before, Instant::now()));
@@ -144,7 +148,6 @@ impl App {
                         self.save();
                         // What was found on the other channel no longer applies.
                         self.update_release = None;
-                        self.update_banner = None;
                         self.update_skipped = None;
                         self.update_retry_at = None;
                         self.update_by = None;

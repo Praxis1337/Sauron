@@ -38,21 +38,22 @@ fn camera_and_microphone_alerts_can_be_left_running() {
     let Some(alert) = &app.alert else {
         panic!("no alert")
     };
-    assert_eq!(App::alert_button(alert), "Leave it running");
-    let (title, detail) = app.alert_text(alert).unwrap();
-    assert_eq!(title, "Your microphone turned on");
-    assert!(detail.contains("parec (pid 42, uid 1000) is using your microphone"));
-    assert!(detail.contains("You can leave it running"));
+    let told = app.alert_told(alert).unwrap();
+    assert_eq!(told.title, "Your microphone turned on");
+    assert_eq!(told.says, "parec is using it.");
+    assert!(told.facts[0].1.starts_with("process 42, run by"));
+    // The log keeps the raw line.
+    assert!(app.feed[0].text.contains("pid 42, uid 1000"));
     assert!(app.microphone_in_use);
     let _ = app.update(Msg::Devices(Event::Off(Device::Microphone)));
     assert!(app.feed[0].text.contains("microphone turned off"));
     // Nobody visible, and a use too short to name: both still reported.
     let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
     let _ = app.update(on(Device::Camera, vec![], false));
-    assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.contains("can't see")));
+    assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.says.contains("can’t see")));
     let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
     let _ = app.update(on(Device::Microphone, vec![], true));
-    assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.contains("for a moment")));
+    assert!(matches!(&app.alert, Some(Modal::Device(_, d)) if d.says.contains("for a moment")));
     // Switched off: no more alerts, and the choice is saved.
     let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
     let _ = app.update(Msg::Toggle(Switch::Devices, false));
@@ -80,7 +81,7 @@ fn screenshots_alert_once_and_respect_the_setting() {
         }))
     };
     let _ = app.update(shot(41));
-    assert!(matches!(&app.alert, Some(Modal::Screenshot(d)) if d.contains("xwd")));
+    assert!(matches!(&app.alert, Some(Modal::Screenshot(d)) if d.says.contains("xwd")));
     assert_eq!(app.unseen, 1);
     // The running-program scan finding the same program adds no window.
     let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
@@ -128,10 +129,31 @@ fn alerts_open_one_window_at_a_time_and_fall_back_to_the_sheet() {
     let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Ok, None))));
     assert!(matches!(app.alert, Some(Modal::Session(_))));
     assert!(app.pending.is_empty() && app.unseen > 0);
-    // Show activity switches to the Monitor tab and marks alerts seen.
+    // See activity goes to Monitor, on the area it's about.
     app.tab = Tab::Settings;
     let _ = app.update(Msg::AlertClosed(Ok((crate::popup::Choice::Activity, None))));
     assert!(app.alert.is_none() && app.tab == Tab::Monitor && app.unseen == 0);
+    assert!(matches!(app.modal, Some(Modal::Status(Some(0)))));
+    let _ = app.update(Msg::Close);
+    // Two in the window, OK on the first, then See activity on the second:
+    // its area opens, and only the first is seen.
+    let camera = Modal::Device(sauron::devices::Device::Camera, "x is using it.".into());
+    let login = Modal::Session("From c1, at 10:00.".into());
+    app.all_seen();
+    for (m, detector) in [(&camera, Detector::Devices), (&login, Detector::Sessions)] {
+        let told = app.alert_told(m).unwrap();
+        app.alert("raw".into(), detector, &told);
+    }
+    app.alert = Some(camera);
+    app.alert_sent.push_back(login);
+    let _ = app.update(Msg::AlertClosed(Ok((
+        crate::popup::Choice::Activity,
+        Some(vec![0, 1]),
+    ))));
+    assert!(matches!(app.modal, Some(Modal::Status(Some(0)))));
+    assert_eq!((app.review, app.happened.len()), ([1, 0, 0], 1));
+    let _ = app.update(Msg::Close);
+    app.all_seen();
     // Alerts sent to the window that it closed without dealing with wait
     // their turn again; Dismiss all drops them.
     app.c.auto_alert_modal = false;
@@ -143,7 +165,7 @@ fn alerts_open_one_window_at_a_time_and_fall_back_to_the_sheet() {
         Some(vec![0, 2]),
     ))));
     assert!(app.alert_sent.is_empty());
-    assert!(matches!(&app.pending.front(), Some(Modal::Session(s)) if s == "b"));
+    assert!(matches!(&app.pending.front(), Some(Modal::Session(s)) if s.says == "b"));
     assert_eq!(app.pending.len(), 1);
     app.alert = Some(Modal::Session("c".into()));
     app.alert_sent.push_back(Modal::Session("d".into()));

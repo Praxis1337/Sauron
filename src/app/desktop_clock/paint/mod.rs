@@ -11,6 +11,7 @@ pub use bloom::Lights;
 mod calendar;
 mod canvas;
 mod compose;
+mod eyes;
 mod focus_card;
 mod glyphs;
 mod grown;
@@ -75,7 +76,7 @@ fn island_palette(m: &Clock, docked: bool) -> Colors {
     }
 }
 
-/// The colours on the pill: it's black, whatever the theme.
+/// The colours on the pill: its glass is dark, whatever the theme.
 fn capsule_palette() -> Colors {
     Colors::new(ThemeMode::Dark)
 }

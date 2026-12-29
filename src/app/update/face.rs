@@ -35,10 +35,11 @@ impl App {
                 if !self.busy {
                     // Not enrolled again after all, and nothing forgotten:
                     // back to the page it came from.
-                    if self.face_again && vault::face::enrolled(&self.p) {
+                    let again = self.face_again && vault::face::enrolled(&self.p);
+                    if again && !self.ask.from_face {
                         self.next();
                     } else {
-                        self.open(Modal::FaceSettings);
+                        return self.open_face_settings();
                     }
                 }
             }
@@ -47,17 +48,24 @@ impl App {
                 self.save();
             }
             Msg::FaceAgain => {
-                if self.busy || self.update_blocks() || self.modal.is_some() {
+                // From the Vault page's banner, or the face unlock settings.
+                let from_face = matches!(self.modal, Some(Modal::FaceSettings));
+                if self.busy || self.update_blocks() || (self.modal.is_some() && !from_face) {
                     return Task::none();
                 }
                 self.refresh_face();
-                if !self.face_old {
+                if !(self.face_old || (from_face && self.face_enrolled)) {
                     return Task::none();
                 }
+                self.ask.from_face = from_face;
                 // Nothing is forgotten until the camera is on and the new
                 // models are here: the enrolled face works until then.
                 if !vault::face::camera_on() {
                     let off = vault::face::CAMERA_OFF;
+                    if from_face {
+                        self.camera_on = false;
+                        return Task::none();
+                    }
                     self.say(false, "Your camera is off", off, Some(Msg::FaceAgain));
                     return Task::none();
                 }
@@ -214,43 +222,9 @@ impl App {
                     Msg::Done,
                 );
             }
-            Msg::UnlockKeyring => {
-                if self.busy
-                    || self.update_blocks()
-                    || !matches!(self.modal, Some(Modal::Pass(mode)) if mode.decrypting())
-                {
-                    return Task::none();
-                }
-                self.busy = true;
-                return Task::perform(
-                    async {
-                        tokio::task::spawn_blocking(vault::face::unlock_keyring)
-                            .await
-                            .map_err(|e| e.to_string())?
-                    },
-                    Msg::KeyringUnlocked,
-                );
-            }
-            Msg::KeyringUnlocked(result) => {
-                self.busy = false;
-                if !matches!(self.modal, Some(Modal::Pass(mode)) if mode.decrypting()) {
-                    return Task::none();
-                }
-                match result {
-                    Ok(()) => {
-                        self.error.clear();
-                        return self.update(Msg::FaceUnlock);
-                    }
-                    Err(e) => self.error = e,
-                }
-            }
+            Msg::KeyringUnlocked(asked, result) => return self.keyring_unlocked(asked, result),
             Msg::FaceEnroll => {
-                if self.busy
-                    || !matches!(
-                        self.modal,
-                        Some(Modal::FaceSettings | Modal::FaceSetup(Setup::Enroll))
-                    )
-                {
+                if self.busy || !matches!(self.modal, Some(Modal::FaceSetup(Setup::Enroll))) {
                     return Task::none();
                 }
                 self.camera_on = vault::face::camera_on();
@@ -278,42 +252,27 @@ impl App {
                 }
             }
             Msg::ResetFacePrompt => {
-                if !self.busy && matches!(self.modal, Some(Modal::FaceSettings)) {
+                if !self.busy && matches!(self.modal, Some(Modal::FaceSettings | Modal::ForgetFace))
+                {
                     self.refresh_vault();
                     self.open(Modal::ResetFace);
                 }
             }
             Msg::ResetKeyringPrompt => {
+                let from_face = matches!(self.modal, Some(Modal::FaceSettings));
                 let mode = match self.modal {
-                    Some(Modal::Pass(mode)) if mode.decrypting() && !self.busy => mode,
+                    _ if self.busy => return Task::none(),
+                    Some(Modal::Pass(mode)) if mode.decrypting() => mode,
+                    Some(Modal::FaceSettings) => Self::FROM_FACE,
                     _ => return Task::none(),
                 };
                 let only = self.unlock_only.clone();
                 self.refresh_vault();
                 self.open(Modal::ResetKeyring(mode, only));
+                self.ask.from_face = from_face;
             }
-            Msg::ResetKeyringBack => {
-                if self.busy {
-                    return Task::none();
-                }
-                let (mode, only, error) = match &self.modal {
-                    Some(Modal::ResetKeyring(mode, only)) => {
-                        (*mode, only.clone(), vault::face::KEYRING_LOCKED)
-                    }
-                    Some(Modal::KeyringReset(_, mode, only)) => (*mode, only.clone(), ""),
-                    _ => return Task::none(),
-                };
-                self.open(Modal::Pass(mode));
-                self.unlock_only = only;
-                self.error = error.into();
-            }
-            Msg::UnlockKeyringInstead => {
-                if self.busy || !matches!(self.modal, Some(Modal::ResetKeyring(..))) {
-                    return Task::none();
-                }
-                let back = self.update(Msg::ResetKeyringBack);
-                return Task::batch([back, self.update(Msg::UnlockKeyring)]);
-            }
+            Msg::ResetKeyringBack => return self.leave_keyring(),
+            Msg::UnlockKeyringInstead => return self.unlock_keyring_first(),
             Msg::KeyringReset(result) => {
                 self.busy = false;
                 self.refresh_face();
@@ -337,13 +296,13 @@ impl App {
             }
             Msg::FaceProfileChanged(result) => {
                 self.busy = false;
+                self.ask.face = None;
                 self.scan = None;
                 if std::mem::take(&mut self.face_stopping) {
                     // The setup was left; a face saved just before that is.
                     self.refresh_face();
                     return self.send_waiting();
                 }
-                let enrolling = matches!(self.halo, Some((_, _, FaceCheck::Enroll)));
                 if matches!(self.modal, Some(Modal::FaceSetup(_))) {
                     // Stay in the setup, which shows how it went.
                     self.refresh_face();
@@ -368,17 +327,8 @@ impl App {
                     self.refresh_face();
                     return self.setup_step(self.setup_after(Setup::Download));
                 }
-                self.open(Modal::FaceSettings);
-                match result {
-                    Ok(()) if enrolling => self.set_halo(halo::Kind::Matched, FaceCheck::Enroll),
-                    Ok(()) => (),
-                    Err(error) => {
-                        self.error = error;
-                        if enrolling {
-                            self.set_halo(halo::Kind::Failed, FaceCheck::Enroll);
-                        }
-                    }
-                }
+                // Forgotten, or started over: the settings say so.
+                return self.open_face_settings();
             }
             Msg::FaceForget => {
                 if self.busy || !matches!(self.modal, Some(Modal::FaceSettings)) {
@@ -387,8 +337,7 @@ impl App {
                 // Only you may turn face unlock off: the folder password, from
                 // the field on this sheet.
                 if self.has_encrypted_folders() && self.pass.is_empty() {
-                    self.error =
-                        "Enter your folder password below to forget the saved password.".into();
+                    self.error = "Enter your folder password.".into();
                     return Task::none();
                 }
                 self.busy = true;
@@ -449,19 +398,31 @@ impl App {
                 self.busy = false;
                 if std::mem::take(&mut self.face_stopping) {
                     // The setup was left; it may have been turned on already.
+                    let mut look = Task::none();
                     if let Ok(message) = result {
                         self.notice = message;
+                        if matches!(self.modal, Some(Modal::FaceSettings)) {
+                            look = self.read_face_saved();
+                        } else {
+                            self.ask.face = None;
+                        }
                     }
-                    return self.send_waiting();
+                    return Task::batch([look, self.send_waiting()]);
                 }
                 match result {
                     Ok(message) if matches!(self.modal, Some(Modal::FaceSetup(_))) => {
                         self.notice = message;
+                        self.ask.face = None;
                         return self.setup_step(Setup::Done);
                     }
                     Ok(message) => {
                         self.notice = message;
+                        if matches!(self.halo, Some((_, _, FaceCheck::Enable))) {
+                            self.ask.worked = Some("It’s you");
+                        }
                         self.next();
+                        // It changed: read again when it's next shown.
+                        self.ask.face = None;
                     }
                     Err(error) => {
                         self.error = error;

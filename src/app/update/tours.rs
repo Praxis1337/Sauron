@@ -115,6 +115,7 @@ impl App {
             || self.palette_showing()
             || self.eyes.popup_open
             || self.face_done.is_some()
+            || self.ask.leaving()
             || self.logtime.snap.currently_locked;
         if self.focused && !self.hidden && !self.busy && !self.update_busy && !taken {
             self.welcome = Some(welcome::Welcome::news(self.island_on()));

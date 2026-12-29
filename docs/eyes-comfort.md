@@ -30,8 +30,16 @@
 - **Hard readability safety cap**: Total combined overlay opacity is strictly clamped to **`≤ 78%`** (`MAX_COMBINED_ALPHA = 0.78`), guaranteeing text and UI remain readable even if both sliders are at 100%.
 
 ### Quick Controls
-- **Eyes tab** (`Tab::Eyes`): Full controls for dimming intensity, tint presets, tint strength, 20-20-20 reminder, and the **How it works** info sheet (`Modal::EyeRuleInfo`).
+- **Eyes page** (`Tab::Eyes`, [`src/app/view/eyes.rs`](../src/app/view/eyes.rs)): one dial. Turn its ring from the sun to the moon to dim the screen, all the way back to turn dimming off; an arrow key turns it by 5% while the pointer is on it. Its light takes the colour picked in the gap under it, as strongly as **Strength** says. Pointing at the ring shows how much is dimmed. **Screen** and **Breaks**, on its sides, each have a switch and show their controls only while it's on. **How it works** opens the 20-20-20 rule (`Modal::EyeRuleInfo`, `ask_eyes`).
 - **Home screen strip** ([`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs)): Live dimming slider and On/Off toggle directly on the Home dashboard, with a click-through link to the full Eyes page.
+
+### On the island
+The [island](log-time.md#the-island)'s pill shows Eyes and controls it ([`src/app/desktop_clock/eyes.rs`](../src/app/desktop_clock/eyes.rs)). It stays as wide as it was, over GNOME's clock, and nothing is added beside it.
+- **While the screen is dimmed** the pill's glass is lit in the tint's colour, more the darker it is. **While breaks are on** a thin line under the time fills until the next one.
+- **Rest the pointer on the time** for a moment, on the top bar, and the hours turn into **Dim 40%** and **Break 12m**. Press there and slide left or right to dim less or more; slid down to nothing it's off, and it remembers the level. The wheel changes it by 5%. A click on **Dim** or **Break** turns that on or off. Move away and the hours are back.
+- **A click on the time** still opens the Today card. Tints and how often breaks come stay on the Eyes page.
+- **So people know**: the first time dimming or breaks is on, the pill says **Point at the time to dim** once, then turns into the slider by itself for a few seconds (`eye_slider_seen` in `settings.ini`; not for someone who slid it already). **Show me**, under the dial on the Eyes page, plays it again. Both only while the island is on the top bar.
+- Off the top bar the pill shows the light and the line (under its hours) but has no slider: it's dragged to be moved.
 
 ---
 
@@ -44,12 +52,12 @@ Every **20 minutes** (configurable to **20**, **30**, or **40 min**), look away 
 - **Always-on-top break popup** (`sauron --eye-break dark|light` in [`src/eye_popup.rs`](../src/eye_popup.rs)):
   - Runs as a separate lightweight centered window so reminders reach you even when Sauron is minimized or in the background.
   - Displays a live **20-second countdown** over soft colours that melt into the glass: they bloom as the card opens, drift and swell like slow breaths, and sink away at the end, while each new number rises in (all still with GNOME's animations off). It then auto-closes and resets the next cycle. The 20 seconds begin once the card can be seen.
-  - Offers **Done**, and **Later**, which asks how much later: **10 min**, **30 min** or **40 min**.
+  - Offers **Done**, and **Later**, which asks how much later: **10 min**, **30 min** or **40 min**. A break you take while breaks are off has only **Done**.
   - Never takes the keyboard, and can be dragged out of the way.
   - Falls back to `notify-send` if spawning the popup fails.
 - **Lock-aware auto-pause**: Reuses Sauron's `Log time` screen-lock state (`currently_locked`). Locking your workstation pauses the countdown; staying locked for 20+ seconds automatically resets the timer on unlock.
 - **Time away counts only when the screen is locked**: leaving the keyboard and mouse alone doesn't stop the countdown, since reading or watching still strains the eyes. Lock the screen when you walk away.
-- **In-app controls**: Live countdown, full-width progress bar, **Take break now**, **Postpone 30m**, **Postpone 40m** (pressed during a break, it's kept when the break window closes), **Reset**, and a **How it works** info sheet explaining the 20-20-20 rule.
+- **On the Eyes page**: a thin ring inside the dial fills as the countdown goes, with the time left in the middle; during the break only that ring stays, full and still (the break's own window counts the 20 seconds). **20 min**, **30** and **40** pick how often, **Take a break now** starts one (with breaks off too), and **Put it off** sets when the next one comes. Putting it off while the note before a break is up is kept when that note closes.
 
 ---
 
@@ -58,7 +66,7 @@ Every **20 minutes** (configurable to **20**, **30**, or **40 min**), look away 
 All Eyes Comfort preferences are saved atomically in `~/.config/sauron/settings.ini`:
 - `eye_dim_enabled` (`bool`, default `false`)
 - `eye_dim_level` (`0..=100`, default `25`)
-- `eye_tint` (`neutral` | `warm_amber` | `candle` | `cool_blue` | `soft_sage` | `muted_rose`, default `warm_amber`)
+- `eye_tint` (`neutral` | `warm_amber` | `candle` | `cool_blue` | `soft_sage` | `muted_rose`, default `neutral`; a saved tint is kept)
 - `eye_tint_strength` (`0..=100`, default `35`)
 - `eye_reminder_enabled` (`bool`, default `false`)
 - `eye_interval_mins` (`20` | `30` | `40`, default `20`)
@@ -73,7 +81,10 @@ All Eyes Comfort preferences are saved atomically in `~/.config/sauron/settings.
 | [`src/eye_comfort/overlay.rs`](../src/eye_comfort/overlay.rs) | Dedicated X11 click-through 32-bit ARGB overlay thread (`OverlayHandle`) |
 | [`src/eye_popup.rs`](../src/eye_popup.rs) | Standalone `--eye-break` always-on-top 20-second break countdown window, and the `warn` note 30 seconds before |
 | [`src/app/update/eyes.rs`](../src/app/update/eyes.rs) | `EyesState`, dimming/tint/timer message handlers, and break popup lifecycle |
+| [`src/app/desktop_clock/eyes.rs`](../src/app/desktop_clock/eyes.rs), [`paint/eyes.rs`](../src/app/desktop_clock/paint/eyes.rs) | Eyes on the island's pill: what the pointer does there and how it moves, and its drawing |
 | [`src/app/desktop_clock/tools.rs`](../src/app/desktop_clock/tools.rs) | The 30-second warning in the island, when the island can be seen |
-| [`src/app/view/eyes.rs`](../src/app/view/eyes.rs) | `Eyes` tab UI, progress bar, tint swatches, and `Modal::EyeRuleInfo` ("How it works" sheet) |
+| [`src/app/view/eyes.rs`](../src/app/view/eyes.rs) | The Eyes page: its words and controls, and how the dial should look now |
+| [`src/app/view/dial.rs`](../src/app/view/dial.rs) | Draws the dial, and lets its ring be turned |
+| [`src/app/dial.rs`](../src/app/dial.rs) | The dial's soft light, kept while the page is open, and its half-second moves |
 | [`src/app/view/home/mod.rs`](../src/app/view/home/mod.rs) | Home dashboard quick Eyes Comfort strip with live dimming slider and toggle |
 | [`src/config/parse.rs`](../src/config/parse.rs), [`src/config/serialize.rs`](../src/config/serialize.rs) | INI parsing, clamping, and serialization for `eye_*` settings |

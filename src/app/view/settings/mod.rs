@@ -116,7 +116,21 @@ impl App {
             // PROTECTION, and any number that isn't a section.
             _ => (section::PROTECTION, self.protection_settings(k)),
         };
-        let mut page = Column::new().push(section_title(k, SECTIONS[open].1));
+        let title = section_title(k, SECTIONS[open].1);
+        let mut page = Column::new();
+        if open == section::ENCRYPTION {
+            let how = button(strong("How it works", 13, k.accent))
+                .padding([4, 2])
+                .on_press(Msg::ShowHowKept)
+                .style(button_paint(k, Btn::Plain));
+            page = page.push(row![title, fill_w(), how].align_y(Alignment::Center));
+            // The program that encrypts shows only when it needs something.
+            if let Some(notice) = self.program_notice(k, true) {
+                page = page.push(container(notice).padding(pad(14., 0., 0., 0.)));
+            }
+        } else {
+            page = page.push(title);
+        }
         for (cap, rows) in groups {
             page = page
                 .push(container(caption(k, cap)).padding(pad(16., 0., 6., 0.)))
@@ -277,14 +291,13 @@ impl App {
                 .style(button_paint(k, Btn::Nav(on))),
             );
         }
-        // The chosen section slides in, like a page does.
-        let slide = (1. - ease_out(since(self.section_changed, 0.22))) * 8.;
+        // The chosen section fades in, like a page does.
+        let come = since(self.section_changed, crate::app::view::FADES);
         // The island's preview sits on top of its rows, in view while they
         // scroll.
         let preview = (self.settings_section == crate::app::types::section::ISLAND)
             .then(|| self.island_preview(k));
-        let panel = container(self.sheet_panel(k, preview, self.settings(k)))
-            .padding(pad(slide, 0., 0., 0.));
+        let panel = self.sheet_panel(k, come, preview, self.settings(k));
         if self.settings_tabs() {
             // Narrow: the sections become tabs across the top.
             let mut tabs = Row::new().spacing(2);

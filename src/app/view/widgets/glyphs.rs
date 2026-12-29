@@ -63,10 +63,9 @@ const DISCORD_OUTLINE: [(f32, f32); 54] = [
     (10.64, 5.0),
 ];
 
-/// Crisp vector glyphs drawn directly on canvas (smartphone, Zen rings, upload arrow, Discord).
+/// Crisp vector glyphs drawn directly on canvas (Zen rings, upload arrow, Discord).
 #[derive(Clone, Copy)]
 pub(in crate::app::view) enum MiniKind {
-    Phone,
     ZenRing,
     Upload,
     Discord(Color),
@@ -107,32 +106,6 @@ impl canvas::Program<Msg> for MiniGlyph {
                 .with_line_cap(LineCap::Round)
         };
         match self.kind {
-            MiniKind::Phone => {
-                let w = s * 0.44;
-                let h = s * 0.80;
-                let x = cx - w * 0.5;
-                let y = cy - h * 0.5;
-                let r = (s * 0.11).min(w * 0.4);
-                let body = Path::new(|b| {
-                    b.move_to(Point::new(x + r, y));
-                    b.line_to(Point::new(x + w - r, y));
-                    b.arc_to(Point::new(x + w, y), Point::new(x + w, y + r), r);
-                    b.line_to(Point::new(x + w, y + h - r));
-                    b.arc_to(Point::new(x + w, y + h), Point::new(x + w - r, y + h), r);
-                    b.line_to(Point::new(x + r, y + h));
-                    b.arc_to(Point::new(x, y + h), Point::new(x, y + h - r), r);
-                    b.line_to(Point::new(x, y + r));
-                    b.arc_to(Point::new(x, y), Point::new(x + r, y), r);
-                    b.close();
-                });
-                frame.stroke(&body, stroke((s * 0.10).max(1.5)));
-                let bar_y = y + h - s * 0.15;
-                let bar = Path::line(
-                    Point::new(cx - w * 0.16, bar_y),
-                    Point::new(cx + w * 0.16, bar_y),
-                );
-                frame.stroke(&bar, stroke((s * 0.09).max(1.4)));
-            }
             MiniKind::ZenRing => {
                 let sw = (s * 0.085).max(1.6);
                 let outer = Path::circle(Point::new(cx, cy), s * 0.37);

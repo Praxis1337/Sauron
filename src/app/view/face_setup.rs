@@ -391,7 +391,7 @@ impl App {
         page(
             face_icons(face, ROOM, 1.),
             "Face unlock is ready",
-            "Next time, choose Unlock with face and look at the camera. Your folder password still works too.",
+            "Next time, choose Use face and look at the camera. Your folder password still works too.",
             k,
             row![btn(k, Btn::Primary, None, "Done", Some(Msg::Close))],
         )

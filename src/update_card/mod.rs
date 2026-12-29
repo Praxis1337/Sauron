@@ -404,21 +404,16 @@ impl Card {
                         .push(gap())
                         .push(self.notes_list(k, soft, all > room, room));
                 }
-                let mut buttons = row![
-                    pill(k, "Update", Msg::Update, true, 18.),
-                    pill(k, "Later", Msg::Later, false, 18.),
-                ]
-                .spacing(8);
+                let mut buttons = row![].spacing(8);
                 if self.has_more() {
                     let word = if self.more { "Less" } else { "What's new" };
-                    buttons = buttons.push(Space::new().width(Length::Fill)).push(pill(
-                        k,
-                        word,
-                        Msg::More,
-                        false,
-                        18.,
-                    ));
+                    buttons = buttons
+                        .push(pill(k, word, Msg::More, false, 18.))
+                        .push(Space::new().width(Length::Fill));
                 }
+                let buttons = buttons
+                    .push(pill(k, "Later", Msg::Later, false, 18.))
+                    .push(pill(k, "Update", Msg::Update, true, 18.));
                 body = body.push(gap()).push(buttons);
             }
             Now::Working(stage) => {
@@ -449,8 +444,8 @@ impl Card {
                     .push(gap())
                     .push(
                         row![
-                            pill(k, "Try again", Msg::Update, true, 18.),
                             pill(k, "Later", Msg::Later, false, 18.),
+                            pill(k, "Try again", Msg::Update, true, 18.),
                         ]
                         .spacing(8),
                     );

@@ -22,7 +22,7 @@ const SECTIONS: [(usize, &str, &[Group]); 8] = [
                 "Running",
                 &["Start at login", "GNOME dock & startup", "Turn off Sauron"],
             ),
-            ("Help", &["Audit log", "Bug report"]),
+            ("Help", &["Activity log", "Bug report"]),
             ("By Praxis Club", &["Mouad", "Solarian", "Mohamed Boutrig"]),
         ],
     ),
@@ -67,19 +67,8 @@ const SECTIONS: [(usize, &str, &[Group]); 8] = [
         ENCRYPTION,
         "Encryption",
         &[
-            ("Engine", &["gocryptfs"]),
-            (
-                "Unlock with",
-                &["Phone unlock", "Face unlock", "Folder password"],
-            ),
-            (
-                "Danger zone",
-                &[
-                    "Remove encryption from items",
-                    "Remove all encryption",
-                    "Erase vault",
-                ],
-            ),
+            ("Unlock with", &["Folder password", "Phone", "Face"]),
+            ("Your folders", &["Nothing is encrypted yet"]),
         ],
     ),
     (
@@ -111,7 +100,14 @@ const SECTIONS: [(usize, &str, &[Group]); 8] = [
                 "In the top bar",
                 &["Show the island", "Sit in the top bar", "Placement"],
             ),
-            ("Timer", &["Timer shows", "Show seconds"]),
+            (
+                "Timer",
+                &[
+                    "Timer shows",
+                    "Swap the total and today's hours",
+                    "Show seconds",
+                ],
+            ),
             (
                 "Notifications",
                 &["Show notifications in the island", "Do not disturb"],
@@ -187,7 +183,11 @@ fn page_texts(app: &App, size: Size) -> Vec<String> {
     let at = texts.iter().rposition(|t| t == title);
     let page = texts.split_off(at.unwrap_or_else(|| panic!("no title {title}")) + 1);
     // The section list has the same names: this one is the page's own.
-    assert_eq!(page[0], heading(groups[0].0), "{title} is not the title");
+    let first = page.iter().find(|t| *t != "How it works").unwrap();
+    // (Something the program that encrypts needs comes before the rows.)
+    if app.settings_section != ENCRYPTION {
+        assert_eq!(*first, heading(groups[0].0), "{title} is not the title");
+    }
     page
 }
 
@@ -281,30 +281,33 @@ fn encryption_keeps_its_rows_in_every_state() {
         "settings-encryption",
         ENCRYPTION,
         &[
-            (|app| app.helper_ready = false, &["Install"]),
-            (|app| app.installing_helper = true, &["Installing…"]),
             (
-                |app| {
-                    app.installing_helper = true;
-                    app.helper_updating = true;
-                },
-                &["Updating…"],
+                |app| (app.helper_ready, app.helper_can_install) = (false, true),
+                &["Encryption isn't installed yet", "Install"],
+            ),
+            (
+                |app| app.installing_helper = true,
+                &["Getting encryption ready…"],
             ),
             (
                 |app| {
+                    app.helper_ready = true;
                     app.helper_update = Some(vault::GocryptfsVersion {
                         major: 9,
                         minor: 0,
                         patch: 0,
                     });
                 },
-                &["Update"],
+                &["An update for encryption is ready", "Update"],
             ),
+            (|app| app.phone_enrolled = true, &["On", "Turn off…"]),
             (
-                |app| app.face_enrolled = true,
-                &["Face enrolled", "Manage…"],
+                |app| {
+                    app.face_enrolled = true;
+                    app.ask.face = Some(Ok(false));
+                },
+                &["Off", "Manage…"],
             ),
-            (|app| app.phone_enrolled = true, &["Turn off…"]),
             (|app| app.busy = true, &[]),
         ],
     );
@@ -365,10 +368,6 @@ fn a_released_build_keeps_its_rows_in_every_update_state() {
                         .store(DOWNLOADING, std::sync::atomic::Ordering::Relaxed);
                 },
                 &["Downloading and checking the signature…", "Installing…"],
-            ),
-            (
-                |app| app.confirm_dev_builds = true,
-                &["Switch to Dev builds?", "Stay on Beta", "Switch to Dev"],
             ),
             (
                 |app| app.c.update_channel = Channel::Dev,
@@ -692,6 +691,7 @@ fn the_island_preview_shows_the_row_pointed_at_or_just_changed() {
         IslandRow::Show,
         IslandRow::Dock,
         IslandRow::Timer,
+        IslandRow::Swap,
         IslandRow::Seconds,
         IslandRow::Notifications,
         IslandRow::Dnd,
@@ -720,6 +720,10 @@ fn the_island_preview_shows_the_row_pointed_at_or_just_changed() {
     assert_eq!(
         IslandRow::of(Change::PauseInCalls(false)),
         Some(IslandRow::Calls)
+    );
+    assert_eq!(
+        IslandRow::of(Change::TimerFirst(true)),
+        Some(IslandRow::Swap)
     );
     assert_eq!(IslandRow::of(Change::Goal(30)), None);
     // Opening Settings again starts from the island itself.

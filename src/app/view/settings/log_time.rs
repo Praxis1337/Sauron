@@ -113,7 +113,8 @@ impl App {
             )
         };
 
-        let week = vec![
+        let week =
+            vec![
             setting(
                 k,
                 "Follow Attendo's week",
@@ -121,7 +122,7 @@ impl App {
                     "Use Attendo's period: 7 counted days. Days not counted still add their hours."
                         .into(),
                 ),
-                switch(k, p.follow_attendo, 18, 1., |v| {
+                switch(k, p.follow_attendo, 18, self.flip_clock(Change::FollowAttendo(true)), |v| {
                     Msg::Clock(Change::FollowAttendo(v))
                 }),
             ),
@@ -132,7 +133,13 @@ impl App {
             k,
             "Show what's left today",
             Some("The rest of the goal, spread over the days left.".into()),
-            switch(k, p.show_need, 18, 1., |v| Msg::Clock(Change::ShowNeed(v))),
+            switch(
+                k,
+                p.show_need,
+                18,
+                self.flip_clock(Change::ShowNeed(true)),
+                |v| Msg::Clock(Change::ShowNeed(v)),
+            ),
         )];
         if p.show_need {
             target.push(setting_wide(
@@ -153,7 +160,7 @@ impl App {
                             p.need_weekdays,
                         ),
                     ],
-                    None,
+                    self.slid("clock.weekdays"),
                     None,
                 ),
                 self.stack(segmented_width(&["Every day", "Weekdays"])),
@@ -169,7 +176,9 @@ impl App {
                     "Draws a border before your screen would count as idle. It doesn't lock your screen."
                         .into(),
                 ),
-                switch(k, p.reminder, 18, 1., |v| Msg::Clock(Change::Reminder(v))),
+                switch(k, p.reminder, 18, self.flip_clock(Change::Reminder(true)), |v| {
+                    Msg::Clock(Change::Reminder(v))
+                }),
             ));
             if p.reminder {
                 reminder.push(setting_wide(
@@ -206,7 +215,7 @@ impl App {
                         starts / 60,
                         starts % 60
                     )),
-                    segmented(k, warn, None, None),
+                    segmented(k, warn, self.slid("clock.warn"), None),
                     self.stack(segmented_width(&["10 s", "15 s", "30 s", "60 s"])),
                 ));
             }

@@ -40,7 +40,8 @@ impl App {
             self.look_picture = vault::face::look_picture().map(shown);
             self.open(Modal::LearnLook);
         }
-        if !matches!(self.modal, Some(Modal::LearnLook)) {
+        // Its question may still be on its way out with it.
+        if !matches!(self.modal, Some(Modal::LearnLook)) && !self.ask.leaving() {
             self.look_picture = None;
         }
     }

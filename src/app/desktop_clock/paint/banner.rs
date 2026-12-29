@@ -290,8 +290,9 @@ pub(super) fn ask_height(c: &mut Canvas, ask: &Ask) -> f32 {
 const ASK_PAD: (f32, f32) = (26., 16.);
 const ASK_GAP: f32 = 8.;
 
-/// The ask's buttons: which (by place), label, left edge (from the
-/// banner's left) and width. Every one of them, on one line: none is ever
+/// The ask's buttons, from the left: which (by place), label, left edge
+/// (from the banner's left) and width. The first is the main one: it stands
+/// last, as in every popup. Every one of them, on one line: none is ever
 /// dropped, as each answers differently ("Dismiss all", last, answers
 /// every alert waiting). When their labels are too wide, the buttons first
 /// take less room round their labels, then the widest labels are shortened
@@ -318,10 +319,9 @@ fn ask_buttons(c: &mut Canvas, ask: &Ask) -> Vec<(usize, String, f32, f32)> {
     let pad = ((room - gaps - words) / n.max(1.)).clamp(least, most);
     let longest = level(&widths, room - gaps - pad * n);
     let mut x = ASK_TEXT;
-    labels
-        .into_iter()
-        .zip(widths)
-        .enumerate()
+    let all: Vec<_> = labels.into_iter().zip(widths).enumerate().collect();
+    all.into_iter()
+        .rev()
         .map(|(i, (label, w))| {
             let (label, w) = if w > longest {
                 let short = fit(c, &label, 12, longest);
@@ -534,7 +534,7 @@ mod tests {
             kind: AskKind::Alert,
             title: "Someone signed in remotely".into(),
             body: "ssh from 10.11.2.4".into(),
-            buttons: vec!["OK".into(), "Show activity".into(), "Dismiss all".into()],
+            buttons: vec!["OK".into(), "See activity".into(), "Dismiss all".into()],
             meta: "1 of 2".into(),
             until: None,
         };
@@ -589,8 +589,9 @@ mod tests {
         let mut fonts = Fonts::new();
         let laid = ask_buttons(&mut Canvas::new(&mut fonts, 1, 1), &ask);
         assert_eq!(laid.len(), 3, "every button stays");
-        assert_eq!(laid[2].1, "Dismiss all", "the short one is whole");
-        assert!(laid[0].1.ends_with('…') && laid[1].1.ends_with('…'));
+        assert_eq!(laid[0].1, "Dismiss all", "the short one is whole");
+        assert!(laid[1].1.ends_with('…') && laid[2].1.ends_with('…'));
+        assert_eq!(laid[2].0, 0, "the main one stands last");
         let (_, _, x, w) = &laid[2];
         assert!(
             x + w <= ASK.0 - ASK_SIDE + 0.5,

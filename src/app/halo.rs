@@ -113,7 +113,7 @@ fn focus(s: f32) -> f32 {
 
 /// The light's colours: Sauron's clay with the rose and sand beside it, or
 /// the same around another accent.
-fn colours(kind: Kind) -> [Color; 3] {
+pub(super) fn colours(kind: Kind) -> [Color; 3] {
     let three = |a, b, c| [rgb(a), rgb(b), rgb(c)];
     match kind {
         Kind::Looking => match crate::theme::accent() {
@@ -409,16 +409,29 @@ fn falloff(u: f32) -> f32 {
 const SMALLER: f32 = 3.;
 
 /// Its lights added together, on nothing.
-fn paint(place: Place, spots: &[Spot], band: Option<&Band>, dark: bool) -> Handle {
-    let (w, h, rgba) = pixels(place, spots, band, dark);
+pub(super) fn paint(place: Place, spots: &[Spot], band: Option<&Band>, dark: bool) -> Handle {
+    let (w, h, rgba) = pixels(place, spots, band, dark, SMALLER);
     Handle::from_rgba(w, h, rgba)
 }
 
-/// The same light, as pixels: the picture's width and height, then its
-/// colours.
-fn pixels(place: Place, spots: &[Spot], band: Option<&Band>, dark: bool) -> (u32, u32, Vec<u8>) {
-    let w = (place.width / SMALLER).ceil().max(1.) as u32;
-    let h = (place.height / SMALLER).ceil().max(1.) as u32;
+/// The same with a pixel for each point, for a window drawn without a
+/// graphics card: a smaller picture scaled up there lands a little off.
+pub(super) fn paint_whole(place: Place, spots: &[Spot], dark: bool) -> Handle {
+    let (w, h, rgba) = pixels(place, spots, None, dark, 1.);
+    Handle::from_rgba(w, h, rgba)
+}
+
+/// The same light, as pixels, each `step` points wide: the picture's width
+/// and height, then its colours.
+fn pixels(
+    place: Place,
+    spots: &[Spot],
+    band: Option<&Band>,
+    dark: bool,
+    step: f32,
+) -> (u32, u32, Vec<u8>) {
+    let w = (place.width / step).ceil().max(1.) as u32;
+    let h = (place.height / step).ceil().max(1.) as u32;
     let (sx, sy) = (place.width / w as f32, place.height / h as f32);
     // On a light sheet the same colours stain more than they glow.
     let much = if dark { 1. } else { 0.7 };
@@ -540,7 +553,7 @@ pub fn forget() {
     *ICONS.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-fn ink(glyph: Glyph, dark: bool) -> [u8; 3] {
+pub(super) fn ink(glyph: Glyph, dark: bool) -> [u8; 3] {
     match (glyph, dark) {
         (Glyph::Face, true) => [0xff, 0xf1, 0xe8],
         (Glyph::Face, false) => [0x5a, 0x33, 0x24],
@@ -565,6 +578,27 @@ pub fn icon(glyph: Glyph, blur: f32, dark: bool) -> Handle {
 }
 
 fn draw(glyph: Glyph, blur: f32, ink: [u8; 3]) -> Handle {
+    let face = glyph == Glyph::Face;
+    let pen = Pen {
+        side: BOX,
+        size: if face { FACE } else { SIGN },
+        width: if face { 1.35 } else { 1.7 },
+        dashes: None,
+    };
+    stroked(outline(glyph), pen, blur, ink)
+}
+
+/// How an icon on a 24-unit grid is drawn: the square it's in, its own
+/// size in the middle of that, and its lines.
+pub(super) struct Pen {
+    pub side: f32,
+    pub size: f32,
+    pub width: f32,
+    pub dashes: Option<[f32; 2]>,
+}
+
+/// An icon's lines in this colour, at this blur.
+pub(super) fn stroked(path: Option<tiny_skia::Path>, pen: Pen, blur: f32, ink: [u8; 3]) -> Handle {
     // The softer it is, the fewer pixels it needs.
     let scale = if blur < 1.5 {
         2.
@@ -573,24 +607,26 @@ fn draw(glyph: Glyph, blur: f32, ink: [u8; 3]) -> Handle {
     } else {
         0.5
     };
-    let side = (BOX * scale) as u32;
-    let size = if glyph == Glyph::Face { FACE } else { SIGN };
+    let side = (pen.side * scale) as u32;
     let mut shape = vec![0u8; (side * side) as usize];
-    if let (Some(mut img), Some(path)) = (tiny_skia::Pixmap::new(side, side), outline(glyph)) {
+    if let (Some(mut img), Some(path)) = (tiny_skia::Pixmap::new(side, side), path) {
         let paint = tiny_skia::Paint {
             anti_alias: true,
             ..Default::default()
         };
-        let pen = tiny_skia::Stroke {
-            width: if glyph == Glyph::Face { 1.35 } else { 1.7 },
+        let line = tiny_skia::Stroke {
+            width: pen.width,
             line_cap: tiny_skia::LineCap::Round,
             line_join: tiny_skia::LineJoin::Round,
+            dash: pen
+                .dashes
+                .and_then(|d| tiny_skia::StrokeDash::new(d.to_vec(), 0.)),
             ..Default::default()
         };
-        let z = size * scale / 24.;
-        let edge = (BOX - size) / 2. * scale;
+        let z = pen.size * scale / 24.;
+        let edge = (pen.side - pen.size) / 2. * scale;
         let place = tiny_skia::Transform::from_row(z, 0., 0., z, edge, edge);
-        img.stroke_path(&path, &paint, &pen, place, None);
+        img.stroke_path(&path, &paint, &line, place, None);
         for (to, p) in shape.iter_mut().zip(img.pixels()) {
             *to = p.alpha();
         }
@@ -746,7 +782,10 @@ impl canvas::Program<Msg> for Circle {
         let ink = if self.k.dark {
             rgb(0xffe2d0)
         } else {
-            self.k.accent
+            Color {
+                a: 1.,
+                ..self.k.accent
+            }
         };
         frame.stroke(
             &Path::circle(c, self.radius),

@@ -157,7 +157,6 @@ fn a_postpone_from_the_page_outlives_the_break_window() {
         (Msg::Nothing, Ok(C::Done), 20),
         (Msg::EyePostpone(30), Ok(C::Done), 30),
         (Msg::EyePostpone(40), Err("it crashed".to_owned()), 40),
-        (Msg::EyeResetTimer, Ok(C::Done), 20),
         // Later on the card itself, whatever the page said.
         (Msg::Nothing, Ok(C::Postpone(40)), 40),
         (Msg::EyePostpone(30), Ok(C::Postpone(10)), 10),

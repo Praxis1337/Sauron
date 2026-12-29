@@ -124,6 +124,9 @@ pub struct Config {
     /// The browser encryption setup was finished once, so its explanation
     /// is skipped from then on.
     pub browser_intro_seen: bool,
+    /// The island said once that its pill dims the screen, or it was used
+    /// for that already.
+    pub eye_slider_seen: bool,
     /// The startup welcome animation was shown once, so it is skipped on
     /// future launches.
     pub welcome_seen: bool,
@@ -214,6 +217,7 @@ impl Default for Config {
             vnc_log: PathBuf::from(DEFAULT_VNC_LOG),
             auto_alert_modal: false,
             browser_intro_seen: false,
+            eye_slider_seen: false,
             welcome_seen: false,
             beta_intro_revision: 0,
             new_marks_revision: 0,

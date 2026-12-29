@@ -56,10 +56,11 @@ Three complementary watchers run together under `screenshot_watch`:
 ## 3. Alert Delivery & Popups
 
 When a detector fires:
-1. [`src/app/update/monitoring/`](../src/app/update/monitoring/) updates per-area statistics (`AreaStats`), logs to the audit log, and calls `App::raise`.
+1. [`src/app/update/monitoring/`](../src/app/update/monitoring/) updates per-area statistics (`AreaStats`) and what there is to review, writes the raw details to the audit log, and calls `App::raise`. What the person reads is written once, in [`src/app/told.rs`](../src/app/told.rs): a title, a sentence with who and when, and the facts (ports, process numbers) behind **Details**.
 2. [`src/app/alerts.rs`](../src/app/alerts.rs) shows the alert, one at a time:
-   - **In the island** while it can be seen ([`src/app/desktop_clock/tools.rs`](../src/app/desktop_clock/tools.rs)): the pill turns red and the alert offers **OK**, **Show activity**, and **Dismiss all** when more wait. A screenshot alert hides by itself after 10 seconds (not while the pointer is on it); the others stay until answered. Turn this off under **Settings → Island → Also in the island → Monitor alerts**. An island that stops drawing (stuck, its X connection lost, or crashed) hands the alert to its own window within a few seconds, and later ones go there too until it draws again.
-   - **Otherwise** in an always-on-top alert window (`sauron --alert ...` handled by [`src/popup.rs`](../src/popup.rs)), falling back to an in-app sheet if the window fails, and optionally a desktop notification (`notify-send`). The window has the kind of alert across its coloured top. Alerts that come while it's open wait their turn there as round buttons, with a dot until they're read: **OK** takes the one shown away and shows the next, and **Dismiss all** clears them. It never takes the keyboard, and dragging it moves it.
+   - **In the island** while it can be seen ([`src/app/desktop_clock/tools.rs`](../src/app/desktop_clock/tools.rs)): the pill turns red and the alert offers **OK**, **See activity**, and **Dismiss all** when more wait. A screenshot alert hides by itself after 10 seconds (not while the pointer is on it); the others stay until answered. Turn this off under **Settings → Island → Also in the island → Monitor alerts**. An island that stops drawing (stuck, its X connection lost, or crashed) hands the alert to its own window within a few seconds, and later ones go there too until it draws again.
+   - **Otherwise** in an always-on-top alert window (`sauron --alert ...` handled by [`src/popup.rs`](../src/popup.rs)), falling back to the same popup inside Sauron if the window fails, and optionally a desktop notification (`notify-send`). The window has the alert's sign in an amber light, with the numbers behind **Details**. Alerts that come while it's open wait their turn there ("1 of 3", and **Next**): **OK** takes the one shown away and shows the next, and **Dismiss all** clears them. It never takes the keyboard, and dragging it moves it.
+3. **See activity** opens Monitor on the area the alert is about. An area with something to review lists what happened, the newest first; **Mark as seen** clears it. A check that's off can be turned on there, and paused checks resumed ([`src/app/view/ask/watch.rs`](../src/app/view/ask/watch.rs)). The Monitor page's top card says how the post is as a whole: it lists the 3 newest things to review, each opening its area, and its **Mark as seen** clears them all ([`src/app/view/monitor.rs`](../src/app/view/monitor.rs)).
 
 ---
 
@@ -90,5 +91,5 @@ When a detector fires:
 | [`src/popup.rs`](../src/popup.rs) | Always-on-top alert popup window (`--alert`), on the glass card of [`src/glass_card/`](../src/glass_card/) |
 | [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) | Wires all detector threads into Iced subscriptions |
 | [`src/app/update/monitoring/`](../src/app/update/monitoring/) | Handles detector messages, deduplication, and alert raising |
-| [`src/app/view/monitor.rs`](../src/app/view/monitor.rs) | Monitor dashboard tiles and area status sheet |
+| [`src/app/view/monitor.rs`](../src/app/view/monitor.rs) | The Monitor page: how the post is, what there is to review, and a tile per area |
 | [`tests/integration/m1_net_watch.rs`](../tests/integration/m1_net_watch.rs) | Network watcher integration tests |

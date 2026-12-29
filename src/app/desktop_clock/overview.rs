@@ -38,6 +38,8 @@ const RULES: [&str; 3] = [
 /// How long setting it up may take: a bus that never answers must not keep
 /// the thread.
 const SETUP_LIMIT: Duration = Duration::from_secs(5);
+/// How long until it's tried again.
+const AGAIN: Duration = Duration::from_secs(10);
 
 /// What was heard last.
 #[derive(Default)]
@@ -103,12 +105,17 @@ impl Overview {
                         return;
                     };
                     rt.block_on(async {
-                        let work = pin!(listen(&state, &wake));
-                        if let Either::Right(_) = select(pin!(stop.notified()), work).await {
-                            // The bus went: nothing would say it closed.
-                            state.hear(Said::Restarted);
-                            let _ = (&*wake).write(&[1]);
-                        }
+                        let work = pin!(async {
+                            loop {
+                                listen(&state, &wake).await;
+                                // The bus went, or never answered: nothing
+                                // would say it closed. Heard again soon.
+                                state.hear(Said::Restarted);
+                                let _ = (&*wake).write(&[1]);
+                                tokio::time::sleep(AGAIN).await;
+                            }
+                        });
+                        let _: Either<_, ((), _)> = select(pin!(stop.notified()), work).await;
                     });
                     rt.shutdown_background();
                 })?;

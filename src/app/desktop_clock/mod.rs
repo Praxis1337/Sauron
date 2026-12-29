@@ -8,7 +8,8 @@
 //! - `x11`: the worker: the island's windows and their event loop;
 //!   `overview`: whether GNOME's overview is open.
 //! - `island`: the island's shape and timing; `bloom`: the music's on the
-//!   pill, its arrows and a song's change; `paint`: their drawing;
+//!   pill, its arrows and a song's change; `eyes`: the screen's dimming on
+//!   the pill, and the pill as its slider; `paint`: their drawing;
 //!   `moment`: what the pill says for a moment (Focus over, a goal, a file)
 //!   and a file's light on its way;
 //!   `behind`: the frosted glass behind its cards; `wallpaper`: GNOME's
@@ -25,6 +26,7 @@ mod bloom;
 mod browser_level;
 mod covers;
 mod dconf;
+mod eyes;
 mod gsettings;
 mod island;
 mod media;
@@ -42,12 +44,12 @@ mod turns;
 mod wallpaper;
 mod x11;
 use super::{App, Msg};
-pub(crate) use behind::{reach, Behind};
+pub(crate) use behind::{reach, Behind, Frost};
 pub(super) use gsettings::{gsettings, Ran};
 use iced::{futures::channel::mpsc, Subscription, Task};
 pub(crate) use island::{ease, spring};
 pub(super) use model::{docked_height, AskKind};
-pub use model::{Change, Tool};
+pub use model::{Change, Eyes, EyesCmd, NextBreak, Tool};
 use model::{Frame, Sample};
 pub(super) use notify::{restore_gnome_banners, restore_gnome_banners_before_exit};
 pub(crate) use paint::lay_part;
@@ -173,6 +175,8 @@ pub enum Event {
     Change(Change),
     /// A button on the island's Focus card.
     Focus(model::FocusCmd),
+    /// The pill was slid, or a word of Eyes on it clicked.
+    Eyes(EyesCmd),
     /// A button on what the island asked (`Ask::id`), by its place.
     Answer(u64, usize),
     /// What the island asks (`Ask::id`) is on show with the pointer off it,
@@ -299,14 +303,21 @@ impl App {
         // The island's motion follows GNOME's animations; it isn't saved.
         prefs.motion = !self.calm();
         let hidden = self.island_hidden().is_some();
+        let locked = self.logtime.snap.currently_locked;
         let frame = Frame {
-            sample: self.desktop_clock.sample.filter(|_| !hidden),
+            sample: self.desktop_clock.sample.filter(|_| !locked),
+            stay: match (locked, hidden) {
+                (true, _) => model::Stay::Locked,
+                (_, true) => model::Stay::Quiet,
+                _ => model::Stay::Whole,
+            },
             prefs,
             light: self.appearance() == ThemeMode::Light,
             attendo: self.attendo.view.clone(),
             days: self.attendo.days.clone(),
             accent: self.c.accent,
-            focus: (!hidden && prefs.tools.focus)
+            // These only show: an eye break or a tour leaves them there.
+            focus: (!locked && prefs.tools.focus)
                 .then(|| self.focus_for_island())
                 .flatten(),
             ask: (!hidden).then(|| self.island_ask()).flatten(),
@@ -316,11 +327,12 @@ impl App {
             } else {
                 self.desktop_clock.moments.clone()
             },
-            privacy: if hidden || !prefs.tools.privacy {
+            privacy: if locked || !prefs.tools.privacy {
                 model::Privacy::default()
             } else {
                 self.island_privacy()
             },
+            eyes: self.island_eyes(),
             test: self.desktop_clock.test.filter(|_| !hidden),
         };
         if link.frames.send_if_modified(|last| {
@@ -350,14 +362,26 @@ impl App {
         let Some(placed) = x11::last_placed() else {
             return format!("not placed yet{why}");
         };
-        let place = placement(self.c.desktop_clock.docked, placed);
+        let place = placement(self.c.desktop_clock.docked, placed.clone());
         if clock.shown {
             place
         } else {
-            format!("{place}; not on screen now{why}")
+            // Over the bar's clock it stays, only quiet, for what the app
+            // knows of. Only the island sees a full-screen app.
+            let stays = matches!(placed, x11::Placed::TopBar)
+                && clock.link.is_some()
+                && !self.logtime.snap.currently_locked;
+            if why.is_empty() {
+                format!("{place}; not on screen now (a full-screen app?)")
+            } else if stays {
+                format!("{place}; nothing opens now{why}")
+            } else {
+                format!("{place}; not on screen now{why}")
+            }
         }
     }
-    /// Why the app keeps the island hidden, in the bug report's words.
+    /// Why the app keeps the island from asking anything, in the bug
+    /// report's words. Off the top bar, or locked, it's hidden too.
     fn island_hidden(&self) -> Option<&'static str> {
         if self.toured() {
             Some("a tour is open")
@@ -422,6 +446,7 @@ impl App {
             }
             Event::Test => self.desktop_clock.test = Some(Instant::now()),
             Event::Focus(cmd) => return self.island_focus(cmd),
+            Event::Eyes(cmd) => return self.eyes_from_island(cmd),
             Event::Answer(id, button) => return self.island_answer(id, button),
             Event::Unheld(id) => self.island_unheld(id, Instant::now()),
             Event::Review => return self.bring_up(Tab::Monitor),

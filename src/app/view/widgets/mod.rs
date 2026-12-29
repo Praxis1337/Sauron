@@ -3,12 +3,15 @@
 //!
 //! - `controls`: buttons, switches, text fields, segmented controls.
 //! - `glyphs`: canvas glyphs, the spinner.
+//! - `one_line`: text that ends in "…" when it doesn't fit.
 
 mod controls;
 mod glyphs;
+mod one_line;
 
 pub(super) use controls::*;
 pub(super) use glyphs::*;
+pub(super) use one_line::one_line;
 
 use super::super::{glass, types::Switch, Msg};
 use super::El;
@@ -107,6 +110,18 @@ pub(super) fn serif<'a>(s: impl ToString, size: f32, color: Color) -> iced::widg
         .size(size)
         .color(color)
         .font(crate::theme::serif_font())
+}
+
+/// The whole points inside `bounds`: a layer cut there shows no part of one.
+pub(super) fn inside(bounds: iced::Rectangle) -> iced::Rectangle {
+    let (x, y) = (bounds.x.ceil(), bounds.y.ceil());
+    let (right, bottom) = (bounds.x + bounds.width, bounds.y + bounds.height);
+    iced::Rectangle {
+        x,
+        y,
+        width: (right.floor() - x).max(0.),
+        height: (bottom.floor() - y).max(0.),
+    }
 }
 
 /// The title inside a form popup (semibold 15).
@@ -226,23 +241,23 @@ pub(super) fn group<'a>(k: Colors, rows: Vec<El<'a>>) -> El<'a> {
     for (i, r) in rows.into_iter().enumerate() {
         col = col.push(r);
         if i + 1 < n {
-            col = col.push(container(hline(k)).padding(pad(0., 0., 0., 12.)));
+            col = col.push(hline(k));
         }
     }
     container(col)
         .width(Length::Fill)
-        .style(glass::card(k, 12., None))
+        .style(glass::card(k, 14., None))
         .into()
 }
 
 /// A setting's name, with the mark that goes beside it (a "New" chip).
 fn named<'a>(k: Colors, name: &str, mark: Option<El<'a>>) -> El<'a> {
     match mark {
-        Some(mark) => row![label(name, 13, k.text), mark]
+        Some(mark) => row![strong(name, 13, k.text), mark]
             .spacing(8)
             .align_y(Alignment::Center)
             .into(),
-        None => label(name, 13, k.text).into(),
+        None => strong(name, 13, k.text).into(),
     }
 }
 
@@ -267,12 +282,12 @@ pub(super) fn setting_marked<'a>(
 ) -> El<'a> {
     let mut left = Column::new().spacing(2).push(named(k, name, mark));
     if let Some(d) = detail {
-        left = left.push(label(d, 11, k.secondary));
+        left = left.push(label(d, 12, k.secondary));
     }
     row![left.width(Length::Fill), control]
-        .spacing(10)
+        .spacing(12)
         .align_y(Alignment::Center)
-        .padding([8, 12])
+        .padding([10, 14])
         .into()
 }
 
@@ -302,10 +317,10 @@ pub(super) fn setting_wide_marked<'a>(
     }
     let mut col = Column::new().spacing(2).push(named(k, name, mark));
     if let Some(d) = detail {
-        col = col.push(label(d, 11, k.secondary));
+        col = col.push(label(d, 12, k.secondary));
     }
     col.push(container(control).padding(pad(8., 0., 0., 0.)))
-        .padding([10, 12])
+        .padding([10, 14])
         .width(Length::Fill)
         .into()
 }

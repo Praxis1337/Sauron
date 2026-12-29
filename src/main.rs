@@ -49,12 +49,16 @@ fn main() -> ExitCode {
         }
     }
     match &args[..] {
-        [flag, mode] if flag == "--alert" => return popup::run(mode, "OK", ""),
-        [flag, mode, button] if flag == "--alert" => return popup::run(mode, button, ""),
-        [flag, mode, button, kind] if flag == "--alert" => return popup::run(mode, button, kind),
-        [flag, mode] if flag == "--eye-break" => return eye_popup::run(mode),
+        [flag, mode] if flag == "--alert" => return popup::run(mode, ""),
+        [flag, mode, kind] if flag == "--alert" => return popup::run(mode, kind),
+        // An older Sauron, still running after an update, names its button.
+        [flag, mode, _, kind] if flag == "--alert" => return popup::run(mode, kind),
+        [flag, mode] if flag == "--eye-break" => return eye_popup::run(mode, true),
         [flag, mode, phase] if flag == "--eye-break" && phase == "warn" => {
             return eye_popup::run_warning(mode)
+        }
+        [flag, mode, phase] if flag == "--eye-break" && phase == "once" => {
+            return eye_popup::run(mode, false)
         }
         [flag, mode] if flag == "--update-card" => return update_card::run(mode),
         _ => (),

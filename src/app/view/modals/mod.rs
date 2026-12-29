@@ -2,25 +2,21 @@
 //! a footer kept out of the scroll), and the pieces forms share (password
 //! field, buttons, alert body).
 //!
-//! - [`forms`]: the confirm forms (Vault, face, phone, Attendo).
 //! - [`focus_task`]: the Focus task popup.
 //! - [`face`]: the face check, its unlock sheet and the camera warning.
-//! - [`discord`]: the Discord popup.
 //!
-//! Other popups live with their pages: Log time's in `logtime`, the eye
-//! rule in `eyes`, updates in `updates`, the area status in `monitor`, and
+//! Other popups live with their pages: Log time's in `logtime`, updates in
+//! `updates`, the area status in `monitor`, and
 //! the guided setups in `phone_setup`, `face_setup` and `browser_setup`.
 
-mod discord;
 pub(super) mod face;
 mod focus_task;
-mod forms;
 
 use super::super::{glass, App, Modal, Msg, PhoneFill, Setup};
 use super::{widgets::*, El, BAR};
 use crate::{
-    icons::{icon, Icon},
-    theme::{alpha, fill, pad, rail, Btn, Colors},
+    icons::Icon,
+    theme::{alpha, fill, pad, rail, slim, Btn, Colors},
 };
 use iced::{
     alignment,
@@ -28,10 +24,9 @@ use iced::{
     Alignment, Color, Length,
 };
 
-/// How wide a form popup is, and what's left inside its padding.
+/// How wide a form popup is, and its padding.
 const FORM_WIDTH: f32 = 460.;
 const FORM_PAD: u16 = 22;
-const FORM_INSIDE: f32 = FORM_WIDTH - 2. * FORM_PAD as f32;
 /// The room between the title bar and a popup, and a popup's corners.
 const TOP_GAP: f32 = 24.;
 const CORNER: f32 = 20.;
@@ -84,81 +79,85 @@ impl App {
 
     /// The popup `m`, on its glass panel over the blurred page.
     pub(super) fn sheet(&self, k: Colors, m: &Modal) -> El<'_> {
-        let alert = Self::is_alert(Some(m));
-        let update = matches!(m, Modal::Update);
-        let status = matches!(m, Modal::Status(_) | Modal::Discord | Modal::EyeRuleInfo);
-        let log = matches!(m, Modal::BrowserSetup(_));
-        let detail = matches!(
-            m,
-            Modal::LogTimeDay | Modal::LogTimeClock | Modal::LogTimeHistory { .. }
-        );
-        let task_sheet = matches!(m, Modal::FocusTask(_));
-        let phone_sheet = matches!(
-            m,
-            Modal::PhoneSetup(_) | Modal::LogTimeSetup(_) | Modal::RemoveSelect
-        );
-        let face_alone = self.face_alone(m);
         // Its light goes to the sheet's edges, so it pads itself.
         let face_setup = matches!(m, Modal::FaceSetup(_)) && self.phone.is_none();
+        // A question fades in and out by itself, over its own light.
+        let asks = if self.phone.is_none() {
+            self.asks()
+        } else {
+            None
+        };
+        let t = self.popup_come(m, face_setup, asks.is_some());
+        let (content, width, pad) = match &asks {
+            Some(q) => (
+                scrollable(self.ask_body(k, q, t))
+                    .direction(slim())
+                    .style(rail(k))
+                    .into(),
+                super::ask::WIDTH,
+                0,
+            ),
+            None => self.sheet_inside(k.faded(t), m),
+        };
+        // The island's glass, over the blurred page.
+        let panel = container(glass::float(
+            k.faded(t),
+            CORNER,
+            None,
+            self.backdrop.image.is_some(),
+            container(content).padding(pad),
+        ))
+        .max_width(width);
+        // Every popup sits over the page, blurred.
+        let behind = self.backdrop_fade(self.opened);
+        let mut layers = iced::widget::Stack::new()
+            .width(Length::Fill)
+            .height(Length::Fill);
+        if let Some(image) = self.backdrop_image(behind) {
+            layers = layers.push(image);
+        }
+        let place = container(panel)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(alignment::Horizontal::Center)
+            .padding(crate::theme::pad(BAR + TOP_GAP, 20., 20., 20.));
+        layers = layers.push(if t > 0. {
+            place.style(fill(alpha(Color::BLACK, self.backdrop_tint() * behind), 0.))
+        } else {
+            // Not drawn yet, but still in front: the page can't be clicked.
+            container(Space::new())
+                .width(Length::Fill)
+                .height(Length::Fill)
+        });
+        layers.into()
+    }
+
+    /// What a popup that isn't a question holds, how wide it is, and the
+    /// room around it.
+    fn sheet_inside(&self, k: Colors, m: &Modal) -> (El<'_>, f32, u16) {
+        let face_setup = matches!(m, Modal::FaceSetup(_)) && self.phone.is_none();
+        let face_alone = self.face_alone(m);
         let body = match (&self.phone, m) {
             (Some(run), _) => self.phone_panel(k, run),
             (None, m) => match m {
-                Modal::Threat(..)
-                | Modal::Session(_)
-                | Modal::Foreign(_)
-                | Modal::Program(_)
-                | Modal::Screenshot(_)
-                | Modal::Device(..)
-                | Modal::Recording(_) => {
-                    let (title, detail) = self.alert_text(m).unwrap_or_default();
-                    self.alert_body(k, &title, detail, Self::alert_button(m))
-                }
-                Modal::Update => self.update_sheet(k),
-                Modal::Status(area) => self.status_sheet(k, *area),
-                Modal::Discord => self.discord_sheet(k),
-                Modal::LogTimeDay => self.session_sheet(k),
-                Modal::LogTimeClock => self.log_clock_sheet(k),
-                Modal::LogTimeHistory { previous, index } => {
-                    self.history_sheet(k, *previous, *index)
-                }
                 Modal::LogTimeSetup(step) => self.logtime_setup(k, *step),
-                Modal::EyeRuleInfo => self.eye_rule_info_sheet(k),
                 Modal::PhoneSetup(step) => self.phone_setup(k, *step),
                 Modal::FaceSetup(step) => self.face_setup(k, *step),
                 Modal::BrowserSetup(step) => self.browser_setup(k, *step),
+                Modal::FocusTask(id) => self.focus_task_form(k, *id),
                 _ if face_alone => self.face_sheet(k),
-                _ => self.form(k, m),
+                _ => Space::new().into(),
             },
         };
-        let width = if alert {
-            320
-        } else if task_sheet {
-            680
-        } else if update {
-            FORM_WIDTH as u32
-        } else if face_setup {
-            super::face_setup::SETUP_WIDTH as u32
-        } else if face_alone {
-            face::FACE_WIDTH as u32
-        } else if status {
-            440
-        } else if log || matches!(m, Modal::LogTimeDay) {
-            580
-        } else if phone_sheet {
-            500
-        } else {
-            FORM_WIDTH as u32
+        let (width, pad) = match m {
+            Modal::FocusTask(_) => (680., 26),
+            _ if face_setup => (super::face_setup::SETUP_WIDTH, 0),
+            _ if face_alone => (face::FACE_WIDTH, 0),
+            Modal::BrowserSetup(_) => (580., FORM_PAD),
+            Modal::PhoneSetup(_) | Modal::LogTimeSetup(_) => (500., FORM_PAD),
+            _ => (FORM_WIDTH, FORM_PAD),
         };
-        let pad: u16 = if alert {
-            20
-        } else if task_sheet {
-            26
-        } else if update || face_alone || face_setup {
-            0
-        } else {
-            FORM_PAD
-        };
-        let scroll = scrollable(body).style(rail(k));
+        let scroll = scrollable(body).direction(slim()).style(rail(k));
         // Tall popups keep their close row under the scrolling body, so it
         // stays in view on short windows.
         let content: El<'_> = match self.sheet_footer(k, m) {
@@ -173,62 +172,57 @@ impl App {
             }
             None => scroll.into(),
         };
-        // The island's glass, over the blurred page.
-        let panel = container(glass::float(
-            k,
-            CORNER,
-            alert.then_some(alpha(k.danger, 0.18)),
-            self.backdrop.image.is_some(),
-            container(content).padding(pad),
-        ))
-        .max_width(width);
-        // Every popup sits over the page, blurred. The first one waits a
-        // moment so the window's picture is taken without it; one leading to
-        // another just slides in over the same blur.
+        (content, width, pad)
+    }
+
+    /// How far the popup `m` has come in. The first one waits a moment so
+    /// the window's picture is taken without it; one leading to another
+    /// comes in over the same blur, or changes in place.
+    fn popup_come(&self, m: &Modal, face_setup: bool, asking: bool) -> f32 {
         let first = self.backdrop.since.unwrap_or(self.opened);
-        let behind = self.backdrop_fade(self.opened);
-        let t = if face_setup && !matches!(m, Modal::FaceSetup(Setup::Intro)) && self.opened > first
-        {
-            // Its steps change in place.
+        if self.opened <= first {
+            return self.backdrop_fade(self.opened);
+        }
+        let in_place = (face_setup && !matches!(m, Modal::FaceSetup(Setup::Intro)))
+            || (asking && self.ask_melts());
+        if in_place {
             1.
-        } else if self.opened > first {
-            ease_out(since(self.opened, 0.22))
         } else {
-            behind
-        };
+            ease_out(since(self.opened, 0.22))
+        }
+    }
+
+    /// A popup on its way out, `left` of it there: `body` on its panel
+    /// fades as the page behind it comes back into focus. A click sends it
+    /// off at once.
+    pub(super) fn leaving_panel<'a>(
+        &'a self,
+        k: Colors,
+        left: f32,
+        width: f32,
+        body: El<'a>,
+    ) -> El<'a> {
+        let frosted = self.backdrop.image.is_some();
+        let panel =
+            container(glass::float(k.faded(left), CORNER, None, frosted, body)).max_width(width);
         let mut layers = iced::widget::Stack::new()
             .width(Length::Fill)
             .height(Length::Fill);
-        if let Some(image) = self.backdrop_image(behind) {
-            layers = layers.push(image);
+        if let Some(page) = self.backdrop_image(left) {
+            layers = layers.push(page);
         }
-        let place = container(panel).width(Length::Fill).height(Length::Fill);
-        let place = if detail {
-            place.center(Length::Fill).padding(crate::theme::pad(
-                20. + (1. - t) * 32.,
-                20.,
-                20.,
-                20.,
-            ))
-        } else {
-            place
-                .align_x(iced::alignment::Horizontal::Center)
-                .padding(crate::theme::pad(
-                    BAR + TOP_GAP + (1. - t) * 24.,
-                    20.,
-                    20.,
-                    20.,
-                ))
-        };
-        layers = layers.push(if t > 0. {
-            place.style(fill(alpha(Color::BLACK, self.backdrop_tint() * behind), 0.))
-        } else {
-            // Not drawn yet, but still in front: the page can't be clicked.
-            container(Space::new())
+        layers = layers.push(
+            container(panel)
                 .width(Length::Fill)
                 .height(Length::Fill)
-        });
-        layers.into()
+                .align_x(alignment::Horizontal::Center)
+                .padding(pad(BAR + TOP_GAP, 20., 20., 20.))
+                .style(fill(alpha(Color::BLACK, self.backdrop_tint() * left), 0.)),
+        );
+        // Over it all: nothing in it can be pressed any more.
+        let over = iced::widget::mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+            .on_press(Msg::Close);
+        iced::widget::opaque(layers.push(over))
     }
 
     /// The close row of the popups that can grow taller than the window,
@@ -260,61 +254,16 @@ impl App {
                     .padding(pad(12., 0., 0., 0.));
                 Some((footer.into(), 12. + 34.))
             }
-            Modal::Update => self.update_footer(k).map(|f| (f, 18. + 30. + 20.)),
-            Modal::EyeRuleInfo => {
-                let footer = row![
-                    fill_w(),
-                    btn(k, Btn::Primary, None, "Done", Some(Msg::Close))
-                ]
-                .padding(pad(20., 0., 0., 0.));
-                Some((footer.into(), 20. + 30.))
-            }
             _ => None,
         }
     }
 
-    pub(super) fn alert_body<'a>(
-        &self,
-        k: Colors,
-        title: &str,
-        detail: String,
-        button: &str,
-    ) -> El<'a> {
-        // Centred text needs the full width, or it is laid out past the left
-        // edge; iced only centres single lines, so the text is wrapped here.
-        let mut lines = Column::new().spacing(2);
-        for line in crate::popup::wrap(title, 34) {
-            lines = lines.push(
-                strong(line, 14, k.text)
-                    .width(Length::Fill)
-                    .align_x(alignment::Horizontal::Center),
-            );
+    /// `body` with the error under it, when there is one.
+    pub(super) fn with_form_error<'a>(&self, k: Colors, mut body: Column<'a, Msg>) -> El<'a> {
+        if !self.error.is_empty() && self.halo.is_none() {
+            body = body.push(label(&self.error, 12, k.danger));
         }
-        lines = lines.push(Space::new().height(4));
-        for line in crate::popup::wrap(&detail, 42) {
-            lines = lines.push(
-                label(line, 12, k.secondary)
-                    .width(Length::Fill)
-                    .align_x(alignment::Horizontal::Center),
-            );
-        }
-        column![
-            icon(Icon::AlertTriangle, 34).color(k.danger),
-            lines,
-            Space::new().height(4),
-            btn(k, Btn::Primary, None, button, Some(Msg::Close)).width(Length::Fill),
-            btn(
-                k,
-                Btn::Push,
-                Some(Icon::List),
-                "Show activity",
-                Some(Msg::ShowActivity)
-            )
-            .width(Length::Fill),
-        ]
-        .spacing(8)
-        .align_x(Alignment::Center)
-        .into()
+        body.into()
     }
 
     pub(super) fn secret<'a>(

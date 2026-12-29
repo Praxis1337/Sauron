@@ -101,7 +101,7 @@ impl App {
         let editing = self.home.editing;
         let sub = if editing {
             "Hold a widget to move it · pull an edge to change its shape"
-        } else if self.unseen > 0 {
+        } else if self.to_review() > 0 {
             "Something on your session needs a look."
         } else {
             "Here's your post today."
@@ -208,7 +208,7 @@ impl App {
         }
 
         let short = self.window_size.height < 640.;
-        let (top, gap) = if short { (12., 16.) } else { (28., 24.) };
+        let gap = if short { 16. } else { 24. };
         // One line, whatever the width: the grid's place doesn't move.
         let second: El<'_> = if editing && !shown.hidden().is_empty() {
             container(adds).padding(pad(2., 0., 0., 0.)).into()
@@ -239,7 +239,7 @@ impl App {
             head,
             container(self.home_grid(k, &g, &shown)).padding(pad(gap, 0., 0., 0.)),
         ]
-        .padding(pad(top, 20., 8., 20.));
+        .padding(pad(0., 0., 8., 0.));
 
         // While a widget is held, every move of the cursor counts.
         // In Customize the cursor is followed all the time, so a press

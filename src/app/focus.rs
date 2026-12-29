@@ -459,6 +459,8 @@ pub struct FocusUi {
     /// The inspector is open (else a slim rail with the clock), and when
     /// that last changed, so it slides in.
     pub inspector: bool,
+    /// It was opened by hand: it stays, even when the board needs its room.
+    pub inspector_asked: bool,
     pub inspector_at: Instant,
     /// Filters the note list.
     pub note_query: String,
@@ -688,6 +690,7 @@ impl Default for FocusUi {
             pane_from: Pane::Timer,
             pane_at: then,
             inspector: true,
+            inspector_asked: false,
             inspector_at: then,
             note_query: String::new(),
             list: None,

@@ -3,7 +3,7 @@
 //! - Log time, as a display-only projection: `Sample`, `DayLog`, `Totals`.
 //!   The session watcher is the sole owner of recorded time.
 //! - Sauron's tools as the island shows them: `FocusNow`, `Ask`, `Live`,
-//!   `Privacy`.
+//!   `Privacy`, `Eyes`.
 //! - `Frame`: all of it, the latest sent; `Clock`: the worker's view of it,
 //!   with the idle warning's state.
 use super::{
@@ -44,6 +44,8 @@ pub enum Change {
     ShowNeed(bool),
     NeedWeekdays(bool),
     Shows(TimerShows),
+    /// The timer's hours and the week's total trade places.
+    TimerFirst(bool),
     Notifications(bool),
     Dnd(bool),
     /// One of Sauron's tools in the island, on or off.
@@ -65,6 +67,35 @@ pub enum Tool {
 }
 
 impl Change {
+    /// The switch it flips, as `App::flip` knows it.
+    pub fn switch(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Enable(_) => "clock.enable",
+            Self::Reminder(_) => "clock.reminder",
+            Self::Dock => "clock.dock",
+            Self::Seconds => "clock.seconds",
+            Self::FollowAttendo(_) => "clock.attendo",
+            Self::ShowNeed(_) => "clock.need",
+            Self::TimerFirst(_) => "clock.first",
+            Self::Notifications(_) => "clock.notes",
+            Self::Dnd(_) => "clock.dnd",
+            Self::PauseInCalls(_) => "clock.calls",
+            Self::OneAtATime(_) => "clock.one",
+            Self::Tool(Tool::Focus, _) => "clock.focus",
+            Self::Tool(Tool::Breaks, _) => "clock.breaks",
+            Self::Tool(Tool::Privacy, _) => "clock.privacy",
+            Self::Tool(Tool::Alerts, _) => "clock.alerts",
+            Self::Tool(Tool::Share, _) => "clock.share",
+            Self::Reset
+            | Self::Position(..)
+            | Self::Idle(_)
+            | Self::Goal(_)
+            | Self::Warn(_)
+            | Self::NeedWeekdays(_)
+            | Self::Shows(_) => return None,
+        })
+    }
+
     pub fn apply(self, p: &mut ClockPrefs) {
         match self {
             Self::Enable(v) => p.enabled = v,
@@ -84,6 +115,7 @@ impl Change {
             Self::ShowNeed(v) => p.show_need = v,
             Self::NeedWeekdays(v) => p.need_weekdays = v,
             Self::Shows(v) => p.shows = v,
+            Self::TimerFirst(v) => p.timer_first = v,
             Self::Notifications(v) => p.notifications = v,
             Self::Dnd(v) => p.dnd = v,
             Self::PauseInCalls(v) => p.pause_in_calls = v,
@@ -143,6 +175,25 @@ pub struct Sample {
 }
 
 impl Sample {
+    /// No hours at all, for an island that only covers the desktop's clock.
+    pub fn blank(date: NaiveDate) -> Self {
+        Self {
+            as_of: 0,
+            received: Instant::now(),
+            received_wall: 0,
+            date,
+            locked: 0,
+            week: WeekView::default(),
+            today: 0,
+            slot_dates: [date; 7],
+            slot_ago: [None; 7],
+            uncounted: [false; 7],
+            period_range: None,
+            so_far: None,
+            days: [DayLog::default(); 31],
+        }
+    }
+
     pub fn new(snap: &Snapshot, week: WeekView, received: Instant, wall: i64) -> Option<Self> {
         if snap.currently_locked || snap.current_session.is_empty() || snap.as_of <= 0 {
             return None;
@@ -388,6 +439,46 @@ impl Live {
     }
 }
 
+/// Eyes, as the pill shows it: the screen's dimming and the breaks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Eyes {
+    /// Whether the screen is dimmed, and how much (percent; kept while it's
+    /// off).
+    pub dim: bool,
+    pub level: u8,
+    /// The dimming's colour, as light; none without a tint.
+    pub tint: Option<(u8, u8, u8)>,
+    /// The next break, while breaks are on.
+    pub next: Option<NextBreak>,
+}
+
+/// How far the next eye break is: whole minutes left, and how much of the
+/// wait is over (percent).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NextBreak {
+    pub mins: u8,
+    pub done: u8,
+}
+
+impl Eyes {
+    /// The light in its glass. Without a tint it's a cool white.
+    pub fn colour(&self) -> Colour {
+        let (r, g, b) = self.tint.unwrap_or((214, 226, 255));
+        [r, g, b].map(f32::from)
+    }
+}
+
+/// What the pill asks of Eyes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EyesCmd {
+    /// Dim the screen this much, or stop, with the level for next time.
+    Dim { on: bool, level: u8 },
+    /// Breaks on or off.
+    Breaks(bool),
+    /// Nothing: the pill said that it can be slid, whole.
+    Known,
+}
+
 /// The camera or the screen in use: by whom, and since when ("18:41").
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Privacy {
@@ -401,9 +492,27 @@ impl Privacy {
     }
 }
 
+/// How much of the island the app lets show. On the top bar it covers the
+/// desktop's clock, so it stays there whenever it can.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stay {
+    /// All of it.
+    #[default]
+    Whole,
+    /// The hours and the time, and nothing that asks or opens: during an
+    /// eye break or a tour.
+    Quiet,
+    /// Nothing: the session is locked.
+    Locked,
+    /// The app hasn't said yet.
+    Unknown,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Frame {
     pub sample: Option<Sample>,
+    /// What of the island may show while the app keeps something back.
+    pub stay: Stay,
     /// The Focus timer while one is on (running or paused part way).
     pub focus: Option<FocusNow>,
     /// What the island asks, if anything.
@@ -413,6 +522,7 @@ pub struct Frame {
     /// What just happened, for the pill to say a moment.
     pub moments: Vec<super::moment::Moment>,
     pub privacy: Privacy,
+    pub eyes: Eyes,
     pub attendo: crate::app::attendo::View,
     /// Every completed day Attendo reported, further back than its report.
     pub days: std::sync::Arc<crate::app::attendo::SavedDays>,
@@ -429,6 +539,7 @@ impl Frame {
     pub fn first() -> Self {
         let mut frame = Self::default();
         frame.prefs.notifications = false;
+        frame.stay = Stay::Unknown;
         frame
     }
 
@@ -453,6 +564,7 @@ impl Frame {
 }
 /// A `Sample` counted on to now: today's and the week's time, what's left
 /// of the goal and how much of it is done.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Totals {
     pub active: u64,
     pub left: u64,
@@ -479,6 +591,10 @@ pub struct Clock {
     pub bar_scale: f32,
     /// GNOME's overview is open, where nothing blends with what's behind.
     pub in_overview: bool,
+    /// There are no hours to show yet: only the date and the time.
+    pub bare: bool,
+    /// Eyes on the pill, as it looks now.
+    pub eyes: super::eyes::Lit,
 }
 impl Clock {
     pub fn new() -> Self {
@@ -490,6 +606,8 @@ impl Clock {
             can_dock: true,
             bar_scale: 1.,
             in_overview: false,
+            bare: false,
+            eyes: super::eyes::Lit::default(),
         }
     }
     /// The island sits on the top bar: it's set to, and there is one.

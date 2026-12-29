@@ -228,9 +228,6 @@ impl App {
                 self.focused = true;
                 let title = browser_title(browser);
                 let task = self.unlock_scoped(title.to_string(), folders, Msg::Open(Mode::Decrypt));
-                if !self.busy {
-                    self.notice = format!("Unlock to open {}.", browser.name);
-                }
                 return Task::batch([crate::app::show_window(), task]);
             }
             Msg::OpenBrowserAnyway(id, args) => {
@@ -248,11 +245,13 @@ impl App {
                 return self.update(Msg::OpenBrowser(id, args));
             }
             Msg::CloseUsers => {
-                sauron::browsers::close(&std::mem::take(&mut self.close_pids));
-                self.error = if matches!(self.modal, Some(Modal::RemoveEncryption(..))) {
-                    "Closing them… Press Remove encryption again in a moment.".into()
+                let pids = std::mem::take(&mut self.close_pids);
+                sauron::browsers::close(&pids);
+                self.error.clear();
+                self.ask.note = if pids.len() == 1 {
+                    "Closing it… Try again in a moment.".into()
                 } else {
-                    "Closing them… Press Lock again in a moment.".into()
+                    "Closing them… Try again in a moment.".into()
                 };
             }
             Msg::BrowserClosed(path) => {

@@ -1,8 +1,10 @@
-//! Drawing the island on the top bar: a black capsule with the hours at its
-//! start and the time at its end, and a second one beside it for what's
-//! happening (the music, or something timed).
+//! Drawing the island on the top bar: a capsule of smoked glass with the
+//! hours at its start and the time at its end, and a second one beside it
+//! for what's happening (the music, or something timed).
 use super::super::{
+    behind::Frost,
     bloom::{Melting, Shine, Words},
+    eyes::{Part, Row},
     island::{Island, Mode, Shape},
     media::Playing,
     model::{Clock, ISLAND_ROOM, PILL_W},
@@ -15,8 +17,8 @@ use super::{
     },
     canvas::{fit, rounded_mask, Canvas, Fonts},
     capsule_palette,
-    compose::{lay, Drawn},
-    faint, glass,
+    compose::{lay, lay_frost, rim, Drawn},
+    eyes, faint, glass,
     glyphs::{self, bars_in, sign_tone},
     look::{
         alert_span, hour_parts, Look, NowShow, APART, BARS_W, DATE_GAP, ENDS, LIVE_ENDS, MARK_W,
@@ -38,10 +40,11 @@ use tiny_skia::{IntRect, Pixmap};
 /// The island's zones, left to right: Day (Log time and the clock), Status
 /// (notifications), and Now (what's happening), a capsule of its own. Each
 /// opens its own card. By the music's cover are back, pause and next while
-/// they're out.
+/// they're out. With Eyes' words in the hours' place, that's the slider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Zone {
     Day,
+    Eyes(Part),
     Back,
     Now,
     Pause,
@@ -77,6 +80,10 @@ pub struct Zones {
     pub next: Option<(i32, i32)>,
     /// Pause, the Now zone's right part, out with them.
     pub pause: Option<(i32, i32)>,
+    /// The time, in the Day zone; and Eyes' words before it while they're
+    /// there: from, where the breaks' start, and to.
+    pub time: Option<(i32, i32)>,
+    pub eyes: Option<(i32, i32, i32)>,
 }
 
 impl Zones {
@@ -90,7 +97,14 @@ impl Zones {
             back: self.back.map(to),
             next: self.next.map(to),
             pause: self.pause.map(to),
+            time: self.time.map(to),
+            eyes: self.eyes.map(|(a, b, c)| (a + by, b + by, c + by)),
         }
+    }
+
+    /// Whether `x` is on the time.
+    pub fn on_time(&self, x: i32) -> bool {
+        self.time.is_some_and(|(a, b)| (a..b).contains(&x))
     }
 
     /// From one end of the island to the other, with the capsule beside it.
@@ -101,7 +115,8 @@ impl Zones {
         (from, all().map(|z| z.1).max().unwrap_or(0))
     }
 
-    /// The same without the arrows and pause: their places are the music's.
+    /// The same without what comes out under the pointer: the arrows' and
+    /// pause's places are the music's, those of Eyes' words the Day's.
     pub fn folded(self) -> Self {
         let now = self.now.map(|(a, b)| {
             let out = [self.back, self.pause, self.next];
@@ -114,6 +129,7 @@ impl Zones {
             back: None,
             next: None,
             pause: None,
+            eyes: None,
             ..self
         }
     }
@@ -131,6 +147,8 @@ impl Zones {
             Some(Zone::Now)
         } else if self.status.is_some_and(inside) {
             Some(Zone::Status)
+        } else if let Some((_, split, _)) = self.eyes.filter(|e| inside((e.0, e.2))) {
+            Some(Zone::Eyes(if x < split { Part::Dim } else { Part::Breaks }))
         } else if inside(self.day) {
             Some(Zone::Day)
         } else {
@@ -158,6 +176,8 @@ pub(super) struct Places {
     pub(super) main: (f32, f32),
     pub(super) side: Option<(f32, f32)>,
     pub(super) cy: f32,
+    /// The top and the height of what the island is drawn in.
+    pub(super) tall: (f32, f32),
 }
 
 impl Places {
@@ -171,7 +191,8 @@ impl Places {
 
 /// The island's own words between its ends: the ring and the period's hours,
 /// then the date, the time and the Status zone's one sign. Under the
-/// pointer the hours are today's. A `moment`, or a song just
+/// pointer the hours are today's; with it resting on the time, they and the
+/// date are Eyes' words. A `moment`, or a song just
 /// come, has its words in the hours' place, and lights it all. Returns
 /// where its zones are, in this canvas.
 pub(super) fn main_content(
@@ -187,6 +208,9 @@ pub(super) fn main_content(
     let shine = now.map(|n| n.shine).filter(|_| l.marks.media);
     let mark = l.marks.mark();
     let sign_at = end - ENDS.2 - MARK_W / 2.;
+    // While the screen is dimmed its glass is lit, less under another light.
+    let much = lights.moment.map_or(1., |s| 1. - 0.6 * s.level.min(1.));
+    eyes::glass_light(&mut g.img, &l.eyes, at.main, at.tall, much);
     // Its light: a song's going through both capsules, a file's on its way,
     // something that just happened; and, under the pointer, the ring's.
     if let (Some(s), Some(n), None) = (shine, now, lights.moment) {
@@ -212,22 +236,51 @@ pub(super) fn main_content(
         Some(s) => over_light(k.secondary, k, s),
         None => k.secondary,
     };
-    let grey = lights.over(grey, k);
+    let grey = eyes::over_glass(lights.over(grey, k), k, &l.eyes);
+    let hours_tone = eyes::hours_tone(l.tone, k, &l.eyes);
     // The time and the sign, from the end back.
     let mut right = end - ENDS.2;
+    if l.bare {
+        // On its own it's in the middle, as the desktop's is.
+        g.bold = true;
+        let time = l.time.as_deref().map_or(0., |t| g.width(t, 14));
+        g.bold = false;
+        let date = l.date.as_deref();
+        let date = date.map_or(0., |d| g.width(d, 12) + DATE_GAP);
+        right = x0 + (iw + date + time) / 2.;
+    }
     if mark.is_some() {
         right = sign_at - MARK_W / 2. - 8.;
     }
+    let time_tone = eyes::time_tone(k, &l.eyes);
+    let mut time_at = right;
+    // The hours melt into Eyes' words, and back. What's behind them, and the
+    // time, comes first.
+    let turns = l.eyes.melting();
+    let slider = l.eyes.row != Row::Hours || !turns.is_whole();
+    let mut words = None;
     if let Some(time) = &l.time {
         g.bold = true;
-        let left = right - g.width(time, 14);
-        g.text(time, left.round() as i32, cy as i32, 14, k.text);
+        let w = g.width(time, 14);
+        time_at = right - w;
         g.bold = false;
+        if slider {
+            let row = eyes::words(g, (x0, time_at));
+            eyes::under_pointer(g, &l.eyes, &row, cy);
+            eyes::grip(g, &l.eyes, &row, at.main, cy);
+            words = Some(row);
+        }
+        g.bold = true;
+        g.text(time, time_at.round() as i32, cy as i32, 14, time_tone);
+        g.bold = false;
+        eyes::break_line(g, &l.eyes, (time_at, w), cy, time_tone);
+    }
+    let the_date = |g: &mut Canvas| {
         if let Some(date) = &l.date {
             let w = g.width(date, 12);
-            let x = left - DATE_GAP - w;
+            let x = time_at - DATE_GAP - w;
             // It gives way to words in the hours' place.
-            let come = match lights.moment.or(shine) {
+            let come = match lights.moment.or(shine).filter(|_| !l.bare) {
                 Some(s) if s.says == Words::Day => s.words.come,
                 Some(s) => 1. - s.words.come,
                 None => 1.,
@@ -249,17 +302,28 @@ pub(super) fn main_content(
                 });
             }
         }
-    }
-    // The hours: the ring stays as they turn into today's.
+    };
+    // The hours: the ring stays as they turn into the others.
     let says = lights
         .moment
         .or(shine)
-        .filter(|s| s.says != Words::Day || !s.words.is_whole());
+        .filter(|s| s.says != Words::Day || !s.words.is_whole())
+        .filter(|_| !l.bare);
     let room = right - x0;
     let hours = |g: &mut Canvas| {
         let (rx, ry) = ring;
-        g.round_arc(rx, ry, 5.5, 1., 3., Color { a: 0.28, ..l.tone });
-        g.round_arc(rx, ry, 5.5, l.fill.clamp(0.04, 1.), 3., l.tone);
+        g.round_arc(
+            rx,
+            ry,
+            5.5,
+            1.,
+            3.,
+            Color {
+                a: 0.28,
+                ..hours_tone
+            },
+        );
+        g.round_arc(rx, ry, 5.5, l.fill.clamp(0.04, 1.), 3., hours_tone);
         let from = x0 + ENDS.0 + RING + RING_GAP;
         let by = Melts {
             far: 0.,
@@ -272,21 +336,25 @@ pub(super) fn main_content(
             dir: 0.,
         };
         let place = (from, cy - 11., (room - ENDS.0).max(1.), 22.);
-        melting(g, place, &m, &l.peek.on, &by, 1., &mut |c, today| {
-            let (says, note) = if *today {
+        melting(g, place, &m, &l.peek.on, &by, 1., &mut |c, on| {
+            let (says, note) = if *on != l.timer_first {
                 (&l.timer, l.note)
             } else {
                 (&l.period.0, l.period.1.as_str())
             };
             // Over its own light it comes forward.
-            let tone = mix(lights.over(l.tone, k), k.text, 0.55 * l.peek.light);
+            let tone = mix(lights.over(hours_tone, k), k.text, 0.55 * l.peek.light);
             let w = small_units(c, says, (from, cy), tone);
+            if l.time.is_none() {
+                // Off the bar it has no time: the line is under the hours.
+                eyes::break_line(c, &l.eyes, (from, w), cy, tone);
+            }
             if !note.is_empty() {
                 c.text(note, (from + w + NOTE_GAP) as i32, cy as i32, 12, grey);
             }
         });
     };
-    match says {
+    let day = |g: &mut Canvas| match says {
         // A song just came, or a moment: its name in the hours' place.
         Some(s) => {
             let by = Melts {
@@ -312,8 +380,32 @@ pub(super) fn main_content(
             };
             melting(g, place, &s.words, &s.says, &by, 1., &mut draw);
         }
+        None if l.bare => {}
         None => hours(g),
-    }
+    };
+    let by = Melts {
+        far: 0.,
+        goes: 6.,
+        comes: 6.,
+    };
+    let place = (x0, cy - 11., (time_at - x0).max(1.), 22.);
+    melting(
+        g,
+        place,
+        &turns,
+        &l.eyes.row,
+        &by,
+        1.,
+        &mut |c, row| match (row, &words) {
+            (Row::Open | Row::Held, Some(words)) => {
+                eyes::row(c, k, &l.eyes, *row, words, (x0, time_at), cy)
+            }
+            _ => {
+                the_date(c);
+                day(c);
+            }
+        },
+    );
     // Status: one sign, the most important: the camera's (green), the
     // screen's (yellow), the moon in Do not disturb, a bell while some
     // notifications are unseen. A new one comes out of the blur, with light
@@ -325,6 +417,14 @@ pub(super) fn main_content(
     Zones {
         day: span(x0, if mark.is_some() { split } else { end }),
         status: mark.map(|_| span(split, end)),
+        time: l.time.as_ref().filter(|_| !l.bare).map(|_| {
+            let to = if mark.is_some() { split } else { end };
+            span(time_at - 3., to)
+        }),
+        eyes: words.filter(|_| l.eyes.row != Row::Hours).map(|w| {
+            let (from, to) = span(x0, time_at - 3.);
+            (from, (w.split as i32).min(to), to)
+        }),
         ..Zones::default()
     }
 }
@@ -639,29 +739,84 @@ pub(super) fn docked_least(scale: f32) -> f32 {
     ((ISLAND_ROOM as f32 - 8.) * scale).min(WIDEST)
 }
 
-/// One capsule, black, over `x`, `w` wide: `lay`ed on it, what `draw` draws
-/// inside its edge.
+/// The pill's glass where it's drawn: its frost, and where the pill
+/// window's corner is there.
+pub(super) type Smoked<'a> = Option<(&'a Frost, (f32, f32))>;
+
+/// One capsule over `x`, `w` wide, of smoked glass (black without its
+/// frost): `lay`ed on it, what `draw` draws inside its edge.
 fn capsule(
     g: &mut Canvas,
     (x, w, h): (f32, f32, f32),
+    glass: Smoked,
     (fill, line): (Color, Color),
     draw: impl FnOnce(&mut Canvas),
 ) {
     // As it comes out of the island it's a drop, then a capsule.
     let tall = h.min(w);
     let y = (h - tall) / 2.;
-    g.rect(x, y, w, tall, tall / 2., fill);
     let (iw, ih) = (g.img.width() as i32, g.img.height() as i32);
+    let mask = rounded_mask(iw, ih, x, y, w, tall, tall / 2.);
+    if let Some((frost, at)) = glass {
+        lay_frost(&mut g.img, frost, at, 1., mask.as_ref());
+    }
+    g.rect(x, y, w, tall, tall / 2., fill);
     let mut layer = Canvas::new(&mut *g.fonts, iw, ih);
     draw(&mut layer);
-    let mask = rounded_mask(iw, ih, x, y, w, tall, tall / 2.);
     lay(&mut g.img, Drawn::whole(&layer.img), 1., mask.as_ref());
+    if glass.is_some() {
+        rim(&mut g.img, (x, y, w, tall, tall / 2.), 1.);
+    }
     g.ring(x, y, w, tall, tall / 2., 1., line);
 }
 
-/// The black of the island, `a` of it, and its hairline edge.
-fn black(k: &Colors, a: f32) -> (Color, Color) {
-    (Color { a, ..Color::BLACK }, glass(k).1)
+/// The smoke in the pill's glass, over its frost: dark enough that the
+/// words read over a white window.
+pub(super) const SMOKE: Color = Color {
+    a: 0.56,
+    ..Color::from_rgb8(20, 17, 16)
+};
+
+/// A capsule's fill and its hairline edge: the smoke, its edge lit by its
+/// rim alone; without a frost, black, `a` of it.
+fn dark(k: &Colors, smoked: bool, a: f32) -> (Color, Color) {
+    let line = glass(k).1;
+    if smoked {
+        (SMOKE, Color { a: 0., ..line })
+    } else {
+        (Color { a, ..Color::BLACK }, line)
+    }
+}
+
+/// The same glass between the island (from x, that wide) and the capsule
+/// beside it (from `sx`, `sw` wide), as tall as that one is as it comes out:
+/// nothing of the desktop's own clock shows there. `after` the island is
+/// drawn, only round it.
+fn between(
+    g: &mut Canvas,
+    ((x, w), (sx, sw)): ((f32, f32), (f32, f32)),
+    h: f32,
+    glass: Smoked,
+    after: bool,
+) {
+    let (iw, ih) = (g.img.width() as i32, g.img.height() as i32);
+    let tall = h.min(sw);
+    let (from, y) = (x + w - h / 2., (h - tall) / 2.);
+    let wide = sx + tall / 2. - from;
+    let mut mask = rounded_mask(iw, ih, from, y, wide, tall, 0.);
+    let island = after.then(|| rounded_mask(iw, ih, x, 0., w, h, h / 2.));
+    if let (Some(mask), Some(Some(island))) = (&mut mask, island) {
+        for (m, i) in mask.data_mut().iter_mut().zip(island.data()) {
+            *m = (*m).min(255 - i);
+        }
+    }
+    let mut layer = Canvas::new(&mut *g.fonts, iw, ih);
+    if let Some((frost, at)) = glass {
+        lay_frost(&mut layer.img, frost, at, 1., mask.as_ref());
+    }
+    let fill = dark(&capsule_palette(), glass.is_some(), 1.).0;
+    layer.rect(from, y, wide, tall, 0., fill);
+    lay(&mut g.img, Drawn::whole(&layer.img), 1., mask.as_ref());
 }
 
 /// The capsule beside the island, `h` tall, as it's drawn while a card
@@ -673,6 +828,7 @@ pub(super) fn beside(
     now: Option<NowPlaying>,
     (main, h): ((f32, f32), f32),
     zones: Zones,
+    glass: Smoked,
 ) -> Zones {
     let k = capsule_palette();
     let side = (l.now_w > 0.).then_some((main.0 + main.1 + APART, l.now_w));
@@ -680,12 +836,17 @@ pub(super) fn beside(
         main,
         side,
         cy: h / 2.,
+        tall: (0., h),
     };
     let Some((x, w)) = side else {
         return zones;
     };
     let mut all = zones;
-    capsule(g, (x, w, h), black(&k, 1.), |c| {
+    let middle = g.img.width() as f32 / 2.;
+    if l.shows_between(main.0 + main.1 - middle) {
+        between(g, (main, (x, w)), h, glass, true);
+    }
+    capsule(g, (x, w, h), glass, dark(&k, glass.is_some(), 1.), |c| {
         all = side_content(c, &k, l, &at, now, Lights::default(), zones);
     });
     all
@@ -694,7 +855,7 @@ pub(super) fn beside(
 /// The island: its picture, the shape of its own capsule, and where the
 /// zones are in the pill window (none while it isn't drawn). `shine` is how
 /// the music looks, its buttons too: they widen its capsule; `lights`, what
-/// else lights it.
+/// else lights it; `frost`, what's behind it (black without).
 #[allow(clippy::too_many_arguments)]
 pub fn pill(
     m: &Clock,
@@ -707,6 +868,7 @@ pub fn pill(
     lights: Lights,
     show_capsule: bool,
     hover: Option<Zone>,
+    frost: Option<&Frost>,
     now: Instant,
 ) -> (Pixmap, Shape, Option<Zones>) {
     let mut g = Canvas::new(fonts, PILL_W, height);
@@ -740,6 +902,7 @@ pub fn pill(
         main: (x0, iw),
         side,
         cy: h / 2.,
+        tall: (0., h),
     };
     // The bars come out as something starts playing, and tuck away after.
     let playing = media.map(|md| NowPlaying {
@@ -751,14 +914,19 @@ pub fn pill(
             .as_secs_f32(),
         motion: p.motion,
     });
-    // Docked it hides the desktop's clock under it, so no see-through.
-    let (fill, line) = black(&k, if l.docked { 1. } else { 0.92 });
+    // Docked it hides the desktop's clock under it, so no see-through: its
+    // frost is a whole picture.
+    let glass = frost.map(|f| (f, (0., 0.)));
+    let (fill, line) = dark(&k, glass.is_some(), if l.docked { 1. } else { 0.92 });
     let lit = match lights.moment.or(l.marks.media.then_some(shine)) {
         Some(s) => lit_edge(line, &k, s),
         None => line,
     };
+    if let Some(side) = side.filter(|_| l.shows_between(right - PILL_W as f32 / 2.)) {
+        between(&mut g, ((x0, iw), side), h, glass, false);
+    }
     let mut zones = Zones::default();
-    capsule(&mut g, (x0, iw, h), (fill, lit), |c| {
+    capsule(&mut g, (x0, iw, h), glass, (fill, lit), |c| {
         zones = main_content(c, &k, l, &at, playing, lights);
     });
     if let Some((x, w)) = side {
@@ -796,7 +964,7 @@ pub fn pill(
             ),
             _ => (fill, lit),
         };
-        capsule(&mut g, (x, w, h), (fill, lit), |c| {
+        capsule(&mut g, (x, w, h), glass, (fill, lit), |c| {
             zones = side_content(c, &k, l, &at, playing, lights, zones);
         });
     }
@@ -843,6 +1011,7 @@ mod tests {
             shine,
             Lights::default(),
             true,
+            None,
             None,
             at,
         );
@@ -964,6 +1133,223 @@ mod tests {
         }
     }
 
+    /// Whatever the desktop's clock says, its sign never shows between the
+    /// island and the music beside it.
+    #[test]
+    fn nothing_shows_between_the_two_capsules() {
+        let t0 = Instant::now();
+        let at = t0 + Duration::from_secs(3);
+        let mut fonts = Fonts::new();
+        let md = Playing::example(t0);
+        let mut joined = 0;
+        for (clock, scale) in [
+            ("Dec 29\u{2002}20:55:22", 1.),
+            ("Mon Dec 29\u{2002}10:55:22 PM", 1.),
+            ("Mon Dec 29\u{2002}20:55:22", 1.25),
+            ("Mon Dec 29\u{2002}8:55:22 PM", 1.25),
+        ] {
+            let mut m = Clock::new();
+            m.bar_scale = scale;
+            let mut island = Island::new(t0);
+            island.set_bubble(true, t0);
+            let marks = Marks {
+                media: true,
+                bell: true,
+                ..Marks::default()
+            };
+            let t = Totals::default();
+            let own = Some(clock.to_owned());
+            let l = look(&m, &mut fonts, &t, &mut island, true, own, marks, None, at);
+            let (img, shape, _) = pill(
+                &m,
+                &mut fonts,
+                &l,
+                23,
+                &mut island,
+                Some(&md),
+                &Shine::still(&md),
+                Lights::default(),
+                true,
+                None,
+                None,
+                at,
+            );
+            let right = shape.x + shape.w / 2.;
+            // The gap's own column, from the top to the bottom.
+            let x = (PILL_W as f32 / 2. + right + APART / 2.) as u32;
+            let whole = (0..23).all(|y| img.pixel(x, y).unwrap().alpha() == 255);
+            assert_eq!(whole, l.shows_between(right), "{clock} at {scale}");
+            joined += u8::from(whole);
+        }
+        assert_eq!(joined, 3, "the usual clock's is apart");
+        // As the music's capsule comes out it's a drop first: the glass
+        // between them is no taller, and ends inside it.
+        for sw in 2..40 {
+            let sw = sw as f32;
+            let mut g = Canvas::new(&mut fonts, PILL_W, 23);
+            between(&mut g, ((60., 240.), (305., sw)), 23., None, false);
+            let tall = sw.min(23.);
+            for y in 0..23 {
+                let inside = (y as f32 + 0.5 - 11.5).abs() < tall / 2. + 1.;
+                for x in 0..PILL_W as u32 {
+                    if g.img.pixel(x, y).unwrap().alpha() > 0 {
+                        assert!(
+                            inside && (x as f32) < 305. + tall / 2. + 1.,
+                            "{sw}: {x},{y}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// With the pointer resting on the time, the hours turn into Eyes'
+    /// words: the pill, the time and what's beside it stay where they are.
+    #[test]
+    fn nothing_moves_as_the_pill_turns_into_a_slider() {
+        use crate::app::desktop_clock::{
+            eyes::Lit,
+            model::{Eyes, NextBreak},
+        };
+        let t0 = Instant::now();
+        let at = t0 + Duration::from_secs(3);
+        let mut fonts = Fonts::new();
+        let md = Playing::example(t0);
+        let shine = Shine::still(&md);
+        let says = Eyes {
+            dim: true,
+            level: 100,
+            tint: Some((255, 179, 71)),
+            next: Some(NextBreak { mins: 40, done: 10 }),
+        };
+        for clock in [
+            "Dec 29\u{2002}20:55:22",
+            "Mon Dec 29\u{2002}8:55:22 PM",
+            "Dec 29\u{2002}20:55",
+            "20:55",
+        ] {
+            for (media, moon) in [(false, false), (false, true), (true, true)] {
+                let mut of = |eyes| {
+                    let mut m = Clock::new();
+                    m.eyes = eyes;
+                    let mut island = Island::new(t0);
+                    island.set_bubble(media, t0);
+                    let marks = Marks {
+                        media,
+                        moon,
+                        bell: true,
+                        ..Marks::default()
+                    };
+                    let t = Totals {
+                        active: 3 * 3600 + 42 * 60 + 17,
+                        left: 3600,
+                        week: Default::default(),
+                        percent: 50,
+                    };
+                    let own = Some(clock.to_owned());
+                    let l = look(&m, &mut fonts, &t, &mut island, true, own, marks, None, at);
+                    let (img, shape, zones) = pill(
+                        &m,
+                        &mut fonts,
+                        &l,
+                        23,
+                        &mut island,
+                        media.then_some(&md),
+                        &shine,
+                        Lights::default(),
+                        true,
+                        None,
+                        None,
+                        at,
+                    );
+                    (img, shape, zones.unwrap())
+                };
+                let none = of(Lit::default());
+                let rest = of(Lit::still(says));
+                let open = of(Lit {
+                    row: Row::Open,
+                    fill: 1.,
+                    grip: 1.,
+                    ..Lit::still(says)
+                });
+                for other in [&rest, &open] {
+                    assert_eq!((none.1.x, none.1.w), (other.1.x, other.1.w));
+                    let same = |z: &Zones| (z.day, z.now, z.status, z.time);
+                    assert_eq!(same(&none.2), same(&other.2));
+                    assert_ne!(none.0.data(), other.0.data());
+                }
+                // At rest it's all the Day's; then the words are Eyes', up
+                // to the time, which still opens the calendar.
+                assert!(rest.2.eyes.is_none());
+                let (from, split, to) = open.2.eyes.unwrap();
+                let time = open.2.time.unwrap();
+                assert!(from < split && split <= to && (to - time.0).abs() <= 1);
+                assert_eq!(open.2.at(from + 4), Some(Zone::Eyes(Part::Dim)));
+                assert_eq!(open.2.at(time.0 + 9), Some(Zone::Day));
+                assert!(split < to, "both fit by {clock}");
+                assert_eq!(open.2.at(split + 9), Some(Zone::Eyes(Part::Breaks)));
+                assert_eq!(open.2.folded(), rest.2.folded());
+            }
+        }
+    }
+
+    /// Swapped in Settings, today's hours and the total trade places: each
+    /// is drawn just as the other way round, and as wide.
+    #[test]
+    fn the_total_and_today_s_hours_swap() {
+        let t0 = Instant::now();
+        let at = t0 + Duration::from_secs(3);
+        let mut fonts = Fonts::new();
+        let t = Totals {
+            active: 3 * 3600 + 42 * 60,
+            left: 3600,
+            week: Default::default(),
+            percent: 50,
+        };
+        let shine = Bloom::new(t0).shine(at);
+        let mut of = |timer_first, peek| {
+            let mut m = Clock::new();
+            m.frame.prefs.timer_first = timer_first;
+            let mut island = Island::new(t0);
+            island.ask_peek(peek, t0);
+            island.tick_peek(t0 + Duration::from_millis(200));
+            let clock = Some("Dec 16  15:30".to_owned());
+            let marks = Marks::default();
+            let l = look(
+                &m,
+                &mut fonts,
+                &t,
+                &mut island,
+                true,
+                clock,
+                marks,
+                None,
+                at,
+            );
+            let lights = Lights::default();
+            let (img, shape, _) = pill(
+                &m,
+                &mut fonts,
+                &l,
+                28,
+                &mut island,
+                None,
+                &shine,
+                lights,
+                true,
+                None,
+                None,
+                at,
+            );
+            (img, shape.w)
+        };
+        let (total, today) = (of(false, false), of(false, true));
+        let (first, under) = (of(true, false), of(true, true));
+        assert!(total.0.data() != today.0.data());
+        assert!(first.0.data() == today.0.data() && first.1 == today.1);
+        assert!(under.0.data() == total.0.data() && under.1 == total.1);
+    }
+
     /// Without motion a new song is there whole at once.
     #[test]
     fn a_new_song_s_name_takes_the_day_s_place() {
@@ -1058,6 +1444,7 @@ mod tests {
                     lights,
                     false,
                     None,
+                    None,
                     at,
                 );
                 w = shape.w;
@@ -1086,6 +1473,7 @@ mod tests {
             ("Back to focus", "round 2 of 4"),
             ("Today's target done", "4h 18m"),
             ("Weekly goal reached", "30h 0m"),
+            ("Point at the time", "to dim"),
         ];
         for docked in [true, false] {
             for media in [true, false] {

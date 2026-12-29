@@ -655,7 +655,7 @@ impl canvas::Program<Msg> for Story {
                     &mut frame,
                     Point::new(c.x, c.y + 58.),
                     if shut { "Locked" } else { "Unlocked" },
-                    if shut { k.success } else { k.accent },
+                    if shut { k.success } else { k.warning },
                     k,
                 );
                 words(

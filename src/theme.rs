@@ -1,6 +1,6 @@
 //! macOS-inspired look: system colors, grouped lists, push buttons and switches.
 use iced::{
-    widget::{button, container, progress_bar, scrollable, text_input},
+    widget::{button, container, progress_bar, scrollable, slider, text_input},
     Background, Border, Color, Theme,
 };
 use sauron::config::ThemeMode;
@@ -55,8 +55,10 @@ pub fn rgb(n: u32) -> Color {
     Color::from_rgb8((n >> 16) as u8, (n >> 8) as u8, n as u8)
 }
 
+/// `c` at `a` of its opacity: a colour already fading out (see
+/// [`Colors::faded`]) fades on.
 pub fn alpha(c: Color, a: f32) -> Color {
-    Color { a, ..c }
+    Color { a: c.a * a, ..c }
 }
 
 /// Linear blend from `a` (t = 0) to `b` (t = 1).
@@ -183,6 +185,18 @@ impl Colors {
         }
     }
 
+    /// Undoes [`Colors::faded`]: how it all looks when it's whole again.
+    pub fn whole(self) -> Self {
+        match self.window.a {
+            a if a >= 1. || a <= 0. => self,
+            _ => Self::new(if self.dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            }),
+        }
+    }
+
     pub fn new(mode: ThemeMode) -> Self {
         let dark = mode == ThemeMode::Dark;
         let c = |d, l| rgb(if dark { d } else { l });
@@ -279,12 +293,12 @@ pub enum Btn {
 }
 
 fn button_active(k: Colors, kind: Btn) -> button::Style {
-    // Warm, quiet buttons: soft fills with a thin border, rounded corners.
+    // Warm, quiet buttons: soft fills with a thin border, round ends.
     let soft = if k.dark { rgb(0x30302e) } else { rgb(0xfaf8f2) };
     let (bg, fg, edge, border_w, radius) = match kind {
-        Btn::Push => (Some(soft), k.text, k.control_edge, 1., 10.),
-        Btn::Primary => (Some(k.accent), Color::WHITE, k.accent, 1., 10.),
-        Btn::Destructive => (Some(k.danger), Color::WHITE, k.danger, 1., 10.),
+        Btn::Push => (Some(soft), k.text, k.control_edge, 1., 999.),
+        Btn::Primary => (Some(k.accent), Color::WHITE, k.accent, 1., 999.),
+        Btn::Destructive => (Some(k.danger), Color::WHITE, k.danger, 1., 999.),
         Btn::Card(true) => (
             Some(if k.dark { rgb(0x3a3936) } else { Color::WHITE }),
             k.text,
@@ -379,7 +393,24 @@ pub fn button_paint(
     k: Colors,
     kind: Btn,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
-    move |_, status| match status {
+    // On something fading, it fades with it: its own colours too.
+    let left = k.window.a;
+    let k = k.whole();
+    move |_, status| {
+        let mut style = button_in(k, kind, status);
+        if left < 1. {
+            if let Some(Background::Color(c)) = style.background {
+                style.background = Some(alpha(c, left).into());
+            }
+            style.text_color = alpha(style.text_color, left);
+            style.border.color = alpha(style.border.color, left);
+        }
+        style
+    }
+}
+
+fn button_in(k: Colors, kind: Btn, status: button::Status) -> button::Style {
+    match status {
         button::Status::Active => button_active(k, kind),
         button::Status::Hovered => button_hovered(k, kind),
         button::Status::Pressed => {
@@ -393,7 +424,7 @@ pub fn button_paint(
             let mut a = button_active(k, kind);
             a.text_color = alpha(a.text_color, 0.4);
             if let Some(Background::Color(c)) = a.background {
-                a.background = Some(alpha(c, c.a * 0.5).into());
+                a.background = Some(alpha(c, 0.5).into());
             }
             a
         }
@@ -406,8 +437,8 @@ pub fn entry_paint(k: Colors) -> impl Fn(&Theme, text_input::Status) -> text_inp
             background: alpha(k.field, if k.dark { 0.55 } else { 0.8 }).into(),
             border: Border {
                 color: k.field_edge,
-                width: 0.5,
-                radius: 6.into(),
+                width: 1.,
+                radius: 12.into(),
             },
             icon: k.secondary,
             placeholder: k.tertiary,
@@ -419,6 +450,52 @@ pub fn entry_paint(k: Colors) -> impl Fn(&Theme, text_input::Status) -> text_inp
             a.border.width = 1.5;
         }
         a
+    }
+}
+
+/// Where a page's or a list's scrollbar sits: slim, and a little in from
+/// the edge, clear of the card's round corners. Painted by [`rail`].
+pub fn slim() -> scrollable::Direction {
+    scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new()
+            .width(6)
+            .scroller_width(6)
+            .margin(5),
+    )
+}
+
+/// The colour of words to press: the accent, unless it's too close to the
+/// background to read.
+pub fn link_ink(k: Colors) -> Color {
+    if k.dark && accent() == sauron::config::Accent::Graphite {
+        k.text
+    } else {
+        k.accent
+    }
+}
+
+/// The one slider: the accent up to a white knob, like the switches'.
+pub fn slide_paint(k: Colors) -> impl Fn(&Theme, slider::Status) -> slider::Style + Copy {
+    move |_, status| slider::Style {
+        rail: slider::Rail {
+            backgrounds: (k.accent.into(), k.control_edge.into()),
+            width: 5.,
+            border: Border {
+                radius: 3.into(),
+                ..Border::default()
+            },
+        },
+        handle: slider::Handle {
+            shape: slider::HandleShape::Circle {
+                radius: match status {
+                    slider::Status::Dragged => 10.5,
+                    _ => 9.,
+                },
+            },
+            background: alpha(Color::WHITE, k.window.a).into(),
+            border_width: 1.,
+            border_color: alpha(Color::BLACK, 0.18 * k.window.a),
+        },
     }
 }
 

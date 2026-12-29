@@ -329,10 +329,9 @@ pub fn pin_and_enable_startup(home: &Path) -> Result<String, String> {
         Ok(false) => {
             Ok("Sauron is already in GNOME favourites; startup and app entry refreshed.".into())
         }
-        Err(_) => Ok(
-            "Enabled Start at login and refreshed app entry (GNOME favourites unavailable here)."
-                .into(),
-        ),
+        Err(_) => {
+            Ok("Start at login is on. This desktop has no GNOME favourites to pin to.".into())
+        }
     }
 }
 

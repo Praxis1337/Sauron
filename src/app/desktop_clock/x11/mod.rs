@@ -8,6 +8,7 @@
 //! - `above`: the island shown over GNOME's overview (the Super key).
 //! - `pace`: how often an open card's glass is read, and what shows
 //!   through it.
+//! - `pill_glass`: what the pill's own glass shows, and when it's read.
 //! - `pointer`: dragging the pill, the pointer holding the island.
 //! - `list`: the notification list card's motion.
 //! - `media_ctl`: the pointer on the music: the bars held and dragged, the
@@ -15,6 +16,7 @@
 //! - `apps`: bringing up the app a notification came from.
 //! - `dock`: whether the island is on the top bar, why not, and when the bar
 //!   is tried again.
+//! - `lock`: the island back as soon as the lock screen goes.
 //! - `trace`: where the island sits and on what, for the bug report.
 //! - `serve`: the event loop. Each pass: X events, then the tick and idle
 //!   checks, the pointer over an open card, media, asks and notifications,
@@ -24,8 +26,10 @@ mod apps;
 mod desktop;
 mod dock;
 mod list;
+mod lock;
 mod media_ctl;
 mod pace;
+mod pill_glass;
 mod pointer;
 mod serve;
 mod surface;
@@ -58,12 +62,17 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// GNOME's settings the island follows (dconf paths): whether it shows its
 /// banners (its Do Not Disturb), and how it shows its clock.
-const WATCHED: [&str; 2] = [
+/// Then its wallpaper, for the glass: the pictures, and which of the two
+/// (light or dark) shows.
+const WATCHED: [&str; 4] = [
     "/org/gnome/desktop/notifications/show-banners",
     "/org/gnome/desktop/interface/clock-",
+    "/org/gnome/desktop/background/",
+    "/org/gnome/desktop/interface/color-scheme",
 ];
 const BANNERS: usize = 0;
 const CLOCK: usize = 1;
+const WALLPAPER: [usize; 2] = [2, 3];
 
 /// A reason the clock can't run here at all (Wayland, no display, one too
 /// small): trying again won't help. Anything else (the shell restarting, a
@@ -100,8 +109,8 @@ pub fn run(
     let mut fonts = paint::Fonts::new();
     // What's playing, for its bars in the island.
     let media = Media::start();
-    // The wallpaper for the cards' glass: read the first time it shows,
-    // and kept across rebuilds of the windows.
+    // The wallpaper for the glass: read the first time it shows, and kept
+    // across rebuilds of the windows.
     let wallpaper = Wallpaper::default();
     // Every app's notifications: their banner, and the Status zone's list
     // that keeps them. Kept across rebuilds of the windows. Listened for
@@ -130,6 +139,7 @@ pub fn run(
                     &wallpaper,
                     beat,
                     &settings.changed(CLOCK),
+                    &WALLPAPER.map(|i| settings.changed(i)),
                     &overview,
                 ),
                 (&mut notices, &mut tray, &mut banners),

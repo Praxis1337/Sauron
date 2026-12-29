@@ -11,7 +11,7 @@ Sauron is structured as a **library crate (`sauron`)** containing all core secur
 At startup, [`src/main.rs`](../src/main.rs) disables core dumps and `ptrace` attachment via `prctl(PR_SET_DUMPABLE, 0)` so folder passwords in memory cannot be read by other processes of the same user. It then dispatches into one of these modes:
 
 1. **Protected browser launcher (`sauron --browser <id> [args...]`)** — Checks if the browser's encrypted profile is already unlocked; if so, launches the browser directly. If locked, asks the running Sauron instance to unlock and open it (or starts Sauron if not running).
-2. **Alert popup helper (`sauron --alert <mode> [button]`)** — Runs a lightweight, always-on-top alert window ([`src/popup.rs`](../src/popup.rs)) spawned by the main GUI so alerts appear above full-screen or unfocused windows.
+2. **Alert popup helper (`sauron --alert <mode> [kind]`)** — Runs a lightweight, always-on-top alert window ([`src/popup.rs`](../src/popup.rs)) spawned by the main GUI so alerts appear above full-screen or unfocused windows.
 3. **Eye break (`sauron --eye-break dark|light [warn]`)** — Runs the 20-second break, or the note 30 seconds before it ([`src/eye_popup.rs`](../src/eye_popup.rs), see [Eyes Comfort](eyes-comfort.md)).
 4. **Update card (`sauron --update-card dark|light`)** — Offers a new release in a window of its own, and stays up while the update restarts Sauron ([`src/update_card/`](../src/update_card/), see [Updates & Releases](updates-and-releases.md)).
 5. **Command output** — Prints the version (`-V` / `--version`) or usage information (`-h` / `--help`) via [`src/cli.rs`](../src/cli.rs).
@@ -32,6 +32,7 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
 - **Subscriptions** — [`src/app/subscriptions.rs`](../src/app/subscriptions.rs) manages all reactive background streams: network polling, session/login/foreign-account watchers, process scanner, screenshot watcher, device watcher, open-browser watcher, phone passkey events, single-instance IPC requests, timers, and keyboard/window events.
 - **Update Router (`src/app/update/`)** — [`src/app/update/mod.rs`](../src/app/update/mod.rs) handles window/navigation messages and delegates domain logic to:
   - [`monitoring/`](../src/app/update/monitoring/) — Detector events, alerts, simulation, the Bocal/MOTD filters (`filters.rs`), and the hourly counts of ignored connections (`ignored.rs`)
+  - [`ask.rs`](../src/app/update/ask.rs) — What a question's own controls do
   - [`vault.rs`](../src/app/update/vault.rs) — Lock/unlock, folder management, backups, password change, reset/erase
   - [`browsers.rs`](../src/app/update/browsers.rs) — Browser protection guide, auto-lock on close, launcher syncing
   - [`face.rs`](../src/app/update/face.rs) — Face unlock setup, enrollment, verification, forget
@@ -49,15 +50,18 @@ The GUI follows Iced's **Model–View–Update (MVU)** pattern, split into focus
   - [`chrome.rs`](../src/app/view/chrome.rs) — Title bar, macOS-style traffic lights, sidebar, status bar, working bar
   - [`home/`](../src/app/view/home/) — Home dashboard: widget cards that share one header (`cards.rs`, `cards_big.rs`, `focus_card.rs`, `share_card.rs`) and the grid (`grid.rs`)
   - [`monitor.rs`](../src/app/view/monitor.rs) — Monitor page and its status sheets
-  - [`logtime/`](../src/app/view/logtime/) — Log time tab (`mod.rs`), charts (`drawings.rs`), day timeline (`session.rs`), first-run setup (`setup.rs`), Your week and Attendo history sheets (`sheets.rs`)
+  - [`logtime/`](../src/app/view/logtime/) — Log time tab (`mod.rs`), charts (`drawings.rs`), day timeline (`session.rs`), first-run setup (`setup.rs`), the days of the week to choose from (`sheets.rs`)
   - [`share/`](../src/app/view/share/) — Cluster Share tab (`mod.rs`), peer discovery grid (`peers.rs`), and active/recent transfers (`transfers.rs`)
-  - [`vault.rs`](../src/app/view/vault.rs) — Vault split view and item inspector
+  - [`vault.rs`](../src/app/view/vault.rs) — The Vault page: the list, its notices (`vault/notices.rs`) and its right side about the picked item (`vault/side.rs`)
   - [`settings/`](../src/app/view/settings/) — Settings navigation, the Focus and Notes and Keyboard sections, and the **New** marks (`mod.rs`); the other sections each in a file (`general.rs`, `protection.rs`, `encryption.rs`, `share.rs`, `log_time.rs`, `island.rs`). A section's marks are saved as seen as soon as it's really on screen (not while the intro or a popup covers it, nor for a section only passed through on the way to another), and stay on screen for that visit, until Settings is left or its window hidden
   - [`island_preview.rs`](../src/app/view/island_preview.rs) — Settings › Island's preview: the island over the wallpaper, as the row pointed at makes it, drawn by the island's own painter (`desktop_clock/preview.rs`)
-  - [`modals/`](../src/app/view/modals/) — Sheet container (`mod.rs`), password and confirmation forms (`forms.rs`), face settings, the Focus task popup and the Discord sheet. Every popup closes with **Done** or **Esc**
+  - [`modals/`](../src/app/view/modals/) — Sheet container (`mod.rs`), the camera's sheet (`face.rs`) and the Focus task popup. They fade in and out as questions do. Every popup closes with **Done** or **Esc**
+  - [`told.rs`](../src/app/told.rs) — What each alert says, the same in its window, on the island, in the app and on Monitor
+  - [`said.rs`](../src/app/said.rs) — The one message at the bottom of the page: follows `App::notice`, green or red, and goes by itself
+  - [`ask/`](../src/app/view/ask/) — Every question the app asks (passwords, confirmations, face unlock, the keyring), in one shape: what a question is and how it follows the app (`mod.rs`), its drawing (`draw.rs`), the questions themselves (`unlock.rs`, `vault.rs`, `person.rs`), your session and alerts (`watch.rs`), updates (`updates.rs`), Log time's popups (`hours.rs`), and popups that only tell something (`about.rs`: How it works, Stop encrypting, Rest your eyes, Discord). Their signs and light are in [`signs.rs`](../src/app/signs.rs)
   - [`palette.rs`](../src/app/view/palette.rs) — Ctrl+P command palette
   - [`browser_setup.rs`](../src/app/view/browser_setup.rs), [`face_setup.rs`](../src/app/view/face_setup.rs), [`phone_setup.rs`](../src/app/view/phone_setup.rs) — Guided setup wizards
-  - [`updates.rs`](../src/app/view/updates.rs) — Update check and hero-banner release sheet
+  - [`updates.rs`](../src/app/view/updates.rs) — How far an update's download is
   - [`welcome/`](../src/app/view/welcome/) — The tours over the whole window: the intro for someone new, and **What's new** after a big update (`mod.rs`): the steps that fill the window (`steps.rs`), and the panel the tools and What's new share (`panel.rs`), with the island drawn live by its own painter (`island.rs`) or a little picture (`demo.rs`)
   - [`widgets/`](../src/app/view/widgets/) — Shared buttons, toggles, segmented controls, glass cards, badges, glyphs, and `section_title` (serif section headings)
 

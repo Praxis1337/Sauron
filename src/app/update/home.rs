@@ -27,14 +27,10 @@ impl App {
     /// padding (see `view::home`), so the grid never runs off the window.
     pub(in crate::app) fn home_geo(&self) -> Geo {
         let short = self.window_size.height < 640.;
-        let (top, greeting, gap) = if short {
-            (12., 70., 16.)
-        } else {
-            (28., 78., 24.)
-        };
+        let (greeting, gap) = if short { (70., 16.) } else { (78., 24.) };
         // Title strip, status bar, the page's paddings, and a little slack.
-        let width = self.window_size.width - self.side_width() - 1. - 72. - 40.;
-        let height = self.window_size.height - 36. - 26. - top - greeting - gap - 8. - 8.;
+        let width = self.window_size.width - self.side_width() - 1. - 72.;
+        let height = self.window_size.height - 36. - 26. - greeting - gap - 8. - 8.;
         Geo::new(width, height)
     }
 
