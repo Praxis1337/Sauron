@@ -41,6 +41,10 @@ impl App {
                     self.notice =
                         "Wait for the active encrypted Share transfer to finish (or cancel it) before locking your Vault."
                             .into();
+                    // Behind the question, the status line isn't seen.
+                    if matches!(self.modal, Some(Modal::FaceChanged)) {
+                        self.ask.note = "A file is still being shared. Lock once it’s done.".into();
+                    }
                     return Task::none();
                 }
                 self.refresh_vault();
@@ -542,7 +546,13 @@ impl App {
                             );
                         }
                         // Face unlock's saved keyring password is also stale now.
-                        if self.face_enrolled || vault::face::enrolled(&self.p) {
+                        if let Some(change) = self.face_changed {
+                            // Off already; whatever is left of it goes.
+                            if !change.cleared {
+                                let _ = self.forget_face_after_password_change();
+                            }
+                            self.face_pass_changed = true;
+                        } else if self.face_enrolled || vault::face::enrolled(&self.p) {
                             match self.forget_face_after_password_change() {
                                 Ok(()) => self.notice.push_str(
                                     " Face unlock's saved password was cleared: set it up again in Settings.",
@@ -553,6 +563,10 @@ impl App {
                             }
                         }
                         self.next();
+                        // On to the second step: a new face.
+                        if self.face_changed.is_some() && self.modal.is_none() {
+                            self.open_face_steps();
+                        }
                     }
                     Err(e) => self.error = e,
                 }
@@ -765,7 +779,11 @@ impl App {
                     Some(Modal::FaceSettings | Modal::FaceSetup(Setup::Password))
                 ) {
                     if !self.face_enrolled {
-                        self.error = "Choose Enroll face first.".into();
+                        self.error = if self.face_changed.is_some() {
+                            vault::face::FACE_CHANGED.into()
+                        } else {
+                            "Choose Enroll face first.".into()
+                        };
                         return Task::none();
                     }
                     if self.busy {
@@ -976,6 +994,16 @@ impl App {
                 self.locking.clear();
                 // Before its method is taken: each folder it opened keeps it.
                 self.refresh_vault();
+                self.read_face_change();
+                if matches!(&result, Err(e) if e == vault::face::FACE_CHANGED)
+                    && matches!(self.modal, Some(Modal::Pass(_)))
+                    && !self.face_stopping
+                {
+                    // The popup says it itself. With something open, the
+                    // warning still follows: it offers to lock that.
+                    self.face_told = !self.something_open();
+                    self.face_notified |= self.focused && !self.hidden;
+                }
                 let attempted_how = self.unlock_pending_how.take();
                 let given_up = std::mem::take(&mut self.face_stopping);
                 let seen = self

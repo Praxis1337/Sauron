@@ -17,6 +17,13 @@ use std::{
     time::Duration,
 };
 
+mod guard;
+pub use guard::{
+    change, change_seen, check_now, trusted, worth_checking, Change, FaceCheckup, Watch,
+    FACE_CHANGED, NOT_SURE,
+};
+use guard::{examine, folders_print, print, tied, Face, Standing};
+
 /// What the camera does during setup and unlock. The app always uses
 /// [`CAMERA`]; tests substitute their own to exercise the vault logic.
 pub struct Eyes {
@@ -447,10 +454,15 @@ fn profile_bytes(p: &AppPaths) -> Result<Zeroizing<Vec<u8>>> {
 /// face check uses it: learned looks that no longer meet the anchor floor
 /// left out, and when the learned count can't be told, as many rows as
 /// could have been learned treated as learned (see [`Reference::from_record`]).
-fn reference(p: &AppPaths) -> Result<Reference> {
-    let record = Record::decode(&profile_bytes(p)?).ok_or_else(invalid)?;
+fn reference_of(p: &AppPaths, profile: &[u8]) -> Result<Reference> {
+    let record = Record::decode(profile).ok_or_else(invalid)?;
     let learned = learned_of(p, &record).ok();
     Ok(Reference::from_record(&record, learned))
+}
+
+#[cfg(test)]
+fn reference(p: &AppPaths) -> Result<Reference> {
+    reference_of(p, &profile_bytes(p)?)
 }
 
 /// Save a new profile in the keyring, never replacing an enrolled one.
@@ -465,9 +477,16 @@ fn save_profile(p: &AppPaths, profile: &Profile) -> Result<()> {
         profile: profile.clone(),
         learned: Some(0),
     };
-    store_profile(p, &Zeroizing::new(record.encode()))?;
-    if let Err(e) = mark_enrolled(p, profile.engine) {
-        let _ = vault_key(p).map(keyring::forget_profile);
+    let bytes = Zeroizing::new(record.encode());
+    // This run's own: from here on it's the face to expect.
+    guard::trust(p, &[&print(&bytes)]);
+    let saved = store_profile(p, &bytes).and_then(|_| {
+        mark_enrolled(p, profile.engine).inspect_err(|_| {
+            let _ = vault_key(p).map(keyring::forget_profile);
+        })
+    });
+    if let Err(e) = saved {
+        guard::trust(p, &[]);
         return Err(e);
     }
     drop_unused_models(p);
@@ -505,8 +524,32 @@ pub fn enroll_with(p: &AppPaths, eyes: &Eyes) -> Result<()> {
     if enrolled(p) {
         return Err(ALREADY_ENROLLED.into());
     }
+    clear_leftovers(p)?;
     let profile = (eyes.enroll)(p)?;
     save_profile(p, &profile)
+}
+
+/// Nothing says a face is enrolled, but the keyring may still hold one with
+/// a password: the note in Sauron's face folder was deleted. A new face is
+/// never saved beside a password tied to another one. The person's own face
+/// is simply enrolled again; anything else loses its password first.
+fn clear_leftovers(p: &AppPaths) -> Result<()> {
+    if change(p).is_some() {
+        return Err(FACE_CHANGED.into());
+    }
+    // Saving the new face needs the keyring open anyway.
+    keyring::unlock_login()?;
+    match examine(p, None) {
+        Ok(Standing::Changed) => Err(FACE_CHANGED.into()),
+        Ok(Standing::Theirs(face)) if face.value.is_some() && guard::restore_marker(p, &face) => {
+            Err(ALREADY_ENROLLED.into())
+        }
+        Ok(Standing::Nothing) => Ok(()),
+        Ok(Standing::Theirs(_) | Standing::Unsure) => keyring_forget(p),
+        // There is no login keyring yet, so nothing in it.
+        Err(e) if e == keyring::LOCKED && !keyring::login_locked() => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// The keyring value for face unlock: the binding, a line break, then the
@@ -652,12 +695,12 @@ pub fn reset_face(p: &AppPaths, pass: &str) -> Result<()> {
     authorize(p, pass)?;
     // The keyring first: if that fails, face unlock still says it's set up
     // and this can be tried again.
-    keyring::reset(vault_key(p)?)?;
-    for old in legacy_vault_keys(p) {
-        keyring::reset(&old)?;
-    }
+    let mut vaults = vec![vault_key(p)?.to_owned()];
+    vaults.extend(legacy_vault_keys(p));
+    keyring::reset(&vaults)?;
     wipe(&legacy_profile(p)).map_err(|e| format!("Could not remove the face profile: {e}"))?;
     let _ = fs::remove_file(learned_file(p));
+    guard::clear_change(p)?;
     match fs::remove_file(marker(p)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             Err(format!("Could not remove the face profile: {e}"))
@@ -669,7 +712,13 @@ pub fn reset_face(p: &AppPaths, pass: &str) -> Result<()> {
     }
 }
 
+/// The password goes first: stopped in between, a password without its face
+/// would look like someone took the face. What says a face is enrolled goes
+/// last, so a try that failed can be made again.
 fn forget_face_unchecked(p: &AppPaths) -> Result<()> {
+    keyring_forget(p).map_err(|e| {
+        format!("Your face is still saved, because its saved password couldn't be removed. Try again. {e}")
+    })?;
     wipe(&legacy_profile(p)).map_err(|e| format!("Could not remove the face profile: {e}"))?;
     keyring::forget_profile(vault_key(p)?)
         .map_err(|e| format!("Could not remove the face profile from the keyring: {e}"))?;
@@ -678,33 +727,36 @@ fn forget_face_unchecked(p: &AppPaths) -> Result<()> {
             .map_err(|e| format!("Could not remove the face profile from the keyring: {e}"))?;
     }
     let _ = fs::remove_file(learned_file(p));
+    guard::clear_change(p)?;
     match fs::remove_file(marker(p)) {
-        Ok(()) => (),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-        Err(e) => return Err(format!("Could not remove the face profile: {e}")),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Err(format!("Could not remove the face profile: {e}"))
+        }
+        _ => Ok(()),
     }
-    keyring_forget(p).map_err(|e| {
-        format!("Your face is removed, but its saved password isn't. Try again. {e}")
-    })?;
-    Ok(())
 }
 
-/// Ties the saved password to this exact face profile and these folders:
-/// if either is replaced, face unlock refuses to hand the password over.
-fn binding(p: &AppPaths, dirs: &[PathBuf]) -> Result<String> {
-    let mut hash = Sha256::new();
-    hash.update(Sha256::digest(&*profile_bytes(p).map_err(|e| {
+/// The face as the keyring holds it, once it's surely the person's. Moves
+/// one saved by an earlier version first.
+fn own_face(p: &AppPaths, audit: Option<&AuditLogger>) -> Result<Option<Face>> {
+    profile_bytes(p).map_err(|e| {
         if e == keyring::NO_PROFILE {
             "Set up your face profile in Settings first.".to_string()
         } else {
             e
         }
-    })?));
-    for path in dirs {
-        let config = overlay::store(p, path).join("cipher/gocryptfs.conf");
-        hash.update(Sha256::digest(fs::read(config).map_err(err)?));
+    })?;
+    match examine(p, audit)? {
+        Standing::Theirs(face) => Ok(Some(face)),
+        Standing::Changed => Err(FACE_CHANGED.into()),
+        Standing::Unsure | Standing::Nothing => Ok(None),
     }
-    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// What earlier versions tied the saved password to.
+#[cfg(test)]
+fn binding(p: &AppPaths, dirs: &[PathBuf]) -> Result<String> {
+    guard::both_print(p, &profile_bytes(p)?, dirs)
 }
 
 pub(super) fn directories(p: &AppPaths) -> Result<Vec<PathBuf>> {
@@ -836,12 +888,16 @@ pub fn enable_with(p: &AppPaths, pass: &str, eyes: &Eyes) -> Result<()> {
         return Err("Enter your current directory password.".into());
     }
     check_password(p, &dirs, pass)?;
-    let bound = binding(p, &dirs)?;
-    (eyes.verify)(p, &reference(p)?).map_err(|refused| refused.message)?;
-    if binding(p, &dirs)? != bound {
+    let folders = folders_print(p, &dirs)?;
+    // The password is only ever tied to a face Sauron can vouch for: the
+    // camera alone would also accept you with someone else's face added.
+    let face = own_face(p, None)?.ok_or(NOT_SURE)?;
+    (eyes.verify)(p, &reference_of(p, &face.profile)?).map_err(|refused| refused.message)?;
+    let after = own_face(p, None)?.ok_or(NOT_SURE)?;
+    if after.print != face.print || folders_print(p, &dirs)? != folders {
         return Err("The face profile or directories changed. Retry setup.".into());
     }
-    let value = saved_value(bound, pass);
+    let value = tied(&[&face.print], &folders, pass);
     keyring::store(vault_key(p)?, value.as_bytes())?;
     // The password was just checked, as a pause after failed tries asks:
     // the new setup starts afresh.
@@ -899,10 +955,8 @@ fn digest(value: &str) -> Zeroizing<[u8; 32]> {
 
 /// What learning a near miss's look would change.
 struct Lesson {
-    dirs: Vec<PathBuf>,
-    /// The record saved now, and the saved password value tied to it.
-    before: Zeroizing<Vec<u8>>,
-    value: Zeroizing<String>,
+    /// The face as it is saved now, with the password tied to it.
+    face: Face,
     /// The record with the look added.
     next: Record,
 }
@@ -912,24 +966,17 @@ struct Lesson {
 /// profile's models, the learned count fits, and the look is close enough
 /// to the faces you enrolled (see [`Profile::learn_anchored`]).
 fn lesson(p: &AppPaths, miss: &session::Miss) -> Result<Option<Lesson>> {
-    if !enrolled(p) {
+    if !enrolled(p) || change(p).is_some() {
         return Ok(None);
     }
-    let before = profile_bytes(p)?;
-    let record = Record::decode(&before).ok_or_else(invalid)?;
+    let Standing::Theirs(face) = examine(p, None)? else {
+        return Ok(None);
+    };
+    if face.value.is_none() || !face.same_folders {
+        return Ok(None);
+    }
+    let record = Record::decode(&face.profile).ok_or_else(invalid)?;
     if record.profile.engine != miss.engine {
-        return Ok(None);
-    }
-    let value = match keyring_read(p) {
-        Ok(v) => v,
-        Err(e) if e == keyring::NOT_SET_UP => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let Some((bound, _)) = value.split_once('\n') else {
-        return Ok(None);
-    };
-    let dirs = directories(p)?;
-    if binding(p, &dirs)? != bound {
         return Ok(None);
     }
     let learned = learned_of(p, &record)?;
@@ -943,9 +990,7 @@ fn lesson(p: &AppPaths, miss: &session::Miss) -> Result<Option<Lesson>> {
     }
     let learned = Some(profile.data.len() / width - enrolled_rows);
     Ok(Some(Lesson {
-        dirs,
-        before,
-        value,
+        face,
         next: Record { profile, learned },
     }))
 }
@@ -972,12 +1017,15 @@ pub(super) fn ask_after_password_locked(p: &AppPaths, pass: &str) -> Result<bool
         return Ok(false);
     };
     // Only when face unlock is on with this very password.
-    if lesson.value.split_once('\n').map(|(_, saved)| saved) != Some(pass) {
+    let (Some(value), Some(saved)) = (&lesson.face.value, lesson.face.pass()) else {
+        return Ok(false);
+    };
+    if saved != pass {
         return Ok(false);
     }
     *asking() = Some(Asking {
         miss,
-        saved: digest(&lesson.value),
+        saved: digest(value),
     });
     Ok(true)
 }
@@ -1025,6 +1073,10 @@ pub fn expire_looks() {
 /// while it is still the one the typed password matched. On any failure
 /// the profile and saved password are put back as they were. Returns
 /// whether a look was learned.
+///
+/// The password first says that both the old and the new profile are the
+/// person's, so stopping anywhere in between (a crash, a logout) never looks
+/// like someone changed the face.
 pub fn learn_look(p: &AppPaths) -> Result<bool> {
     // Loads no models, but ends a face job like the others do.
     let _trim = GiveBack;
@@ -1035,37 +1087,45 @@ pub fn learn_look(p: &AppPaths) -> Result<bool> {
     if !asked.miss.fresh(ANSWER_WITHIN) {
         return Ok(false);
     }
-    let Some(lesson) = lesson(p, &asked.miss)? else {
+    // Moves what an earlier version saved under another key.
+    profile_bytes(p)?;
+    if let Err(e) = keyring_read(p) {
+        return if e == keyring::NOT_SET_UP {
+            Ok(false)
+        } else {
+            Err(e)
+        };
+    }
+    let Some(Lesson { face, next }) = lesson(p, &asked.miss)? else {
         return Ok(false);
     };
-    if digest(&lesson.value) != asked.saved {
+    let (Some(value), Some(pass)) = (&face.value, face.pass()) else {
+        return Ok(false);
+    };
+    if digest(value) != asked.saved {
         return Ok(false);
     }
-    let Some((_, pass)) = lesson.value.split_once('\n') else {
-        return Ok(false);
-    };
     let vault = vault_key(p)?;
-    let next = Zeroizing::new(lesson.next.encode());
-    keyring::Access::Interactive.save_verified_profile(vault, &next, Some(&lesson.before))?;
-    let tied = binding(p, &lesson.dirs).and_then(|bound| {
-        let value = saved_value(bound, pass);
-        keyring::store_verified(vault, value.as_bytes(), Some(lesson.value.as_bytes()))
-    });
-    if let Err(e) = tied {
-        // Put the old profile back, so the saved password still matches it.
-        return Err(
-            match keyring::Access::Interactive.save_verified_profile(
-                vault,
-                &lesson.before,
-                Some(&next),
-            ) {
-                Ok(()) => e,
-                Err(again) => {
-                    format!("{e} The previous face profile couldn't be put back: {again}")
-                }
-            },
-        );
+    let next = Zeroizing::new(next.encode());
+    let new = print(&next);
+    let folders = folders_print(p, &directories(p)?)?;
+    let either = tied(&[&face.print, &new], &folders, pass);
+    keyring::store_verified(vault, either.as_bytes(), Some(value.as_bytes()))?;
+    guard::trust(p, &[&face.print, &new]);
+    if let Err(e) =
+        keyring::Access::Interactive.save_verified_profile(vault, &next, Some(&face.profile))
+    {
+        // Both stay the person's unless the old one is surely back.
+        if keyring::read_profile(vault).is_ok_and(|now| *now == *face.profile) {
+            guard::trust(p, &[&face.print]);
+            let _ = keyring::store_verified(vault, value.as_bytes(), Some(either.as_bytes()));
+        }
+        return Err(e);
     }
+    guard::trust(p, &[&new]);
+    // Failing here leaves the face from before accepted too: also theirs.
+    let only = tied(&[&new], &folders, pass);
+    let _ = keyring::store_verified(vault, only.as_bytes(), Some(either.as_bytes()));
     // The count is in the record now: a count file from before is stale.
     let _ = fs::remove_file(learned_file(p));
     Ok(true)
@@ -1073,9 +1133,10 @@ pub fn learn_look(p: &AppPaths) -> Result<bool> {
 
 /// Update the saved face-unlock keyring binding after the encrypted folder set
 /// changes using a verified `pass`, so face unlock keeps working without
-/// re-enabling. Does nothing when no face is enrolled or no password is saved.
+/// re-enabling. Does nothing when no face is enrolled or no password is saved,
+/// nor for a face something else changed: the app says that itself.
 pub(super) fn rebind_if_saved(p: &AppPaths, pass: &str) -> Result<bool> {
-    if !enrolled(p) {
+    if !enrolled(p) || change(p).is_some() {
         return Ok(false);
     }
     let _lock = operation_lock(p)?;
@@ -1096,7 +1157,11 @@ pub(super) fn rebind_if_saved(p: &AppPaths, pass: &str) -> Result<bool> {
     if saved_pass != pass {
         return Ok(false);
     }
-    let value = saved_value(binding(p, &dirs)?, pass);
+    let face = match own_face(p, None) {
+        Err(e) if e == FACE_CHANGED => return Ok(false),
+        face => face?.ok_or("it isn't certain that the saved face is still yours")?,
+    };
+    let value = tied(&[&face.print], &folders_print(p, &dirs)?, pass);
     keyring::store(vault_key(p)?, value.as_bytes())?;
     Ok(true)
 }
@@ -1106,11 +1171,11 @@ pub(super) fn rebind_if_saved(p: &AppPaths, pass: &str) -> Result<bool> {
 /// used. Only a check that compared a face counts: a camera that is off,
 /// hidden or busy, or models that can't be downloaded or loaded, say what
 /// went wrong instead.
-fn check_face(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes) -> Result<()> {
+fn check_face(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes, face: &Face) -> Result<()> {
     if failures(p) >= MAX_FAILURES {
         return Err(PAUSED.into());
     }
-    if let Err(refused) = (eyes.verify)(p, &reference(p)?) {
+    if let Err(refused) = (eyes.verify)(p, &reference_of(p, &face.profile)?) {
         let e = refused.message;
         if !refused.compared {
             return Err(e);
@@ -1149,19 +1214,20 @@ pub fn confirm_owner_with(p: &AppPaths, audit: Option<&AuditLogger>, eyes: &Eyes
     // Only a face set up with the folder password counts: enrolling alone
     // needs no password, so anyone at the unlocked desktop could do it.
     keyring_saved(p).map_err(password_not_saved)?;
-    let checked = check_face(p, audit, eyes);
+    let face = own_face(p, audit)?.ok_or(PASSWORD_NOT_SAVED)?;
+    if !face.same_folders {
+        return Err(PASSWORD_NOT_SAVED.into());
+    }
+    let checked = check_face(p, audit, eyes, &face);
     // This check only opens the detailed log: it must never teach face
     // unlock a look, even if the folder password comes next.
     session::forget_miss();
     checked?;
-    let mut dirs = overlay::folders(p).unwrap_or_default();
-    dirs.sort();
-    let value = keyring_read(p).map_err(password_not_saved)?;
-    let saved = value.split_once('\n').map(|(bound, _)| bound);
-    if saved != Some(binding(p, &dirs)?.as_str()) {
-        return Err(PASSWORD_NOT_SAVED.into());
+    // The same face as before the camera looked.
+    match own_face(p, audit)? {
+        Some(after) if after.print == face.print && after.same_folders => Ok(()),
+        _ => Err(PASSWORD_NOT_SAVED.into()),
     }
-    Ok(())
 }
 
 /// Unlock every encrypted folder, or only those in `only`, once the face
@@ -1190,20 +1256,23 @@ pub fn unlock_with(
     if keyring::login_locked() {
         return Err(KEYRING_LOCKED.into());
     }
-    let dirs = directories(p)?;
-    let bound = binding(p, &dirs)?;
-    // Check a password is saved before asking anyone to look at the camera,
-    // but read it only once the face matched.
+    directories(p)?;
+    // Before the camera: whether the face is still the person's, and a
+    // password is saved for it and these folders.
+    const AGAIN: &str = "The face profile, directory set or password changed. Set up face unlock again in Settings.";
+    let face = own_face(p, audit)?;
     keyring_saved(p).map_err(password_not_saved)?;
-    check_face(p, audit, eyes)?;
+    let face = face.filter(|f| f.same_folders).ok_or(AGAIN)?;
+    check_face(p, audit, eyes, &face)?;
     RECOGNISED.store(true, Ordering::Relaxed);
-    let value = keyring_read(p).map_err(password_not_saved)?;
-    let (saved, pass) = value
-        .split_once('\n')
-        .ok_or("Set up face unlock again in Settings.")?;
-    if saved != bound || binding(p, &dirs)? != bound {
-        return Err("The face profile, directory set or password changed. Set up face unlock again in Settings.".into());
-    }
+    // Moves a password an earlier version saved elsewhere, now that the
+    // person is here.
+    keyring_read(p).map_err(password_not_saved)?;
+    // And after it, for the very same face.
+    let after = own_face(p, audit)?
+        .filter(|after| after.print == face.print && after.same_folders)
+        .ok_or(AGAIN)?;
+    let pass = after.pass().ok_or(PASSWORD_NOT_SAVED)?;
     let warnings = overlay::unlock(p, pass, only)?;
     let mut outcome = VaultOutcome {
         decrypted: true,
@@ -1222,6 +1291,8 @@ pub fn unlock_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod changed;
 
     type Checked = std::result::Result<(), session::Refused>;
 

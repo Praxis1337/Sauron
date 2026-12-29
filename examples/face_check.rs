@@ -10,6 +10,8 @@
 //!   cargo run --example face_check -- keyring store|read|forget|reset <vault>   (secret on stdin/stdout)
 //!   cargo run --example face_check -- keyring reset-login   (sets a locked login keyring aside; folder password on stdin)
 //!   cargo run --example face_check -- keyring locked   (whether the login keyring is; never asks)
+//!   cargo run --example face_check -- saved enroll|swap|drop|learn|older|check|watch   (the saved-face
+//!                                       check, for this HOME; only in tests/manual/face_change_private_session.sh)
 //!   cargo run --example face_check -- enroll|verify <dir>   (live camera, models in <dir>/models,
 //!                                       profile saved as <dir>/test-profile.npy)
 //!   cargo run --example face_check -- models <dir>   (download and verify the models only)
@@ -142,6 +144,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
+        ["saved", job] => saved_face(job)?,
         ["models", dir] => {
             let models = sauron::face::models::load(Path::new(dir), sauron::face::Engine::NEWEST)?;
             println!(
@@ -215,7 +218,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         ["keyring", "read", vault] => std::io::stdout().write_all(&keyring::read(vault)?)?,
         ["keyring", "forget", vault] => keyring::forget(vault)?,
-        ["keyring", "reset", vault] => keyring::reset(vault)?,
+        ["keyring", "reset", vault] => keyring::reset(&[(*vault).to_string()])?,
         ["keyring", "reset-login"] => {
             // The folder password on stdin, when folders are set up here.
             let mut pass = String::new();
@@ -232,4 +235,70 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The saved face, without a camera: made-up profiles, for the script that
+/// runs this in a private session with a throwaway home and keyring.
+fn saved_face(job: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use sauron::{audit::AuditLogger, config::AppPaths, face::Engine, vault};
+    use sha2::{Digest, Sha256};
+    if std::env::var_os("SAURON_PRIVATE_SESSION").is_none() {
+        return Err("only for a private session: this overwrites the saved face".into());
+    }
+    let p = AppPaths::from_env()?;
+    let key = p.vault_dir.to_str().ok_or("vault path")?;
+    let face = |at: usize| {
+        let mut data = vec![0f32; Engine::NEWEST.width()];
+        data[at] = 1.;
+        let engine = Engine::NEWEST;
+        let learned = Some(0);
+        let profile = sauron::face::Profile { engine, data };
+        sauron::face::Record { profile, learned }.encode()
+    };
+    let print = |bytes: &[u8]| hex(&Sha256::digest(bytes));
+    // No folders are encrypted here, so their key files are none.
+    let value = |faces: &[&[u8]]| {
+        let faces: Vec<String> = faces.iter().map(|f| print(f)).collect();
+        format!("v2 {} {}\nsecret", faces.join(","), print(b""))
+    };
+    let (mine, learned) = (face(0), face(1));
+    match job {
+        "enroll" => {
+            keyring::store_profile(key, &mine)?;
+            keyring::store(key, value(&[&mine]).as_bytes())?;
+            std::fs::create_dir_all(&p.face_dir)?;
+            std::fs::write(p.face_dir.join("enrolled"), Engine::NEWEST.tag())?;
+        }
+        // The writes of learning a look, in its order, there and back.
+        "learn" => {
+            for (from, to) in [(&mine, &learned), (&learned, &mine)] {
+                keyring::store(key, value(&[from, to]).as_bytes())?;
+                keyring::store_profile(key, to)?;
+                keyring::store(key, value(&[to]).as_bytes())?;
+            }
+        }
+        "older" => {
+            let both = print(&Sha256::digest(&mine));
+            keyring::store(key, format!("{both}\nsecret").as_bytes())?;
+        }
+        "swap" => keyring::store_profile(key, &face(9))?,
+        "drop" => keyring::forget_profile(key)?,
+        "check" => {
+            let log = AuditLogger::new(p.audit_log.clone());
+            let start = std::time::Instant::now();
+            let found = vault::face::check_now(&p, Some(&log));
+            eprintln!("{:.0?}", start.elapsed());
+            println!("{found:?}");
+        }
+        "watch" => {
+            let mut watch = vault::face::Watch::new(&p);
+            loop {
+                if watch.wait(std::time::Duration::from_secs(5)) {
+                    println!("written");
+                }
+            }
+        }
+        _ => return Err("unknown job".into()),
+    }
+    Ok(())
 }

@@ -77,6 +77,8 @@ pub(in crate::app) enum Step {
     First,
     /// Face unlock: turn it off?
     FaceOff,
+    /// The saved face was changed: what to do about it.
+    FaceSafe,
     /// The login keyring: the desktop's own window asks for its password.
     KeyringTyping,
     /// The login keyring: reset it?
@@ -563,6 +565,7 @@ impl App {
             Modal::RemoveAll => self.ask_remove_all(),
             Modal::DeleteBackup(path) => self.ask_delete_backup(path),
             Modal::FaceSettings => self.ask_face(),
+            Modal::FaceChanged => self.ask_face_changed(),
             Modal::ForgetFace => self.ask_forget_face(),
             Modal::ResetFace => self.ask_reset_face(),
             Modal::LearnLook => self.ask_was_it_you(),
@@ -599,6 +602,7 @@ impl App {
             Some(
                 Modal::ChangePassword
                 | Modal::FaceSettings
+                | Modal::FaceChanged
                 | Modal::ForgetFace
                 | Modal::ResetFace
                 | Modal::ResetKeyring(..)

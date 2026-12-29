@@ -16,6 +16,7 @@ use support::*;
 
 mod eyes;
 mod face;
+mod face_changed;
 mod focus_naming;
 mod focus_notes;
 mod focus_saving;

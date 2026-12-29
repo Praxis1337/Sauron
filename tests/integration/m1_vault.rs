@@ -725,12 +725,22 @@ fn face_unlock_keyring_roundtrip() {
     lock("");
     assert!(vault::face::unlock_with(&p, None, &stranger, None).is_err());
     assert_eq!(vault::count(&p), Ok(1));
-    // A different (valid) profile no longer matches the saved binding.
+    // A different (valid) profile: something other than Sauron put it there.
+    // Face unlock goes off for good, even with the first one back.
     let mut other = profile();
     other.data.swap(0, 1);
-    sauron::face::keyring::store_profile(vault_key, &other.encode()).unwrap();
-    assert!(vault::face::unlock_with(&p, None, &seen, None).is_err());
-    sauron::face::keyring::store_profile(vault_key, &enrolled).unwrap();
+    for profile in [&other.encode(), &enrolled] {
+        sauron::face::keyring::store_profile(vault_key, profile).unwrap();
+        let e = vault::face::unlock_with(&p, None, &seen, None).unwrap_err();
+        assert_eq!(e, vault::face::FACE_CHANGED);
+        assert!(sauron::face::keyring::read(&current).is_err());
+        assert!(vault::face::enable_with(&p, "test password", &seen).is_err());
+    }
+    // Until it's enrolled again, with the folder password.
+    vault::face::forget_face(&p, "test password").unwrap();
+    assert!(vault::face::change(&p).is_none());
+    vault::face::enroll_with(&p, &seen).unwrap();
+    vault::face::enable_with(&p, "test password", &seen).unwrap();
     assert!(
         vault::face::unlock_with(&p, None, &seen, None)
             .unwrap()

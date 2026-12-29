@@ -64,6 +64,7 @@ impl App {
             AskMsg::FaceSaved(saved) => {
                 self.ask.face = Some(saved);
                 self.face_reading = false;
+                self.read_face_change();
             }
             AskMsg::Done => {
                 if matches!(self.modal, Some(Modal::LogTimeHistory { .. })) {

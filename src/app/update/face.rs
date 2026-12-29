@@ -12,6 +12,12 @@ use zeroize::Zeroize;
 pub(in crate::app) const PASS_FIELD: &str = "unlock-password";
 
 impl App {
+    /// The saved face can't be used as it is: its settings offer to enroll
+    /// again, where the setup would go on with it.
+    fn face_needs_enrolling(&self) -> bool {
+        !self.busy && (self.face_changed.is_some() || (self.face_enrolled && self.face_unsure()))
+    }
+
     /// Enrolling again: the old face goes first, once the new models are
     /// here and with the folder password.
     fn forget_for_new_face(&mut self) {
@@ -43,19 +49,31 @@ impl App {
                     }
                 }
             }
+            Msg::FaceTouched => self.face_touched(),
+            Msg::FaceChecked(found) => self.face_checked(found),
+            Msg::FaceMakeSafe => {
+                if !self.busy && matches!(self.modal, Some(Modal::FaceChanged)) {
+                    self.open_face_steps();
+                }
+            }
             Msg::FaceAgainLater => {
                 self.c.face_again_dismissed = true;
                 self.save();
             }
             Msg::FaceAgain => {
                 // From the Vault page's banner, or the face unlock settings.
-                let from_face = matches!(self.modal, Some(Modal::FaceSettings));
+                let from_face =
+                    matches!(self.modal, Some(Modal::FaceSettings | Modal::FaceChanged));
                 if self.busy || self.update_blocks() || (self.modal.is_some() && !from_face) {
                     return Task::none();
                 }
                 self.refresh_face();
-                if !(self.face_old || (from_face && self.face_enrolled)) {
+                let changed = self.face_changed.is_some();
+                if !(self.face_old || changed || (from_face && self.face_enrolled)) {
                     return Task::none();
+                }
+                if changed {
+                    self.face_change_answered();
                 }
                 self.ask.from_face = from_face;
                 // Nothing is forgotten until the camera is on and the new
@@ -77,11 +95,17 @@ impl App {
                 self.forget_for_new_face();
             }
             Msg::FaceSetup => {
+                if self.face_needs_enrolling() {
+                    return self.update(Msg::FaceSettings);
+                }
                 if !self.busy {
                     return self.setup_step(Setup::Intro);
                 }
             }
             Msg::FinishFaceSetup => {
+                if self.face_needs_enrolling() {
+                    return self.update(Msg::FaceSettings);
+                }
                 if !self.busy {
                     self.halo = None;
                     return self.setup_step(self.setup_after(Setup::Intro));
@@ -100,6 +124,8 @@ impl App {
                 }
             }
             Msg::ProfileSecured(result) => {
+                // The keyring was just used: a good moment for the first look.
+                self.check_face_in(std::time::Duration::ZERO);
                 match result {
                     Ok(false) => (),
                     Ok(true) => {
@@ -259,11 +285,11 @@ impl App {
                 }
             }
             Msg::ResetKeyringPrompt => {
-                let from_face = matches!(self.modal, Some(Modal::FaceSettings));
+                let from_face = matches!(self.modal, Some(Modal::FaceSettings | Modal::ForgetFace));
                 let mode = match self.modal {
                     _ if self.busy => return Task::none(),
                     Some(Modal::Pass(mode)) if mode.decrypting() => mode,
-                    Some(Modal::FaceSettings) => Self::FROM_FACE,
+                    _ if from_face => Self::FROM_FACE,
                     _ => return Task::none(),
                 };
                 let only = self.unlock_only.clone();
@@ -377,6 +403,7 @@ impl App {
             }
             Msg::LookLearned(result) => {
                 self.busy = false;
+                self.read_face_change();
                 match result {
                     Ok(true) => {
                         let note = "Face unlock learned how you look now.";
@@ -396,6 +423,7 @@ impl App {
             }
             Msg::FaceConfigured(result) => {
                 self.busy = false;
+                self.read_face_change();
                 if std::mem::take(&mut self.face_stopping) {
                     // The setup was left; it may have been turned on already.
                     let mut look = Task::none();

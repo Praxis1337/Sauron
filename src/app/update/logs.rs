@@ -60,7 +60,9 @@ impl App {
                     format!("gocryptfs: {}", self.helper_status),
                     format!(
                         "Face unlock: {}",
-                        if self.face_enrolled {
+                        if self.face_changed.is_some() {
+                            "off, the saved face was changed outside Sauron"
+                        } else if self.face_enrolled {
                             "set up"
                         } else {
                             "not set up"

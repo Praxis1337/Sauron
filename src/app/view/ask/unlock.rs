@@ -39,12 +39,32 @@ impl App {
             .no("Use password", Msg::FaceUsePassword)
             .yes("Finish setup", Msg::FinishFaceSetup);
         }
+        if self.error == vault::face::FACE_CHANGED && !self.busy {
+            let mut q = Question::new(
+                "unlock:changed",
+                Sign::Face,
+                "Your saved face was changed",
+                if one.is_some() || self.something_open() {
+                    "Sauron didn’t change it, so face unlock is now off. This is still locked: open it with your password."
+                } else {
+                    "Sauron didn’t change it, so face unlock is now off. Your folders are still locked: open them with your password."
+                },
+            )
+            .lit(Light::Amber)
+            .no("Not now", Msg::Close)
+            .yes("Use password", Msg::FaceUsePassword);
+            q.more = self.about_the_change();
+            return q;
+        }
         let keyring = self.error == vault::face::KEYRING_LOCKED;
         let paused = self.face_paused();
         let detail = if keyring {
             "Face unlock can’t help now: this computer’s password store is locked. Your folder password still works.".into()
         } else if paused {
             "Face unlock is paused after 5 failed tries. Your folder password turns it back on."
+                .into()
+        } else if self.face_changed.is_some() {
+            "Face unlock is off: your saved face was changed. Your folder password still works."
                 .into()
         } else if self.face_enrolled && !self.camera_on && self.camera_hidden {
             "Your camera is covered. Open it to use your face.".into()

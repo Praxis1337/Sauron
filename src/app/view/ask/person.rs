@@ -9,8 +9,167 @@ use std::path::Path;
 const SAFE: &str = "Your folder password is saved here. Lock your screen when you leave.";
 
 impl App {
+    /// "Good to know" about a saved face that was changed.
+    pub(super) fn about_the_change(&self) -> Vec<String> {
+        let change = self.face_changed.unwrap_or_default();
+        let (cleared, logged) = (change.cleared, change.logged);
+        [
+            Some("Another program or person may have replaced it, or it got damaged. Sauron can’t tell which."),
+            Some(if cleared {
+                "The password saved for face unlock was deleted."
+            } else {
+                "The password saved for face unlock couldn’t be deleted yet. Sauron keeps trying."
+            }),
+            logged.then_some("It’s in the activity log, with the time Sauron noticed."),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    /// Something other than Sauron changed the saved face: said as soon as
+    /// it's noticed, then what to do about it.
+    pub(super) fn ask_face_changed(&self) -> Question {
+        if self.ask.step == Step::FaceSafe {
+            return self.ask_face_steps();
+        }
+        let open = self.something_open();
+        let mut q = Question::new(
+            "changed",
+            Sign::Face,
+            "Your saved face was changed",
+            if open {
+                "Sauron didn’t change it, so face unlock is now off. Your folders are open: if this wasn’t you, lock them."
+            } else if self.has_encrypted_folders() && self.phone_enrolled {
+                "Sauron didn’t change it, so face unlock is now off. Your folders are locked, and only your password or your phone opens them."
+            } else if self.has_encrypted_folders() {
+                "Sauron didn’t change it, so face unlock is now off. Your folders are locked, and only your password opens them."
+            } else {
+                "Sauron didn’t change it, so face unlock is now off."
+            },
+        )
+        .lit(Light::Amber)
+        .no("Later", Msg::Close)
+        .yes("What to do next", Msg::FaceMakeSafe);
+        if open {
+            // Beside a third button there's no room for more.
+            q = q
+                .mid("Lock everything", Msg::LockAll)
+                .yes("Next", Msg::FaceMakeSafe);
+        }
+        q.more = self.about_the_change();
+        q.error = self.ask_error();
+        if self.busy {
+            q.at_work("Locking your folders");
+        }
+        q
+    }
+
+    fn ask_face_steps(&self) -> Question {
+        let changed = self.face_pass_changed;
+        let password = self.has_encrypted_folders();
+        let mut first = Line::step(
+            1,
+            "Change your folder password",
+            "Whoever changed your face could have read it",
+        );
+        if changed {
+            first = Line::new(Sign::Tick, first.title, "Done", End::Nothing);
+        }
+        let mut lines = Vec::from_iter(password.then_some(first));
+        lines.push(Line::step(
+            if password { 2 } else { 1 },
+            "Enroll your face again",
+            if self.camera_on {
+                "This turns face unlock back on"
+            } else {
+                "Turn your camera on first"
+            },
+        ));
+        let mut q = Question::new(
+            "changed:safe",
+            Sign::Key,
+            "Make face unlock safe again",
+            if changed || !password {
+                "Your new face takes the place of the changed one."
+            } else {
+                "If you don’t know why your face changed, do both."
+            },
+        )
+        .part(Part::Lines(lines))
+        .no("Later", Msg::Close);
+        if changed || !password {
+            q = q.yes("Enroll again…", Msg::FaceAgain);
+            if !self.camera_on {
+                q.not_yet();
+            }
+        } else {
+            q = q.yes("Change password…", Msg::ChangePassword).more(&[
+                "Until you enroll again, your folder password opens your folders.",
+                "If you know why it changed, enroll again in Settings, under Encryption.",
+            ]);
+            if self.phone_enrolled {
+                q = q.more(&["Changing the password also turns phone unlock off. You pair your phone again after."]);
+            }
+        }
+        q
+    }
+
+    /// Face unlock in Settings, after the saved face was changed.
+    fn ask_face_was_changed(&self) -> Question {
+        let mut q = Question::new(
+            "face:changed",
+            Sign::Face,
+            "Face unlock is off",
+            if self.camera_on {
+                "Your saved face was changed, and not by Sauron. Enroll again to turn it back on."
+            } else {
+                "Your saved face was changed, and not by Sauron. Turn your camera on to enroll again."
+            },
+        )
+        .lit(Light::Amber)
+        .no("Done", Msg::Close)
+        .yes("Enroll again…", Msg::FaceAgain);
+        if self.has_encrypted_folders() && !self.face_pass_changed {
+            q = q.part(Part::Note(
+                Some(Sign::Key),
+                "Don’t know why it changed? Change your folder password first.".into(),
+            ));
+        }
+        q.link = super::Choice::new("Forget my face…", Msg::ForgetFacePrompt);
+        if !self.camera_on {
+            q.not_yet();
+        }
+        q
+    }
+
+    /// A face is saved and no password, and Sauron can't vouch for the face.
+    fn ask_face_unsure(&self) -> Question {
+        let mut q = Question::new(
+            "face:unsure",
+            Sign::Face,
+            "Face unlock is off",
+            if self.camera_on {
+                "Your face was saved a while ago, and Sauron can’t be sure it’s still yours. Enroll again to turn it on."
+            } else {
+                "Turn your camera on, then enroll your face again to use it."
+            },
+        )
+        .no("Done", Msg::Close)
+        .yes("Enroll again…", Msg::FaceAgain);
+        q.link = super::Choice::new("Forget my face…", Msg::ForgetFacePrompt);
+        if !self.camera_on {
+            q.not_yet();
+        }
+        q
+    }
+
     /// Face unlock in Settings: on or off, and what can be done about it.
     pub(super) fn ask_face(&self) -> Question {
+        if self.face_changed.is_some() {
+            return self.ask_face_was_changed();
+        }
         match self.halo {
             // The password was wrong (or then left empty), so the camera never looked: it's
             // asked for again, with the error under it.
@@ -47,6 +206,7 @@ impl App {
         }
         match &self.ask.face {
             Some(Ok(true)) => self.ask_face_on(),
+            Some(Ok(false)) if self.face_unsure() => self.ask_face_unsure(),
             Some(Ok(false)) => self.ask_face_turn_on(),
             Some(Err(e)) if e == vault::face::KEYRING_LOCKED => Question::new(
                 "face:ring",
@@ -203,7 +363,7 @@ impl App {
             "face:stop",
             Sign::Face,
             "Turn face unlock off?",
-            "Sauron forgets the saved password. Your face stays saved, so it’s quick to turn on again.",
+            "Sauron forgets the saved password. To turn it on again after Sauron restarts, you enroll your face once more.",
         )
         .no("Back", Msg::Ask(AskMsg::Back))
         .yes("Turn off", Msg::FaceForget);
@@ -217,20 +377,31 @@ impl App {
 
     pub(super) fn ask_forget_face(&self) -> Question {
         if self.face_again {
+            let changed = self.face_changed.is_some();
             let mut q = Question::new(
                 "forget:again",
                 Sign::Again,
                 "Enroll your face again",
-                "Sauron forgets it first, then guides you through a new one. Until you finish, use your folder password.",
+                if changed {
+                    "Sauron deletes the changed face first, then guides you through a new one."
+                } else {
+                    "Sauron forgets it first, then guides you through a new one. Until you finish, use your folder password."
+                },
             )
-            .gone_for_good()
             .no("Cancel", Msg::FaceSettings)
-            .yes("Forget and continue", Msg::Confirm);
+            .yes("Continue", Msg::Confirm);
+            if !changed {
+                q = q.gone_for_good().yes("Forget and continue", Msg::Confirm);
+                q.warn = Some("Your old face can’t be brought back.".into());
+            }
             q.parts.extend(self.password_part());
-            q.warn = Some("Your old face can’t be brought back.".into());
-            q.error = self.ask_error();
+            self.offer_repair(&mut q);
             if self.busy {
-                q.at_work("Forgetting the old face");
+                q.at_work(if changed {
+                    "Deleting the changed face"
+                } else {
+                    "Forgetting the old face"
+                });
             }
             return q;
         }
@@ -258,17 +429,25 @@ impl App {
             q.more(&["Your face is deleted from this computer."])
         };
         q.parts.extend(self.password_part());
-        // Its keyring can't be opened: only starting over helps.
-        if self.error.contains("keyring can't be opened") {
-            q.error = Some("Sauron can’t open your saved face. Reset face unlock instead.".into());
-            q.help = super::Choice::new("Reset face unlock…", Msg::ResetFacePrompt);
-        } else {
-            q.error = self.ask_error();
-        }
+        self.offer_repair(&mut q);
         if self.busy {
             q.at_work("Forgetting your face");
         }
         q
+    }
+
+    /// Why the face couldn't be forgotten, and the way on when trying again
+    /// won't help: a changed face has no other page that offers it.
+    fn offer_repair(&self, q: &mut Question) {
+        if self.error.contains("keyring can't be opened") {
+            q.error = Some("Sauron can’t open your saved face. Reset face unlock instead.".into());
+            q.help = super::Choice::new("Reset face unlock…", Msg::ResetFacePrompt);
+        } else if self.error.contains(sauron::face::keyring::LOCKED) {
+            q.error = Some("Your login keyring is locked, and your face is in there.".into());
+            q.help = super::Choice::new("Fix it…", Msg::ResetKeyringPrompt);
+        } else {
+            q.error = self.ask_error();
+        }
     }
 
     pub(super) fn ask_reset_face(&self) -> Question {

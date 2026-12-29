@@ -9,6 +9,7 @@ mod browser_guide;
 mod credits;
 mod desktop_clock;
 mod dial;
+mod face_changed;
 mod face_phone;
 mod focus;
 mod focus_graph;
@@ -239,6 +240,20 @@ pub struct App {
     face_enrolled: bool,
     /// That face was enrolled with older models than new ones use.
     face_old: bool,
+    /// The saved face was changed by something other than Sauron: face
+    /// unlock is off until it's enrolled again (see `face_changed`).
+    face_changed: Option<vault::face::Change>,
+    /// That was said in the unlock popup, or in a notification.
+    face_told: bool,
+    face_notified: bool,
+    /// The folder password was changed since.
+    face_pass_changed: bool,
+    /// The saved face is being checked, and when to do it next.
+    face_checking: bool,
+    face_check_due: Option<Instant>,
+    /// Stands in for `vault::face::trusted`.
+    #[cfg(test)]
+    face_unsure_override: bool,
     /// Enrolling again, from the Vault page's card.
     face_again: bool,
     #[cfg(test)]
@@ -487,8 +502,9 @@ impl App {
         let open_dirs = vault::unlocked_dirs(&p).unwrap_or_default();
         let moved_open = vault_state::moved_open(&p);
         sauron::updates::unlocked_now(&open_dirs);
-        let face_enrolled = vault::face::enrolled(&p);
-        let face_old = vault::face::enrolled_with_old_models(&p);
+        let face_changed = vault::face::change(&p);
+        let face_enrolled = face_changed.is_none() && vault::face::enrolled(&p);
+        let face_old = face_enrolled && vault::face::enrolled_with_old_models(&p);
         let helper = vault::gocryptfs_path(&p);
         let helper_ready = helper.is_ok();
         let helper_status = helper
@@ -541,6 +557,14 @@ impl App {
             setup_pending: false,
             face_enrolled,
             face_old,
+            face_changed,
+            face_told: false,
+            face_notified: false,
+            face_pass_changed: false,
+            face_checking: false,
+            face_check_due: None,
+            #[cfg(test)]
+            face_unsure_override: false,
             face_again: false,
             #[cfg(test)]
             face_forget_override: None,

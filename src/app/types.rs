@@ -248,6 +248,12 @@ pub enum Msg {
     /// Learning the look finished: whether one was learned, or why not.
     LookLearned(Result<bool, String>),
     FaceProfileChanged(Result<(), String>),
+    /// Something wrote Sauron's own keyring file: Sauron, or not.
+    FaceTouched,
+    /// The saved face was compared with the one Sauron saved.
+    FaceChecked(Result<vault::face::FaceCheckup, String>),
+    /// From "Your saved face was changed" on to what to do about it.
+    FaceMakeSafe,
     FaceConfigured(Result<String, String>),
     ChangePassword,
     CurrentPassword(String),
@@ -918,6 +924,8 @@ pub(super) struct Backdrop {
 pub(super) enum Modal {
     FaceSettings,
     ForgetFace,
+    /// Something other than Sauron changed the saved face.
+    FaceChanged,
     /// Start face unlock over when its keyring can't be opened any more.
     ResetFace,
     /// Set the locked login keyring aside? Keeps the unlock it came from:

@@ -112,6 +112,11 @@ impl App {
             },
         );
         let (on, detail, button) = match face {
+            _ if self.face_changed.is_some() => (
+                Some(Some(false)),
+                "Your saved face was changed, and not by Sauron.",
+                push("Fix…", idle, Msg::FaceSettings),
+            ),
             _ if !self.face_enrolled => (
                 Some(None),
                 "Look at the camera instead of typing.",

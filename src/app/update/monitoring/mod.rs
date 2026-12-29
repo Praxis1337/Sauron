@@ -220,6 +220,7 @@ impl App {
                 } else {
                     vault::face::expire_looks();
                 }
+                let face = Task::batch([self.tick_face_changed(), self.tick_face_check()]);
                 self.tick_learn_look();
                 // A face check in progress may be waiting for a hidden camera.
                 self.camera_hidden = self.busy
@@ -278,6 +279,7 @@ impl App {
                     self.attendo_tick(),
                     vault,
                     island,
+                    face,
                 ]);
             }
             Msg::VaultRead(read, state) => self.vault_read(read, state),

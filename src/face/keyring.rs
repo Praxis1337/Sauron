@@ -123,8 +123,8 @@ enum Action<'a> {
     /// [`Access::Interactive`]); looks at no secret.
     Open,
     /// Delete Sauron's own keyring without opening it, and what can be
-    /// reached of its secrets in the login keyring ([`reset`]).
-    Reset,
+    /// reached of these vaults' secrets in the login keyring ([`reset`]).
+    Reset(&'a [String]),
 }
 
 /// Only a direct user action may ask the desktop to unlock or create a keyring.
@@ -192,11 +192,22 @@ fn password_attributes() -> HashMap<&'static str, &'static str> {
 }
 
 /// Find Sauron's own keyring by its label (or the pre-rename Sauron label).
+///
+/// A keyring file copied into the keyrings folder is listed by GNOME Keyring
+/// before it can be used: one whose label can't be read is passed over, and
+/// only matters when Sauron's own isn't found among the others.
 #[cfg_attr(test, allow(dead_code))]
 async fn find_own<'a>(service: &'a SecretService<'a>) -> Result<Option<Collection<'a>>, String> {
     let mut legacy = None;
+    let mut unreadable = None;
     for collection in service.get_all_collections().await.map_err(unavailable)? {
-        let label = collection.get_label().await.map_err(unavailable)?;
+        let label = match collection.get_label().await {
+            Ok(label) => label,
+            Err(e) => {
+                unreadable = Some(e);
+                continue;
+            }
+        };
         if label == gnome_keyring::LABEL {
             return Ok(Some(collection));
         }
@@ -204,7 +215,10 @@ async fn find_own<'a>(service: &'a SecretService<'a>) -> Result<Option<Collectio
             legacy = Some(collection);
         }
     }
-    Ok(legacy)
+    match (legacy, unreadable) {
+        (None, Some(e)) => Err(unavailable(e)),
+        (legacy, _) => Ok(legacy),
+    }
 }
 
 /// Sauron's own keyring, unlocked; created on first use when `create`.
@@ -326,14 +340,22 @@ fn give_up_moving(kind: Kind, e: &str) {
 
 /// See [`reset`].
 #[cfg_attr(test, allow(dead_code))]
-async fn reset_in(service: &SecretService<'_>, vault: &str) -> Result<(), String> {
+async fn reset_in(service: &SecretService<'_>, vaults: &[String]) -> Result<(), String> {
     let login = match service.get_default_collection().await {
         Ok(c) => Some(c),
         Err(Error::NoResult) => None,
         Err(e) => return Err(unavailable(e)),
     };
+    let (mut deleted, mut unreadable) = (false, None);
     for own in service.get_all_collections().await.map_err(unavailable)? {
-        let label = own.get_label().await.map_err(unavailable)?;
+        // Not usable now: see [`find_own`].
+        let label = match own.get_label().await {
+            Ok(label) => label,
+            Err(e) => {
+                unreadable = Some(e);
+                continue;
+            }
+        };
         let ours = label == gnome_keyring::LABEL || label == gnome_keyring::LEGACY_LABEL;
         // Never the login keyring, whatever it's called.
         let is_login = login
@@ -341,7 +363,13 @@ async fn reset_in(service: &SecretService<'_>, vault: &str) -> Result<(), String
             .is_some_and(|l| l.collection_path == own.collection_path);
         if ours && !is_login {
             gnome_keyring::delete(&own.collection_path).await?;
+            deleted = true;
         }
+    }
+    // It may have been Sauron's: without its password, which goes next,
+    // nothing would ever open it. This can be tried again.
+    if let (false, Some(e)) = (deleted, unreadable) {
+        return Err(unavailable(e));
     }
     // Sauron's keyring is gone, so its password is of no use any more. In a
     // locked login keyring, reaching it would ask the person: it stays, and
@@ -352,11 +380,10 @@ async fn reset_in(service: &SecretService<'_>, vault: &str) -> Result<(), String
     if login.is_locked().await.map_err(unavailable)? {
         return Ok(());
     }
-    for attributes in [
-        password_attributes(),
-        attributes(vault, Kind::Password),
-        attributes(vault, Kind::Profile),
-    ] {
+    let secrets = vaults
+        .iter()
+        .flat_map(|vault| [Kind::Password, Kind::Profile].map(|kind| attributes(vault, kind)));
+    for attributes in std::iter::once(password_attributes()).chain(secrets) {
         for item in login.search_items(attributes).await.map_err(unavailable)? {
             item.delete().await.map_err(unavailable)?;
         }
@@ -541,7 +568,7 @@ async fn act_in(
             Ok(None)
         }
         // Settled in [`act`], before any secret is looked for.
-        Action::Open | Action::Reset => Ok(None),
+        Action::Open | Action::Reset(_) => Ok(None),
     }
 }
 
@@ -633,8 +660,8 @@ async fn act(
     if matches!(action, Action::Open) && access == Access::Background {
         return login_is_open(&service).await.map(|_| None);
     }
-    if matches!(action, Action::Reset) {
-        return reset_in(&service, vault).await.map(|_| None);
+    if let Action::Reset(vaults) = action {
+        return reset_in(&service, vaults).await.map(|_| None);
     }
     let creating = creates(&action);
     let Some(login) = login_keyring(&service, creating, access).await? else {
@@ -697,13 +724,81 @@ fn run(
     // Unit tests never touch the real keyring.
     #[cfg(test)]
     return fake::run(access, vault, kind, action);
+    #[cfg(not(test))]
+    match HURRY.get() {
+        None => on_the_bus(PATIENCE, RELOCK, act(access, vault, kind, action)),
+        Some(end) => on_the_bus(
+            hurried(end)?,
+            HURRIED_RELOCK,
+            act(access, vault, kind, action),
+        ),
+    }
+}
+
+thread_local! {
+    /// When this thread's keyring jobs must be over (see [`within`]).
+    static HURRY: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// How long locking the keyring again may take after a hurried job.
+#[cfg_attr(test, allow(dead_code))]
+const HURRIED_RELOCK: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Do `job`, whose keyring jobs together take no longer than `total`: a
+/// slow keyring ([`NO_ANSWER`]) never holds up what waits for this thread.
+pub(crate) fn within<T>(total: std::time::Duration, job: impl FnOnce() -> T) -> T {
+    /// Back as it was, whatever `job` does.
+    struct Before(Option<std::time::Instant>);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            HURRY.set(self.0);
+        }
+    }
+    let _before = Before(HURRY.replace(Some(std::time::Instant::now() + total)));
+    job()
+}
+
+/// What is left until `end` for a job and locking the keyring after it.
+#[cfg_attr(test, allow(dead_code))]
+fn hurried(end: std::time::Instant) -> Result<std::time::Duration, String> {
+    end.saturating_duration_since(std::time::Instant::now())
+        .checked_sub(HURRIED_RELOCK)
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| NO_ANSWER.into())
+}
+
+/// How long locking Sauron's keyring again may take after a job was cut short.
+#[cfg_attr(test, allow(dead_code))]
+const RELOCK: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Do one keyring `job`, for `patience` at most.
+#[cfg_attr(test, allow(dead_code))]
+fn on_the_bus<T: Send>(
+    patience: std::time::Duration,
+    relocking: std::time::Duration,
+    job: impl std::future::Future<Output = Result<T, String>> + Send,
+) -> Result<T, String> {
     // One at a time: each opens Sauron's keyring and locks it again, so
     // two at once could lock it under the other, or both create it.
-    #[cfg(not(test))]
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    #[cfg(not(test))]
-    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    #[cfg(not(test))]
+    let _turn = match HURRY.get() {
+        None => ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()),
+        // Another job may be waiting for someone to answer the desktop.
+        Some(end) => loop {
+            match ONE_AT_A_TIME.try_lock() {
+                Ok(turn) => break turn,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    hurried(end)?;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        },
+    };
+    let patience = match HURRY.get() {
+        None => patience,
+        Some(end) => patience.min(hurried(end)?),
+    };
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -714,17 +809,12 @@ fn run(
                         format!("Desktop keyring unavailable ({e}). Use your directory password.")
                     })?
                     .block_on(async {
-                        match tokio::time::timeout(PATIENCE, act(access, vault, kind, action)).await
-                        {
+                        match tokio::time::timeout(patience, job).await {
                             Ok(result) => result,
                             Err(_) => {
                                 // Cut short, maybe after opening Sauron's
                                 // keyring: make sure it is locked again.
-                                let _ = tokio::time::timeout(
-                                    std::time::Duration::from_secs(10),
-                                    relock(),
-                                )
-                                .await;
+                                let _ = tokio::time::timeout(relocking, relock()).await;
                                 Err(NO_ANSWER.into())
                             }
                         }
@@ -735,6 +825,87 @@ fn run(
                 Err("Desktop keyring unavailable. Use your directory password.".into())
             })
     })
+}
+
+/// What is saved for face unlock, seen in one look.
+#[derive(Default)]
+pub(crate) struct Seen {
+    /// Every copy of the face profile, from the first place that has any.
+    pub profiles: Vec<Zeroizing<Vec<u8>>>,
+    /// The same, of the folder password's value.
+    pub passwords: Vec<Zeroizing<Vec<u8>>>,
+    /// Sauron has a keyring of its own.
+    pub own: bool,
+}
+
+/// Every copy of `kind` in the first place that has any: for each vault
+/// key in turn, Sauron's own keyring, then the login one (as reading does).
+#[cfg_attr(test, allow(dead_code))]
+async fn copies_of(
+    own: Option<&Collection<'_>>,
+    login: &Collection<'_>,
+    vaults: &[String],
+    kind: Kind,
+) -> Result<Vec<Zeroizing<Vec<u8>>>, String> {
+    for vault in vaults {
+        for keyring in own.into_iter().chain([login]) {
+            let items = items_in(keyring, vault, kind).await?;
+            if !items.is_empty() {
+                return secrets_of(&items).await;
+            }
+        }
+    }
+    Ok(Vec::new())
+}
+
+#[cfg_attr(test, allow(dead_code))]
+async fn look_in(vaults: &[String]) -> Result<Seen, String> {
+    let service = SecretService::connect(EncryptionType::Dh)
+        .await
+        .map_err(unavailable)?;
+    let Some(login) = login_keyring(&service, false, Access::Background).await? else {
+        return Ok(Seen::default());
+    };
+    let own = open_own(&service, &login, false).await?;
+    let seen = async {
+        Ok(Seen {
+            profiles: copies_of(own.as_ref(), &login, vaults, Kind::Profile).await?,
+            passwords: copies_of(own.as_ref(), &login, vaults, Kind::Password).await?,
+            own: own.is_some(),
+        })
+    }
+    .await;
+    if let Some(own) = &own {
+        let locked = own.lock().await.map_err(unavailable);
+        if seen.is_ok() {
+            locked.map_err(|e| format!("Sauron's keyring couldn't be locked again: {e}"))?;
+        }
+    }
+    seen
+}
+
+/// Look at the face profile and the saved password together, under each of
+/// `vaults`, in one opening of the keyring: read apart, one could be missing
+/// only because the keyring service was still starting. Changes and moves
+/// nothing and never opens a window ([`LOCKED`] instead).
+pub(crate) fn look(vaults: &[String], patience: std::time::Duration) -> Result<Seen, String> {
+    #[cfg(test)]
+    {
+        let _ = patience;
+        fake::look(vaults)
+    }
+    #[cfg(not(test))]
+    on_the_bus(
+        patience,
+        HURRY.get().map_or(patience, |_| HURRIED_RELOCK),
+        look_in(vaults),
+    )
+}
+
+/// [`forget`], without ever opening a window: [`LOCKED`] when the login
+/// keyring is.
+pub(crate) fn forget_quietly(vault: &str) -> Result<(), String> {
+    run(Access::Background, vault, Kind::Password, Action::Forget).map(|_| ())
 }
 
 /// Whether the login keyring is locked, so that anything face unlock needs
@@ -751,11 +922,12 @@ pub fn unlock_login() -> Result<(), String> {
 }
 
 /// Start over: delete Sauron's own keyring, without needing its password or
-/// asking the person anything, and this vault's secrets in the login keyring
-/// when that is open. For when Sauron's keyring can't be opened any more,
+/// asking the person anything, and the secrets of all these vaults (this one
+/// and its older paths) in the login keyring when that is open. For when Sauron's keyring can't be opened any more,
 /// because the login keyring that held its password was reset.
-pub fn reset(vault: &str) -> Result<(), String> {
-    run(Access::Background, vault, Kind::Password, Action::Reset).map(|_| ())
+pub fn reset(vaults: &[String]) -> Result<(), String> {
+    let reset = Action::Reset(vaults);
+    run(Access::Background, "", Kind::Password, reset).map(|_| ())
 }
 
 /// Save (or replace) the folder password for this vault.
@@ -881,6 +1053,15 @@ pub fn store_verified(vault: &str, secret: &[u8], before: Option<&[u8]>) -> Resu
     save_verified(Access::Interactive, vault, Kind::Password, secret, before)
 }
 
+/// [`store_verified`], without ever opening a window.
+pub(crate) fn store_quietly(
+    vault: &str,
+    secret: &[u8],
+    before: Option<&[u8]>,
+) -> Result<(), String> {
+    save_verified(Access::Background, vault, Kind::Password, secret, before)
+}
+
 /// Delete the key of the encrypted detailed log earlier versions kept.
 /// Never asks: a locked keyring is an error, to try again later. Nothing
 /// saved is not an error.
@@ -916,6 +1097,9 @@ pub(crate) mod fake {
         pub static LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Sauron's own keyring lost its password: only a reset gets past it.
         pub static ORPHANED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// How often the keyring was reset. Only the first of several has a
+        /// keyring to delete, and may fail for it.
+        pub static RESETS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The unlock prompt is cancelled: an interactive request stays locked.
         pub static CANCEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Writes to let through before one fails (once); `None`: none fail.
@@ -923,6 +1107,9 @@ pub(crate) mod fake {
         /// The failing write says it worked but keeps nothing, instead of
         /// returning an error.
         pub static FAIL_SILENTLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Saves and deletions to let through before Sauron "is killed": the
+        /// next one panics, having changed nothing. `None`: it lives.
+        pub static KILL_AFTER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     }
 
     /// Whether this write is the one [`FAIL_AFTER`] picked.
@@ -940,6 +1127,32 @@ pub(crate) mod fake {
         }
     }
 
+    /// [`super::look`] at the items above.
+    pub(super) fn look(vaults: &[String]) -> Result<super::Seen, String> {
+        if LOCKED.get() {
+            return Err(super::LOCKED.into());
+        }
+        if ORPHANED.get() {
+            return Err("Sauron's keyring can't be opened (test).".into());
+        }
+        let items = ITEMS.lock().unwrap();
+        let copies = |kind: Kind| -> Vec<Zeroizing<Vec<u8>>> {
+            let Some(items) = items.as_ref() else {
+                return Vec::new();
+            };
+            vaults
+                .iter()
+                .find_map(|v| items.get(&(v.clone(), kind.purpose())))
+                .map(|found| vec![Zeroizing::new(found.clone())])
+                .unwrap_or_default()
+        };
+        Ok(super::Seen {
+            profiles: copies(Kind::Profile),
+            passwords: copies(Kind::Password),
+            own: true,
+        })
+    }
+
     pub(super) fn run(
         access: Access,
         vault: &str,
@@ -947,10 +1160,11 @@ pub(crate) mod fake {
         action: Action<'_>,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
         // Works while locked, as the real one does.
-        if matches!(action, Action::Reset) {
+        if let Action::Reset(vaults) = action {
+            RESETS.set(RESETS.get() + 1);
             ORPHANED.set(false);
             if let Some(items) = ITEMS.lock().unwrap().as_mut() {
-                items.retain(|(v, _), _| v != vault);
+                items.retain(|(v, _), _| !vaults.contains(v));
             }
             return Ok(None);
         }
@@ -962,6 +1176,15 @@ pub(crate) mod fake {
         }
         if ORPHANED.get() && !matches!(action, Action::Open) {
             return Err("Sauron's keyring can't be opened (test).".into());
+        }
+        if matches!(action, Action::Store(_) | Action::Forget) {
+            match KILL_AFTER.get() {
+                Some(0) => {
+                    KILL_AFTER.set(None);
+                    panic!("Sauron was killed (test)");
+                }
+                left => KILL_AFTER.set(left.map(|n| n - 1)),
+            }
         }
         let mut items = ITEMS.lock().unwrap();
         let items = items.get_or_insert_with(HashMap::new);
@@ -990,7 +1213,7 @@ pub(crate) mod fake {
                 items.remove(&key);
                 Ok(None)
             }
-            Action::Open | Action::Reset => Ok(None),
+            Action::Open | Action::Reset(_) => Ok(None),
         }
     }
 }
@@ -998,6 +1221,50 @@ pub(crate) mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hurried_job_leaves_time_to_lock_up_and_ends_at_its_deadline() {
+        use std::time::Duration;
+        assert!(HURRY.get().is_none());
+        within(Duration::from_secs(9), || {
+            let end = HURRY.get().unwrap();
+            let left = hurried(end).unwrap();
+            assert!(left <= Duration::from_secs(9) - HURRIED_RELOCK);
+            assert!(left > Duration::from_secs(8));
+            // One inside another ends with its own, then goes back.
+            within(Duration::ZERO, || {
+                assert_eq!(hurried(HURRY.get().unwrap()).unwrap_err(), NO_ANSWER);
+            });
+            assert_eq!(HURRY.get(), Some(end));
+        });
+        let _ = std::panic::catch_unwind(|| within(Duration::ZERO, || panic!("test")));
+        assert!(HURRY.get().is_none());
+    }
+
+    /// Never past its deadline, however long another job holds the keyring
+    /// (someone answering the desktop's own window, say).
+    #[test]
+    fn a_hurried_job_never_waits_for_a_slow_one() {
+        use std::time::{Duration, Instant};
+        async fn slow() -> Result<(), String> {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(())
+        }
+        let begun = Instant::now();
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    let ended = within(Duration::from_millis(500), || {
+                        // Its relocking would look for the real keyring.
+                        on_the_bus(PATIENCE, Duration::ZERO, slow())
+                    });
+                    assert_eq!(ended.unwrap_err(), NO_ANSWER);
+                });
+            }
+        });
+        let took = begun.elapsed();
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
 
     #[test]
     fn identical_copies_are_one_secret_and_different_ones_an_error() {
@@ -1042,7 +1309,7 @@ mod tests {
         assert!(!creates(&Action::Exists));
         assert!(!creates(&Action::Forget));
         assert!(!creates(&Action::Open));
-        assert!(!creates(&Action::Reset));
+        assert!(!creates(&Action::Reset(&[])));
     }
 
     #[test]

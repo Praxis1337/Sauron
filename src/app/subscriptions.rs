@@ -60,6 +60,7 @@ impl App {
                     }
                 })
             }),
+            face_watch(self.p.clone()),
             if self.c.monitoring && self.c.watch_sessions {
                 Subscription::batch([
                     session_watch(self.session_generation),
@@ -697,6 +698,38 @@ fn login_watch(user: String) -> Subscription<Msg> {
                     None => std::future::pending::<()>().await,
                 }
             }
+        })
+    })
+}
+
+/// Writes to Sauron's own keyring file, by Sauron or by anything else. The
+/// thread only ever waits, and ends with the subscription or with Sauron.
+fn face_watch(p: sauron::config::AppPaths) -> Subscription<Msg> {
+    use iced::futures::SinkExt;
+    Subscription::run_with(Keyed("saved face", p), |keyed| {
+        let mut watch = sauron::vault::face::Watch::new(&keyed.1);
+        iced::stream::channel(4, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let started = std::thread::Builder::new()
+                .name("saved face".into())
+                .spawn(move || {
+                    while !tx.is_closed() {
+                        if watch.wait(Duration::from_secs(60)) {
+                            let _ = tx.send(());
+                        }
+                    }
+                });
+            if let Err(e) = started {
+                eprintln!("Warning: the saved face is only checked once a minute ({e}).");
+                loop {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    let _ = output.send(Msg::FaceTouched).await;
+                }
+            }
+            while rx.recv().await.is_some() {
+                let _ = output.send(Msg::FaceTouched).await;
+            }
+            std::future::pending::<()>().await
         })
     })
 }

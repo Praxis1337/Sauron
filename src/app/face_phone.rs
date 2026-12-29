@@ -201,7 +201,11 @@ impl App {
     pub(super) fn uses_camera(m: Option<&Modal>) -> bool {
         matches!(
             m,
-            Some(Modal::FaceSettings | Modal::FaceSetup(Setup::Enroll | Setup::Password))
+            Some(
+                Modal::FaceSettings
+                    | Modal::FaceChanged
+                    | Modal::FaceSetup(Setup::Enroll | Setup::Password)
+            )
         ) || matches!(m, Some(Modal::Pass(mode)) if mode.decrypting())
     }
     /// The setup step after `step`, skipping what is already done.

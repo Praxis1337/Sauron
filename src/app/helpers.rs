@@ -105,6 +105,7 @@ impl App {
     pub(super) fn refresh_face(&mut self) {
         self.face_enrolled = vault::face::enrolled(&self.p);
         self.face_old = vault::face::enrolled_with_old_models(&self.p);
+        self.read_face_change();
     }
     /// Save the settings without a word: nobody asked to save, so no
     /// "Settings saved" over whatever the page says now. A write that fails

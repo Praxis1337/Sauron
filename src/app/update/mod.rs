@@ -574,6 +574,9 @@ impl App {
                     {
                         sauron::vault::face::forget_look();
                     }
+                    if matches!(self.modal, Some(Modal::FaceChanged)) {
+                        self.face_change_answered();
+                    }
                     let was_alert = Self::is_alert(self.modal.as_ref());
                     let alert = self.modal.as_ref().and_then(|m| self.alert_seen(m));
                     self.next();
@@ -812,6 +815,9 @@ impl App {
             | Msg::UnlockKeyringInstead
             | Msg::KeyringReset(..)
             | Msg::FaceProfileChanged(..)
+            | Msg::FaceTouched
+            | Msg::FaceChecked(..)
+            | Msg::FaceMakeSafe
             | Msg::FaceForget
             | Msg::LearnLook(..)
             | Msg::LookLearned(..)
